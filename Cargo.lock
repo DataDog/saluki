@@ -5730,6 +5730,7 @@ dependencies = [
  "hyper-util",
  "itoa",
  "metrics",
+ "rand 0.10.4",
  "rcgen",
  "rustls",
  "rustls-pki-types",
@@ -5745,7 +5746,9 @@ dependencies = [
  "saluki-tls",
  "serde",
  "serde_json",
+ "simdutf8",
  "tempfile",
+ "thingbuf",
  "tokio",
  "tonic",
  "tower",
@@ -5753,6 +5756,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "url",
+ "zstd",
 ]
 
 [[package]]

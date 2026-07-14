@@ -8,7 +8,7 @@ use stringtheory::{
     CheapMetaString, MetaString,
 };
 use tokio::{pin, select, time::sleep};
-use tracing::debug;
+use tracing::trace;
 
 use super::{
     hash::{hash_context_with_host_and_seen, ContextKey, TagSetKey},
@@ -577,7 +577,7 @@ impl ContextResolver {
 
             let context = self.create_context(context_key, name, host, tag_set, origin_tags)?;
 
-            debug!(?context_key, ?context, "Resolved new non-cached context.");
+            trace!(?context_key, ?context, "Resolved new non-cached context.");
             return Some(context);
         }
 
@@ -606,7 +606,7 @@ impl ContextResolver {
                 let context = self.create_context(context_key, name, host, tag_set, origin_tags)?;
                 self.context_cache.insert(context_key, context.clone());
 
-                debug!(?context_key, ?context, "Resolved new context.");
+                trace!(?context_key, ?context, "Resolved new context.");
                 Some(context)
             }
         }
