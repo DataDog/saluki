@@ -10,6 +10,7 @@ use agent_data_plane_config_system::{EnvPrecedence, LoadedConfiguration};
 // as unused.
 #[cfg(feature = "antithesis")]
 use antithesis_instrumentation as _;
+use bytesize::ByteSize;
 use datadog_agent_commons::platform::PlatformSettings;
 use metrics::Level;
 use saluki_app::{
@@ -94,6 +95,15 @@ async fn async_main(started: Instant) -> Result<(), GenericError> {
     // log file key, never sharing a file with the Core Agent).
     let mut bootstrap_logging_config = get_translated_logging_config(&local_config.local().control.logging)
         .error_context("Failed to translate logging configuration during bootstrap phase.")?;
+
+    // Debug log capture is read from the typed local snapshot rather than the translator's by-key view. It is
+    // deliberately not part of the translator's output: the capture layer is installed once and can't be swapped, so
+    // unlike every setting the translator handles, it takes effect only at bootstrap and is ignored by the reload
+    // that follows once the Agent's configuration arrives.
+    let local_logging = &local_config.local().control.logging;
+    bootstrap_logging_config.debug_log_capture_enabled = local_logging.debug_log_capture_enabled;
+    bootstrap_logging_config.debug_log_capture_max_size = ByteSize::b(local_logging.debug_log_capture_max_size);
+
     if matches!(&cli.action, Action::Config(command) if command.json) {
         bootstrap_logging_config.log_to_console = false;
     }

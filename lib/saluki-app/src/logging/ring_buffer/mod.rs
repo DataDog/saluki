@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use tracing::{Event, Subscriber};
 use tracing_subscriber::{layer::Context, registry::LookupSpan, Layer};
 
@@ -8,10 +7,11 @@ mod event;
 mod event_buffer;
 mod pattern_cluster;
 mod processor;
+mod render;
 mod segment;
-mod skeleton;
 mod string_table;
 
+pub use self::processor::LogCaptureHandle;
 use self::processor::{create_and_spawn_processor, WriterState};
 
 const DEFAULT_MIN_UNCOMPRESSED_SEGMENT_SIZE_BYTES: usize = 128 * 1024;
@@ -52,9 +52,11 @@ impl RingBufferConfig {
 
     /// Sets the compression level.
     ///
-    /// Higher levels provide better compression at the cost of higher CPU usage.
+    /// Higher levels provide better compression at the cost of higher CPU usage. Valid range is 1-22.
     ///
-    /// Defaults to 3.
+    /// Defaults to 19. The processor compresses on a dedicated background thread, so a high level costs throughput
+    /// on that thread rather than latency on the threads emitting logs, and retaining more events in the same space
+    /// is usually the better trade for post-mortem debugging.
     pub fn with_compression_level(mut self, compression_level: i32) -> Self {
         self.compression_level = compression_level;
         self
@@ -62,9 +64,12 @@ impl RingBufferConfig {
 
     /// Sets the maximum size of the ring buffer, in bytes.
     ///
-    /// This value controls how much memory the ring buffer can use, and when new log events being added would cause
-    /// the buffer to exceed this limit, compressed segments will be dropped (oldest first) to ensure the limit is
-    /// not exceeded.
+    /// When adding a new log event would push the ring buffer over this limit, compressed segments are dropped
+    /// (oldest first) until it fits again.
+    ///
+    /// This budget covers the compressed segment payloads plus an estimate of the un-flushed event buffer's
+    /// serialized size. It is not a hard bound on the layer's total heap usage -- see the "Memory management" section
+    /// of [`CompressedRingBuffer`] for what falls outside it.
     ///
     /// Defaults to 1MiB.
     pub fn with_max_ring_buffer_size_bytes(mut self, max_ring_buffer_size_bytes: usize) -> Self {
@@ -95,8 +100,8 @@ impl Default for RingBufferConfig {
 /// The ring buffer is split across two threads connected by a bounded MPSC channel:
 ///
 /// - **Writer thread** (the application's logging thread): Hydrates incoming [`tracing::Event`]s into condensed
-///   event structs and sends them through the channel. This path is non-blocking -- if the channel is full,
-///   events are dropped.
+///   event structs and sends them through the channel. This path is non-blocking -- if the channel is full, the
+///   event is dropped and counted in `crb_events_dropped_total`, rather than stalling the thread that logged it.
 ///
 /// - **Processor thread** (a dedicated background thread): Receives events and manages the two-tier storage:
 ///
@@ -111,6 +116,10 @@ impl Default for RingBufferConfig {
 ///      the configured maximum, the oldest segments are dropped in FIFO order until the budget is respected.
 ///      Capping segments at the configured size keeps eviction amplitude uniform so the minimum retained-event
 ///      count stays close to the average.
+///
+/// Stored events are read back through [`LogCaptureHandle`], obtained from
+/// [`capture_handle`][CompressedRingBuffer::capture_handle]. The processor serves capture requests itself, in
+/// between the events it is already processing, so reading never contends with the write path.
 ///
 /// # Columnar Encoding
 ///
@@ -144,26 +153,51 @@ impl Default for RingBufferConfig {
 /// Compressing these separately allows zstd to build optimal Huffman tables and match-finding strategies for
 /// each distribution, yielding better overall compression ratios than a single combined frame.
 ///
-/// # Memory Management
+/// # Memory management
 ///
-/// The total memory footprint is bounded by `max_ring_buffer_size_bytes` (default 1 MiB, typically configured
-/// to 2 MiB in production). This budget covers both the uncompressed event buffer and all compressed segments.
-/// When the budget is exceeded, the oldest compressed segments are evicted in FIFO order.
+/// Retention is driven by `max_ring_buffer_size_bytes` (default 1 MiB). When the tracked size exceeds that budget,
+/// the oldest compressed segments are evicted in FIFO order until it fits again.
+///
+/// The tracked size is the total of the compressed segment payloads and an estimate of the un-flushed event buffer's
+/// *serialized* size. It is deliberately an estimate rather than a heap measurement, and it therefore excludes:
+///
+/// - spare capacity in the column vectors, which can be up to double what their contents currently occupy
+/// - the per-segment string intern and callsite tables, whose size scales with the number of distinct targets, file
+///   paths, field keys, and message templates seen within a segment
+/// - the pattern clustering state, which persists across flushes and is bounded separately by its own maximum
+///   pattern count rather than by this budget
+///
+/// In steady state those unaccounted allocations are a modest fraction of the budget, but they do mean actual heap
+/// usage runs above `max_ring_buffer_size_bytes` rather than at or below it. A single very large message with no
+/// variable tokens is the pathological case: it becomes its own interned template, so it is retained without being
+/// counted. Treat this setting as sizing the retained log history, not as a hard allocation ceiling for the process.
 pub struct CompressedRingBuffer {
     writer_state: WriterState,
+    capture_handle: LogCaptureHandle,
 }
 
 impl CompressedRingBuffer {
     /// Creates a new `CompressedRingBuffer` with the given configuration.
     pub fn with_config(config: RingBufferConfig) -> Self {
-        let writer_state = create_and_spawn_processor(config);
+        let (writer_state, capture_handle) = create_and_spawn_processor(config);
 
-        Self { writer_state }
+        Self {
+            writer_state,
+            capture_handle,
+        }
     }
 
     /// Creates a new `CompressedRingBuffer` with the default configuration.
     pub fn new() -> Self {
         Self::with_config(RingBufferConfig::default())
+    }
+
+    /// Returns a handle for reading back the events currently held by this ring buffer.
+    ///
+    /// The handle must be obtained before the layer is installed into a subscriber, since installing it gives up
+    /// ownership of the layer. Handles remain valid for as long as the process is running.
+    pub fn capture_handle(&self) -> LogCaptureHandle {
+        self.capture_handle.clone()
     }
 }
 
@@ -299,7 +333,7 @@ mod tests {
             .with_min_uncompressed_segment_size_bytes(128) // Very small minimum segment size.
             .with_max_ring_buffer_size_bytes(256); // Small ring buffer to trigger pressure quickly.
 
-        let mut state = ProcessorState::new(config);
+        let mut state = ProcessorState::new(config, Default::default());
         assert_eq!(state.compressed_segments.segment_count(), 0);
 
         // Add events until the ring buffer is under pressure and a segment is flushed.
@@ -321,7 +355,7 @@ mod tests {
             .with_min_uncompressed_segment_size_bytes(64) // Tiny minimum segment size.
             .with_max_ring_buffer_size_bytes(256); // Very small ring buffer.
 
-        let mut state = ProcessorState::new(config);
+        let mut state = ProcessorState::new(config, Default::default());
 
         // Add enough events to fill and overflow the ring buffer.
         for i in 0..200 {
@@ -346,7 +380,7 @@ mod tests {
             .with_min_uncompressed_segment_size_bytes(1024 * 1024) // Large, so no flush happens.
             .with_max_ring_buffer_size_bytes(1); // Tiny limit -- event buffer will exceed this.
 
-        let mut state = ProcessorState::new(config);
+        let mut state = ProcessorState::new(config, Default::default());
         let event = make_test_event("this event will exceed the ring buffer limit");
 
         // This must return without hanging.
@@ -356,6 +390,71 @@ mod tests {
         // since there are no compressed segments to evict.
         assert_eq!(state.event_buffer.event_count(), 1);
         assert_eq!(state.compressed_segments.segment_count(), 0);
+    }
+
+    #[test]
+    fn render_captured_events_round_trips_every_event() {
+        // A small minimum segment size so that the run spans several compressed segments, leaving some events
+        // un-flushed in the event buffer. Capturing has to cover both.
+        let config = RingBufferConfig::default().with_min_uncompressed_segment_size_bytes(128);
+        let mut state = ProcessorState::new(config, Default::default());
+
+        for i in 0..25 {
+            let event = make_test_event(&format!("captured event {}", i));
+            state.add_event(&event).unwrap();
+        }
+
+        let rendered = String::from_utf8(state.render_captured_events()).expect("rendered output must be UTF-8");
+
+        // Every event must be present, in the order it was logged. The trailing field anchors the match so that
+        // "captured event 2" can't be satisfied by "captured event 24".
+        let mut last_position = 0;
+        for i in 0..25 {
+            let anchor = format!("captured event {} key1=value1", i);
+            let position = rendered
+                .find(&anchor)
+                .unwrap_or_else(|| panic!("missing event {} in rendered output:\n{}", i, rendered));
+            assert!(
+                position >= last_position,
+                "event {} rendered out of order in:\n{}",
+                i,
+                rendered
+            );
+            last_position = position;
+        }
+
+        // Each line should also carry the level, target, source location, and structured fields.
+        assert!(rendered.contains("INFO"), "missing level in:\n{}", rendered);
+        assert!(rendered.contains("test::target"), "missing target in:\n{}", rendered);
+        assert!(
+            rendered.contains("test.rs:42"),
+            "missing source location in:\n{}",
+            rendered
+        );
+        assert!(rendered.contains("key2=value2"), "missing fields in:\n{}", rendered);
+    }
+
+    #[test]
+    fn render_captured_events_is_empty_when_nothing_captured() {
+        let mut state = ProcessorState::new(RingBufferConfig::default(), Default::default());
+
+        assert!(state.render_captured_events().is_empty());
+    }
+
+    #[test]
+    fn render_captured_events_leaves_buffer_ready_for_more_events() {
+        // Capturing flushes whatever is pending, so the buffer has to stay usable afterwards rather than being left
+        // in a state where subsequent events are lost.
+        let mut state = ProcessorState::new(RingBufferConfig::default(), Default::default());
+
+        state.add_event(&make_test_event("before capture")).unwrap();
+        let first = String::from_utf8(state.render_captured_events()).expect("rendered output must be UTF-8");
+        assert!(first.contains("before capture"));
+
+        state.add_event(&make_test_event("after capture")).unwrap();
+        let second = String::from_utf8(state.render_captured_events()).expect("rendered output must be UTF-8");
+        assert!(second.contains("before capture"), "earlier events must be retained");
+        assert!(second.contains("after capture"), "later events must be captured");
     }
 
     #[test]

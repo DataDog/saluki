@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use std::{collections::VecDeque, io::Read as _};
 
 use saluki_error::{generic_error, GenericError};
@@ -38,6 +37,9 @@ impl CompressedSegment {
     }
 
     /// Returns the size of the uncompressed data, in bytes.
+    // Only read by the compression-ratio benchmarks, but it's part of the segment's natural accessor set and is
+    // cheap to keep.
+    #[allow(dead_code)]
     pub fn uncompressed_size_bytes(&self) -> usize {
         self.uncompressed_size
     }

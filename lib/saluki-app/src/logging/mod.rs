@@ -30,7 +30,8 @@ mod panic;
 use self::panic::install_panic_hook;
 
 mod ring_buffer;
-pub use self::ring_buffer::{CompressedRingBuffer, RingBufferConfig};
+pub use self::ring_buffer::{CompressedRingBuffer, LogCaptureHandle, RingBufferConfig};
+
 mod syslog;
 use self::syslog::SyslogWriter;
 
@@ -53,6 +54,7 @@ pub struct LoggingGuard {
     worker_guards: Vec<WorkerGuard>,
     stack_handle: reload::Handle<OutputStack, Registry>,
     controller: LoggingOverrideController,
+    log_capture: Option<LogCaptureHandle>,
 }
 
 impl LoggingGuard {
@@ -86,6 +88,14 @@ impl LoggingGuard {
         let _old_guards = std::mem::replace(&mut self.worker_guards, new_guards);
 
         Ok(())
+    }
+
+    /// Returns a handle for reading back captured debug log records.
+    ///
+    /// Returns `None` when debug log capture was disabled at initialization, since the capture layer is only
+    /// installed when enabled and can't be added by a later reload.
+    pub fn log_capture(&self) -> Option<LogCaptureHandle> {
+        self.log_capture.clone()
     }
 
     /// Returns a logging override controller that can be used to change the default filter directives.
@@ -122,13 +132,27 @@ pub(crate) async fn initialize_logging(
     // runtime `log_level` watcher) wired up via [`LoggingGuard::controller`].
     let (override_worker, controller) = LoggingOverrideWorker::new(filter_handle);
 
-    // Set up our compressed debug logging ring buffer layer.
-    let ring_buffer_config = RingBufferConfig::default().with_max_ring_buffer_size_bytes(2_048_576);
-    let ring_buffer = CompressedRingBuffer::with_config(ring_buffer_config);
+    // Set up our compressed debug logging ring buffer layer, capturing the handle needed to read it back before the
+    // layer is handed off to the subscriber.
+    //
+    // Note that the ring buffer is not wrapped in a `reload::Layer`: unlike the output stack, it can't be swapped
+    // once installed, so these settings are fixed for the lifetime of the process.
+    let (ring_buffer_layer, log_capture) = if config.debug_log_capture_enabled {
+        let max_size_bytes = usize::try_from(config.debug_log_capture_max_size.as_u64())
+            .map_err(|_| generic_error!("Debug log capture size is too large for this platform."))?;
+        let ring_buffer = CompressedRingBuffer::with_config(
+            RingBufferConfig::default().with_max_ring_buffer_size_bytes(max_size_bytes),
+        );
+        let log_capture = ring_buffer.capture_handle();
+
+        (Some(ring_buffer.with_filter(LevelFilter::DEBUG)), Some(log_capture))
+    } else {
+        (None, None)
+    };
 
     tracing_subscriber::registry()
         .with(output_layer.with_filter(filter_layer))
-        .with(ring_buffer.with_filter(LevelFilter::DEBUG))
+        .with(ring_buffer_layer)
         .try_init()?;
 
     // Log panics through the subscriber we just installed, so they reach the configured outputs and not only standard
@@ -145,6 +169,7 @@ pub(crate) async fn initialize_logging(
             worker_guards,
             stack_handle,
             controller,
+            log_capture,
         },
         supervisor,
     ))
@@ -251,6 +276,7 @@ mod tests {
             worker_guards,
             stack_handle,
             controller,
+            log_capture: None,
         };
         let _keep_layers_alive = (output_layer, filter_layer);
 

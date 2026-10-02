@@ -67,8 +67,9 @@ use std::{
 
 use agent_data_plane_config::control::MemoryMode;
 use agent_data_plane_config::defaults::{
-    DEFAULT_ENABLE_GLOBAL_LIMITER, DEFAULT_MAX_RESOURCE_LEN, DEFAULT_MEMORY_SLOP_FACTOR, DEFAULT_METRICS_LEVEL,
-    DEFAULT_STRING_INTERNER_SIZE_BYTES, MAX_STRING_INTERNER_SIZE_BYTES,
+    DEFAULT_DEBUG_LOG_CAPTURE_ENABLED, DEFAULT_DEBUG_LOG_CAPTURE_MAX_SIZE_BYTES, DEFAULT_ENABLE_GLOBAL_LIMITER,
+    DEFAULT_MAX_RESOURCE_LEN, DEFAULT_MEMORY_SLOP_FACTOR, DEFAULT_METRICS_LEVEL, DEFAULT_STRING_INTERNER_SIZE_BYTES,
+    MAX_STRING_INTERNER_SIZE_BYTES,
 };
 use agent_data_plane_config::domains::dogstatsd::{validate_metric_tag_value_allowlists, MetricTagValueAllowlistEntry};
 use agent_data_plane_config::domains::traces::{OttlErrorMode, OttlFilter, OttlTransform};
@@ -248,6 +249,8 @@ pub struct DataPlane {
 pub struct DataPlaneExperimental {
     /// Experimental APM proxy settings (`data_plane.experimental.apm.*`).
     pub apm: DataPlaneExperimentalApm,
+    /// In-memory debug log capture settings (`data_plane.experimental.debug_log_capture.*`).
+    pub debug_log_capture: DataPlaneExperimentalDebugLogCapture,
 }
 
 /// `data_plane.experimental.apm.*`: the APM proxy in front of the trace-agent.
@@ -270,6 +273,18 @@ pub struct DataPlaneExperimentalApm {
     ///
     /// Defaults to `false`.
     pub native_trace_intake: Option<bool>,
+}
+
+/// `data_plane.experimental.debug_log_capture.*`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DataPlaneExperimentalDebugLogCapture {
+    /// Whether recent debug-level records are captured in memory
+    /// (`data_plane.experimental.debug_log_capture.enabled`).
+    pub enabled: Option<bool>,
+    /// Memory the capture may use to retain records
+    /// (`data_plane.experimental.debug_log_capture.max_size`).
+    pub max_size: Option<ByteSize>,
 }
 
 /// `data_plane.checks.*`.
@@ -522,6 +537,18 @@ impl SalukiOnly {
         if let Some(v) = self.data_plane.experimental.apm.enabled {
             config.control.apm = v;
         }
+        config.control.logging.debug_log_capture_enabled = self
+            .data_plane
+            .experimental
+            .debug_log_capture
+            .enabled
+            .unwrap_or(DEFAULT_DEBUG_LOG_CAPTURE_ENABLED);
+        config.control.logging.debug_log_capture_max_size = self
+            .data_plane
+            .experimental
+            .debug_log_capture
+            .max_size
+            .map_or(DEFAULT_DEBUG_LOG_CAPTURE_MAX_SIZE_BYTES, |size| size.as_u64());
         config.control.memory_limit = self.memory_limit.map(|v| v.as_u64());
         config.control.memory_slop_factor = self.memory_slop_factor.unwrap_or(DEFAULT_MEMORY_SLOP_FACTOR);
         config.control.enable_global_limiter = self.enable_global_limiter.unwrap_or(DEFAULT_ENABLE_GLOBAL_LIMITER);
@@ -690,6 +717,24 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn debug_log_capture_falls_back_to_its_defaults_when_absent() {
+        // These are modelled as `T` rather than `Option<T>`, so `seed` owns resolving the default: the
+        // `ControlConfiguration::default()` value for a bool is `false`, which is the opposite of what we want.
+        let saluki_only: SalukiOnly = serde_json::from_value(json!({})).expect("saluki-only source deserializes");
+        let mut config = SalukiConfiguration::default();
+        saluki_only.seed(&mut config);
+
+        assert_eq!(
+            config.control.logging.debug_log_capture_enabled,
+            DEFAULT_DEBUG_LOG_CAPTURE_ENABLED
+        );
+        assert_eq!(
+            config.control.logging.debug_log_capture_max_size,
+            DEFAULT_DEBUG_LOG_CAPTURE_MAX_SIZE_BYTES
+        );
+    }
+
     /// Round-trip guard and executable inventory: set every Saluki-only key at its real config path,
     /// deserialize + seed, and assert it reached its model home. A knob that silently fails to
     /// transport (shape/path mismatch, wrong coercion type, or a missing `seed` line) shows up here
@@ -741,6 +786,7 @@ mod tests {
                 "standalone_mode": true,
                 "checks": { "enabled": true },
                 "experimental": {
+                    "debug_log_capture": { "enabled": false, "max_size": "8MiB" },
                     "apm": {
                         "enabled": true,
                         "proxy_destination": "unix:///var/run/datadog/trace-agent.socket",
@@ -786,6 +832,11 @@ mod tests {
         assert!(config.control.checks);
         assert!(config.control.apm);
         assert_eq!(config.control.memory_limit, Some(ByteSize::mb(512).as_u64()));
+        assert!(!config.control.logging.debug_log_capture_enabled);
+        assert_eq!(
+            config.control.logging.debug_log_capture_max_size,
+            ByteSize::mib(8).as_u64()
+        );
         assert_eq!(config.control.memory_slop_factor, 0.3);
         assert!(!config.control.enable_global_limiter);
         assert_eq!(config.control.memory_mode, MemoryMode::Strict);

@@ -12,7 +12,7 @@ use saluki_app::{
     accounting::ResourceTelemetryWorker,
     api::APIBuilder,
     config::ConfigWorker,
-    logging::{DynamicLogLevelWorker, LoggingOverrideController},
+    logging::{DynamicLogLevelWorker, LogCaptureHandle, LoggingOverrideController},
 };
 use saluki_core::{
     observability::metrics::InternalTelemetryAPIWorker,
@@ -23,8 +23,9 @@ use saluki_error::GenericError;
 use crate::{
     config::DataPlaneConfiguration,
     internal::{
-        logging::get_translated_log_level_stream, remote_command::RemoteCommandProviderImpl, AgentDataPlane,
-        DogStatsDAPIWorker, DogStatsDStatusSection, ForwarderStatusSection, MemoryLimiterStatusSection,
+        logging::{get_translated_log_level_stream, DebugLogCaptureWorker},
+        remote_command::RemoteCommandProviderImpl,
+        AgentDataPlane, DogStatsDAPIWorker, DogStatsDStatusSection, ForwarderStatusSection, MemoryLimiterStatusSection,
     },
     state::metrics::get_datadog_agent_remappings,
 };
@@ -41,7 +42,7 @@ use crate::{
 /// If the supervisor can't be created, an error is returned.
 pub async fn create_control_plane_supervisor(
     agent: &RemoteAgent<AgentDataPlane, Initialized>, dogstatsd_api: Option<DogStatsDAPIWorker>,
-    logging_controller: LoggingOverrideController,
+    logging_controller: LoggingOverrideController, log_capture: Option<LogCaptureHandle>,
 ) -> Result<Supervisor, GenericError> {
     let config_system = agent.config().system();
     let config = config_system.config();
@@ -64,6 +65,11 @@ pub async fn create_control_plane_supervisor(
     )));
     if let Some(dogstatsd_api) = dogstatsd_api {
         supervisor.add_worker(dogstatsd_api);
+    }
+
+    // Only present when debug log capture is enabled, since there's nothing to publish otherwise.
+    if let Some(log_capture) = log_capture {
+        supervisor.add_worker(DebugLogCaptureWorker::new(log_capture));
     }
 
     let api_listen_address = dp.api_listen_address()?;

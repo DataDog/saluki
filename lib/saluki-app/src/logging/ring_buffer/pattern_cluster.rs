@@ -10,6 +10,13 @@ const CALLSITE_REVALIDATION_INTERVAL: u32 = 1000;
 const DEFAULT_MAX_PATTERNS: usize = 10_000;
 const DEFAULT_SATURATION_THRESHOLD: u32 = 50;
 
+/// Placeholder written into a skeleton in place of a variable token.
+///
+/// Skeletons join their tokens with a single space, so a skeleton can always be split back into exactly the tokens it
+/// was built from: any token equal to this placeholder is a wildcard, and every other token is a literal that the
+/// message must match.
+const WILDCARD_TOKEN: &str = "\x00";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 enum TokenType {
@@ -224,13 +231,11 @@ enum CallsiteState {
     Learning { signature: u64, hits: u32, misses: u32 },
 
     /// Pattern is saturated and callsite consistently produces the same structure.
-    /// Only whitespace-split + positional extraction needed.
-    Converged {
-        skeleton: String,
-        wildcard_positions: Vec<usize>,
-        expected_token_count: usize,
-        fast_path_hits: u32,
-    },
+    ///
+    /// Only a whitespace split and a token-by-token comparison against `skeleton` are needed. The skeleton is the
+    /// complete description of the expected shape -- its token count is the expected token count, and its
+    /// [`WILDCARD_TOKEN`] positions are the variable positions -- so no separate copy of either needs to be kept.
+    Converged { skeleton: String, fast_path_hits: u32 },
 
     /// Too dynamic to cache.
     Unstable,
@@ -238,8 +243,8 @@ enum CallsiteState {
 
 /// A Drain-inspired pattern clustering manager for log template extraction.
 ///
-/// Replaces `SkeletonParser` with a stateful approach that learns to wildcard pure-word positions by observing value
-/// variation across messages with the same token-type structure.
+/// Learns to wildcard pure-word positions by observing value variation across messages with the same token-type
+/// structure, rather than assuming that only digit-bearing tokens vary.
 pub struct ClusterManager {
     clusters: FastHashMap<u64, Cluster>,
     callsite_cache: FastHashMap<usize, CallsiteState>,
@@ -274,7 +279,7 @@ impl Default for ClusterManager {
 impl ClusterManager {
     /// Process a message through the clustering pipeline. Returns `(skeleton, var_count)`.
     ///
-    /// The skeleton uses `\x00` as the wildcard placeholder (same format as `SkeletonParser`). After calling this, use
+    /// The skeleton uses `\x00` as the wildcard placeholder. After calling this, use
     /// [`variable_tokens`] to iterate over the wildcard values.
     pub fn extract(&mut self, message: &str, metadata: &'static Metadata<'static>) -> (&str, usize) {
         self.variable_ranges.clear();
@@ -284,32 +289,55 @@ impl ClusterManager {
         // Try the converged fast path first.
         if let Some(CallsiteState::Converged {
             skeleton,
-            wildcard_positions,
-            expected_token_count,
             fast_path_hits,
         }) = self.callsite_cache.get_mut(&callsite_key)
         {
             // Periodic re-validation: every N hits, fall through to the full path.
             let needs_revalidation = *fast_path_hits > 0 && *fast_path_hits % CALLSITE_REVALIDATION_INTERVAL == 0;
             if !needs_revalidation {
-                // Quick check: split by whitespace and count.
-                let tokens: Vec<&str> = message.split_ascii_whitespace().collect();
-                if tokens.len() == *expected_token_count {
-                    for &pos in wildcard_positions.iter() {
-                        let tok = tokens[pos];
-                        // Find the byte range in the original message.
-                        let start = tok.as_ptr() as usize - message.as_ptr() as usize;
-                        self.variable_ranges.push((start, start + tok.len()));
+                // Walk the cached skeleton and the message in lockstep. The static tokens have to match as well as
+                // the token count: a callsite can emit a different message shape that happens to tokenize to the
+                // same length (for example, `Request 1 completed` after converging on `Request 2 failed`), and
+                // reusing the cached skeleton for it would silently record the previously converged static words in
+                // place of the ones actually logged.
+                //
+                // Both iterators walk the same whitespace tokenization that `tokenize` uses, and static skeleton
+                // tokens are stored verbatim, so the comparison is exact.
+                let mut skeleton_tokens = skeleton.split(' ');
+                let mut message_tokens = message.split_ascii_whitespace();
+                let matched = loop {
+                    match (skeleton_tokens.next(), message_tokens.next()) {
+                        (Some(skeleton_token), Some(message_token)) => {
+                            if skeleton_token == WILDCARD_TOKEN {
+                                // Record the variable token's byte range in the original message.
+                                let start = message_token.as_ptr() as usize - message.as_ptr() as usize;
+                                self.variable_ranges.push((start, start + message_token.len()));
+                            } else if skeleton_token != message_token {
+                                break false;
+                            }
+                        }
+                        // Both ran out together, so the message matches the cached shape exactly.
+                        (None, None) => break true,
+                        // One ran out before the other, so the token counts differ.
+                        _ => break false,
                     }
+                };
+
+                if matched {
                     *fast_path_hits += 1;
+
                     // Copy the cached skeleton into our output buffer.
                     self.skeleton_buf.clear();
                     self.skeleton_buf.push_str(skeleton);
                     let var_count = self.variable_ranges.len();
                     return (&self.skeleton_buf, var_count);
                 }
+
+                // The message didn't match the cached shape, so discard whatever ranges we collected before finding
+                // that out.
+                self.variable_ranges.clear();
             }
-            // Token count mismatch or revalidation needed -- demote to Learning.
+            // Shape mismatch or revalidation needed -- demote to Learning.
             // We need the signature, so we'll fall through to the full path below.
             // But first, extract what we need before mutating the map.
         }
@@ -422,7 +450,7 @@ impl ClusterManager {
                 if let Some(value) = slot.value.as_ref() {
                     self.skeleton_buf.push_str(value);
                 } else {
-                    self.skeleton_buf.push('\x00');
+                    self.skeleton_buf.push_str(WILDCARD_TOKEN);
                     self.variable_ranges.push((tok.start, tok.end));
                 }
             }
@@ -432,20 +460,10 @@ impl ClusterManager {
                 if let Some(CallsiteState::Learning { hits, .. }) = self.callsite_cache.get(&callsite_key) {
                     if *hits >= CALLSITE_LEARNING_THRESHOLD {
                         let skeleton = self.skeleton_buf.clone();
-                        let wildcard_positions: Vec<usize> = pattern
-                            .slots
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, s)| s.value.is_none())
-                            .map(|(i, _)| i)
-                            .collect();
-                        let expected_token_count = pattern.slots.len();
                         self.callsite_cache.insert(
                             callsite_key,
                             CallsiteState::Converged {
                                 skeleton,
-                                wildcard_positions,
-                                expected_token_count,
                                 fast_path_hits: 0,
                             },
                         );
@@ -479,7 +497,8 @@ impl ClusterManager {
         }
     }
 
-    /// Naive fallback: same heuristic as `SkeletonParser` (tokens with digits = variables).
+    /// Naive fallback used once the pattern budget is exhausted: tokens containing digits are variables, everything
+    /// else is static.
     fn naive_extract(&mut self, message: &str) -> (&str, usize) {
         self.skeleton_buf.clear();
         self.variable_ranges.clear();
@@ -490,7 +509,7 @@ impl ClusterManager {
             }
             first = false;
             if token.bytes().any(|b| b.is_ascii_digit()) {
-                self.skeleton_buf.push('\x00');
+                self.skeleton_buf.push_str(WILDCARD_TOKEN);
                 let start = token.as_ptr() as usize - message.as_ptr() as usize;
                 self.variable_ranges.push((start, start + token.len()));
             } else {
@@ -689,6 +708,115 @@ mod tests {
         let (skeleton, var_count) = cm.extract("Request 999 completed in 9990ms", meta);
         assert_eq!(skeleton, "Request \x00 completed in \x00");
         assert_eq!(var_count, 2);
+    }
+
+    /// Reconstructs the original message from the last `extract` call's skeleton and variable tokens.
+    ///
+    /// This is what a reader ultimately recovers from a stored event, so it's the property that actually matters:
+    /// whether a token ended up static or wildcarded is an encoding detail, but the recovered text must match what
+    /// was logged. Assumes single-space separated input, which is true of every message used here.
+    fn reconstruct(cm: &mut ClusterManager, message: &str, meta: &'static Metadata<'static>) -> String {
+        let skeleton = {
+            let (skeleton, _) = cm.extract(message, meta);
+            skeleton.to_string()
+        };
+
+        let mut variables = cm.variable_tokens(message);
+        let mut recovered = String::new();
+        for (idx, token) in skeleton.split(' ').enumerate() {
+            if idx > 0 {
+                recovered.push(' ');
+            }
+
+            if token == WILDCARD_TOKEN {
+                recovered.push_str(
+                    variables
+                        .next()
+                        .expect("every skeleton placeholder must have a matching variable token"),
+                );
+            } else {
+                recovered.push_str(token);
+            }
+        }
+
+        recovered
+    }
+
+    #[test]
+    fn converged_fast_path_rejects_same_length_different_shape() {
+        // Regression test: the converged fast path must compare the static tokens, not just the token count. A
+        // callsite that converges on one shape and then emits a different shape with the same token count would
+        // otherwise be encoded with the previously converged static words, silently rewriting the message.
+        let mut cm = ClusterManager::default();
+        let meta = test_metadata();
+
+        // Converge on "Request <n> completed in <n>ms".
+        for i in 0..70 {
+            let msg = format!("Request {} completed in {}ms", i, i * 10);
+            cm.extract(&msg, meta);
+        }
+
+        let key = meta as *const Metadata<'static> as usize;
+        assert!(matches!(
+            cm.callsite_cache.get(&key),
+            Some(CallsiteState::Converged { .. })
+        ));
+
+        // Same token count, but "completed" became "failed". Before this was fixed, the cached skeleton was reused
+        // and the event was recovered as "Request 999 completed in 9990ms".
+        let message = "Request 999 failed in 9990ms";
+        assert_eq!(reconstruct(&mut cm, message, meta), message);
+    }
+
+    #[test]
+    fn converged_fast_path_rejects_fully_static_shape_change() {
+        // A callsite that repeats a single constant message converges with every position static, making the cached
+        // skeleton the entire literal message. Another message with the same token count must not be recovered as
+        // that literal.
+        let mut cm = ClusterManager::default();
+        let meta = test_metadata();
+
+        for _ in 0..70 {
+            cm.extract("flush completed successfully", meta);
+        }
+
+        let key = meta as *const Metadata<'static> as usize;
+        assert!(matches!(
+            cm.callsite_cache.get(&key),
+            Some(CallsiteState::Converged { .. })
+        ));
+
+        let message = "flush aborted unexpectedly";
+        assert_eq!(reconstruct(&mut cm, message, meta), message);
+    }
+
+    #[test]
+    fn converged_fast_path_still_matches_same_shape() {
+        // The added validation must not cost us the fast path for messages that genuinely match: varying only the
+        // wildcard positions has to keep hitting the cached skeleton.
+        let mut cm = ClusterManager::default();
+        let meta = test_metadata();
+
+        for i in 0..70 {
+            let msg = format!("Request {} completed in {}ms", i, i * 10);
+            cm.extract(&msg, meta);
+        }
+
+        let key = meta as *const Metadata<'static> as usize;
+        let hits_before = match cm.callsite_cache.get(&key) {
+            Some(CallsiteState::Converged { fast_path_hits, .. }) => *fast_path_hits,
+            _ => panic!("expected a converged callsite"),
+        };
+
+        let (skeleton, var_count) = cm.extract("Request 4242 completed in 42420ms", meta);
+        assert_eq!(skeleton, "Request \x00 completed in \x00");
+        assert_eq!(var_count, 2);
+
+        let hits_after = match cm.callsite_cache.get(&key) {
+            Some(CallsiteState::Converged { fast_path_hits, .. }) => *fast_path_hits,
+            _ => panic!("expected a converged callsite"),
+        };
+        assert_eq!(hits_after, hits_before + 1, "expected the fast path to have been taken");
     }
 
     #[test]

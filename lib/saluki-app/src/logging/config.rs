@@ -9,6 +9,7 @@ use tracing_subscriber::filter::{LevelFilter, Targets};
 
 const DEFAULT_LOG_FILE_MAX_SIZE: ByteSize = ByteSize::mib(10);
 const DEFAULT_LOG_FILE_MAX_ROLLS: usize = 1;
+const DEFAULT_DEBUG_LOG_CAPTURE_MAX_SIZE: ByteSize = ByteSize::mib(2);
 
 /// Logging configuration.
 ///
@@ -65,6 +66,33 @@ pub struct LoggingConfiguration {
 
     /// Maximum number of rolled-over log files to retain. `0` retains one.
     pub log_file_max_rolls: usize,
+
+    /// Whether to capture recent debug-level log records in memory for later collection.
+    ///
+    /// When this is `true`, records at DEBUG level and above are captured into a compressed in-memory ring buffer
+    /// regardless of the verbosity configured by [`log_level`], so that recent verbose output is available after an
+    /// incident without having to reproduce the conditions that caused it. Capture is in addition to the normal
+    /// outputs, and never changes what those outputs emit.
+    ///
+    /// This setting is applied when the logging subsystem is initialized and has no effect afterwards: the capture
+    /// layer is installed into the subscriber once, so reloading the logging configuration leaves it as it was.
+    ///
+    /// Defaults to `true`.
+    ///
+    /// [`log_level`]: LoggingConfiguration::log_level
+    pub debug_log_capture_enabled: bool,
+
+    /// Amount of memory the debug log capture may use to retain log records.
+    ///
+    /// Larger values retain more history at the cost of a larger idle footprint. This sizes the retained history
+    /// rather than acting as a hard allocation ceiling; see [`CompressedRingBuffer`] for exactly what the budget
+    /// covers. Has no effect when [`debug_log_capture_enabled`] is `false`.
+    ///
+    /// Defaults to 2MiB.
+    ///
+    /// [`CompressedRingBuffer`]: crate::logging::CompressedRingBuffer
+    /// [`debug_log_capture_enabled`]: LoggingConfiguration::debug_log_capture_enabled
+    pub debug_log_capture_max_size: ByteSize,
 }
 
 impl LoggingConfiguration {
@@ -83,6 +111,8 @@ impl LoggingConfiguration {
             log_file: String::new(),
             log_file_max_size: DEFAULT_LOG_FILE_MAX_SIZE,
             log_file_max_rolls: DEFAULT_LOG_FILE_MAX_ROLLS,
+            debug_log_capture_enabled: true,
+            debug_log_capture_max_size: DEFAULT_DEBUG_LOG_CAPTURE_MAX_SIZE,
         }
     }
 }
@@ -105,6 +135,8 @@ mod tests {
         assert!(config.log_file.is_empty());
         assert_eq!(config.log_file_max_size, DEFAULT_LOG_FILE_MAX_SIZE);
         assert_eq!(config.log_file_max_rolls, DEFAULT_LOG_FILE_MAX_ROLLS);
+        assert!(config.debug_log_capture_enabled);
+        assert_eq!(config.debug_log_capture_max_size, DEFAULT_DEBUG_LOG_CAPTURE_MAX_SIZE);
     }
 
     #[test]

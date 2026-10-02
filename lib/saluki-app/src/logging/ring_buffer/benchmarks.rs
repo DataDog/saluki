@@ -477,7 +477,7 @@ struct BenchmarkResult {
 fn run_benchmark(
     config: RingBufferConfig, config_desc: &str, seed: u64, num_events: usize, mode: GenMode,
 ) -> BenchmarkResult {
-    let mut state = ProcessorState::new(config);
+    let mut state = ProcessorState::new(config, Default::default());
     let mut gen = EventGenerator::with_mode(seed, mode);
 
     for _ in 0..num_events {
@@ -656,7 +656,7 @@ const STABILITY_STEADY_WARMUP_DROPS: u64 = 50;
 fn run_stability_benchmark(
     config: RingBufferConfig, config_desc: &str, seed: u64, num_events: usize, mode: GenMode,
 ) -> StabilityResult {
-    let mut state = ProcessorState::new(config);
+    let mut state = ProcessorState::new(config, Default::default());
     let mut gen = EventGenerator::with_mode(seed, mode);
 
     // Collect samples at all phases.

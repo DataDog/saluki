@@ -1,16 +1,23 @@
 use std::{
-    sync::atomic::{AtomicBool, Ordering::AcqRel},
+    sync::{
+        atomic::{
+            AtomicBool, AtomicU64,
+            Ordering::{AcqRel, Relaxed},
+        },
+        mpsc as std_mpsc, Arc,
+    },
     time::{Duration, Instant},
 };
 
 use metrics::gauge;
 use saluki_common::time::get_unix_timestamp_nanos;
-use saluki_error::GenericError;
-use thingbuf::mpsc;
+use saluki_error::{generic_error, GenericError};
+use thingbuf::mpsc::{self, errors::TrySendError};
 use tracing::Event;
 
 use super::event::{CondensedEvent, EventHydrator};
 use super::event_buffer::EventBuffer;
+use super::render::render_segments;
 use super::segment::CompressedSegments;
 use super::RingBufferConfig;
 
@@ -26,11 +33,14 @@ struct Metrics {
     bytes_live: u64,
     oldest_timestamp_nanos: u128,
 
+    // Shared with the write side, which increments it when the channel is full.
+    events_dropped_total: Arc<AtomicU64>,
+
     last_publish: Instant,
 }
 
 impl Metrics {
-    fn new() -> Self {
+    fn new(events_dropped_total: Arc<AtomicU64>) -> Self {
         Self {
             events_total: 0,
             events_live: 0,
@@ -39,6 +49,7 @@ impl Metrics {
             compressed_bytes_live: 0,
             bytes_live: 0,
             oldest_timestamp_nanos: 0,
+            events_dropped_total,
             last_publish: Instant::now(),
         }
     }
@@ -51,6 +62,7 @@ impl Metrics {
         };
         gauge!("crb_events_total").set(self.events_total as f64);
         gauge!("crb_events_live").set(self.events_live as f64);
+        gauge!("crb_events_dropped_total").set(self.events_dropped_total.load(Relaxed) as f64);
         gauge!("crb_segments_live").set(self.segments_live as f64);
         gauge!("crb_segments_dropped_total").set(self.segments_dropped_total as f64);
         gauge!("crb_compressed_bytes_live").set(self.compressed_bytes_live as f64);
@@ -75,13 +87,13 @@ pub struct ProcessorState {
 }
 
 impl ProcessorState {
-    pub fn new(config: RingBufferConfig) -> Self {
+    pub fn new(config: RingBufferConfig, events_dropped_total: Arc<AtomicU64>) -> Self {
         let event_buffer = EventBuffer::from_compression_level(config.compression_level);
         Self {
             config,
             compressed_segments: CompressedSegments::default(),
             event_buffer,
-            metrics: Metrics::new(),
+            metrics: Metrics::new(events_dropped_total),
         }
     }
 
@@ -111,13 +123,39 @@ impl ProcessorState {
         // Ensure that we're under our configured size limits by potentially dropping old segments.
         self.ensure_size_limits()?;
 
+        self.update_size_metrics();
+
+        Ok(())
+    }
+
+    /// Renders every event currently held, oldest first, as newline-delimited text.
+    ///
+    /// Any events still sitting in the event buffer are flushed into a segment first, so that the rendered output
+    /// includes the most recent events rather than stopping at the last segment boundary. That produces a
+    /// smaller-than-usual final segment, trading a little compression ratio for not needing a second decode path for
+    /// un-flushed columnar data.
+    pub fn render_captured_events(&mut self) -> Vec<u8> {
+        if self.event_buffer.event_count() > 0 {
+            match self.event_buffer.flush() {
+                Ok(segment) => self.compressed_segments.add_segment(segment),
+                Err(e) => eprintln!(
+                    "Failed to flush pending events while capturing compressed ring buffer contents: {}",
+                    e
+                ),
+            }
+
+            self.update_size_metrics();
+        }
+
+        render_segments(&self.compressed_segments)
+    }
+
+    fn update_size_metrics(&mut self) {
         self.metrics.events_live = (self.compressed_segments.event_count() + self.event_buffer.event_count()) as u64;
         self.metrics.segments_live = self.compressed_segments.segment_count() as u64;
         self.metrics.segments_dropped_total = self.compressed_segments.segments_dropped_total();
         self.metrics.compressed_bytes_live = self.compressed_segments.size_bytes() as u64;
         self.metrics.bytes_live = self.total_size_bytes() as u64;
-
-        Ok(())
     }
 
     fn ensure_size_limits(&mut self) -> Result<(), GenericError> {
@@ -139,9 +177,47 @@ impl ProcessorState {
     }
 }
 
+/// A request for the processor to render everything it currently holds.
+struct CaptureRequest {
+    responder: std_mpsc::Sender<Vec<u8>>,
+}
+
+/// A handle for reading back the log events currently held by the ring buffer.
+///
+/// The handle is cheap to clone and can be used from any thread. Captures are served by the processor thread, which
+/// owns all of the stored data, so taking a capture never contends with the write path.
+#[derive(Clone)]
+pub struct LogCaptureHandle {
+    requests_tx: std_mpsc::Sender<CaptureRequest>,
+}
+
+impl LogCaptureHandle {
+    /// Renders every log event currently held by the ring buffer, oldest first, as newline-delimited text.
+    ///
+    /// This blocks the calling thread. The processor serves capture requests in between the events it is already
+    /// processing, so a capture can take up to roughly one second to start being served even when the ring buffer is
+    /// idle. Callers should budget for that on top of the time taken to decompress and render the stored segments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the processor thread is no longer running, or if it did not respond within `timeout`.
+    pub fn capture_with_timeout(&self, timeout: Duration) -> Result<Vec<u8>, GenericError> {
+        let (responder, responses_rx) = std_mpsc::channel();
+
+        self.requests_tx
+            .send(CaptureRequest { responder })
+            .map_err(|_| generic_error!("Compressed ring buffer processor is no longer running."))?;
+
+        responses_rx
+            .recv_timeout(timeout)
+            .map_err(|e| generic_error!("Failed to capture stored log events: {}", e))
+    }
+}
+
 /// Shared state for the write side of the ring buffer.
 pub struct WriterState {
     events_tx: mpsc::blocking::Sender<CondensedEvent>,
+    events_dropped_total: Arc<AtomicU64>,
     events_tx_closed: AtomicBool,
 }
 
@@ -151,12 +227,21 @@ impl WriterState {
             static VALUE_BUF: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
         }
 
-        match self.events_tx.send_ref() {
+        match self.events_tx.try_send_ref() {
             Ok(mut slot) => {
                 with_scratch_buf(&VALUE_BUF, |buf| EventHydrator::hydrate(&mut slot, buf, event));
             }
+
+            // The channel is full because the processor has fallen behind, usually because it's compressing a
+            // segment. Dropping the event is deliberate: this runs inline on whichever thread emitted the log, so
+            // waiting for capacity would push compression latency directly into the application's own work.
+            Err(TrySendError::Full(_)) => {
+                self.events_dropped_total.fetch_add(1, Relaxed);
+            }
+
+            // The processor thread is gone, so nothing more will ever be captured. We only want to report this once,
+            // since otherwise we'd just end up spamming stderr on every subsequent event.
             Err(_) => {
-                // We only want to log about this once, since otherwise we'd just end up spamming stdout.
                 if !self.events_tx_closed.swap(true, AcqRel) {
                     eprintln!("Failed to send event to background thread for compressed ring buffer. Debug logging will not be present.");
                 }
@@ -165,20 +250,27 @@ impl WriterState {
     }
 }
 
-pub fn create_and_spawn_processor(config: RingBufferConfig) -> WriterState {
+pub fn create_and_spawn_processor(config: RingBufferConfig) -> (WriterState, LogCaptureHandle) {
     let (events_tx, events_rx) = mpsc::blocking::channel(1024);
+    let (requests_tx, requests_rx) = std_mpsc::channel();
+    let events_dropped_total = Arc::new(AtomicU64::new(0));
+
     let writer_state = WriterState {
         events_tx,
+        events_dropped_total: Arc::clone(&events_dropped_total),
         events_tx_closed: AtomicBool::new(false),
     };
 
-    let processor_state = ProcessorState::new(config);
-    std::thread::spawn(move || run_processor(events_rx, processor_state));
+    let processor_state = ProcessorState::new(config, events_dropped_total);
+    std::thread::spawn(move || run_processor(events_rx, requests_rx, processor_state));
 
-    writer_state
+    (writer_state, LogCaptureHandle { requests_tx })
 }
 
-fn run_processor(events_rx: mpsc::blocking::Receiver<CondensedEvent>, mut processor_state: ProcessorState) {
+fn run_processor(
+    events_rx: mpsc::blocking::Receiver<CondensedEvent>, requests_rx: std_mpsc::Receiver<CaptureRequest>,
+    mut processor_state: ProcessorState,
+) {
     use thingbuf::mpsc::errors::RecvTimeoutError;
 
     loop {
@@ -190,6 +282,16 @@ fn run_processor(events_rx: mpsc::blocking::Receiver<CondensedEvent>, mut proces
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Closed) | Err(_) => break,
+        }
+
+        // Serve any pending capture requests. These are polled here rather than waited on, so that receiving events
+        // stays the priority: when no events are arriving, a request waits at most `METRICS_PUBLISH_INTERVAL` for the
+        // receive above to time out.
+        while let Ok(request) = requests_rx.try_recv() {
+            let rendered = processor_state.render_captured_events();
+
+            // A failed send just means the requester gave up waiting, which is not our problem to report.
+            let _ = request.responder.send(rendered);
         }
 
         processor_state.metrics.publish_if_elapsed();

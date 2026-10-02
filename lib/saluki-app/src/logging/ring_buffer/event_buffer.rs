@@ -86,12 +86,18 @@ impl EventBuffer {
         }
     }
 
+    /// Estimates the size of this buffer's serialized payload, in bytes, before compression.
+    ///
+    /// The byte-based columns (timestamps, message variables, field keys and values) are already in their serialized
+    /// form, so their lengths are exact. The RLE-encoded callsite index column compresses dramatically -- the
+    /// serialized RLE is typically a small fraction of the element count -- so it is estimated at ~1 byte per
+    /// element as a rough upper bound, since most runs are longer than 1.
+    ///
+    /// This is a serialized-size estimate, *not* a measure of heap residency: it excludes the string intern and
+    /// callsite tables, the persistent pattern clustering state, the remaining RLE columns, and spare capacity in
+    /// every column vector. Callers using this to enforce a memory budget should read the "Memory management"
+    /// section of [`CompressedRingBuffer`] first.
     pub fn size_bytes(&self) -> usize {
-        // Estimate the serialized payload size (pre-compression). The byte-based columns
-        // (timestamps, messages, fields) are already in their serialized form. The RLE-encoded
-        // callsite index column compresses dramatically -- the serialized RLE is typically a small
-        // fraction of the element count. We estimate ~1 byte per element as a rough upper bound,
-        // since most runs are longer than 1.
         self.col_timestamps.len()
             + self.col_msg_variables.len()
             + self.col_field_key_indices.len()
