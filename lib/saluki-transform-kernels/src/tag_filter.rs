@@ -15,7 +15,7 @@
 use std::collections::hash_map::Entry;
 
 use datadog_agent_tag_normalization::{can_have_value, rule_key, tag_key, TagBuf};
-use saluki_common::collections::{FastHashMap, FastHashSet};
+use saluki_common::collections::{find_matching_prefix, FastHashMap, FastHashSet};
 use saluki_core::data_model::{
     event::metric::{context::TagSetMutViewState, Metric, MetricValues},
     tags::{BorrowedTag, Tag},
@@ -124,13 +124,7 @@ impl CompiledValuePrefixFilters {
     }
 
     fn get(&self, metric_name: &str) -> Option<&CompiledValuePrefixFilter> {
-        let idx = self
-            .0
-            .partition_point(|filter| filter.metric_prefix.as_str() <= metric_name);
-        let candidate = idx.checked_sub(1).and_then(|i| self.0.get(i))?;
-        metric_name
-            .starts_with(candidate.metric_prefix.as_str())
-            .then_some(candidate)
+        find_matching_prefix(&self.0, metric_name, |filter| filter.metric_prefix.as_str())
     }
 
     /// Returns the total number of compiled tag value allowlist rules.
