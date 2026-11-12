@@ -285,16 +285,16 @@ async fn stream_handlers_are_the_listeners_own_children() {
         .await
         .expect("client should connect");
 
-    // Each connection adds two processes. One is the handler, below the listener. The other is the stream reader
-    // that the handler starts below itself.
-    control.supervisor().wait_for_running_descendants(baseline + 2).await;
+    // Each connection adds one process: the handler, below the listener. It reads and decodes the stream itself.
+    control.supervisor().wait_for_running_descendants(baseline + 1).await;
     let root = control.supervisor().tree_handle().snapshot().root;
     let listener_node = find_node(&root, "listener_tcp").expect("the listener is running");
     let handler_node = find_node(listener_node, "conn_tcp")
         .expect("the handler should hang beneath the listener that accepted its connection");
-    assert!(
-        find_node(handler_node, "stream_reader").is_some(),
-        "the stream reader should hang beneath the handler that started it"
+    assert_eq!(
+        running_beneath(handler_node),
+        0,
+        "the handler should run no children of its own"
     );
 
     control
@@ -391,19 +391,15 @@ const ALREADY_LEASED: &str = "already leased";
 
 #[cfg(unix)]
 #[tokio::test]
-async fn zero_io_buffer_capacity_fails_to_start_without_listeners() {
-    // Without listeners, no listener reserves a buffer, so the reservation check alone would accept a capacity of
-    // zero, and the datagram queue can't be created with no capacity.
+async fn zero_io_buffer_capacity_without_listeners_always_starts() {
+    // Without listeners, no listener implicitly reserves a buffer, so make sure we always configure ourselves
+    // to allow for at least one buffer as part of resolving the effective maximum I/O buffer count.
     let mut config = listenerless_config(ListenerRequirement::Optional);
     config.buffer_count = 0;
     config.buffer_count_max = 0;
 
     let result = drive_source(ResourceRegistry::new(), config).await;
-    assert_fails_to_start(
-        result,
-        ListenerRequirement::Optional,
-        "maximum I/O buffer count must be greater than zero",
-    );
+    assert_runs_idle(result, ListenerRequirement::Optional).await;
 }
 
 #[cfg(unix)]

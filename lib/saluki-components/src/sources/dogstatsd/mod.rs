@@ -19,9 +19,12 @@ use std::{
 use async_trait::async_trait;
 use bytes::{Buf, BufMut};
 use bytesize::ByteSize;
-use saluki_common::sync::{
-    shutdown::{ShutdownCoordinator, ShutdownHandle},
-    work_queue::{self, WorkQueueReceiver, WorkQueueSender},
+use saluki_common::{
+    sync::{
+        shutdown::ShutdownHandle,
+        work_queue::{self, WorkQueueReceiver, WorkQueueSender},
+    },
+    time::get_unix_timestamp,
 };
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder, MemoryLimiter, UsageExpr},
@@ -59,8 +62,7 @@ use snafu::Snafu;
 use stringtheory::MetaString;
 use tokio::{
     pin, select,
-    sync::{mpsc, oneshot},
-    time::{interval, MissedTickBehavior},
+    time::{interval, Interval, MissedTickBehavior},
 };
 use tracing::{debug, error, info, trace, warn};
 
@@ -616,8 +618,10 @@ impl DogStatsDConfiguration {
     /// The pool can never hold fewer buffers than the configured baseline, so a `dogstatsd_buffer_count_max` below
     /// `dogstatsd_buffer_count` (including a legacy config that only raised `dogstatsd_buffer_count`) is treated as
     /// equal to the baseline rather than reducing capacity.
+    ///
+    /// This method always returns a value of at least one.
     fn effective_max_buffer_count(&self) -> usize {
-        self.buffer_count_max.max(self.buffer_count)
+        self.buffer_count_max.max(self.buffer_count).max(1)
     }
 
     fn decoder_worker_count(&self) -> NonZeroUsize {
@@ -725,7 +729,7 @@ impl DogStatsDConfiguration {
             return Err(error);
         }
 
-        error!(error = %error, "Can't create DogStatsD {}.", listeners);
+        error!(%error, "Can't create DogStatsD {}.", listeners);
         Ok(())
     }
 
@@ -792,13 +796,6 @@ impl SourceBuilder for DogStatsDConfiguration {
         // deadlocking any of the others. Multi-socket connectionless listeners require one buffer per yielded socket.
         let min_buffers: usize = listeners.iter().map(|listener| listener.min_buffer_reservation()).sum();
         let max_buffers = self.effective_max_buffer_count();
-        // Without listeners, `min_buffers` is zero, so the check below can't catch a capacity of zero. The datagram
-        // queue needs room for at least one buffer either way.
-        if max_buffers == 0 {
-            return Err(generic_error!(
-                "The maximum I/O buffer count must be greater than zero."
-            ));
-        }
         if max_buffers < min_buffers {
             return Err(generic_error!(
                 "The maximum I/O buffer count ({}) must be at least {} to service all configured listeners.",
@@ -807,8 +804,6 @@ impl SourceBuilder for DogStatsDConfiguration {
             ));
         }
 
-        // Single CapturedTaggerHandle is cloned to both the resolver (reader of the captured store) and the replay
-        // control surface (writer). Both sides reference the same atomic slot.
         let captured_tagger = CapturedTaggerHandle::new();
 
         let maybe_origin_tags_resolver = self.workload_provider.clone().map(|provider| {
@@ -930,28 +925,137 @@ pub struct DogStatsD {
     packet_forwarder_target: Option<PacketForwarderTarget>,
 }
 
-struct ListenerContext {
-    listener: ResourceLease<Listener>,
-    datagram_sender: WorkQueueSender<QueuedDatagram>,
-    io_buffer_pool: ElasticObjectPool<BytesBuffer>,
-    origin_telemetry_enabled: bool,
-    eol_required: EolRequired,
-    decoder_context: DecoderContext,
-    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
-    packet_forwarder: Option<PacketForwarder>,
+/// How a listener's sockets deliver data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Transport {
+    /// Each read is a whole datagram. Datagrams are decoded on the shared decoder pool.
+    Datagram,
+
+    /// Reads are chunks of an ordered stream. Each connection is decoded inline, by its own handler.
+    Stream,
 }
 
-#[derive(Clone)]
-struct HandlerContext {
+impl Transport {
+    fn is_eof(self, bytes_read: usize) -> bool {
+        match self {
+            Self::Datagram => true,
+            Self::Stream => bytes_read == 0,
+        }
+    }
+}
+
+/// What a listener counts as one received packet.
+///
+/// While a capture is ongoing, a listener that captures traffic writes one capture record per non-empty packet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PacketUnit {
+    /// One read: a datagram.
+    Read,
+
+    /// One length-prefixed outer frame.
+    OuterFrame,
+
+    /// One message.
+    Message,
+}
+
+/// State shared by every stream of one listener, and by the datagrams queued from them.
+struct ListenerState {
     listen_addr: ListenAddress,
-    eol_required: bool,
-    io_buffer_pool: ElasticObjectPool<BytesBuffer>,
-    datagram_sender: WorkQueueSender<QueuedDatagram>,
-    datagram_context: Option<Arc<DatagramSocketContext>>,
+    transport: Transport,
+    framer: DsdFramer,
+    packet_unit: PacketUnit,
+    /// Whether traffic capture covers this listener. Only local transports are captured.
+    capture_enabled: bool,
     metrics: Metrics,
+    packet_forwarder: Option<PacketForwarder>,
+    io_buffer_pool: ElasticObjectPool<BytesBuffer>,
     decoder_context: DecoderContext,
     workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
-    packet_forwarder: Option<PacketForwarder>,
+}
+
+impl ListenerState {
+    fn new(
+        listen_addr: ListenAddress, eol_required: bool, metrics: Metrics, packet_forwarder: Option<PacketForwarder>,
+        io_buffer_pool: ElasticObjectPool<BytesBuffer>, decoder_context: DecoderContext,
+        workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
+    ) -> Self {
+        let (transport, packet_unit, capture_enabled) = match &listen_addr {
+            ListenAddress::Udp(_) => (Transport::Datagram, PacketUnit::Read, false),
+            ListenAddress::Unixgram(_) => (Transport::Datagram, PacketUnit::Read, true),
+            ListenAddress::Tcp(_) => (Transport::Stream, PacketUnit::OuterFrame, false),
+            ListenAddress::Unix(_) => (Transport::Stream, PacketUnit::OuterFrame, true),
+            ListenAddress::NamedPipe { .. } => (Transport::Stream, PacketUnit::Message, true),
+        };
+
+        Self {
+            framer: get_framer(&listen_addr, eol_required),
+            listen_addr,
+            transport,
+            packet_unit,
+            capture_enabled,
+            metrics,
+            packet_forwarder,
+            io_buffer_pool,
+            decoder_context,
+            workload_provider,
+        }
+    }
+
+    /// Returns fresh decode state for one connection, or for one datagram.
+    fn decode_context(&self) -> BufferDecodeContext<'_> {
+        BufferDecodeContext {
+            listener: self,
+            last_pid: None,
+        }
+    }
+
+    /// Waits for memory capacity, and returns the buffer for the next read.
+    ///
+    /// A retained buffer, holding a partial frame, is collapsed and reused. Otherwise, a buffer comes from the pool.
+    async fn next_buffer(&self, memory_limiter: &MemoryLimiter, retained: Option<BytesBuffer>) -> BytesBuffer {
+        memory_limiter.wait_for_capacity().await;
+
+        match retained {
+            Some(mut buffer) => {
+                buffer.collapse();
+                buffer
+            }
+            None => acquire_io_buffer(&self.io_buffer_pool).await,
+        }
+    }
+
+    /// Reads from `stream` into `buffer`.
+    ///
+    /// The sender's origin is pinned at read time, since its PID may be reused before the read is decoded.
+    ///
+    /// This is cancel-safe: the caller owns `buffer`, and no bytes are lost if the future is dropped.
+    async fn receive(&self, stream: &mut Stream, buffer: &mut BytesBuffer) -> io::Result<Received> {
+        let (bytes_read, peer_addr) = stream.receive(buffer).await?;
+        let process_origin =
+            resolve_process_origin(&self.decoder_context, self.workload_provider.as_deref(), &peer_addr);
+        Ok(Received {
+            bytes_read,
+            peer_addr,
+            process_origin,
+        })
+    }
+
+    /// Records a failed read, and returns whether the stream it came from should keep reading.
+    fn receive_failed(&self, error: &io::Error) -> DecodeOutcome {
+        let listen_addr = &self.listen_addr;
+        self.metrics.packet_receive_failure().increment(1);
+        match self.transport {
+            Transport::Datagram => {
+                warn!(%listen_addr, %error, "I/O error while reading datagram. Continuing listener.");
+                DecodeOutcome::Continue
+            }
+            Transport::Stream => {
+                warn!(%listen_addr, %error, "I/O error while reading stream. Stopping stream.");
+                DecodeOutcome::Stop
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -967,16 +1071,18 @@ struct DecoderContext {
     traffic_capture: TrafficCapture,
 }
 
-struct DatagramSocketContext {
-    listen_addr: ListenAddress,
-    eol_required: bool,
-    metrics: Metrics,
-    packet_forwarder: Option<PacketForwarder>,
+/// One read from a socket: how many bytes landed at the end of the buffer, and who sent them.
+struct Received {
+    bytes_read: usize,
+    peer_addr: ConnectionAddress,
+    process_origin: Option<ProcessOrigin>,
 }
 
+/// A datagram waiting for the decoder pool.
 struct QueuedDatagram {
-    result: io::Result<ReceivedBuffer>,
-    socket_context: Arc<DatagramSocketContext>,
+    listener: Arc<ListenerState>,
+    buffer: BytesBuffer,
+    received: Received,
 }
 
 struct DogStatsDDecoder {
@@ -985,52 +1091,101 @@ struct DogStatsDDecoder {
     event_buffer: EventBufferManager<DEFAULT_EVENTS_BUFFER_CAPACITY>,
 }
 
-#[derive(Clone, Copy)]
-enum BufferDecodeMode {
-    Connectionless,
-    Connected,
-}
-
-impl BufferDecodeMode {
-    fn is_eof(self, bytes_read: usize) -> bool {
-        match self {
-            Self::Connectionless => true,
-            Self::Connected => bytes_read == 0,
-        }
-    }
-
-    fn should_stop_on_eof(self, eof: bool) -> bool {
-        matches!(self, Self::Connected) && eof
-    }
-
-    fn should_stop_on_framing_error(self) -> bool {
-        matches!(self, Self::Connected)
-    }
-}
-
+/// Decode state of one connection, or of one datagram.
 struct BufferDecodeContext<'a> {
-    listen_addr: &'a ListenAddress,
-    metrics: &'a Metrics,
-    packet_forwarder: Option<&'a PacketForwarder>,
-    mode: BufferDecodeMode,
-    framer: DsdFramer,
+    listener: &'a ListenerState,
 
     /// The last PID seen on this connection, so that captured frames keep it on reads that carry no credentials.
     last_pid: Option<i32>,
 }
 
 impl<'a> BufferDecodeContext<'a> {
-    fn new(
-        listen_addr: &'a ListenAddress, eol_required: bool, metrics: &'a Metrics,
-        packet_forwarder: Option<&'a PacketForwarder>, mode: BufferDecodeMode,
-    ) -> Self {
-        Self {
-            listen_addr,
+    /// Records the bytes of `received`, and returns the tracker for the packets it holds.
+    fn begin_read<'r>(&mut self, received: &'r Received) -> ReadPackets<'r>
+    where
+        'a: 'r,
+    {
+        let ListenerState {
+            packet_unit,
+            capture_enabled,
             metrics,
-            packet_forwarder,
-            mode,
-            framer: get_framer(listen_addr, eol_required),
-            last_pid: None,
+            decoder_context,
+            ..
+        } = self.listener;
+        let Received {
+            bytes_read,
+            peer_addr,
+            process_origin,
+        } = received;
+
+        metrics.bytes_received().increment(*bytes_read as u64);
+        metrics.bytes_received_size().record(*bytes_read as f64);
+
+        let capture = if *capture_enabled {
+            if let Some(process_id) = process_id_from_peer_addr(peer_addr) {
+                self.last_pid = Some(process_id);
+            }
+            Some(ReadCapture {
+                traffic_capture: &decoder_context.traffic_capture,
+                process_id: self.last_pid,
+                process_origin: process_origin.as_ref(),
+            })
+        } else {
+            None
+        };
+
+        ReadPackets {
+            packet_unit: *packet_unit,
+            metrics,
+            origin_detection_error: origin_detection_error_for_telemetry(
+                decoder_context.origin_detection_enabled,
+                *bytes_read,
+                peer_addr,
+            ),
+            capture,
+        }
+    }
+}
+
+/// Counts the packets of one read, and captures each non-empty one while a capture is ongoing.
+struct ReadPackets<'a> {
+    packet_unit: PacketUnit,
+    metrics: &'a Metrics,
+
+    /// Set when the credentials of this read came back but couldn't identify the sender.
+    origin_detection_error: Option<ProcessCredentialsError>,
+
+    /// Set on a listener that captures traffic.
+    capture: Option<ReadCapture<'a>>,
+}
+
+struct ReadCapture<'a> {
+    traffic_capture: &'a TrafficCapture,
+    process_id: Option<i32>,
+    process_origin: Option<&'a ProcessOrigin>,
+}
+
+impl ReadPackets<'_> {
+    /// Notes a `unit` found in this read. It's a packet only if it's the packet unit of the listener.
+    fn observe(&self, unit: PacketUnit, payload: &[u8]) {
+        if unit != self.packet_unit {
+            return;
+        }
+
+        self.metrics.packet_receive_success().increment(1);
+        if let Some(error) = self.origin_detection_error {
+            // Every packet from a sender that origin detection couldn't identify is one origin detection error.
+            if let Some(error_counter) = self.metrics.origin_detection_errors(error) {
+                error_counter.increment(1);
+            }
+        }
+
+        // A capture can start or stop at any point in a read, so each packet checks for one.
+        if let Some(capture) = &self.capture {
+            if !payload.is_empty() && capture.traffic_capture.is_ongoing() {
+                let record = build_capture_record(capture.process_id, capture.process_origin, payload);
+                let _ = capture.traffic_capture.enqueue(record);
+            }
         }
     }
 }
@@ -1049,30 +1204,20 @@ impl Source for DogStatsD {
 
         let mut health = context.take_health_handle();
 
-        // This source spawns everything below as its own children. Thus, the source does not finish until they finish.
-        // When the body of the source returns, the children receive the shutdown signal.
-        //
-        // Brutal: the shrinker loops forever with no terminal condition of its own, so waiting for it would hold
-        // every shutdown open until its timeout expired.
+        // Ensure our I/O buffer pool handles any necessary upkeep in the background.
         runtime::worker("io_buffer_pool_shrinker", self.io_buffer_pool_shrinker)
             .with_shutdown_strategy(ShutdownStrategy::Brutal)
             .spawn();
 
-        // Each decoder gets its own queue. Sharing one receiver between decoders serializes decoding: handing the
-        // receiver to the next decoder puts it behind the previous decoder's decode work on the same runtime thread.
+        // Create a bounded "work queue" for our decoders aligned to the configured number of decoder tasks.
         let (datagram_sender, datagram_receivers) =
             work_queue::bounded(self.decoder_worker_count, self.io_buffer_queue_capacity);
         let decoder_context = self.decoder_context;
 
-        // Decoders must drain their queue to completion, so they deliberately ignore the shutdown signal and stop only
-        // once their queue closes -- which happens when every listener and stream handler has dropped its datagram
-        // sender. This makes shutdown lossless. The listeners stop when the body of this source returns. The decoders
-        // can see the close only after the listeners and their stream handlers stop. Then the decoders drain the
-        // datagrams that remain.
-        //
-        // When dispatch is backpressured, the drain can take longer than five seconds, the default timeout of a
-        // closure-based child. Thus, the decoders have no timeout of their own, and are halted with the source if the
-        // component's shutdown timeout expires.
+        // Decoders are spawned with an infinite shutdown timeout as we expect them to drain their work queues until
+        // closed, which only occurs once every listener and stream handler has shutdown and no more work queue senders
+        // exist. This ensures we don't lose any in-flight datagrams due simply to out-of-order shutdowns between the
+        // various subtasks.
         for (worker_id, datagram_receiver) in datagram_receivers.into_iter().enumerate() {
             let decoder_source_context = context.clone();
             let decoder_context = decoder_context.clone();
@@ -1085,8 +1230,14 @@ impl Source for DogStatsD {
             .spawn();
         }
 
-        // One packet forwarder serves every listener. Its forwarding loop stops once every listener, stream handler, and
-        // decoder has dropped its handle, after sending whatever is still queued.
+        // Spawn our packet forwarder if configured.
+        //
+        // The packet forwarder is shared across all listeners, and is spawned similarly to the decoder tasks: it
+        // has an infinite shutdown timeout and uses the closing of its input channel as a signal to stop, ensuring
+        // that all packets are drained and forwarded before completing.
+        //
+        // TODO: Transpose this so that we simply create our worker to be spawned if packet forwarding is configured. The
+        // current arrangement is a bit nested/sprawling, and, I think, needlessly so.
         let packet_forwarder = self
             .packet_forwarder_target
             .as_ref()
@@ -1095,8 +1246,9 @@ impl Source for DogStatsD {
             packet_forwarder.spawn();
         }
 
-        // For each listener, spawn a dedicated task to run it. There may be none, when no listener could be created and
-        // the listener requirement is `Optional`. The source then only waits for shutdown.
+        // Spawn all configured listeners.
+        //
+        // In some cases, such as `dogstatsd_require_listener: false`, there may be no listeners that are spawned.
         for listener in self.listeners {
             let task_name = format!("listener_{}", listener.listen_address().listener_type());
             let listener_source_context = context.clone();
@@ -1107,24 +1259,29 @@ impl Source for DogStatsD {
             // already be scoped properly, otherwise all we can do here at present is either have a relative name, like
             // `uds-stream`, or try and hardcode the full component name, which we will inevitably forget to update if
             // we tweak the topology configuration, etc.
-            let listener_context = ListenerContext {
-                listener,
-                datagram_sender: datagram_sender.clone(),
-                io_buffer_pool: self.io_buffer_pool.clone(),
-                origin_telemetry_enabled: self.origin_telemetry_enabled,
-                eol_required: self.eol_required,
-                decoder_context: decoder_context.clone(),
-                workload_provider: self.workload_provider.clone(),
-                packet_forwarder: packet_forwarder.clone(),
-            };
+            let listen_addr = listener.listen_address().clone();
+            let metrics = build_metrics(&listen_addr, context.component_context(), self.origin_telemetry_enabled);
+            let listener_state = Arc::new(ListenerState::new(
+                listen_addr.clone(),
+                self.eol_required.for_listener(&listen_addr),
+                metrics,
+                packet_forwarder.clone(),
+                self.io_buffer_pool.clone(),
+                decoder_context.clone(),
+                self.workload_provider.clone(),
+            ));
+            let datagram_sender = datagram_sender.clone();
 
-            // An accept loop has no terminal condition of its own, so the listener needs the shutdown signal. It has no
-            // shutdown timeout of its own: the topology shutdown timeout applies to the source and everything it spawned.
-            //
-            // Each listener is needed. A fatal accept error stops a listener without a request to stop. Then the source
-            // has nothing to listen on, so the listener stops the source. The source does not continue to run.
+            // Listeners act as the entrypoint to the component, and have no terminal condition of their own, so they
+            // have to respond to the shutdown signal, unlike decoders and other ancillary workers.
             runtime::worker_with_shutdown(task_name, move |process_shutdown| {
-                process_listener(listener_source_context, listener_context, process_shutdown)
+                process_listener(
+                    listener_source_context,
+                    listener,
+                    listener_state,
+                    datagram_sender,
+                    process_shutdown,
+                )
             })
             .with_shutdown_timeout(Duration::MAX)
             .needed()
@@ -1173,45 +1330,13 @@ fn build_io_buffer_pool(
     })
 }
 
-fn is_connectionless_listen_address(listen_addr: &ListenAddress) -> bool {
-    match listen_addr {
-        ListenAddress::Udp(_) => true,
-        #[cfg(unix)]
-        ListenAddress::Unixgram(_) => true,
-        _ => false,
-    }
-}
-
 async fn process_listener(
-    source_context: SourceContext, listener_context: ListenerContext, process_shutdown: ShutdownHandle,
+    source_context: SourceContext, mut listener: ResourceLease<Listener>, listener_state: Arc<ListenerState>,
+    datagram_sender: WorkQueueSender<QueuedDatagram>, process_shutdown: ShutdownHandle,
 ) {
-    let ListenerContext {
-        mut listener,
-        datagram_sender,
-        io_buffer_pool,
-        origin_telemetry_enabled,
-        eol_required,
-        decoder_context,
-        workload_provider,
-        packet_forwarder,
-    } = listener_context;
-
     pin!(process_shutdown);
 
-    let listen_addr = listener.listen_address().clone();
-    let metrics = build_metrics(
-        &listen_addr,
-        source_context.component_context(),
-        origin_telemetry_enabled,
-    );
-    let datagram_context = is_connectionless_listen_address(&listen_addr).then(|| {
-        Arc::new(DatagramSocketContext {
-            listen_addr: listen_addr.clone(),
-            eol_required: eol_required.for_listener(&listen_addr),
-            metrics: metrics.clone(),
-            packet_forwarder: packet_forwarder.clone(),
-        })
-    });
+    let listen_addr = &listener_state.listen_addr;
 
     info!(%listen_addr, "DogStatsD listener started.");
 
@@ -1227,26 +1352,16 @@ async fn process_listener(
                 Ok(stream) => {
                     debug!(%listen_addr, "Spawning new stream handler.");
 
-                    let handler_context = HandlerContext {
-                        listen_addr: listen_addr.clone(),
-                        eol_required: eol_required.for_listener(&listen_addr),
-                        io_buffer_pool: io_buffer_pool.clone(),
-                        datagram_sender: datagram_sender.clone(),
-                        datagram_context: datagram_context.clone(),
-                        metrics: metrics.clone(),
-                        decoder_context: decoder_context.clone(),
-                        workload_provider: workload_provider.clone(),
-                        packet_forwarder: packet_forwarder.clone(),
-                    };
-
                     let task_name = format!("conn_{}", listen_addr.listener_type());
 
                     // Each handler is a child of the listener. Thus, the listener does not finish until its stream
                     // handlers finish. The handlers receive the shutdown signal when the listener no longer accepts
                     // connections.
                     let handler_source_context = source_context.clone();
+                    let handler_state = Arc::clone(&listener_state);
+                    let handler_datagram_sender = datagram_sender.clone();
                     runtime::worker_with_shutdown(task_name, move |shutdown| {
-                        process_stream(stream, handler_source_context, handler_context, shutdown)
+                        process_stream(stream, handler_source_context, handler_state, handler_datagram_sender, shutdown)
                     })
                     .spawn();
                 }
@@ -1262,13 +1377,14 @@ async fn process_listener(
 }
 
 async fn process_stream(
-    stream: Stream, source_context: SourceContext, handler_context: HandlerContext, shutdown_handle: ShutdownHandle,
+    stream: Stream, source_context: SourceContext, listener_state: Arc<ListenerState>,
+    datagram_sender: WorkQueueSender<QueuedDatagram>, shutdown_handle: ShutdownHandle,
 ) {
     select! {
         _ = shutdown_handle => {
             debug!("Stream handler received shutdown signal.");
         },
-        _ = drive_stream(stream, source_context, handler_context) => {},
+        _ = drive_stream(stream, source_context, listener_state, datagram_sender) => {},
     }
 }
 
@@ -1285,219 +1401,35 @@ fn origin_detection_error_for_telemetry(
     }
 }
 
-struct ReceivedBuffer {
-    buffer: Option<BytesBuffer>,
-    bytes_read: usize,
-    peer_addr: ConnectionAddress,
-    process_origin: Option<ProcessOrigin>,
-    buffer_sender: Option<oneshot::Sender<BytesBuffer>>,
-}
-
-impl ReceivedBuffer {
-    fn with_return(
-        buffer: BytesBuffer, bytes_read: usize, peer_addr: ConnectionAddress, process_origin: Option<ProcessOrigin>,
-    ) -> (Self, oneshot::Receiver<BytesBuffer>) {
-        let (buffer_sender, returned_buffer) = oneshot::channel();
-        (
-            Self {
-                buffer: Some(buffer),
-                bytes_read,
-                peer_addr,
-                process_origin,
-                buffer_sender: Some(buffer_sender),
-            },
-            returned_buffer,
-        )
-    }
-
-    fn without_return(
-        buffer: BytesBuffer, bytes_read: usize, peer_addr: ConnectionAddress, process_origin: Option<ProcessOrigin>,
-    ) -> Self {
-        Self {
-            buffer: Some(buffer),
-            bytes_read,
-            peer_addr,
-            process_origin,
-            buffer_sender: None,
-        }
-    }
-
-    fn parts_mut(&mut self) -> (&mut BytesBuffer, usize, &ConnectionAddress, Option<&ProcessOrigin>) {
-        let Self {
-            buffer,
-            bytes_read,
-            peer_addr,
-            process_origin,
-            ..
-        } = self;
-        (
-            buffer.as_mut().expect("Received buffer already taken."),
-            *bytes_read,
-            peer_addr,
-            process_origin.as_ref(),
-        )
-    }
-
-    #[cfg(all(test, unix))]
-    fn buffer(&self) -> &BytesBuffer {
-        self.buffer.as_ref().expect("Received buffer already taken.")
-    }
-
-    #[cfg(all(test, unix))]
-    fn buffer_mut(&mut self) -> &mut BytesBuffer {
-        self.buffer.as_mut().expect("Received buffer already taken.")
-    }
-}
-
-impl Drop for ReceivedBuffer {
-    fn drop(&mut self) {
-        if let Some(sender) = self.buffer_sender.take() {
-            let buffer = self.buffer.take().expect("Received buffer already taken.");
-            let _ = sender.send(buffer);
-        }
-    }
-}
-
-struct BufferedStreamReader {
-    receiver: Option<mpsc::Receiver<io::Result<ReceivedBuffer>>>,
-
-    // Held but never fired explicitly, so that dropping this reader signals the worker to stop.
-    _shutdown_coordinator: ShutdownCoordinator,
-}
-
-impl BufferedStreamReader {
-    fn new(
-        stream: Stream, io_buffer_pool: ElasticObjectPool<BytesBuffer>, memory_limiter: MemoryLimiter,
-        origin_detection_enabled: bool, traffic_capture: TrafficCapture,
-        workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
-    ) -> Self {
-        debug_assert!(!stream.is_connectionless());
-        let (packets_tx, receiver) = mpsc::channel(1);
-        let (shutdown_coordinator, shutdown_handle) = ShutdownHandle::paired();
-
-        let reader = receive_connected_stream(
-            stream,
-            io_buffer_pool,
-            memory_limiter,
-            origin_detection_enabled,
-            traffic_capture,
-            workload_provider,
-            packets_tx,
-        );
-
-        runtime::worker("stream_reader", async move {
-            select! {
-                _ = shutdown_handle => debug!("Stream reader cancelled."),
-                _ = reader => {},
-            }
-        })
-        .spawn();
-
-        Self {
-            receiver: Some(receiver),
-            _shutdown_coordinator: shutdown_coordinator,
-        }
-    }
-
-    fn take_receiver(&mut self) -> mpsc::Receiver<io::Result<ReceivedBuffer>> {
-        self.receiver.take().expect("Buffered stream receiver already taken")
-    }
-}
-
-async fn receive_connected_stream(
-    mut stream: Stream, io_buffer_pool: ElasticObjectPool<BytesBuffer>, memory_limiter: MemoryLimiter,
-    origin_detection_enabled: bool, traffic_capture: TrafficCapture,
-    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
-    packets_tx: mpsc::Sender<io::Result<ReceivedBuffer>>,
+async fn drive_connectionless_stream(
+    mut stream: Stream, memory_limiter: MemoryLimiter, mut datagram_sender: WorkQueueSender<QueuedDatagram>,
+    listener_state: Arc<ListenerState>,
 ) {
-    debug!("Stream reader started.");
+    let listen_addr = &listener_state.listen_addr;
+    debug!(%listen_addr, "Datagram reader started.");
 
-    let mut retained_buffer: Option<BytesBuffer> = None;
     loop {
-        memory_limiter.wait_for_capacity().await;
-
-        let mut buffer = match retained_buffer.take() {
-            Some(mut buffer) => {
-                buffer.collapse();
-                buffer
-            }
-            None => acquire_io_buffer(&io_buffer_pool).await,
-        };
-        let (bytes_read, peer_addr) = match stream.receive(&mut buffer).await {
+        let mut buffer = listener_state.next_buffer(&memory_limiter, None).await;
+        let received = match listener_state.receive(&mut stream, &mut buffer).await {
             Ok(received) => received,
             Err(error) => {
-                let _ = packets_tx.send(Err(error)).await;
-                break;
+                listener_state.receive_failed(&error);
+                continue;
             }
-        };
-        let process_origin = resolve_process_origin_if_needed(
-            origin_detection_enabled,
-            &traffic_capture,
-            workload_provider.as_deref(),
-            &peer_addr,
-        );
-
-        let (received, returned_buffer) = ReceivedBuffer::with_return(buffer, bytes_read, peer_addr, process_origin);
-
-        if packets_tx.send(Ok(received)).await.is_err() {
-            debug!("Failed to enqueue DogStatsD packet for decoding: receiver dropped.");
-            break;
-        }
-
-        match returned_buffer.await {
-            Ok(buffer) if buffer.has_remaining() => retained_buffer = Some(buffer),
-            Ok(buffer) => drop(buffer),
-            Err(_) => break,
-        }
-    }
-
-    debug!("Stream reader stopped.");
-}
-
-async fn receive_connectionless_stream(
-    mut stream: Stream, io_buffer_pool: ElasticObjectPool<BytesBuffer>, memory_limiter: MemoryLimiter,
-    origin_detection_enabled: bool, traffic_capture: TrafficCapture,
-    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
-    mut datagram_sender: WorkQueueSender<QueuedDatagram>, socket_context: Arc<DatagramSocketContext>,
-) {
-    debug!(listen_addr = %socket_context.listen_addr, "Datagram reader started.");
-
-    loop {
-        memory_limiter.wait_for_capacity().await;
-
-        let mut buffer = acquire_io_buffer(&io_buffer_pool).await;
-        let result = match stream.receive(&mut buffer).await {
-            Ok((bytes_read, peer_addr)) => {
-                let process_origin = resolve_process_origin_if_needed(
-                    origin_detection_enabled,
-                    &traffic_capture,
-                    workload_provider.as_deref(),
-                    &peer_addr,
-                );
-                Ok(ReceivedBuffer::without_return(
-                    buffer,
-                    bytes_read,
-                    peer_addr,
-                    process_origin,
-                ))
-            }
-            Err(error) => Err(error),
         };
 
         let queued = QueuedDatagram {
-            result,
-            socket_context: socket_context.clone(),
+            listener: Arc::clone(&listener_state),
+            buffer,
+            received,
         };
         if datagram_sender.send(queued).await.is_err() {
-            debug!(
-                listen_addr = %socket_context.listen_addr,
-                "Failed to enqueue DogStatsD packet for decoding: receiver dropped."
-            );
+            debug!(%listen_addr, "Failed to enqueue DogStatsD packet for decoding: receiver dropped.");
             break;
         }
     }
 
-    debug!(listen_addr = %socket_context.listen_addr, "Datagram reader stopped.");
+    debug!(%listen_addr, "Datagram reader stopped.");
 }
 
 async fn acquire_io_buffer(io_buffer_pool: &ElasticObjectPool<BytesBuffer>) -> BytesBuffer {
@@ -1520,48 +1452,32 @@ impl DogStatsDDecoder {
         }
     }
 
-    async fn decode_buffer(
-        &mut self, context: &mut BufferDecodeContext<'_>, mut received: ReceivedBuffer,
+    /// Decodes every complete frame at the front of `io_buffer`, which ends with the bytes of `received`.
+    ///
+    /// Incomplete frames stay in `io_buffer`, so a stream can finish them with its next read.
+    async fn decode(
+        &mut self, context: &mut BufferDecodeContext<'_>, io_buffer: &mut BytesBuffer, received: &Received,
     ) -> DecodeOutcome {
-        let (buffer, bytes_read, peer_addr, process_origin) = received.parts_mut();
-        self.decode_buffer_contents(context, buffer, bytes_read, peer_addr, process_origin)
-            .await
-    }
+        let packets = context.begin_read(received);
+        let listener = context.listener;
+        let ListenerState {
+            listen_addr,
+            transport,
+            framer,
+            metrics,
+            ..
+        } = listener;
+        let Received {
+            bytes_read,
+            peer_addr,
+            process_origin,
+        } = received;
+        let bytes_read = *bytes_read;
+        let process_origin = process_origin.as_ref();
 
-    async fn decode_buffer_contents(
-        &mut self, context: &mut BufferDecodeContext<'_>, io_buffer: &mut BytesBuffer, bytes_read: usize,
-        peer_addr: &ConnectionAddress, process_origin: Option<&ProcessOrigin>,
-    ) -> DecodeOutcome {
-        let listen_addr = context.listen_addr;
-        let metrics = context.metrics;
-        let packet_forwarder = context.packet_forwarder;
-        let mode = context.mode;
+        packets.observe(PacketUnit::Read, received_payload(io_buffer, bytes_read));
 
-        let payload = received_payload(io_buffer, bytes_read);
-        let traffic_capture = &self.context.traffic_capture;
-        capture_unixgram_traffic(listen_addr, traffic_capture, peer_addr, process_origin, payload);
-
-        let capture_stream_frames = matches!(listen_addr, ListenAddress::Unix(_)) && traffic_capture.is_ongoing();
-        if capture_stream_frames {
-            if let Some(process_id) = process_id_from_peer_addr(peer_addr) {
-                context.last_pid = Some(process_id);
-            }
-        }
-
-        metrics.bytes_received().increment(bytes_read as u64);
-        metrics.bytes_received_size().record(bytes_read as f64);
-        let origin_detection_errors =
-            origin_detection_error_for_telemetry(self.context.origin_detection_enabled, bytes_read, peer_addr)
-                .and_then(|error| metrics.origin_detection_errors(error));
-
-        if matches!(mode, BufferDecodeMode::Connectionless) {
-            metrics.packet_receive_success().increment(1);
-            if let Some(origin_detection_errors) = origin_detection_errors {
-                origin_detection_errors.increment(1);
-            }
-        }
-
-        let eof = mode.is_eof(bytes_read);
+        let eof = transport.is_eof(bytes_read);
         trace!(
             buffer_len = io_buffer.remaining(),
             buffer_cap = io_buffer.remaining_mut(),
@@ -1579,37 +1495,16 @@ impl DogStatsDDecoder {
             return DecodeOutcome::Continue;
         }
 
-        let mut frames = context.framer.frames(io_buffer.cursor(), eof, capture_stream_frames);
+        let mut frames = framer.frames(io_buffer.cursor(), eof);
         loop {
-            let frame_result = frames.next();
-            let completed_outer_frames = frames.take_completed_outer_frames();
-            if completed_outer_frames > 0 {
-                metrics
-                    .packet_receive_success()
-                    .increment(completed_outer_frames as u64);
-                if let Some(origin_detection_errors) = origin_detection_errors {
-                    origin_detection_errors.increment(completed_outer_frames as u64);
-                }
-            }
-
-            match frame_result {
-                Some(Ok(Frame::Outer(payload))) => {
-                    let _ = self.context.traffic_capture.enqueue(build_capture_record(
-                        context.last_pid,
-                        process_origin,
-                        payload,
-                    ));
-                }
+            match frames.next() {
+                Some(Ok(Frame::Outer(payload))) => packets.observe(PacketUnit::OuterFrame, payload),
                 Some(Ok(Frame::Message(frame))) => {
-                    if matches!(listen_addr, ListenAddress::NamedPipe { .. }) {
-                        capture_named_pipe_frame(&self.context.traffic_capture, frame);
-                        metrics.packet_receive_success().increment(1);
-                    }
-                    self.decode_frame(frame, listen_addr, peer_addr, process_origin, metrics, packet_forwarder)
-                        .await;
+                    packets.observe(PacketUnit::Message, frame);
+                    self.decode_frame(frame, listener, peer_addr, process_origin).await;
                 }
                 None => {
-                    if mode.should_stop_on_eof(eof) {
+                    if *transport == Transport::Stream && eof {
                         debug!(%listen_addr, %peer_addr, "Stream received EOF. Shutting down handler.");
                         return DecodeOutcome::Stop;
                     }
@@ -1626,7 +1521,7 @@ impl DogStatsDDecoder {
                         );
                     }
 
-                    if mode.should_stop_on_framing_error() {
+                    if *transport == Transport::Stream {
                         debug!(%listen_addr, %peer_addr, %error, "Error decoding frame. Stopping stream.");
                         return DecodeOutcome::Stop;
                     }
@@ -1639,15 +1534,16 @@ impl DogStatsDDecoder {
     }
 
     async fn decode_frame(
-        &mut self, frame: &[u8], listen_addr: &ListenAddress, peer_addr: &ConnectionAddress,
-        process_origin: Option<&ProcessOrigin>, metrics: &Metrics, packet_forwarder: Option<&PacketForwarder>,
+        &mut self, frame: &[u8], listener: &ListenerState, peer_addr: &ConnectionAddress,
+        process_origin: Option<&ProcessOrigin>,
     ) {
+        let listen_addr = &listener.listen_addr;
         trace!(%listen_addr, %peer_addr, frame = %frame.escape_ascii(), "Decoded frame.");
-        if let Some(forwarder) = packet_forwarder {
+        if let Some(forwarder) = &listener.packet_forwarder {
             forwarder.forward(frame).await;
         }
 
-        match self.handle_frame(frame, metrics, process_origin) {
+        match self.handle_frame(frame, &listener.metrics, process_origin) {
             Ok(Some(event)) => {
                 if let Some(event_buffer) = self.event_buffer.try_push(event) {
                     debug!(%listen_addr, %peer_addr, "Event buffer is full. Forwarding events.");
@@ -1779,44 +1675,28 @@ impl DogStatsDDecoder {
     }
 }
 
+/// Builds the interval that flushes buffered events at least every 100 milliseconds while a decoder is otherwise idle.
+fn buffer_flush_interval() -> Interval {
+    let mut buffer_flush = interval(Duration::from_millis(100));
+    buffer_flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    buffer_flush
+}
+
 async fn drive_datagram_decoder(
     mut datagram_receiver: WorkQueueReceiver<QueuedDatagram>, source_context: SourceContext,
     decoder_context: DecoderContext,
 ) {
     let mut decoder = DogStatsDDecoder::new(source_context, decoder_context);
-    let mut buffer_flush = interval(Duration::from_millis(100));
-    buffer_flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut buffer_flush = buffer_flush_interval();
 
     loop {
         select! {
             maybe_datagram = datagram_receiver.recv() => {
-                let Some(QueuedDatagram { result, socket_context }) = maybe_datagram else {
+                let Some(QueuedDatagram { listener, mut buffer, received }) = maybe_datagram else {
                     break;
                 };
-                let DatagramSocketContext {
-                    listen_addr,
-                    eol_required,
-                    metrics,
-                    packet_forwarder,
-                } = socket_context.as_ref();
 
-                let received = match result {
-                    Ok(received) => received,
-                    Err(error) => {
-                        metrics.packet_receive_failure().increment(1);
-                        warn!(%listen_addr, %error, "I/O error while reading datagram. Continuing listener.");
-                        continue;
-                    }
-                };
-
-                let mut buffer_decode_context = BufferDecodeContext::new(
-                    listen_addr,
-                    *eol_required,
-                    metrics,
-                    packet_forwarder.as_ref(),
-                    BufferDecodeMode::Connectionless,
-                );
-                let outcome = decoder.decode_buffer(&mut buffer_decode_context, received).await;
+                let outcome = decoder.decode(&mut listener.decode_context(), &mut buffer, &received).await;
                 debug_assert_eq!(outcome, DecodeOutcome::Continue);
             }
             _ = buffer_flush.tick() => {
@@ -1829,107 +1709,75 @@ async fn drive_datagram_decoder(
     debug!("Datagram decoder drained its queue.");
 }
 
-async fn drive_stream(stream: Stream, source_context: SourceContext, handler_context: HandlerContext) {
-    if stream.is_connectionless() {
-        let memory_limiter = source_context.topology_context().memory_limiter().clone();
-        let socket_context = handler_context
-            .datagram_context
-            .clone()
-            .expect("connectionless stream must have a datagram context");
-        receive_connectionless_stream(
-            stream,
-            handler_context.io_buffer_pool,
-            memory_limiter,
-            handler_context.decoder_context.origin_detection_enabled,
-            handler_context.decoder_context.traffic_capture.clone(),
-            handler_context.workload_provider,
-            handler_context.datagram_sender,
-            socket_context,
-        )
-        .await;
-        return;
-    }
-
-    drive_connected_stream(stream, source_context, handler_context).await;
-}
-
-async fn drive_connected_stream(stream: Stream, source_context: SourceContext, handler_context: HandlerContext) {
-    let listen_addr = handler_context.listen_addr.clone();
-    let metrics = handler_context.metrics.clone();
-    let memory_limiter = source_context.topology_context().memory_limiter().clone();
-    let mut stream_reader = BufferedStreamReader::new(
-        stream,
-        handler_context.io_buffer_pool.clone(),
-        memory_limiter,
-        handler_context.decoder_context.origin_detection_enabled,
-        handler_context.decoder_context.traffic_capture.clone(),
-        handler_context.workload_provider.clone(),
-    );
-    let receiver = stream_reader.take_receiver();
-
-    debug!(%listen_addr, "Stream handler started.");
-
-    metrics.connections_active().increment(1);
-    drive_decoder(receiver, source_context, handler_context).await;
-    metrics.connections_active().decrement(1);
-
-    debug!(%listen_addr, "Stream handler stopped.");
-}
-
-async fn drive_decoder(
-    mut stream_receiver: mpsc::Receiver<io::Result<ReceivedBuffer>>, source_context: SourceContext,
-    handler_context: HandlerContext,
+async fn drive_stream(
+    stream: Stream, source_context: SourceContext, listener_state: Arc<ListenerState>,
+    datagram_sender: WorkQueueSender<QueuedDatagram>,
 ) {
-    let HandlerContext {
+    let memory_limiter = source_context.topology_context().memory_limiter().clone();
+    match listener_state.transport {
+        Transport::Datagram => {
+            drive_connectionless_stream(stream, memory_limiter, datagram_sender, listener_state).await
+        }
+        Transport::Stream => drive_connected_stream(stream, source_context, memory_limiter, &listener_state).await,
+    }
+}
+
+/// Reads and decodes a connected stream until it ends or fails.
+///
+/// Reads and decodes alternate on this one task: a stream is ordered, so there is nothing to decode until the read
+/// before it is done.
+async fn drive_connected_stream(
+    mut stream: Stream, source_context: SourceContext, memory_limiter: MemoryLimiter, listener_state: &ListenerState,
+) {
+    let ListenerState {
         listen_addr,
-        eol_required,
         metrics,
         decoder_context,
-        packet_forwarder,
         ..
-    } = handler_context;
-    let mut decoder = DogStatsDDecoder::new(source_context, decoder_context);
-    // Set a buffer flush interval of 100ms, which will ensure we always flush buffered events at least every 100ms if
-    // we're otherwise idle and not receiving packets from the client.
-    let mut buffer_flush = interval(Duration::from_millis(100));
-    buffer_flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut buffer_decode_context = BufferDecodeContext::new(
-        &listen_addr,
-        eol_required,
-        &metrics,
-        packet_forwarder.as_ref(),
-        BufferDecodeMode::Connected,
-    );
+    } = listener_state;
 
-    'read: loop {
+    let mut decoder = DogStatsDDecoder::new(source_context, decoder_context.clone());
+    let mut decode_context = listener_state.decode_context();
+    let mut buffer_flush = buffer_flush_interval();
+
+    debug!(%listen_addr, "Stream handler started.");
+    metrics.connections_active().increment(1);
+
+    // Holds a partial frame between reads, and the buffer acquired for the next read across flush ticks.
+    let mut retained_buffer: Option<BytesBuffer> = None;
+    loop {
+        let mut buffer = listener_state
+            .next_buffer(&memory_limiter, retained_buffer.take())
+            .await;
+
+        // A flush tick that wins the race loses no bytes, since `receive` is cancel-safe.
         select! {
-            // We read from the stream.
-            maybe_read_result = stream_receiver.recv() => match maybe_read_result {
-                Some(Ok(received)) => {
-                    let outcome = decoder.decode_buffer(&mut buffer_decode_context, received).await;
-                    if outcome == DecodeOutcome::Stop {
-                        break 'read;
-                    }
-                },
-                Some(Err(e)) => {
-                    metrics.packet_receive_failure().increment(1);
-                    warn!(%listen_addr, error = %e, "I/O error while decoding. Stopping stream.");
-                    break 'read;
-                },
-                None => {
-                    warn!(%listen_addr, "Buffered stream reader stopped unexpectedly. Stopping stream.");
-                    break 'read;
+            result = listener_state.receive(&mut stream, &mut buffer) => {
+                let outcome = match result {
+                    Ok(received) => decoder.decode(&mut decode_context, &mut buffer, &received).await,
+                    Err(e) => listener_state.receive_failed(&e),
+                };
+                if outcome == DecodeOutcome::Stop {
+                    break;
+                }
+
+                // Return a drained buffer to the pool rather than holding it while the connection idles.
+                if !buffer.has_remaining() {
+                    continue;
                 }
             },
-
             _ = buffer_flush.tick() => {
                 decoder.flush_events().await;
             },
-
         }
+
+        retained_buffer = Some(buffer);
     }
 
     decoder.flush_events().await;
+    metrics.connections_active().decrement(1);
+
+    debug!(%listen_addr, "Stream handler stopped.");
 }
 
 fn should_drop_oversized_named_pipe_frame(listen_addr: &ListenAddress, buffer: &BytesBuffer) -> bool {
@@ -1956,27 +1804,6 @@ fn log_parse_failure(
     }
 }
 
-fn capture_named_pipe_frame(traffic_capture: &TrafficCapture, frame: &[u8]) {
-    if !frame.is_empty() && traffic_capture.is_ongoing() {
-        let _ = traffic_capture.enqueue(build_capture_record(None, None, frame));
-    }
-}
-
-fn capture_unixgram_traffic(
-    listen_addr: &ListenAddress, traffic_capture: &TrafficCapture, peer_addr: &ConnectionAddress,
-    process_origin: Option<&ProcessOrigin>, payload: &[u8],
-) {
-    if payload.is_empty() || !matches!(listen_addr, ListenAddress::Unixgram(_)) || !traffic_capture.is_ongoing() {
-        return;
-    }
-
-    let _ = traffic_capture.enqueue(build_capture_record(
-        process_id_from_peer_addr(peer_addr),
-        process_origin,
-        payload,
-    ));
-}
-
 fn build_capture_record(
     process_id: Option<i32>, process_origin: Option<&ProcessOrigin>, payload: &[u8],
 ) -> CaptureRecord {
@@ -1998,8 +1825,13 @@ fn process_id_from_peer_addr(peer_addr: &ConnectionAddress) -> Option<i32> {
 }
 
 fn resolve_process_origin(
-    workload_provider: Option<&(dyn WorkloadProvider + Send + Sync)>, peer_addr: &ConnectionAddress,
+    decoder_context: &DecoderContext, workload_provider: Option<&(dyn WorkloadProvider + Send + Sync)>,
+    peer_addr: &ConnectionAddress,
 ) -> Option<ProcessOrigin> {
+    if !decoder_context.origin_detection_enabled && !decoder_context.traffic_capture.is_ongoing() {
+        return None;
+    }
+
     let creds = peer_addr.process_credentials()?;
     if creds.gid == REPLAY_CREDENTIALS_GID {
         return Some(ProcessOrigin::Replay(creds.uid));
@@ -2010,17 +1842,6 @@ fn resolve_process_origin(
     origin.set_process_id(process_id);
     let container_id = workload_provider.and_then(|provider| provider.get_container_id_for_origin(&origin));
     Some(ProcessOrigin::Pinned(container_id.map(EntityId::Container)))
-}
-
-fn resolve_process_origin_if_needed(
-    origin_detection_enabled: bool, traffic_capture: &TrafficCapture,
-    workload_provider: Option<&(dyn WorkloadProvider + Send + Sync)>, peer_addr: &ConnectionAddress,
-) -> Option<ProcessOrigin> {
-    if !origin_detection_enabled && !traffic_capture.is_ongoing() {
-        return None;
-    }
-
-    resolve_process_origin(workload_provider, peer_addr)
 }
 
 fn received_payload(buffer: &BytesBuffer, bytes_read: usize) -> &[u8] {
@@ -2107,15 +1928,8 @@ fn handle_event_packet(
         additional_tags,
     )?;
 
-    // When no d: field is present, backfill the current time—matching the stock Datadog Agent's
-    // behavior in pkg/aggregator/aggregator.go (addEvent), which sets e.Ts = time.Now().Unix()
-    // for any event with Ts == 0.
-    let timestamp = packet
-        .timestamp
-        .or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()));
-
     let eventd = EventD::new(packet.title, packet.text)
-        .with_timestamp(timestamp)
+        .with_timestamp(packet.timestamp.unwrap_or_else(get_unix_timestamp))
         // An `h:` field takes precedence; otherwise, fall back to a `host:` tag, matching the reference DogStatsD
         // server. An empty `host:` tag gives an explicitly empty hostname, which host enrichment leaves alone, as
         // the reference DogStatsD server does.
@@ -2131,7 +1945,7 @@ fn handle_event_packet(
             packet
                 .source_type_name
                 .map(|s| s.into())
-                .unwrap_or_else(|| "api".into()),
+                .unwrap_or_else(|| MetaString::from_static("api")),
         ))
         .with_tags(tags)
         .with_origin_tags(origin_tags);
@@ -2153,15 +1967,8 @@ fn handle_service_check_packet(
         additional_tags,
     )?;
 
-    // When no d: field is present, backfill the current time—matching the stock Datadog Agent's
-    // behavior, which sets the timestamp to time.Now().Unix() for any service check with a zero
-    // timestamp.
-    let timestamp = packet
-        .timestamp
-        .or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()));
-
     let service_check = ServiceCheck::new(packet.name, packet.status)
-        .with_timestamp(timestamp)
+        .with_timestamp(packet.timestamp.unwrap_or_else(get_unix_timestamp))
         // An `h:` field takes precedence; otherwise, fall back to a `host:` tag, matching the reference DogStatsD
         // server. An empty `host:` tag gives an explicitly empty hostname, which host enrichment leaves alone, as
         // the reference DogStatsD server does.
