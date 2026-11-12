@@ -10,9 +10,9 @@ use crate::sources::dogstatsd::{
 };
 
 /// Starts a capture written to a fresh temporary directory, returned alongside it to keep it alive.
-fn start_capture() -> (tempfile::TempDir, TrafficCapture, PathBuf) {
+fn start_capture() -> (tempfile::TempDir, DogStatsDCaptureControl, PathBuf) {
     let capture_directory = tempfile::tempdir().expect("temporary capture directory should be created");
-    let capture = TrafficCapture::new(capture_directory.path().to_path_buf(), 1);
+    let capture = DogStatsDCaptureControl::new(capture_directory.path().to_path_buf(), 1);
     let capture_path = capture
         .start_capture(None, Duration::from_secs(30), false)
         .expect("capture should start");
@@ -140,7 +140,7 @@ async fn feed_connected_stream(
 }
 
 /// The state of a listener on `listen_addr` that writes to `capture`.
-fn capturing_listener_state(listen_addr: ListenAddress, capture: &TrafficCapture) -> ListenerState {
+fn capturing_listener_state(listen_addr: ListenAddress, capture: &DogStatsDCaptureControl) -> ListenerState {
     ListenerState {
         decoder_context: DecoderContext {
             traffic_capture: capture.clone(),
@@ -151,7 +151,7 @@ fn capturing_listener_state(listen_addr: ListenAddress, capture: &TrafficCapture
 }
 
 /// A decoder for a UDS stream listener that writes to `capture`.
-fn capturing_stream_decoder(capture: &TrafficCapture) -> (ListenerState, DecoderFixture) {
+fn capturing_stream_decoder(capture: &DogStatsDCaptureControl) -> (ListenerState, DecoderFixture) {
     let listener = capturing_listener_state(ListenAddress::Unix("/tmp/dsd.socket".into()), capture);
     // The metrics output holds more buffers than the test dispatches, so nothing needs to drain it.
     let fixture = DecoderFixture::for_listener(&listener);
@@ -192,7 +192,7 @@ async fn uds_stream_capture_records_every_outer_frame_across_reads() {
 async fn uds_stream_capture_starting_mid_frame_captures_from_next_whole_frame_and_stops_cleanly() {
     let peer_addr = ConnectionAddress::ProcessLike(ProcessIdentity::Unavailable);
     let capture_directory = tempfile::tempdir().expect("temporary capture directory should be created");
-    let capture = TrafficCapture::new(capture_directory.path().to_path_buf(), 1);
+    let capture = DogStatsDCaptureControl::new(capture_directory.path().to_path_buf(), 1);
     let (listener, mut fixture) = capturing_stream_decoder(&capture);
     let mut context = listener.decode_context();
 
