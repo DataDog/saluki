@@ -24,6 +24,8 @@ use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
 use super::test_decoder_context;
+#[cfg(unix)]
+use crate::common::datadog::dogstatsd::ReplayControlError;
 use crate::sources::dogstatsd::*;
 
 /// Bound on socket operations, so a hang fails rather than stalling the suite.
