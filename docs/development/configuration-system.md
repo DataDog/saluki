@@ -180,6 +180,12 @@ An integer that doesn't fit in an `i64` is an error. For a key whose translator 
 set `saturate_integer: true` on its overlay entry. The key then reads such a value as `i64::MAX` or `i64::MIN`, in the
 file and in the environment. The build rejects the option on a key that isn't an `integer`.
 
+An invalid Datadog boolean string, such as `"yes"`, reads as `false`, with a warning.
+This fallback uses `false` even when the setting's schema default is `true`.
+The environment reader keeps an invalid boolean string for the typed deserializer to handle.
+Retained sources keep the string for diagnosis. Saluki-only boolean environment values still require a valid boolean spelling.
+Local loading retains the affected setting names and reports warnings after logging starts.
+
 ## Documented enum settings
 
 A `string` setting whose schema documentation names a closed set of values becomes an enum in `agent-data-plane-config`
