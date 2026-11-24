@@ -40,6 +40,7 @@ members = [
   "lib/saluki-error",
   "lib/saluki-io",
   "lib/saluki-metadata",
+  "lib/saluki-metric-plan",
   "lib/saluki-metrics",
   "lib/saluki-metrics-macros",
   "lib/saluki-tls",
@@ -89,10 +90,11 @@ saluki-env = { path = "lib/saluki-env" }
 saluki-error = { path = "lib/saluki-error" }
 saluki-io = { path = "lib/saluki-io" }
 saluki-metadata = { path = "lib/saluki-metadata" }
-saluki-transform-kernels = { path = "lib/saluki-transform-kernels" }
+saluki-metric-plan = { path = "lib/saluki-metric-plan" }
 saluki-metrics = { path = "lib/saluki-metrics" }
 saluki-metrics-macros = { path = "lib/saluki-metrics-macros" }
 saluki-tls = { path = "lib/saluki-tls" }
+saluki-transform-kernels = { path = "lib/saluki-transform-kernels" }
 stele = { path = "bin/correctness/stele" }
 stringtheory = { path = "lib/stringtheory" }
 ottl = { path = "lib/ottl" }
