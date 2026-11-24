@@ -1,7 +1,7 @@
 //! Whole-program validator for [`MetricPlan`].
 //!
-//! Validates graph structure (acyclicity, port schemas, arity, reachability), uniqueness of source streams and emit
-//! targets, and static operator parameters before a plan can be interpreted or compiled.
+//! Validates graph structure (cycle-free edges, port schemas, edge counts, reachability), uniqueness of source streams
+//! and emit targets, and static operator parameters before a plan can be interpreted or compiled.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -98,7 +98,7 @@ pub enum ValidationError {
         op: &'static str,
         /// Actual incoming edge count.
         actual: usize,
-        /// Expected arity description.
+        /// Expected incoming edge count description.
         expected: &'static str,
     },
 
@@ -160,7 +160,7 @@ impl ValidatedPlan {
     }
 }
 
-/// Validates `plan` against all structural, arity, port, cycle, and operator rules.
+/// Validates `plan` against all structural, edge-count, port, cycle, and operator rules.
 pub fn validate_plan(plan: &MetricPlan) -> Result<ValidatedPlan, Vec<ValidationError>> {
     let mut errors = Vec::new();
 
@@ -240,7 +240,7 @@ pub fn validate_plan(plan: &MetricPlan) -> Result<ValidatedPlan, Vec<ValidationE
         errors.push(ValidationError::NoSources);
     }
 
-    // Track incoming/outgoing edges for port, fanout, arity, and cycle checks.
+    // Track incoming/outgoing edges for port, fan-out, edge-count, and cycle checks.
     let mut in_degree: BTreeMap<&NodeId, usize> = nodes_by_id.keys().map(|&id| (id, 0)).collect();
     let mut outgoing_per_port: BTreeMap<(&NodeId, &str), usize> = BTreeMap::new();
     let mut adjacency: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::new();
@@ -301,7 +301,7 @@ pub fn validate_plan(plan: &MetricPlan) -> Result<ValidatedPlan, Vec<ValidationE
         }
     }
 
-    // Check input arity for every node.
+    // Check incoming edge count for every node.
     for (node_id, node) in &nodes_by_id {
         let spec = operator_spec(&node.op);
         let actual = in_degree[node_id];

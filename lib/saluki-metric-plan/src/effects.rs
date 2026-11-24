@@ -8,7 +8,7 @@ use std::fmt;
 
 use crate::ir::{Op, DEFAULT_OUT_PORT, SPLIT_AGGREGATE_PORT, SPLIT_PASSTHROUGH_PORT};
 
-/// Input arity accepted by an operator.
+/// Allowed incoming edge count for an operator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PortArity {
     /// Accepts no incoming edges (sources).
@@ -21,7 +21,7 @@ pub enum PortArity {
     OneOrMore,
 }
 
-/// Bitflag set describing metric fields and runtime bindings touched by an operator.
+/// Bit mask set describing metric fields and runtime bindings touched by an operator.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct EffectFlags(u16);
 
@@ -97,7 +97,7 @@ pub struct OperatorSpec {
     /// Canonical operator name.
     pub name: &'static str,
 
-    /// Allowed incoming edge arity.
+    /// Allowed incoming edge count.
     pub input_arity: PortArity,
 
     /// Valid outgoing port names.

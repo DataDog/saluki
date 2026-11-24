@@ -96,7 +96,7 @@ pub enum RouteFilterKind {
 
     /// Multi-region mirroring filter gated by a startup toggle, literal policy, and optional live signal.
     Mirroring {
-        /// Startup-level enablement flag for the mirroring branch.
+        /// Startup-level flag that turns on the mirroring branch.
         enabled: bool,
         /// Literal mirroring policy (used when no runtime signal overrides it).
         policy: MetricMirroring,
@@ -143,8 +143,8 @@ pub enum Op {
 
     /// Splits metrics by per-sample timestamp presence.
     ///
-    /// Non-timestamped values leave on `"aggregate"`. Supported timestamped values (gauges, counters converted to 10s
-    /// rates, rates) leave on `"passthrough"`. Unsupported timestamped types are dropped.
+    /// Non-timestamped values leave on `"aggregate"`. Supported timestamped values (gauges, counters converted to
+    /// 10-second rates, rates) leave on `"passthrough"`. Unsupported timestamped types are dropped.
     TimestampSplit,
 
     /// Filters or rewrites tags on counter and sketch-backed metrics before aggregation.
