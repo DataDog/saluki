@@ -5924,6 +5924,7 @@ dependencies = [
  "saluki-error",
  "saluki-io",
  "saluki-metadata",
+ "saluki-metric-plan",
  "saluki-metrics",
  "saluki-tls",
  "saluki-transform-kernels",
