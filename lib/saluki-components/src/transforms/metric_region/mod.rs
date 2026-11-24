@@ -18,14 +18,16 @@ use saluki_core::{
     topology::{EventsBuffer, EventsDispatcher, OutputDefinition, OutputName},
 };
 use saluki_error::{generic_error, GenericError};
-use saluki_metric_plan::{lowering::TARGET_PRIMARY, FusedMetricEngine, Op, RuntimeBindings, ValidatedPlan};
+use saluki_metric_plan::{FusedMetricEngine, Op, RuntimeBindings, ValidatedPlan};
+
+const TARGET_PRIMARY: &str = "primary";
 use tokio::{select, time::interval_at};
 use tracing::{debug, error, trace};
 
 /// Classifier mapping an incoming metric to a logical plan source stream name.
 pub type StreamClassifier = Arc<dyn Fn(&Metric) -> &'static str + Send + Sync>;
 
-/// Configuration for [`MetricRegion`], a single fused transform running a compiled [`saluki_metric_plan::MetricPlan`].
+/// Configuration for `MetricRegion`, a single fused transform running a compiled [`saluki_metric_plan::MetricPlan`].
 pub struct MetricRegionConfiguration {
     plan: ValidatedPlan,
     default_stream: String,
@@ -257,14 +259,15 @@ mod tests {
         },
         topology::EventsBuffer,
     };
-    use saluki_metric_kernels::{
+    use saluki_metric_plan::{
+        ir::{RouteFilterKind, SPLIT_TIMESTAMPED_PORT, SPLIT_UNTIMESTAMPED_PORT},
+        validate_plan, MetricPlan, Op,
+    };
+    use saluki_transform_kernels::{
+        filterlist::MetricNameFilter,
         histogram::HistogramConfiguration,
         routing_filter::MetricMirroring,
         tag_filter::{FilterAction, MetricTagFilterEntry},
-    };
-    use saluki_metric_plan::{
-        lowering::{lower_native_pipeline, NativePipelineConfig, RoutingPolicySpec, STREAM_DOGSTATSD},
-        validate_plan, MetricPlan, Op,
     };
 
     use super::*;
@@ -278,33 +281,102 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn single_region_executes_lowered_dogstatsd_plan_with_named_routing_outputs() {
-        let config = NativePipelineConfig {
-            dogstatsd_enabled: true,
-            metric_prefix: "acme".to_string(),
-            tag_filter_entries: vec![MetricTagFilterEntry {
-                metric_name: "acme.hits".to_string(),
-                action: FilterAction::Exclude,
-                tags: vec!["drop".to_string()],
-            }],
-            aggregate_flush_open_windows: true,
-            aggregate_counter_expiry_secs: 0,
-            routing_policies: vec![RoutingPolicySpec {
-                target: "routing_0".to_string(),
-                metric_allowlist: vec!["acme.hits".to_string()],
-                metric_prefix_allowlist: vec![],
-            }],
-            mrf_branch_configured: true,
-            mrf_enabled: true,
-            mrf_mirroring: MetricMirroring {
-                enabled: true,
-                allowlist: vec!["acme.hits".to_string()],
-            },
-            ..NativePipelineConfig::default()
-        };
+    async fn single_region_executes_plan_with_named_routing_outputs() {
+        let plan = MetricPlan::builder()
+            .node(
+                "src",
+                Op::Source {
+                    stream: "ingress".to_string(),
+                },
+            )
+            .node(
+                "prefix",
+                Op::PrefixFilter {
+                    metric_prefix: "acme".to_string(),
+                    metric_prefix_blocklist: vec![],
+                    filter: MetricNameFilter::default(),
+                },
+            )
+            .node("split", Op::TimestampSplit)
+            .node(
+                "tag_filter",
+                Op::TagFilter {
+                    entries: vec![MetricTagFilterEntry {
+                        metric_name: "acme.hits".to_string(),
+                        action: FilterAction::Exclude,
+                        tags: vec!["drop".to_string()],
+                    }],
+                    value_allowlists: vec![],
+                },
+            )
+            .node(
+                "agg",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(10).unwrap(),
+                    context_limit: 10_000,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node("rejoin", Op::Merge)
+            .node("fanout", Op::Tee)
+            .node(
+                "primary_out",
+                Op::Emit {
+                    target: TARGET_PRIMARY.to_string(),
+                },
+            )
+            .node(
+                "route_filter",
+                Op::RouteFilter {
+                    kind: RouteFilterKind::Allowlist {
+                        names: vec!["acme.hits".to_string()],
+                        prefixes: vec![],
+                    },
+                },
+            )
+            .node(
+                "route_out",
+                Op::Emit {
+                    target: "routing_0".to_string(),
+                },
+            )
+            .node(
+                "mirror_filter",
+                Op::RouteFilter {
+                    kind: RouteFilterKind::Mirroring {
+                        enabled: true,
+                        policy: MetricMirroring {
+                            enabled: true,
+                            allowlist: vec!["acme.hits".to_string()],
+                        },
+                        signal_binding: None,
+                    },
+                },
+            )
+            .node(
+                "mirror_out",
+                Op::Emit {
+                    target: "mrf".to_string(),
+                },
+            )
+            .edge("src", "prefix")
+            .edge("prefix", "split")
+            .edge_port("split", SPLIT_UNTIMESTAMPED_PORT, "tag_filter")
+            .edge("tag_filter", "agg")
+            .edge("agg", "rejoin")
+            .edge_port("split", SPLIT_TIMESTAMPED_PORT, "rejoin")
+            .edge("rejoin", "fanout")
+            .edge("fanout", "primary_out")
+            .edge("fanout", "route_filter")
+            .edge("route_filter", "route_out")
+            .edge("fanout", "mirror_filter")
+            .edge("mirror_filter", "mirror_out")
+            .build();
 
-        let validated = validate_plan(&lower_native_pipeline(&config)).unwrap();
-        let region_cfg = MetricRegionConfiguration::new(validated, STREAM_DOGSTATSD, Duration::from_secs(60));
+        let validated = validate_plan(&plan).unwrap();
+        let region_cfg = MetricRegionConfiguration::new(validated, "ingress", Duration::from_secs(60));
 
         let (control, mut outputs) = TestComponentDriver::options()
             .with_component_id("metrics_region")
