@@ -463,14 +463,9 @@ impl GenerationManager {
             .stream_index(preferred_stream)
             .or_else(|| fallback_stream.and_then(|fb| self.active.engine.stream_index(fb)))
             .ok_or_else(|| generic_error!("active generation does not declare stream `{preferred_stream}`"))?;
-        let target_names = self.active.engine.target_names().to_vec();
 
         self.max_observed_ts = effective_ts;
-        self.active
-            .engine
-            .ingest(stream_idx, effective_ts, metrics, |t_idx, metric| {
-                emit(&target_names[t_idx], metric);
-            });
+        self.active.engine.ingest_named(stream_idx, effective_ts, metrics, emit);
 
         Ok(AdmissionStamp {
             timestamp_secs: effective_ts,
@@ -493,10 +488,7 @@ impl GenerationManager {
         }
 
         self.max_observed_ts = effective_ts;
-        let target_names = self.active.engine.target_names().to_vec();
-        self.active.engine.flush(effective_ts, shutdown, |t_idx, metric| {
-            emit(&target_names[t_idx], metric);
-        });
+        self.active.engine.flush_named(effective_ts, shutdown, emit);
     }
 
     fn complete_cut(&mut self, cut_timestamp_secs: u64, emit: &mut impl FnMut(&str, Metric)) {
@@ -508,10 +500,7 @@ impl GenerationManager {
         // the retiring generation FIRST, so upstream aggregates flush through any unchanged downstream aggregates
         // before state is transferred and zero buffered points are dropped on retirement.
         if self.active.engine.has_buffered_state() {
-            let old_targets = self.active.engine.target_names().to_vec();
-            self.active.engine.drain_all(cut_timestamp_secs, |t_idx, metric| {
-                emit(&old_targets[t_idx], metric);
-            });
+            self.active.engine.drain_all_named(cut_timestamp_secs, emit);
         }
 
         // Transfer any remaining state (such as idle counter keep-alive entries) from unchanged stateful nodes.
