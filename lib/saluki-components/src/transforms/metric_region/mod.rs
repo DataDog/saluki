@@ -21,7 +21,10 @@ use saluki_error::{generic_error, GenericError};
 use saluki_metric_plan::{
     validate_plan, GenerationManager, InstallOutcome, MetricPlan, Op, RuntimeBindings, ValidatedPlan,
 };
-use saluki_transform_kernels::{aggregate::AggregateContextSnapshotEntry, routing_filter::MetricMirroring};
+use saluki_transform_kernels::{
+    aggregate::AggregateContextSnapshotEntry, routing_filter::MetricMirroring,
+    tag_filter::DEFAULT_CONTEXT_CACHE_CAPACITY as TAG_FILTER_CONTEXT_CACHE_CAPACITY,
+};
 use tokio::{
     select,
     time::{interval_at, sleep_until, Instant},
@@ -191,6 +194,7 @@ impl TransformBuilder for MetricRegionConfiguration {
             bindings,
             default_stream: self.default_stream.clone(),
             stream_classifier: self.stream_classifier.clone(),
+            stream_batches: BTreeMap::new(),
             flush_interval: self.flush_interval,
             live_plans: self.live_plans.clone(),
             live_mirroring: self.live_mirroring.clone(),
@@ -208,23 +212,36 @@ impl MemoryBounds for MetricRegionConfiguration {
 
         builder.minimum().with_single_value::<MetricRegion>("component struct");
         for node in &self.plan.plan().nodes {
-            if let Op::Aggregate { context_limit, .. } = &node.op {
-                builder
-                    .firm()
-                    .with_fixed_amount(
-                        "partially filled and spare aggregation pages",
-                        AggregateCore::<()>::page_overhead_bytes(),
-                    )
-                    .with_expr(UsageExpr::product(
-                        "aggregation storage",
-                        UsageExpr::constant("dense row and index slot", AggregateCore::<()>::entry_size_bytes()),
-                        UsageExpr::config("aggregate_context_limit", *context_limit),
-                    ))
-                    .with_expr(UsageExpr::product(
-                        "retained context snapshot",
-                        UsageExpr::struct_size::<AggregateContextSnapshotEntry>("snapshot entry"),
-                        UsageExpr::config("aggregate_context_limit", *context_limit),
-                    ));
+            match &node.op {
+                Op::Aggregate { context_limit, .. } => {
+                    builder
+                        .firm()
+                        .with_fixed_amount(
+                            "partially filled and spare aggregation pages",
+                            AggregateCore::<()>::page_overhead_bytes(),
+                        )
+                        .with_expr(UsageExpr::product(
+                            "aggregation storage",
+                            UsageExpr::constant("dense row and index slot", AggregateCore::<()>::entry_size_bytes()),
+                            UsageExpr::config("aggregate_context_limit", *context_limit),
+                        ))
+                        .with_expr(UsageExpr::product(
+                            "retained context snapshot",
+                            UsageExpr::struct_size::<AggregateContextSnapshotEntry>("snapshot entry"),
+                            UsageExpr::config("aggregate_context_limit", *context_limit),
+                        ));
+                }
+                Op::TagFilter {
+                    entries,
+                    value_allowlists,
+                } if !entries.is_empty() || !value_allowlists.is_empty() => {
+                    builder.firm().with_fixed_amount(
+                        "tag filter context cache",
+                        TAG_FILTER_CONTEXT_CACHE_CAPACITY
+                            * saluki_transform_kernels::tag_filter::TagFilterKernel::cache_entry_size_bytes(),
+                    );
+                }
+                _ => {}
             }
         }
     }
@@ -235,12 +252,22 @@ struct MetricRegion {
     bindings: RuntimeBindings,
     default_stream: String,
     stream_classifier: Option<StreamClassifier>,
+    stream_batches: BTreeMap<&'static str, Vec<Metric>>,
     flush_interval: Duration,
     live_plans: Option<Live<Result<MetricPlan, String>>>,
     live_mirroring: Option<(String, Live<MetricMirroring>)>,
     host_tags_expiry: Option<(String, Duration)>,
     context_snapshot_requests: Option<AggregateContextSnapshotRequestReceiver>,
     target_to_output: BTreeMap<String, OutputName>,
+}
+
+#[inline]
+fn push_emitted(emitted: &mut BTreeMap<String, Vec<Metric>>, target: &str, metric: Metric) {
+    if let Some(buf) = emitted.get_mut(target) {
+        buf.push(metric);
+    } else {
+        emitted.insert(target.to_string(), vec![metric]);
+    }
 }
 
 impl MetricRegion {
@@ -281,35 +308,36 @@ impl MetricRegion {
     }
 
     fn ingest_buffer(&mut self, events: EventsBuffer, now: u64, emitted: &mut BTreeMap<String, Vec<Metric>>) {
-        if let Some(classifier) = self.stream_classifier.clone() {
-            let mut by_stream: BTreeMap<&'static str, Vec<Metric>> = BTreeMap::new();
+        if let Some(classifier) = self.stream_classifier.as_ref() {
             for metric in events.into_events::<Metric>() {
                 let stream_name = classifier(&metric);
-                by_stream.entry(stream_name).or_default().push(metric);
+                self.stream_batches.entry(stream_name).or_default().push(metric);
             }
-            for (stream_name, batch) in by_stream {
+            for (&stream_name, batch) in self.stream_batches.iter_mut() {
+                if batch.is_empty() {
+                    continue;
+                }
                 if let Err(e) = self.generations.ingest_with_fallback(
                     stream_name,
                     Some(&self.default_stream),
                     now,
-                    batch,
+                    batch.drain(..),
                     |target, metric| {
-                        emitted.entry(target.to_string()).or_default().push(metric);
+                        push_emitted(emitted, target, metric);
                     },
                 ) {
                     error!(stream = stream_name, error = %e, "Failed to ingest metrics into region.");
                 }
             }
-        } else {
-            let stream = self.default_stream.clone();
-            if let Err(e) = self
-                .generations
-                .ingest(&stream, now, events.into_events::<Metric>(), |target, metric| {
-                    emitted.entry(target.to_string()).or_default().push(metric);
-                })
-            {
-                error!(stream = %stream, error = %e, "Failed to ingest metrics into region.");
-            }
+        } else if let Err(e) = self.generations.ingest(
+            &self.default_stream,
+            now,
+            events.into_events::<Metric>(),
+            |target, metric| {
+                push_emitted(emitted, target, metric);
+            },
+        ) {
+            error!(stream = %self.default_stream, error = %e, "Failed to ingest metrics into region.");
         }
     }
 
@@ -431,7 +459,7 @@ impl Transform for MetricRegion {
                     if self.generations.has_buffered_state() || self.generations.pending_cut_timestamp().is_some() {
                         let now = get_unix_timestamp();
                         self.generations.flush(now, final_flush, |target, metric| {
-                            emitted.entry(target.to_string()).or_default().push(metric);
+                            push_emitted(&mut emitted, target, metric);
                         });
                         if let Err(e) = self.dispatch_emitted(&mut emitted, context.dispatcher()).await {
                             error!(error = %e, "Failed to dispatch flushed metrics from region.");
@@ -865,7 +893,6 @@ mod tests {
     async fn live_plan_reload_preserves_state_and_live_mirroring_toggles_mrf() {
         use saluki_metric_plan::RouteFilterKind;
         use saluki_transform_kernels::filterlist::MetricNameFilter;
-
         const MIRROR_SIGNAL: &str = "mrf_mirroring";
 
         let make_plan = |filter: MetricNameFilter| {
