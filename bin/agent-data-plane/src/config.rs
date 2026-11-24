@@ -151,6 +151,11 @@ impl<'a> DataPlaneConfiguration<'a> {
         self.config.control.dogstatsd
     }
 
+    /// Returns `true` if the experimental single-region programmable metrics engine is enabled.
+    pub const fn programmable_metrics_enabled(&self) -> bool {
+        self.config.control.programmable_metrics
+    }
+
     /// Returns `true` if the OTLP pipeline is enabled but no OTLP signal (metrics, logs, or traces) is accepted.
     ///
     /// Like the Agent, ADP then runs without OTLP ingest instead of failing startup. It is `false` when receiver TLS
