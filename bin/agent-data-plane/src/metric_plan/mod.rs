@@ -613,7 +613,7 @@ mod tests {
 
     #[tokio::test]
     async fn differential_matrix_covers_no_agg_disabled_histogram_copy_and_invalid_mapper() {
-        // Case 1: no_aggregation_pipeline disabled + copy_to_distribution + percentiles + unit clearing on `.count`.
+        // Case 1: `no_aggregation_pipeline` disabled + `copy_to_distribution` + percentiles + unit clearing on `.count`.
         let mut config = SalukiConfiguration::default();
         config.control.dogstatsd = true;
         config.domains.dogstatsd.aggregation.no_aggregation_pipeline = false;

@@ -50,8 +50,8 @@ use saluki_components::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AggregateContextSnapshotHandle,
         AggregateContextSnapshotReceiver, AutoscalingFailoverGatewayConfiguration, ChainedConfiguration,
         DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration, DogStatsDMapperProfile,
-        DogStatsDMetricMapping, HistogramConfiguration, HostEnrichmentConfiguration,
-        LogsProcessingRulesConfiguration, TraceObfuscationConfiguration,
+        DogStatsDMetricMapping, HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration,
+        TraceObfuscationConfiguration,
     },
 };
 use saluki_core::{

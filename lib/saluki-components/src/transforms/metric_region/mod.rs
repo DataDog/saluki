@@ -27,6 +27,7 @@ use saluki_metric_plan::{
 use saluki_transform_kernels::{
     aggregate::{AggregateContextSnapshotEntry, AggregateCore},
     routing_filter::MetricMirroring,
+    tag_filter::DEFAULT_CONTEXT_CACHE_CAPACITY as TAG_FILTER_CONTEXT_CACHE_CAPACITY,
 };
 use tokio::{
     select,
@@ -177,6 +178,7 @@ impl TransformBuilder for MetricRegionConfiguration {
             bindings,
             default_stream: self.default_stream.clone(),
             stream_classifier: self.stream_classifier.clone(),
+            stream_batches: BTreeMap::new(),
             flush_interval: self.flush_interval,
             live_plans: self.live_plans.clone(),
             live_mirroring: self.live_mirroring.clone(),
@@ -192,23 +194,34 @@ impl MemoryBounds for MetricRegionConfiguration {
         builder.minimum().with_single_value::<MetricRegion>("component struct");
 
         for node in &self.plan.plan().nodes {
-            if let Op::Aggregate { context_limit, .. } = node.op {
-                builder
-                    .firm()
-                    .with_expr(UsageExpr::product(
-                        "aggregation state map",
-                        UsageExpr::sum(
-                            "context map entry",
-                            UsageExpr::struct_size::<Context>("context"),
-                            UsageExpr::struct_size::<AggregatedMetric<()>>("aggregated metric"),
-                        ),
-                        UsageExpr::config("aggregate_context_limit", context_limit),
-                    ))
-                    .with_expr(UsageExpr::product(
-                        "retained context snapshot",
-                        UsageExpr::struct_size::<AggregateContextSnapshotEntry>("snapshot entry"),
-                        UsageExpr::config("aggregate_context_limit", context_limit),
-                    ));
+            match &node.op {
+                Op::Aggregate { context_limit, .. } => {
+                    builder
+                        .firm()
+                        .with_expr(UsageExpr::product(
+                            "aggregation state map",
+                            UsageExpr::sum(
+                                "context map entry",
+                                UsageExpr::struct_size::<Context>("context"),
+                                UsageExpr::constant("aggregated metric", AggregateCore::<()>::entry_size_bytes()),
+                            ),
+                            UsageExpr::config("aggregate_context_limit", *context_limit),
+                        ))
+                        .with_expr(UsageExpr::product(
+                            "retained context snapshot",
+                            UsageExpr::struct_size::<AggregateContextSnapshotEntry>("snapshot entry"),
+                            UsageExpr::config("aggregate_context_limit", *context_limit),
+                        ));
+                }
+                Op::TagFilter {
+                    entries,
+                    value_allowlists,
+                } if !entries.is_empty() || !value_allowlists.is_empty() => {
+                    builder
+                        .firm()
+                        .with_fixed_amount("tag filter context cache", TAG_FILTER_CONTEXT_CACHE_CAPACITY * 64);
+                }
+                _ => {}
             }
         }
     }
@@ -219,12 +232,22 @@ struct MetricRegion {
     bindings: RuntimeBindings,
     default_stream: String,
     stream_classifier: Option<StreamClassifier>,
+    stream_batches: BTreeMap<&'static str, Vec<Metric>>,
     flush_interval: Duration,
     live_plans: Option<Live<MetricPlan>>,
     live_mirroring: Option<(String, Live<MetricMirroring>)>,
     host_tags_expiry: Option<(String, Duration)>,
     context_snapshot_requests: Option<AggregateContextSnapshotRequestReceiver>,
     target_to_output: BTreeMap<String, OutputName>,
+}
+
+#[inline]
+fn push_emitted(emitted: &mut BTreeMap<String, Vec<Metric>>, target: &str, metric: Metric) {
+    if let Some(buf) = emitted.get_mut(target) {
+        buf.push(metric);
+    } else {
+        emitted.insert(target.to_string(), vec![metric]);
+    }
 }
 
 impl MetricRegion {
@@ -247,40 +270,47 @@ impl MetricRegion {
             for metric in metrics.drain(..) {
                 buffered.push(Event::Metric(metric)).await?;
             }
+            if metrics.capacity() > 256 {
+                metrics.shrink_to(256);
+            }
             buffered.flush().await?;
         }
         Ok(())
     }
 
     fn ingest_buffer(&mut self, events: EventsBuffer, now: u64, emitted: &mut BTreeMap<String, Vec<Metric>>) {
-        if let Some(classifier) = self.stream_classifier.clone() {
-            let mut by_stream: BTreeMap<&'static str, Vec<Metric>> = BTreeMap::new();
+        if let Some(classifier) = self.stream_classifier.as_ref() {
             for metric in events.into_events::<Metric>() {
                 let stream_name = classifier(&metric);
-                by_stream.entry(stream_name).or_default().push(metric);
+                self.stream_batches.entry(stream_name).or_default().push(metric);
             }
-            for (stream_name, batch) in by_stream {
+            for (&stream_name, batch) in self.stream_batches.iter_mut() {
+                if batch.is_empty() {
+                    continue;
+                }
                 let effective_stream = if self.generations.active_engine().stream_index(stream_name).is_some() {
                     stream_name
                 } else {
                     self.default_stream.as_str()
                 };
-                if let Err(e) = self.generations.ingest(effective_stream, now, batch, |target, metric| {
-                    emitted.entry(target.to_string()).or_default().push(metric);
-                }) {
+                if let Err(e) = self
+                    .generations
+                    .ingest(effective_stream, now, batch.drain(..), |target, metric| {
+                        push_emitted(emitted, target, metric);
+                    })
+                {
                     error!(stream = effective_stream, error = %e, "Failed to ingest metrics into region.");
                 }
             }
-        } else {
-            let stream = self.default_stream.clone();
-            if let Err(e) = self
-                .generations
-                .ingest(&stream, now, events.into_events::<Metric>(), |target, metric| {
-                    emitted.entry(target.to_string()).or_default().push(metric);
-                })
-            {
-                error!(stream = %stream, error = %e, "Failed to ingest metrics into region.");
-            }
+        } else if let Err(e) = self.generations.ingest(
+            &self.default_stream,
+            now,
+            events.into_events::<Metric>(),
+            |target, metric| {
+                push_emitted(emitted, target, metric);
+            },
+        ) {
+            error!(stream = %self.default_stream, error = %e, "Failed to ingest metrics into region.");
         }
     }
 
@@ -354,7 +384,7 @@ impl Transform for MetricRegion {
                     if self.generations.has_buffered_state() || self.generations.pending_cut_timestamp().is_some() {
                         let now = get_unix_timestamp();
                         self.generations.flush(now, final_flush, |target, metric| {
-                            emitted.entry(target.to_string()).or_default().push(metric);
+                            push_emitted(&mut emitted, target, metric);
                         });
                         if let Err(e) = self.dispatch_emitted(&mut emitted, context.dispatcher()).await {
                             error!(error = %e, "Failed to dispatch flushed metrics from region.");
@@ -721,19 +751,70 @@ mod tests {
 
     #[tokio::test]
     async fn live_plan_reload_preserves_state_and_live_mirroring_toggles_mrf() {
-        let base_config = NativePipelineConfig {
-            dogstatsd_enabled: true,
-            aggregate_flush_open_windows: true,
-            aggregate_counter_expiry_secs: 0,
-            mrf_branch_configured: true,
-            mrf_enabled: true,
-            mrf_mirroring: MetricMirroring {
-                enabled: false,
-                allowlist: vec![],
-            },
-            ..NativePipelineConfig::default()
+        const MIRROR_SIGNAL: &str = "mrf_mirroring";
+
+        let make_plan = |filter: MetricNameFilter| {
+            MetricPlan::builder()
+                .node(
+                    "src",
+                    Op::Source {
+                        stream: "ingress".to_string(),
+                    },
+                )
+                .node(
+                    "prefix",
+                    Op::PrefixFilter {
+                        metric_prefix: String::new(),
+                        metric_prefix_blocklist: vec![],
+                        filter,
+                    },
+                )
+                .node(
+                    "agg",
+                    Op::Aggregate {
+                        window_duration_secs: NonZeroU64::new(10).unwrap(),
+                        context_limit: 10_000,
+                        counter_expiry_secs: 0,
+                        flush_open_windows: true,
+                        histogram: HistogramConfiguration::default(),
+                    },
+                )
+                .node("fanout", Op::Tee)
+                .node(
+                    "primary_out",
+                    Op::Emit {
+                        target: TARGET_PRIMARY.to_string(),
+                    },
+                )
+                .node(
+                    "mirror_filter",
+                    Op::RouteFilter {
+                        kind: RouteFilterKind::Mirroring {
+                            enabled: true,
+                            policy: MetricMirroring {
+                                enabled: false,
+                                allowlist: vec![],
+                            },
+                            signal_binding: Some(MIRROR_SIGNAL.to_string()),
+                        },
+                    },
+                )
+                .node(
+                    "mirror_out",
+                    Op::Emit {
+                        target: "mrf".to_string(),
+                    },
+                )
+                .edge("src", "prefix")
+                .edge("prefix", "agg")
+                .edge("agg", "fanout")
+                .edge("fanout", "primary_out")
+                .edge("fanout", "mirror_filter")
+                .edge("mirror_filter", "mirror_out")
+                .build()
         };
-        let initial_plan = lower_native_pipeline(&base_config);
+
+        let initial_plan = make_plan(MetricNameFilter::default());
         let validated = validate_plan(&initial_plan).unwrap();
 
         let (mut plan_publisher, plan_source) = live::channel(initial_plan);
@@ -742,9 +823,9 @@ mod tests {
             allowlist: vec![],
         });
 
-        let region_cfg = MetricRegionConfiguration::new(validated, STREAM_DOGSTATSD, Duration::from_secs(60))
+        let region_cfg = MetricRegionConfiguration::new(validated, "ingress", Duration::from_secs(60))
             .with_live_plans(plan_source.live(|p| p))
-            .with_live_mirroring(MRF_SIGNAL_BINDING, mrf_source.live(|m| m));
+            .with_live_mirroring(MIRROR_SIGNAL, mrf_source.live(|m| m));
 
         let (control, mut outputs) = TestComponentDriver::options()
             .with_component_id("live_region")
@@ -756,14 +837,12 @@ mod tests {
         control.send(events_from(vec![Metric::counter("keep.me", 4.0)])).await;
         control.wait_until_input_drained().await;
 
-        // 2. Publish a live filterlist update dropping `block.me`, and enable live MRF mirroring!
-        let mut updated_config = base_config;
-        updated_config.metric_filter = MetricNameFilter {
+        // 2. Publish a live filterlist update dropping `block.me`, and enable live MRF mirroring.
+        plan_publisher.publish(make_plan(MetricNameFilter {
             values: vec!["block.me".to_string()],
             match_prefix: false,
             prefix_rules: vec![],
-        };
-        plan_publisher.publish(lower_native_pipeline(&updated_config));
+        }));
         mrf_publisher.publish(MetricMirroring {
             enabled: true,
             allowlist: vec!["keep.me".to_string()],
@@ -812,23 +891,55 @@ mod tests {
     #[tokio::test]
     async fn region_serves_context_snapshots_and_expires_host_tags() {
         use saluki_core::data_model::tags::{SharedTagSet, Tag};
-        use saluki_metric_plan::lowering::HOST_TAGS_BINDING;
 
         use crate::transforms::aggregate_context_snapshot_channel;
 
-        let config = NativePipelineConfig {
-            dogstatsd_enabled: true,
-            host_tags_enabled: true,
-            aggregate_flush_open_windows: true,
-            aggregate_counter_expiry_secs: 0,
-            ..NativePipelineConfig::default()
-        };
-        let validated = validate_plan(&lower_native_pipeline(&config)).unwrap();
+        const HOST_TAGS_BINDING: &str = "host_tags";
+
+        let plan = MetricPlan::builder()
+            .node(
+                "src",
+                Op::Source {
+                    stream: "ingress".to_string(),
+                },
+            )
+            .node("split", Op::TimestampSplit)
+            .node(
+                "agg",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(10).unwrap(),
+                    context_limit: 10_000,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node("rejoin", Op::Merge)
+            .node(
+                "host_tags",
+                Op::EnrichHostTags {
+                    binding: HOST_TAGS_BINDING.to_string(),
+                },
+            )
+            .node(
+                "out",
+                Op::Emit {
+                    target: TARGET_PRIMARY.to_string(),
+                },
+            )
+            .edge("src", "split")
+            .edge_port("split", SPLIT_UNTIMESTAMPED_PORT, "agg")
+            .edge("agg", "rejoin")
+            .edge_port("split", SPLIT_TIMESTAMPED_PORT, "rejoin")
+            .edge("rejoin", "host_tags")
+            .edge("host_tags", "out")
+            .build();
+        let validated = validate_plan(&plan).unwrap();
         let (snapshot_handle, snapshot_rx) = aggregate_context_snapshot_channel();
         let bindings = RuntimeBindings::default()
             .with_host_tags(HOST_TAGS_BINDING, SharedTagSet::from_iter([Tag::from("host_tag:v1")]));
 
-        let region_cfg = MetricRegionConfiguration::new(validated, STREAM_DOGSTATSD, Duration::from_secs(60))
+        let region_cfg = MetricRegionConfiguration::new(validated, "ingress", Duration::from_secs(60))
             .with_bindings(bindings)
             .with_host_tags_expiry(HOST_TAGS_BINDING, Duration::from_millis(40))
             .with_context_snapshot_receiver(snapshot_rx);

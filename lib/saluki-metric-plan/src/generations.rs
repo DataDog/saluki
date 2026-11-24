@@ -5,9 +5,9 @@
 //!
 //! When a new plan is installed:
 //! - **Stateless-only changes** (for example, metric or tag filterlist updates) switch atomically in place and
-//!   transfer every unchanged stateful [`AggregateCore`][saluki_metric_kernels::aggregate::AggregateCore] directly to
+//!   transfer every unchanged stateful [`AggregateCore`][saluki_transform_kernels::aggregate::AggregateCore] directly to
 //!   the new generation.
-//! - **Stateful changes** (for example, changing an aggregation window from 10s to 15s) schedule an exact cut at the
+//! - **Stateful changes** (for example, changing an aggregation window from 10 seconds to 15 seconds) schedule an exact cut at the
 //!   next shared bucket boundary (`t_cut`, a multiple of the LCM of affected old and new window durations). Metrics
 //!   stamped `< t_cut` route to the old generation; metrics stamped `>= t_cut` route to the new generation; at
 //!   `t_cut`, the old generation drains all closed buckets and retires with zero dropped or duplicated metrics.
@@ -225,7 +225,7 @@ impl GenerationManager {
 
     /// Snapshots retained contexts across all stateful aggregate operators in the active generation (and any staged
     /// generation if it has already admitted metrics).
-    pub fn snapshot_contexts(&self) -> Vec<saluki_metric_kernels::aggregate::AggregateContextSnapshotEntry> {
+    pub fn snapshot_contexts(&self) -> Vec<saluki_transform_kernels::aggregate::AggregateContextSnapshotEntry> {
         let mut out = self.active.engine.snapshot_contexts();
         if let Some(pending) = &self.pending_cut {
             out.extend(pending.next.engine.snapshot_contexts());
@@ -347,14 +347,11 @@ impl GenerationManager {
             .engine
             .stream_index(stream)
             .ok_or_else(|| generic_error!("active generation does not declare stream `{stream}`"))?;
-        let target_names = self.active.engine.target_names().to_vec();
 
         self.max_admitted_ts = self.max_admitted_ts.max(timestamp_secs);
         self.active
             .engine
-            .ingest(stream_idx, timestamp_secs, metrics, |t_idx, metric| {
-                emit(&target_names[t_idx], metric);
-            });
+            .ingest_named(stream_idx, timestamp_secs, metrics, emit);
 
         Ok(AdmissionStamp {
             timestamp_secs,
@@ -371,10 +368,7 @@ impl GenerationManager {
             }
         }
 
-        let target_names = self.active.engine.target_names().to_vec();
-        self.active.engine.flush(current_time_secs, shutdown, |t_idx, metric| {
-            emit(&target_names[t_idx], metric);
-        });
+        self.active.engine.flush_named(current_time_secs, shutdown, emit);
     }
 
     fn complete_cut(&mut self, cut_timestamp_secs: u64, shutdown: bool, emit: &mut impl FnMut(&str, Metric)) {
@@ -385,10 +379,7 @@ impl GenerationManager {
         // Drain all buckets closed up to `cut_timestamp_secs` from the retiring generation FIRST, so upstream
         // aggregates flush through any unchanged downstream aggregates before state is transferred.
         if self.active.engine.has_buffered_state() {
-            let old_targets = self.active.engine.target_names().to_vec();
-            self.active.engine.flush(cut_timestamp_secs, shutdown, |t_idx, metric| {
-                emit(&old_targets[t_idx], metric);
-            });
+            self.active.engine.flush_named(cut_timestamp_secs, shutdown, emit);
         }
 
         // Transfer any remaining state (such as idle counter keep-alive entries) from unchanged stateful nodes.
@@ -408,30 +399,28 @@ mod tests {
     use std::num::NonZeroU64;
 
     use saluki_core::data_model::event::metric::{Metric, MetricValues};
-    use saluki_metric_kernels::filterlist::MetricNameFilter;
+    use saluki_transform_kernels::filterlist::MetricNameFilter;
 
     use super::*;
     use crate::{
-        lowering::{lower_native_pipeline, NativePipelineConfig, STREAM_DOGSTATSD, TARGET_PRIMARY},
+        test_plans::{build_test_plan, TestPlanSpec, STREAM_INGRESS as STREAM_DOGSTATSD, TARGET_PRIMARY},
         validate::validate_plan,
     };
 
     fn plan_with_window_expiry_and_filter(
         window_secs: u64, counter_expiry_secs: u64, blocked: &[&str],
     ) -> ValidatedPlan {
-        let config = NativePipelineConfig {
-            dogstatsd_enabled: true,
-            aggregate_window_duration_secs: NonZeroU64::new(window_secs).unwrap(),
-            aggregate_counter_expiry_secs: counter_expiry_secs,
-            aggregate_flush_open_windows: true,
+        let spec = TestPlanSpec {
+            window_secs,
+            counter_expiry_secs,
             metric_filter: MetricNameFilter {
                 values: blocked.iter().map(|s| s.to_string()).collect(),
                 match_prefix: false,
                 prefix_rules: vec![],
             },
-            ..NativePipelineConfig::default()
+            ..TestPlanSpec::default()
         };
-        validate_plan(&lower_native_pipeline(&config)).unwrap()
+        validate_plan(&build_test_plan(&spec)).unwrap()
     }
 
     fn plan_with_window_and_filter(window_secs: u64, blocked: &[&str]) -> ValidatedPlan {
@@ -501,7 +490,7 @@ mod tests {
 
     #[test]
     fn stateful_window_change_executes_exact_lcm_cut_with_zero_loss_or_duplication() {
-        // Start with a 10s aggregation window.
+        // Start with a 10-second aggregation window.
         let mut mgr = GenerationManager::new(plan_with_window_and_filter(10, &[]), RuntimeBindings::default()).unwrap();
         let mut emitted = Vec::new();
 
@@ -513,7 +502,7 @@ mod tests {
         })
         .unwrap();
 
-        // Request a stateful change to a 15s window at t=14 -> LCM(10, 15) = 30, so t_cut = 30!
+        // Request a stateful change to a 15-second window at t=14 -> LCM(10, 15) = 30, so `t_cut` = 30.
         let outcome = mgr.install(plan_with_window_and_filter(15, &[]), 14).unwrap();
         assert_eq!(
             outcome,
@@ -523,12 +512,12 @@ mod tests {
             }
         );
 
-        // Continue admitting samples across [10, 20), [20, 30), and then into [30, 45) across the exact cut at t=30!
+        // Continue admitting samples across [10, 20), [20, 30), and then into [30, 45) across the exact cut at t=30.
         let timeline = [
             (18, 3.0, GenerationId(1)),
             (22, 5.0, GenerationId(1)),
             (29, 7.0, GenerationId(1)),
-            (30, 11.0, GenerationId(2)), // exact cut boundary -> generation 2 takes over!
+            (30, 11.0, GenerationId(2)), // exact cut boundary -> generation 2 takes over.
             (35, 13.0, GenerationId(2)),
             (44, 17.0, GenerationId(2)),
         ];
@@ -552,10 +541,10 @@ mod tests {
         });
 
         // Total admitted across the cut: 2 + 3 + 5 + 7 + 11 + 13 + 17 = 58.0.
-        // Zero loss, zero duplication!
+        // Zero loss, zero duplication.
         assert_eq!(sum_rate_counts(&emitted, "req"), 58.0);
 
-        // Verify exact bucket intervals: pre-cut rates have 10s interval, post-cut rate has 15s interval!
+        // Verify exact bucket intervals: pre-cut rates have 10-second interval, post-cut rate has 15-second interval.
         let mut intervals: Vec<u64> = emitted
             .iter()
             .filter_map(|m| match m.values() {
@@ -599,7 +588,7 @@ mod tests {
 
     #[test]
     fn chained_two_aggregate_cut_preserves_every_sample_when_upstream_window_changes() {
-        use saluki_metric_kernels::histogram::HistogramConfiguration;
+        use saluki_transform_kernels::histogram::HistogramConfiguration;
 
         use crate::ir::MetricPlan;
 
@@ -644,7 +633,7 @@ mod tests {
             validate_plan(&plan).unwrap()
         };
 
-        // Start with 10s -> 60s chained aggregates; change only upstream agg1 to 15s while agg2 stays 60s.
+        // Start with 10-second -> 60-second chained aggregates; change only upstream agg1 to 15-second while agg2 stays 60-second.
         let mut mgr = GenerationManager::new(make_chained(10, 60), RuntimeBindings::default()).unwrap();
         let mut emitted = Vec::new();
 
@@ -663,7 +652,7 @@ mod tests {
             }
         );
 
-        // Admit another sample into [20, 30) on gen 1, then cross the cut at t=65 on gen 2!
+        // Admit another sample into [20, 30) on gen 1, then cross the cut at t=65 on gen 2.
         mgr.ingest(STREAM_DOGSTATSD, 25, vec![Metric::gauge("temp", 20.0)], |_, m| {
             emitted.push(m)
         })
@@ -675,7 +664,7 @@ mod tests {
             .unwrap();
         assert_eq!(post_cut.generation, GenerationId(2));
 
-        // Gen 1's [0, 60) rollup must have drained cleanly at the cut.
+        // Gen 1's [0, 60) roll-up must have drained cleanly at the cut.
         assert_eq!(emitted.len(), 1);
 
         // Flush at t=120 closes [60, 120) on gen 2.
@@ -694,7 +683,7 @@ mod tests {
         })
         .unwrap();
 
-        // Clock jumps backward to t=20 when installing a 15s window; cut must still be > 55 -> lcm(10,15)=30 -> 60!
+        // Clock jumps backward to t=20 when installing a 15-second window; cut must still be > 55 -> lcm(10,15)=30 -> 60.
         let outcome = mgr.install(plan_with_window_and_filter(15, &[]), 20).unwrap();
         assert_eq!(
             outcome,
