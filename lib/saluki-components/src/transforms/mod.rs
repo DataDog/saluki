@@ -27,7 +27,7 @@ mod logs_processing_rules;
 pub use self::logs_processing_rules::{LogsProcessingRule, LogsProcessingRulesConfiguration};
 
 mod metric_region;
-pub use self::metric_region::MetricRegionConfiguration;
+pub use self::metric_region::{DogStatsDIngressPushdownHandle, MetricRegionConfiguration};
 
 mod metric_router;
 pub use self::metric_router::MetricRouterConfiguration;

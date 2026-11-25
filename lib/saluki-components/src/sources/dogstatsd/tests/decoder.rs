@@ -353,3 +353,55 @@ fn stream_log_too_big_warns_for_enabled_length_delimited_stream_invalid_frames()
     assert!(!should_warn_stream_log_too_big(&named_pipe_stream, &error, true));
     assert!(!should_warn_stream_log_too_big(&tcp_stream, &error, true));
 }
+
+#[tokio::test]
+async fn ingress_pushdown_drops_blocked_metrics_before_context_resolution() {
+    use std::sync::Arc;
+
+    use saluki_metric_plan::{
+        lowering::{lower_native_pipeline, NativePipelineConfig},
+        validate_plan, DogStatsDIngressPushdown,
+    };
+    use saluki_transform_kernels::filterlist::MetricNameFilter;
+
+    use crate::transforms::DogStatsDIngressPushdownHandle;
+
+    let config = NativePipelineConfig {
+        dogstatsd_enabled: true,
+        metric_filter: MetricNameFilter {
+            values: vec!["blocked.counter".to_string()],
+            match_prefix: false,
+            prefix_rules: vec![],
+        },
+        ..NativePipelineConfig::default()
+    };
+    let validated = validate_plan(&lower_native_pipeline(&config)).unwrap();
+    let listen_addr = ListenAddress::Unixgram("/tmp/dsd.sock".into());
+    let metrics = build_metrics(&listen_addr, &test_component_context(), false);
+    let handle = DogStatsDIngressPushdownHandle::new(DogStatsDIngressPushdown::compile_from_plan(&validated));
+
+    let mut fixture = DecoderFixture::new(DecoderContext {
+        ingress_pushdown: Some(Arc::clone(&handle)),
+        ..test_decoder_context(false)
+    });
+
+    // Blocked metric is dropped before context resolution.
+    let dropped = fixture
+        .decoder
+        .handle_frame(b"blocked.counter:1|c|#env:prod,noise:1", &metrics, None)
+        .expect("frame should parse");
+    assert!(dropped.is_none());
+    assert_eq!(handle.take_dropped_points(), 1);
+
+    // Non-blocked metric resolves normally.
+    let kept = fixture
+        .decoder
+        .handle_frame(b"kept.counter:1|c|#env:prod", &metrics, None)
+        .expect("frame should parse")
+        .expect("metric should be emitted")
+        .try_into_metric()
+        .expect("event should be metric");
+    assert_eq!(kept.context().name(), "kept.counter");
+    assert!(kept.context().tags().has_tag("env:prod"));
+    assert_eq!(handle.take_dropped_points(), 0);
+}

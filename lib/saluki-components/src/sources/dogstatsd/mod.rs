@@ -69,7 +69,7 @@ use self::forwarder::{forwarder_queue_capacity, PacketForwarder, PacketForwarder
 
 mod framer;
 use self::framer::{get_framer, DsdFramer, Frame};
-use crate::sources::dogstatsd::tags::WellKnownTags;
+use crate::{sources::dogstatsd::tags::WellKnownTags, transforms::DogStatsDIngressPushdownHandle};
 
 mod filters;
 pub use self::filters::EnablePayloadsConfiguration;
@@ -423,6 +423,12 @@ pub struct DogStatsDConfiguration {
     /// This is runtime wiring rather than configuration: the source binds the captured tagger to this handle, so the
     /// caller creates the handle and keeps a clone to serve the replay API.
     pub replay_control: DogStatsDReplayControl,
+
+    /// Optional shared pushdown handle supplied by a downstream programmable [`crate::transforms::MetricRegionConfiguration`].
+    ///
+    /// When present, DogStatsD evaluates pushed-down blocklist drops and raw tag filters before tag-set allocation and
+    /// `ContextResolver` interning. Always `None` in native mode.
+    pub ingress_pushdown: Option<Arc<DogStatsDIngressPushdownHandle>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -511,6 +517,7 @@ impl DogStatsDConfiguration {
             capture_depth: MIN_CAPTURE_DEPTH,
             capture_control: DogStatsDCaptureControl::default(),
             replay_control: DogStatsDReplayControl::default(),
+            ingress_pushdown: None,
         }
     }
 }
@@ -821,6 +828,7 @@ impl SourceBuilder for DogStatsDConfiguration {
             disable_verbose_logs: self.disable_verbose_logs,
             additional_tags: self.additional_tags().into(),
             traffic_capture,
+            ingress_pushdown: self.ingress_pushdown.clone(),
         };
 
         // The pool allocates `buffer_count` buffers up front and may grow on demand up to `max_buffers`. The effective
@@ -944,6 +952,7 @@ struct DecoderContext {
     disable_verbose_logs: bool,
     additional_tags: Arc<[String]>,
     traffic_capture: TrafficCapture,
+    ingress_pushdown: Option<Arc<DogStatsDIngressPushdownHandle>>,
 }
 
 struct DatagramSocketContext {
@@ -961,6 +970,7 @@ struct QueuedDatagram {
 struct DogStatsDDecoder {
     source_context: SourceContext,
     context: DecoderContext,
+    pushdown_name_scratch: String,
     event_buffer: EventBufferManager<DEFAULT_EVENTS_BUFFER_CAPACITY>,
 }
 
@@ -1494,6 +1504,7 @@ impl DogStatsDDecoder {
         Self {
             source_context,
             context,
+            pushdown_name_scratch: String::new(),
             event_buffer: EventBufferManager::default(),
         }
     }
@@ -1655,8 +1666,10 @@ impl DogStatsDDecoder {
             enable_payloads,
             origin_detection_enabled,
             additional_tags,
+            ingress_pushdown,
             ..
         } = &mut self.context;
+        let pushdown_name_scratch = &mut self.pushdown_name_scratch;
 
         let resolve_telemetry_origin = || {
             (source_metrics.origin_telemetry_enabled() && *origin_detection_enabled)
@@ -1696,6 +1709,25 @@ impl DogStatsDDecoder {
                         "Skipping metric due to filter configuration."
                     );
                     return Ok(None);
+                }
+
+                if let Some(handle) = ingress_pushdown.as_deref() {
+                    let pushdown = handle.load();
+                    if pushdown.is_active()
+                        && pushdown.should_drop_metric(
+                            metric_packet.metric_name,
+                            &metric_packet.values,
+                            pushdown_name_scratch,
+                        )
+                    {
+                        source_metrics.record_metrics_received(events_len, resolve_telemetry_origin().as_deref());
+                        handle.record_dropped_points(1);
+                        trace!(
+                            metric.name = metric_packet.metric_name,
+                            "Dropped metric early via pushed-down plan predicate."
+                        );
+                        return Ok(None);
+                    }
                 }
 
                 match handle_metric_packet(
