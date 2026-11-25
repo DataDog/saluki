@@ -8,12 +8,13 @@ use std::sync::Arc;
 
 use axum::extract::ConnectInfo;
 use http::{HeaderMap, HeaderName, HeaderValue};
-use saluki_core::data_model::origin::{OriginTagCardinality, RawLocalData, RawOrigin};
-use saluki_env::workload::{CaptureEntityResolver, EntityId, WorkloadProvider};
+use saluki_core::data_model::origin::{OriginTagCardinality, RawOrigin};
+use saluki_env::workload::{EntityId, WorkloadProvider};
 use saluki_io::net::ConnectionAddress;
 use sha2::{Digest as _, Sha256};
+use stringtheory::MetaString;
 
-use super::{CONTAINER_ID_HEADER, ENTITY_ID_HEADER};
+use super::{peer_process_id, CONTAINER_ID_HEADER, ENTITY_ID_HEADER};
 
 /// Header carrying the hash of the tracer container's service tags.
 pub(super) const CONTAINER_TAGS_HASH_HEADER: HeaderName = HeaderName::from_static("datadog-container-tags-hash");
@@ -37,19 +38,12 @@ const SERVICE_ORIGIN_TAGS: &[&str] = &[
 /// Resolves the container of a tracer and hashes its service tags.
 #[derive(Clone, Default)]
 pub(super) struct ContainerTagsHasher {
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
     workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
 }
 
 impl ContainerTagsHasher {
-    pub(super) fn new(
-        capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
-        workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
-    ) -> Self {
-        Self {
-            capture_entity_resolver,
-            workload_provider,
-        }
+    pub(super) fn new(workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>) -> Self {
+        Self { workload_provider }
     }
 
     /// Returns the `Datadog-Container-Tags-Hash` of the tracer that sent a request with `headers`, over `connection`.
@@ -58,75 +52,45 @@ impl ContainerTagsHasher {
     pub(super) fn header_value(
         &self, headers: &HeaderMap, connection: Option<&ConnectInfo<ConnectionAddress>>,
     ) -> HeaderValue {
-        let tags = self.container_entity(headers, connection).and_then(|entity_id| {
-            self.workload_provider
-                .as_ref()?
-                .get_tags_for_entity(&entity_id, OriginTagCardinality::High)
+        let tags = self.workload_provider.as_deref().and_then(|workload_provider| {
+            let container_id = tracer_container_id(workload_provider, headers, connection)?;
+            workload_provider.get_tags_for_entity(&EntityId::Container(container_id), OriginTagCardinality::High)
         });
-        let tags = tags
-            .iter()
-            .flat_map(|tags| tags.into_iter())
-            .map(|tag| tag.as_str().to_string());
-        let hash = hash_service_tags(tags);
+        let hash = hash_service_tags(tags.iter().flat_map(|tags| tags.into_iter()).map(|tag| tag.as_str()));
         HeaderValue::from_str(&hash).expect("a hex digest is a valid header value")
     }
+}
 
-    /// Finds the container of the tracer, in the trace-agent's order: the container ID in its Local Data, its
-    /// `Datadog-Container-ID`, the container of its process, the container of its cgroup inode, then its External
-    /// Data.
-    fn container_entity(
-        &self, headers: &HeaderMap, connection: Option<&ConnectInfo<ConnectionAddress>>,
-    ) -> Option<EntityId> {
-        let header = |name: &HeaderName| {
-            headers
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| !value.is_empty())
-        };
+/// Finds the container ID of the tracer, in the trace-agent's order: the container ID in its Local Data, its
+/// `Datadog-Container-ID`, then the container of its origin: its process, its cgroup inode, then its External Data.
+fn tracer_container_id(
+    workload_provider: &(dyn WorkloadProvider + Send + Sync), headers: &HeaderMap,
+    connection: Option<&ConnectInfo<ConnectionAddress>>,
+) -> Option<MetaString> {
+    let header = |name: &HeaderName| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+    };
+    let mut origin = RawOrigin::default();
+    origin.set_local_data(header(&ENTITY_ID_HEADER));
 
-        let local_data = header(&ENTITY_ID_HEADER).map(RawLocalData::parse).unwrap_or_default();
-        if let Some(container_id) = local_data.container_id() {
-            return Some(EntityId::Container(container_id.into()));
-        }
-        if let Some(container_id) = header(&CONTAINER_ID_HEADER) {
-            return Some(EntityId::Container(container_id.into()));
-        }
-
-        let process_id = connection
-            .and_then(|ConnectInfo(addr)| addr.process_credentials())
-            .and_then(|creds| u32::try_from(creds.pid).ok());
-        if let (Some(process_id), Some(resolver)) = (process_id, self.capture_entity_resolver.as_deref()) {
-            if let Some(container @ EntityId::Container(_)) = resolver.resolve_container_entity_for_live_pid(process_id)
-            {
-                return Some(container);
-            }
-        }
-
-        let workload_provider = self.workload_provider.as_deref()?;
-        // Tag lookups follow the alias from a cgroup inode to its container.
-        if let Some(inode) = local_data.inode().map(EntityId::ContainerInode) {
-            if workload_provider
-                .get_tags_for_entity(&inode, OriginTagCardinality::High)
-                .is_some()
-            {
-                return Some(inode);
-            }
-        }
-
-        let external_data = header(&EXTERNAL_DATA_HEADER)?;
-        let mut origin = RawOrigin::default();
-        origin.set_external_data(external_data);
-        workload_provider
-            .get_resolved_origin(origin)?
-            .resolved_external_data()
-            .map(|external_data| external_data.container_entity_id().clone())
+    if let Some(container_id) = header(&CONTAINER_ID_HEADER) {
+        return Some(origin.local_data().container_id().unwrap_or(container_id).into());
     }
+
+    origin.set_external_data(header(&EXTERNAL_DATA_HEADER));
+    if let Some(process_id) = peer_process_id(connection) {
+        origin.set_process_id(process_id);
+    }
+    workload_provider.get_container_id_for_origin(&origin)
 }
 
 /// Hashes the service tags among `tags`, as the trace-agent's `computeContainerTagsHash` does: the `key:value` tags
 /// whose key identifies a service, sorted and joined with commas, in hexadecimal SHA-256.
-fn hash_service_tags(tags: impl IntoIterator<Item = String>) -> String {
-    let mut service_tags: Vec<String> = tags
+fn hash_service_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> String {
+    let mut service_tags: Vec<&str> = tags
         .into_iter()
         .filter(|tag| {
             tag.split_once(':')
@@ -139,8 +103,10 @@ fn hash_service_tags(tags: impl IntoIterator<Item = String>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use saluki_core::data_model::tags::{SharedTagSet, Tag, TagSet};
-    use saluki_env::workload::origin::{ResolvedExternalData, ResolvedOrigin};
+    use saluki_env::workload::origin::ResolvedOrigin;
     use saluki_io::net::ProcessCredentials;
 
     use super::*;
@@ -150,7 +116,7 @@ mod tests {
 
     #[test]
     fn hashes_the_sorted_service_tags_only() {
-        assert_eq!(hash_service_tags(Vec::new()), EMPTY_HASH);
+        assert_eq!(hash_service_tags([]), EMPTY_HASH);
 
         let tags = [
             "service:web",
@@ -158,57 +124,57 @@ mod tests {
             "env:prod",
             "short_image:nginx",
             "service",
-        ]
-        .map(str::to_string);
+        ];
         let expected = faster_hex::hex_string(&Sha256::digest(b"kube_namespace:prod,service:web,short_image:nginx"));
         assert_eq!(hash_service_tags(tags), expected);
     }
 
-    /// A workload provider that knows the tags of one container, of an inode aliased to it, and of the container of
-    /// one pod.
-    struct Workload;
+    /// What the workload provider saw of an origin: its Local Data, process ID, and External Data.
+    type SeenOrigin = (String, Option<u32>, Option<String>);
 
-    fn container_tags() -> SharedTagSet {
-        let mut tags = TagSet::default();
-        tags.insert_tag(Tag::from("service:web"));
-        tags.insert_tag(Tag::from("container_id:known"));
-        tags.into_shared()
+    /// A workload provider that knows the tags of one container, which process 7, inode 42, and any External Data
+    /// belong to. It records the origins it resolves and counts the tag lookups.
+    #[derive(Default)]
+    struct Workload {
+        origins: Mutex<Vec<SeenOrigin>>,
+        tag_lookups: Mutex<usize>,
+    }
+
+    impl Workload {
+        fn origins(&self) -> Vec<SeenOrigin> {
+            std::mem::take(&mut self.origins.lock().unwrap())
+        }
     }
 
     impl WorkloadProvider for Workload {
         fn get_tags_for_entity(&self, entity_id: &EntityId, _: OriginTagCardinality) -> Option<SharedTagSet> {
+            *self.tag_lookups.lock().unwrap() += 1;
             match entity_id {
-                EntityId::Container(id) if &**id == "known" => Some(container_tags()),
-                EntityId::ContainerInode(42) => Some(container_tags()),
+                EntityId::Container(id) if &**id == "known" => {
+                    let mut tags = TagSet::default();
+                    tags.insert_tag(Tag::from("service:web"));
+                    tags.insert_tag(Tag::from("container_id:known"));
+                    Some(tags.into_shared())
+                }
                 _ => None,
             }
         }
 
-        fn get_resolved_origin(&self, origin: RawOrigin<'_>) -> Option<ResolvedOrigin> {
-            // Any valid External Data belongs to the known container.
-            origin.external_data()?;
-            let container = EntityId::Container("known".into());
-            let pod = EntityId::PodUid("pod".into());
-            Some(ResolvedOrigin::from_parts(
-                None,
-                None,
-                None,
-                None,
-                Some(ResolvedExternalData::new(pod, container)),
-            ))
+        fn get_resolved_origin(&self, _: RawOrigin<'_>) -> Option<ResolvedOrigin> {
+            None
         }
-    }
 
-    struct Resolver;
-
-    impl CaptureEntityResolver for Resolver {
-        fn resolve_container_entity_for_live_pid(&self, process_id: u32) -> Option<EntityId> {
-            (process_id == 7).then(|| EntityId::Container("known".into()))
+        fn get_container_id_for_origin(&self, origin: &RawOrigin<'_>) -> Option<MetaString> {
+            self.origins.lock().unwrap().push((
+                origin.local_data().to_string(),
+                origin.process_id(),
+                origin.external_data().map(|external_data| external_data.to_string()),
+            ));
+            let known = origin.process_id() == Some(7)
+                || origin.local_data().inode() == Some(42)
+                || origin.external_data().is_some();
+            known.then(|| MetaString::from_static("known"))
         }
-    }
-
-    fn hasher() -> ContainerTagsHasher {
-        ContainerTagsHasher::new(Some(Arc::new(Resolver)), Some(Arc::new(Workload)))
     }
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
@@ -228,47 +194,67 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_container_as_the_trace_agent_does() {
-        let hasher = hasher();
-        let known = Some(EntityId::Container("known".into()));
-        let find = |pairs: &[(&str, &str)], peer: Option<ConnectInfo<ConnectionAddress>>| {
-            hasher.container_entity(&headers(pairs), peer.as_ref())
+    fn container_headers_come_before_the_origin() {
+        let workload = Workload::default();
+        let find = |pairs: &[(&str, &str)]| {
+            tracer_container_id(&workload, &headers(pairs), Some(&unix_peer(7))).map(|id| id.to_string())
         };
 
-        // The container ID of the Local Data wins over every other source.
+        // The container ID of the Local Data wins over `Datadog-Container-ID`, which wins over the rest of the origin.
+        let local_data_and_header = [
+            ("Datadog-Entity-ID", "ci-local,in-42"),
+            ("Datadog-Container-ID", "header"),
+        ];
+        assert_eq!(find(&local_data_and_header).as_deref(), Some("local"));
         assert_eq!(
-            find(
-                &[
-                    ("Datadog-Entity-ID", "ci-known,in-42"),
-                    ("Datadog-Container-ID", "other")
-                ],
-                None
-            ),
-            known
-        );
-        assert_eq!(find(&[("Datadog-Container-ID", "known")], Some(unix_peer(8))), known);
-        assert_eq!(find(&[], Some(unix_peer(7))), known);
-        assert_eq!(
-            find(&[("Datadog-Entity-ID", "in-42")], None),
-            Some(EntityId::ContainerInode(42))
+            find(&[("Datadog-Entity-ID", "in-42"), ("Datadog-Container-ID", "header")]).as_deref(),
+            Some("header")
         );
         assert_eq!(
-            find(&[("Datadog-External-Env", "it-false,cn-app,pu-1234")], None),
-            known
+            find(&[("Datadog-Entity-ID", "ci-"), ("Datadog-Container-ID", "header")]).as_deref(),
+            Some("header")
         );
-        assert_eq!(find(&[("Datadog-Entity-ID", "in-43")], Some(unix_peer(8))), None);
+        assert!(workload.origins().is_empty());
+    }
+
+    #[test]
+    fn the_rest_of_the_origin_goes_to_the_workload_provider() {
+        let workload = Workload::default();
+        let headers = headers(&[
+            ("Datadog-Entity-ID", "in-43"),
+            ("Datadog-External-Env", "it-false,cn-app,pu-1234"),
+        ]);
+
+        let found = tracer_container_id(&workload, &headers, Some(&unix_peer(8)));
+
+        assert_eq!(found.as_deref(), Some("known"));
+        assert_eq!(
+            workload.origins(),
+            vec![("in-43".to_string(), Some(8), Some("pu-1234,cn-app".to_string()))]
+        );
+        assert_eq!(tracer_container_id(&workload, &HeaderMap::new(), None), None);
     }
 
     #[test]
     fn hashes_the_tags_of_the_tracer_container_or_none() {
-        let hasher = hasher();
+        let workload = Arc::new(Workload::default());
+        let hasher = ContainerTagsHasher::new(Some(workload.clone()));
         let expected = faster_hex::hex_string(&Sha256::digest(b"service:web"));
 
         let found = hasher.header_value(&headers(&[("Datadog-Container-ID", "known")]), None);
         assert_eq!(found, expected.as_str());
 
+        // A container found from its cgroup inode costs one tag lookup.
+        *workload.tag_lookups.lock().unwrap() = 0;
+        let found = hasher.header_value(&headers(&[("Datadog-Entity-ID", "in-42")]), None);
+        assert_eq!(found, expected.as_str());
+        assert_eq!(*workload.tag_lookups.lock().unwrap(), 1);
+
         let not_found = hasher.header_value(&headers(&[("Datadog-Container-ID", "unknown")]), None);
         assert_eq!(not_found, EMPTY_HASH);
+
+        let unresolved = hasher.header_value(&headers(&[("Datadog-Entity-ID", "in-43")]), Some(&unix_peer(8)));
+        assert_eq!(unresolved, EMPTY_HASH);
 
         let standalone =
             ContainerTagsHasher::default().header_value(&headers(&[("Datadog-Container-ID", "known")]), None);
