@@ -45,9 +45,10 @@ use saluki_core::{
 };
 use saluki_error::GenericError;
 use saluki_metrics::MetricsBuilder;
+#[cfg(test)]
+use saluki_transform_kernels::tag_filter::filter_metric_tags;
 use saluki_transform_kernels::tag_filter::{
-    compile_filters_with_values, filter_metric_tags, is_tag_filter_eligible, CompiledFilters,
-    CompiledValuePrefixFilters,
+    compile_filters_with_values, is_tag_filter_eligible, CompiledFilters, CompiledValuePrefixFilters,
 };
 pub use saluki_transform_kernels::tag_filter::{
     FilterAction, FilterMetricTagsOutcome, MetricTagFilterEntry, MetricTagValueAllowlistEntry, TagValueMismatchAction,
@@ -159,6 +160,35 @@ fn build_context_cache(capacity: usize) -> Cache<Context, Option<(Context, usize
         .build()
 }
 
+impl TagFilterlist {
+    fn filter_cached(&self, metric: &mut Metric, state: &mut TagSetMutViewState) -> FilterMetricTagsOutcome {
+        if let Some(cached) = self.context_cache.get(metric.context()) {
+            return match cached {
+                None => FilterMetricTagsOutcome::NoChange,
+                Some((filtered_context, removed_tags)) => {
+                    *metric.context_mut() = filtered_context;
+                    FilterMetricTagsOutcome::Modified { removed_tags }
+                }
+            };
+        }
+
+        let Some(matched) = self.filters.matching(metric.context().name()) else {
+            return FilterMetricTagsOutcome::RuleMiss;
+        };
+
+        let original_context = metric.context().clone();
+        let removed_tags = matched.apply(metric, state);
+        if removed_tags == 0 {
+            self.context_cache.insert(original_context, None);
+            FilterMetricTagsOutcome::NoChange
+        } else {
+            self.context_cache
+                .insert(original_context, Some((metric.context().clone(), removed_tags)));
+            FilterMetricTagsOutcome::Modified { removed_tags }
+        }
+    }
+}
+
 #[async_trait]
 impl Transform for TagFilterlist {
     async fn run(mut self: Box<Self>, mut context: TransformContext) -> Result<(), GenericError> {
@@ -176,33 +206,7 @@ impl Transform for TagFilterlist {
                     Some(mut events) => {
                         for metric in events.events_mut::<Metric>() {
                             if is_tag_filter_eligible(metric) {
-                                let original_context = metric.context().clone();
-
-                                if let Some(cached) = self.context_cache.get(&original_context) {
-                                    match cached {
-                                        None => self.telemetry.record(FilterMetricTagsOutcome::NoChange),
-                                        Some((filtered_ctx, removed_tags)) => {
-                                            *metric.context_mut() = filtered_ctx;
-                                            self.telemetry.record(FilterMetricTagsOutcome::Modified { removed_tags });
-                                        }
-                                    }
-                                } else {
-                                    let outcome = filter_metric_tags(metric, &mut view_state, &self.filters);
-                                    self.telemetry.record(outcome);
-
-                                    match outcome {
-                                        FilterMetricTagsOutcome::RuleMiss => {}
-                                        FilterMetricTagsOutcome::NoChange => {
-                                            self.context_cache.insert(original_context, None);
-                                        }
-                                        FilterMetricTagsOutcome::Modified { removed_tags } => {
-                                            self.context_cache.insert(
-                                                original_context,
-                                                Some((metric.context().clone(), removed_tags)),
-                                            );
-                                        }
-                                    }
-                                }
+                                self.telemetry.record(self.filter_cached(metric, &mut view_state));
                             }
                         }
                         if let Err(e) = context.dispatcher().dispatch(events).await {
@@ -1322,6 +1326,7 @@ mod tests {
         // of the distribution. The counter and the repeated distribution hit the cache entry created by the first
         // distribution.
         let tags = &["host:h1", "env:prod", "customer_id:long-tail"];
+        let unmatched = Context::from_static_parts("other.latency", tags);
         control
             .send_events([
                 Event::Metric(Metric::distribution(
@@ -1334,6 +1339,7 @@ mod tests {
                     Context::from_static_parts("svc.latency", tags),
                     1.0,
                 )),
+                Event::Metric(Metric::counter(unmatched.clone(), 1.0)),
             ])
             .await;
 
@@ -1349,7 +1355,7 @@ mod tests {
             .collect();
 
         // Nothing is dropped by the transform; order is preserved.
-        assert_eq!(dispatched.len(), 4, "all four metrics should be dispatched");
+        assert_eq!(dispatched.len(), 5);
 
         // Distribution (sketch) -> filtered on the cache-miss path.
         assert!(dispatched[0].values().is_sketch());
@@ -1368,6 +1374,18 @@ mod tests {
         // Repeated distribution -> filtered via the cache-hit branch, identical to the first distribution.
         assert!(dispatched[3].values().is_sketch());
         assert_eq!(tag_names(&dispatched[3]), vec!["customer_id:other", "env:prod"]);
+        let cached_tag = dispatched[0].context().tags().get_single_tag("customer_id").unwrap();
+        for index in [1, 3] {
+            let hit_tag = dispatched[index]
+                .context()
+                .tags()
+                .get_single_tag("customer_id")
+                .unwrap();
+            assert!(std::ptr::eq(cached_tag, hit_tag));
+        }
+        let expected_name = unmatched.name();
+        let unmatched_name = dispatched[4].context().name();
+        assert!(std::ptr::eq(expected_name, unmatched_name));
     }
 
     mod pipeline_integration {
