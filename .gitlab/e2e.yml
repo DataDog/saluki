@@ -225,7 +225,7 @@ test-integration-macos-arm64:
   extends:
     - .macos-arm64-test-job
     - .test-integration-macos-base
-  # Merge queue branches get the same subset as other development branches.
+  # PR and merge queue refs use branch push pipelines. A web or API run on the same ref keeps the full suite.
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       when: never
