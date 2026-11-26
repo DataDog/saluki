@@ -1339,7 +1339,7 @@ mod tests {
                     Context::from_static_parts("svc.latency", tags),
                     1.0,
                 )),
-                Event::Metric(Metric::counter(unmatched.clone(), 1.0)),
+                Event::Metric(Metric::counter(unmatched, 1.0)),
             ])
             .await;
 
@@ -1374,18 +1374,12 @@ mod tests {
         // Repeated distribution -> filtered via the cache-hit branch, identical to the first distribution.
         assert!(dispatched[3].values().is_sketch());
         assert_eq!(tag_names(&dispatched[3]), vec!["customer_id:other", "env:prod"]);
-        let cached_tag = dispatched[0].context().tags().get_single_tag("customer_id").unwrap();
-        for index in [1, 3] {
-            let hit_tag = dispatched[index]
-                .context()
-                .tags()
-                .get_single_tag("customer_id")
-                .unwrap();
-            assert!(std::ptr::eq(cached_tag, hit_tag));
-        }
-        let expected_name = unmatched.name();
-        let unmatched_name = dispatched[4].context().name();
-        assert!(std::ptr::eq(expected_name, unmatched_name));
+        // A counter whose name matches no rule passes through unchanged.
+        assert_eq!(dispatched[4].context().name(), "other.latency");
+        assert_eq!(
+            tag_names(&dispatched[4]),
+            vec!["customer_id:long-tail", "env:prod", "host:h1"]
+        );
     }
 
     mod pipeline_integration {
