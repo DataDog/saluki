@@ -347,7 +347,7 @@ mod tests {
     use otlp_protos::opentelemetry::proto::metrics::v1::{
         number_data_point::Value as OtlpNumberDataPointValue, NumberDataPoint as OtlpNumberDataPoint,
     };
-    use saluki_core::data_model::{event::metric::MetricValues, tags::Tag};
+    use saluki_core::data_model::{event::metric::MetricValues, tags::TagStr};
     use saluki_metrics::test::TestRecorder;
 
     use super::super::tests::{
@@ -847,11 +847,11 @@ mod tests {
             assert_eq!(metric.context().name(), "otlp.histogram.bucket");
             assert_eq!(
                 metric.context().tags().get_single_tag("lower_bound"),
-                Some(&Tag::from(format!("lower_bound:{lower}").as_str()))
+                Some(TagStr::new(format!("lower_bound:{lower}").as_str()))
             );
             assert_eq!(
                 metric.context().tags().get_single_tag("upper_bound"),
-                Some(&Tag::from(format!("upper_bound:{upper}").as_str()))
+                Some(TagStr::new(format!("upper_bound:{upper}").as_str()))
             );
             assert_eq!(metric.values(), &MetricValues::counter((1, value)));
         }
