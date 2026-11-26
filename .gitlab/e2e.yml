@@ -225,6 +225,14 @@ test-integration-macos-arm64:
   extends:
     - .macos-arm64-test-job
     - .test-integration-macos-base
+  # Merge queue branches get the same subset as other development branches.
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != "main" && $CI_COMMIT_BRANCH !~ /^releases\//
+      variables:
+        CASE: "adp-config-check-exit,adp-config-dynamic-runtime,adp-config-stream,adp-ipc-address-precedence,adp-logging-mac-ignores-core-agent-log-file,adp-memory-limiter-throttling,adp-memory-mode-strict-exceeds-limit,adp-rar-registration,apm-info-endpoint,dogstatsd-intake-metric,dogstatsd-replay-unix,dogstatsd-require-listener-exit,otlp-traces-enabled,privileged-api-endpoints,unprivileged-api-endpoints"
+    - when: on_success
 
 test-integration-macos-amd64:
   extends:
