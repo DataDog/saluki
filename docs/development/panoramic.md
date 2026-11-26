@@ -134,8 +134,8 @@ ports are fixed.
 | --- | --- |
 | `test-integration-linux-arm64` | Every integration case on Linux, with the images the pipeline built. |
 | `test-integration-linux-amd64` | The same cases on Intel. Pushes to development and merge queue branches skip it. |
-| `test-integration-macos-arm64` | The cases that declare macOS, as host processes. |
-| `test-integration-macos-amd64` | The same cases on Intel. Pushes to development and merge queue branches skip it. |
+| `test-integration-macos-arm64` | Runs macOS cases as host processes. Development and merge queue pushes run the subset named by `CASE` in `.gitlab/e2e.yml`. The job fails unless every selected case passes and no other case runs. Other pipelines run the full suite. |
+| `test-integration-macos-amd64` | Runs the full macOS suite on Intel. Pushes to development and merge queue branches skip this job. |
 | `test-integration-windows-amd64` | The cases that declare Windows, in Windows containers. |
 | `generate-correctness-pipeline` | Makes one `test-correctness-<case>` job for each correctness case. |
 | `run-correctness-tests` | Runs the generated jobs. A case with pods gets the longer kind template. |
