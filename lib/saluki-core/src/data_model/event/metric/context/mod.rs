@@ -644,6 +644,12 @@ mod tests {
     }
 
     #[test]
+    fn context_debug_formats_the_name_as_a_string() {
+        let ctx = Context::from_static_parts("adp.remote_config_polls_total", &[]);
+        assert!(format!("{ctx:?}").contains(r#"name: "adp.remote_config_polls_total""#));
+    }
+
+    #[test]
     fn reports_inline_allocation_and_shared_origin_size() {
         let context = Context::from_static_parts("metric", &["env:prod", "region:us"]);
         let origin: TagSet = tag_set(&["origin:a"]).into_shared().into();
