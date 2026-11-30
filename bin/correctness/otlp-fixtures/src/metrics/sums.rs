@@ -134,10 +134,13 @@ fn summary_probe() -> Metric {
 /// - `cum.reset_start`, with 100, 132, 140 and 204, where the start time of points 3 and 4 is later than the start time
 ///   of points 1 and 2: the count 96. The new start time is a reset, although the value rises, so point 3 reports
 ///   nothing. The differences are 32 and 64.
-/// - `cum.start_eq_time`, with 100, 200 and 232, where points 2 and 3 start at the time of point 2: the count 32. A
+/// - `cum.start_eq_time`, with 100, 200 and 232, where all three points start at the time of point 2: the count 32. A
 ///   point that starts at its own time is a reset, so point 2 reports nothing. Point 3 continues the new sequence.
-/// - `cum.zero_start`, with 100, 101, 103, 3 and 11, and no start time: the count 11. The fall to 3 is a reset. The
-///   differences are 1, 2 and 8.
+///   Point 1 starts after its own time. A receiver does not check this, and point 2 has the same start time as point 1,
+///   so only the rule for a point that starts at its own time can reset point 2.
+/// - `cum.zero_start`, with 100, 101, 103, 3 and 11, where point 1 starts at `NOV_2023_NANOS` and the other points have
+///   no start time: the count 11. A point with no start time continues the sequence, so point 2 reports 1, although its
+///   start time is not the start time of point 1. The fall to 3 is a reset. The differences are 1, 2 and 8.
 /// - `cum.out_of_order`, with the points in the order of the times 1, 3, 2 and 4, and the values 100, 102, 101 and 106:
 ///   the count 6. A receiver drops the point of time 2, which is older than the last point that it saw. The differences
 ///   are 2 and 4.
@@ -188,11 +191,21 @@ pub fn sums_probes() -> Vec<ResourceMetrics> {
         ),
         cumulative(
             "cum.start_eq_time",
-            cumulative_points(&[(start, 1, 100.0), (point_time(2), 2, 200.0), (point_time(2), 3, 232.0)]),
+            cumulative_points(&[
+                (point_time(2), 1, 100.0),
+                (point_time(2), 2, 200.0),
+                (point_time(2), 3, 232.0),
+            ]),
         ),
         cumulative(
             "cum.zero_start",
-            cumulative_points(&[(0, 1, 100.0), (0, 2, 101.0), (0, 3, 103.0), (0, 4, 3.0), (0, 5, 11.0)]),
+            cumulative_points(&[
+                (start, 1, 100.0),
+                (0, 2, 101.0),
+                (0, 3, 103.0),
+                (0, 4, 3.0),
+                (0, 5, 11.0),
+            ]),
         ),
         cumulative(
             "cum.out_of_order",
@@ -528,7 +541,10 @@ mod tests {
             .collect();
         assert_eq!(same_start_and_time.len(), 1);
         assert_eq!(start_eq_time[1].start_time_unix_nano, start_eq_time[1].time_unix_nano);
-        assert_eq!(start_eq_time[2].start_time_unix_nano, start_eq_time[1].time_unix_nano);
+        // The start time of point 2 is not new, so only the rule for a point that starts at its own time resets it.
+        assert!(start_eq_time
+            .iter()
+            .all(|point| point.start_time_unix_nano == start_eq_time[1].time_unix_nano));
         assert!(start_eq_time[2].time_unix_nano > start_eq_time[2].start_time_unix_nano);
 
         let reset_value = sum_of("cum.reset_value").data_points;
@@ -537,10 +553,11 @@ mod tests {
             .iter()
             .all(|point| point.start_time_unix_nano == NOV_2023_NANOS));
 
-        assert!(sum_of("cum.zero_start")
-            .data_points
-            .iter()
-            .all(|point| point.start_time_unix_nano == 0));
+        // The start time of point 2 differs from the start time of point 1, so that only the rule for an unknown start
+        // time keeps point 2 in the sequence.
+        let zero_start = sum_of("cum.zero_start").data_points;
+        assert_eq!(zero_start[0].start_time_unix_nano, NOV_2023_NANOS);
+        assert!(zero_start[1..].iter().all(|point| point.start_time_unix_nano == 0));
     }
 
     #[test]

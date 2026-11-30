@@ -66,9 +66,11 @@ procedure:
             - {name: otlpprobe.msum.cum.reset_value, metric_type: count, value: 24}
             # A new start time is a reset, although the value rises. The differences are 32 and 64.
             - {name: otlpprobe.msum.cum.reset_start, metric_type: count, value: 96}
-            # A point that starts at its own time is a reset. The one difference is 32.
+            # A point that starts at its own time is a reset, although its start time is the same as before. The one
+            # difference is 32.
             - {name: otlpprobe.msum.cum.start_eq_time, metric_type: count, value: 32}
-            # Without a start time, only a fall in the value is a reset. The differences are 1, 2 and 8.
+            # A point with no start time continues the sequence, and only a fall in the value is a reset. The
+            # differences are 1, 2 and 8.
             - {name: otlpprobe.msum.cum.zero_start, metric_type: count, value: 11}
             # A point older than the last one is dropped. The differences are 2 and 4.
             - {name: otlpprobe.msum.cum.out_of_order, metric_type: count, value: 6}
