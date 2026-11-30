@@ -189,8 +189,9 @@ that would fail without a message:
 
 `realization.options` are booleans. A Linux container takes `host_pid` and `host_cgroup_namespace`. A pod takes
 `host_pid`, `cri_socket` and `kubelet`. With `kubelet`, the pod runs as a service account that may read the kubelet API
-of the kind node, as the Datadog Helm chart sets up the Agent. A participant type can turn an option on, and a case
-that sets the option itself wins.
+of the kind node, and the node, namespace, service and endpoint metadata of the cluster. This is the access that the
+Datadog Helm chart gives a node Agent with no Cluster Agent. A participant type can turn an option on, and a case that
+sets the option itself wins.
 
 ### Files
 
@@ -306,8 +307,10 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   the address of the pod's node, and `DD_KUBELET_TLS_VERIFY` to `false`, because a kind node signs the certificate of
   its kubelet itself. The Agent then gets the pods of the node from the kubelet, and resolves External Data from them.
   A case that does not want this sets `kubelet: false`. A case that sets either setting itself replaces the default.
-  The service account may read the kubelet API only. With no Cluster Agent, the Agent also asks the API server for
-  node labels and endpoints, and logs that the API server forbids it. Both sides lose the same tags.
+  There is no Cluster Agent, so the Agent asks the API server for its node's labels and the services of each pod. The
+  types also set `DD_KUBERNETES_AD_TAGS_DISABLED` to `kube_service`. The Agent maps pods to their services only every
+  minute, so the tag of a participant's Service could appear while a case runs, and split its series at a different
+  moment on each side.
 - *Files.* In a Linux container or pod, `datadog.yaml` is a name that stands for the file the software reads. `agent`
   also has `otel-config.yaml`. Other realizations take a destination. See [Files](#files).
 - *Processes.* `agent-adp` has `adp` and `agent`. `agent` has `agent`.

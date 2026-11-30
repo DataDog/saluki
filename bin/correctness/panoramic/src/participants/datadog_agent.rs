@@ -119,11 +119,21 @@ const HOST_VIEW_ENV: &[DefaultEnv] = &[
 
 /// Kubelet access in a pod, as the Datadog Helm chart sets it up: the kubelet on the pod's node, reached by its address,
 /// without verifying the certificate it serves, which a kind node signs itself. The pod's service account may read the
-/// kubelet API with the realization option `kubelet`, which a pod has unless the case turns it off.
+/// kubelet API and the cluster metadata that the Agent asks for with the realization option `kubelet`, which a pod has
+/// unless the case turns it off.
 const KUBELET_HOST_ENV: &str = "DD_KUBERNETES_KUBELET_HOST";
 const KUBELET_HOST_KEY: &str = "kubernetes_kubelet_host";
 const KUBELET_HOST_FIELD: &str = "status.hostIP";
-const KUBELET_ENV: &[DefaultEnv] = &[env("DD_KUBELET_TLS_VERIFY", "kubelet_tls_verify", "false")];
+/// The Agent maps pods to their services only every minute, so a pod's `kube_service` tag could appear while a case
+/// runs, and split its series at a different moment on each side. The tag is off.
+const KUBELET_ENV: &[DefaultEnv] = &[
+    env("DD_KUBELET_TLS_VERIFY", "kubelet_tls_verify", "false"),
+    env(
+        "DD_KUBERNETES_AD_TAGS_DISABLED",
+        "kubernetes_ad_tags_disabled",
+        "kube_service",
+    ),
+];
 
 /// One listener the software can open, as an endpoint.
 pub(super) struct Listener {
@@ -474,6 +484,14 @@ mod tests {
                     .map(ToString::to_string)
                     .as_deref(),
                 Some("false")
+            );
+            assert_eq!(
+                agent
+                    .env
+                    .get("DD_KUBERNETES_AD_TAGS_DISABLED")
+                    .map(ToString::to_string)
+                    .as_deref(),
+                Some("kube_service")
             );
         });
 

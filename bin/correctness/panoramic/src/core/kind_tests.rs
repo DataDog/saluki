@@ -29,7 +29,6 @@ use super::participant::{Enclosure, Os};
 use super::plan::plan;
 use super::pod::PodBackend;
 use super::record::CaseRecord;
-use super::registry::Registry;
 use super::result::{ErrorKind, PhaseTracker, ReclaimEntry, ReclaimResult, TestOutcome};
 use super::tasks::{CaseTasks, TASK_STOP_TIME};
 
@@ -65,7 +64,7 @@ where
 {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(CASE_FILE), config).unwrap();
-    let registry = Registry::default();
+    let registry = crate::registry();
     let plan = case::load(dir.path(), &registry)
         .and_then(|case| plan(&case, Os::Linux, &registry, &BTreeMap::new()))
         .unwrap_or_else(|errors| panic!("the case should plan: {errors:?}"));
@@ -186,16 +185,17 @@ procedure: []
 
 #[tokio::test]
 #[ignore = "needs a kind cluster"]
-async fn a_pod_with_the_kubelet_option_may_read_the_kubelet_api_until_reclaim() {
+async fn an_agent_pod_may_read_the_kubelet_and_the_cluster_metadata_until_reclaim() {
+    // An `agent` participant in a pod has the realization option `kubelet` unless the case turns it off.
     let config = r#"
 timeout: 3m
 subject_os: [linux]
 participants:
-  app:
+  agent:
+    type: agent
     subject: true
     image: panoramic.invalid/no-such-image:0
-    command: [sleep, "600"]
-    realization: {enclosure: kubernetes-pod, options: {kubelet: true}}
+    realization: {enclosure: kubernetes-pod}
 procedure: []
 "#;
     let ran = run_case(config, |client, labels| async move {
@@ -208,17 +208,38 @@ procedure: []
         };
         let namespace = label("namespace:");
         let pods: Api<Pod> = Api::namespaced(client.clone(), &namespace);
-        let pod = pods.get("app").await.unwrap();
-        assert_eq!(
-            pod.spec.and_then(|spec| spec.service_account_name).as_deref(),
-            Some("kubelet")
-        );
+        let spec = pods
+            .get("agent")
+            .await
+            .unwrap()
+            .spec
+            .expect("the pod should have a spec");
+        assert_eq!(spec.service_account_name.as_deref(), Some("kubelet"));
+        let env = spec.containers[0].env.clone().unwrap_or_default();
+        let var = |name: &str| {
+            env.iter()
+                .find(|var| var.name == name)
+                .unwrap_or_else(|| panic!("the container should have {name}: {env:?}"))
+        };
+        let host_field = var("DD_KUBERNETES_KUBELET_HOST")
+            .value_from
+            .as_ref()
+            .and_then(|source| source.field_ref.as_ref())
+            .map(|field| field.field_path.as_str());
+        assert_eq!(host_field, Some("status.hostIP"));
+        assert_eq!(var("DD_KUBELET_TLS_VERIFY").value.as_deref(), Some("false"));
+
         let user = format!("system:serviceaccount:{}:kubelet", namespace);
-        for (subresource, allowed) in [("proxy", true), ("stats", true), ("log", false)] {
-            assert_eq!(
-                may_get_node(&client, &user, subresource).await,
-                allowed,
-                "{user} on nodes/{subresource}"
+        for (verb, group, resource, subresource) in [
+            ("get", "", "nodes", "proxy"),
+            ("get", "", "nodes", "stats"),
+            ("get", "", "nodes", ""),
+            ("list", "", "endpoints", ""),
+            ("list", "discovery.k8s.io", "endpointslices", ""),
+        ] {
+            assert!(
+                may(&client, &user, verb, group, resource, subresource).await,
+                "{user} should be allowed to {verb} {group}/{resource}/{subresource}"
             );
         }
         let roles: Api<ClusterRole> = Api::all(client);
@@ -250,16 +271,18 @@ procedure: []
     );
 }
 
-/// Whether `user` may get the `subresource` of nodes, as the API server authorizes the kubelet's requests. A review
-/// that the API server could not evaluate fails the test, so that it does not read as a denial.
-async fn may_get_node(client: &Client, user: &str, subresource: &str) -> bool {
+/// Whether `user` may `verb` the `subresource` of `resource` in API group `group`, cluster-wide. An empty subresource
+/// names the resource itself. A review that the API server could not evaluate fails the test, so that it does not read
+/// as a denial.
+async fn may(client: &Client, user: &str, verb: &str, group: &str, resource: &str, subresource: &str) -> bool {
     let review = SubjectAccessReview {
         spec: SubjectAccessReviewSpec {
             user: Some(user.to_string()),
             resource_attributes: Some(ResourceAttributes {
-                verb: Some("get".to_string()),
-                resource: Some("nodes".to_string()),
-                subresource: Some(subresource.to_string()),
+                verb: Some(verb.to_string()),
+                group: Some(group.to_string()),
+                resource: Some(resource.to_string()),
+                subresource: (!subresource.is_empty()).then(|| subresource.to_string()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -271,7 +294,7 @@ async fn may_get_node(client: &Client, user: &str, subresource: &str) -> bool {
     let status = review.status.expect("the API server should answer the review");
     assert!(
         status.evaluation_error.as_deref().unwrap_or_default().is_empty(),
-        "the review of {user} on nodes/{subresource} could not be evaluated: {status:?}"
+        "the review of {user} on {group}/{resource}/{subresource} could not be evaluated: {status:?}"
     );
     status.allowed
 }

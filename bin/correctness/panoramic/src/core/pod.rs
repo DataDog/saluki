@@ -78,9 +78,26 @@ const NODE_CRI_SOCKET: &str = "/run/containerd/containerd.sock";
 const POD_CRI_SOCKET: &str = "/var/run/containerd/containerd.sock";
 /// The service account of a pod with the realization option `kubelet`, one in each case's namespace.
 const KUBELET_ACCOUNT: &str = "kubelet";
-/// What the service account may read: the kubelet API, as the Datadog Helm chart's ClusterRole for the node Agent grants
-/// it. The kubelet authorizes `/pods` and the other paths without a resource of their own as `nodes/proxy`.
-const KUBELET_RESOURCES: &[&str] = &["nodes/metrics", "nodes/spec", "nodes/proxy", "nodes/stats"];
+/// What the service account may read, as (API group, resources, verbs), as the Datadog Helm chart's ClusterRole grants it
+/// to a node Agent with no Cluster Agent:
+///
+/// - The kubelet API. The kubelet authorizes `/pods` and the other paths without a resource of their own as
+///   `nodes/proxy`.
+/// - The metadata that the Agent asks the API server for: its node's labels and annotations, which give host tags, the
+///   endpoints or endpoint slices that map pods to their services for `kube_service`, and namespace metadata.
+const KUBELET_RULES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "",
+        &["nodes/metrics", "nodes/spec", "nodes/proxy", "nodes/stats"],
+        &["get"],
+    ),
+    (
+        "",
+        &["nodes", "endpoints", "services", "namespaces"],
+        &["get", "list", "watch"],
+    ),
+    ("discovery.k8s.io", &["endpointslices"], &["get", "list", "watch"]),
+];
 /// The file in a participant's late directory that tells its pod's command that every late file is in place.
 const READY_FILE: &str = "ready";
 /// How long a pod's termination may take after the case has no more use of it, which bounds namespace deletion.
@@ -237,7 +254,8 @@ struct CasePods {
     namespace: String,
     /// The UID of the namespace, which owns the case's cluster-wide objects.
     namespace_uid: Arc<OnceCell<String>>,
-    /// Set once the service account of the pods with the realization option `kubelet` may read the kubelet API.
+    /// Set once the service account of the pods with the realization option `kubelet` may read the kubelet API and
+    /// the cluster's metadata.
     kubelet: Arc<OnceCell<()>>,
     /// The case's directory on the node.
     dir: String,
@@ -376,7 +394,8 @@ impl Scope for CasePods {
 
 impl CasePods {
     /// Makes the service account of the case's pods with the realization option `kubelet`, and lets it read the
-    /// kubelet API through a ClusterRole and a ClusterRoleBinding named after the case's namespace.
+    /// kubelet API and the cluster metadata that the Agent asks for, through a ClusterRole and a ClusterRoleBinding
+    /// named after the case's namespace.
     ///
     /// The ledger deletes the two cluster-wide objects. The namespace owns them too, so the garbage collector deletes
     /// them with it when `make clean-kind` deletes a namespace that a stopped run left behind.
@@ -417,12 +436,17 @@ impl CasePods {
         };
         let role = ClusterRole {
             metadata: metadata.clone(),
-            rules: Some(vec![PolicyRule {
-                api_groups: Some(vec![String::new()]),
-                resources: Some(KUBELET_RESOURCES.iter().map(|resource| resource.to_string()).collect()),
-                verbs: vec!["get".to_string()],
-                ..Default::default()
-            }]),
+            rules: Some(
+                KUBELET_RULES
+                    .iter()
+                    .map(|(group, resources, verbs)| PolicyRule {
+                        api_groups: Some(vec![group.to_string()]),
+                        resources: Some(resources.iter().map(|resource| resource.to_string()).collect()),
+                        verbs: verbs.iter().map(|verb| verb.to_string()).collect(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ),
             ..Default::default()
         };
         let binding = ClusterRoleBinding {
