@@ -2,7 +2,7 @@
 
 use datadog_agent_apm::semantics::SemanticRegistryProvider;
 use saluki_common::collections::FastHashMap;
-use saluki_core::data_model::event::trace::AttributeValueExt as _;
+use saluki_core::data_model::event::trace::AttributeValueExt;
 use saluki_core::data_model::{
     event::{
         trace::{AttributeValue, Span, TraceIngestInfo},
@@ -102,6 +102,9 @@ pub struct SpanConcentrator {
     /// Shared registry for aggregation keys.
     /// Keys are stored here and referenced by hash in individual buckets.
     key_registry: AggregationRegistry,
+
+    /// Number of spans placed in the current bucket because they end in a future one, since the last drain.
+    future_clamps: u64,
 }
 
 impl SpanConcentrator {
@@ -129,6 +132,7 @@ impl SpanConcentrator {
             buffer_len: DEFAULT_BUFFER_LEN,
             buckets: FastHashMap::default(),
             key_registry: AggregationRegistry::new(),
+            future_clamps: 0,
         }
     }
 
@@ -137,12 +141,22 @@ impl SpanConcentrator {
         self.new_stat_span(span, span_kind(span, ingest_info))
     }
 
-    /// Aggregates a span into the bucket its end time falls in, at `now` (Unix nanoseconds).
+    /// Adds a span to the bucket of its end time.
+    ///
+    /// `now` is the current Unix timestamp in nanoseconds. A span that ends after the bucket of `now` goes into that
+    /// bucket instead, so that a span from a client with a skewed clock does not hold a future bucket until the clock
+    /// reaches it. `ApmStats::process_trace` reads the clock once per trace.
     pub fn add_span(
         &mut self, stat_span: &StatSpan, weight: f64, payload_key: &PayloadAggregationKey, infra_tags: &InfraTags,
         origin: &str, now: u64,
     ) {
         self.add_span_internal(stat_span, weight, payload_key, infra_tags, origin, now);
+    }
+
+    /// Returns the number of spans that [`Self::add_span`] placed in the current bucket because they end in a future
+    /// one, and resets it.
+    pub fn drain_future_clamps(&mut self) -> u64 {
+        std::mem::take(&mut self.future_clamps)
     }
 
     /// Updates the peer tag names used to group subsequent spans when the provider's registry changes.
@@ -321,7 +335,11 @@ impl SpanConcentrator {
     fn add_span_internal(
         &mut self, s: &StatSpan, weight: f64, agg_key: &PayloadAggregationKey, tags: &InfraTags, origin: &str, now: u64,
     ) {
-        let btime = bucket_time(s.start, s.duration, self.bsize, self.oldest_ts, now);
+        let (btime, clamped) = bucket_time(s.start, s.duration, self.bsize, self.oldest_ts, now);
+        if clamped {
+            // A future bucket does not flush until the clock reaches it, so the span counts in the current bucket.
+            self.future_clamps += 1;
+        }
 
         let b = self
             .buckets
@@ -350,15 +368,17 @@ fn align_ts(ts: u64, bsize: u64) -> u64 {
 /// The trace-agent's stat spans hold `int64` times, so a start past `i64::MAX` is negative there, and the end wraps
 /// rather than overflows; `%` truncates toward zero in both languages. An end before the oldest bucket counts in the
 /// oldest bucket, and an end in the future in the current one: a bucket ahead of the clock would only be flushed once
-/// the clock reaches it. The result is never below the oldest bucket, which is never negative.
-fn bucket_time(start: u64, duration: u64, bsize: u64, oldest_ts: u64, now: u64) -> u64 {
+/// the clock reaches it. The result is never below the oldest bucket, which is never negative. The second value is
+/// whether the end was in the future.
+fn bucket_time(start: u64, duration: u64, bsize: u64, oldest_ts: u64, now: u64) -> (u64, bool) {
     let (bsize, oldest_ts, now) = (bsize as i64, oldest_ts as i64, now as i64);
     let end = (start as i64).wrapping_add(duration as i64);
     let mut btime = (end - end % bsize).max(oldest_ts);
-    if btime > now {
+    let clamped = btime > now;
+    if clamped {
         btime = (now - now % bsize).max(oldest_ts);
     }
-    btime as u64
+    (btime as u64, clamped)
 }
 
 /// Returns the kind of a span, of a trace ingested through `ingest_info`.
@@ -507,14 +527,14 @@ mod tests {
         let now = 1_000 * B + 3;
         let oldest = 998 * B;
         // `-1` to the trace-agent: the end is `9`, before the oldest bucket.
-        assert_eq!(bucket_time(u64::MAX, 10, B, oldest, now), oldest);
+        assert_eq!(bucket_time(u64::MAX, 10, B, oldest, now).0, oldest);
         // The end wraps past `i64::MAX` to a negative time.
-        assert_eq!(bucket_time(i64::MAX as u64 - 5, 10, B, oldest, now), oldest);
+        assert_eq!(bucket_time(i64::MAX as u64 - 5, 10, B, oldest, now).0, oldest);
         // An end past `i64::MAX` without wrapping is negative too.
-        assert_eq!(bucket_time(i64::MAX as u64 + 1, 0, B, oldest, now), oldest);
+        assert_eq!(bucket_time(i64::MAX as u64 + 1, 0, B, oldest, now).0, oldest);
         // Near `i64::MAX` without wrapping, the end is in the future.
-        assert_eq!(bucket_time(i64::MAX as u64 - 20, 10, B, oldest, now), 1_000 * B);
-        assert_eq!(bucket_time(999 * B + 1, 10, B, oldest, now), 999 * B);
+        assert_eq!(bucket_time(i64::MAX as u64 - 20, 10, B, oldest, now).0, 1_000 * B);
+        assert_eq!(bucket_time(999 * B + 1, 10, B, oldest, now).0, 999 * B);
 
         // A `/v0.4` span with `start: -1` decodes to `u64::MAX`, and is aggregated rather than panicking.
         let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
@@ -625,5 +645,130 @@ mod tests {
             "no peer tag may retain the raw IP, got: {:?}",
             peer_tags
         );
+    }
+
+    /// A measured span of `resource` that starts at `start` and lasts one second.
+    fn measured_span(resource: &str, start: u64) -> Span {
+        let mut attrs = FastHashMap::default();
+        attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+        Span::new("svc", "op", resource, "web", 1, 0, start, 1_000_000_000, 0).with_attributes(attrs)
+    }
+
+    /// The values of `now` to test the clamp at: on a bucket boundary, and inside a bucket.
+    const BOUNDARY_NOWS: [u64; 2] = [1_000 * BUCKET_DURATION_NS, 1_000 * BUCKET_DURATION_NS + 3_000_000_000];
+
+    /// Adds `spans` at `now`, flushes, and returns the start of each flushed bucket with the resources it holds.
+    fn add_and_flush(concentrator: &mut SpanConcentrator, spans: &[Span], now: u64) -> Vec<(u64, Vec<String>)> {
+        let payload_key = PayloadAggregationKey {
+            env: MetaString::from("test"),
+            ..Default::default()
+        };
+        for span in spans {
+            let stat_span = concentrator
+                .new_stat_span_from_span(span, TraceIngestInfo::Datadog)
+                .expect("a measured span should produce stats");
+            concentrator.add_span(&stat_span, 1.0, &payload_key, &InfraTags::default(), "", now);
+        }
+        // A bucket flushes once the clock is `buffer_len` buckets past its start.
+        let mut buckets = concentrator
+            .flush(now + DEFAULT_BUFFER_LEN * BUCKET_DURATION_NS, false)
+            .iter()
+            .flat_map(|payload| payload.stats())
+            .map(|bucket| {
+                let resources = bucket
+                    .stats()
+                    .iter()
+                    .map(|group| group.resource().to_string())
+                    .collect();
+                (bucket.start(), resources)
+            })
+            .collect::<Vec<_>>();
+        buckets.sort();
+        buckets
+    }
+
+    #[test]
+    fn a_span_that_ends_in_a_future_bucket_goes_into_the_current_bucket() {
+        let now = 1_000 * BUCKET_DURATION_NS + 3_000_000_000;
+        let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
+
+        let hour_ahead = now + 3_600 * 1_000_000_000;
+        let flushed = add_and_flush(&mut concentrator, &[measured_span("future", hour_ahead)], now);
+
+        assert_eq!(
+            flushed,
+            vec![(align_ts(now, BUCKET_DURATION_NS), vec!["future".to_string()])]
+        );
+        assert!(concentrator.buckets.is_empty(), "no future bucket may be left behind");
+        assert_eq!(concentrator.drain_future_clamps(), 1);
+        assert_eq!(concentrator.drain_future_clamps(), 0);
+    }
+
+    #[test]
+    fn a_span_that_ends_in_the_current_or_a_past_bucket_keeps_its_bucket() {
+        let now = 1_000 * BUCKET_DURATION_NS + 3_000_000_000;
+        let aligned_now = align_ts(now, BUCKET_DURATION_NS);
+        // Start the concentrator earlier, so that past buckets are still open.
+        let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now - 5 * BUCKET_DURATION_NS);
+
+        let spans = [
+            measured_span("current", aligned_now),
+            measured_span("past", aligned_now - 2 * BUCKET_DURATION_NS),
+            measured_span("too-old", aligned_now - 10 * BUCKET_DURATION_NS),
+        ];
+        let flushed = add_and_flush(&mut concentrator, &spans, now);
+
+        // A span older than the oldest open bucket goes into that bucket.
+        assert_eq!(
+            flushed,
+            vec![
+                (aligned_now - 5 * BUCKET_DURATION_NS, vec!["too-old".to_string()]),
+                (aligned_now - 2 * BUCKET_DURATION_NS, vec!["past".to_string()]),
+                (aligned_now, vec!["current".to_string()]),
+            ]
+        );
+        assert_eq!(concentrator.drain_future_clamps(), 0);
+    }
+
+    #[test]
+    fn a_span_that_ends_in_the_last_nanosecond_of_the_current_bucket_is_not_clamped() {
+        for now in BOUNDARY_NOWS {
+            let aligned_now = align_ts(now, BUCKET_DURATION_NS);
+            let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
+
+            let end = aligned_now + BUCKET_DURATION_NS - 1;
+            let flushed = add_and_flush(&mut concentrator, &[measured_span("current", end - 1_000_000_000)], now);
+
+            assert_eq!(flushed, vec![(aligned_now, vec!["current".to_string()])], "now = {now}");
+            assert_eq!(concentrator.drain_future_clamps(), 0, "now = {now}");
+        }
+    }
+
+    #[test]
+    fn a_span_that_ends_in_the_first_nanosecond_of_the_next_bucket_is_clamped() {
+        for now in BOUNDARY_NOWS {
+            let aligned_now = align_ts(now, BUCKET_DURATION_NS);
+            let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
+
+            let end = aligned_now + BUCKET_DURATION_NS;
+            let flushed = add_and_flush(&mut concentrator, &[measured_span("next", end - 1_000_000_000)], now);
+
+            assert_eq!(flushed, vec![(aligned_now, vec!["next".to_string()])], "now = {now}");
+            assert_eq!(concentrator.drain_future_clamps(), 1, "now = {now}");
+        }
+    }
+
+    #[test]
+    fn a_span_whose_end_overflows_goes_into_the_oldest_open_bucket() {
+        let now = 1_000 * BUCKET_DURATION_NS + 3_000_000_000;
+        let oldest = align_ts(now, BUCKET_DURATION_NS) - 5 * BUCKET_DURATION_NS;
+        let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), oldest);
+
+        // `validate_and_fix_duration` keeps a duration of 100 for a start of `u64::MAX`, so the end wraps to 99.
+        let overflowing = measured_span("overflow", u64::MAX).with_duration(100);
+        let flushed = add_and_flush(&mut concentrator, &[overflowing], now);
+
+        assert_eq!(flushed, vec![(oldest, vec!["overflow".to_string()])]);
+        assert_eq!(concentrator.drain_future_clamps(), 0);
     }
 }

@@ -158,20 +158,13 @@ fn write_go_json_string(out: &mut String, value: &str) {
     out.push('"');
 }
 
-/// Writes a float as `encoding/json` does: the shortest form that round-trips, in exponent form below `1e-6` or from
-/// `1e21`, with a two-digit negative exponent shortened (`1e-07` as `1e-7`).
+/// Writes a rate as `encoding/json` writes a float: the shortest form that round-trips, in exponent form below `1e-6`.
+///
+/// Rust's `LowerExp` writes that exponent as Go does (`1e-7`). Rates are clamped to 0 to 1, so Go's other exponent
+/// form, from `1e21`, never applies.
 fn write_go_json_float(out: &mut String, value: f64) {
-    let abs = value.abs();
-    if abs != 0.0 && !(1e-6..1e21).contains(&abs) {
-        // Rust's `LowerExp` already writes the exponent without padding, as the trace-agent does, but the trace-agent
-        // writes a positive exponent with its sign.
-        let formatted = format!("{value:e}");
-        match formatted.split_once('e') {
-            Some((mantissa, exponent)) if !exponent.starts_with('-') => {
-                let _ = write!(out, "{mantissa}e+{exponent}");
-            }
-            _ => out.push_str(&formatted),
-        }
+    if value != 0.0 && value.abs() < 1e-6 {
+        let _ = write!(out, "{value:e}");
     } else {
         let _ = write!(out, "{value}");
     }
@@ -294,8 +287,6 @@ mod tests {
             (5e-324, "5e-324"),
             (123456.0, "123456"),
             (1e20, "100000000000000000000"),
-            (1e21, "1e+21"),
-            (1.5e300, "1.5e+300"),
         ];
         for (value, expected) in cases {
             let mut out = String::new();

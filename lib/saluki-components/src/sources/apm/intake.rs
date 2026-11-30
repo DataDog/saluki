@@ -258,7 +258,7 @@ impl TraceIntake {
         let decoded = match decoded {
             Ok(decoded) => decoded,
             Err(error) => {
-                debug!(%error, "Cannot decode {version:?} traces payload.");
+                debug!(%error, ?version, "Cannot decode traces payload.");
                 // Short MessagePack input and a JSON body that ends early are counted apart, and answered with their
                 // own messages.
                 let (reason, message) = match error {
