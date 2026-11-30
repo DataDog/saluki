@@ -96,6 +96,8 @@ impl ExternalDataStore {
             return;
         }
 
+        // When the entity was attached to different External Data before, remove the forward entry for that External Data,
+        // unless another entity has taken it over.
         if let Some(previous) = self.reverse_mappings.insert(entity_id.clone(), external_data.clone()) {
             if previous != external_data {
                 self.remove_forward_mapping_if_owned(&previous, &entity_id);
