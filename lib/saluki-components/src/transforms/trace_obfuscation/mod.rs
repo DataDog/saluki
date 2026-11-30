@@ -228,7 +228,7 @@ mod tests {
         }
 
         // The Agent tokenizes `#` as an operator character when the DBMS is PostgreSQL, in the same `'#'` case as above. A
-        // real run of the Agent gives `SELECT ?` for all three statements, and ADP must give the same resource, not
+        // real run of the Agent gives `SELECT ?` for this statement, and ADP must give the same resource, not
         // `Non-parsable SQL query`.
         let span = Span::new("svc", "db.query", "#c\nSELECT 2", "sql", 1, 0, 0, 0, 0)
             .with_attributes(attributes(&[("db.system", "postgresql")]));
