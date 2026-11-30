@@ -126,6 +126,10 @@ impl OtlpMetricsTranslator {
 
             // The bins hold observations that the exact count denies. No consumer can use such a sketch as a
             // distribution, and its bins can shift the percentiles of valid points that it merges with.
+            //
+            // This differs from the Agent on purpose. The Agent still sends this sketch, with a count of zero and
+            // the bins:
+            // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L320-L324
             if hist_info.ok && hist_info.count == 0 && !agent_sketch.is_empty() {
                 debug!(
                     metric_name = base_dims.name,
