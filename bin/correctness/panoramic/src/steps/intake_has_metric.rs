@@ -4,8 +4,33 @@
 //! normalizes what the intake's `dump` holds per metric context and type, so a value split across flushes is compared
 //! as its total. The step passes once one metric context meets every criterion by itself; contexts are never combined.
 //!
-//! A dump that does not decode makes the step error at once, because a later dump holds the same data. A dump that does
-//! not arrive does not: the step tries again until `timeout`.
+//! The step decodes the whole `dump` of the intake. The mock intake writes a NaN or an infinite point value as `null`,
+//! and a whole dump decodes every value as a number, so a `null` point in any metric of the intake is an error. A dump
+//! that does not decode makes the step error at once, because a later dump holds the same data. A dump that does not
+//! arrive does not: the step tries again until `timeout`.
+//!
+//! To check the finite points of a metric on an intake that holds `null` points, set `points: finite`. The step then
+//! decodes only the metrics that have the name of the criterion, so a metric with another name cannot fail it. It leaves
+//! the `null` points of the selected metrics out before it normalizes them. A selected metric that is a sketch, or that
+//! has a point value of another kind, is still an error:
+//!
+//! ```yaml
+//! - step: intake_has_metric
+//!   on: intake-agent
+//!   name: app.overflow
+//!   metric_type: count
+//!   value: 5.0e307
+//!   points: finite
+//!   timeout: 2m
+//! ```
+//!
+//! The options of the step:
+//!
+//! - `on`: the intake participant.
+//! - `name`, `metric_type`, `value`, `tags` and `tags_match`: the criteria. Only `name` is required.
+//! - `points`: only `finite`. Reads only the metrics that have the name of the criterion, and leaves out the points
+//!   whose value is `null`. A selected sketch is an error with it.
+//! - `timeout`: how long to wait for a metric that meets the criteria.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -13,10 +38,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::time::{sleep_until, Instant};
 
 use super::intake::metrics::{get_formatted_metric_value, MetricType, NormalizationFailure, NormalizedMetrics};
+use super::intake::points::{select_by_name, Points, Selected};
 use super::intake::{CollectedData, MetricCriteria, TagMatch};
 use super::stopped;
 use crate::core::case::Timeout;
@@ -40,6 +66,13 @@ impl StepFactory for IntakeHasMetricFactory {
 
     fn build(&self, fields: &StepFields) -> Result<Box<dyn Step>, String> {
         let fields: Fields = fields.decode()?;
+        if let Some(points) = fields.points.filter(|points| *points != Points::Finite) {
+            return Err(format!(
+                "'points: {}' is not an option here: a value criterion never meets a point that is null, so the only \
+                 option is 'points: finite'",
+                points.name()
+            ));
+        }
         let criteria = MetricCriteria::new(
             fields.name,
             fields.tags,
@@ -50,6 +83,7 @@ impl StepFactory for IntakeHasMetricFactory {
         Ok(Box::new(IntakeHasMetric {
             on: fields.on,
             criteria,
+            finite_only: fields.points == Some(Points::Finite),
             timeout: fields.timeout,
         }))
     }
@@ -68,6 +102,8 @@ struct Fields {
     tags: Vec<String>,
     #[serde(default)]
     tags_match: TagMatch,
+    #[serde(default)]
+    points: Option<Points>,
     timeout: Timeout,
 }
 
@@ -76,7 +112,20 @@ struct Fields {
 struct IntakeHasMetric {
     on: String,
     criteria: MetricCriteria,
+    /// Whether to read only the selected metrics, and leave out the points whose value is `null`, which the mock intake
+    /// writes for NaN and infinity. Without it, the step decodes the whole dump.
+    finite_only: bool,
     timeout: Timeout,
+}
+
+/// What the last successful dump held of the metrics that the step selects.
+struct Snapshot {
+    metrics: NormalizedMetrics,
+    failures: Vec<NormalizationFailure>,
+    /// The names of the metrics that the step does not select.
+    other_names: BTreeSet<String>,
+    /// How many points that are null the step left out.
+    left_out: usize,
 }
 
 #[async_trait]
@@ -103,10 +152,10 @@ impl Step for IntakeHasMetric {
                 let limit = PROBE_TIMEOUT.min(cx.deadline.saturating_duration_since(Instant::now()));
                 match handle.op(DUMP, json!(["metrics"]), limit).await {
                     Ok(dump) => {
-                        let collected = serde_json::from_value::<CollectedData>(dump).map_err(|e| {
+                        let selected = self.select(dump).map_err(|e| {
                             HandleError::Harness(format!("the dump of '{}' does not decode: {}", self.on, e))
                         })?;
-                        let (metrics, failures) = NormalizedMetrics::from_stele_metrics(collected.metrics());
+                        let (metrics, failures) = NormalizedMetrics::from_stele_metrics(&selected.metrics);
                         if self.criteria.is_met_by(&metrics) {
                             let message =
                                 format!("'{}' holds a metric matching {}.", self.on, self.criteria.describe());
@@ -115,7 +164,12 @@ impl Step for IntakeHasMetric {
                                 message,
                             });
                         }
-                        snapshot = Some((metrics, failures));
+                        snapshot = Some(Snapshot {
+                            metrics,
+                            failures,
+                            other_names: selected.other_names,
+                            left_out: selected.left_out,
+                        });
                         failed = None;
                     }
                     Err(e) => failed = Some(e),
@@ -134,12 +188,12 @@ impl Step for IntakeHasMetric {
                 self.timeout.text
             );
             match (snapshot, failed) {
-                (Some((metrics, failures)), failed) => {
+                (Some(snapshot), failed) => {
                     let mut message = summary;
                     if let Some(e) = failed {
                         let _ = write!(message, "\nThe last dump failed: {}", e);
                     }
-                    self.describe(&metrics, &failures, &mut message);
+                    self.describe(&snapshot, &mut message);
                     Ok(StepReport {
                         status: StepStatus::Failed,
                         message,
@@ -159,13 +213,27 @@ impl Step for IntakeHasMetric {
 }
 
 impl IntakeHasMetric {
-    /// Lists, into `out`, the contexts with the expected name and why each fails, or else the other names observed.
-    fn describe(&self, metrics: &NormalizedMetrics, failures: &[NormalizationFailure], out: &mut String) {
+    /// Selects the metrics that have the name of the criterion from `dump`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the dump does not decode. A later dump holds the same data, so the error does not clear.
+    fn select(&self, dump: Value) -> Result<Selected, String> {
         let name = self.criteria.name();
-        let mut candidates: Vec<String> = metrics
+        if self.finite_only {
+            return select_by_name(&dump, name);
+        }
+        let collected: CollectedData = serde_json::from_value(dump).map_err(|e| e.to_string())?;
+        Ok(Selected::from_decoded(collected.metrics, name))
+    }
+
+    /// Lists, into `out`, the contexts with the expected name and why each fails, or else the other names observed.
+    fn describe(&self, snapshot: &Snapshot, out: &mut String) {
+        let name = self.criteria.name();
+        let mut candidates: Vec<String> = snapshot
+            .metrics
             .metrics()
             .iter()
-            .filter(|metric| metric.context().name() == name)
             .map(|metric| {
                 format!(
                     "{} ({}): {} from {} point(s); fails {}",
@@ -179,32 +247,33 @@ impl IntakeHasMetric {
                         .unwrap_or_default()
                 )
             })
-            .chain(
-                failures
-                    .iter()
-                    .filter(|failure| failure.context.name() == name)
-                    .map(|failure| {
-                        format!(
-                            "{} ({}): fails normalization: {:#}",
-                            failure.context, failure.metric_type, failure.error
-                        )
-                    }),
-            )
+            .chain(snapshot.failures.iter().map(|failure| {
+                format!(
+                    "{} ({}): fails normalization: {:#}",
+                    failure.context, failure.metric_type, failure.error
+                )
+            }))
             .collect();
         candidates.sort();
+        if snapshot.left_out > 0 {
+            let _ = write!(
+                out,
+                "\nThe step left out {} point(s) of '{}' that are null.",
+                snapshot.left_out, name
+            );
+        }
         if candidates.is_empty() {
-            let others: BTreeSet<&str> = metrics
-                .metrics()
+            let listed: Vec<&str> = snapshot
+                .other_names
                 .iter()
-                .map(|metric| metric.context().name())
-                .chain(failures.iter().map(|failure| failure.context.name()))
+                .take(MAX_LISTED)
+                .map(String::as_str)
                 .collect();
-            let listed: Vec<&str> = others.iter().take(MAX_LISTED).copied().collect();
             let _ = write!(
                 out,
                 "\nNo context named '{}'. Other names ({}): {}",
                 name,
-                others.len(),
+                snapshot.other_names.len(),
                 listed.join(", ")
             );
             return;
@@ -256,12 +325,30 @@ mod tests {
         assert!(report.message.contains("Docker refused the exec"), "{}", report.message);
     }
 
-    /// A dump that has the metrics `items`.
+    /// A dump that has the metrics `items` as the mock intake writes them: a NaN or an infinity is `null`.
     fn dump_of(items: serde_json::Value) -> Scripted {
         Scripted {
             files: [(DUMP_FILE, Ok(json!({"metrics": items}).to_string().into_bytes()))].into(),
             ..Scripted::default()
         }
+    }
+
+    /// The dump of an Agent that sent a metric with a finite and a non-finite point, and a gauge that is non-finite.
+    fn contaminated() -> Scripted {
+        dump_of(json!([
+            {
+                "context": {"name": "app.count", "tags": []},
+                "values": [[1, {"mtype": "Count", "value": 3.0}]],
+            },
+            {
+                "context": {"name": "app.gauge", "tags": []},
+                "values": [[1, {"mtype": "Gauge", "value": null}]],
+            },
+            {
+                "context": {"name": "app.mixed", "tags": []},
+                "values": [[1, {"mtype": "Count", "value": null}], [2, {"mtype": "Count", "value": 5.0}]],
+            },
+        ]))
     }
 
     /// Runs the step of `fields` against `dump`, and returns its report and how long the step took.
@@ -272,10 +359,9 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_dump_that_does_not_decode_errors_at_once() {
-        let malformed =
-            dump_of(json!([{"context": {"name": "app.count", "tags": []}, "values": [[1, {"mtype": "Nope"}]]}]));
-        let (report, elapsed) = timed(FIELDS, &malformed).await;
+    async fn a_null_point_anywhere_in_the_dump_errors_at_once_without_points() {
+        // `app.count` is finite and meets the criterion, but the dump holds a null in other metrics.
+        let (report, elapsed) = timed(FIELDS, &contaminated()).await;
 
         assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
         assert!(
@@ -284,5 +370,102 @@ mod tests {
             report.message
         );
         assert!(elapsed < POLL_INTERVAL, "{:?}", elapsed);
+
+        // A null in the selected metric errors the same way.
+        let fields = "{on: app, name: app.mixed, metric_type: count, value: 5, timeout: 2s}";
+        let (report, elapsed) = timed(fields, &contaminated()).await;
+        assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
+        assert!(elapsed < POLL_INTERVAL, "{:?}", elapsed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dump_that_does_not_decode_for_another_reason_errors_at_once_too() {
+        let malformed =
+            dump_of(json!([{"context": {"name": "app.count", "tags": []}, "values": [[1, {"mtype": "Nope"}]]}]));
+        for fields in [FIELDS, "{on: app, name: app.count, points: finite, timeout: 2s}"] {
+            let (report, elapsed) = timed(fields, &malformed).await;
+
+            assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
+            assert!(
+                report.message.contains("the dump of 'app' does not decode"),
+                "{}",
+                report.message
+            );
+            assert!(elapsed < POLL_INTERVAL, "{:?}", elapsed);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_finite_metric_passes_next_to_a_metric_with_a_null_point_with_finite_points() {
+        let fields = "{on: app, name: app.count, metric_type: count, value: 3, points: finite, timeout: 2s}";
+        let report = run(&IntakeHasMetricFactory, fields, &contaminated(), &observation()).await;
+
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finite_points_errors_at_once_on_a_selected_sketch_or_a_value_that_is_not_a_number() {
+        let sketch = json!({"mtype": "Sketch", "sketch": {"bins": [], "min": null}});
+        let cases = [
+            (json!([[1, sketch]]), "the metric 'app.count' holds a sketch"),
+            (
+                json!([[1, {"mtype": "Count", "value": "NaN"}]]),
+                "which is neither a number nor null",
+            ),
+        ];
+        for (values, why) in cases {
+            let dump = dump_of(json!([{"context": {"name": "app.count", "tags": []}, "values": values}]));
+            let fields = "{on: app, name: app.count, points: finite, timeout: 2s}";
+            let (report, elapsed) = timed(fields, &dump).await;
+
+            assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
+            assert!(report.message.contains(why), "'{}' is not in: {}", why, report.message);
+            assert!(elapsed < POLL_INTERVAL, "{:?}", elapsed);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finite_points_checks_the_finite_points_of_a_metric_that_also_has_a_null_point() {
+        let fields = "{on: app, name: app.mixed, metric_type: count, value: 5, points: finite, timeout: 2s}";
+        let report = run(&IntakeHasMetricFactory, fields, &contaminated(), &observation()).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        // The value criterion applies to the finite points only, so it can still fail.
+        let fields = "{on: app, name: app.mixed, metric_type: count, value: 6, points: finite, timeout: 2s}";
+        let report = run(&IntakeHasMetricFactory, fields, &contaminated(), &observation()).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(report.message.contains("fails value"), "{}", report.message);
+        assert!(
+            report
+                .message
+                .contains("left out 1 point(s) of 'app.mixed' that are null"),
+            "{}",
+            report.message
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finite_points_does_not_make_a_metric_of_only_null_points_meet_a_criterion() {
+        let fields = "{on: app, name: app.gauge, metric_type: gauge, value: 1, points: finite, timeout: 2s}";
+        let report = run(&IntakeHasMetricFactory, fields, &contaminated(), &observation()).await;
+
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains("No context named 'app.gauge'"),
+            "{}",
+            report.message
+        );
+    }
+
+    #[test]
+    fn only_finite_is_a_class_of_points_here() {
+        let build = |points: &str| {
+            let fields = format!("{{on: app, name: app.count, points: {}, timeout: 2s}}", points);
+            let fields = StepFields::of(serde_saphyr::from_str(&fields).unwrap());
+            IntakeHasMetricFactory.build(&fields).unwrap_err()
+        };
+
+        assert!(build("non_finite").contains("is not an option here"));
+        assert!(build("nan").contains("unknown variant `nan`"));
     }
 }

@@ -67,6 +67,27 @@
 //!   timeout: 2m
 //! ```
 //!
+//! The mock intake writes a NaN or an infinite point value as JSON `null`, and the step decodes a whole answer into
+//! metric types, where one `null` fails the read. With `points`, the step reads only the selected items, and the JSON
+//! kind of each point value, so a `null` in another metric cannot fail it. `points` also says which points count: the
+//! `finite` points, whose value is a number, or the `non_finite` points, whose value is `null`. The `null` does not tell
+//! NaN and infinity apart. A selected item that is a sketch, or that has a value of another kind, fails the read. Select
+//! the series by its full name, so that a sketch of the same metric stays out of the selection. Without `points`, the
+//! step keeps its strict read of the whole answer, and a `null` anywhere in it is an error. Use `points` only on an
+//! intake that is known to hold a `null`:
+//!
+//! ```yaml
+//! - step: intake_from
+//!   on: intake-agent
+//!   telemetry: metrics
+//!   select: {name_prefix: "app.latency.min"}
+//!   sender: agent
+//!   path: /api/v2/series
+//!   points: non_finite
+//!   count: 1
+//!   timeout: 2m
+//! ```
+//!
 //! With `count: 0`, the step checks that nothing arrives. It passes when no selected item reached the intake from any
 //! sender for the whole `settle`, and fails when one does. It takes no `sender` or `path`, because no item may arrive
 //! at all. It needs an explicit `settle`. The step cannot see a request that is still in flight, so `settle` is the
@@ -76,7 +97,9 @@
 //! rejects the step unless an earlier procedure entry has a step that expects the same items from a sender. That step
 //! can be at any intake. Both steps need the same `telemetry` and the same `select`. The earlier step must not use
 //! `count: 0`. A step in the same `parallel` entry does not count, because those steps run together. So a typo in
-//! `select`, or an absence in the first entry, fails the plan:
+//! `select`, or an absence in the first entry, fails the plan. With `points: finite` or `points: non_finite`, the
+//! earlier step needs the same class, because an absence of non-finite points follows only a delivery of them. An
+//! absence without `points` counts every point, so a delivery of either class shows that the payload went somewhere:
 //!
 //! ```yaml
 //! - step: intake_from
@@ -93,6 +116,8 @@
 //! - `on`: the intake participant.
 //! - `telemetry`: `metrics`, `spans`, `trace_stats` or `logs`.
 //! - `select`: `{name_prefix: <prefix>}` for `metrics`, and `{service: <name>}` for the others.
+//! - `points`: `finite` or `non_finite`. Which points of the selected metrics count, as described above. Only for
+//!   `metrics`.
 //! - `sender`: `adp`, `agent` or `trace-agent`. Required, except with `count: 0`, where it is not allowed.
 //! - `path`: the path of the requests that carry the selected items, such as `/api/intake/metrics/v3/series`. It starts
 //!   with `/`. Without it, the path does not matter. Not allowed with `count: 0`.
@@ -115,9 +140,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde_json::Value;
 use stele::{ClientStatisticsAggregator, IntakeRequest, LogsRequest, Metric, Span};
 use tokio::time::{sleep_until, Instant};
 
+use super::points::Points;
 use crate::core::case::Timeout;
 use crate::core::handle::{Handle, HandleError};
 use crate::core::probe::{POLL_INTERVAL, PROBE_TIMEOUT};
@@ -172,6 +199,8 @@ struct Fields {
     on: String,
     telemetry: Telemetry,
     select: Select,
+    #[serde(default)]
+    points: Option<Points>,
     #[serde(default)]
     sender: Option<Sender>,
     #[serde(default)]
@@ -364,6 +393,8 @@ struct Target {
     telemetry: Telemetry,
     /// The name prefix of metrics, or the service of spans, statistics and logs, that selects the items.
     selector: String,
+    /// Which points of the selected metrics count, or `None` for the strict read of the whole answer.
+    points: Option<Points>,
 }
 
 impl Target {
@@ -371,8 +402,9 @@ impl Target {
     ///
     /// # Errors
     ///
-    /// Returns an error if `select` is not the selection of `telemetry`, or selects every item.
-    fn new(telemetry: Telemetry, select: Select) -> Result<Self, String> {
+    /// Returns an error if `select` is not the selection of `telemetry`, or selects every item, or if `points` comes
+    /// with telemetry other than metrics.
+    fn new(telemetry: Telemetry, select: Select, points: Option<Points>) -> Result<Self, String> {
         let selector = match (telemetry, select) {
             (Telemetry::Metrics, Select::NamePrefix(prefix)) => prefix,
             (Telemetry::Spans | Telemetry::TraceStats | Telemetry::Logs, Select::Service(service)) => service,
@@ -389,13 +421,38 @@ impl Target {
         if selector.is_empty() {
             return Err("'select' is empty, so it selects every item, not only the fixtures".to_string());
         }
-        Ok(Self { telemetry, selector })
+        if points.is_some() && telemetry != Telemetry::Metrics {
+            return Err(format!(
+                "'points' is an option for metrics only: {} have no point values",
+                telemetry.name()
+            ));
+        }
+        Ok(Self {
+            telemetry,
+            selector,
+            points,
+        })
     }
 
     fn describe(&self) -> String {
+        self.describe_class(self.points)
+    }
+
+    /// Describes the selection as one that counts the points of `class` only, or every point if it is `None`.
+    fn describe_class(&self, class: Option<Points>) -> String {
         let selector = &self.selector;
         match self.telemetry {
-            Telemetry::Metrics => format!("metric data points with a name that starts with '{}'", selector),
+            Telemetry::Metrics => {
+                let class = match class {
+                    Some(Points::Finite) => "finite ",
+                    Some(Points::NonFinite) => "non-finite ",
+                    None => "",
+                };
+                format!(
+                    "{}metric data points with a name that starts with '{}'",
+                    class, selector
+                )
+            }
             Telemetry::Spans => format!("spans of service '{}'", selector),
             Telemetry::TraceStats => format!("groups of trace statistics of service '{}'", selector),
             Telemetry::Logs => format!("logs of service '{}'", selector),
@@ -403,14 +460,24 @@ impl Target {
     }
 
     /// The claim that the selected items reach an intake. Steps compare claims by their text, so two steps share a claim
-    /// if they have the same telemetry and the same selector.
+    /// if they have the same telemetry, the same selector and the same class of points.
     fn reach_claim(&self) -> String {
         format!("{} reach an intake", self.describe())
     }
 
-    /// A file name that is safe on every host. Two steps share it if they have the same telemetry, expected sender and
-    /// selector, or selectors that differ only in replaced characters or after the first 60. The API key of a step does
-    /// not change the name, because the name must not show it.
+    /// The claims that a delivery of the selected items shows: that they reach an intake, and, if the selection counts
+    /// one class of points, that points of either class do.
+    fn reach_claims(&self) -> Vec<String> {
+        let mut claims = vec![self.reach_claim()];
+        if self.points.is_some() {
+            claims.push(format!("{} reach an intake", self.describe_class(None)));
+        }
+        claims
+    }
+
+    /// A file name that is safe on every host. Two steps share it if they have the same telemetry, expected sender,
+    /// class of points and selector, or selectors that differ only in replaced characters or after the first 60. The API
+    /// key of a step does not change the name, because the name must not show it.
     fn file_name(&self, expected: &str) -> String {
         let selector: String = self
             .selector
@@ -418,7 +485,16 @@ impl Target {
             .take(60)
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
             .collect();
-        format!("intake_from-{}-{}-{}.txt", self.telemetry.name(), expected, selector)
+        let points = self
+            .points
+            .map_or(String::new(), |points| format!("-{}", points.name()));
+        format!(
+            "intake_from-{}{}-{}-{}.txt",
+            self.telemetry.name(),
+            points,
+            expected,
+            selector
+        )
     }
 
     /// Decodes the answer of the intake at the route of the telemetry, and keeps the requests that carried selected
@@ -440,21 +516,35 @@ impl Target {
 
         let selector = self.selector.as_str();
         Ok(match self.telemetry {
-            Telemetry::Metrics => {
-                let requests: Vec<IntakeRequest<Vec<Metric>>> = decode(body)?;
-                Tally::of(
-                    bounds,
-                    requests.iter().map(|request| {
-                        let points = request
-                            .items()
-                            .iter()
-                            .filter(|metric| metric.context().name().starts_with(selector))
-                            .map(|metric| metric.values().len() as u64)
-                            .sum::<u64>();
-                        (request.path(), request.headers(), points)
-                    }),
-                )
-            }
+            Telemetry::Metrics => match self.points {
+                Some(points) => {
+                    let requests: Vec<IntakeRequest<Vec<Value>>> = decode(body)?;
+                    let mut counted = Vec::with_capacity(requests.len());
+                    for request in &requests {
+                        counted.push((
+                            request.path(),
+                            request.headers(),
+                            points.count_in(request.items(), selector)?,
+                        ));
+                    }
+                    Tally::of(bounds, counted)
+                }
+                None => {
+                    let requests: Vec<IntakeRequest<Vec<Metric>>> = decode(body)?;
+                    Tally::of(
+                        bounds,
+                        requests.iter().map(|request| {
+                            let points = request
+                                .items()
+                                .iter()
+                                .filter(|metric| metric.context().name().starts_with(selector))
+                                .map(|metric| metric.values().len() as u64)
+                                .sum::<u64>();
+                            (request.path(), request.headers(), points)
+                        }),
+                    )
+                }
+            },
             Telemetry::Spans => {
                 let requests: Vec<IntakeRequest<Vec<Span>>> = decode(body)?;
                 Tally::of(
@@ -711,7 +801,8 @@ impl IntakeFrom {
     ///
     /// # Errors
     ///
-    /// Returns an error if the selection does not suit the telemetry, or `path` does not start with `/`. Also returns an
+    /// Returns an error if the selection does not suit the telemetry, `points` comes with telemetry other than metrics,
+    /// or `path` does not start with `/`. Also returns an
     /// error if `count` is not `0` for `trace_stats`, or if `sender` is missing without `count: 0`. With `count: 0`, it
     /// returns an error if `sender` or `path` is given, or if `settle` is missing. It returns an error if `api_keys` is
     /// empty, holds an empty or repeated key, gives a count of `0` or a count for `trace_stats`, or comes with `count`.
@@ -720,6 +811,7 @@ impl IntakeFrom {
             on,
             telemetry,
             select,
+            points,
             sender,
             path,
             api_keys,
@@ -763,7 +855,7 @@ impl IntakeFrom {
         };
         Ok(Self {
             on,
-            target: Target::new(telemetry, select)?,
+            target: Target::new(telemetry, select, points)?,
             expect,
             path,
             bounds,
@@ -1117,8 +1209,11 @@ impl Step for IntakeFrom {
     }
 
     /// That the selected items reach an intake, if the step saw them arrive from a sender.
-    fn establishes(&self) -> Option<String> {
-        matches!(self.expect, Expect::From { .. }).then(|| self.target.reach_claim())
+    fn establishes(&self) -> Vec<String> {
+        match self.expect {
+            Expect::From { .. } => self.target.reach_claims(),
+            Expect::Nothing => Vec::new(),
+        }
     }
 
     /// That the selected items reach an intake, if the step expects them at none. Without it, the absence holds when the
@@ -1939,6 +2034,197 @@ mod tests {
         assert!(outcome.elapsed < Duration::from_secs(2), "{:?}", outcome.elapsed);
     }
 
+    /// A value of a point as the mock intake writes it: a NaN or an infinity is `null`.
+    fn written(value: f64) -> Value {
+        json!({"mtype": "Gauge", "value": value})
+    }
+
+    /// A metric item of the mock intake with one gauge point for each of `values`.
+    fn gauge_series(name: &str, values: &[f64]) -> Value {
+        json!({
+            "context": {"name": name, "tags": []},
+            "values": values.iter().enumerate().map(|(at, value)| json!([at, written(*value)])).collect::<Vec<_>>(),
+        })
+    }
+
+    /// A recorded request of `user_agent` that carries the metric `items`.
+    fn series_request(user_agent: &str, items: Vec<Value>) -> Value {
+        json!({"path": V2_SERIES, "headers": {"user-agent": user_agent}, "items": items})
+    }
+
+    /// The step that selects `fx.a` and counts its points of the class `points`, expecting `count` of them from ADP.
+    fn class_step(points: &str, count: u64) -> IntakeFrom {
+        step(&format!(
+            "{{on: intake, telemetry: metrics, select: {{name_prefix: 'fx.a'}}, points: {}, sender: adp, count: {}, \
+             settle: 2s, timeout: 10s}}",
+            points, count
+        ))
+    }
+
+    /// An answer with three points of `fx.a`, one of them non-finite, and a non-finite point of another metric.
+    fn contaminated_answer() -> Result<Vec<u8>, HandleError> {
+        records(vec![series_request(
+            ADP,
+            vec![
+                gauge_series("fx.a", &[1.0, f64::NAN, 2.0]),
+                gauge_series("other", &[f64::INFINITY]),
+            ],
+        )])
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_class_counts_its_points_of_the_selected_series_whatever_else_the_answer_holds() {
+        for (points, count) in [("finite", 2), ("non_finite", 1)] {
+            let outcome = watch(&class_step(points, count), vec![contaminated_answer()]).await;
+            assert_status(&outcome, StepStatus::Passed);
+            assert_eq!(outcome.elapsed, Duration::from_secs(2), "{}", points);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_class_fails_when_the_series_holds_another_number_of_its_points() {
+        for (points, count, have) in [("finite", 3, 2), ("non_finite", 2, 1), ("finite", 1, 2)] {
+            let outcome = watch(&class_step(points, count), vec![contaminated_answer()]).await;
+            assert_status(&outcome, StepStatus::Failed);
+            assert_mentions(
+                &outcome,
+                &[
+                    &format!("{} selected item(s) reached 'intake' from adp", have),
+                    &format!("the step expects exactly {}.", count),
+                ],
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_step_without_points_reads_the_whole_answer_and_errors_on_a_null_anywhere() {
+        let answer = records(vec![series_request(
+            ADP,
+            vec![gauge_series("fx.a", &[1.0]), gauge_series("other", &[f64::NAN])],
+        )]);
+        let outcome = watch(&metrics_step(Some(1)), vec![answer]).await;
+
+        assert_status(&outcome, StepStatus::Errored);
+        assert_mentions(
+            &outcome,
+            &["the records that 'intake' answers at /metrics/dump_requests do not decode"],
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_point_of_the_class_from_another_sender_fails_the_step_and_a_point_of_the_other_class_does_not() {
+        let from_agent = |values: &[f64]| records(vec![series_request(AGENT, vec![gauge_series("fx.a", values)])]);
+
+        // A non-finite point of the Agent fails a step that expects ADP, and its finite points do not count.
+        let outcome = watch(&class_step("non_finite", 1), vec![from_agent(&[1.0, f64::NAN])]).await;
+        assert_status(&outcome, StepStatus::Failed);
+        assert_mentions(
+            &outcome,
+            &[
+                "Selected items reached 'intake' from a sender other than adp.",
+                "Selection: non-finite metric data points with a name that starts with 'fx.a'.",
+                "Items by sender: agent 1.",
+                "all kept as intake_from-metrics-non_finite-adp-fx_a.txt of 'intake'",
+            ],
+        );
+        let outcome = watch(&class_step("non_finite", 1), vec![from_agent(&[1.0, 2.0])]).await;
+        assert_status(&outcome, StepStatus::Failed);
+        assert_mentions(&outcome, &["0 selected item(s) reached 'intake' from adp within 10s"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_absence_of_a_class_holds_beside_points_of_the_other_class_and_fails_on_a_point_of_its_own() {
+        let absent = |points: &str| {
+            step(&format!(
+                "{{on: intake, telemetry: metrics, select: {{name_prefix: 'fx.a'}}, points: {}, count: 0, \
+                 settle: 2s, timeout: 10s}}",
+                points
+            ))
+        };
+        let finite_only = records(vec![series_request(ADP, vec![gauge_series("fx.a", &[1.0, 2.0])])]);
+        let non_finite_only = records(vec![series_request(AGENT, vec![gauge_series("fx.a", &[f64::NAN])])]);
+
+        let outcome = watch(&absent("non_finite"), vec![finite_only.clone()]).await;
+        assert_status(&outcome, StepStatus::Passed);
+        let outcome = watch(&absent("finite"), vec![non_finite_only.clone()]).await;
+        assert_status(&outcome, StepStatus::Passed);
+
+        for (points, answer) in [("finite", finite_only), ("non_finite", non_finite_only)] {
+            let outcome = watch(&absent(points), vec![answer]).await;
+            assert_status(&outcome, StepStatus::Failed);
+            assert_mentions(
+                &outcome,
+                &["selected item(s) reached 'intake', and the step expects none."],
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_selected_item_that_a_class_cannot_read_errors_at_once() {
+        let sketch = json!({"mtype": "Sketch", "sketch": {"bins": [], "min": null}});
+        let cases = [
+            (
+                json!({"context": {"name": "fx.a", "tags": []}, "values": [[0, sketch]]}),
+                "the metric 'fx.a' holds a sketch",
+            ),
+            (
+                json!({"context": {"name": "fx.a", "tags": []}, "values": [[0, {"mtype": "Gauge", "value": "NaN"}]]}),
+                "which is neither a number nor null",
+            ),
+            (
+                json!({"context": {"name": "fx.a", "tags": []}, "values": [[0, {"mtype": "Gauge"}]]}),
+                "has no `value`",
+            ),
+            (json!({"context": {"tags": []}, "values": []}), "has no name"),
+        ];
+        for (item, why) in cases {
+            let outcome = watch(
+                &class_step("finite", 1),
+                vec![records(vec![series_request(ADP, vec![item])])],
+            )
+            .await;
+            assert_status(&outcome, StepStatus::Errored);
+            assert_mentions(
+                &outcome,
+                &[
+                    "the records that 'intake' answers at /metrics/dump_requests do not decode",
+                    why,
+                ],
+            );
+            assert_eq!(outcome.reads, 1);
+        }
+    }
+
+    #[test]
+    fn points_is_an_option_of_metrics_and_takes_a_class() {
+        let fields = |extra: &str| {
+            let fields = StepFields::of(serde_saphyr::from_str(extra).unwrap());
+            fields.decode::<Fields>().map(IntakeFrom::new)
+        };
+        for telemetry in ["spans", "trace_stats", "logs"] {
+            let result = fields(&format!(
+                "{{on: i, telemetry: {}, select: {{service: fx}}, points: finite, sender: adp, timeout: 1m}}",
+                telemetry
+            ));
+            let error = result.unwrap().unwrap_err();
+            assert!(
+                error.contains(&format!(
+                    "'points' is an option for metrics only: {} have no point values",
+                    telemetry
+                )),
+                "{}",
+                error
+            );
+        }
+
+        let result =
+            fields("{on: i, telemetry: metrics, select: {name_prefix: fx}, points: nan, sender: adp, timeout: 1m}");
+        let Err(error) = result else {
+            panic!("an unknown class should not decode");
+        };
+        assert!(error.contains("unknown variant `nan`"), "{}", error);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_step_that_expects_none_fails_when_the_last_read_fails() {
         let answers = vec![records(Vec::new()), Err(HandleError::Software("closed".to_string()))];
@@ -2635,5 +2921,107 @@ procedure:
             errors
         );
         assert!(!errors.iter().any(|error| error.contains("presumes")), "{:#?}", errors);
+    }
+
+    /// A step that expects the points of the class `points` of the fixtures `fx.` as a metric from ADP at `on`.
+    fn class_delivery(on: &str, points: &str) -> String {
+        format!(
+            "{{step: intake_from, on: {}, telemetry: metrics, select: {{name_prefix: 'fx.'}}, points: {}, sender: adp, \
+             settle: 1ms, timeout: 1ms}}",
+            on, points
+        )
+    }
+
+    /// A step that expects no point of the class `points` of the fixtures `fx.` at `on`.
+    fn class_absence(on: &str, points: &str) -> String {
+        format!(
+            "{{step: intake_from, on: {}, telemetry: metrics, select: {{name_prefix: 'fx.'}}, points: {}, count: 0, \
+             settle: 1ms, timeout: 1ms}}",
+            on, points
+        )
+    }
+
+    #[test]
+    fn an_absence_of_a_class_plans_after_a_delivery_of_its_class_at_any_intake() {
+        for points in ["finite", "non_finite"] {
+            for on in ["here", "there"] {
+                let procedure = format!(
+                    "  - {}\n  - {}\n",
+                    class_delivery("here", points),
+                    class_absence(on, points)
+                );
+                if let Err(errors) = plan_case(&presumption_case(&procedure)) {
+                    panic!("{}: {}", points, errors.join("\n"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_absence_of_a_class_does_not_plan_after_a_delivery_of_another_class_or_of_no_class() {
+        let unqualified = delivery("here", Telemetry::Metrics);
+        for (delivered, absent, claim) in [
+            ("finite", "non_finite", "non-finite metric data points"),
+            ("non_finite", "finite", "finite metric data points"),
+        ] {
+            let procedure = format!(
+                "  - {}\n  - {}\n",
+                class_delivery("here", delivered),
+                class_absence("there", absent)
+            );
+            let errors = plan_case(&presumption_case(&procedure)).unwrap_err();
+            let message = format!(
+                "intake_from: the step presumes that {} with a name that starts with 'fx.' reach an intake, and no step \
+                 in an earlier procedure entry shows it",
+                claim
+            );
+            assert!(
+                errors.iter().any(|error| error.contains(&message)),
+                "'{}' is not in:\n{}\nfor {} then {}",
+                message,
+                errors.join("\n"),
+                delivered,
+                absent
+            );
+        }
+
+        // A delivery without a class does not show the class either.
+        for absent in ["finite", "non_finite"] {
+            let procedure = format!("  - {}\n  - {}\n", unqualified, class_absence("there", absent));
+            assert!(plan_case(&presumption_case(&procedure)).is_err(), "{}", absent);
+        }
+    }
+
+    #[test]
+    fn an_absence_of_every_point_plans_after_a_delivery_of_either_class_or_of_no_class() {
+        let absent = absence("there", Telemetry::Metrics);
+        for delivered in [
+            class_delivery("here", "finite"),
+            class_delivery("here", "non_finite"),
+            delivery("here", Telemetry::Metrics),
+        ] {
+            let procedure = format!("  - {}\n  - {}\n", delivered, absent);
+            if let Err(errors) = plan_case(&presumption_case(&procedure)) {
+                panic!("{} then {}: {}", delivered, absent, errors.join("\n"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_class_delivery_in_the_same_entry_or_after_the_absence_does_not_show_the_class() {
+        for procedure in [
+            format!(
+                "  - parallel:\n      - {}\n      - {}\n",
+                class_delivery("here", "non_finite"),
+                class_absence("there", "non_finite")
+            ),
+            format!(
+                "  - {}\n  - {}\n",
+                class_absence("there", "non_finite"),
+                class_delivery("here", "non_finite")
+            ),
+        ] {
+            assert!(plan_case(&presumption_case(&procedure)).is_err(), "{}", procedure);
+        }
     }
 }
