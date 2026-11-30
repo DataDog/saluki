@@ -813,7 +813,7 @@ fn dogstatsd_source_configuration(
             service_checks: dogstatsd.enable_payloads.service_checks,
         },
         origin_enrichment: OriginEnrichmentConfiguration {
-            enabled: origin.detection,
+            origin_detection_uds: origin.detection,
             entity_id_precedence: origin.entity_id_precedence,
             tag_cardinality: origin_tag_cardinality(origin.tag_cardinality),
             origin_detection_unified: origin.unified,

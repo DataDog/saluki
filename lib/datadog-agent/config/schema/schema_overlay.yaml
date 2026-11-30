@@ -203,6 +203,18 @@ inventory:
     pipelines: [traces]
     description: "Accept non-local traffic on the APM receiver"
 
+  apm_config.bucket_size_seconds:
+    support: none
+    severity: low
+    planned: false
+    presence_matters: true
+    pipelines: [traces]
+    description: "APM stats bucket size in seconds"
+    documentation: |-
+      ADP always uses 10-second stats buckets and flushes every 10 seconds. It has no equivalent setting,
+      so `apm_config.bucket_size_seconds` has no effect.
+    issue: "#2425"
+
   apm_config.compute_stats_by_span_kind:
     support: full
     pipelines: [traces]
@@ -248,6 +260,18 @@ inventory:
       ADP forwards to it. As in the trace-agent, `0` means half the available parallelism, and at
       least one. ADP reads a negative value as `0`, with a warning, where the trace-agent fails to
       start.
+
+  apm_config.disable_rare_sampler:
+    support: none
+    severity: low
+    planned: false
+    presence_matters: true
+    pipelines: [traces]
+    description: "Disable the APM rare-span sampler"
+    documentation: |-
+      ADP ignores `apm_config.disable_rare_sampler`, because the rare sampler is off by default. To turn the
+      rare sampler on, set `apm_config.enable_rare_sampler`.
+    issue: "#2425"
 
   apm_config.enable_container_tags_buffer:
     support: partial
@@ -4861,7 +4885,6 @@ excluded:
   anomaly_detection.storage.max_series: "2026-06-10 Standalone Agent anomaly-detection subsystem (comp/anomalydetection); ADP has no anomaly-detection role."
   anomaly_detection.storage.point_retention: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   apm_config.additional_profile_tags: "ignored in initial audit 2026-04-23"
-  apm_config.bucket_size_seconds: "ignored in initial audit 2026-04-23"
   apm_config.client_stats_flush_interval: "ignored in initial audit 2026-04-23"
   apm_config.dd_agent_bin: "ignored in initial audit 2026-04-23"
   apm_config.debug.port: "ignored in initial audit 2026-04-23"
@@ -4873,7 +4896,6 @@ excluded:
   apm_config.debugger_diagnostics_api_key: "ignored in initial audit 2026-04-23"
   apm_config.debugger_diagnostics_dd_url: "ignored in initial audit 2026-04-23"
   apm_config.debugger_logs_enabled_override: "2026-06-10 APM trace/profiling pipeline feature (comp/trace); ADP does not run the trace agent."
-  apm_config.disable_rare_sampler: "ignored in initial audit 2026-04-23"
   apm_config.enabled: "ignored in initial audit 2026-04-23"
   apm_config.install_id: "ignored in initial audit 2026-04-23"
   apm_config.install_time: "ignored in initial audit 2026-04-23"
