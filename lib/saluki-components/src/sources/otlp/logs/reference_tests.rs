@@ -34,7 +34,7 @@ use saluki_env::workload::providers::NoopWorkloadProvider;
 use serde_json::{json, Map, Value};
 
 use super::render::ContentRenderer;
-use super::translator::ResourceLogsIter;
+use super::translator::{OtlpLogsSettings, ResourceLogsIter};
 use crate::common::otlp::origin::OtlpOriginTagResolver;
 
 /// A translated log, as the reference tests compare it: the JSON of the `datadogV2.HTTPLogItem`.
@@ -108,7 +108,9 @@ fn translate_records(resource: &Resource, scope: &InstrumentationScope, records:
         ..Default::default()
     };
     let resolver = OtlpOriginTagResolver::new(std::sync::Arc::new(NoopWorkloadProvider));
-    ResourceLogsIter::new(resource_logs, &resolver).collect()
+    ResourceLogsIter::new(resource_logs, &OtlpLogsSettings::default(), &resolver)
+        .collect::<Result<_, _>>()
+        .expect("every record should transform")
 }
 
 fn tags_of(log: &Log) -> BTreeSet<String> {
@@ -912,13 +914,8 @@ fn translator() {
     let mut cases = translator_cases();
     cases.extend(derive_status_cases());
     cases.extend(status_attribute_override_cases());
+    cases.extend(array_attributes_cases());
     check(cases);
-}
-
-#[test]
-#[ignore = "target for `gap/array-attributes`"]
-fn target_array_attributes() {
-    check(array_attributes_cases());
 }
 
 // `TestLogsExporter` uses the records of `comp/otelcol/otlp/testutil`.
@@ -1157,11 +1154,7 @@ fn log_source_attribute_cases() -> Vec<ExporterCase> {
 
 #[test]
 fn exporter() {
-    check_exporter(exporter_cases());
-}
-
-#[test]
-#[ignore = "target for `gap/log-source-attribute`"]
-fn target_log_source_attribute() {
-    check_exporter(log_source_attribute_cases());
+    let mut cases = exporter_cases();
+    cases.extend(log_source_attribute_cases());
+    check_exporter(cases);
 }

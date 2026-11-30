@@ -1,4 +1,3 @@
-use std::net::ToSocketAddrs as _;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -16,10 +15,10 @@ use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     components::{
         sources::{Source, SourceBuilder, SourceContext},
-        BuildContext,
+        BuildContext, ComponentContext,
     },
     data_model::{
-        event::{metric::context::ContextResolver, Event, EventType},
+        event::{Event, EventType},
         tags::{SharedTagSet, TagSet},
     },
     observability::ComponentMetricsExt as _,
@@ -43,7 +42,7 @@ use crate::common::otlp::{
     proxy::{OtlpProxy, OtlpProxyDestinations},
     receiver::OtlpReceiver,
     traces::translator::OtlpTracesSettings,
-    CorsConfiguration, Metrics, OtlpHandler, OtlpRoutes, OtlpServerConfiguration, OtlpTlsConfiguration,
+    CorsConfiguration, Metrics, OtlpHandler, OtlpRoute, OtlpRoutes, OtlpServerConfiguration, OtlpTlsConfiguration,
 };
 
 mod debug_output;
@@ -55,6 +54,7 @@ use datadog_agent_apm::semantics::SemanticRegistryProvider;
 use self::debug_output::OtlpDebugOutput;
 pub use self::debug_output::OtlpDebugVerbosity;
 use self::logs::render::{CONTENT_BUFFER_RETENTION_LIMIT_BYTES, CONTENT_FIELDS_RETENTION_LIMIT_BYTES};
+pub use self::logs::translator::OtlpLogsSettings;
 use self::logs::translator::OtlpLogsTranslator;
 pub use self::metrics::config::{
     CumulativeMonotonicMode, HistogramMode, InitialCumulativeMonotonicValue, OtlpMetricsSettings, SummaryMode,
@@ -105,10 +105,12 @@ pub struct OtlpConfiguration {
     pub proxy_destinations: Option<OtlpProxyDestinations>,
 
     /// Metrics translation settings.
+    ///
+    /// The source checks them only when it translates metrics.
     pub metrics: OtlpMetricsSettings,
 
-    /// Whether OTLP traces are accepted.
-    pub traces_enabled: bool,
+    /// Logs translation settings.
+    pub logs: OtlpLogsSettings,
 
     /// Trace translation settings.
     pub traces: OtlpTracesSettings,
@@ -153,8 +155,31 @@ impl OtlpConfiguration {
         .with_default_hostname(self.default_hostname.clone())
     }
 
+    /// Builds the logs translator from the logs settings.
+    fn logs_translator(&self, origin_tag_resolver: OtlpOriginTagResolver) -> OtlpLogsTranslator {
+        OtlpLogsTranslator::new(self.logs.clone(), origin_tag_resolver)
+    }
+
     fn metrics_translator_config(&self) -> metrics::config::OtlpMetricsTranslatorConfig {
         metrics::config::OtlpMetricsTranslatorConfig::from_settings(&self.metrics)
+    }
+
+    /// Builds the metrics translator.
+    ///
+    /// Fails if the metrics settings are invalid.
+    fn metrics_translator(
+        &self, context: &ComponentContext, origin_tag_resolver: OtlpOriginTagResolver,
+    ) -> Result<OtlpMetricsTranslator, GenericError> {
+        let context_resolver = build_context_resolver(&self.contexts, context)?;
+
+        OtlpMetricsTranslator::new(
+            self.metrics_translator_config(),
+            self.default_hostname.clone(),
+            context_resolver,
+            origin_tag_resolver,
+            parse_configured_metric_tags(&self.metrics.tags),
+            metrics::telemetry::OtlpMetricsTranslatorMetrics::from_component_context(context),
+        )
     }
 }
 
@@ -173,9 +198,9 @@ impl SourceBuilder for OtlpConfiguration {
     }
 
     async fn build(&self, context: BuildContext) -> Result<Box<dyn Source + Send>, GenericError> {
-        if !self.receiver.metrics_enabled && !self.receiver.logs_enabled && !self.traces_enabled {
+        if self.routes == OtlpRoutes::ALL_DISABLED {
             return Err(generic_error!(
-                "OTLP metrics, logs and traces support is disabled. Please enable at least one of them."
+                "Every OTLP signal is disabled, so the OTLP source has nothing to serve."
             ));
         }
 
@@ -192,71 +217,45 @@ impl SourceBuilder for OtlpConfiguration {
         };
 
         // An empty endpoint turns its server off.
-        let grpc_endpoint = if self.receiver.grpc.endpoint.is_empty() {
-            None
-        } else {
-            let grpc_listen_str = format!(
-                "{}://{}",
-                self.receiver.grpc.transport.as_str(),
-                self.receiver.grpc.endpoint
-            );
-            let address = ListenAddress::try_from(grpc_listen_str.as_str())
-                .map_err(|e| generic_error!("Invalid gRPC endpoint address '{}': {}", grpc_listen_str, e))?;
-            Some(address)
-        };
+        let grpc_endpoint = self.receiver.grpc.listen_address()?;
+        let http_endpoint = self.receiver.http.listen_address()?;
 
-        let http_endpoint_str = &self.receiver.http.endpoint;
-        let http_endpoint = if http_endpoint_str.is_empty() {
-            None
-        } else {
-            let http_socket_addr = http_endpoint_str
-                .to_socket_addrs()
-                .map_err(|e| generic_error!("Invalid HTTP endpoint address '{}': {}", http_endpoint_str, e))?
-                .next()
-                .ok_or_else(|| generic_error!("No addresses resolved for HTTP endpoint '{}'", http_endpoint_str))?;
-            Some(ListenAddress::Tcp(http_socket_addr))
-        };
-
+        // The source builds a translator only for a signal it translates. A signal that is proxied or disabled has no
+        // translator, so its settings can't stop the source.
         let origin_tag_resolver = OtlpOriginTagResolver::new(Arc::clone(&self.workload_provider));
+        let metrics_translator = if self.routes.metrics == OtlpRoute::Internal {
+            Some(self.metrics_translator(context.component_context(), origin_tag_resolver.clone())?)
+        } else {
+            None
+        };
+        let logs_translator =
+            (self.routes.logs == OtlpRoute::Internal).then(|| self.logs_translator(origin_tag_resolver.clone()));
+        let traces_translator =
+            (self.routes.traces == OtlpRoute::Internal).then(|| self.traces_translator(origin_tag_resolver.clone()));
 
-        // Metrics resolve their full OTLP entity list at the resource boundary. Keep the context resolver free of an
-        // origin resolver so it cannot apply the legacy RawOrigin-only lookup a second time. Logs retain that resolver.
-        let context_resolver = build_context_resolver(&self.contexts, context.component_context(), None)?;
-        let metrics_translator_config = self.metrics_translator_config();
-
-        let metric_tags = parse_configured_metric_tags(&self.metrics.tags);
-        let traces_translator = self.traces_translator(origin_tag_resolver.clone());
         let grpc_max_recv_msg_size_bytes = self.receiver.grpc.max_recv_msg_size_mib as usize * 1024 * 1024;
         let grpc_http2_config = self.receiver.grpc.http2_config();
         let http_max_request_body_size = self.receiver.http.max_request_body_size;
         let cors = self.receiver.http.cors.clone();
         let (http_tls_config, grpc_tls_config) = self.receiver.tls_configurations()?;
         let metrics = build_metrics(context.component_context());
-        let translator_metrics =
-            metrics::telemetry::OtlpMetricsTranslatorMetrics::from_component_context(context.component_context());
-        let logs_translator = OtlpLogsTranslator::new(origin_tag_resolver.clone());
         let debug_output = OtlpDebugOutput::new(self.debug_verbosity);
 
         Ok(Box::new(Otlp {
             routes: self.routes,
             proxy,
-            context_resolver,
-            origin_tag_resolver,
             grpc_endpoint,
             http_endpoint,
             grpc_max_recv_msg_size_bytes,
             grpc_http2_config,
             http_max_request_body_size,
-            metrics_translator_config,
-            metric_tags,
-            default_hostname: self.default_hostname.clone(),
+            metrics_translator,
+            logs_translator,
             traces_translator,
             cors,
             http_tls_config,
             grpc_tls_config,
             metrics,
-            translator_metrics,
-            logs_translator,
             debug_output,
         }))
     }
@@ -276,23 +275,19 @@ impl MemoryBounds for OtlpConfiguration {
 pub struct Otlp {
     routes: OtlpRoutes,
     proxy: Option<OtlpProxy>,
-    context_resolver: ContextResolver,
-    origin_tag_resolver: OtlpOriginTagResolver,
     grpc_endpoint: Option<ListenAddress>,
     http_endpoint: Option<ListenAddress>,
     grpc_max_recv_msg_size_bytes: usize,
     grpc_http2_config: Http2Config,
     http_max_request_body_size: u64,
-    metrics_translator_config: metrics::config::OtlpMetricsTranslatorConfig,
-    metric_tags: SharedTagSet,
-    default_hostname: MetaString,
-    traces_translator: OtlpTracesTranslator,
+    // A translator exists only while its signal's route is internal.
+    metrics_translator: Option<OtlpMetricsTranslator>,
+    logs_translator: Option<OtlpLogsTranslator>,
+    traces_translator: Option<OtlpTracesTranslator>,
     cors: CorsConfiguration,
     http_tls_config: Option<OtlpTlsConfiguration>,
     grpc_tls_config: Option<OtlpTlsConfiguration>,
     metrics: Metrics, // Telemetry metrics, not DD native metrics.
-    translator_metrics: metrics::telemetry::OtlpMetricsTranslatorMetrics,
-    logs_translator: OtlpLogsTranslator,
     debug_output: OtlpDebugOutput,
 }
 
@@ -302,23 +297,18 @@ impl Source for Otlp {
         let Self {
             routes,
             proxy,
-            context_resolver,
-            origin_tag_resolver,
             grpc_endpoint,
             http_endpoint,
             grpc_max_recv_msg_size_bytes,
             grpc_http2_config,
             http_max_request_body_size,
-            metrics_translator_config,
-            metric_tags,
-            default_hostname,
+            metrics_translator,
+            logs_translator,
             traces_translator,
             cors,
             http_tls_config,
             grpc_tls_config,
             metrics,
-            translator_metrics,
-            logs_translator,
             debug_output,
         } = *self;
 
@@ -330,15 +320,6 @@ impl Source for Otlp {
 
         // Create the internal channel for decoupling the servers from the converter.
         let (tx, rx) = mpsc::channel::<OtlpSignal>(1024);
-
-        let metrics_translator = OtlpMetricsTranslator::new(
-            metrics_translator_config,
-            default_hostname,
-            context_resolver,
-            origin_tag_resolver,
-            metric_tags,
-            translator_metrics,
-        )?;
 
         // Build our gRPC and HTTP servers and spawn them.
         let handler = SourceHandler::new(tx, metrics.clone(), debug_output);
@@ -373,22 +354,27 @@ impl Source for Otlp {
         // The converter stops once the servers exit and its channel closes, which can take longer than the default
         // timeout of a closure-based child. Thus, it has no timeout of its own, and is halted with the source if the
         // component's shutdown timeout expires.
-        let converter_context = context.clone();
-        runtime::worker(
-            "resource_converter",
-            run_converter(
-                rx,
-                converter_context,
-                metrics_translator,
-                logs_translator,
-                traces_translator,
-                metrics,
-            ),
-        )
-        .on_runtime(context.topology_context().global_thread_pool().clone())
-        .with_shutdown_timeout(Duration::MAX)
-        .needed()
-        .spawn();
+        //
+        // Only the servers' internal routes hold the handler, so without an internal signal the channel closes at once.
+        // There is nothing to convert then, and a needed converter that stopped would stop the source with it.
+        if routes.any_internal() {
+            let converter_context = context.clone();
+            runtime::worker(
+                "resource_converter",
+                run_converter(
+                    rx,
+                    converter_context,
+                    metrics_translator,
+                    logs_translator,
+                    traces_translator,
+                    metrics,
+                ),
+            )
+            .on_runtime(context.topology_context().global_thread_pool().clone())
+            .with_shutdown_timeout(Duration::MAX)
+            .needed()
+            .spawn();
+        }
 
         health.mark_ready();
         debug!("OTLP source started.");
@@ -482,8 +468,8 @@ impl OtlpHandler for SourceHandler {
 
 async fn run_converter(
     mut receiver: mpsc::Receiver<OtlpSignal>, source_context: SourceContext,
-    mut metrics_translator: OtlpMetricsTranslator, mut logs_translator: OtlpLogsTranslator,
-    mut traces_translator: OtlpTracesTranslator, metrics: Metrics,
+    mut metrics_translator: Option<OtlpMetricsTranslator>, mut logs_translator: Option<OtlpLogsTranslator>,
+    mut traces_translator: Option<OtlpTracesTranslator>, metrics: Metrics,
 ) {
     debug!("OTLP resource converter task started.");
 
@@ -504,8 +490,13 @@ async fn run_converter(
                     break;
                 };
 
+                // The servers pass a signal to the handler only if its route is internal, and an internal route has a
+                // translator.
                 match otlp_signal {
                     OtlpSignal::Metrics(request) => {
+                        let metrics_translator = metrics_translator
+                            .as_mut()
+                            .expect("metrics translator should exist for internal metrics");
                         let mut detected_languages = FastHashSet::default();
 
                         for resource_metrics in request.resource_metrics {
@@ -545,6 +536,9 @@ async fn run_converter(
                         }
                     }
                     OtlpSignal::Logs(resource_logs) => {
+                        let logs_translator = logs_translator
+                            .as_mut()
+                            .expect("logs translator should exist for internal logs");
                         for log in logs_translator.translate_logs(resource_logs, &metrics) {
                             let dispatcher = logs_dispatcher.get_or_insert_with(|| {
                                 source_context
@@ -558,6 +552,9 @@ async fn run_converter(
                         }
                     }
                     OtlpSignal::Traces(resource_spans) => {
+                        let traces_translator = traces_translator
+                            .as_mut()
+                            .expect("traces translator should exist for internal traces");
                         for trace_event in traces_translator.translate_spans(resource_spans, &metrics) {
                             let dispatcher = traces_dispatcher.get_or_insert_with(|| {
                                 source_context
@@ -640,6 +637,7 @@ mod tests {
         HistogramMode, InitialCumulativeMonotonicValue, OtlpConfiguration, OtlpContextSettings, OtlpDebugVerbosity,
         OtlpMetricsSettings, SummaryMode,
     };
+    use crate::common::datadog::test_util::init_crypto_provider;
     use crate::common::otlp::origin::OtlpOriginTagResolver;
     use crate::common::otlp::proxy::OtlpProxyDestinations;
     use crate::common::otlp::receiver::receiver;
@@ -673,7 +671,7 @@ mod tests {
             routes: OtlpRoutes::ALL_INTERNAL,
             proxy_destinations: None,
             metrics: metrics_settings(),
-            traces_enabled: false,
+            logs: super::OtlpLogsSettings::default(),
             traces: traces_settings(),
             contexts: OtlpContextSettings {
                 allow_context_heap_allocs: true,
@@ -715,6 +713,120 @@ mod tests {
 
         publisher.assign([("a", custom_status_code_registry())]);
         assert_eq!(translate_custom_status_code(&mut translator, &metrics), Some(418.0));
+    }
+
+    #[test]
+    fn logs_tags_as_ddtags_reaches_the_logs_translator() {
+        use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue};
+        use otlp_protos::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+        use saluki_env::workload::{providers::TestWorkloadProvider, EntityId};
+
+        for tags_as_ddtags in [false, true] {
+            let mut config = source_configuration();
+            config.logs = super::OtlpLogsSettings { tags_as_ddtags };
+            config.workload_provider = Arc::new(TestWorkloadProvider::with_entity(
+                EntityId::Global,
+                &["team:platform", "kube_namespace:ns"],
+            ));
+            let mut translator =
+                config.logs_translator(OtlpOriginTagResolver::new(Arc::clone(&config.workload_provider)));
+            let record = LogRecord {
+                attributes: vec![KeyValue {
+                    key: "ddtags".into(),
+                    value: Some(AnyValue {
+                        value: Some(Value::StringValue("user_set:tag".into())),
+                    }),
+                }],
+                ..Default::default()
+            };
+            let resource_logs = ResourceLogs {
+                scope_logs: vec![ScopeLogs {
+                    log_records: vec![record],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+
+            let metrics = Metrics::for_tests();
+            let logs = translator.translate_logs(resource_logs, &metrics).collect::<Vec<_>>();
+            assert_eq!(logs.len(), 1);
+            let content: serde_json::Value = serde_json::from_str(logs[0].message()).expect("content should be JSON");
+            let tags = logs[0].tags();
+
+            assert!(tags.has_tag("user_set:tag"), "tags_as_ddtags: {tags_as_ddtags}");
+            assert!(tags.has_tag("kube_namespace:ns"), "tags_as_ddtags: {tags_as_ddtags}");
+            assert_eq!(content["kube_namespace"], "ns", "tags_as_ddtags: {tags_as_ddtags}");
+            assert_eq!(tags.has_tag("team:platform"), tags_as_ddtags);
+            assert_eq!(content.get("team").is_some(), !tags_as_ddtags, "content: {content}");
+        }
+    }
+
+    /// The logs translator uses low-cardinality tags, as the Agent's logs pipeline does: it never sets the processor's
+    /// cardinality.
+    #[test]
+    fn logs_use_low_cardinality_tags() {
+        use otlp_protos::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+        use saluki_env::workload::{providers::TestWorkloadProvider, EntityId};
+
+        let provider = TestWorkloadProvider::with_entity_cardinalities(
+            EntityId::Global,
+            &["low:present"],
+            &["orchestrator:present"],
+            &["high:present"],
+        );
+        let mut translator = super::OtlpLogsTranslator::new(
+            super::OtlpLogsSettings::default(),
+            OtlpOriginTagResolver::new(Arc::new(provider)),
+        );
+        let resource_logs = ResourceLogs {
+            scope_logs: vec![ScopeLogs {
+                log_records: vec![LogRecord::default()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let metrics = Metrics::for_tests();
+        let logs = translator.translate_logs(resource_logs, &metrics).collect::<Vec<_>>();
+        assert_eq!(logs.len(), 1);
+        let content: serde_json::Value = serde_json::from_str(logs[0].message()).expect("content should be JSON");
+        assert_eq!(content["low"], "present");
+        assert!(
+            content.get("orchestrator").is_none() && content.get("high").is_none(),
+            "content: {content}"
+        );
+    }
+
+    #[test]
+    fn default_hostname_reaches_the_traces_translator() {
+        use otlp_protos::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span};
+
+        let mut config = source_configuration();
+        config.traces.string_interner_size = NonZeroUsize::new(64 * 1024).unwrap();
+        config.default_hostname = MetaString::from("data-plane-host");
+        let mut translator =
+            config.traces_translator(OtlpOriginTagResolver::new(Arc::clone(&config.workload_provider)));
+        let resource_spans = ResourceSpans {
+            scope_spans: vec![ScopeSpans {
+                spans: vec![Span {
+                    trace_id: vec![1; 16],
+                    span_id: vec![1; 8],
+                    name: "span".to_owned(),
+                    end_time_unix_nano: 2,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        // The resource carries no host, so the span falls back to the default hostname.
+        let hostnames: Vec<String> = translator
+            .translate_spans(resource_spans, &Metrics::for_tests())
+            .filter_map(Event::try_into_trace)
+            .map(|trace| trace.payload.hostname.to_string())
+            .collect();
+        assert_eq!(hostnames, ["data-plane-host"]);
     }
 
     #[test]
@@ -972,7 +1084,6 @@ mod tests {
     #[tokio::test]
     async fn an_empty_endpoint_leaves_its_server_unbound() {
         let mut config = source_configuration();
-        config.receiver.logs_enabled = true;
         config.receiver.grpc.endpoint = String::new();
         config.receiver.http.endpoint = "127.0.0.1:0".to_string();
 
@@ -1018,7 +1129,6 @@ mod tests {
     async fn an_empty_endpoint_leaves_its_tls_settings_unused() {
         // The server with no endpoint doesn't start, so these settings are neither valid nor readable and don't matter.
         let mut config = source_configuration();
-        config.receiver.logs_enabled = true;
         config.receiver.grpc.endpoint = String::new();
         config.receiver.grpc.tls.cert_file = "/missing/cert.pem".to_string();
         config.receiver.grpc.tls.ca_file = "/missing/ca.pem".to_string();
@@ -1042,8 +1152,7 @@ mod tests {
 
     #[tokio::test]
     async fn build_fails_when_both_endpoints_are_empty() {
-        let mut config = source_configuration();
-        config.receiver.logs_enabled = true;
+        let config = source_configuration();
 
         let error = TestComponentDriver::source(config)
             .await
@@ -1057,6 +1166,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn build_fails_when_every_signal_is_disabled() {
+        let mut config = source_configuration();
+        config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
+        config.routes = OtlpRoutes::ALL_DISABLED;
+
+        let error = TestComponentDriver::source(config)
+            .await
+            .err()
+            .expect("source should fail to build without a signal to serve");
+        assert!(
+            format!("{error:#}").contains("Every OTLP signal is disabled"),
+            "unexpected error: {error:#}"
+        );
+    }
+
+    #[tokio::test]
     async fn accepted_logs_are_dispatched_before_the_source_stops() {
         // Many more records than two event buffers hold, so that the converter blocks on the output with most of the
         // requests still queued.
@@ -1064,7 +1189,6 @@ mod tests {
         const RECORDS: usize = 512;
 
         let mut config = source_configuration();
-        config.receiver.logs_enabled = true;
         config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
         config.receiver.grpc.max_recv_msg_size_mib = 4;
         // The configuration translator resolves a zero keepalive to these defaults.
@@ -1125,9 +1249,165 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_proxied_signal_needs_proxy_destinations() {
+    async fn the_grpc_message_size_limit_is_in_mib() {
+        use otlp_protos::opentelemetry::proto::common::v1::{any_value, AnyValue};
+
+        const MIB: usize = 1024 * 1024;
+
         let mut config = source_configuration();
-        config.receiver.metrics_enabled = true;
+        config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
+        config.receiver.grpc.max_recv_msg_size_mib = 1;
+        // The configuration translator resolves a zero keepalive to these defaults.
+        config.receiver.grpc.keepalive.time = Duration::from_secs(2 * 60 * 60);
+        config.receiver.grpc.keepalive.timeout = Duration::from_secs(20);
+
+        let (control, mut outputs) = TestComponentDriver::source(config).await.expect("source should build");
+        let _logs = outputs.take_named_output("logs");
+        let mut bound = control
+            .supervisor()
+            .dataspace()
+            .subscribe::<BoundListenAddress>(IdentifierFilter::exact("http-server-otlp-grpc"));
+        let address = match bound.recv().await {
+            Some(DataspaceUpdate::Asserted(_, BoundListenAddress::Tcp(address))) => address,
+            update => panic!("expected the gRPC server to bind, got {update:?}"),
+        };
+        let channel = tonic::transport::Endpoint::from_shared(format!("http://{address}"))
+            .expect("endpoint should parse")
+            .connect()
+            .await
+            .expect("should connect to the gRPC server");
+        let mut client = LogsServiceClient::new(channel);
+        let request = |body_len: usize| ExportLogsServiceRequest {
+            resource_logs: vec![ResourceLogs {
+                scope_logs: vec![ScopeLogs {
+                    log_records: vec![LogRecord {
+                        body: Some(AnyValue {
+                            value: Some(any_value::Value::StringValue("x".repeat(body_len))),
+                        }),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+
+        // A limit in KiB or GiB would fail the first request or accept the second.
+        client
+            .export(request(MIB / 2))
+            .await
+            .expect("a message under the limit should be accepted");
+        client
+            .export(request(2 * MIB))
+            .await
+            .expect_err("a message over the limit should be rejected");
+
+        control.shutdown().await.expect("source should stop cleanly");
+    }
+
+    #[tokio::test]
+    async fn a_source_without_internal_signals_keeps_its_outputs_open() {
+        // With no internal signal, the topology connects the source to a destination that drops everything. That
+        // destination stops once its input closes, which would stop the topology.
+        init_crypto_provider();
+        let mut config = source_configuration();
+        config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
+        config.receiver.http.endpoint = "127.0.0.1:0".to_string();
+        config.routes = OtlpRoutes {
+            metrics: OtlpRoute::Proxied,
+            logs: OtlpRoute::Disabled,
+            traces: OtlpRoute::Proxied,
+        };
+        let destination = |port| Destination::Tcp {
+            host: "127.0.0.1".to_string(),
+            port,
+        };
+        config.proxy_destinations = Some(OtlpProxyDestinations {
+            grpc: Some(destination(4319)),
+            http: Some(destination(4320)),
+        });
+
+        let (control, mut outputs) = TestComponentDriver::source(config).await.expect("source should build");
+        let mut metrics = outputs.take_named_output("metrics");
+        control.wait_until_ready().await;
+
+        let closed = tokio::time::timeout(Duration::from_millis(500), metrics.collect_events()).await;
+        assert!(
+            closed.is_err(),
+            "the metrics output closed while the source was running"
+        );
+        assert!(!control.is_finished(), "the source stopped on its own");
+        control.shutdown().await.expect("source should stop cleanly");
+    }
+
+    #[tokio::test]
+    async fn settings_of_disabled_metrics_do_not_stop_the_traces_proxy() {
+        // `nobuckets` without aggregation metrics is invalid, but only for the metrics translator. The source doesn't
+        // translate disabled metrics, so these settings don't matter.
+        init_crypto_provider();
+        let mut config = source_configuration();
+        config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
+        config.receiver.http.endpoint = "127.0.0.1:0".to_string();
+        config.routes = OtlpRoutes {
+            metrics: OtlpRoute::Disabled,
+            logs: OtlpRoute::Disabled,
+            traces: OtlpRoute::Proxied,
+        };
+        config.metrics = OtlpMetricsSettings {
+            histogram_mode: HistogramMode::NoBuckets,
+            send_histogram_aggregations: false,
+            ..metrics_settings()
+        };
+        let destination = |port| Destination::Tcp {
+            host: "127.0.0.1".to_string(),
+            port,
+        };
+        config.proxy_destinations = Some(OtlpProxyDestinations {
+            grpc: Some(destination(4319)),
+            http: Some(destination(4320)),
+        });
+
+        let (control, _outputs) = TestComponentDriver::source(config).await.expect("source should build");
+        control.wait_until_ready().await;
+
+        for server in ["http-server-otlp-grpc", "http-server-otlp-http"] {
+            let mut bound = control
+                .supervisor()
+                .dataspace()
+                .subscribe::<BoundListenAddress>(IdentifierFilter::exact(server));
+            match bound.recv().await {
+                Some(DataspaceUpdate::Asserted(_, BoundListenAddress::Tcp(_))) => {}
+                update => panic!("expected {server} to bind, got {update:?}"),
+            }
+        }
+
+        control.shutdown().await.expect("source should stop cleanly");
+    }
+
+    #[tokio::test]
+    async fn build_fails_when_internal_metrics_have_invalid_settings() {
+        let mut config = source_configuration();
+        config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
+        config.metrics = OtlpMetricsSettings {
+            histogram_mode: HistogramMode::NoBuckets,
+            send_histogram_aggregations: false,
+            ..metrics_settings()
+        };
+
+        let error = TestComponentDriver::source(config)
+            .await
+            .err()
+            .expect("source should fail to build with invalid metrics settings");
+        assert!(
+            format!("{error:#}").contains("Failed to validate OTLP metrics translator configuration"),
+            "unexpected error: {error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_proxied_signal_needs_proxy_destinations() {
+        init_crypto_provider();
+        let mut config = source_configuration();
         config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
         config.receiver.http.endpoint = "127.0.0.1:0".to_string();
         config.routes = OtlpRoutes {
@@ -1148,8 +1428,8 @@ mod tests {
             port,
         };
         config.proxy_destinations = Some(OtlpProxyDestinations {
-            grpc: destination(4319),
-            http: destination(4320),
+            grpc: Some(destination(4319)),
+            http: Some(destination(4320)),
         });
         if let Err(e) = config.build(BuildContext::test_source("otlp_proxy_destinations")).await {
             panic!("build should succeed with proxy destinations: {e}");

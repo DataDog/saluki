@@ -2,98 +2,11 @@
 
 use std::sync::Arc;
 
-use libdd_trace_model::ValueTypes;
 use saluki_common::collections::FastHashMap;
 use stringtheory::MetaString;
 
-mod model;
-
-/// The value types of the trace model, for the `libdd-trace-model` traits.
-///
-/// A key-value list is a `Vec` of pairs, so it keeps the order of its entries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SalukiValues;
-
-impl ValueTypes for SalukiValues {
-    type Text = MetaString;
-    type Bytes = Vec<u8>;
-    type Array = Vec<AttributeValue>;
-    type Map = Vec<(MetaString, AttributeValue)>;
-}
-
-/// Typed value for attributes at every level of the trace model: span attributes,
-/// span event attributes, span link attributes, and trace-level attributes.
-///
-/// Covers all variants carried by the V1 APM `idx` wire format (`RawAnyValue`). `libdd-trace-model` defines the type,
-/// so that its traits can give mutable access to attributes. [`AttributeValueExt`] adds Saluki's typed accessors.
-pub type AttributeValue = libdd_trace_model::AttributeValue<SalukiValues>;
-
-/// Typed accessors for an [`AttributeValue`].
-///
-/// `libdd-trace-model` gives the other accessors: [`AttributeValue::as_str`] returns a string slice, and
-/// [`AttributeValue::as_f64`] returns either an integer or a float as an `f64`.
-pub trait AttributeValueExt {
-    /// Returns the inner string if this is a `String` variant.
-    fn as_string(&self) -> Option<&MetaString>;
-
-    /// Returns the inner float if this is a `Float` variant.
-    ///
-    /// Returns `Some` only when the stored variant is `Float`. For numeric semantic tags
-    /// where the source may store an integer (for example, sampling priority, `_sample_rate`,
-    /// `_top_level`), use [`AttributeValue::as_f64`] instead.
-    fn as_float(&self) -> Option<f64>;
-
-    /// Returns the inner bool if this is a `Bool` variant.
-    fn as_bool(&self) -> Option<bool>;
-
-    /// Returns the inner integer if this is an `Int` variant.
-    fn as_int(&self) -> Option<i64>;
-
-    /// Returns the inner bytes if this is a `Bytes` variant.
-    fn as_bytes(&self) -> Option<&[u8]>;
-}
-
-impl AttributeValueExt for AttributeValue {
-    fn as_string(&self) -> Option<&MetaString> {
-        if let AttributeValue::String(s) = self {
-            Some(s)
-        } else {
-            None
-        }
-    }
-
-    fn as_float(&self) -> Option<f64> {
-        if let AttributeValue::Float(f) = self {
-            Some(*f)
-        } else {
-            None
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        if let AttributeValue::Bool(b) = self {
-            Some(*b)
-        } else {
-            None
-        }
-    }
-
-    fn as_int(&self) -> Option<i64> {
-        if let AttributeValue::Int(i) = self {
-            Some(*i)
-        } else {
-            None
-        }
-    }
-
-    fn as_bytes(&self) -> Option<&[u8]> {
-        if let AttributeValue::Bytes(b) = self {
-            Some(b)
-        } else {
-            None
-        }
-    }
-}
+mod model_traits;
+pub use self::model_traits::{AttributeValue, AttributeValueExt, KeyValueList, SalukiValues};
 
 /// Payload-level metadata promoted from the tracer payload or OTLP resource.
 ///
