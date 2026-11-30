@@ -4,7 +4,7 @@ use ddsketch::{Bucket, DDSketch};
 use otlp_protos::opentelemetry::proto::metrics::v1::{DataPointFlags, HistogramDataPoint as OtlpHistogramDataPoint};
 use saluki_core::data_model::event::Event;
 use saluki_error::{generic_error, GenericError};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::go_float::GoFloat;
 use super::{infer_delta_interval, is_skippable, DataType, Dimensions, OtlpMetricsTranslator, TranslationContext};
@@ -129,13 +129,18 @@ impl OtlpMetricsTranslator {
         }
 
         if hist_info.ok {
-            qa.set_count(hist_info.count);
-
+            // The bins hold observations that the exact count denies. No consumer can use such a sketch as a
+            // distribution, and its bins can shift the percentiles of valid points that it merges with.
             if hist_info.count == 0 {
-                self.record_sketch_event(&point_dims, qa, ts, events, context, 0);
+                debug!(
+                    metric_name = point_dims.name,
+                    "Dropping the distribution of a histogram point with a count of zero and observations in its buckets."
+                );
+                self.translator_metrics.dropped_histogram_conversion().increment(1);
                 return Ok(());
             }
 
+            qa.set_count(hist_info.count);
             qa.set_sum(hist_info.sum);
             qa.set_avg(hist_info.sum / hist_info.count as f64);
         }
@@ -495,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn cumulative_histogram_preserves_interpolated_summary_when_exact_count_is_zero() {
+    fn cumulative_histogram_emits_no_distribution_when_exact_count_is_zero_and_buckets_are_populated() {
         let metrics = Metrics::for_tests();
         let mut translator = OtlpMetricsTranslator::for_tests();
         let dims = Dimensions {
@@ -559,18 +564,10 @@ mod tests {
             )
             .expect("translating cumulative bucket deltas should succeed");
 
-        assert_eq!(events.len(), 1);
-        let metric = events[0].try_as_metric().expect("event should be a metric");
-        let MetricValues::Distribution(points) = metric.values() else {
-            panic!("cumulative histogram should produce a distribution");
-        };
-        let (_, sketch) = points.into_iter().next().expect("distribution should contain a sketch");
-        assert_eq!(sketch.count(), 0);
-        assert!(!sketch.bins().is_empty());
-        assert!(sketch.stored_min() > 0.0);
-        assert!(sketch.stored_max() >= sketch.stored_min());
-        assert!(sketch.stored_sum() > 0.0);
-        assert!(sketch.stored_avg() > 0.0);
+        assert!(
+            events.is_empty(),
+            "the point has no observations by count and some by bucket"
+        );
     }
 
     fn run_histogram(
@@ -586,6 +583,123 @@ mod tests {
             metrics,
         };
         translator.map_histogram_metrics(dims, data_points, delta, &context)
+    }
+
+    /// The names of the distributions in `events`.
+    fn distribution_names(events: &[Event]) -> Vec<&str> {
+        events
+            .iter()
+            .filter_map(|event| event.try_as_metric())
+            .filter(|metric| matches!(metric.values(), MetricValues::Distribution(_)))
+            .map(|metric| &**metric.context().name())
+            .collect()
+    }
+
+    fn two_bucket_point(
+        buckets: [u64; 3], count: u64, sum: f64, start_seconds: u64, seconds: u64,
+    ) -> OtlpHistogramDataPoint {
+        OtlpHistogramDataPoint {
+            start_time_unix_nano: nanos_from_seconds(start_seconds),
+            time_unix_nano: nanos_from_seconds(seconds),
+            count,
+            sum: Some(sum),
+            bucket_counts: buckets.to_vec(),
+            explicit_bounds: vec![10.0, 100.0],
+            ..Default::default()
+        }
+    }
+
+    fn translator_with_aggregations() -> OtlpMetricsTranslator {
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator.config.with_send_histogram_aggregations(true);
+        translator
+    }
+
+    #[test]
+    fn cumulative_histogram_emits_no_distribution_when_a_bucket_moves_and_the_count_does_not() {
+        let metrics = Metrics::for_tests();
+        let mut translator = translator_with_aggregations();
+
+        // Both points obey the count rule. A bucket goes down under one start time, so the count delta is 0 and the
+        // bucket deltas are -1, 0 and 1.
+        let points = vec![
+            two_bucket_point([5, 5, 0], 10, 100.0, 1, 2),
+            two_bucket_point([4, 5, 1], 10, 100.0, 1, 3),
+        ];
+        let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
+
+        assert!(distribution_names(&events).is_empty());
+        assert_eq!(events.len(), 2, "expected the count and the sum of the second point");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 0.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 0.0);
+    }
+
+    #[test]
+    fn delta_histogram_emits_no_distribution_when_count_is_zero_and_buckets_are_populated() {
+        let metrics = Metrics::for_tests();
+        let mut translator = translator_with_aggregations();
+
+        let point = two_bucket_point([0, 10, 0], 0, 12.5, 1, 2);
+        let events = run_histogram(&mut translator, "otlp.histogram", vec![point], true, &metrics);
+
+        assert!(distribution_names(&events).is_empty());
+        assert_eq!(events.len(), 2, "expected the count and the reported sum");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 0.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 12.5);
+    }
+
+    #[test]
+    fn valid_empty_delta_histogram_emits_no_distribution_and_the_same_aggregations() {
+        let metrics = Metrics::for_tests();
+        let mut translator = translator_with_aggregations();
+
+        let empty_with_buckets = two_bucket_point([0, 0, 0], 0, 0.0, 1, 2);
+        let without_buckets = OtlpHistogramDataPoint {
+            bucket_counts: vec![],
+            explicit_bounds: vec![],
+            ..two_bucket_point([0, 0, 0], 0, 0.0, 1, 3)
+        };
+        let events = run_histogram(
+            &mut translator,
+            "otlp.histogram",
+            vec![empty_with_buckets, without_buckets],
+            true,
+            &metrics,
+        );
+
+        assert!(distribution_names(&events).is_empty());
+        assert_eq!(events.len(), 4, "expected the count and the sum of each point");
+        for name in ["otlp.histogram.count", "otlp.histogram.sum"] {
+            assert_eq!(scalar_value(metric_by_name(&events, name)), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_dropped_distribution_does_not_drop_a_valid_sibling_point() {
+        let metrics = Metrics::for_tests();
+        let mut translator = translator_with_aggregations();
+
+        let contradictory = two_bucket_point([0, 10, 0], 0, 12.5, 1, 2);
+        let valid = two_bucket_point([1, 2, 3], 6, 300.0, 1, 3);
+        let events = run_histogram(
+            &mut translator,
+            "otlp.histogram",
+            vec![contradictory, valid],
+            true,
+            &metrics,
+        );
+
+        assert_eq!(distribution_names(&events), vec!["otlp.histogram"]);
+        let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
+        assert_eq!(sketch.count(), 6);
+        assert_eq!(sketch.sum(), Some(300.0));
+        let counts: Vec<f64> = events
+            .iter()
+            .filter_map(|event| event.try_as_metric())
+            .filter(|metric| metric.context().name() == "otlp.histogram.count")
+            .map(scalar_value)
+            .collect();
+        assert_eq!(counts, vec![0.0, 6.0]);
     }
 
     #[test]
