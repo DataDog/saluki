@@ -142,11 +142,11 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-histogram-counters/millstone.yaml",
-            metrics::histogram_fixture,
+            metrics::histograms::counters_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-histogram-nobuckets/millstone.yaml",
-            metrics::histogram_fixture,
+            metrics::histograms::nobuckets_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-host/millstone.yaml",
