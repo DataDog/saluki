@@ -199,7 +199,7 @@ impl TraceIntake {
         let decoded = match decoded {
             Ok(decoded) => decoded,
             Err(error) => {
-                debug!(%error, "Cannot decode {version:?} traces payload.");
+                debug!(%error, ?version, "Cannot decode traces payload.");
                 self.record_rejection(version, headers, connection, start, DropReason::DecodingError);
                 return http_error(StatusCode::BAD_REQUEST, &error.to_string());
             }
