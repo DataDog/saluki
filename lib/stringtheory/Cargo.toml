@@ -10,9 +10,9 @@ workspace = true
 
 [features]
 default = []
-# Implements `libdd_trace_model::TraceText` for `MetaString`.
-libdd-trace-model = ["dep:libdd-trace-model"]
 loom = ["dep:loom"]
+# Lets `MetaString` be the string type of the shared trace model traits.
+trace-model = ["dep:libdd-trace-model"]
 
 [dependencies]
 foldhash = { workspace = true }
