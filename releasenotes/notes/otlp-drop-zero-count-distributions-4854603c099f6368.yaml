@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    ADP no longer sends a distribution for an OTLP histogram point that reports a count of zero and has observations in
+    its buckets. Before, ADP sent a sketch with a count of zero and the bins of the buckets, and the backend kept those
+    bins when it merged the sketch with valid points. ADP now drops the distribution and counts the drop in
+    ``component_events_dropped_total`` with the reason ``histogram_conversion``. This covers delta explicit and
+    exponential histograms, and cumulative explicit histograms whose count does not change while a bucket does. The
+    ``.count``, ``.sum``, ``.min`` and ``.max`` series that ``send_aggregation_metrics`` adds do not change, and nor
+    does a histogram point that has no observations. The Datadog Agent still sends the sketch.
