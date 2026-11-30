@@ -349,10 +349,9 @@ mod tests {
         };
         let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp], true, &metrics);
 
-        for event in &events {
-            let sketch = distribution_sketch(event.try_as_metric().unwrap());
-            assert!(sketch.bins().is_empty(), "the encoder skips a sketch with no bins");
-        }
+        assert_eq!(events.len(), 1, "a valid empty point keeps its empty sketch");
+        let sketch = distribution_sketch(events[0].try_as_metric().unwrap());
+        assert!(sketch.bins().is_empty());
     }
 
     #[test]
