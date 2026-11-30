@@ -252,7 +252,7 @@ Loom and Miri target concurrency and memory-model correctness rather than busine
 exhaustively explores how concurrent operations can interleave, to catch ordering bugs that are hard to hit through
 normal test runs. Run it with `make test-loom`. **Miri** runs tests under an interpreter that catches undefined
 behavior—data races, use-after-free, invalid memory access—that a normal test run wouldn't detect. Run it with `make
-test-miri`.
+test-miri`. Development and merge queue pushes run Miri on Linux but not on macOS. Nightly pipelines run both.
 
 ## Antithesis
 
