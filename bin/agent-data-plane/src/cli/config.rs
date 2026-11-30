@@ -2,9 +2,9 @@ use agent_data_plane_config_system::LoadedConfiguration;
 use argh::FromArgs;
 use saluki_common::scrubber;
 use saluki_error::{ErrorContext as _, GenericError};
-use tracing::{error, info};
+use tracing::info;
 
-use crate::cli::utils::get_api_client_or_exit;
+use crate::cli::utils::get_api_client;
 
 /// Prints the current configuration.
 #[derive(FromArgs, Debug)]
@@ -23,56 +23,41 @@ pub struct ConfigCommand {
 }
 
 fn parse_config_response(response_body: &[u8]) -> Result<serde_json::Value, GenericError> {
+    // Parse the scrubbed bytes, not the original response, so a redaction error cannot expose the original values.
     let scrubbed_bytes = scrubber::default_scrubber().scrub_bytes(response_body);
     serde_json::from_slice(&scrubbed_bytes)
         .error_context("Configuration response is not valid JSON after redacting sensitive values.")
 }
 
-/// Entrypoint for the `config` command.
-pub async fn handle_config_command(local_config: LoadedConfiguration, command: ConfigCommand) {
-    let mut api_client = get_api_client_or_exit(&local_config).await;
-
-    let response_body = match if command.runtime {
-        api_client.config_runtime().await
-    } else {
-        api_client.config().await
-    } {
-        Ok(body) => body,
-        Err(e) => {
-            error!("Failed to get configuration: {:#}.", e);
-            std::process::exit(1);
-        }
-    };
-
-    // Both privileged configuration views return JSON. Scrub the response before parsing it so malformed scrubber
-    // output fails closed instead of exposing an unredacted response.
-    let config_value = match parse_config_response(response_body.as_bytes()) {
-        Ok(v) => v,
-        Err(e) => {
-            error!(
-                "Failed to scrub configuration response safely; refusing to emit configuration: {:#}",
-                e
-            );
-            std::process::exit(1);
-        }
-    };
-    let formatted = match if command.json {
+/// Prints the selected configuration view.
+///
+/// # Errors
+///
+/// Returns an error if the command cannot fetch, redact, or format the configuration.
+pub async fn handle_config_command(
+    local_config: LoadedConfiguration, command: ConfigCommand,
+) -> Result<(), GenericError> {
+    let mut api_client = get_api_client(local_config.local())
+        .await
+        .error_context("Failed to create data plane API client.")?;
+    let response_body = api_client
+        .config(command.runtime)
+        .await
+        .error_context("Failed to get configuration.")?;
+    let config_value = parse_config_response(response_body.as_bytes())?;
+    let formatted = if command.json {
         serde_json::to_string(&config_value)
     } else {
         serde_json::to_string_pretty(&config_value)
-    } {
-        Ok(s) => s,
-        Err(e) => {
-            error!("Failed to format configuration response as JSON: {:#}", e);
-            std::process::exit(1);
-        }
-    };
+    }
+    .error_context("Failed to format configuration response as JSON.")?;
 
     if command.json {
         println!("{}", formatted);
     } else {
         info!("Full configuration:\n{}", formatted);
     }
+    Ok(())
 }
 
 #[cfg(test)]

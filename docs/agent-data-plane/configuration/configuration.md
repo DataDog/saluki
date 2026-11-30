@@ -2194,7 +2194,8 @@ For machine-readable configuration inspection, use these commands:
 - `agent-data-plane config --json` prints the source/effective configuration view.
 - `agent-data-plane config --json --runtime` prints the translated runtime configuration view.
 
-Both commands scrub recognized secret values before writing JSON to standard output.
+Both commands scrub recognized secret values before writing JSON to standard output. If the configuration request fails,
+the command writes the error to standard error and exits with code 1.
 
 
 [#178]: https://github.com/DataDog/saluki/issues/178

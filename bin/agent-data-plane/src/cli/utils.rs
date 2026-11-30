@@ -303,43 +303,27 @@ impl DataPlaneAPIClient {
             .and_then(empty_when_replay_session_success)
     }
 
-    /// Retrieves the configuration of the process.
-    ///
-    /// This is a point-in-time snapshot of the configuration, which could change over time if dynamic configuration is enabled.
-    ///
-    /// The response body is returned as a plain string with no decoding or modification performed.
+    /// Retrieves the source configuration, or the translated configuration when `runtime` is true.
     ///
     /// # Errors
     ///
-    /// If the request fails, or if the server responds with an unexpected status code, an error is returned.
-    pub async fn config(&mut self) -> Result<String, GenericError> {
-        let uri = self.build_uri("/config", None);
+    /// Returns an error if the request fails or the response body is not valid UTF-8.
+    pub async fn config(&mut self, runtime: bool) -> Result<String, GenericError> {
+        let route = if runtime { "/config/runtime" } else { "/config" };
+        let uri = self.build_uri(route, None);
         let req = Request::get(uri).body(String::new()).expect("valid request");
-        self.client
-            .send(req)
-            .and_then(process_response_body)
+        let resp = self.client.send(req).await?;
+        // An error response can contain configuration secrets. Report the status without reading its body.
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(generic_error!("{route} returned HTTP {status}."));
+        }
+        let body = resp
+            .into_body()
+            .collect()
             .await
-            .and_then(body_when_success)
-    }
-
-    /// Retrieves the translated runtime configuration of the process.
-    ///
-    /// This is a point-in-time snapshot of the configuration used by the runtime, which could change over time if
-    /// dynamic configuration is enabled.
-    ///
-    /// The response body is returned as a plain string with no decoding or modification performed.
-    ///
-    /// # Errors
-    ///
-    /// If the request fails, or if the server responds with an unexpected status code, an error is returned.
-    pub async fn config_runtime(&mut self) -> Result<String, GenericError> {
-        let uri = self.build_uri("/config/runtime", None);
-        let req = Request::get(uri).body(String::new()).expect("valid request");
-        self.client
-            .send(req)
-            .and_then(process_response_body)
-            .await
-            .and_then(body_when_success)
+            .error_context("Failed to read the configuration response body.")?;
+        String::from_utf8(body.to_bytes().into()).error_context("Configuration response body is not valid UTF-8.")
     }
 
     /// Retrieves the tags from the workload provider.

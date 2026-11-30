@@ -1,7 +1,7 @@
 use std::{convert::Infallible, fs, process::Output, time::Duration};
 
 use datadog_agent_commons::ipc::tls::build_ipc_server_tls_config;
-use http::Response;
+use http::{Response, StatusCode};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use rcgen::{generate_simple_self_signed, CertifiedKey};
@@ -23,7 +23,7 @@ const SERVER_TIMEOUT: Duration = Duration::from_secs(5);
 /// which ephemeral port the server landed on.
 const SERVER_ID: &str = "privileged-api";
 
-async fn run_config_request(extra_args: &[&str], response_body: &'static str) -> (Output, String) {
+async fn run_config_request(extra_args: &[&str], status: StatusCode, response_body: &'static str) -> (Output, String) {
     let _ = saluki_tls::initialize_default_crypto_provider();
     let CertifiedKey { cert, signing_key } = generate_simple_self_signed(["localhost".to_owned()])
         .expect("self-signed localhost certificate should be generated");
@@ -43,7 +43,12 @@ async fn run_config_request(extra_args: &[&str], response_body: &'static str) ->
                 .send(request.uri().path().to_string())
                 .await
                 .expect("test should receive the request path");
-            Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(response_body.as_bytes()))))
+            Ok::<_, Infallible>(
+                Response::builder()
+                    .status(status)
+                    .body(Full::new(Bytes::from_static(response_body.as_bytes())))
+                    .unwrap(),
+            )
         }
     });
 
@@ -106,19 +111,19 @@ async fn run_config_request(extra_args: &[&str], response_body: &'static str) ->
         .await
         .expect("privileged API server should shut down before timeout")
         .expect("privileged API server should stop cleanly");
-    assert!(
-        output.status.success(),
-        "config command failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
     (output, request_path)
 }
 
 #[tokio::test]
 async fn source_json_config_emits_compact_scrubbed_stdout_over_production_mtls() {
-    let (output, request_path) = run_config_request(&[], r#"{"view":"source","password":"source-secret"}"#).await;
+    let (output, request_path) =
+        run_config_request(&[], StatusCode::OK, r#"{"view":"source","password":"source-secret"}"#).await;
 
+    assert!(
+        output.status.success(),
+        "config command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(request_path, "/config");
     assert_eq!(output.stdout, b"{\"password\":\"********\",\"view\":\"source\"}\n");
     assert!(output.stderr.is_empty(), "stderr was not empty");
@@ -126,8 +131,24 @@ async fn source_json_config_emits_compact_scrubbed_stdout_over_production_mtls()
 
 #[tokio::test]
 async fn runtime_json_config_selects_the_runtime_route_and_response() {
-    let (output, request_path) = run_config_request(&["--runtime"], r#"{"view":"runtime"}"#).await;
+    let (output, request_path) = run_config_request(&["--runtime"], StatusCode::OK, r#"{"view":"runtime"}"#).await;
 
+    assert!(
+        output.status.success(),
+        "config command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(request_path, "/config/runtime");
     assert_eq!(output.stdout, b"{\"view\":\"runtime\"}\n");
+}
+
+#[tokio::test]
+async fn failed_config_request_reports_status_on_stderr_without_the_body() {
+    let (output, _) = run_config_request(&[], StatusCode::FORBIDDEN, "api_key: secret-value").await;
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("403"), "missing HTTP status in {stderr}");
+    assert!(!stderr.contains("secret-value"));
 }
