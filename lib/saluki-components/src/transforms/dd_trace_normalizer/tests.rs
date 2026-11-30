@@ -417,8 +417,8 @@ fn test_normalize_component2name() {
     assert_eq!(s.name(), "django.controller");
 }
 
-/// A Zipkin root span, whose parent ID equals its span ID, gets a zero parent ID; the V1 check compares the parent ID
-/// with the span ID only.
+/// A self-parented root span, whose parent ID equals its span ID, gets a zero parent ID; the V1 check compares the
+/// parent ID with the span ID only.
 #[test]
 fn test_special_zipkin_root_span() {
     let mut s = new_test_span_v1().with_span_id(42).with_parent_id(42);
