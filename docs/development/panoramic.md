@@ -642,6 +642,49 @@ value under any name that ADP sends after the dumps of the earlier steps, repeat
 entry after the settle, such as the `intake_has_metric` above. It reads the whole dump again and errors on any
 non-finite value in it.
 
+### Checking the sketches of a histogram
+
+A histogram that a case sends as a distribution reaches an intake as a sketch, next to its `.count` and `.sum` series.
+The series share the name prefix of the sketch, so a step that selects `<name>` with `name_prefix` also selects
+`<name>.count`. Two classes of `points` on `intake_from` read the sketches only:
+
+- `sketch`: the points that are sketches. A scalar point of a selected item does not count.
+- `zero_count_sketch`: the sketches that have a count of zero and at least one bin that holds an observation. The
+  Agent sends such a sketch for an OTLP histogram point that reports no observations and has populated buckets.
+
+Both classes look at the count and the bins of each sketch, and not at its summary. The average of a zero-count sketch
+of the Agent is NaN, and a sketch is not a scalar point, so it does not make a step error. A scalar class returns an
+error for a selected sketch, as before.
+
+An absence of sketches follows the same rule as an absence of other points. It needs an earlier step with the same
+`select` that expects sketches or zero-count sketches from a sender, at any intake. A `.count` series of the same name
+does not satisfy it, because the series is not a sketch.
+
+`test/correctness/cases/otlp-metrics-zerobins` is an example. The Agent sends a zero-count sketch for each
+contradictory point of its fixture, and ADP drops the distribution and keeps the `.count` and `.sum` series. These steps
+pin both behaviors for one probe:
+
+```yaml
+- step: intake_from
+  on: intake-agent
+  telemetry: metrics
+  select: {name_prefix: "otlpprobe.zerobins.explicit.delta"}
+  points: zero_count_sketch
+  sender: agent
+  path: /api/beta/sketches
+  count: 1
+  timeout: 2m
+# In a later entry of the procedure:
+- step: intake_from
+  on: intake-adp
+  telemetry: metrics
+  select: {name_prefix: "otlpprobe.zerobins.explicit.delta"}
+  points: sketch
+  count: 0
+  settle: 15s
+  timeout: 2m
+```
+
 ### Checking the reply to an HTTP request
 
 `http_check` sends a `GET` until the reply has the status it wants. To check the reply to one exact request, use
