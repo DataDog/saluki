@@ -123,7 +123,7 @@ fn bench_normalizer(c: &mut Criterion) {
     group.finish();
 }
 
-/// Sends `events` to the transform, and returns the buffers it forwards, so that the bench drops them untimed.
+/// Sends `events` to the transform, and returns the buffers it forwards, so that dropping them isn't timed.
 fn run(
     rt: &Runtime, control: &ComponentControl<EventsBuffer>, outputs: &mut Outputs<EventsBuffer>, events: Vec<Event>,
 ) -> Vec<EventsBuffer> {
