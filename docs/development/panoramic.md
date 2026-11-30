@@ -552,7 +552,8 @@ cannot tell them apart. A step that decodes a whole answer of the intake reads e
 the default read of `intake_has_metric` and `intake_from`, so an ordinary case fails on a `null` that it did not
 expect. The Agent sends such a value for some OTLP inputs, and ADP drops it at egress. A case can pin both behaviors
 if the steps on the intake of the Agent read only what they select, and the steps on the intake of ADP keep the default
-read. Then a non-finite value that ADP sends under any name fails the case.
+read. Then a non-finite value in a dump that a whole-read step of ADP takes fails that step. A step passes on
+the first dump that meets its criterion, so it does not see a value that ADP sends after that dump.
 
 A step opts in to the narrow read with `points`. Both steps take it, and it also says which points count.
 
@@ -615,6 +616,10 @@ point at ADP:
   settle: 15s
   timeout: 2m
 ```
+
+The absence reads only the series that it selects. To fail the case on a non-finite value under any name that ADP sends
+after the dumps of the earlier steps, repeat a whole-read step on ADP in an entry after the settle, such as the
+`intake_has_metric` above. It reads the whole dump again and errors on any `null` in it.
 
 ### Checking the reply to an HTTP request
 
