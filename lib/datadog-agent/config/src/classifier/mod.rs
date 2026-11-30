@@ -8,7 +8,8 @@
 //!
 //! The entries are generated at build time from the `inventory` section of
 //! `lib/datadog-agent/config/schema/schema_overlay.yaml`. `SchemaOverlay::load()` fails the build
-//! if a key in the vendored schema is missing from the overlay.
+//! if a key in the vendored schema is missing from the overlay. Keys that the Agent reads but its
+//! schema doesn't declare can't be in the overlay, so `UNDECLARED_ENTRIES` lists them by hand.
 
 #[allow(clippy::module_inception)]
 mod classifier;

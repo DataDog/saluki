@@ -332,6 +332,23 @@ mod tests {
     }
 
     #[test]
+    fn an_undeclared_key_the_agent_still_reads_is_reported() {
+        // The Agent's schema doesn't declare `apm_config.api_key`, but the trace-agent uses it as the trace API key.
+        let system = system_with(json!({ "apm_config": { "api_key": "another-key" } }));
+
+        assert_eq!(
+            system.compatibility_findings(&pipelines(&[Pipeline::Traces])),
+            vec![(
+                "apm_config.api_key".to_string(),
+                SupportLevel::Incompatible(Severity::Medium)
+            )]
+        );
+        assert!(system
+            .compatibility_findings(&pipelines(&[Pipeline::DogStatsD]))
+            .is_empty());
+    }
+
+    #[test]
     fn keys_the_registry_does_not_know_are_ignored() {
         let system = system_with(json!({ "not_a_real_agent_setting": true, "dogstatsd_port": 9125 }));
 
