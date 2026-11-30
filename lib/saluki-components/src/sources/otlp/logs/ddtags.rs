@@ -10,23 +10,34 @@ use std::borrow::Cow;
 
 use saluki_core::data_model::tags::Tag;
 
-/// Returns the diverted tags of a resource as one `ddtags` value: sorted and comma-separated.
+/// Returns the diverted tags of a resource as the tags that each of its log records gets, sorted.
 ///
-/// Returns `None` if there are no tags.
-pub(super) fn ddtags_value(mut tags: Vec<Tag>) -> Option<String> {
+/// The Agent joins the diverted tags into one `ddtags` value, and the intake splits that value on commas and trims each
+/// part. So a tag that holds a comma, or that starts or ends with whitespace, becomes the parts that the intake reads.
+/// Every other tag stays as it is, without a copy.
+///
+/// Returns `None` if there are no diverted tags.
+pub(super) fn ddtags_tags(tags: Vec<Tag>) -> Option<Vec<Tag>> {
     if tags.is_empty() {
         return None;
     }
-    tags.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-    let len = tags.iter().map(|tag| tag.as_str().len() + 1).sum::<usize>() - 1;
-    let mut value = String::with_capacity(len);
-    for tag in &tags {
-        if !value.is_empty() {
-            value.push(',');
+    let mut ddtags = Vec::with_capacity(tags.len());
+    for tag in tags {
+        let value = tag.as_str();
+        if !value.contains(',') && value.trim().len() == value.len() {
+            ddtags.push(tag);
+        } else {
+            ddtags.extend(
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .map(Tag::from),
+            );
         }
-        value.push_str(tag.as_str());
     }
-    Some(value)
+    ddtags.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+    Some(ddtags)
 }
 
 /// The `ddtags` attributes of a log record, as the transform finds them.
@@ -39,7 +50,8 @@ pub(super) struct RecordDdtags<'a> {
     pub(super) last: Option<(usize, Cow<'a, str>)>,
 }
 
-/// Returns the `ddtags` values that a log record's tags come from, as if `infra` had merged into the record first.
+/// Returns the `ddtags` value and the infra tags that a log record's tags come from, as if `infra` had merged into the
+/// record first.
 ///
 /// The Agent's `writeDdtagsToLogRecords` merges the infra tags into the first attribute named exactly `ddtags`, or
 /// adds one at the end. The logs translator then reads the last `ddtags` attribute in any case. So:
@@ -50,8 +62,8 @@ pub(super) struct RecordDdtags<'a> {
 ///
 /// An empty existing value adds no tags, as the merge replaces it with `infra`.
 pub(super) fn record_ddtags<'a>(
-    record: RecordDdtags<'a>, infra: Option<&'a str>,
-) -> (Option<Cow<'a, str>>, Option<&'a str>) {
+    record: RecordDdtags<'a>, infra: Option<&'a [Tag]>,
+) -> (Option<Cow<'a, str>>, Option<&'a [Tag]>) {
     let Some(infra) = infra else {
         return (record.last.map(|(_, value)| value), None);
     };
@@ -109,6 +121,12 @@ mod tests {
 
     /// Returns the sorted tags of a log record with `record_attributes`, when its resource diverts `infra`.
     fn record_tags(record_attributes: Vec<KeyValue>, infra: Option<&str>) -> Vec<String> {
+        let infra = infra.and_then(|tag| ddtags_tags(vec![Tag::from(tag)]));
+        record_tags_with(record_attributes, infra.as_deref())
+    }
+
+    /// Returns the sorted tags of a log record with `record_attributes`, when its resource diverts `infra`.
+    fn record_tags_with(record_attributes: Vec<KeyValue>, infra: Option<&[Tag]>) -> Vec<String> {
         let record = LogRecord {
             attributes: record_attributes,
             ..Default::default()
@@ -127,10 +145,16 @@ mod tests {
     }
 
     #[test]
-    fn ddtags_value_sorts_and_joins_the_tags() {
-        assert_eq!(ddtags_value(vec![]), None);
-        let tags = vec![Tag::from("zeta:1"), Tag::from("alpha:2"), Tag::from("mid:3")];
-        assert_eq!(ddtags_value(tags).as_deref(), Some("alpha:2,mid:3,zeta:1"));
+    fn ddtags_tags_sort_and_split_the_tags_as_the_intake_does() {
+        assert_eq!(ddtags_tags(vec![]), None);
+        let tags = vec![
+            Tag::from("zeta:1"),
+            Tag::from("alpha:2"),
+            Tag::from("team:a, b"),
+            Tag::from(" padded:3 "),
+        ];
+        let expected = ["alpha:2", "b", "padded:3", "team:a", "zeta:1"].map(Tag::from);
+        assert_eq!(ddtags_tags(tags).as_deref(), Some(expected.as_slice()));
     }
 
     /// `writeDdtagsToLogRecords` converts an existing `ddtags` with `AsString` before it appends the new tags.
@@ -240,13 +264,13 @@ mod tests {
             } else {
                 CustomTags::Attributes(ContainerTagPromotion::Off)
             };
-            let infra = ddtags_value(process_tags(
+            let infra = ddtags_tags(process_tags(
                 &mut attributes,
                 &resolver,
                 OriginTagCardinality::Low,
                 custom_tags,
             ));
-            let tags = record_tags(record_attributes, infra.as_deref());
+            let tags = record_tags_with(record_attributes, infra.as_deref());
 
             assert_eq!(
                 as_map(&attributes),

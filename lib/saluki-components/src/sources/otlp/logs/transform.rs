@@ -13,7 +13,10 @@ use otlp_protos::opentelemetry::proto::common::v1 as otlp_common;
 use otlp_protos::opentelemetry::proto::logs::v1::LogRecord;
 use otlp_protos::opentelemetry::proto::resource::v1::Resource;
 use saluki_common::time::{Timestamp, TimestampFormat};
-use saluki_core::data_model::{event::log::Log, tags::TagSet};
+use saluki_core::data_model::{
+    event::log::Log,
+    tags::{Tag, TagSet},
+};
 use saluki_error::{generic_error, GenericError};
 use serde_json::Value as JsonValue;
 use stringtheory::MetaString;
@@ -67,16 +70,20 @@ const LOG_SOURCE_ATTR: &str = "datadog.log.source";
 /// caller drops the log, as the Agent drops a log that it fails to marshal.
 pub(super) fn transform_log_record(
     lr: LogRecord, resource: &Resource, scope: Option<&otlp_common::InstrumentationScope>,
-    record_host: Option<MetaString>, record_service: Option<MetaString>, mut tags: TagSet, infra_ddtags: Option<&str>,
+    record_host: Option<MetaString>, record_service: Option<MetaString>, mut tags: TagSet,
+    infra_ddtags: Option<&[Tag]>,
 ) -> Result<Log, GenericError> {
     let mut properties = Properties::default();
     let mut flattener = Flattener::default();
 
     // Resource attributes overwrite record attributes, and scope attributes overwrite both.
     let reserved = apply_record_attributes(&lr.attributes, &mut flattener, &mut properties);
-    let (record_ddtags, infra_ddtags) = record_ddtags(reserved.ddtags, infra_ddtags);
-    for ddtags in record_ddtags.as_deref().into_iter().chain(infra_ddtags) {
-        add_ddtags(&mut tags, ddtags);
+    let (record_value, infra_tags) = record_ddtags(reserved.ddtags, infra_ddtags);
+    if let Some(value) = record_value.as_deref() {
+        add_ddtags(&mut tags, value);
+    }
+    for tag in infra_tags.into_iter().flatten() {
+        tags.insert_tag(tag.clone());
     }
     apply_resource_attributes(&resource.attributes, &mut properties);
     if let Some(scope) = scope {

@@ -20,7 +20,7 @@ use crate::common::otlp::source::hostname_from_source_attributes;
 use crate::common::otlp::util::first_attribute;
 use crate::common::otlp::value::otlp_value_as_string;
 use crate::common::otlp::Metrics;
-use crate::sources::otlp::logs::ddtags::ddtags_value;
+use crate::sources::otlp::logs::ddtags::ddtags_tags;
 use crate::sources::otlp::logs::render::OtlpLogsRenderer;
 use crate::sources::otlp::logs::transform::transform_log_record;
 
@@ -77,7 +77,7 @@ impl OtlpLogsTranslator {
 /// An iterator over the logs of an OTLP resource, translated but not yet rendered.
 pub(super) struct ResourceLogsIter {
     resource: Resource,
-    ddtags: Option<String>,
+    ddtags: Option<Vec<Tag>>,
     host: Option<MetaString>,
     service: Option<MetaString>,
     attribute_tags: TagSet,
@@ -97,7 +97,7 @@ impl ResourceLogsIter {
         } else {
             CustomTags::Attributes(ContainerTagPromotion::Off)
         };
-        let ddtags = ddtags_value(process_tags(
+        let ddtags = ddtags_tags(process_tags(
             &mut resource.attributes,
             origin_tag_resolver,
             OriginTagCardinality::Low,
