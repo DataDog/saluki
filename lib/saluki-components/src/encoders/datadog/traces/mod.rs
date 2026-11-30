@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt::Write, sync::Arc, time::Duration};
+use std::{borrow::Cow, fmt::Write, future::Future, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use datadog_protos::traces::builders::{idx::SpanKind, AgentPayloadBuilder};
@@ -376,17 +376,13 @@ impl Encoder for DatadogTrace {
 
                 _ = health.live() => continue,
                 maybe_payload = payloads_rx.recv() => match maybe_payload {
-                    Some(payload) => {
-                        // Dispatch an HTTP payload to the dispatcher.
-                        if let Err(e) = context.dispatcher().dispatch(payload).await {
-                            error!("Failed to dispatch payload: {}", e);
-                        }
-                    }
+                    Some(payload) => dispatch_payload(&context, payload).await,
                     None => break,
                 },
                 _ = retry_ticker.tick() => {
                     tag_resolver.tick(Instant::now().into_std(), &mut released);
-                    send_traces(&events_tx, resolved_traces(&mut released, Vec::new())).await?;
+                    let traces = resolved_traces(&mut released, Vec::new());
+                    send_traces(&events_tx, traces, &mut payloads_rx, |payload| dispatch_payload(&context, payload)).await?;
                 },
                 maybe_event_buffer = context.events().next() => match maybe_event_buffer {
                     Some(event_buffer) => {
@@ -406,7 +402,8 @@ impl Encoder for DatadogTrace {
                             // The first retry comes one interval after the trace started to wait.
                             retry_ticker.reset();
                         }
-                        send_traces(&events_tx, resolved_traces(&mut released, ready)).await?;
+                        let traces = resolved_traces(&mut released, ready);
+                        send_traces(&events_tx, traces, &mut payloads_rx, |payload| dispatch_payload(&context, payload)).await?;
                     }
                     None => break,
                 },
@@ -415,16 +412,18 @@ impl Encoder for DatadogTrace {
 
         // The input is closed, so no trace waits any longer. Send the held traces with the tags known now.
         tag_resolver.flush_all(&mut released);
-        send_traces(&events_tx, resolved_traces(&mut released, Vec::new())).await?;
+        let traces = resolved_traces(&mut released, Vec::new());
+        send_traces(&events_tx, traces, &mut payloads_rx, |payload| {
+            dispatch_payload(&context, payload)
+        })
+        .await?;
 
         // Drop the events sender, which signals the request builder task to stop.
         drop(events_tx);
 
         // Continue draining the payloads receiver until it is closed.
         while let Some(payload) = payloads_rx.recv().await {
-            if let Err(e) = context.dispatcher().dispatch(payload).await {
-                error!("Failed to dispatch payload: {}", e);
-            }
+            dispatch_payload(&context, payload).await;
         }
 
         // Draining `payloads_rx` to completion already implies the request builder finished: it owns the only sender,
@@ -435,15 +434,39 @@ impl Encoder for DatadogTrace {
     }
 }
 
+/// Dispatches an HTTP payload to the next component.
+async fn dispatch_payload(context: &EncoderContext, payload: PayloadsBuffer) {
+    if let Err(e) = context.dispatcher().dispatch(payload).await {
+        error!("Failed to dispatch payload: {}", e);
+    }
+}
+
 /// Sends traces to the request builder task. An empty batch sends nothing.
-async fn send_traces(events_tx: &Sender<Vec<Trace>>, traces: Vec<Trace>) -> Result<(), GenericError> {
+///
+/// The request builder can wait for room in the payloads channel before it reads the next batch. While this function
+/// waits for room in the events channel, it passes the payloads that arrive to `dispatch`, so that neither task blocks
+/// the other.
+async fn send_traces<P, D, Fut>(
+    events_tx: &Sender<Vec<Trace>>, traces: Vec<Trace>, payloads_rx: &mut Receiver<P>, mut dispatch: D,
+) -> Result<(), GenericError>
+where
+    D: FnMut(P) -> Fut,
+    Fut: Future<Output = ()>,
+{
     if traces.is_empty() {
         return Ok(());
     }
-    events_tx
-        .send(traces)
-        .await
-        .error_context("Failed to send traces to request builder task.")
+
+    let reserve = events_tx.reserve();
+    pin!(reserve);
+    let permit = loop {
+        select! {
+            permit = &mut reserve => break permit.error_context("Failed to send traces to request builder task.")?,
+            Some(payload) = payloads_rx.recv() => dispatch(payload).await,
+        }
+    };
+    permit.send(traces);
+    Ok(())
 }
 
 /// Appends the released traces to `ready`, with the tags of their containers added.
@@ -2296,5 +2319,67 @@ mod tests {
                 .expect("encode should succeed");
             assert_eq!(decode_etp_env_and_app_versions(&buf)[0].0, expected, "env {env:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod send_traces_tests {
+    use saluki_core::data_model::event::trace::{Trace, TraceIngestInfo};
+    use tokio::{sync::mpsc, time::timeout};
+
+    use super::*;
+
+    fn batch() -> Vec<Trace> {
+        vec![Trace::new(Vec::new(), TraceIngestInfo::Datadog)]
+    }
+
+    #[tokio::test]
+    async fn sending_traces_drains_payloads_while_the_request_builder_waits_for_room() {
+        // The stand-in request builder sends a payload before it reads the next batch. With one slot in each channel,
+        // a send that doesn't drain payloads fills both channels and waits forever.
+        let (events_tx, mut events_rx) = mpsc::channel::<Vec<Trace>>(1);
+        let (payloads_tx, mut payloads_rx) = mpsc::channel::<u32>(1);
+        let builder = tokio::spawn(async move {
+            let mut next = 0;
+            while events_rx.recv().await.is_some() {
+                if payloads_tx.send(next).await.is_err() {
+                    break;
+                }
+                next += 1;
+            }
+        });
+
+        let mut dispatched = Vec::new();
+        let sent = timeout(Duration::from_secs(10), async {
+            for _ in 0..8 {
+                let result = send_traces(&events_tx, batch(), &mut payloads_rx, |payload| {
+                    dispatched.push(payload);
+                    async {}
+                })
+                .await;
+                result.expect("the traces should be sent");
+            }
+        })
+        .await;
+
+        assert!(sent.is_ok(), "sending traces blocked the request builder");
+        drop(events_tx);
+        while let Some(payload) = payloads_rx.recv().await {
+            dispatched.push(payload);
+        }
+        builder.await.expect("the request builder should stop");
+        assert_eq!((0..8).collect::<Vec<u32>>(), dispatched);
+    }
+
+    #[tokio::test]
+    async fn sending_an_empty_batch_sends_nothing() {
+        let (events_tx, mut events_rx) = mpsc::channel::<Vec<Trace>>(1);
+        let (_payloads_tx, mut payloads_rx) = mpsc::channel::<u32>(1);
+
+        send_traces(&events_tx, Vec::new(), &mut payloads_rx, |_| async {})
+            .await
+            .expect("an empty batch should succeed");
+
+        assert!(events_rx.try_recv().is_err());
     }
 }
