@@ -48,6 +48,8 @@ use crate::common::datadog::{
 use crate::config::AgentEnv;
 
 // Sampling priority constants (matching datadog-agent)
+/// The priority that the Agent reads as no priority at all (`PriorityNone`).
+const PRIORITY_NONE: i32 = -128;
 const PRIORITY_AUTO_DROP: i32 = 0;
 const PRIORITY_AUTO_KEEP: i32 = 1;
 const PRIORITY_USER_KEEP: i32 = 2;
@@ -569,7 +571,9 @@ impl TraceSampler {
         // needing it.
         let now = std::time::SystemTime::now();
         let user_priority = self.get_user_priority(trace, root_span_idx);
-        if let Some(priority) = user_priority {
+        // The Agent reads the priority -128 as no priority. A trace with it skips the manual drop and the
+        // priority sampler, and goes to the sampler for traces without a priority.
+        if let Some(priority) = user_priority.filter(|priority| *priority != PRIORITY_NONE) {
             sampler_name = telemetry::SamplerName::Priority;
             if Self::trace_chunk_contains_probability_sampling(trace) {
                 // Traces already sampled probabilistically upstream count under the probabilistic
@@ -589,7 +593,9 @@ impl TraceSampler {
             if self.priority_sampler.sample(now, trace, root_span_idx, priority, 0.0) {
                 return SamplerOutcome::new(true, priority, "", Some(root_span_idx), sampler_name, true);
             }
-        } else if let TraceIngestInfo::Otlp { receiver_sampling_rate } = trace.ingest_info() {
+        } else if let (None, TraceIngestInfo::Otlp { receiver_sampling_rate }) = (user_priority, trace.ingest_info()) {
+            // Only an OTLP trace without any priority gets the receiver rate. The Agent does not apply that rate to a
+            // trace with a client priority of -128, because it has found a priority for it.
             // Rare check mirrors agent behavior: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/agent/agent.go#L1129-L1140
             if rare {
                 sampler_name = telemetry::SamplerName::Rare;
@@ -2039,6 +2045,68 @@ mod tests {
             Some(1.0),
             "_dd.rare should be set to 1 on first occurrence"
         );
+    }
+
+    /// The Agent reads the priority -128 as no priority, so a trace with it goes to the sampler for traces without a
+    /// priority. It is not a manual drop.
+    #[test]
+    fn priority_none_goes_to_the_no_priority_sampler() {
+        let mut sampler = create_test_sampler();
+        sampler.probabilistic_sampler_enabled = false;
+
+        let mut trace = create_test_trace(vec![create_top_level_span(1)]);
+        trace.priority = Some(PRIORITY_NONE);
+
+        let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
+        assert!(
+            keep,
+            "the sampler for traces without a priority should keep the first trace"
+        );
+        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+
+        let decisions = sampler.telemetry.snapshot_decisions();
+        let (key, _) = decisions.iter().next().unwrap();
+        assert_eq!(key.sampler, telemetry::SamplerName::NoPriority);
+    }
+
+    /// The Agent finds a priority for an OTLP trace with the priority -128, so its receiver does not apply its own
+    /// rate to the trace. The sampler for traces without a priority decides, and the receiver rate does not.
+    #[test]
+    fn otlp_priority_none_skips_the_receiver_rate() {
+        let mut sampler = create_test_sampler();
+        sampler.probabilistic_sampler_enabled = false;
+
+        // The receiver rate drops this trace when the trace has no priority.
+        let mut trace = create_otlp_test_trace(
+            vec![create_top_level_span(1)],
+            OTLP_TEST_RECEIVER_SAMPLING_RATE,
+            OTLP_RECEIVER_DROPPED_TRACE_ID,
+        );
+        trace.priority = Some(PRIORITY_NONE);
+
+        let SamplerOutcome {
+            keep, decision_maker, ..
+        } = sampler.run_samplers(&mut trace);
+        assert!(keep, "the receiver rate should not drop a trace with the priority -128");
+        assert_eq!(decision_maker, "");
+
+        let decisions = sampler.telemetry.snapshot_decisions();
+        let (key, _) = decisions.iter().next().unwrap();
+        assert_eq!(key.sampler, telemetry::SamplerName::NoPriority);
+    }
+
+    /// Only the priority -128 reads as no priority. The priority below 0 that is next to it is still a manual drop.
+    #[test]
+    fn priority_next_to_none_is_a_manual_drop() {
+        let mut sampler = create_test_sampler();
+        sampler.probabilistic_sampler_enabled = false;
+
+        let mut trace = create_test_trace(vec![create_top_level_span(1)]);
+        trace.priority = Some(PRIORITY_NONE + 1);
+
+        let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
+        assert!(!keep);
+        assert_eq!(priority, PRIORITY_NONE + 1);
     }
 
     /// Adapted from Go "probabilistic-rare-100":
