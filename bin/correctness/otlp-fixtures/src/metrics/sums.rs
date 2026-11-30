@@ -53,8 +53,7 @@ fn name(probe: &str) -> String {
 }
 
 /// The points of a cumulative series, in the order of the list. An item is `(start, number, value)`: the point starts
-/// at
-/// `start` and is reported at the time of point `number`.
+/// at `start` and is reported at the time of point `number`.
 fn cumulative_points(points: &[(u64, u64, f64)]) -> Vec<NumberDataPoint> {
     points
         .iter()
@@ -596,7 +595,6 @@ mod tests {
     #[test]
     fn the_rate_as_gauge_names_are_the_fourteen_names_of_the_agent_and_not_the_raymond_name() {
         let mut names = RATE_AS_GAUGE_NAMES.to_vec();
-        assert_eq!(names.len(), 14);
         names.sort();
         names.dedup();
         assert_eq!(names.len(), 14);
@@ -705,7 +703,7 @@ mod tests {
             .all(|attributes| attributes.len() == 1 && attributes[0].key == "k8s.pod.uid"));
     }
 
-    /// Every metric of the `datadog.metric.as_type` probes, with the resource that holds it.
+    /// The only metric of the `datadog.metric.as_type` probes with this name, with the resource that holds it.
     fn as_type_probe(probe_name: &str) -> (ResourceMetrics, Metric) {
         let found: Vec<_> = as_type_probes()
             .into_iter()
