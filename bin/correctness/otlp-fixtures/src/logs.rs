@@ -938,7 +938,7 @@ fn processing_rule_records(start_index: u64) -> Vec<LogRecord> {
     ]
 }
 
-/// Builds the fixture of the `otlp-logs-enrichment` case.
+/// Builds the fixture of the `otlp-logs-enrichment` and `otlp-logs-enrichment-ddtags` cases.
 ///
 /// Both sides set `DD_PROVIDER_KIND`, so the tagger's global entity carries `provider_kind`. Each resource exercises
 /// how the infra attributes processor places that global tag, and which unified service tag attributes it has.
@@ -984,6 +984,12 @@ pub fn enrichment_fixture() -> Vec<u8> {
         ),
         // gap/origin-detection: a process ID that doesn't exist adds no `container.id`.
         ("enrich-unknown-process-id", vec![kv("process.pid", int(2_147_483_647))]),
+        // gap/tags-as-ddtags: an existing resource attribute with a known key survives enrichment, whether or not custom
+        // tags become `ddtags`. Unit tests cover known keys that come from the tagger.
+        (
+            "enrich-known-key",
+            vec![kv("kube_namespace", string("enrich-namespace"))],
+        ),
     ];
 
     let mut resources = Vec::new();
@@ -992,6 +998,34 @@ pub fn enrichment_fixture() -> Vec<u8> {
         resources.push(resource_logs(
             attributes,
             vec![scope_logs(no_scope(), vec![record(index as u64, id, vec![])])],
+        ));
+    }
+
+    // gap/tags-as-ddtags: custom tags merge into the `ddtags` that a record already has. The Agent merges them into the
+    // first attribute named exactly `ddtags`, or adds one at the end, and its translator reads the last `ddtags`
+    // attribute in any case. So with a later `ddtags` attribute, the custom tags are lost.
+    let record_cases: Vec<(&str, Vec<KeyValue>)> = vec![
+        ("enrich-record-ddtags", vec![kv("ddtags", string("record:tag"))]),
+        (
+            "enrich-record-ddtags-twice",
+            vec![kv("ddtags", string("first:tag")), kv("ddtags", string("second:tag"))],
+        ),
+        (
+            "enrich-record-ddtags-other-case",
+            vec![kv("DDTAGS", string("upper:tag"))],
+        ),
+        (
+            "enrich-record-ddtags-then-other-case",
+            vec![kv("ddtags", string("exact:tag")), kv("DDTags", string("later:tag"))],
+        ),
+    ];
+    for (id, attributes) in record_cases {
+        resources.push(resource_logs(
+            vec![kv("host.name", string("enrich-host"))],
+            vec![scope_logs(
+                no_scope(),
+                vec![record(resources.len() as u64, id, attributes)],
+            )],
         ));
     }
 
