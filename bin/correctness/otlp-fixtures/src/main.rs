@@ -114,7 +114,7 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-as-type-rate/millstone.yaml",
-            metrics::as_type_rate_fixture,
+            metrics::sums::as_type_rate_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-configured-tags/millstone.yaml",

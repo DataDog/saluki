@@ -381,23 +381,6 @@ pub fn scope_metadata_fixture() -> Vec<u8> {
     )
 }
 
-/// A delta monotonic sum that `datadog.metric.as_type` turns into a rate.
-pub fn as_type_rate_fixture() -> Vec<u8> {
-    service_request(
-        vec![],
-        None,
-        monotonic_sum(
-            "otlp.rate.sum",
-            AggregationTemporality::Delta,
-            vec![point(
-                ONE_SECOND_NANOS,
-                5.0,
-                vec![kv("datadog.metric.as_type", string("rate"))],
-            )],
-        ),
-    )
-}
-
 /// One valid delta histogram with two explicit bounds and three bucket counts.
 ///
 /// Shared by the `otlp-metrics-histogram-counters` and `otlp-metrics-histogram-nobuckets` cases, which differ only in

@@ -7,17 +7,23 @@
 //!
 //! A probe name starts with `otlpprobe.msum.`, and no probe name is a prefix of another. The names in
 //! `RATE_AS_GAUGE_NAMES` have no such prefix, because a receiver treats those names in a special way.
+//!
+//! The probes of the `datadog.metric.as_type` attribute are in this module too, because they are sums. Their names start
+//! with `otlpprobe.astype.`.
 
-use otlp_protos::opentelemetry::proto::metrics::v1::{
-    exemplar, metric::Data, number_data_point, summary_data_point::ValueAtQuantile, AggregationTemporality,
-    DataPointFlags, Exemplar, Metric, NumberDataPoint, ResourceMetrics, Sum, Summary, SummaryDataPoint,
+use otlp_protos::opentelemetry::proto::{
+    common::v1::{AnyValue, KeyValue},
+    metrics::v1::{
+        exemplar, metric::Data, number_data_point, summary_data_point::ValueAtQuantile, AggregationTemporality,
+        DataPointFlags, Exemplar, Metric, NumberDataPoint, ResourceMetrics, Sum, Summary, SummaryDataPoint,
+    },
 };
 
 use super::{
     cumulative_sum, delta_histogram, gauge, metric, monotonic_sum, point, point_time, request, resource,
     resource_metrics, NOV_2023_NANOS, ONE_SECOND_NANOS,
 };
-use crate::common::{kv, string};
+use crate::common::{int, kv, string};
 
 /// The sums that a receiver reports as a gauge of their rate, instead of as a count of their differences. Both receivers
 /// report these names in this way.
@@ -317,11 +323,89 @@ pub fn cumulative_monotonic_fixture() -> Vec<u8> {
     request(resources)
 }
 
+/// The name of a probe of the `datadog.metric.as_type` corpus.
+fn as_type_name(probe: &str) -> String {
+    format!("otlpprobe.astype.{}", probe)
+}
+
+/// The attributes of a point that asks for the metric type `value`.
+fn as_type(value: AnyValue) -> Vec<KeyValue> {
+    vec![kv("datadog.metric.as_type", value)]
+}
+
+/// The delta sum `otlp.rate.sum`, with one point of 5 that asks for a rate, in the resource `service.name: otlp-test`.
+fn rate_sum() -> ResourceMetrics {
+    resource_metrics(
+        resource(vec![kv("service.name", string("otlp-test"))]),
+        None,
+        vec![monotonic_sum(
+            "otlp.rate.sum",
+            AggregationTemporality::Delta,
+            vec![point(ONE_SECOND_NANOS, 5.0, as_type(string("rate")))],
+        )],
+    )
+}
+
+/// The probes of the `datadog.metric.as_type` attribute, each with a total of 5. A receiver reads the attribute on a data
+/// point only. The attribute turns a delta sum into a rate, and changes nothing else. A receiver compares the value
+/// of the attribute without regard to case.
+///
+/// Both receivers send these outputs, each with the attribute of its point as a tag:
+///
+/// - `rate_mixed_case`, a delta sum with the value `RaTe`: the rate 5.
+/// - `count`, a delta sum with the value `count`: the count 5.
+/// - `gauge`, a delta sum with the value `gauge`: the count 5. The value `gauge` asks for no change, so the sum stays a
+///   count.
+/// - `unknown`, a delta sum with the value `bogus`: the count 5.
+/// - `non_string`, a delta sum with the integer 1: the count 5.
+/// - `on_gauge`, a gauge of 5 with the value `rate`: the gauge 5.
+/// - `on_cumulative`, a cumulative monotonic sum of 100 and 105, with the value `rate` on both points: the count 5, from
+///   the difference.
+/// - `on_nonmono`, a non-monotonic cumulative sum of 5 with the value `rate`: the gauge 5.
+/// - `resource_level`, a delta sum of 5 without an attribute on its point, in a resource that has the attribute with the
+///   value `rate`: the count 5.
+pub fn as_type_probes() -> Vec<ResourceMetrics> {
+    use AggregationTemporality::{Cumulative, Delta};
+
+    let rate = || as_type(string("rate"));
+    let delta = |probe: &str, attributes: Vec<KeyValue>| {
+        monotonic_sum(&as_type_name(probe), Delta, vec![point(point_time(1), 5.0, attributes)])
+    };
+    let mut cumulative = cumulative_points(&[(NOV_2023_NANOS, 1, 100.0), (NOV_2023_NANOS, 2, 105.0)]);
+    for point in &mut cumulative {
+        point.attributes = rate();
+    }
+    let on_nonmono = NumberDataPoint {
+        start_time_unix_nano: NOV_2023_NANOS,
+        ..point(point_time(1), 5.0, rate())
+    };
+
+    let metrics = vec![
+        delta("rate_mixed_case", as_type(string("RaTe"))),
+        delta("count", as_type(string("count"))),
+        delta("gauge", as_type(string("gauge"))),
+        delta("unknown", as_type(string("bogus"))),
+        delta("non_string", as_type(int(1))),
+        gauge(&as_type_name("on_gauge"), vec![point(point_time(1), 5.0, rate())]),
+        monotonic_sum(&as_type_name("on_cumulative"), Cumulative, cumulative),
+        non_monotonic_sum(&as_type_name("on_nonmono"), Cumulative, vec![on_nonmono]),
+    ];
+    vec![
+        resource_metrics(None, None, metrics),
+        resource_metrics(resource(rate()), None, vec![delta("resource_level", vec![])]),
+    ]
+}
+
+/// One request with the sum of `rate_sum` and the probes of `as_type_probes`.
+pub fn as_type_rate_fixture() -> Vec<u8> {
+    let mut resources = vec![rate_sum()];
+    resources.extend(as_type_probes());
+    request(resources)
+}
+
 #[cfg(test)]
 mod tests {
-    use otlp_protos::opentelemetry::proto::{
-        collector::metrics::v1::ExportMetricsServiceRequest, common::v1::KeyValue, metrics::v1::Gauge,
-    };
+    use otlp_protos::opentelemetry::proto::{collector::metrics::v1::ExportMetricsServiceRequest, metrics::v1::Gauge};
     use prost::Message as _;
 
     use super::*;
@@ -626,5 +710,138 @@ mod tests {
         assert!(attributes
             .iter()
             .all(|attributes| attributes.len() == 1 && attributes[0].key == "k8s.pod.uid"));
+    }
+
+    /// Every metric of the `datadog.metric.as_type` probes, with the resource that holds it.
+    fn as_type_probe(probe_name: &str) -> (ResourceMetrics, Metric) {
+        let found: Vec<_> = as_type_probes()
+            .into_iter()
+            .flat_map(|resource| {
+                let metrics = resource.scope_metrics[0].metrics.clone();
+                metrics.into_iter().map(move |metric| (resource.clone(), metric))
+            })
+            .filter(|(_, metric)| metric.name == as_type_name(probe_name))
+            .collect();
+        assert_eq!(found.len(), 1, "expected one probe named {probe_name}");
+        found[0].clone()
+    }
+
+    fn as_type_points(probe_name: &str) -> Vec<NumberDataPoint> {
+        match as_type_probe(probe_name).1.data {
+            Some(Data::Sum(sum)) => sum.data_points,
+            Some(Data::Gauge(Gauge { data_points })) => data_points,
+            other => panic!("{probe_name} has no number points: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_as_type_request_holds_the_rate_sum_and_nine_probes_with_names_that_no_name_prefixes() {
+        let request = ExportMetricsServiceRequest::decode(as_type_rate_fixture().as_slice()).unwrap();
+        let names: Vec<String> = metrics_of(&request.resource_metrics)
+            .into_iter()
+            .map(|(_, metric)| metric.name.clone())
+            .collect();
+        assert_eq!(names.len(), 10);
+        assert_eq!(names[0], "otlp.rate.sum");
+        assert!(names[1..].iter().all(|name| name.starts_with("otlpprobe.astype.")));
+        for (index, one) in names.iter().enumerate() {
+            for other in &names[index + 1..] {
+                assert!(
+                    !one.starts_with(other.as_str()) && !other.starts_with(one.as_str()),
+                    "{one} and {other}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_as_type_probe_asks_for_the_value_that_its_name_says_and_every_point_has_the_value_5_or_100_and_105() {
+        let value_of = |probe_name: &str| -> Vec<Option<AnyValue>> {
+            as_type_points(probe_name)
+                .iter()
+                .map(|point| {
+                    let attributes: Vec<_> = point
+                        .attributes
+                        .iter()
+                        .filter(|attribute| attribute.key == "datadog.metric.as_type")
+                        .collect();
+                    assert!(attributes.len() <= 1);
+                    attributes.first().and_then(|attribute| attribute.value.clone())
+                })
+                .collect()
+        };
+        assert_eq!(value_of("rate_mixed_case"), vec![Some(string("RaTe"))]);
+        assert_eq!(value_of("count"), vec![Some(string("count"))]);
+        assert_eq!(value_of("gauge"), vec![Some(string("gauge"))]);
+        assert_eq!(value_of("unknown"), vec![Some(string("bogus"))]);
+        assert_eq!(value_of("non_string"), vec![Some(int(1))]);
+        assert_eq!(value_of("on_gauge"), vec![Some(string("rate"))]);
+        assert_eq!(value_of("on_cumulative"), vec![Some(string("rate")); 2]);
+        assert_eq!(value_of("on_nonmono"), vec![Some(string("rate"))]);
+        assert_eq!(value_of("resource_level"), vec![None]);
+
+        for probe_name in [
+            "rate_mixed_case",
+            "count",
+            "gauge",
+            "unknown",
+            "non_string",
+            "on_gauge",
+            "on_nonmono",
+            "resource_level",
+        ] {
+            assert_eq!(doubles(&as_type_points(probe_name)), vec![5.0], "{probe_name}");
+        }
+        assert_eq!(doubles(&as_type_points("on_cumulative")), vec![100.0, 105.0]);
+    }
+
+    #[test]
+    fn the_as_type_probes_have_the_type_that_their_names_say() {
+        let kind = |probe_name: &str| match as_type_probe(probe_name).1.data {
+            Some(Data::Sum(sum)) => Some((
+                AggregationTemporality::try_from(sum.aggregation_temporality).unwrap(),
+                sum.is_monotonic,
+            )),
+            Some(Data::Gauge(_)) => None,
+            other => panic!("{probe_name} is not a sum or a gauge: {other:?}"),
+        };
+        let delta = Some((AggregationTemporality::Delta, true));
+        for probe_name in [
+            "rate_mixed_case",
+            "count",
+            "gauge",
+            "unknown",
+            "non_string",
+            "resource_level",
+        ] {
+            assert_eq!(kind(probe_name), delta, "{probe_name}");
+        }
+        assert_eq!(kind("on_gauge"), None);
+        assert_eq!(kind("on_cumulative"), Some((AggregationTemporality::Cumulative, true)));
+        assert_eq!(kind("on_nonmono"), Some((AggregationTemporality::Cumulative, false)));
+    }
+
+    #[test]
+    fn the_resource_level_probe_is_the_only_one_with_a_resource_attribute() {
+        let attributes = |probe_name: &str| {
+            as_type_probe(probe_name)
+                .0
+                .resource
+                .map(|resource| resource.attributes)
+                .unwrap_or_default()
+        };
+        assert_eq!(attributes("resource_level"), as_type(string("rate")));
+        for probe_name in [
+            "rate_mixed_case",
+            "count",
+            "gauge",
+            "unknown",
+            "non_string",
+            "on_gauge",
+            "on_cumulative",
+            "on_nonmono",
+        ] {
+            assert!(attributes(probe_name).is_empty(), "{probe_name}");
+        }
     }
 }
