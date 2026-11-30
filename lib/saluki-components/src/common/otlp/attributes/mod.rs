@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use opentelemetry_semantic_conventions::{resource::*, trace::*};
 use otlp_protos::opentelemetry::proto::common::v1::{self as otlp_common, any_value::Value};
 use saluki_common::collections::{FastHashMap, FastHashSet};
-use saluki_core::data_model::{origin::RawOrigin, tags::TagSet};
+use saluki_core::data_model::tags::TagSet;
 
 use crate::common::otlp::source::extract_serverless_tags_from_resource_attributes;
 use crate::common::otlp::util::extract_container_tags_from_resource_attributes;
@@ -152,6 +152,12 @@ pub static HTTP_MAPPINGS: LazyLock<FastHashMap<&'static str, &'static str>> = La
     m
 });
 
+/// Returns `true` if `key` is one of the Datadog tag keys that the translator takes from resource attributes
+/// (`KubernetesDDTags`).
+pub fn is_kubernetes_dd_tag(key: &str) -> bool {
+    KUBERNETES_DD_TAGS.contains(key)
+}
+
 pub fn tags_from_attributes(attributes: &[otlp_common::KeyValue], mode: ResourceAttributeTagMode) -> TagSet {
     let mut tags = TagSet::default();
 
@@ -263,50 +269,6 @@ pub(super) fn origin_id_from_attributes(attributes: &[otlp_common::KeyValue]) ->
 
     // Fallback to Kubernetes pod UID.
     pod_uid.map(|uid| format!("kubernetes_pod_uid://{}", uid))
-}
-
-/// Creates a `RawOrigin` from OTLP resource attributes.
-pub fn raw_origin_from_attributes<'a>(attributes: &'a [otlp_common::KeyValue]) -> RawOrigin<'a> {
-    let mut origin = RawOrigin::default();
-
-    for kv in attributes {
-        match kv.key.as_str() {
-            CONTAINER_ID => {
-                if let Some(value) = try_get_string_from_value(kv.value.as_ref().and_then(|v| v.value.as_ref())) {
-                    origin.set_local_data(value);
-                }
-            }
-            K8S_POD_UID => {
-                if let Some(value) = try_get_string_from_value(kv.value.as_ref().and_then(|v| v.value.as_ref())) {
-                    origin.set_pod_uid(value);
-                }
-            }
-            PROCESS_PID => {
-                if let Some(pid) = try_get_int_from_value(kv.value.as_ref().and_then(|v| v.value.as_ref())) {
-                    origin.set_process_id(pid as u32);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    origin
-}
-
-fn try_get_string_from_value(value: Option<&otlp_common::any_value::Value>) -> Option<&str> {
-    if let Some(otlp_common::any_value::Value::StringValue(s)) = value {
-        Some(s.as_str())
-    } else {
-        None
-    }
-}
-
-fn try_get_int_from_value(value: Option<&otlp_common::any_value::Value>) -> Option<i64> {
-    if let Some(otlp_common::any_value::Value::IntValue(i)) = value {
-        Some(*i)
-    } else {
-        None
-    }
 }
 
 pub fn get_int_attribute<'a>(attributes: &'a [otlp_common::KeyValue], key: &str) -> Option<&'a i64> {

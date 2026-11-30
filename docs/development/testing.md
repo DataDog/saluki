@@ -23,6 +23,13 @@ shared fixtures, and assertion density, see [Testing patterns](./testing-pattern
 
 CI: `.gitlab/test.yml`—runs on both Linux (amd64/arm64) and macOS (amd64/arm64).
 
+### FIPS unit tests
+
+`make test-fips` runs the unit tests of the crates with FIPS-specific behavior in a FIPS build, which links the AWS-LC
+FIPS module. Those crates are the ones that have FIPS-only code, or that build TLS configurations and check them for
+FIPS compliance. Building the FIPS module needs Go and CMake, so `make test-all` doesn't include this target. CI runs it
+on Linux (amd64). Run it when you change TLS configuration or FIPS-specific code.
+
 ### Tests that need a Docker daemon
 
 Unit tests that create containers are ignored by default, so `make test` doesn't need Docker. Run them with
@@ -124,6 +131,11 @@ Name every sender config that `otlp-fixtures` writes `millstone*.yaml`, such as 
 differently named config skips the parse and validation check. `otlp-fixtures` refuses a target with another name.
 The trace builder in `traces.rs` takes a seed for the trace and span IDs: give each fixture that can reach the same
 destination its own seed, such as one per protocol.
+
+The `otlp-rcv-http` case sends each request with `http_request`, which reads the body from a file in the `bodies/`
+directory of the case. `otlp-fixtures` writes these files with the same command. A file holds the bytes of the request
+body: protobuf, or the OTLP JSON form of the same request. `rcv_http.rs` lists the files. To add a body, create an
+empty file for it, then add it to the list. `otlp-fixtures` refuses a body file that doesn't exist.
 
 ## Integration tests (panoramic)
 

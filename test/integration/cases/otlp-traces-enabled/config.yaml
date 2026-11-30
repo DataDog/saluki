@@ -1,4 +1,4 @@
-description: "Verifies OTLP pipeline starts with native trace handling and proxying for metrics/logs"
+description: "Verifies OTLP pipeline starts with native trace handling, metrics proxied to the Agent, and logs refused because OTLP logs are disabled"
 timeout: 120s
 subject_os: [linux, macos, windows]
 
@@ -10,7 +10,7 @@ participants:
       DD_API_KEY: "test-api-key"
       DD_HOSTNAME: "integration-test-dsd"
       DD_DATA_PLANE_ENABLED: "true"
-      DD_DATA_PLANE_STANDALONE_MODE: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
       DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_LOGS: "true"
       DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_METRICS: "true"
@@ -37,6 +37,6 @@ procedure:
         timeout: 60s
       - step: log_not_contains
         on: adp
-        pattern: "panic|PANIC"
+        pattern: "panicked at|panic: |PANIC"
         regex: true
         during: 10s
