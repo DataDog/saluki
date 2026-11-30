@@ -105,6 +105,18 @@ fn monotonic_sum(name: &str, temporality: AggregationTemporality, data_points: V
     )
 }
 
+/// A cumulative or delta sum that is not monotonic.
+fn non_monotonic_sum(name: &str, temporality: AggregationTemporality, data_points: Vec<NumberDataPoint>) -> Metric {
+    metric(
+        name,
+        Data::Sum(Sum {
+            data_points,
+            aggregation_temporality: temporality as i32,
+            is_monotonic: false,
+        }),
+    )
+}
+
 fn resource(attributes: Vec<KeyValue>) -> Option<Resource> {
     Some(Resource {
         attributes,
@@ -495,11 +507,12 @@ pub fn control_fixture() -> Vec<u8> {
 
 /// Series and sketches that a case sends over the v3 series and v3 sketches paths of an intake.
 ///
-/// The fixture holds 3 series points whose names start with `otlpprobe.v3.series.`, and 2 sketch points whose names
+/// The fixture holds 5 series points whose names start with `otlpprobe.v3.series.`, and 2 sketch points whose names
 /// start with `otlpprobe.v3.sketch.`. The prefix tells a case which intake path the points must arrive on. A resource
-/// with a host holds a gauge, a delta monotonic sum and a histogram. A Lambda resource, which gives its metrics no
-/// host, holds a gauge and a histogram. So the series and the sketches each include a point with a host and a point
-/// without one. A new probe in the fixture takes one of the two prefixes, and changes the counts.
+/// with a host holds a gauge, a delta monotonic sum, a delta monotonic sum that asks for a rate, a non-monotonic
+/// cumulative sum, which is a gauge, and a histogram. A Lambda resource, which gives its metrics no host, holds a gauge
+/// and a histogram. So the series and the sketches each include a point with a host and a point without one. A new
+/// probe in the fixture takes one of the two prefixes, and changes the counts.
 pub fn v3_fixture() -> Vec<u8> {
     request(vec![
         resource_metrics(
@@ -514,6 +527,20 @@ pub fn v3_fixture() -> Vec<u8> {
                     "otlpprobe.v3.series.count",
                     AggregationTemporality::Delta,
                     vec![point(NOV_2023_NANOS, 5.0, vec![])],
+                ),
+                monotonic_sum(
+                    "otlpprobe.v3.series.rate",
+                    AggregationTemporality::Delta,
+                    vec![point(
+                        NOV_2023_NANOS,
+                        5.0,
+                        vec![kv("datadog.metric.as_type", string("rate"))],
+                    )],
+                ),
+                non_monotonic_sum(
+                    "otlpprobe.v3.series.nonmono",
+                    AggregationTemporality::Cumulative,
+                    vec![point(NOV_2023_NANOS, 4.5, vec![])],
                 ),
                 delta_histogram(
                     "otlpprobe.v3.sketch.histogram",
@@ -566,6 +593,6 @@ mod tests {
                 (_, name) => panic!("'{}' is not a probe of its prefix", name),
             }
         }
-        assert_eq!((series, sketches), (3, 2));
+        assert_eq!((series, sketches), (5, 2));
     }
 }

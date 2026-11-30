@@ -1,4 +1,5 @@
-//! The sums corpus: OTLP sums, gauges, a summary and a histogram that both receivers must translate to the same metrics.
+//! The sums corpus: OTLP sums, gauges, a summary and a histogram that both receivers must translate to the same
+//! metrics.
 //!
 //! Each probe isolates one rule of the translation of a sum: how a cumulative series resets, what a receiver does with
 //! points that arrive out of order, and which sums become a gauge of their rate. A cumulative probe has the start time
@@ -8,25 +9,25 @@
 //! A probe name starts with `otlpprobe.msum.`, and no probe name is a prefix of another. The names in
 //! `RATE_AS_GAUGE_NAMES` have no such prefix, because a receiver treats those names in a special way.
 //!
-//! The probes of the `datadog.metric.as_type` attribute are in this module too, because they are sums. Their names start
-//! with `otlpprobe.astype.`.
+//! The probes of the `datadog.metric.as_type` attribute are in this module too, because they are sums. Their names
+//! start with `otlpprobe.astype.`.
 
 use otlp_protos::opentelemetry::proto::{
     common::v1::{AnyValue, KeyValue},
     metrics::v1::{
         exemplar, metric::Data, number_data_point, summary_data_point::ValueAtQuantile, AggregationTemporality,
-        DataPointFlags, Exemplar, Metric, NumberDataPoint, ResourceMetrics, Sum, Summary, SummaryDataPoint,
+        DataPointFlags, Exemplar, Metric, NumberDataPoint, ResourceMetrics, Summary, SummaryDataPoint,
     },
 };
 
 use super::{
-    cumulative_sum, delta_histogram, gauge, metric, monotonic_sum, point, point_time, request, resource,
-    resource_metrics, NOV_2023_NANOS, ONE_SECOND_NANOS,
+    cumulative_sum, delta_histogram, gauge, metric, monotonic_sum, non_monotonic_sum, point, point_time, request,
+    resource, resource_metrics, NOV_2023_NANOS, ONE_SECOND_NANOS,
 };
 use crate::common::{int, kv, string};
 
-/// The sums that a receiver reports as a gauge of their rate, instead of as a count of their differences. Both receivers
-/// report these names in this way.
+/// The sums that a receiver reports as a gauge of their rate, instead of as a count of their differences. Both
+/// receivers report these names in this way.
 pub const RATE_AS_GAUGE_NAMES: [&str; 14] = [
     "kafka.net.bytes_out.rate",
     "kafka.net.bytes_in.rate",
@@ -51,7 +52,8 @@ fn name(probe: &str) -> String {
     format!("otlpprobe.msum.{}", probe)
 }
 
-/// The points of a cumulative series, in the order of the list. An item is `(start, number, value)`: the point starts at
+/// The points of a cumulative series, in the order of the list. An item is `(start, number, value)`: the point starts
+/// at
 /// `start` and is reported at the time of point `number`.
 fn cumulative_points(points: &[(u64, u64, f64)]) -> Vec<NumberDataPoint> {
     points
@@ -71,18 +73,6 @@ fn delta_points(values: &[f64]) -> Vec<NumberDataPoint> {
         .zip(1..)
         .map(|(value, number)| point(point_time(number), *value, vec![]))
         .collect()
-}
-
-/// A cumulative or delta sum that is not monotonic.
-fn non_monotonic_sum(name: &str, temporality: AggregationTemporality, data_points: Vec<NumberDataPoint>) -> Metric {
-    metric(
-        name,
-        Data::Sum(Sum {
-            data_points,
-            aggregation_temporality: temporality as i32,
-            is_monotonic: false,
-        }),
-    )
 }
 
 /// The point with the same value as `point`, as an integer.
@@ -171,10 +161,10 @@ fn summary_probe() -> Metric {
 ///   rates 1 and 2 per second.
 /// - `summary`, a summary with the counts 10 and 25, the sums 100 and 260, and the quantiles 0.5, 0.99 and 1 of
 ///   12.5, 25 and 26 in point 1, and of 14, 30 and 31 in point 2: the series `summary.count`, a count of 15, and
-///   `summary.sum`, a count of 160. The series `summary.quantile` holds a gauge for each quantile, with the latest value
-///   and the tag `quantile:0.5`, `quantile:0.99` or `quantile:1.0`: 14, 30 and 31.
-/// - `histogram`, a delta histogram with the bounds 1 and 10, the buckets 1, 2 and 3, count 6, and sum 23.5: one sketch.
-///   The default profile sends the sketch only, with no `.count` or `.sum` series.
+///   `summary.sum`, a count of 160. The series `summary.quantile` holds a gauge for each quantile, with the latest
+///   value and the tag `quantile:0.5`, `quantile:0.99` or `quantile:1.0`: 14, 30 and 31.
+/// - `histogram`, a delta histogram with the bounds 1 and 10, the buckets 1, 2 and 3, count 6, and sum 23.5: one
+///   sketch. The default profile sends the sketch only, with no `.count` or `.sum` series.
 pub fn sums_probes() -> Vec<ResourceMetrics> {
     use AggregationTemporality::{Cumulative, Delta};
 
@@ -293,8 +283,8 @@ pub fn sums_probes() -> Vec<ResourceMetrics> {
 ///
 /// The Agent reports `raymond.test.cumulative.as.gauge` as a count of the difference, 30. ADP reports it as a gauge of
 /// the rate, 3, because its list of sums to report as a gauge of their rate has a name that the Agent's list does not.
-/// Both receivers report `otlp.cumulative.monotonic` as the count 15. The points are one second and eleven seconds after
-/// the epoch, and have no start time.
+/// Both receivers report `otlp.cumulative.monotonic` as the count 15. The points are one second and eleven seconds
+/// after the epoch, and have no start time.
 fn type_gap_sums() -> ResourceMetrics {
     let sum = |name, first, second| {
         monotonic_sum(
@@ -346,9 +336,9 @@ fn rate_sum() -> ResourceMetrics {
     )
 }
 
-/// The probes of the `datadog.metric.as_type` attribute, each with a total of 5. A receiver reads the attribute on a data
-/// point only. The attribute turns a delta sum into a rate, and changes nothing else. A receiver compares the value
-/// of the attribute without regard to case.
+/// The probes of the `datadog.metric.as_type` attribute, each with a total of 5. A receiver reads the attribute on a
+/// data point only. The attribute turns a delta sum into a rate, and changes nothing else. A receiver compares the
+/// value of the attribute without regard to case.
 ///
 /// Both receivers send these outputs, each with the attribute of its point as a tag:
 ///
@@ -359,11 +349,11 @@ fn rate_sum() -> ResourceMetrics {
 /// - `unknown`, a delta sum with the value `bogus`: the count 5.
 /// - `non_string`, a delta sum with the integer 1: the count 5.
 /// - `on_gauge`, a gauge of 5 with the value `rate`: the gauge 5.
-/// - `on_cumulative`, a cumulative monotonic sum of 100 and 105, with the value `rate` on both points: the count 5, from
-///   the difference.
+/// - `on_cumulative`, a cumulative monotonic sum of 100 and 105, with the value `rate` on both points: the count 5,
+///   from the difference.
 /// - `on_nonmono`, a non-monotonic cumulative sum of 5 with the value `rate`: the gauge 5.
-/// - `resource_level`, a delta sum of 5 without an attribute on its point, in a resource that has the attribute with the
-///   value `rate`: the count 5.
+/// - `resource_level`, a delta sum of 5 without an attribute on its point, in a resource that has the attribute with
+///   the value `rate`: the count 5.
 pub fn as_type_probes() -> Vec<ResourceMetrics> {
     use AggregationTemporality::{Cumulative, Delta};
 
@@ -405,7 +395,10 @@ pub fn as_type_rate_fixture() -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use otlp_protos::opentelemetry::proto::{collector::metrics::v1::ExportMetricsServiceRequest, metrics::v1::Gauge};
+    use otlp_protos::opentelemetry::proto::{
+        collector::metrics::v1::ExportMetricsServiceRequest,
+        metrics::v1::{Gauge, Sum},
+    };
     use prost::Message as _;
 
     use super::*;
