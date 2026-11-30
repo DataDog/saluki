@@ -826,6 +826,65 @@ mod tests {
         assert_eq!(values, vec![1.0, 2.0]);
     }
 
+    // A counter of the same context as the other one, whose points are the three kinds of non-finite value.
+    // The Agent writes the value of each point as it is:
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/serializer/internal/metrics/iterable_series.go#L373-L390
+    // ADP leaves them out, and a metric with no other point is not valid input, so the encoder drops it whole and keeps
+    // a finite metric of the same context.
+    #[test]
+    fn drops_a_metric_of_only_non_finite_points_and_keeps_a_finite_metric_of_the_same_context() {
+        let context = Context::from_static_parts("overflow.series", &[]);
+        let non_finite = Metric::from_parts(
+            context.clone(),
+            MetricValues::counter([(1, f64::NAN), (2, f64::INFINITY), (3, f64::NEG_INFINITY)]),
+            MetricMetadata::default(),
+        );
+        let finite = Metric::from_parts(
+            context.clone(),
+            MetricValues::counter((4, 5e307)),
+            MetricMetadata::default(),
+        );
+        let mixed = Metric::from_parts(
+            context,
+            MetricValues::counter([(5, f64::NEG_INFINITY), (6, 5e307), (7, f64::NAN)]),
+            MetricMetadata::default(),
+        );
+
+        let encoded_values = |metric: &Metric| {
+            let host_tags = SharedTagSet::default();
+            let mut scratch_buf = Vec::new();
+            let mut tags_deduplicator = ReusableDeduplicator::new();
+            let mut payload = Vec::new();
+            {
+                let mut writer = CodedOutputStream::vec(&mut payload);
+                encode_series_metric(
+                    metric,
+                    &host_tags,
+                    &mut writer,
+                    &mut scratch_buf,
+                    &mut tags_deduplicator,
+                )
+                .expect("series metric should encode");
+                writer.flush().expect("payload should flush");
+            }
+            let series =
+                datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
+            series.points.iter().map(|point| point.value).collect::<Vec<f64>>()
+        };
+
+        for endpoint in [MetricsEndpoint::SeriesV1, MetricsEndpoint::SeriesV2] {
+            let encoder = MetricsEndpointEncoder::from_endpoint(endpoint);
+            assert!(!encoder.is_valid_input(&non_finite));
+            assert!(encoder.is_valid_input(&finite));
+            assert!(encoder.is_valid_input(&mixed));
+        }
+
+        // Even if the encoder is handed the metric, none of the three kinds reaches the payload.
+        assert!(encoded_values(&non_finite).is_empty());
+        assert_eq!(encoded_values(&finite), vec![5e307]);
+        assert_eq!(encoded_values(&mixed), vec![5e307]);
+    }
+
     #[test]
     fn encodes_zero_interval_rate_without_scaling() {
         let rate = Metric::rate("my.unnormalized.rate", 42.0, Duration::ZERO);
