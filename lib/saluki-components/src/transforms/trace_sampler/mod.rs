@@ -442,6 +442,17 @@ impl TraceSampler {
         }
     }
 
+    /// Returns the priority that the Agent holds on the chunk of a trace without an OTLP pre-sampling decision.
+    ///
+    /// The Agent reads the priority of the chunk, or -128 when the chunk has none. With the probabilistic sampler on,
+    /// its OTLP receiver sets -128 on every OTLP chunk and leaves the decision to the samplers.
+    fn incoming_priority(&self, trace: &Trace, root_span_idx: usize) -> i32 {
+        if self.probabilistic_sampler_enabled && matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. }) {
+            return PRIORITY_NONE;
+        }
+        self.get_user_priority(trace, root_span_idx).unwrap_or(PRIORITY_NONE)
+    }
+
     /// Apply Single Span Sampling to the trace
     /// Returns true if the trace was modified
     fn single_span_sampling(&self, trace: &mut Trace) -> bool {
@@ -506,16 +517,16 @@ impl TraceSampler {
         // logic taken from: https://github.com/DataDog/datadog-agent/blob/be33ac1490c4a34602cbc65a211406b73ad6d00/pkg/trace/agent/agent.go#L1068
         if self.error_tracking_standalone {
             sampler_name = telemetry::SamplerName::Error;
-            let otlp_pre_sample = self.otlp_pre_sample(trace, root_span_idx);
+            // The Agent does not change the priority of a chunk in this mode, whether it keeps the trace or not.
+            let (priority, dm) = self
+                .otlp_pre_sample(trace, root_span_idx)
+                .unwrap_or_else(|| (self.incoming_priority(trace, root_span_idx), ""));
             if self.trace_contains_error(trace, true) {
                 let now = std::time::SystemTime::now();
                 let keep = self.error_sampler.sample_error(now, trace, root_span_idx);
-                let default_priority = if keep { PRIORITY_AUTO_KEEP } else { PRIORITY_AUTO_DROP };
-                let (priority, dm) = otlp_pre_sample.unwrap_or((default_priority, ""));
                 return SamplerOutcome::new(keep, priority, dm, Some(root_span_idx), sampler_name, false);
             }
-            let (pre_priority, pre_dm) = otlp_pre_sample.unwrap_or((PRIORITY_AUTO_DROP, ""));
-            return SamplerOutcome::new(false, pre_priority, pre_dm, Some(root_span_idx), sampler_name, false);
+            return SamplerOutcome::new(false, priority, dm, Some(root_span_idx), sampler_name, false);
         }
 
         // Run the rare sampler early, before all other samplers. This mirrors the Go agent behavior
@@ -571,6 +582,9 @@ impl TraceSampler {
         // needing it.
         let now = std::time::SystemTime::now();
         let user_priority = self.get_user_priority(trace, root_span_idx);
+        // The Agent does not change the priority of a chunk in this mode. Whichever sampler keeps or drops the trace,
+        // it leaves the priority that the trace arrived with. A trace without a priority holds -128.
+        let mut chunk_priority = user_priority.unwrap_or(PRIORITY_NONE);
         // The Agent reads the priority -128 as no priority. A trace with it skips the manual drop and the
         // priority sampler, and goes to the sampler for traces without a priority.
         if let Some(priority) = user_priority.filter(|priority| *priority != PRIORITY_NONE) {
@@ -596,25 +610,45 @@ impl TraceSampler {
         } else if let (None, TraceIngestInfo::Otlp { receiver_sampling_rate }) = (user_priority, trace.ingest_info()) {
             // Only an OTLP trace without any priority gets the receiver rate. The Agent does not apply that rate to a
             // trace with a client priority of -128, because it has found a priority for it.
+            // The receiver of the Agent decides first, and gives the trace its priority and decision maker. The rare
+            // sampler then keeps the trace with them.
+            // some sampling happens upstream in the otlp receiver in the agent: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/api/otlp.go#L572
+            let receiver_keeps = sample_by_rate(trace.trace_id_low, receiver_sampling_rate);
+            let receiver_decision_maker = if receiver_keeps {
+                DECISION_MAKER_PROBABILISTIC
+            } else {
+                ""
+            };
+            chunk_priority = if receiver_keeps {
+                PRIORITY_AUTO_KEEP
+            } else {
+                PRIORITY_AUTO_DROP
+            };
+
             // Rare check mirrors agent behavior: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/agent/agent.go#L1129-L1140
             if rare {
                 sampler_name = telemetry::SamplerName::Rare;
-                return SamplerOutcome::new(true, PRIORITY_AUTO_KEEP, "", Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(
+                    true,
+                    chunk_priority,
+                    receiver_decision_maker,
+                    Some(root_span_idx),
+                    sampler_name,
+                    true,
+                );
             }
 
             // The OTLP rate decision is probabilistic: its keeps and its drops both record
             // under the probabilistic sampler, never the no-priority bucket.
             sampler_name = telemetry::SamplerName::Probabilistic;
-            // some sampling happens upstream in the otlp receiver in the agent: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/api/otlp.go#L572
-            let root_trace_id = trace.trace_id_low;
-            if sample_by_rate(root_trace_id, receiver_sampling_rate) {
+            if receiver_keeps {
                 if let Some(root_span) = trace.spans_mut().get_mut(root_span_idx) {
                     root_span.attributes.remove(PROB_RATE_KEY);
                 }
                 return SamplerOutcome::new(
                     true,
-                    PRIORITY_AUTO_KEEP,
-                    DECISION_MAKER_PROBABILISTIC,
+                    chunk_priority,
+                    receiver_decision_maker,
                     Some(root_span_idx),
                     sampler_name,
                     true,
@@ -624,10 +658,10 @@ impl TraceSampler {
             sampler_name = telemetry::SamplerName::NoPriority;
             if rare {
                 sampler_name = telemetry::SamplerName::Rare;
-                return SamplerOutcome::new(true, PRIORITY_AUTO_KEEP, "", Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(true, chunk_priority, "", Some(root_span_idx), sampler_name, true);
             }
             if self.no_priority_sampler.sample(now, trace, root_span_idx) {
-                return SamplerOutcome::new(true, PRIORITY_AUTO_KEEP, "", Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(true, chunk_priority, "", Some(root_span_idx), sampler_name, true);
             }
         }
 
@@ -635,12 +669,12 @@ impl TraceSampler {
             sampler_name = telemetry::SamplerName::Error;
             let keep = self.error_sampler.sample_error(now, trace, root_span_idx);
             if keep {
-                return SamplerOutcome::new(true, PRIORITY_AUTO_KEEP, "", Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(true, chunk_priority, "", Some(root_span_idx), sampler_name, true);
             }
         }
 
         // Default: drop the trace
-        SamplerOutcome::new(false, PRIORITY_AUTO_DROP, "", Some(root_span_idx), sampler_name, true)
+        SamplerOutcome::new(false, chunk_priority, "", Some(root_span_idx), sampler_name, true)
     }
 
     /// Returns whether the trace was already sampled probabilistically upstream.
@@ -2035,7 +2069,9 @@ mod tests {
             keep,
             "rare sampler should keep OTLP trace with no priority on first occurrence"
         );
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        // The receiver dropped the trace and gave it the priority 0. The Agent leaves it there when the rare sampler
+        // keeps the trace.
+        assert_eq!(priority, PRIORITY_AUTO_DROP);
         assert_eq!(decision_maker, "");
         assert_eq!(
             trace.spans()[root_idx.unwrap()]
@@ -2062,7 +2098,8 @@ mod tests {
             keep,
             "the sampler for traces without a priority should keep the first trace"
         );
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        // The Agent leaves the priority of the chunk alone, so the kept trace still holds -128.
+        assert_eq!(priority, PRIORITY_NONE);
 
         let decisions = sampler.telemetry.snapshot_decisions();
         let (key, _) = decisions.iter().next().unwrap();
@@ -2107,6 +2144,66 @@ mod tests {
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(!keep);
         assert_eq!(priority, PRIORITY_NONE + 1);
+    }
+
+    /// The Agent's receiver decides first and gives the trace its priority and decision maker. The rare sampler keeps
+    /// the trace with them, so a receiver-kept OTLP trace that rare also catches holds the priority 1 and the decision
+    /// maker of the receiver.
+    #[test]
+    fn rare_keeps_a_receiver_kept_otlp_trace_with_the_receiver_priority_and_decision_maker() {
+        let mut sampler = create_sampler_with_rare_enabled();
+        sampler.probabilistic_sampler_enabled = false;
+
+        let mut trace = create_receiver_kept_otlp_test_trace(vec![create_top_level_span(1)]);
+
+        let SamplerOutcome {
+            keep,
+            priority,
+            decision_maker,
+            ..
+        } = sampler.run_samplers(&mut trace);
+        assert!(keep);
+        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        assert_eq!(decision_maker, DECISION_MAKER_PROBABILISTIC);
+    }
+
+    /// The Agent does not change the priority of a chunk in error tracking standalone mode, so a native trace keeps the
+    /// priority that it arrived with, whether the mode keeps it or not.
+    #[test]
+    fn ets_leaves_the_priority_of_a_native_trace() {
+        let mut sampler = create_sampler_with_ets_legacy();
+
+        for (priority, error) in [
+            (PRIORITY_AUTO_DROP, 0),
+            (PRIORITY_AUTO_KEEP, 1),
+            (PRIORITY_USER_KEEP, 0),
+        ] {
+            let mut trace = create_test_trace(vec![create_test_span(1, error)]);
+            trace.priority = Some(priority);
+
+            let SamplerOutcome {
+                priority: held,
+                decision_maker,
+                ..
+            } = sampler.run_samplers(&mut trace);
+            assert_eq!(held, priority, "priority {priority} should stay");
+            assert_eq!(decision_maker, "");
+        }
+    }
+
+    /// With the probabilistic sampler on, the Agent's receiver sets -128 on every OTLP chunk, even when the client
+    /// sent a priority, and error tracking standalone mode does not change it.
+    #[test]
+    fn ets_otlp_probabilistic_path_holds_none_whatever_the_client_priority() {
+        let mut sampler = create_sampler_with_ets_legacy();
+        sampler.probabilistic_sampler_enabled = true;
+
+        let mut trace = create_receiver_kept_otlp_test_trace(vec![create_test_span(1, 1)]);
+        trace.priority = Some(PRIORITY_USER_KEEP);
+
+        let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
+        assert!(keep);
+        assert_eq!(priority, PRIORITY_NONE);
     }
 
     /// Adapted from Go "probabilistic-rare-100":
@@ -2154,7 +2251,8 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "rare should catch the trace before the error sampler");
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        // A trace without a priority keeps holding none, as the Agent leaves the chunk alone.
+        assert_eq!(priority, PRIORITY_NONE);
         assert_eq!(decision_maker, "");
     }
 
@@ -2186,7 +2284,9 @@ mod tests {
         let (forwarded, trace) = process_receiver_dropped_otlp_error_trace(true);
         assert!(forwarded, "the error sampler should keep the error trace");
         assert!(!trace.dropped_trace);
-        assert_eq!(trace.priority, Some(PRIORITY_AUTO_KEEP));
+        // The Agent leaves the priority 0 that the receiver gave the trace.
+        assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(trace.decision_maker, None);
         assert!(
             trace.spans()[0].attributes.contains_key(score_sampler::ERRORS_RATE_KEY),
             "the error sampler should mark the root span"
@@ -2194,6 +2294,24 @@ mod tests {
 
         let (forwarded, _) = process_receiver_dropped_otlp_error_trace(false);
         assert!(!forwarded, "no sampler should keep the trace");
+    }
+
+    /// The error sampler keeps an error trace with the user priority 0, and the Agent leaves the priority 0 on it.
+    #[test]
+    fn error_sampler_leaves_the_user_priority_zero_on_a_kept_trace() {
+        let mut sampler = create_test_sampler();
+        sampler.probabilistic_sampler_enabled = false;
+
+        let mut trace = create_test_trace(vec![create_test_span(1, 1)]);
+        trace.priority = Some(PRIORITY_AUTO_DROP);
+
+        assert!(
+            sampler.process_trace(&mut trace),
+            "the error sampler should keep the error trace"
+        );
+        assert!(!trace.dropped_trace);
+        assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(trace.decision_maker, None);
     }
 
     /// With the probabilistic sampler on and a rate of 0, the error sampler is the only way to keep an error trace.
@@ -2228,7 +2346,8 @@ mod tests {
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
 
         assert!(keep, "ETS should keep an error trace whatever the switch says");
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        // The Agent does not change the priority of a chunk in this mode.
+        assert_eq!(priority, PRIORITY_NONE);
     }
 
     /// Adapted from Go manual-drop short-circuit behavior:
@@ -2279,7 +2398,8 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "ETS should keep traces with errors");
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        // The Agent does not change the priority of a chunk in this mode.
+        assert_eq!(priority, PRIORITY_NONE);
         assert_eq!(decision_maker, "", "ETS does not set a decision maker");
     }
 
@@ -2293,7 +2413,8 @@ mod tests {
 
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(!keep, "ETS should drop traces without errors");
-        assert_eq!(priority, PRIORITY_AUTO_DROP);
+        // The Agent does not change the priority of a chunk in this mode.
+        assert_eq!(priority, PRIORITY_NONE);
     }
 
     /// ETS enabled + non-error trace → forwarded with DroppedTrace=true; SSS/analytics suppressed.
@@ -2443,8 +2564,10 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(!keep, "ETS should drop non-error traces");
+        // The Agent's receiver sets -128 on the chunk when the probabilistic sampler is on, and its error tracking
+        // standalone mode does not change it.
         assert_eq!(
-            priority, PRIORITY_AUTO_DROP,
+            priority, PRIORITY_NONE,
             "no pre-sampling when probabilistic path active"
         );
         assert_eq!(dm, "", "no dm when probabilistic path active");
@@ -2465,7 +2588,10 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(!keep, "ETS should drop non-error non-OTLP traces");
-        assert_eq!(priority, PRIORITY_AUTO_DROP, "non-OTLP traces use default ETS priority");
+        assert_eq!(
+            priority, PRIORITY_NONE,
+            "non-OTLP traces keep the priority of the chunk"
+        );
         assert_eq!(dm, "", "non-OTLP traces get no dm");
     }
 
@@ -2570,7 +2696,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut spoofed_trace());
         assert!(!keep);
-        assert_eq!(priority, PRIORITY_AUTO_DROP);
+        assert_eq!(priority, PRIORITY_NONE);
         assert_eq!(decision_maker, "");
     }
 
