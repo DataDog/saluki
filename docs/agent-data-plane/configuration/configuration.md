@@ -68,7 +68,6 @@ tracking.
 | `logs_config.http_timeout`                                      | HTTP request timeout in seconds                   | [#2973] |
 | `logs_config.logs_dd_url`                                       | Logs intake URL override (proxy or custom intake) | [#2973] |
 | `logs_config.logs_no_ssl`                                       | Disable TLS for logs intake                       | [#2973] |
-| `logs_config.processing_rules`                                  | Global log processing rules                       | [#2975] |
 | `logs_config.sender_backoff_base`                               | Retry backoff base (seconds)                      | [#2974] |
 | `logs_config.sender_backoff_factor`                             | Retry backoff growth factor                       | [#2974] |
 | `logs_config.sender_backoff_max`                                | Retry backoff cap (seconds)                       | [#2974] |
@@ -102,7 +101,6 @@ tracking.
 | `otlp_config.logs.batch.flush_timeout`                          | OTLP logs exporter batch flush timeout            | [#2973] |
 | `otlp_config.logs.batch.max_size`                               | OTLP logs exporter batch max size                 | [#2973] |
 | `otlp_config.logs.batch.min_size`                               | OTLP logs exporter batch min size                 | [#2973] |
-| `otlp_config.logs.infra_attributes.tags_as_ddtags`              | Write infra tags as `ddtags` on OTLP logs         | [#2972] |
 | `otlp_config.metrics.infra_attributes.as_tags`                  | Promote infrastructure attributes to tags         | [#2559] |
 | `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091] |
 | `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091] |
@@ -656,6 +654,7 @@ default values.
 | `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop         |
 | `log_enabled`                                                   | Deprecated name for `logs_enabled`              |
 | `log_level`                                                     | Log verbosity directives                        |
+| `logs_config.processing_rules`                                  | Global logs processing rules                    |
 | `logs_enabled`                                                  | Enable the logs agent                           |
 | `min_tls_version`                                               | Minimum TLS version for HTTPS connections       |
 | `multi_region_failover.enabled`                                 | Enable multi-region failover mode               |
@@ -1072,6 +1071,33 @@ under it. ADP applies those directive strings as configured:
 ```yaml
 log_level: warn,agent_data_plane=debug,hyper=warn
 ```
+
+### `logs_config.processing_rules`
+
+The core Agent applies these rules to every log it sends, in order: `exclude_at_match` drops
+logs that match a pattern, `include_at_match` drops logs that don't, and `mask_sequences`
+replaces matches with a placeholder. ADP applies them to check logs and to OTLP logs it
+handles natively, matching against the same content as the Agent. `exclude_truncated`,
+`remap_source`, and `multi_line` don't affect these logs in either, so ADP accepts them and
+does nothing with them.
+
+Like the Agent, ADP only reads the rules when `logs_enabled` (or its deprecated spelling
+`log_enabled`) is `true`, and doesn't start when they're invalid. The rules can also be a
+string that holds a JSON array of rules, and an empty string means no rules. ADP differs in
+these ways:
+
+- Patterns use the Rust `regex` crate rather than Go's `regexp` package. Their dialects
+  differ: for example, `\w`, `\d`, `\s`, and `\b` match Unicode characters in ADP, and only
+  ASCII characters in the Agent. A pattern that only Go accepts stops ADP from starting.
+- ADP doesn't check the patterns of `multi_line` rules, since it doesn't apply them. The Agent
+  doesn't start when one of them is invalid.
+- Placeholders follow the `regex` crate's expansion rules, which differ from Go's for
+  unusual group references: `$01` and `${01}` refer to group 1 rather than expanding to
+  nothing, `${}` and `${ 1}` expand to nothing rather than being kept as they are, and `$é` is
+  kept as it is rather than expanding to nothing.
+- For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
+  `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
+  is, so a pattern that relies on those escapes doesn't match in ADP.
 
 ### `logs_enabled`
 
@@ -1564,6 +1590,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `observability_pipelines_worker.traces.enabled`                                            | Route traces and stats to OPW                      |
 | `observability_pipelines_worker.traces.url`                                                | OPW traces intake URL                              |
 | `origin_detection_unified`                                                                 | Unified origin detection mode                      |
+| `otlp_config.logs.infra_attributes.tags_as_ddtags`                                         | Write infra tags as `ddtags` on OTLP logs          |
 | `otlp_config.metrics.delta_ttl`                                                            | TTL (seconds) for cached delta-conversion points   |
 | `otlp_config.metrics.enabled`                                                              | Accept OTLP metrics                                |
 | `otlp_config.metrics.histograms.mode`                                                      | OTLP histogram bucket reporting mode               |
@@ -1975,6 +2002,17 @@ and no longer matches `env`. Tags that are kept are sent unchanged. See
 `SPEC.md` in the `datadog-agent-tag-normalization` crate (`lib/datadog-agent/tag-normalization/`)
 for the rules.
 
+### `otlp_config.logs.infra_attributes.tags_as_ddtags`
+
+Controls whether custom infrastructure tags on OTLP logs become the `ddtags` of each log record instead of
+resource attributes. The default `false` writes every tag as a resource attribute, so a custom tag, such as a
+Kubernetes label that the tagger adds, becomes a log attribute. When `true`, custom tags become log tags.
+Unified service tags, convention keys, Kubernetes Datadog tag keys, and keys with the `datadog.container.tag.`
+prefix stay resource attributes in both cases.
+
+This only matters when ADP handles OTLP logs itself: in proxy mode, the core Agent processes the logs and
+applies this key.
+
 ### `otlp_config.metrics.delta_ttl`
 
 Controls how long previously seen data points are kept in memory when converting cumulative
@@ -2182,7 +2220,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#2558]: https://github.com/DataDog/saluki/issues/2558
 [#2559]: https://github.com/DataDog/saluki/issues/2559
 [#2969]: https://github.com/DataDog/saluki/issues/2969
-[#2972]: https://github.com/DataDog/saluki/issues/2972
 [#2973]: https://github.com/DataDog/saluki/issues/2973
 [#2974]: https://github.com/DataDog/saluki/issues/2974
 [#2975]: https://github.com/DataDog/saluki/issues/2975

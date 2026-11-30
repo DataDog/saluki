@@ -82,6 +82,7 @@ name = "agent-data-plane-config"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4598,6 +4599,7 @@ dependencies = [
  "otlp-protos",
  "prost",
  "saluki-error",
+ "serde_json",
  "tempfile",
 ]
 
@@ -4636,6 +4638,7 @@ name = "panoramic"
 version = "0.1.0"
 dependencies = [
  "airlock",
+ "async-compression",
  "async-trait",
  "base64 0.23.1",
  "bollard",
