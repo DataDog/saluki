@@ -238,8 +238,7 @@ impl SourceBuilder for ApmConfiguration {
         }
 
         let proxy = TraceAgentProxy::from_destination(&self.proxy_destination)?;
-        if let Some(listener) =
-            listener_reached_by(proxy.destination(), tcp_endpoint.as_ref(), uds_endpoint.as_ref()).await
+        if let Some(listener) = listener_reached_by(proxy.destination(), tcp_endpoint.iter().chain(&uds_endpoint)).await
         {
             return Err(generic_error!(
                 "APM proxy destination `{}` is the relay's own listener `{listener}`, so every request would be proxied back to the relay. Set `data_plane.experimental.apm.proxy_destination` to the trace-agent's address.",
@@ -672,13 +671,14 @@ mod tests {
     use tower::service_fn;
     use tower::ServiceExt;
 
+    use super::proxy::test_proxy;
     use super::*;
     use crate::common::datadog::test_util::init_tls;
 
     /// A proxy whose trace-agent is not listening, so a proxied request is answered `502 Bad Gateway`. That makes
     /// "was this request proxied?" observable without running a trace-agent.
     fn unreachable_proxy() -> TraceAgentProxy {
-        TraceAgentProxy::from_destination("http://127.0.0.1:1").expect("destination should parse")
+        test_proxy("http://127.0.0.1:1").expect("destination should parse")
     }
 
     fn build_router(state: ApmState) -> Router {
@@ -941,7 +941,7 @@ mod tests {
             }),
         );
         tokio::spawn(async move { axum::serve(listener, router).await });
-        TraceAgentProxy::from_destination(&format!("http://{addr}")).expect("destination should parse")
+        test_proxy(&format!("http://{addr}")).expect("destination should parse")
     }
 
     async fn send(router: &Router, method: &str, path: &str) -> axum::response::Response {
@@ -1184,8 +1184,7 @@ mod tests {
         relay_router
             .set(build_router(ApmState {
                 intake: None,
-                proxy: TraceAgentProxy::from_destination(&format!("http://{bound_addr}"))
-                    .expect("destination should parse"),
+                proxy: test_proxy(&format!("http://{bound_addr}")).expect("destination should parse"),
                 tracer_flare: unreachable_tracer_flare(),
                 info: test_info(),
                 container_tags: ContainerTagsHasher::default(),
