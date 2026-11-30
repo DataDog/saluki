@@ -481,11 +481,14 @@ fn resolved_traces(released: &mut Vec<Released<Trace>>, mut ready: Vec<Trace>, r
     ready
 }
 
-/// Applies the tags that the workload provider knows to the container tags of a trace.
+/// Applies the tags that the workload provider knows to a trace.
+///
+/// The `version` tag among the carried and provider tags fills in an application version that the trace leaves empty.
+/// A provider tag wins over a carried one, as it does for stats. The container tags don't change that.
 ///
 /// With `replace`, the provider's tags replace the container tags that the trace carries. Without it, the provider's
-/// tags apply only to a trace that carries none. A failed lookup, or a container that has no tags, leaves the trace
-/// alone.
+/// tags apply only to a trace that carries none. A failed lookup, or a container that has no tags, leaves the container
+/// tags alone.
 fn apply_resolved_container_tags(trace: &mut Trace, resolution: &Resolution, replace: bool) {
     let Resolution::Tags(provider_tags) = resolution else {
         return;
@@ -494,12 +497,23 @@ fn apply_resolved_container_tags(trace: &mut Trace, resolution: &Resolution, rep
         return;
     }
 
-    if !replace {
-        let mut carried = TagSet::default();
+    let fills_version = trace.payload.app_version.is_empty();
+    let mut carried = TagSet::default();
+    if fills_version || !replace {
         extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut carried);
-        if !carried.is_empty() {
-            return;
+    }
+    let carries_tags = !carried.is_empty();
+
+    if fills_version {
+        carried.merge_shared(provider_tags);
+        let version = ContainerVersionData::from_tags(&carried).app_version;
+        if !version.is_empty() {
+            trace.payload.app_version = MetaString::from(version);
         }
+    }
+
+    if !replace && carries_tags {
+        return;
     }
 
     let mut tags: Vec<MetaString> = provider_tags
@@ -717,8 +731,8 @@ impl TraceEndpointEncoder {
             self.ignore_missing_datadog_fields,
         );
         // The container's `version` tag fills in an application version that the payload leaves empty. The tags are the
-        // trace's container tags, which include the tags of the workload provider. They are gathered only when the
-        // version is missing.
+        // trace's container tags. The resolver has already filled in the version that the workload provider knows. The
+        // tags are gathered only when the version is missing.
         let version_tags = if trace.payload.app_version.is_empty() && !trace.payload.container_id.is_empty() {
             let mut tags = TagSet::default();
             extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut tags);
@@ -2312,6 +2326,62 @@ mod tests {
             encoded_container_tags(&trace).as_deref(),
             Some("kube_namespace:default,team:new")
         );
+    }
+
+    fn encoded_app_version(trace: &Trace) -> String {
+        let mut buf = Vec::new();
+        make_encoder(false)
+            .encode(trace, &mut buf)
+            .expect("encode should succeed");
+        decode_etp_env_and_app_versions(&buf)[0].1.clone()
+    }
+
+    #[test]
+    fn the_providers_version_fills_a_trace_that_carries_tags_without_one() {
+        for replace in [false, true] {
+            let trace = with_provider_tags(
+                trace_carrying_team_tag("core"),
+                &["version:v1", "kube_namespace:default"],
+                replace,
+            );
+
+            assert_eq!(encoded_app_version(&trace), "v1", "replace: {replace}");
+        }
+
+        // Without the buffer the carried tags stay, so the version doesn't change them.
+        let trace = with_provider_tags(trace_carrying_team_tag("core"), &["version:v1"], false);
+        assert_eq!(encoded_container_tags(&trace).as_deref(), Some("team:core"));
+    }
+
+    #[test]
+    fn the_providers_version_wins_over_the_version_among_the_tags_a_trace_carries() {
+        for replace in [false, true] {
+            let mut trace = trace_carrying_team_tag("core");
+            trace.attributes = Arc::new(FastHashMap::from_iter([
+                (
+                    MetaString::from("datadog.container.tag.team"),
+                    AttributeValue::String(MetaString::from("core")),
+                ),
+                (
+                    MetaString::from("datadog.container.tag.version"),
+                    AttributeValue::String(MetaString::from("carried-v")),
+                ),
+            ]));
+            let trace = with_provider_tags(trace, &["version:provider-v"], replace);
+
+            assert_eq!(encoded_app_version(&trace), "provider-v", "replace: {replace}");
+        }
+    }
+
+    #[test]
+    fn the_payloads_own_version_wins_over_the_providers() {
+        for replace in [false, true] {
+            let mut trace = trace_carrying_team_tag("core");
+            trace.payload.app_version = MetaString::from("payload-v");
+            let trace = with_provider_tags(trace, &["version:provider-v"], replace);
+
+            assert_eq!(encoded_app_version(&trace), "payload-v", "replace: {replace}");
+        }
     }
 
     #[test]
