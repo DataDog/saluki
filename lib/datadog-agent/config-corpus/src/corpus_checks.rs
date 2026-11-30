@@ -12,7 +12,10 @@
 //! All checks read local files; they need neither Go nor Docker. They belong in this crate because
 //! they validate the recordings, not ADP's configuration types or its agreement with the Agent.
 
-#![allow(missing_docs)]
+#![allow(
+    missing_docs,
+    reason = "internal corpus validation checks do not require public API docs"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

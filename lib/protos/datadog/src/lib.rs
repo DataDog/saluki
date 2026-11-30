@@ -3,9 +3,16 @@
 //! This crate contains generated code based on the Protocol Buffers definitions used by the Datadog Agent to
 //! communicate with the Datadog Platform, specifically for shipping metrics and traces.
 #![deny(warnings)]
-#![allow(dead_code)]
-#![allow(clippy::enum_variant_names)]
-#![allow(clippy::doc_overindented_list_items)]
+#![allow(
+    clippy::allow_attributes_without_reason,
+    reason = "generated protobuf bindings emit bare allow attributes"
+)]
+#![allow(dead_code, reason = "generated protobuf bindings expose unused items")]
+#![allow(clippy::enum_variant_names, reason = "generated from upstream protobuf names")]
+#![allow(
+    clippy::doc_overindented_list_items,
+    reason = "generated from upstream protobuf comments"
+)]
 
 pub(crate) mod serde;
 

@@ -259,6 +259,10 @@ fn open_target_writer(target_path: &Path, compressed: bool) -> Result<CaptureFil
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "capture loop tracks remaining monotonic duration for recv_timeout"
+)]
 fn run_capture_loop(
     traffic_tx: Arc<Mutex<Option<SyncSender<CaptureRecord>>>>, ongoing: Arc<AtomicBool>,
     traffic_rx: Receiver<CaptureRecord>, mut writer: CaptureFileWriter, duration: Duration,

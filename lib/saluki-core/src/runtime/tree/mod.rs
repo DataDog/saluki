@@ -75,6 +75,10 @@ pub(super) struct Stamp {
 }
 
 impl Stamp {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "diagnostics snapshot records exact wall-clock timestamp and monotonic elapsed age outside Tokio"
+    )]
     pub(super) fn now() -> Self {
         Self {
             wall: SystemTime::now(),
@@ -90,6 +94,10 @@ impl Stamp {
         ))
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "diagnostics snapshot derives sub-second monotonic age from std::time::Instant"
+    )]
     fn elapsed_millis(&self) -> u64 {
         duration_millis(self.mono.elapsed())
     }

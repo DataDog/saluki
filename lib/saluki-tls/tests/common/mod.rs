@@ -1,6 +1,9 @@
 //! Shared helpers for `saluki-tls` integration tests.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared integration-test helpers are not all used by every test binary"
+)]
 
 use std::{fs, path::Path};
 

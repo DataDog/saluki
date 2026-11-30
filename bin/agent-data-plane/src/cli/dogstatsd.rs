@@ -710,6 +710,10 @@ async fn run_dogstatsd_replay(
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "traffic replay CLI paces packets to sub-second monotonic offsets via tokio::time::sleep_until"
+)]
 async fn replay_one_iteration(
     reader: &mut TrafficCaptureReader, sender: &mut ReplaySender, cancel: &CancellationToken,
 ) -> Result<(), GenericError> {

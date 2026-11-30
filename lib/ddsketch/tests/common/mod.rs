@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared integration-test helpers are not all used by every test binary"
+)]
 
 use datadog_protos::metrics::Dogsketch;
 use ddsketch::DDSketch;

@@ -6,9 +6,10 @@
 //! efficiently intern strings when possible.
 #![deny(warnings)]
 #![deny(missing_docs)]
-// The tag enum values are shifted into one byte of a `usize`, so their values are never truncated on supported
-// platforms.
-#![allow(clippy::enum_clike_unportable_variant)]
+#![allow(
+    clippy::enum_clike_unportable_variant,
+    reason = "tag enum values are shifted into one byte of a usize, so they never truncate on supported platforms"
+)]
 
 use std::{
     borrow::{Borrow, Cow},

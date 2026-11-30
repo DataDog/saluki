@@ -1,6 +1,7 @@
-// serde_with's DeserializeFromStr macro generates code that calls core::str::from_utf8 internally,
-// which we otherwise disallow in favor of simdutf8::basic::from_utf8.
-#![allow(clippy::disallowed_methods)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "serde_with DeserializeFromStr macro generates calls to core::str::from_utf8 internally"
+)]
 
 use std::{
     collections::hash_map::Entry,

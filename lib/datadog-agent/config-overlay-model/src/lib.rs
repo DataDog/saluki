@@ -231,7 +231,13 @@ impl Default for Files {
 #[serde(untagged)]
 enum LintSection {
     Mapping(IndexMap<String, serde::de::IgnoredAny>),
-    Other(#[allow(dead_code)] serde::de::IgnoredAny),
+    Other(
+        #[allow(
+            dead_code,
+            reason = "ignored catch-all variant for non-mapping top-level YAML sections"
+        )]
+        serde::de::IgnoredAny,
+    ),
 }
 
 impl SchemaOverlay {
@@ -892,7 +898,7 @@ mod tests {
     fn pipeline_affinity_cross_cutting_must_be_alone() {
         let yaml = "pipelines: [cross_cutting, dogstatsd]";
         #[derive(Deserialize)]
-        #[allow(dead_code)]
+        #[allow(dead_code, reason = "deserialization-only test wrapper struct")]
         struct W {
             pipelines: PipelineAffinity,
         }

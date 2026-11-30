@@ -555,6 +555,10 @@ async fn remove_outdated_retry_files(queue_path: &Path, max_age_days: u32) -> Re
             });
         }
     };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "cold retry-queue cleanup path compares nanosecond-timestamped filenames against wall-clock time"
+    )]
     let now_ns = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default() // clock before epoch: treat cutoff as 0, skipping all deletions

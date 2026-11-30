@@ -478,7 +478,15 @@ mod tests {
 
         // Wait until the packet forwarder connects and sets up the underlying channels:
         let mut connected = false;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test polls forwarder connection state against a monotonic deadline"
+        )]
         let connected_deadline = Instant::now() + Duration::from_secs(1);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test polls forwarder connection state against a monotonic deadline"
+        )]
         while connected_deadline > Instant::now() {
             if forwarder.connected.get().is_some() {
                 connected = true;

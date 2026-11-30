@@ -96,7 +96,10 @@ pub(crate) struct BuiltTopology {
 }
 
 impl BuiltTopology {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal constructor assembles all validated topology parts"
+    )]
     pub(crate) fn from_parts(
         name: String, topology_id: SubsystemIdentifier, graph: Graph,
         sources: HashMap<ComponentContext, (Box<dyn Source + Send>, ComponentRegistry)>,

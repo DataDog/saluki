@@ -1,5 +1,8 @@
 //! Priority sampler for trace sampling based on service rates.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "priority sampler helpers are shared across trace sampling modes and tests"
+)]
 use std::time::SystemTime;
 
 #[cfg(test)]
@@ -187,6 +190,10 @@ mod tests {
         for (idx, (priority, expected_sampled)) in test_cases.iter().copied().enumerate() {
             let mut sampler = get_test_priority_sampler(0.0);
             let (mut trace, root_idx) = get_test_trace_with_service("service-a", idx as u64 + 1);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "test supplies a SystemTime value to the priority sampler API"
+            )]
             let sampled = sampler.sample(SystemTime::now(), &mut trace, root_idx, priority, 0.0);
             assert_eq!(
                 sampled, expected_sampled,
@@ -251,6 +258,10 @@ mod tests {
 
             let warm_up_duration = 5;
             let test_duration = 20;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "test supplies a SystemTime base to the priority sampler API"
+            )]
             let mut test_time = SystemTime::now();
 
             let mut sampled_count = 0;

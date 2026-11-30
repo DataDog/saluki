@@ -414,13 +414,16 @@ impl AggregationRegistry {
     }
 
     /// Returns the number of unique keys currently in the registry.
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "standard collection length accessor retained alongside is_empty"
+    )]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// Returns true if the registry contains no keys.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "standard collection emptiness accessor retained alongside len")]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

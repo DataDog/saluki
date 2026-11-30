@@ -17,6 +17,10 @@ impl TokenBucket {
     /// Creates a new `TokenBucket` with the given rate (tokens per second) and burst capacity.
     ///
     /// The bucket starts full.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "token bucket requires sub-second monotonic timing for fractional token refill"
+    )]
     pub fn new(rate: f64, burst: usize) -> Self {
         Self {
             capacity: burst as f64,
@@ -27,6 +31,10 @@ impl TokenBucket {
     }
 
     /// Attempt to consume one token. Returns `true` if a token was available.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "token bucket requires sub-second monotonic timing for fractional token refill"
+    )]
     pub fn allow(&mut self) -> bool {
         let now = Instant::now();
         saluki_antithesis::always_or_unreachable!(

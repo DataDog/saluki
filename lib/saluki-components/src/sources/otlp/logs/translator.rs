@@ -848,6 +848,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test brackets translated nanosecond ingestion timestamp against the system clock"
+    )]
     fn test_translated_logs_get_an_ingestion_timestamp() {
         let before = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

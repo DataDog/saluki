@@ -24,7 +24,10 @@ impl Bin {
         self.n
     }
 
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "next is bounded by MAX_BIN_WIDTH (u32::MAX) before casting to u32"
+    )]
     pub(crate) fn increment(&mut self, n: u64) -> u64 {
         let next = n + u64::from(self.n);
         if next > u64::from(MAX_BIN_WIDTH) {

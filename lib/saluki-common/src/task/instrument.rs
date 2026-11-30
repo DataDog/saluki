@@ -61,6 +61,10 @@ where
 {
     type Output = F::Output;
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "future poll telemetry measures sub-second monotonic poll latency"
+    )]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
 

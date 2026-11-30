@@ -57,7 +57,10 @@ impl<T> Stream for StreamingResponse<T> {
         // Each arm picks one of three outcomes: advance to a new state and loop, yield an item
         // leaving state untouched, or fuse to `Terminated` while yielding an item. Fusing ensures
         // no now-finished resource (notably the `Initial` future) is ever polled again.
-        #[allow(clippy::large_enum_variant)]
+        #[allow(
+            clippy::large_enum_variant,
+            reason = "short-lived stack enum local to poll_next; boxing would allocate per poll"
+        )]
         enum Outcome<T> {
             Advance(Streaming<T>),
             Yield(Option<Result<T, Status>>),

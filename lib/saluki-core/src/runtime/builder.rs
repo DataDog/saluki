@@ -1018,7 +1018,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(deprecated)]
+    #[allow(deprecated, reason = "test verifies deprecated transient restart policy behavior")]
     async fn a_worker_that_cannot_restart_overrides_an_explicit_restart_policy() {
         // A worker that reports that it cannot start again is never restarted by its owner. This is also true if the
         // deprecated `transient` gave it an explicit policy that restarts it after a failure.
@@ -1040,7 +1040,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "test verifies deprecated with_significant builder flag behavior"
+    )]
     async fn a_significant_child_that_is_always_restarted_is_accepted() {
         // The deprecated `with_significant` is available on the builder of a child that can start again. Declared in
         // advance, such a child is needed and permanent, so the flag has no effect. The supervisor warns about that,

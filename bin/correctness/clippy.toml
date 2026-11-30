@@ -1,0 +1,8 @@
+# Clippy uses the nearest clippy.toml and does not merge parent configs. Keep the workspace defaults
+# here, omitting the hot-path time restrictions that do not apply to correctness/test tooling.
+too-many-arguments-threshold = 8
+
+disallowed-methods = [
+  { path = "std::str::from_utf8", reason = "Use simdutf8::basic::from_utf8 instead" },
+  { path = "core::str::from_utf8", reason = "Use simdutf8::basic::from_utf8 instead" },
+]

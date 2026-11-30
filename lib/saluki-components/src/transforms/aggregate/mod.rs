@@ -487,6 +487,10 @@ impl Transform for Aggregate {
 
                         let mut dispatcher = context.dispatcher().buffered().expect("default output should always exist");
                         let flush = async {
+                            #[expect(
+                                clippy::disallowed_methods,
+                                reason = "aggregator flush telemetry records sub-second monotonic flush duration"
+                            )]
                             let flush_start = Instant::now();
 
                             if let Err(e) = self.state.flush(get_unix_timestamp(), should_flush_open_windows, &mut dispatcher).await {
@@ -505,6 +509,10 @@ impl Transform for Aggregate {
                                 Err(e) => error!(error = %e, "Failed to flush aggregated events."),
                             }
 
+                            #[expect(
+                                clippy::disallowed_methods,
+                                reason = "aggregator flush telemetry records sub-second monotonic flush duration"
+                            )]
                             self.telemetry.record_last_flush_duration(flush_start.elapsed());
                         };
                         tokio::pin!(flush);

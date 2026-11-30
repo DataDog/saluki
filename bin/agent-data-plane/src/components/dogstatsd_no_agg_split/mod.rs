@@ -164,6 +164,10 @@ struct UnsupportedTypeWarning {
 }
 
 impl UnsupportedTypeWarning {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "warning rate limiter enforces a monotonic debounce interval"
+    )]
     fn record(&mut self, metric: &Metric) {
         let now = Instant::now();
         let should_log = self
@@ -186,6 +190,10 @@ impl UnsupportedTypeWarning {
 }
 
 impl PassthroughBatcher {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "passthrough batcher initializes monotonic timers for sub-second batch duration and idle flush"
+    )]
     fn new(idle_flush_timeout: Duration, telemetry: Telemetry) -> Self {
         Self {
             active_buffer: EventsBuffer::default(),
@@ -200,6 +208,10 @@ impl PassthroughBatcher {
     /// Pushes a timestamped metric into the active buffer.
     ///
     /// Returns `true` if the metric was buffered, or `false` if it was dropped.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "passthrough batch duration histogram requires sub-second monotonic timing"
+    )]
     async fn push_metric(&mut self, metric: Metric, dispatcher: &EventsDispatcher) -> bool {
         // Drop timestamped metrics whose type can't be forwarded without aggregation, matching the Datadog Agent.
         if !is_supported_passthrough_type(metric.values()) {
@@ -242,6 +254,10 @@ impl PassthroughBatcher {
         true
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "idle flush timeout comparison requires monotonic timing for sub-second durations"
+    )]
     fn update_last_processed_at(&mut self) {
         // We expose this as a standalone method, rather than just doing it automatically in `push_metric`, because
         // otherwise we might be calling this 10-20K times per second, instead of simply doing it after the end of each
@@ -249,6 +265,10 @@ impl PassthroughBatcher {
         self.last_processed_at = Instant::now();
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "idle flush timeout comparison requires monotonic timing for sub-second durations"
+    )]
     async fn try_flush(&mut self, dispatcher: &EventsDispatcher) {
         // If our active buffer isn't empty, and we've exceeded our idle flush timeout, then flush the buffer.
         if !self.active_buffer.is_empty() && self.last_processed_at.elapsed() >= self.idle_flush_timeout {
@@ -263,6 +283,10 @@ impl PassthroughBatcher {
             let unaggregated_events = self.active_buffer.len();
 
             // Track how long this batch was alive for.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "passthrough batch duration histogram requires sub-second monotonic timing"
+            )]
             let batch_duration = self.active_buffer_start.elapsed();
             self.telemetry.record_passthrough_batch_duration(batch_duration);
 

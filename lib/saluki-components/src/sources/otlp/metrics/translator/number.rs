@@ -111,6 +111,10 @@ mod tests {
     }
 
     /// A single integer data point at "now" and its second-resolution timestamp.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture constructs a nanosecond data point at the current system time"
+    )]
     fn single_int_point() -> (Vec<OtlpNumberDataPoint>, u64) {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64;
         (
@@ -196,6 +200,10 @@ mod tests {
     }
 
     /// A single double data point (`PI`) at "now" and its second-resolution timestamp.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture constructs a nanosecond data point at the current system time"
+    )]
     fn single_double_point() -> (Vec<OtlpNumberDataPoint>, u64) {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64;
         (

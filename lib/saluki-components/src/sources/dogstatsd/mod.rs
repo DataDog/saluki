@@ -2011,6 +2011,10 @@ fn received_payload(buffer: &BytesBuffer, bytes_read: usize) -> &[u8] {
     &chunk[start..]
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "DogStatsD traffic capture records nanosecond wall-clock timestamps"
+)]
 fn capture_timestamp_ns() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2092,6 +2096,10 @@ fn handle_event_packet(
     // When no d: field is present, backfill the current time—matching the stock Datadog Agent's
     // behavior in pkg/aggregator/aggregator.go (addEvent), which sets e.Ts = time.Now().Unix()
     // for any event with Ts == 0.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "backfills missing DogStatsD event timestamps from system clock to match stock Datadog Agent"
+    )]
     let timestamp = packet
         .timestamp
         .or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()));
@@ -2138,6 +2146,10 @@ fn handle_service_check_packet(
     // When no d: field is present, backfill the current time—matching the stock Datadog Agent's
     // behavior, which sets the timestamp to time.Now().Unix() for any service check with a zero
     // timestamp.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "backfills missing DogStatsD service-check timestamps from system clock to match stock Datadog Agent"
+    )]
     let timestamp = packet
         .timestamp
         .or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()));

@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "request builder helpers are shared across Datadog encoder implementations"
+)]
 
 use std::io;
 

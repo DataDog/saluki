@@ -37,6 +37,10 @@ struct Blackhole;
 
 #[async_trait]
 impl Destination for Blackhole {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "blackhole destination throttles periodic info logging using monotonic elapsed time"
+    )]
     async fn run(mut self: Box<Self>, mut context: DestinationContext) -> Result<(), GenericError> {
         let mut health = context.take_health_handle();
 

@@ -163,6 +163,10 @@ mod tests {
         // advance time one iteration BEFORE hitting the threshold so that `update_rates`
         // runs and populates `rates` with the first batch of signatures.
         let mut sampler = get_test_errors_sampler(10.0);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test supplies a SystemTime base to the error sampler API"
+        )]
         let test_time = SystemTime::now();
         let shrink_cardinality = ScoreSampler::test_shrink_cardinality();
         let threshold = shrink_cardinality / 2; // 100
@@ -235,6 +239,10 @@ mod tests {
         // The sampler should never sample anything
         for i in 0..100 {
             let (mut trace, root_idx) = get_test_trace_with_error(i);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "test supplies a SystemTime value to the error sampler API"
+            )]
             let sampled = sampler.sample_error(SystemTime::now(), &mut trace, root_idx);
             assert!(!sampled, "Disabled sampler should never sample (iteration {})", i);
         }
@@ -255,6 +263,10 @@ mod tests {
         let traces_per_period = (generated_tps * period_seconds) as usize;
 
         let mut sampled_count = 0;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test supplies a SystemTime base to the error sampler API"
+        )]
         let mut test_time = SystemTime::now();
 
         for period in 0..(init_periods + periods) {

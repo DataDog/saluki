@@ -129,6 +129,10 @@ pub fn with_version_info<B>() -> impl Fn(Request<B>) -> Request<B> + Clone {
 pub(crate) type UnixMillisClock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// Returns a clock that reads the system time.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "logs intake middleware stamps dd-current-timestamp header in milliseconds"
+)]
 pub(crate) fn system_clock() -> UnixMillisClock {
     Arc::new(|| {
         SystemTime::now()

@@ -438,6 +438,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test compares default log clock against exact millisecond system time"
+    )]
     fn the_default_clock_writes_the_current_time_in_milliseconds() {
         let since_epoch_ms = || {
             std::time::SystemTime::now()

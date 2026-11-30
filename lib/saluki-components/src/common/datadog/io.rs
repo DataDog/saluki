@@ -1292,6 +1292,10 @@ async fn process_http_response(
 fn build_diagnostics_layer(emitter: DiagnosticsEmitter, endpoint_url: String) -> HttpInspectionLayer {
     let last_emit = Mutex::new(None::<Instant>);
     let forbidden_inspector = move || {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "cold HTTP 403 error rate limiter uses monotonic Instant for debounce interval"
+        )]
         let now = Instant::now();
         {
             let mut last_emit = last_emit.lock().expect("invalid API key emit mutex poisoned");
@@ -2998,6 +3002,10 @@ mod tests {
         })
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test helper enforces a sub-second monotonic polling deadline"
+    )]
     async fn wait_for_count_at_least(counter: &Arc<AtomicUsize>, target: usize, deadline: Duration) -> usize {
         let start = std::time::Instant::now();
         loop {

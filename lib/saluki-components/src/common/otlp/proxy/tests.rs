@@ -619,6 +619,10 @@ async fn connect_timeout_bounds_an_unanswered_connection_attempt() {
     };
     let servers = start_proxy("proxy-connect-timeout", &black_hole, &black_hole, TEST_CONNECT_TIMEOUT).await;
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test verifies sub-second proxy connect timeout bounds"
+    )]
     let started = Instant::now();
     let http = TestClient::new(HttpProtocol::Http1)
         .send(
@@ -629,9 +633,17 @@ async fn connect_timeout_bounds_an_unanswered_connection_attempt() {
         )
         .await
         .expect("proxy should answer");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test verifies sub-second proxy connect timeout bounds"
+    )]
     let http_elapsed = started.elapsed();
     assert_eq!(http.status, StatusCode::BAD_GATEWAY);
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test verifies sub-second proxy connect timeout bounds"
+    )]
     let started = Instant::now();
     let grpc = TestClient::new(HttpProtocol::Http2)
         .send(
@@ -642,6 +654,10 @@ async fn connect_timeout_bounds_an_unanswered_connection_attempt() {
         )
         .await
         .expect("proxy should answer");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test verifies sub-second proxy connect timeout bounds"
+    )]
     let grpc_elapsed = started.elapsed();
     assert_eq!(grpc.headers["grpc-status"], "14");
 

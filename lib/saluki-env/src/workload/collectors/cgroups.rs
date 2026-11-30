@@ -157,6 +157,10 @@ impl SynchronousCgroupsManager {
 
             traversed_cgroups.clear();
 
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "periodic background cgroup traversal logs sub-second monotonic duration"
+            )]
             let start = std::time::Instant::now();
 
             // Traverse the cgroups hierarchy and collect all child cgroups that we can find that are attached to a
@@ -237,6 +241,10 @@ impl SynchronousCgroupsManager {
                 }
             }
 
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "periodic background cgroup traversal logs sub-second monotonic duration"
+            )]
             let elapsed = start.elapsed();
             debug!(elapsed = ?elapsed, child_cgroups_len, "Traversed cgroups.");
 

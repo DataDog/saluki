@@ -457,6 +457,10 @@ pub(super) fn validate_and_fix_start_time(start: u64, duration: u64) -> u64 {
         return start;
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "invalid pre-2000 span start timestamps are replaced with nanosecond wall-clock time"
+    )]
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -895,6 +899,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test compares normalized nanosecond span start time against the system clock"
+    )]
     fn validate_and_fix_start_time_replaces_pre_year_2000_start() {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -914,6 +922,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test compares clamped nanosecond span start time against the system clock"
+    )]
     fn validate_and_fix_start_time_clamps_when_duration_exceeds_now() {
         // A duration larger than the current time cannot be subtracted; the reference clamps to the
         // receive time rather than wrapping to a far-future timestamp.

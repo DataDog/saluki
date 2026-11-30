@@ -158,7 +158,10 @@ Much of Saluki runs once for each metric, log, or span. In that per-event code, 
 - a fixed string in an event, tag, or context that doesn't use `MetaString::from_static` or string interning
 - a builder, resolver, buffer, or metric handle that the code makes for each event, when one instance works
 - a temporary `Vec` or map that the code fills only to iterate over once
-- a `SystemTime::now` call where one-second precision is enough: use `saluki_common::time::get_coarse_unix_timestamp`
+- a `SystemTime::now`, `Instant::now`, or `Instant::elapsed` call where one-second precision is enough: use
+  `saluki_common::time::get_coarse_unix_timestamp`. Clippy enforces this with `disallowed-methods`; when a call site
+  needs exact wall-clock time, sub-second precision, or monotonic timing, annotate it with
+  `#[expect(clippy::disallowed_methods, reason = "...")]` and state why.
 
 Regressions that only affect tail latency (p95, p99) also count. In production code, outside `bin/correctness/` and
 `test/`, flag:

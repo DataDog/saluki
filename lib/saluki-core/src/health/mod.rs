@@ -1214,7 +1214,10 @@ mod tests {
     }
 
     #[track_caller]
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "test helper returns all registry handles in a tuple"
+    )]
     fn initialize_registry_with_component_and_shutdown(
         component_id: &str,
     ) -> (

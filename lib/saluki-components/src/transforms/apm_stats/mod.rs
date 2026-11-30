@@ -532,6 +532,10 @@ impl Transform for ApmStats {
 }
 
 /// Returns the current time as nanoseconds since Unix epoch.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "APM stats bucketing aligns timestamps at nanosecond precision against the system clock"
+)]
 fn now_nanos() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -600,7 +604,10 @@ mod tests {
     }
 
     /// Creates a test span with the given parameters.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "test helper constructs a span with all fields parameterized"
+    )]
     fn test_span(
         aligned_now: u64, span_id: u64, parent_id: u64, duration: u64, bucket_offset: u64, service: &str,
         resource: &str, error: i32, meta: Option<FastHashMap<MetaString, MetaString>>,

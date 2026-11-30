@@ -245,6 +245,10 @@ where
 /// encoder can discard a payload it can't build, such as one that exceeds its size limit and can't be split, and those
 /// events were never flushed. Events dispatched before a flush fails are still counted. Flushes that dispatch nothing
 /// aren't recorded, so the last-flush telemetry always describes a flush that sent something.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "encoder flush telemetry records sub-second monotonic flush duration"
+)]
 async fn flush_encoder<E>(
     encoder: &mut E, dispatcher: &PayloadsDispatcher, telemetry: &ComponentTelemetry,
 ) -> Result<(), GenericError>

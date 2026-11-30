@@ -516,7 +516,10 @@ mod tests {
         struct MapperCase {
             description: &'static str,
             config: Vec<DogStatsDMapperProfile>,
-            #[allow(clippy::type_complexity)]
+            #[allow(
+                clippy::type_complexity,
+                reason = "inline test table tuple keeps expected mapper outcomes concise"
+            )]
             checks: Vec<(
                 &'static str,
                 &'static [&'static str],

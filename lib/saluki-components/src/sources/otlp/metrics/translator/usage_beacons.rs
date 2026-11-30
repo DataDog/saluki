@@ -25,6 +25,10 @@ impl OtlpMetricsTranslator {
     /// sharing state across concurrent requests on the same translator.
     pub fn emit_usage_beacons(&mut self, languages: FastHashSet<&'static str>) -> Vec<Event> {
         let mut events = Vec::new();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "emits OTLP usage beacon stamped with current wall-clock second"
+        )]
         let timestamp_s = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -86,10 +90,12 @@ mod tests {
         let events = translator.emit_usage_beacons(FastHashSet::default());
 
         let beacon = metric_by_name(&events, "datadog.agent.otlp.metrics");
-        assert_eq!(
-            beacon.values(),
-            &MetricValues::gauge((SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(), 1.0,))
-        );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test asserts usage beacon timestamp matches current wall-clock second"
+        )]
+        let expected_ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(beacon.values(), &MetricValues::gauge((expected_ts, 1.0,)));
         assert_eq!(beacon.context().host(), Some("default-host"));
         // No tags on the metrics beacon.
         let tags: Vec<String> = beacon.context().tags().into_iter().map(|t| t.to_string()).collect();
@@ -124,10 +130,12 @@ mod tests {
         let events = translator.emit_usage_beacons(languages);
 
         let runtime_beacon = metric_by_name(&events, "datadog.agent.otlp.runtime_metrics");
-        assert_eq!(
-            runtime_beacon.values(),
-            &MetricValues::gauge((SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(), 1.0,))
-        );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test asserts runtime usage beacon timestamp matches current wall-clock second"
+        )]
+        let expected_ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(runtime_beacon.values(), &MetricValues::gauge((expected_ts, 1.0,)));
         assert_eq!(runtime_beacon.context().host(), Some("default-host"));
         let tags: Vec<String> = runtime_beacon
             .context()

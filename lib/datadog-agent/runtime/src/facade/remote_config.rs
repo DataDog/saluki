@@ -52,9 +52,10 @@ pub(super) fn remote_config_child(
     let mut supervisor = Supervisor::new("remote-config")?
         .with_restart_strategy(RestartStrategy::one_to_one().with_intensity_and_period(5, Duration::from_secs(60)));
     supervisor.add_worker(worker);
-    // `hosted()` would propagate this subtree's restart exhaustion to the root, which would stop the remote agent.
-    // `temporary()` keeps the finite RC-only restart budget isolated.
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "temporary() keeps the finite remote-config restart budget isolated from the root supervisor"
+    )]
     let child = nested_supervisor(supervisor).temporary().build();
     Ok(child)
 }

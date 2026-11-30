@@ -506,6 +506,10 @@ impl TraceSampler {
             sampler_name = telemetry::SamplerName::Error;
             let otlp_pre_sample = self.otlp_pre_sample(trace, root_span_idx);
             if self.trace_contains_error(trace, true) {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "error sampler API currently accepts SystemTime for bucket windowing"
+                )]
                 let now = std::time::SystemTime::now();
                 let keep = self.error_sampler.sample_error(now, trace, root_span_idx);
                 let default_priority = if keep { PRIORITY_AUTO_KEEP } else { PRIORITY_AUTO_DROP };
@@ -544,6 +548,10 @@ impl TraceSampler {
                     }
                 } else if self.error_sampling_enabled && self.trace_contains_error(trace, false) {
                     sampler_name = telemetry::SamplerName::Error;
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "error sampler API currently accepts SystemTime for bucket windowing"
+                    )]
                     let now = std::time::SystemTime::now();
                     prob_keep = self.error_sampler.sample_error(now, trace, root_span_idx);
                 }
@@ -567,6 +575,10 @@ impl TraceSampler {
 
         // Read once here, where the samplers below consume it; every path above returns without
         // needing it.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "priority and error samplers currently accept SystemTime for bucket windowing"
+        )]
         let now = std::time::SystemTime::now();
         let user_priority = self.get_user_priority(trace, root_span_idx);
         if let Some(priority) = user_priority {
@@ -957,7 +969,7 @@ mod tests {
         create_test_span(span_id, 0).with_attributes(attrs)
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "test helper retained alongside sibling span constructors")]
     fn create_test_span_with_meta(span_id: u64, meta: HashMap<String, String>) -> DdSpan {
         let attrs: saluki_common::collections::FastHashMap<MetaString, AttributeValue> = meta
             .into_iter()
@@ -2900,9 +2912,12 @@ mod tests {
         assert_eq!(sampler.error_sampler.get_target_tps(), 5.0);
 
         let mut trace = create_test_trace(vec![create_test_span(1, 1)]);
-        assert!(!sampler
-            .error_sampler
-            .sample_error(std::time::SystemTime::now(), &mut trace, 0));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test passes SystemTime to the error sampler API"
+        )]
+        let now = std::time::SystemTime::now();
+        assert!(!sampler.error_sampler.sample_error(now, &mut trace, 0));
     }
 
     #[test]

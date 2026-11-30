@@ -1681,9 +1681,10 @@ impl Supervisor {
 }
 
 #[cfg(test)]
-// Significance and explicit restart types are deprecated, but supervisors still use them. These tests make sure that
-// they continue to work correctly until they are removed.
-#[allow(deprecated)]
+#[allow(
+    deprecated,
+    reason = "tests cover deprecated significance and explicit restart types until removal"
+)]
 mod tests {
     use std::{
         future::pending,
@@ -2662,6 +2663,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test asserts sub-second real shutdown elapsed time"
+    )]
     async fn all_significant_waits_for_last() {
         // With `AllSignificant`, the supervisor shuts down only once *all* significant children have terminated.
         let mut sup = Supervisor::new("test-sup")
@@ -3337,6 +3342,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test asserts sub-second real concurrent shutdown elapsed time"
+    )]
     async fn concurrent_shutdown_drains_many_children_quickly() {
         const CHILDREN: usize = 500;
         const SHUTDOWN_DELAY: Duration = Duration::from_millis(50);
@@ -3370,6 +3379,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test asserts sub-second real shutdown deadline enforcement"
+    )]
     async fn concurrent_shutdown_aborts_unresponsive_children() {
         let sup = Supervisor::new("dyn-sup").unwrap();
         let handle = sup.handle();
@@ -3399,6 +3412,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test asserts sub-second real per-child shutdown deadline enforcement"
+    )]
     async fn concurrent_shutdown_honors_per_child_deadline() {
         // Each child must be aborted at its OWN graceful deadline, not a single shared one. A responsive child with an
         // effectively-infinite timeout (modeling a nested supervisor, which uses `Graceful(Duration::MAX)`) coexists
@@ -3433,6 +3450,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test asserts sub-second real shutdown deadline enforcement"
+    )]
     async fn unresponsive_child_is_aborted_at_its_deadline() {
         // A child that never reacts to shutdown must be aborted once its graceful deadline (500ms) elapses, rather
         // than hanging the supervisor indefinitely.
@@ -3457,6 +3478,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test asserts sub-second real brutal shutdown timing"
+    )]
     async fn brutal_shutdown_aborts_child_immediately() {
         // A child with a `Brutal` shutdown strategy is aborted at once on shutdown, with no graceful wait -- so even a
         // child that ignores shutdown is torn down promptly rather than after the graceful deadline.

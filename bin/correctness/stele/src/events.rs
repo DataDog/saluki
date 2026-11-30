@@ -90,7 +90,10 @@ impl Event {
     }
 
     /// Builds an `Event` from the fields extracted from the stock agent's `/intake/` JSON format.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "constructor mirrors the individual fields of the stock agent intake event schema"
+    )]
     pub fn from_intake_event(
         title: String, text: String, alert_type: String, aggregation_key: String, hostname: String, priority: String,
         source_type_name: String, mut tags: Vec<String>, timestamp: i64,

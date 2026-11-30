@@ -126,13 +126,13 @@ impl RawBucket {
     }
 
     /// Get container tags by container ID.
-    #[allow(unused)]
+    #[allow(unused, reason = "accessor retained for bucket inspection and tests")]
     pub fn get_container_tags(&self, container_id: &MetaString) -> Option<&TagSet> {
         self.container_tags_by_id.get(container_id)
     }
 
     /// Get process tags by hash.
-    #[allow(unused)]
+    #[allow(unused, reason = "accessor retained for bucket inspection and tests")]
     pub fn get_process_tags(&self, hash: u64) -> Option<&MetaString> {
         self.process_tags_by_hash.get(&hash)
     }

@@ -432,7 +432,10 @@ impl From<ProtoConfig> for AutodiscoveryEvent {
 
 /// An autodiscovery event
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "autodiscovery events are infrequent; avoid boxing CheckConfig"
+)]
 pub enum AutodiscoveryEvent {
     /// Schedule a check configuration
     CheckSchedule {

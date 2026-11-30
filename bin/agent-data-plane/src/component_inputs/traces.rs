@@ -181,7 +181,10 @@ pub(crate) fn obfuscation_configuration(traces: &traces::Domain) -> ObfuscationC
 
 /// Selects the SQL obfuscation mode: the configured one, else `obfuscate_only` when the `sqllexer` feature is on.
 fn sql_obfuscation_mode(configured: traces::SqlObfuscationMode, sqllexer: bool) -> SqlObfuscationMode {
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "maps legacy/default config to deprecated SqlObfuscationMode::Unspecified"
+    )]
     match configured {
         traces::SqlObfuscationMode::ObfuscateOnly => SqlObfuscationMode::ObfuscateOnly,
         traces::SqlObfuscationMode::NormalizeOnly => SqlObfuscationMode::NormalizeOnly,
@@ -497,7 +500,10 @@ mod tests {
             SqlObfuscationMode::NormalizeOnly,
             mode(traces::SqlObfuscationMode::NormalizeOnly, false)
         );
-        #[allow(deprecated)]
+        #[allow(
+            deprecated,
+            reason = "test asserts legacy/default mapping produces SqlObfuscationMode::Unspecified"
+        )]
         let unspecified = SqlObfuscationMode::Unspecified;
         assert_eq!(unspecified, mode(traces::SqlObfuscationMode::Default, false));
         assert_eq!(unspecified, mode(traces::SqlObfuscationMode::Legacy, true));

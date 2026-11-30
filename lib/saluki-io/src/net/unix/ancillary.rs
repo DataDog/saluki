@@ -79,9 +79,10 @@ impl<'a> ControlMessages<'a> {
 
     /// Returns `true` if the given control message, including its data, lies entirely within the buffer.
     fn contains(&self, cmsg: &libc::cmsghdr) -> bool {
-        // The type of `cmsg_len` varies between MUSL and glibc, so we need to handle both cases, hence the unnecessary
-        // cast in some cases which is cleaner than target-specific code.
-        #[allow(clippy::unnecessary_cast)]
+        #[allow(
+            clippy::unnecessary_cast,
+            reason = "cmsg_len type varies between musl and glibc; cast avoids target-specific code"
+        )]
         let cmsg_len = cmsg.cmsg_len as usize;
 
         // `CMSG_FIRSTHDR` and `CMSG_NXTHDR` only return headers that fit within the buffer, so this can't underflow.
@@ -158,9 +159,10 @@ impl<'a> ControlMessage<'a> {
             // Calculate the size of the control message header, so we can figure out the byte offset to actually get at
             // the raw message data, and then create a slice to that data.
 
-            // The type of `cmsg_len` varies between MUSL and glibc, so we need to handle both cases, hence the
-            // unnecessary cast in some cases which is cleaner than target-specific code.
-            #[allow(clippy::unnecessary_cast)]
+            #[allow(
+                clippy::unnecessary_cast,
+                reason = "cmsg_len type varies between musl and glibc; cast avoids target-specific code"
+            )]
             let cmsg_len = cmsg.cmsg_len as usize;
             let data_len = cmsg_len.saturating_sub(CONTROL_MESSAGE_HEADER_LEN);
             let data_ptr = libc::CMSG_DATA(cmsg).cast();

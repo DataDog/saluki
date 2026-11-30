@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "cgroup inspection helpers are shared across collectors and platform targets"
+)]
 
 use std::{
     collections::HashMap,

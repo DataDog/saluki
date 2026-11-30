@@ -13,7 +13,10 @@ mod context;
 pub use self::context::EncoderContext;
 
 /// Encoder process result.
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "avoid heap allocation when returning an event for retry after flush"
+)]
 pub enum ProcessResult {
     /// The encoder processed the event successfully and is ready to process more events.
     Continue,

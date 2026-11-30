@@ -28,6 +28,10 @@ const COARSE_TIME_UPDATE_INTERVAL: Duration = Duration::from_millis(250);
 /// This function is accurate, as it always retrieves the current time for each call. In scenarios where this function
 /// is being called frequently, it may pose an unacceptable performance overhead. In such cases, consider using
 /// `get_coarse_unix_timestamp`, which provides a cached value that's updated periodically.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "accurate Unix timestamp helper intentionally queries the system clock"
+)]
 pub fn get_unix_timestamp() -> u64 {
     let since_unix_epoch = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -38,6 +42,10 @@ pub fn get_unix_timestamp() -> u64 {
 /// Get the current Unix timestamp, in nanoseconds.
 ///
 /// Like `get_unix_timestamp`, this function always retrieves the current time for each call.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "nanosecond Unix timestamp helper intentionally queries the system clock"
+)]
 pub fn get_unix_timestamp_nanos() -> u64 {
     let since_unix_epoch = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -94,6 +102,10 @@ impl Timestamp {
     /// # Errors
     ///
     /// If the system clock is outside of the range that `Timestamp` supports, an error is returned.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Timestamp::now intentionally queries the system clock with nanosecond precision"
+    )]
     pub fn now() -> Result<Self, GenericError> {
         jiff::Timestamp::try_from(SystemTime::now())
             .map(Self)
@@ -699,6 +711,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "unit test compares Timestamp::now against the system clock directly"
+    )]
     fn now_reads_the_system_clock() {
         let since_epoch = || {
             SystemTime::now()

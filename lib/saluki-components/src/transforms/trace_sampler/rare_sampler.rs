@@ -178,6 +178,10 @@ impl RareSampler {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "rare sampler tracks monotonic span signature TTLs via std::time::Instant"
+    )]
     fn handle_trace(&mut self, trace: &mut Trace, root_span_idx: usize) -> RareOutcome {
         let now = Instant::now();
         let env = get_trace_env(trace, root_span_idx).map(|e| e.as_ref()).unwrap_or("");

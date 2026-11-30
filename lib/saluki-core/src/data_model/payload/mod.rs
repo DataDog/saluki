@@ -52,7 +52,10 @@ impl fmt::Display for PayloadType {
 
 /// An output payload.
 #[derive(Clone)]
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "avoid boxing payload variants on the hot output path"
+)]
 pub enum Payload {
     /// A raw payload.
     ///

@@ -959,6 +959,10 @@ mod tests {
 
     #[test]
     fn update_events_are_sent_after_the_figment_map_is_updated() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test helper enforces a sub-second monotonic polling deadline"
+        )]
         fn recv_with_timeout(
             rx: &mut tokio::sync::broadcast::Receiver<ConfigChangeEvent>, timeout: std::time::Duration,
         ) -> Option<ConfigChangeEvent> {

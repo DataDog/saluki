@@ -2,7 +2,10 @@ use std::sync::OnceLock;
 
 use serde::{Serialize, Serializer};
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "build script generates metadata constants not all used on every target"
+)]
 mod details {
     include!(concat!(env!("OUT_DIR"), "/details.rs"));
 }

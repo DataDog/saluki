@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "graph inspection helpers are retained for topology diagnostics and tests"
+)]
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fmt,

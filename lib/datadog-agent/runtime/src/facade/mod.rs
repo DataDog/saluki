@@ -72,6 +72,10 @@ where
     /// Creates a new `RemoteAgent` from its local configuration.
     ///
     /// `translator` translates the authoritative logging settings once they're known.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "one-time startup timestamp used to report topology readiness latency in milliseconds"
+    )]
     pub fn new(local: R::LocalConfiguration, translator: LoggingTranslator) -> Self {
         Self {
             inner: UnstartedData {
@@ -482,10 +486,12 @@ fn spawn_topology_healthy_check(blueprint: &mut TopologyBlueprint, started: Inst
         // If the topology is torn down before it ever becomes ready (for example, shutdown during startup), `wait`
         // returns `false` and we skip reporting readiness.
         if topology_ready.wait().await {
-            info!(
-                topology_ready_ms = started.elapsed().as_millis(),
-                "Topology healthy. Waiting for interrupt..."
-            );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "one-time startup log reports topology readiness latency in milliseconds"
+            )]
+            let topology_ready_ms = started.elapsed().as_millis();
+            info!(topology_ready_ms, "Topology healthy. Waiting for interrupt...");
 
             emit_startup_metrics();
         }

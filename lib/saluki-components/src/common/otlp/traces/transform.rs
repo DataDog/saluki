@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "OTLP trace translation helpers are shared across trace ingestion paths"
+)]
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -255,7 +258,10 @@ fn normalize_peer_service_tag(
 
 // otel_span_to_dd_span converts an OTLP span to DD span and is based on the logic defined in the agent.
 // https://github.com/DataDog/datadog-agent/blob/instrument-otlp-traffic/pkg/trace/transform/transform.go#L357
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the upstream Datadog Agent otelSpanToDDSpan signature"
+)]
 pub fn otel_span_to_dd_span(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, registry: &Registry, interner: &GenericMapInterner,
@@ -4905,6 +4911,10 @@ mod tests {
             None,
         );
 
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test compares rewritten nanosecond span start time against the system clock"
+        )]
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -5110,6 +5120,10 @@ mod tests {
                 ..Default::default()
             };
             for (path, dd_span) in convert_on_both_paths(&span) {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "test compares rewritten nanosecond span start time against the system clock"
+                )]
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()

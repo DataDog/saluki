@@ -102,6 +102,10 @@ where
             .map(|offset| start + offset)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "dispatcher records sub-second monotonic send latency histogram observations"
+    )]
     async fn send(&self, item: T) -> Result<(), GenericError> {
         if self.senders.is_empty() {
             // Track discarded events when no senders are attached to this output

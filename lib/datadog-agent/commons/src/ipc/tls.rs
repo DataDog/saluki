@@ -255,8 +255,16 @@ async fn read_and_parse_certificate_file(
         ));
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "startup certificate polling enforces a monotonic Duration timeout"
+    )]
     let start_time = Instant::now();
     let mut last_error = String::new();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "startup certificate polling enforces a monotonic Duration timeout"
+    )]
     while start_time.elapsed() < timeout {
         match tokio::fs::read(cert_path).await {
             Ok(raw_cert_data) => {

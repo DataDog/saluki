@@ -285,6 +285,10 @@ struct LimiterState {
 }
 
 impl MaxEpsLimiter {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "max-EPS limiter tracks monotonic decay ticks via std::time::Instant"
+    )]
     fn new(max_eps: f64) -> Self {
         Self {
             max_eps,
@@ -336,6 +340,10 @@ impl MaxEpsLimiter {
 
 impl LimiterState {
     /// Decays the score by the whole seconds elapsed since the last step.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "max-EPS limiter advances monotonic decay ticks via std::time::Instant"
+    )]
     fn decay(&mut self) {
         let elapsed = self.last_decay.elapsed();
         let ticks = elapsed.as_secs();

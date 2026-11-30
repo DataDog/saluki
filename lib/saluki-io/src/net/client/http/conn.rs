@@ -44,6 +44,10 @@ struct ConnectionAgeLimit {
 }
 
 impl ConnectionAgeLimit {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HTTP connection age tracking requires monotonic timing for arbitrary Duration limits"
+    )]
     fn new(limit: Duration) -> Self {
         ConnectionAgeLimit {
             limit,
@@ -51,6 +55,10 @@ impl ConnectionAgeLimit {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HTTP connection age check requires monotonic timing for arbitrary Duration limits"
+    )]
     fn is_expired(&self) -> bool {
         self.created.elapsed() >= self.limit
     }

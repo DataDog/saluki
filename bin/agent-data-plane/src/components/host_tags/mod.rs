@@ -61,6 +61,10 @@ impl SynchronousTransformBuilder for HostTagsConfiguration {
             None
         };
 
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "host tags enrichment tracks monotonic elapsed time against expected_tags_duration"
+        )]
         Ok(Box::new(HostTagsEnrichment {
             start: Instant::now(),
             expected_tags_duration: self.expected_tags_duration,
@@ -112,6 +116,10 @@ impl HostTagsEnrichment {
 }
 
 impl SynchronousTransform for HostTagsEnrichment {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "host tags enrichment checks monotonic elapsed time against expected_tags_duration"
+    )]
     fn transform_buffer(&mut self, event_buffer: &mut EventsBuffer) {
         // Skip adding host tags if duration has elapsed.
         if self.start.elapsed() >= self.expected_tags_duration {
@@ -134,6 +142,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test constructs HostTagsEnrichment with an initial monotonic timestamp"
+    )]
     fn basic() {
         let host_tags = SharedTagSet::from_iter(vec![Tag::from("hosttag1"), Tag::from("hosttag2")]);
         let mut host_tags_enrichment = HostTagsEnrichment {

@@ -427,6 +427,10 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test helper uses nanosecond timestamp to generate unique socket paths"
+    )]
     fn unique_socket_path(name: &str) -> PathBuf {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, reason = "encoder builder trait methods are used by downstream crates")]
 
 use async_trait::async_trait;
 use saluki_error::GenericError;

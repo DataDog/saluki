@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "OTLP metrics translator helpers are shared across translator submodules"
+)]
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::vec::IntoIter;
@@ -115,6 +118,10 @@ impl OtlpMetricsTranslator {
             .validate()
             .error_context("Failed to validate OTLP metrics translator configuration.")?;
 
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "one-time constructor captures nanosecond process start timestamp"
+        )]
         let process_start_time_ns = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as u64;
 
         Ok(Self {
@@ -140,6 +147,10 @@ impl OtlpMetricsTranslator {
     ///
     /// The processing duration is recorded on the translator's latency histogram regardless of whether the
     /// translation succeeds or fails, so the histogram captures the full distribution of processing times.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "OTLP metrics translator records sub-second monotonic processing duration histogram"
+    )]
     pub fn translate_metrics(
         &mut self, resource_metrics: OtlpResourceMetrics, metrics: &Metrics,
     ) -> Result<(IntoIter<Event>, FastHashSet<&'static str>), GenericError> {
@@ -294,6 +305,10 @@ impl OtlpMetricsTranslator {
 
     /// Creates a new `OtlpMetricsTranslator` for tests with the given translator telemetry.
     #[cfg(test)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test constructor captures nanosecond process start timestamp"
+    )]
     pub fn for_tests_with_translator_metrics(
         translator_metrics: OtlpMetricsTranslatorMetrics,
     ) -> OtlpMetricsTranslator {

@@ -115,9 +115,10 @@ pub trait EventKind: sealed::Sealed + Sized + 'static {
     fn into_event(self) -> Event;
 
     /// Unwraps the given event if it's of this type, or returns it unchanged if it isn't.
-    // The error is the event handed back to the caller rather than an error type, so boxing it would only add an
-    // allocation.
-    #[allow(clippy::result_large_err)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "the error returns the original event to the caller; boxing would add an allocation"
+    )]
     fn try_from_event(event: Event) -> Result<Self, Event>;
 
     /// Returns a reference to the inner value of the given event, if it's of this type.

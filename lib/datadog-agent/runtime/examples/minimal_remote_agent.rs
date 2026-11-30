@@ -338,6 +338,10 @@ async fn create_control_plane(
     Ok(supervisor)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "example binary measures process startup time once in main"
+)]
 fn main() -> Result<(), GenericError> {
     let started = Instant::now();
     saluki_metadata::set_app_details(APP_DETAILS);

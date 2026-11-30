@@ -3,4 +3,7 @@ too-many-arguments-threshold = 8
 disallowed-methods = [
   { path = "std::str::from_utf8", reason = "Use simdutf8::basic::from_utf8 instead" },
   { path = "core::str::from_utf8", reason = "Use simdutf8::basic::from_utf8 instead" },
+  { path = "std::time::SystemTime::now", reason = "On hot paths where ~1s granularity suffices, use saluki_common::time::get_coarse_unix_timestamp (or saluki_common::time::Timestamp::now for formatted timestamps). If exact wall-clock time is required, annotate with #[expect(clippy::disallowed_methods, reason = \"...\")]." },
+  { path = "std::time::Instant::now", reason = "On hot paths where ~1s granularity suffices, prefer saluki_common::time::get_coarse_unix_timestamp (wall-clock; use saturating_sub for elapsed math). If sub-second or strict monotonic timing is required, annotate with #[expect(clippy::disallowed_methods, reason = \"...\")]." },
+  { path = "std::time::Instant::elapsed", reason = "Calls Instant::now() on every invocation. On hot paths where ~1s granularity suffices, prefer saluki_common::time::get_coarse_unix_timestamp (wall-clock; use saturating_sub for elapsed math). If sub-second or strict monotonic timing is required, annotate with #[expect(clippy::disallowed_methods, reason = \"...\")]." },
 ]

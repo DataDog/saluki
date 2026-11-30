@@ -206,6 +206,10 @@ impl OtlpLogsRenderer {
 
     /// Counts a log that can't be rendered as dropped in `metrics`, and logs the failure at most once every
     /// [`RENDER_FAILURE_LOG_INTERVAL`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "error-path log rate limiter uses monotonic Instant for debounce interval"
+    )]
     pub fn record_failure(&mut self, error: GenericError, metrics: &Metrics) {
         metrics.logs_dropped_render_failure().increment(1);
         self.failures_since_logged += 1;

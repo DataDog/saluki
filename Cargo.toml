@@ -323,6 +323,7 @@ new_without_default = "allow"
 uninlined_format_args = "allow"
 map_entry = "allow"
 mutable_key_type = "allow"
+allow_attributes_without_reason = "warn"
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(system_allocator)'] }

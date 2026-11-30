@@ -54,6 +54,10 @@ const APP_DETAILS: AppDetails = saluki_metadata::declare_app_details!(
     identifier = "adp",
 );
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "one-time startup timestamp used to report topology readiness latency in milliseconds"
+)]
 fn main() -> Result<(), GenericError> {
     let started = Instant::now();
 

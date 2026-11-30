@@ -99,13 +99,13 @@ macro_rules! pooled {
 
             impl $name {
                 /// Gets a reference to the inner data.
-                #[allow(dead_code)]
+                #[allow(dead_code, reason = "macro-generated accessors may not all be called by every poolable type")]
                 pub fn data(&self) -> &[<$name Inner>] {
                     &self.data
                 }
 
                 /// Gets a mutable reference to the inner data.
-                #[allow(dead_code)]
+                #[allow(dead_code, reason = "macro-generated accessors may not all be called by every poolable type")]
                 pub fn data_mut(&mut self) -> &mut [<$name Inner>] {
                     &mut self.data
                 }
@@ -270,7 +270,7 @@ where
 }
 
 /// Creates an poolable object (of type `T`) when `T::Data` implements `Default`.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "test helper for creating pooled objects via Default")]
 pub fn get_pooled_object_via_default<T>() -> T
 where
     T: Poolable + Send + Sync + 'static,
@@ -280,7 +280,7 @@ where
 }
 
 /// Creates an poolable object (of type `T`) when `T::Data` implements `Default`.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "test helper for creating pooled objects via a builder closure")]
 pub fn get_pooled_object_via_builder<F, T>(f: F) -> T
 where
     F: FnOnce() -> T::Data,
