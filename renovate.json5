@@ -134,6 +134,18 @@
         "**cargo-auditable** — Also update `$CargoAuditableVersion` and `$CargoAuditableSha256` in `ci/tooling/windows-build-adp.ps1`.",
       ],
     },
+    // cargo-machete 0.10 calls `Path::is_empty`, which is unstable in the
+    // pinned Rust toolchain, so it doesn't compile. Remove this rule when the
+    // toolchain in `rust-toolchain.toml` has a stable `Path::is_empty`.
+    {
+      matchManagers: [
+        "custom.regex",
+      ],
+      matchPackageNames: [
+        "cargo-machete",
+      ],
+      allowedVersions: "<0.10",
+    },
     // A new version of a tool that the build CI image installs (`make
     // cargo-preinstall`) is built from source in each CI job until the image
     // is regenerated.

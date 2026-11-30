@@ -75,7 +75,7 @@ export CARGO_TOOL_VERSION_cargo-xwin ?= 0.24.1
 export CARGO_TOOL_VERSION_cargo-autoinherit ?= 0.1.6
 export CARGO_TOOL_VERSION_cargo-sort ?= 1.0.9
 export CARGO_TOOL_VERSION_dummyhttp ?= 1.1.3
-export CARGO_TOOL_VERSION_cargo-machete ?= 0.10.1
+export CARGO_TOOL_VERSION_cargo-machete ?= 0.9.2
 export CARGO_TOOL_VERSION_rustfilt ?= 0.2.2
 export CARGO_TOOL_VERSION_cargo-auditable ?= 0.7.7
 # renovate: datasource=github-releases depName=DataDog/ddprof
