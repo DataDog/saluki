@@ -150,8 +150,8 @@ pub struct DatadogTraceConfiguration {
 
     /// Workload provider used to look up container tags, if any.
     ///
-    /// The tags of a trace's container join the container tags that the trace carries. When a trace carries no
-    /// application version, the `version` tag of its container fills it in. Without a provider, a trace keeps the
+    /// The tags of a trace's container fill in the container tags of a trace that carries none. When a trace carries
+    /// no application version, the `version` tag of its container fills it in. Without a provider, a trace keeps the
     /// container tags that it carries.
     pub workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
 
@@ -159,7 +159,8 @@ pub struct DatadogTraceConfiguration {
     ///
     /// Without a buffer, the encoder looks a container up once and never waits for its tags. With a buffer, the
     /// encoder holds the traces of a container that has no `kube_` tag yet. It sends them when the container has one,
-    /// or after 12 seconds. The buffer has no effect without a workload provider.
+    /// or after 12 seconds, and the container's tags replace the container tags that a trace carries. The buffer has
+    /// no effect without a workload provider.
     ///
     /// The stats transform shares this buffer and its cap. This encoder declares the cap in its memory bounds, which
     /// bounds the pending bytes of both components.
@@ -231,6 +232,7 @@ impl EncoderBuilder for DatadogTraceConfiguration {
             telemetry,
             payload_telemetry,
             tag_resolver,
+            replaces_container_tags: self.workload_provider.is_some() && self.container_tags_buffer.is_some(),
             flush_timeout,
         }))
     }
@@ -262,6 +264,7 @@ pub struct DatadogTrace {
     telemetry: ComponentTelemetry,
     payload_telemetry: TracePayloadTelemetry,
     tag_resolver: Box<dyn ContainerTagsResolver<Trace>>,
+    replaces_container_tags: bool,
     flush_timeout: Duration,
 }
 
@@ -337,6 +340,7 @@ impl Encoder for DatadogTrace {
             telemetry,
             payload_telemetry,
             mut tag_resolver,
+            replaces_container_tags,
             flush_timeout,
         } = *self;
 
@@ -381,7 +385,7 @@ impl Encoder for DatadogTrace {
                 },
                 _ = retry_ticker.tick() => {
                     tag_resolver.tick(Instant::now().into_std(), &mut released);
-                    let traces = resolved_traces(&mut released, Vec::new());
+                    let traces = resolved_traces(&mut released, Vec::new(), replaces_container_tags);
                     send_traces(&events_tx, traces, &mut payloads_rx, |payload| dispatch_payload(&context, payload)).await?;
                 },
                 maybe_event_buffer = context.events().next() => match maybe_event_buffer {
@@ -402,7 +406,7 @@ impl Encoder for DatadogTrace {
                             // The first retry comes one interval after the trace started to wait.
                             retry_ticker.reset();
                         }
-                        let traces = resolved_traces(&mut released, ready);
+                        let traces = resolved_traces(&mut released, ready, replaces_container_tags);
                         send_traces(&events_tx, traces, &mut payloads_rx, |payload| dispatch_payload(&context, payload)).await?;
                     }
                     None => break,
@@ -412,7 +416,7 @@ impl Encoder for DatadogTrace {
 
         // The input is closed, so no trace waits any longer. Send the held traces with the tags known now.
         tag_resolver.flush_all(&mut released);
-        let traces = resolved_traces(&mut released, Vec::new());
+        let traces = resolved_traces(&mut released, Vec::new(), replaces_container_tags);
         send_traces(&events_tx, traces, &mut payloads_rx, |payload| {
             dispatch_payload(&context, payload)
         })
@@ -470,19 +474,20 @@ where
 }
 
 /// Appends the released traces to `ready`, with the tags of their containers added.
-fn resolved_traces(released: &mut Vec<Released<Trace>>, mut ready: Vec<Trace>) -> Vec<Trace> {
+fn resolved_traces(released: &mut Vec<Released<Trace>>, mut ready: Vec<Trace>, replace: bool) -> Vec<Trace> {
     ready.extend(released.drain(..).map(|Released { mut item, resolution }| {
-        add_resolved_container_tags(&mut item, &resolution);
+        apply_resolved_container_tags(&mut item, &resolution, replace);
         item
     }));
     ready
 }
 
-/// Adds the tags that the workload provider knows to the container tags of a trace.
+/// Applies the tags that the workload provider knows to the container tags of a trace.
 ///
-/// The container tags that the trace carries stay. The provider's tags join them, and the trace keeps the merged tags
-/// as its resolved container tags.
-fn add_resolved_container_tags(trace: &mut Trace, resolution: &Resolution) {
+/// With `replace`, the provider's tags replace the container tags that the trace carries. Without it, the provider's
+/// tags apply only to a trace that carries none. A failed lookup, or a container that has no tags, leaves the trace
+/// alone.
+fn apply_resolved_container_tags(trace: &mut Trace, resolution: &Resolution, replace: bool) {
     let Resolution::Tags(provider_tags) = resolution else {
         return;
     };
@@ -490,14 +495,21 @@ fn add_resolved_container_tags(trace: &mut Trace, resolution: &Resolution) {
         return;
     }
 
-    let mut tags = TagSet::default();
-    extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut tags);
-    tags.merge_shared(provider_tags);
-    let mut merged: Vec<MetaString> = tags.into_iter().map(|tag| MetaString::from(tag.as_str())).collect();
-    merged.sort_unstable();
-    // `merge_shared` doesn't remove a tag that both sources carry.
-    merged.dedup();
-    trace.payload.container_tags = Some(Arc::new(merged));
+    if !replace {
+        let mut carried = TagSet::default();
+        extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut carried);
+        if !carried.is_empty() {
+            return;
+        }
+    }
+
+    let mut tags: Vec<MetaString> = provider_tags
+        .into_iter()
+        .map(|tag| MetaString::from(tag.as_str()))
+        .collect();
+    tags.sort_unstable();
+    tags.dedup();
+    trace.payload.container_tags = Some(Arc::new(tags));
 }
 
 async fn run_request_builder(
@@ -2178,10 +2190,11 @@ mod tests {
             .collect()
     }
 
-    /// Adds the tags of a container that the workload provider knows to a trace, as the encoder does before it encodes.
-    fn with_provider_tags(mut trace: Trace, provider_tags: &[&str]) -> Trace {
+    /// Applies the tags of a container that the workload provider knows to a trace, as the encoder does before it
+    /// encodes. `replace` is `true` when the container tags buffer is on.
+    fn with_provider_tags(mut trace: Trace, provider_tags: &[&str], replace: bool) -> Trace {
         let tags: SharedTagSet = provider_tags.iter().copied().map(Tag::from).collect();
-        add_resolved_container_tags(&mut trace, &Resolution::Tags(tags));
+        apply_resolved_container_tags(&mut trace, &Resolution::Tags(tags), replace);
         trace
     }
 
@@ -2210,18 +2223,18 @@ mod tests {
         let mut trace = make_trace(TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from("cid-1");
         assert_eq!(
-            encode(&with_provider_tags(trace.clone(), &container_tags)),
+            encode(&with_provider_tags(trace.clone(), &container_tags, false)),
             "container-v"
         );
 
         // The payload's own version wins.
         trace.payload.app_version = MetaString::from("payload-v");
-        assert_eq!(encode(&with_provider_tags(trace, &container_tags)), "payload-v");
+        assert_eq!(encode(&with_provider_tags(trace, &container_tags, false)), "payload-v");
 
         // A container the provider doesn't know supplies nothing.
         let mut trace = make_trace(TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from("cid-unknown");
-        add_resolved_container_tags(&mut trace, &Resolution::Failed);
+        apply_resolved_container_tags(&mut trace, &Resolution::Failed, false);
         assert_eq!(encode(&trace), "");
 
         // Neither does a payload without a container ID.
@@ -2257,7 +2270,7 @@ mod tests {
         trace.payload.container_id = MetaString::from("cid-1");
         assert_eq!(encoded_container_tags(&trace), None);
 
-        let trace = with_provider_tags(trace, &["kube_namespace:default", "version:container-v"]);
+        let trace = with_provider_tags(trace, &["kube_namespace:default", "version:container-v"], false);
 
         assert_eq!(
             encoded_container_tags(&trace).as_deref(),
@@ -2265,38 +2278,54 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_container_tags_of_the_workload_provider_join_the_tags_the_trace_carries() {
+    fn trace_carrying_team_tag(team: &str) -> Trace {
         let mut trace = make_trace(TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from("cid-1");
         trace.attributes = Arc::new(FastHashMap::from_iter([(
             MetaString::from("datadog.container.tag.team"),
-            AttributeValue::String(MetaString::from("core")),
+            AttributeValue::String(MetaString::from(team)),
         )]));
+        trace
+    }
 
-        // The same tag from both sources appears once, and the tags come out sorted.
-        let trace = with_provider_tags(trace, &["team:core", "kube_namespace:default"]);
+    #[test]
+    fn without_the_buffer_the_tags_a_trace_carries_win_over_the_workload_provider() {
+        let trace = with_provider_tags(
+            trace_carrying_team_tag("old"),
+            &["team:new", "kube_namespace:default"],
+            false,
+        );
 
+        assert_eq!(trace.payload.container_tags, None);
+        assert_eq!(encoded_container_tags(&trace).as_deref(), Some("team:old"));
+    }
+
+    #[test]
+    fn with_the_buffer_the_tags_of_the_workload_provider_replace_the_tags_a_trace_carries() {
+        let trace = with_provider_tags(
+            trace_carrying_team_tag("old"),
+            &["team:new", "kube_namespace:default"],
+            true,
+        );
+
+        // The provider's tags come out sorted, and nothing of the trace's own tags remains.
         assert_eq!(
             encoded_container_tags(&trace).as_deref(),
-            Some("kube_namespace:default,team:core")
+            Some("kube_namespace:default,team:new")
         );
     }
 
     #[test]
     fn a_failed_lookup_and_a_container_without_tags_leave_the_container_tags_alone() {
-        let mut trace = make_trace(TraceIngestInfo::Datadog);
-        trace.payload.container_id = MetaString::from("cid-1");
-        trace.attributes = Arc::new(FastHashMap::from_iter([(
-            MetaString::from("datadog.container.tag.team"),
-            AttributeValue::String(MetaString::from("core")),
-        )]));
+        let trace = trace_carrying_team_tag("core");
 
-        for resolution in [Resolution::Failed, Resolution::Tags(SharedTagSet::default())] {
-            let mut resolved = trace.clone();
-            add_resolved_container_tags(&mut resolved, &resolution);
-            assert_eq!(resolved.payload.container_tags, None);
-            assert_eq!(encoded_container_tags(&resolved).as_deref(), Some("team:core"));
+        for replace in [false, true] {
+            for resolution in [Resolution::Failed, Resolution::Tags(SharedTagSet::default())] {
+                let mut resolved = trace.clone();
+                apply_resolved_container_tags(&mut resolved, &resolution, replace);
+                assert_eq!(resolved.payload.container_tags, None);
+                assert_eq!(encoded_container_tags(&resolved).as_deref(), Some("team:core"));
+            }
         }
     }
 

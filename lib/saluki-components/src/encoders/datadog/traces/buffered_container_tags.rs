@@ -112,6 +112,38 @@ async fn without_a_buffer_the_encoder_does_not_wait_for_an_unknown_container() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_buffer_replaces_the_container_tags_a_trace_carries_and_no_buffer_keeps_them() {
+    let provider = Arc::new(ScriptedProvider::default());
+    provider.set_tags(CONTAINER_ID, &["kube_namespace:prod", "team:new"]);
+
+    for (buffered, expected) in [(true, "kube_namespace:prod,team:new"), (false, "team:old")] {
+        let (control, mut payloads) = start_encoder(&provider, buffered).await;
+        let mut event = trace(1, CONTAINER_ID);
+        let Event::Trace(carrying) = &mut event else {
+            unreachable!()
+        };
+        carrying.attributes = Arc::new(
+            [(
+                MetaString::from_static("datadog.container.tag.team"),
+                AttributeValue::String(MetaString::from_static("old")),
+            )]
+            .into_iter()
+            .collect(),
+        );
+
+        control.send_event(event).await;
+        let payload = payloads.next().await.expect("the encoder should send a payload");
+
+        assert_eq!(
+            vec![Some(expected.to_string())],
+            container_tags(payload).await,
+            "buffered: {buffered}"
+        );
+        control.shutdown().await.expect("encoder should stop cleanly");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_large_attribute_exceeding_the_byte_cap_does_not_wait() {
     // A large byte attribute must count against the cap, even though its inline representation is small (#2396).
     let provider = Arc::new(ScriptedProvider::default());
