@@ -1,7 +1,7 @@
 //! Benchmarks for the v0.4 trace decoder.
 //!
 //! The payloads mimic a web service's traces: a server span with a few children per chunk, each with the tags a
-//! tracer typically sets. Services, names, envs and tag keys repeat across spans, as they do in real payloads.
+//! tracer typically sets. Services, names, environments and tag keys repeat across spans, as in real payloads.
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use rmp::encode;
