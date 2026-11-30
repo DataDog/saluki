@@ -3,6 +3,9 @@
 //! A metric context is a metric name plus its normalized tag set, with the host as a `host:` tag. Each poll
 //! normalizes what the intake's `dump` holds per metric context and type, so a value split across flushes is compared
 //! as its total. The step passes once one metric context meets every criterion by itself; contexts are never combined.
+//!
+//! A dump that does not decode makes the step error at once, because a later dump holds the same data. A dump that does
+//! not arrive does not: the step tries again until `timeout`.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -98,12 +101,11 @@ impl Step for IntakeHasMetric {
             let mut failed;
             loop {
                 let limit = PROBE_TIMEOUT.min(cx.deadline.saturating_duration_since(Instant::now()));
-                let dumped = handle.op(DUMP, json!(["metrics"]), limit).await.and_then(|dump| {
-                    serde_json::from_value::<CollectedData>(dump)
-                        .map_err(|e| HandleError::Harness(format!("the dump of '{}' does not decode: {}", self.on, e)))
-                });
-                match dumped {
-                    Ok(collected) => {
+                match handle.op(DUMP, json!(["metrics"]), limit).await {
+                    Ok(dump) => {
+                        let collected = serde_json::from_value::<CollectedData>(dump).map_err(|e| {
+                            HandleError::Harness(format!("the dump of '{}' does not decode: {}", self.on, e))
+                        })?;
                         let (metrics, failures) = NormalizedMetrics::from_stele_metrics(collected.metrics());
                         if self.criteria.is_met_by(&metrics) {
                             let message =
@@ -252,5 +254,35 @@ mod tests {
         let report = run(&IntakeHasMetricFactory, FIELDS, &unreachable, &observation()).await;
         assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
         assert!(report.message.contains("Docker refused the exec"), "{}", report.message);
+    }
+
+    /// A dump that has the metrics `items`.
+    fn dump_of(items: serde_json::Value) -> Scripted {
+        Scripted {
+            files: [(DUMP_FILE, Ok(json!({"metrics": items}).to_string().into_bytes()))].into(),
+            ..Scripted::default()
+        }
+    }
+
+    /// Runs the step of `fields` against `dump`, and returns its report and how long the step took.
+    async fn timed(fields: &str, dump: &Scripted) -> (StepReport, Duration) {
+        let started = Instant::now();
+        let report = run(&IntakeHasMetricFactory, fields, dump, &observation()).await;
+        (report, started.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dump_that_does_not_decode_errors_at_once() {
+        let malformed =
+            dump_of(json!([{"context": {"name": "app.count", "tags": []}, "values": [[1, {"mtype": "Nope"}]]}]));
+        let (report, elapsed) = timed(FIELDS, &malformed).await;
+
+        assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
+        assert!(
+            report.message.contains("the dump of 'app' does not decode"),
+            "{}",
+            report.message
+        );
+        assert!(elapsed < POLL_INTERVAL, "{:?}", elapsed);
     }
 }
