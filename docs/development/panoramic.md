@@ -582,11 +582,11 @@ every point. A delivery of any class satisfies it.
 
 `compare` reads non-finite values too: NaN matches NaN, and an infinity matches the infinity of the same sign. Neither
 matches a finite value. A case that pins a non-finite value that the Agent sends and ADP drops differs by design, so it
-has no `compare` step. Each side is asserted against the numbers that the fixture produces instead. Only the steps on
-the Agent set `points`. The steps on ADP don't, except the absences of a series that also has finite points. For a
-series `app.overflow` that has a point that overflows to infinity and a finite point of 5e307, these steps pin the
-Agent's point of positive infinity, the finite point of the same series on both sides, and the absence of any non-finite
-point at ADP:
+has no `compare` step. Each side is asserted against the numbers that the fixture produces instead.
+`test/correctness/cases/otlp-metrics-nonfinite` is an example. Only the steps on the Agent set `points`. The steps on
+ADP don't, except the absences of a series that also has finite points. For a series `app.overflow` that has a point
+that overflows to infinity and a finite point of 5e307, these steps pin the Agent's point of positive infinity, the
+finite point of the same series on both sides, and the absence of any non-finite point at ADP:
 
 ```yaml
 - step: intake_from
