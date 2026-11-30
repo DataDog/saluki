@@ -15,39 +15,40 @@
 use std::sync::Arc;
 
 use libdd_trace_model as model;
+use saluki_common::collections::FastHashSet;
 use stringtheory::MetaString;
 
 use super::{AttributeValue, SalukiValues, Span, SpanEvent, SpanLink, Trace};
 
-/// Returns `true` if a later entry of `entries` has the key of the entry at `index`.
-fn is_shadowed(entries: &[(MetaString, AttributeValue)], index: usize) -> bool {
-    let key = &entries[index].0;
-    entries[index + 1..].iter().any(|(later, _)| later == key)
+/// Returns, for each entry of `entries`, whether a later entry has the same key.
+///
+/// One pass from the end, so a long list with many distinct keys stays linear.
+fn shadowed(entries: &[(MetaString, AttributeValue)]) -> Vec<bool> {
+    let mut seen = FastHashSet::default();
+    let mut shadowed = vec![false; entries.len()];
+    for (index, (key, _)) in entries.iter().enumerate().rev() {
+        shadowed[index] = !seen.insert(key.as_ref());
+    }
+    shadowed
 }
 
 /// Removes the entries that a later entry with the same key shadows, and keeps the order of the others.
 fn remove_shadowed(entries: &mut Vec<(MetaString, AttributeValue)>) {
-    let mut index = 0;
-    while index < entries.len() {
-        if is_shadowed(entries, index) {
-            Vec::remove(entries, index);
-        } else {
-            index += 1;
-        }
-    }
+    let mut shadowed = shadowed(entries).into_iter();
+    entries.retain(|_| !shadowed.next().unwrap_or(false));
 }
 
 /// A key-value list in decoded order.
 ///
 /// A list can hold the same key more than once. The last entry for a key shadows the earlier ones, so lookups return
-/// it, and iteration skips the earlier ones. Lists are short, so the checks scan the list.
+/// it, and iteration skips the earlier ones.
 impl model::ValueMap<SalukiValues> for Vec<(MetaString, AttributeValue)> {
     fn get(&self, key: &str) -> Option<&AttributeValue> {
         self.as_slice().iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
     fn len(&self) -> usize {
-        (0..self.as_slice().len()).filter(|i| !is_shadowed(self, *i)).count()
+        shadowed(self).into_iter().filter(|shadowed| !shadowed).count()
     }
 
     fn iter<'a>(&'a self) -> impl Iterator<Item = (&'a str, &'a AttributeValue)>
@@ -56,9 +57,9 @@ impl model::ValueMap<SalukiValues> for Vec<(MetaString, AttributeValue)> {
     {
         self.as_slice()
             .iter()
-            .enumerate()
-            .filter(|(i, _)| !is_shadowed(self, *i))
-            .map(|(_, (k, v))| (k.as_ref(), v))
+            .zip(shadowed(self))
+            .filter(|(_, shadowed)| !shadowed)
+            .map(|((k, v), _)| (k.as_ref(), v))
     }
 }
 
