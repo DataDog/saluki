@@ -246,7 +246,11 @@ impl OtlpMetricsTranslator {
                     self.prev_pts
                         .diff(&count_dims, dp.start_time_unix_nano, dp.time_unix_nano, count_val);
 
-                if ok {
+                // A count that goes down is a reset and leaves no delta to report. The `as u64` cast would turn
+                // the negative delta into a zero, which the zero-count guard in `get_sketch_buckets` would take
+                // for a real count of zero. The Agent applies the same rule:
+                // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L103-L107
+                if ok && delta >= 0.0 {
                     hist_info.count = delta as u64;
                 } else {
                     hist_info.ok = false;
@@ -595,6 +599,11 @@ mod tests {
             .collect()
     }
 
+    /// The total of the counts of the bins of `sketch`.
+    fn bin_total(sketch: &DDSketch) -> u32 {
+        sketch.bins().iter().map(|bin| bin.count()).sum()
+    }
+
     fn three_bucket_point(
         buckets: [u64; 3], count: u64, sum: f64, start_seconds: u64, seconds: u64,
     ) -> OtlpHistogramDataPoint {
@@ -632,6 +641,29 @@ mod tests {
         assert_eq!(events.len(), 2, "expected the count and the sum of the second point");
         assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 0.0);
         assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 0.0);
+    }
+
+    #[test]
+    fn cumulative_histogram_reset_with_an_unknown_start_time_is_not_a_count_of_zero() {
+        let metrics = Metrics::for_tests();
+        let mut translator = translator_with_aggregations();
+
+        // Without a start time, the second point continues the first. Its count goes down from 100 to 3, which is a
+        // reset, and a bucket goes up from 0 to 3. The count delta is negative, not zero, so the guard must not fire.
+        let points = vec![
+            three_bucket_point([100, 0, 0], 100, 50.0, 0, 2),
+            three_bucket_point([0, 3, 0], 3, 20.0, 0, 3),
+        ];
+        let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
+
+        assert_eq!(events.len(), 1, "a reset has no count or sum, only the sketch");
+        let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
+        assert_eq!(
+            sketch.count(),
+            3,
+            "the count is the total of the positive bucket deltas"
+        );
+        assert_eq!(bin_total(sketch), 3);
     }
 
     #[test]
