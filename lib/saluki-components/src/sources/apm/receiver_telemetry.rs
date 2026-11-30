@@ -37,6 +37,12 @@ pub(super) const WINDOW: Duration = Duration::from_secs(10);
 /// keys. The trace-agent caps its map at 10,000 combinations, but over its lifetime rather than per window.
 pub(super) const MAX_TAG_KEYS: usize = 1_000;
 
+/// Cap on the serve times one histogram holds in one window.
+///
+/// A blocked trace output also holds back the window's report, while rejected requests keep recording serve times, so
+/// this bounds the window's memory. Serve times past the cap are left out of the window's aggregates.
+const MAX_SERVE_SAMPLES: usize = 10_000;
+
 const METRIC_TRACES_DROPPED: &str = "datadog.trace_agent.normalizer.traces_dropped";
 const METRIC_SERVE_TRACES_MS: &str = "datadog.trace_agent.receiver.serve_traces_ms";
 const METRIC_ERROR: &str = "datadog.trace_agent.receiver.error";
@@ -159,7 +165,9 @@ impl TagStats {
         } else {
             &mut self.serve_failed
         };
-        histogram.insert(elapsed.as_secs_f64() * 1_000.0, SampleRate::unsampled());
+        if histogram.samples().len() < MAX_SERVE_SAMPLES {
+            histogram.insert(elapsed.as_secs_f64() * 1_000.0, SampleRate::unsampled());
+        }
     }
 }
 
@@ -423,6 +431,16 @@ mod tests {
             assert_eq!(*values, MetricValues::rate(expected_value, SECOND), "{name}");
         }
         assert!(telemetry.take_window_events().is_empty(), "the window resets");
+    }
+
+    #[test]
+    fn serve_times_are_capped_per_window() {
+        let mut stats = TagStats::default();
+        for _ in 0..MAX_SERVE_SAMPLES + 10 {
+            stats.serve_time(Duration::from_millis(1), false);
+        }
+        assert_eq!(stats.serve_failed.samples().len(), MAX_SERVE_SAMPLES);
+        assert!(stats.serve_ok.samples().is_empty());
     }
 
     #[test]
