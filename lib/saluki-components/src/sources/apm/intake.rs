@@ -264,7 +264,7 @@ impl TraceIntake {
         let decoded = match decoded {
             Ok(decoded) => decoded,
             Err(error) => {
-                debug!(%error, "Cannot decode {version:?} traces payload.");
+                debug!(%error, ?version, "Cannot decode traces payload.");
                 // Short input is counted apart, and answered with its own message.
                 let (reason, message) = match error {
                     DecodeError::ShortBytes { .. } => (DropReason::MsgpShortBytes, MSGP_SHORT_BYTES_MESSAGE.into()),
