@@ -23,11 +23,11 @@
 //! ## Idle expiration
 //!
 //! Each slot stores the whole second, counted from the creation of the cache, of its last access. Accesses read the
-//! timestamp from [`get_coarse_unix_timestamp`], which caches the Unix second and updates it every 250 milliseconds.
-//! The epoch is a `u32` that saturates at `0` if the clock steps back and at `u32::MAX` after about 136 years. A sweep
-//! runs once each second and removes a slot when its epoch is older than the configured idle time. Because of the
-//! coarse clock lag, one-second resolution, and sweep interval, expiration can happen up to 250 milliseconds early or
-//! about two seconds late.
+//! timestamp from [`get_coarse_monotonic_seconds`], which caches monotonic uptime in whole seconds and updates it every
+//! 250 milliseconds. Because the clock is monotonic, wall-clock adjustments do not pause or trigger expiration. The
+//! epoch is a `u32` that saturates at `u32::MAX` after about 136 years. A sweep runs once each second and removes a
+//! slot when its epoch is older than the configured idle time. Because of the coarse clock lag, one-second resolution,
+//! and sweep interval, expiration can happen up to 250 milliseconds early or about two seconds late.
 //!
 //! ## Live-context reuse
 //!
@@ -113,7 +113,7 @@ use std::{
 };
 
 use hashbrown::HashTable;
-use saluki_common::{hash::NoopU64BuildHasher, sync::shutdown::ShutdownHandle, time::get_coarse_unix_timestamp};
+use saluki_common::{hash::NoopU64BuildHasher, sync::shutdown::ShutdownHandle, time::get_coarse_monotonic_seconds};
 use tokio::{pin, select, time::sleep};
 
 use super::{Context, ContextInner, ContextKey};
@@ -200,7 +200,7 @@ impl ContextCache {
         telemetry.weight_limit().set(limit as f64);
         let state = Arc::new(State {
             shards,
-            start_secs: get_coarse_unix_timestamp(),
+            start_secs: get_coarse_monotonic_seconds(),
             telemetry,
             telemetry_enabled,
         });
@@ -295,7 +295,7 @@ struct State {
     /// The shards. The length is a power of two between 1 and `MAX_SHARDS`.
     shards: Box<[AlignedShard]>,
 
-    /// The coarse Unix timestamp, in seconds, at cache creation. Access epochs count whole seconds from this time.
+    /// The coarse monotonic second at cache creation. Access epochs count whole seconds from this time.
     start_secs: u64,
 
     /// The cache metrics.
@@ -306,9 +306,9 @@ struct State {
 }
 
 impl State {
-    /// Returns the current coarse access epoch, in whole seconds since `State::start_secs`.
+    /// Returns the current coarse monotonic access epoch, in whole seconds since `State::start_secs`.
     fn current_epoch(&self) -> u32 {
-        epoch(get_coarse_unix_timestamp(), self.start_secs)
+        epoch(get_coarse_monotonic_seconds(), self.start_secs)
     }
 
     /// Expires idle contexts once each `SWEEP_INTERVAL` until shutdown.
@@ -372,9 +372,9 @@ impl State {
     }
 }
 
-/// Converts a Unix timestamp in seconds to an access epoch relative to `start_secs`.
+/// Converts a monotonic timestamp in seconds to an access epoch relative to `start_secs`.
 ///
-/// The epoch saturates at `0` if the system clock steps back, and at `u32::MAX` after about 136 years.
+/// The epoch saturates at `0` if `now_secs < start_secs`, and at `u32::MAX` after about 136 years.
 fn epoch(now_secs: u64, start_secs: u64) -> u32 {
     u32::try_from(now_secs.saturating_sub(start_secs)).unwrap_or(u32::MAX)
 }
