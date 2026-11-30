@@ -22,8 +22,6 @@ dogstatsd_workers_count: 1
 # The no-aggregation pipeline sends each timestamped sample as its own series, so a run makes hundreds of series
 # payloads in a few seconds. Gauges with the same timestamp resolve to the value the intake receives last, so every
 # payload must arrive, in order. If the intake falls behind, the Agent moves payloads beyond the default 100-slot queue
-# to its retry queue. The retry queue sends them out of order, and drops the oldest ones when it is full. Concurrent
-# requests can also arrive out of order. A larger queue and one request at a time keep every payload, in order, unless
-# a request fails and goes to the retry queue.
+# to its retry queue. The retry queue sends them out of order, and drops the oldest ones when it is full. A larger
+# queue holds the whole run, so payloads go to the retry queue only when a request fails.
 forwarder_high_prio_buffer_size: 4096
-forwarder_max_concurrent_requests: 1
