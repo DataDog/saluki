@@ -1,8 +1,8 @@
-//! Transcoding of generated v0.4 trace payloads into the other Datadog trace intake formats.
+//! Conversion of generated v0.4 trace payloads into the other Datadog trace intake formats.
 //!
 //! lading generates only v0.4 MessagePack (`[][]Span`) and v1.0 trace payloads. Tracing libraries also send v0.5
 //! (dictionary-encoded MessagePack), v0.7 (a MessagePack `TracerPayload`), JSON `[][]Span` (v0.2 to v0.4), and JSON
-//! `[]Span` (`/v0.1/spans` and `/spans`). Each of those carries the same spans as v0.4, so we transcode the generated
+//! `[]Span` (`/v0.1/spans` and `/spans`). Each of those carries the same spans as v0.4, so we convert the generated
 //! v0.4 payloads into them instead of generating them separately: every format then gets the same deterministic
 //! corpus.
 
@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 /// Span metric from which the trace-agent reads a v0.4 trace's sampling priority.
 const SAMPLING_PRIORITY_KEY: &str = "_sampling_priority_v1";
 
-/// Chunk priority meaning "no priority set", as the trace-agent's sampler marks it.
+/// Chunk priority that means no priority is set, as the trace-agent's sampler marks it.
 const PRIORITY_NONE: i32 = -128;
 
-/// Trace intake format to transcode generated v0.4 payloads into.
+/// Trace intake format to convert generated v0.4 payloads into.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 pub enum TraceEncoding {
     /// v0.5: `[dictionary, [][]Span]`, where each span is a 12-element array of dictionary references and values.
@@ -40,7 +40,7 @@ pub enum TraceEncoding {
 
 /// A v0.4 span, as lading generates it.
 ///
-/// Unknown fields are rejected so that transcoding fails loudly, rather than dropping data, if lading starts
+/// Unknown fields are rejected so that conversion fails loudly, rather than dropping data, if lading starts
 /// generating fields that aren't carried over (for example, `meta_struct`).
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -73,7 +73,7 @@ struct TraceChunk {
     spans: Vec<Span>,
 }
 
-/// Transcodes a v0.4 MessagePack payload into `encoding`.
+/// Converts a v0.4 MessagePack payload into `encoding`.
 ///
 /// An empty payload, which generators return when nothing fits, stays empty.
 ///
