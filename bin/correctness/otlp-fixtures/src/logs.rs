@@ -1001,18 +1001,33 @@ pub fn enrichment_fixture() -> Vec<u8> {
         ));
     }
 
-    // gap/tags-as-ddtags: custom tags merge into the `ddtags` that a record already has.
-    resources.push(resource_logs(
-        vec![kv("host.name", string("enrich-host"))],
-        vec![scope_logs(
-            no_scope(),
-            vec![record(
-                resources.len() as u64,
-                "enrich-record-ddtags",
-                vec![kv("ddtags", string("record:tag"))],
+    // gap/tags-as-ddtags: custom tags merge into the `ddtags` that a record already has. The Agent merges them into the
+    // first attribute named exactly `ddtags`, or adds one at the end, and its translator reads the last `ddtags`
+    // attribute in any case. So with a later `ddtags` attribute, the custom tags are lost.
+    let record_cases: Vec<(&str, Vec<KeyValue>)> = vec![
+        ("enrich-record-ddtags", vec![kv("ddtags", string("record:tag"))]),
+        (
+            "enrich-record-ddtags-twice",
+            vec![kv("ddtags", string("first:tag")), kv("ddtags", string("second:tag"))],
+        ),
+        (
+            "enrich-record-ddtags-other-case",
+            vec![kv("DDTAGS", string("upper:tag"))],
+        ),
+        (
+            "enrich-record-ddtags-then-other-case",
+            vec![kv("ddtags", string("exact:tag")), kv("DDTags", string("later:tag"))],
+        ),
+    ];
+    for (id, attributes) in record_cases {
+        resources.push(resource_logs(
+            vec![kv("host.name", string("enrich-host"))],
+            vec![scope_logs(
+                no_scope(),
+                vec![record(resources.len() as u64, id, attributes)],
             )],
-        )],
-    ));
+        ));
+    }
 
     ExportLogsServiceRequest {
         resource_logs: resources,
