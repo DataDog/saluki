@@ -136,7 +136,9 @@ impl DogStatsDOriginTagResolver {
         // - Local Data-based pod UID (extracted from `dd.internal.entity_id` tag)
         // - External Data-based container ID (derived from pod UID and container name in External Data)
         // - External Data-based pod UID (raw pod UID from External Data)
-        // The process ID can be known while UDS origin detection is disabled, as a traffic capture records it.
+        //
+        // A traffic capture records the sender's process ID even with UDS origin detection disabled, so the process
+        // entity is used only when UDS origin detection is enabled.
         let maybe_process_entity_id = process_entity_id.filter(|_| self.config.origin_detection_uds);
         let maybe_local_container_id = origin.local_data();
         let maybe_local_pod_uid = origin.pod_uid();
