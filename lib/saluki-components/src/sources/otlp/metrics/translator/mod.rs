@@ -1215,9 +1215,22 @@ mod tests {
     use saluki_core::components::ComponentContext;
     use saluki_metrics::test::TestRecorder;
 
-    fn test_translator_metrics(recorder: &TestRecorder) -> OtlpMetricsTranslatorMetrics {
+    pub(super) fn test_translator_metrics(recorder: &TestRecorder) -> OtlpMetricsTranslatorMetrics {
         let _ = recorder; // recorder is already set as the default local recorder by the caller
         OtlpMetricsTranslatorMetrics::from_component_context(&ComponentContext::test_source("otlp_test"))
+    }
+
+    /// The number of points that the translator of `test_translator_metrics` dropped with the reason
+    /// `histogram_conversion`.
+    pub(super) fn histogram_conversion_drops(recorder: &TestRecorder) -> u64 {
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("reason", "histogram_conversion"),
+        ];
+        recorder
+            .counter(("component_events_dropped_total", tags))
+            .unwrap_or_default()
     }
 
     /// Default tags attached to every metric registered via `ComponentContext::test_source("otlp_test")`.

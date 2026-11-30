@@ -345,8 +345,12 @@ mod tests {
         number_data_point::Value as OtlpNumberDataPointValue, NumberDataPoint as OtlpNumberDataPoint,
     };
     use saluki_core::data_model::{event::metric::MetricValues, tags::Tag};
+    use saluki_metrics::test::TestRecorder;
 
-    use super::super::tests::{distribution_sketch, metric_by_name, nanos_from_seconds, scalar_value};
+    use super::super::tests::{
+        distribution_sketch, histogram_conversion_drops, metric_by_name, nanos_from_seconds, scalar_value,
+        test_translator_metrics,
+    };
     use super::*;
     use crate::sources::otlp::Metrics;
 
@@ -505,8 +509,12 @@ mod tests {
 
     #[test]
     fn cumulative_histogram_emits_no_distribution_when_exact_count_is_zero_and_buckets_are_populated() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
         let metrics = Metrics::for_tests();
-        let mut translator = OtlpMetricsTranslator::for_tests();
+        let mut translator =
+            OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(&recorder));
         let dims = Dimensions {
             name: "metric.example".to_string(),
             ..Default::default()
@@ -555,7 +563,7 @@ mod tests {
         translator
             .get_sketch_buckets(
                 &context,
-                dims,
+                dims.clone(),
                 &point,
                 false,
                 &mut events,
@@ -572,6 +580,43 @@ mod tests {
             events.is_empty(),
             "the point has no observations by count and some by bucket"
         );
+        assert_eq!(
+            histogram_conversion_drops(&recorder),
+            1,
+            "the zero-count guard dropped the distribution"
+        );
+
+        // The count of the next point matches its bucket deltas of 3 and 2, so the deltas must build bins.
+        let next = OtlpHistogramDataPoint {
+            start_time_unix_nano: start_ts,
+            time_unix_nano: start_ts + nanos_from_seconds(3),
+            count: 5,
+            sum: Some(30.0),
+            bucket_counts: vec![3, 12],
+            explicit_bounds: vec![100.0],
+            ..Default::default()
+        };
+        translator
+            .get_sketch_buckets(
+                &context,
+                dims,
+                &next,
+                false,
+                &mut events,
+                HistogramInfo {
+                    ok: true,
+                    count: 5,
+                    sum: 30.0,
+                    ..Default::default()
+                },
+            )
+            .expect("translating cumulative bucket deltas should succeed");
+
+        assert_eq!(events.len(), 1);
+        let sketch = distribution_sketch(events[0].try_as_metric().expect("event should be a metric"));
+        assert_eq!(sketch.count(), 5);
+        assert_eq!(bin_total(sketch), 5);
+        assert_eq!(histogram_conversion_drops(&recorder), 1);
     }
 
     fn run_histogram(
@@ -618,16 +663,20 @@ mod tests {
         }
     }
 
-    fn translator_with_aggregations() -> OtlpMetricsTranslator {
-        let mut translator = OtlpMetricsTranslator::for_tests();
+    fn translator_with_aggregations(recorder: &TestRecorder) -> OtlpMetricsTranslator {
+        let mut translator =
+            OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(recorder));
         translator.config = translator.config.with_send_histogram_aggregations(true);
         translator
     }
 
     #[test]
     fn cumulative_histogram_emits_no_distribution_when_a_bucket_moves_and_the_count_does_not() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
         let metrics = Metrics::for_tests();
-        let mut translator = translator_with_aggregations();
+        let mut translator = translator_with_aggregations(&recorder);
 
         // Both points obey the count rule. A bucket goes down under one start time, so the count delta is 0 and the
         // bucket deltas are -1, 0 and 1.
@@ -641,12 +690,31 @@ mod tests {
         assert_eq!(events.len(), 2, "expected the count and the sum of the second point");
         assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 0.0);
         assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 0.0);
+        assert_eq!(
+            histogram_conversion_drops(&recorder),
+            1,
+            "the zero-count guard dropped the distribution"
+        );
+
+        // The next point has the count deltas of its buckets, 0, 1 and 2, so the deltas must build bins.
+        let next = three_bucket_point([4, 6, 3], 13, 130.0, 1, 4);
+        let events = run_histogram(&mut translator, "otlp.histogram", vec![next], false, &metrics);
+
+        assert_eq!(distribution_names(&events), vec!["otlp.histogram"]);
+        let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
+        assert_eq!(sketch.count(), 3);
+        assert_eq!(sketch.sum(), Some(30.0));
+        assert_eq!(bin_total(sketch), 3);
+        assert_eq!(histogram_conversion_drops(&recorder), 1);
     }
 
     #[test]
     fn cumulative_histogram_reset_with_an_unknown_start_time_is_not_a_count_of_zero() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
         let metrics = Metrics::for_tests();
-        let mut translator = translator_with_aggregations();
+        let mut translator = translator_with_aggregations(&recorder);
 
         // Without a start time, the second point continues the first. Its count goes down from 100 to 3, which is a
         // reset, and a bucket goes up from 0 to 3. The count delta is negative, not zero, so the guard must not fire.
@@ -656,6 +724,7 @@ mod tests {
         ];
         let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
 
+        assert_eq!(histogram_conversion_drops(&recorder), 0);
         assert_eq!(events.len(), 1, "a reset has no count or sum, only the sketch");
         let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
         assert_eq!(
@@ -668,8 +737,11 @@ mod tests {
 
     #[test]
     fn delta_histogram_emits_no_distribution_when_count_is_zero_and_buckets_are_populated() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
         let metrics = Metrics::for_tests();
-        let mut translator = translator_with_aggregations();
+        let mut translator = translator_with_aggregations(&recorder);
 
         let point = three_bucket_point([0, 10, 0], 0, 12.5, 1, 2);
         let events = run_histogram(&mut translator, "otlp.histogram", vec![point], true, &metrics);
@@ -678,12 +750,16 @@ mod tests {
         assert_eq!(events.len(), 2, "expected the count and the reported sum");
         assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 0.0);
         assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 12.5);
+        assert_eq!(histogram_conversion_drops(&recorder), 1);
     }
 
     #[test]
     fn valid_empty_delta_histogram_emits_no_distribution_and_the_same_aggregations() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
         let metrics = Metrics::for_tests();
-        let mut translator = translator_with_aggregations();
+        let mut translator = translator_with_aggregations(&recorder);
 
         let empty_with_buckets = three_bucket_point([0, 0, 0], 0, 0.0, 1, 2);
         let without_buckets = OtlpHistogramDataPoint {
@@ -704,12 +780,20 @@ mod tests {
         for name in ["otlp.histogram.count", "otlp.histogram.sum"] {
             assert_eq!(scalar_value(metric_by_name(&events, name)), 0.0);
         }
+        assert_eq!(
+            histogram_conversion_drops(&recorder),
+            0,
+            "a valid empty point is not a drop"
+        );
     }
 
     #[test]
     fn a_dropped_distribution_does_not_drop_a_valid_sibling_point() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
         let metrics = Metrics::for_tests();
-        let mut translator = translator_with_aggregations();
+        let mut translator = translator_with_aggregations(&recorder);
 
         let contradictory = three_bucket_point([0, 10, 0], 0, 12.5, 1, 2);
         let valid = three_bucket_point([1, 2, 3], 6, 300.0, 1, 3);
@@ -732,6 +816,7 @@ mod tests {
             .map(scalar_value)
             .collect();
         assert_eq!(counts, vec![0.0, 6.0]);
+        assert_eq!(histogram_conversion_drops(&recorder), 1);
     }
 
     #[test]
