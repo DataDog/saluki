@@ -51,7 +51,7 @@ fn captured_process_id_from_replay(process_id: u32) -> Option<u32> {
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct OriginEnrichmentConfiguration {
     /// Whether or not to enable UDS origin detection: the container of the process that sent a UDS packet, found from
-    /// the socket credentials, is an origin. The origin fields that the client sends are used either way.
+    /// the socket credentials, is an origin.
     pub origin_detection_uds: bool,
 
     /// Whether or not a client-provided entity ID should take precedence over automatically detected origin metadata.

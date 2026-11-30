@@ -184,8 +184,7 @@ impl Default for Listeners {
 /// Origin detection and tag cardinality.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct OriginDetection {
-    /// Whether the sender's UDS socket credentials are an origin to tag metrics with. ADP uses the origin fields that
-    /// the client sends whatever this value is. Defaults to `false`.
+    /// Whether the sender's UDS socket credentials are an origin to tag metrics with.
     pub detection: bool,
 
     /// Whether client-supplied origin information is honored.
