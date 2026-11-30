@@ -157,12 +157,6 @@ procedure:
               kinds: [missing]
               when: {name: [otlpprobe.tsamp.004.last, otlpprobe.tsamp.004.last_child, otlpprobe.tsamp.005.user]}
               reason: The Agent writes the decision maker `-4` of a user priority as a chunk tag. ADP writes none.
-            - gap: gap/otlp-prob-sr-removed
-              issue: 3464
-              paths: [span.metrics._dd.prob_sr]
-              kinds: [missing]
-              when: {name: [otlpprobe.tsamp.028.prob_sr]}
-              reason: ADP removes `_dd.prob_sr` from the root of a trace that the receiver keeps. The Agent keeps it.
             - gap: gap/otlp-string-span-sampling-mechanism
               issue: 3465
               paths: [spans]
