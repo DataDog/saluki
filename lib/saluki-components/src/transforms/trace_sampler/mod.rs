@@ -425,10 +425,17 @@ impl TraceSampler {
         Some((priority, dm))
     }
 
-    /// Retains only the analyzed-marker spans of a dropped trace and forwards it as events.
-    fn forward_analyzed_spans(&self, trace: &mut Trace, priority: i32) -> bool {
-        let retained = trace.retain_spans(|_, span| span.attributes.contains_key(KEY_ANALYZED_SPANS));
-        if retained > 0 {
+    /// Retains only the spans that the event processor chose in a dropped trace, and forwards it as events.
+    ///
+    /// The Agent forwards the spans that its event processor returns. It does not read `_dd.analyzed` from the spans,
+    /// so a span that a client marked is not an event.
+    fn forward_analyzed_spans(&self, trace: &mut Trace, priority: i32, event_span_indices: &[usize]) -> bool {
+        let events: Vec<_> = event_span_indices
+            .iter()
+            .filter_map(|&index| trace.spans().get(index).cloned())
+            .collect();
+        if !events.is_empty() {
+            trace.set_spans(events);
             trace.dropped_trace = true;
             trace.priority = Some(priority);
             true
@@ -795,7 +802,7 @@ impl TraceSampler {
         let modified = self.single_span_sampling(trace);
         if !modified {
             // Fall back to extracted events if no SSS spans
-            if self.forward_analyzed_spans(trace, priority) {
+            if self.forward_analyzed_spans(trace, priority, &events.sampled_span_indices) {
                 return true;
             }
         } else if events.sampled > 0 {
@@ -2712,6 +2719,88 @@ mod tests {
         let mut trace = create_test_trace(vec![create_test_span(1, 0)]);
         // No extractor nominates the span, so the trace is dropped without events.
         assert!(!sampler.process_trace(&mut trace));
+    }
+
+    /// A span that a client marked with `_dd.analyzed`, and that no event rule chose, is not an event. The Agent drops
+    /// a trace whose only candidate is such a span.
+    #[test]
+    fn client_analyzed_marker_does_not_forward_a_dropped_trace() {
+        let mut sampler = create_test_sampler();
+        sampler.sampling_rate = 0.0; // probabilistic drops everything
+        sampler.probabilistic_sampler_enabled = true;
+
+        let mut marked = create_test_span(1, 0);
+        marked
+            .attributes
+            .insert(MetaString::from_static(KEY_ANALYZED_SPANS), AttributeValue::Int(1));
+        let mut trace = create_test_trace(vec![marked]);
+
+        assert!(!sampler.process_trace(&mut trace));
+    }
+
+    /// A dropped trace forwards the spans that the event processor chose, and not a span that a client marked.
+    #[test]
+    fn dropped_trace_forwards_only_the_events_that_the_processor_chose() {
+        let rates = HashMap::from([("test-service".to_string(), 1.0)]);
+        let mut sampler = create_test_sampler();
+        sampler.sampling_rate = 0.0; // probabilistic drops everything
+        sampler.probabilistic_sampler_enabled = true;
+        sampler.event_processor = EventProcessor::for_tests(&HashMap::new(), &rates, f64::INFINITY);
+
+        let root = create_test_span(1, 0);
+        let mut marked_child = create_span_with_parent_and_service(2, 1, "other-service", &[]);
+        marked_child
+            .attributes
+            .insert(MetaString::from_static(KEY_ANALYZED_SPANS), AttributeValue::Int(1));
+        let mut trace = create_test_trace(vec![root, marked_child]);
+
+        assert!(sampler.process_trace(&mut trace));
+        let forwarded: Vec<u64> = trace.spans().iter().map(|span| span.span_id()).collect();
+        assert_eq!(
+            forwarded,
+            vec![1],
+            "only the span that the processor chose should be forwarded"
+        );
+        assert!(trace.dropped_trace);
+    }
+
+    /// A span that a client marked can share its ID with the span that the processor chose. Only the chosen span is
+    /// forwarded.
+    #[test]
+    fn dropped_trace_forwards_the_chosen_event_when_a_marked_span_shares_its_id() {
+        let rates = HashMap::from([("test-service".to_string(), 1.0)]);
+        let mut sampler = create_test_sampler();
+        sampler.sampling_rate = 0.0; // probabilistic drops everything
+        sampler.probabilistic_sampler_enabled = true;
+        sampler.event_processor = EventProcessor::for_tests(&HashMap::new(), &rates, f64::INFINITY);
+
+        let root = create_test_span(1, 0);
+        let mut marked_twin = create_span_with_parent_and_service(1, 1, "other-service", &[]);
+        marked_twin
+            .attributes
+            .insert(MetaString::from_static(KEY_ANALYZED_SPANS), AttributeValue::Int(1));
+        let mut trace = create_test_trace(vec![root, marked_twin]);
+
+        assert!(sampler.process_trace(&mut trace));
+        assert_eq!(trace.spans().len(), 1);
+        assert_eq!(trace.spans()[0].service(), "test-service");
+    }
+
+    /// A kept trace carries the `_dd.analyzed` that a client set, as the Agent sends the spans of a kept trace as they
+    /// are.
+    #[test]
+    fn kept_trace_keeps_the_client_analyzed_marker() {
+        let mut sampler = create_test_sampler(); // probabilistic keeps everything
+        let mut marked = create_test_span(1, 0);
+        marked
+            .attributes
+            .insert(MetaString::from_static(KEY_ANALYZED_SPANS), AttributeValue::Int(1));
+        let mut trace = create_test_trace(vec![marked, create_span_with_parent_and_service(2, 1, "child", &[])]);
+
+        assert!(sampler.process_trace(&mut trace));
+        assert!(!trace.dropped_trace);
+        assert_eq!(trace.spans().len(), 2);
+        assert!(trace.spans()[0].attributes.contains_key(KEY_ANALYZED_SPANS));
     }
 
     #[test]
