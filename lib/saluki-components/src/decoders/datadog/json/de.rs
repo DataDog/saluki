@@ -1,7 +1,7 @@
 //! Deserialization of a JSON `pb.Traces` value into the classic tracer payload model, as Go's `encoding/json` decodes
 //! it.
 //!
-//! The classic protos derive `serde`, but under their protobuf field names (`TraceID`, `SpanID`) and with `serde`'s
+//! The classic protobuf types derive `serde`, but under their field names (`TraceID`, `SpanID`) and with `serde`'s
 //! own semantics, which aren't Go's. So the values are decoded here with visitors that follow `encoding/json`
 //! (`decode.go`):
 //!

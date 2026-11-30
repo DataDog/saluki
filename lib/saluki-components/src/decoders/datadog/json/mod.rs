@@ -7,7 +7,7 @@
 //! 1. A [syntax pass](scan) over the first JSON value, which stops where `json.Decoder` stops: the body ending early is
 //!    [`DecodeError::UnexpectedEof`], as Go's `io.EOF` and `io.ErrUnexpectedEOF`, a syntax error wins over a type
 //!    error, and bytes after the first value are ignored.
-//! 2. [Deserialization](de) into the classic protos, as `encoding/json` decodes into `pb.Traces`.
+//! 2. [Deserialization](de) into the classic protobuf types, as `encoding/json` decodes into `pb.Traces`.
 //! 3. [Conversion](super::convert) into unified traces.
 //!
 //! [`decode_v04_any`] is the trace-agent's "do our best" branch for any other media type: JSON first, then MessagePack.

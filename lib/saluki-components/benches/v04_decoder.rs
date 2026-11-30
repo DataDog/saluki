@@ -1,7 +1,7 @@
 //! Benchmarks for the v0.4 trace decoders, MessagePack and JSON.
 //!
 //! The payloads mimic a web service's traces: a server span with a few children per chunk, each with the tags a
-//! tracer typically sets. Services, names, envs and tag keys repeat across spans, as they do in real payloads. Both
+//! tracer typically sets. Services, names, environments and tag keys repeat across spans, as in real payloads. Both
 //! formats carry the same spans.
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
