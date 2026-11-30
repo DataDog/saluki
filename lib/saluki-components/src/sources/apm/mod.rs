@@ -438,7 +438,9 @@ async fn dispatch_traces(
             .error_context("The traces output should exist.")?;
         for trace in traces {
             if let Err(error) = dispatcher.push(Event::Trace(trace)).await {
-                error!(%error, "Failed to dispatch trace event.");
+                // The output is gone, so the rest of the payload would fail the same way: log once per payload.
+                error!(%error, "Failed to dispatch trace events.");
+                break;
             }
         }
         if let Err(error) = dispatcher.flush().await {
@@ -1352,12 +1354,15 @@ mod tests {
 
         // Wait for the listener, then send payloads until they fill the output and the dispatcher's queue.
         let mut accepted = 0;
+        let mut listening = false;
         for _ in 0..50 {
             if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+                listening = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        assert!(listening, "the source should listen on port {port}");
         for _ in 0..3 {
             assert_eq!(send_v1_payload(port).await, "HTTP/1.1 200 OK");
             accepted += 1;
