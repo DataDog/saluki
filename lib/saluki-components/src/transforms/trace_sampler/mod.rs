@@ -571,10 +571,14 @@ impl TraceSampler {
         // needing it.
         let now = std::time::SystemTime::now();
         let user_priority = self.get_user_priority(trace, root_span_idx);
+        // The priority that the error sampler leaves on a trace that it keeps. The Agent does not change the
+        // priority of such a trace. A trace without a priority keeps the priority 1 that ADP gives it.
+        let mut rescue_priority = PRIORITY_AUTO_KEEP;
         // The Agent reads the priority -128 as no priority. A trace with it skips the manual drop and the
         // priority sampler, and goes to the sampler for traces without a priority.
         if let Some(priority) = user_priority.filter(|priority| *priority != PRIORITY_NONE) {
             sampler_name = telemetry::SamplerName::Priority;
+            rescue_priority = priority;
             if Self::trace_chunk_contains_probability_sampling(trace) {
                 // Traces already sampled probabilistically upstream count under the probabilistic
                 // sampler; the priority sampler still decides them.
@@ -607,6 +611,8 @@ impl TraceSampler {
             sampler_name = telemetry::SamplerName::Probabilistic;
             // some sampling happens upstream in the otlp receiver in the agent: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/api/otlp.go#L572
             let root_trace_id = trace.trace_id_low;
+            // The receiver gives a trace that its rate drops the priority 0.
+            rescue_priority = PRIORITY_AUTO_DROP;
             if sample_by_rate(root_trace_id, receiver_sampling_rate) {
                 if let Some(root_span) = trace.spans_mut().get_mut(root_span_idx) {
                     root_span.attributes.remove(PROB_RATE_KEY);
@@ -635,7 +641,7 @@ impl TraceSampler {
             sampler_name = telemetry::SamplerName::Error;
             let keep = self.error_sampler.sample_error(now, trace, root_span_idx);
             if keep {
-                return SamplerOutcome::new(true, PRIORITY_AUTO_KEEP, "", Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(true, rescue_priority, "", Some(root_span_idx), sampler_name, true);
             }
         }
 
@@ -2186,7 +2192,9 @@ mod tests {
         let (forwarded, trace) = process_receiver_dropped_otlp_error_trace(true);
         assert!(forwarded, "the error sampler should keep the error trace");
         assert!(!trace.dropped_trace);
-        assert_eq!(trace.priority, Some(PRIORITY_AUTO_KEEP));
+        // The Agent leaves the priority 0 that the receiver gave the trace.
+        assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(trace.decision_maker, None);
         assert!(
             trace.spans()[0].attributes.contains_key(score_sampler::ERRORS_RATE_KEY),
             "the error sampler should mark the root span"
@@ -2194,6 +2202,24 @@ mod tests {
 
         let (forwarded, _) = process_receiver_dropped_otlp_error_trace(false);
         assert!(!forwarded, "no sampler should keep the trace");
+    }
+
+    /// The error sampler keeps an error trace with the user priority 0, and the Agent leaves the priority 0 on it.
+    #[test]
+    fn error_sampler_leaves_the_user_priority_zero_on_a_kept_trace() {
+        let mut sampler = create_test_sampler();
+        sampler.probabilistic_sampler_enabled = false;
+
+        let mut trace = create_test_trace(vec![create_test_span(1, 1)]);
+        trace.priority = Some(PRIORITY_AUTO_DROP);
+
+        assert!(
+            sampler.process_trace(&mut trace),
+            "the error sampler should keep the error trace"
+        );
+        assert!(!trace.dropped_trace);
+        assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(trace.decision_maker, None);
     }
 
     /// With the probabilistic sampler on and a rate of 0, the error sampler is the only way to keep an error trace.
