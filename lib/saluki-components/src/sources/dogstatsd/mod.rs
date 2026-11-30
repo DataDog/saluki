@@ -660,7 +660,7 @@ impl DogStatsDConfiguration {
     }
 
     fn uds_origin_detection_unsupported_on_platform(&self, addresses: &[ListenAddress]) -> bool {
-        self.origin_enrichment.enabled
+        self.origin_enrichment.origin_detection_uds
             && cfg!(not(target_os = "linux"))
             && addresses
                 .iter()
@@ -820,7 +820,7 @@ impl SourceBuilder for DogStatsDConfiguration {
             context_resolvers,
             default_hostname: self.default_hostname.clone(),
             enable_payloads: self.enable_payloads,
-            origin_detection_enabled: self.origin_enrichment.enabled,
+            origin_detection_enabled: self.origin_enrichment.origin_detection_uds,
             stream_log_too_big: self.stream_log_too_big,
             disable_verbose_logs: self.disable_verbose_logs,
             additional_tags: self.additional_tags().into(),
