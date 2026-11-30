@@ -1,7 +1,7 @@
 //! Tests for the v0.7 decoder.
 //!
 //! The primary test is a table-driven run over `testdata/v07_cases.json`, whose expected values are what the
-//! trace-agent's receiver decodes from each body (see `test/trace-agent-oracle/`). The others bound what a decode
+//! trace-agent's receiver decodes from each body. The others bound what a decode
 //! allocates, and check that no input panics.
 
 use proptest::prelude::*;
