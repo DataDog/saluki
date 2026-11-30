@@ -1,11 +1,12 @@
 //! The format of a v0.x trace payload, read from its `Content-Type` as the trace-agent reads it.
 //!
 //! The trace-agent parses the media type with Go's `mime.ParseMediaType` (`mime/mediatype.go`), except that a value it
-//! can't parse, an absent one included, reads as `application/json`. Parsing lowercases the type, trims whitespace
-//! around it, and checks the parameters after it, so `Application/MsgPack ; charset=utf-8` is MessagePack while
-//! `application/msgpack; charset` (a parameter without a value) is JSON. Its quirks are kept on purpose:
+//! can't parse, an absent one included, reads as `application/json`. Parsing converts the type to lowercase, trims
+//! whitespace around it, and checks the parameters after it, so `Application/MsgPack ; charset=utf-8` is
+//! MessagePack while `application/msgpack; charset` (a parameter without a value) is JSON. Its quirks are kept
+//! on purpose:
 //!
-//! - Lowercasing is Unicode's, so `K` (U+212A, the Kelvin sign) reads as `k` and `İ` (U+0130) as `i`.
+//! - The lowercase conversion is Unicode's, so `K` (U+212A, the Kelvin sign) reads as `k` and `İ` (U+0130) as `i`.
 //! - Whitespace is Unicode's, so a no-break space around the type is trimmed.
 //! - A trailing `;` is allowed, and a parameter given twice is an error only if its values differ.
 

@@ -473,7 +473,7 @@ fn shared_meta(value: &str) -> MetaString {
 /// Returns the bytes of the strings every trace of a payload carries: its payload fields, with the container ID it
 /// will be given, and its receiver metadata.
 ///
-/// The fields are destructured exhaustively so that a new one has to be accounted for here.
+/// The fields are matched exhaustively so that a new one has to be accounted for here.
 fn per_trace_string_bytes(
     payload: &PayloadFields, container_id: Option<&MetaString>, receiver: &ReceiverMetadata,
 ) -> usize {

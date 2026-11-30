@@ -173,7 +173,7 @@ fn mp<E: ReadError>(context: &'static str) -> impl FnOnce(E) -> DecodeError {
     }
 }
 
-/// The trace-agent's error for a payload that ends where a string is expected: "Expected streaming string but EOF",
+/// The trace-agent's error for a payload that ends where a string is expected: `Expected streaming string but EOF`,
 /// a decoding error rather than short input.
 pub fn missing_streaming_string(context: &'static str) -> DecodeError {
     invalid(context, "expected a streaming string but found the end of the payload")
@@ -531,7 +531,7 @@ pub fn skip_nil(r: &mut &[u8]) {
     *r = &r[1..];
 }
 
-/// An integer as the trace-agent classifies it: signed (which includes positive fixints) or
+/// An integer as the trace-agent classifies it: signed (which includes positive fixint values) or
 /// unsigned (the `uint8` to `uint64` markers).
 enum WireInt {
     Signed(i64),
