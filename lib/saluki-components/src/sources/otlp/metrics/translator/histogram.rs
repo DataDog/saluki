@@ -595,7 +595,7 @@ mod tests {
             .collect()
     }
 
-    fn two_bucket_point(
+    fn three_bucket_point(
         buckets: [u64; 3], count: u64, sum: f64, start_seconds: u64, seconds: u64,
     ) -> OtlpHistogramDataPoint {
         OtlpHistogramDataPoint {
@@ -623,8 +623,8 @@ mod tests {
         // Both points obey the count rule. A bucket goes down under one start time, so the count delta is 0 and the
         // bucket deltas are -1, 0 and 1.
         let points = vec![
-            two_bucket_point([5, 5, 0], 10, 100.0, 1, 2),
-            two_bucket_point([4, 5, 1], 10, 100.0, 1, 3),
+            three_bucket_point([5, 5, 0], 10, 100.0, 1, 2),
+            three_bucket_point([4, 5, 1], 10, 100.0, 1, 3),
         ];
         let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
 
@@ -639,7 +639,7 @@ mod tests {
         let metrics = Metrics::for_tests();
         let mut translator = translator_with_aggregations();
 
-        let point = two_bucket_point([0, 10, 0], 0, 12.5, 1, 2);
+        let point = three_bucket_point([0, 10, 0], 0, 12.5, 1, 2);
         let events = run_histogram(&mut translator, "otlp.histogram", vec![point], true, &metrics);
 
         assert!(distribution_names(&events).is_empty());
@@ -653,11 +653,11 @@ mod tests {
         let metrics = Metrics::for_tests();
         let mut translator = translator_with_aggregations();
 
-        let empty_with_buckets = two_bucket_point([0, 0, 0], 0, 0.0, 1, 2);
+        let empty_with_buckets = three_bucket_point([0, 0, 0], 0, 0.0, 1, 2);
         let without_buckets = OtlpHistogramDataPoint {
             bucket_counts: vec![],
             explicit_bounds: vec![],
-            ..two_bucket_point([0, 0, 0], 0, 0.0, 1, 3)
+            ..three_bucket_point([0, 0, 0], 0, 0.0, 1, 3)
         };
         let events = run_histogram(
             &mut translator,
@@ -679,8 +679,8 @@ mod tests {
         let metrics = Metrics::for_tests();
         let mut translator = translator_with_aggregations();
 
-        let contradictory = two_bucket_point([0, 10, 0], 0, 12.5, 1, 2);
-        let valid = two_bucket_point([1, 2, 3], 6, 300.0, 1, 3);
+        let contradictory = three_bucket_point([0, 10, 0], 0, 12.5, 1, 2);
+        let valid = three_bucket_point([1, 2, 3], 6, 300.0, 1, 3);
         let events = run_histogram(
             &mut translator,
             "otlp.histogram",
