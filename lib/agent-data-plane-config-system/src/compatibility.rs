@@ -332,8 +332,8 @@ mod tests {
     }
 
     #[test]
-    fn an_undeclared_key_the_agent_still_reads_is_reported() {
-        // The Agent's schema doesn't declare `apm_config.api_key`, but the trace-agent uses it as the trace API key.
+    fn an_undeclared_key_is_reported() {
+        // No vendored schema declares `apm_config.api_key`, so the overlay can't classify it.
         let system = system_with(json!({ "apm_config": { "api_key": "another-key" } }));
 
         assert_eq!(

@@ -4,13 +4,12 @@ use serde_json::Value;
 
 use super::{ClassifierEntry, DefaultValue, Pipeline, PipelineAffinity, Severity, SupportLevel, CLASSIFIER_ENTRIES};
 
-/// Keys that the Datadog Agent reads but doesn't declare in its schema.
+/// Keys that the vendored schema doesn't declare.
 ///
 /// The overlay rejects a key that the vendored schema lacks, so the generated entries can't hold these keys. Each
 /// entry here is written by hand.
 static UNDECLARED_ENTRIES: &[ClassifierEntry] = &[ClassifierEntry {
-    // The trace-agent still uses this Agent 5 key as the API key of the trace endpoint, instead of `api_key`. ADP
-    // ignores it, so traces use `api_key`.
+    // ADP ignores this key and sends traces with `api_key`.
     yaml_path: "apm_config.api_key",
     support_level: SupportLevel::Incompatible(Severity::Medium),
     pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
@@ -114,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn an_undeclared_agent_key_is_classified_at_any_value() {
+    fn an_undeclared_key_is_classified_at_any_value() {
         let c = classifier();
         for value in [
             Value::String("another-key".into()),

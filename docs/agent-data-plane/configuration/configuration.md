@@ -278,18 +278,13 @@ Related ADP-specific tuning is exposed through context/tag-set resolver settings
 
 ### `apm_config.bucket_size_seconds`
 
-The core Agent uses `apm_config.bucket_size_seconds` as the duration of the buckets in its trace
-concentrator, and flushes stats at the same period. It defaults to 10 seconds.
-
-ADP always uses 10-second buckets and flushes every 10 seconds. Setting this key has no effect in ADP.
+ADP always uses 10-second stats buckets and flushes every 10 seconds. It has no equivalent setting,
+so `apm_config.bucket_size_seconds` has no effect.
 
 ### `apm_config.disable_rare_sampler`
 
-The core Agent deprecated `apm_config.disable_rare_sampler`. It reads the key only to log a warning,
-because the rare sampler is off by default.
-
-ADP ignores this key, and its rare sampler is also off by default. To turn the rare sampler on, set
-`apm_config.enable_rare_sampler`.
+ADP ignores `apm_config.disable_rare_sampler`, because the rare sampler is off by default. To turn the
+rare sampler on, set `apm_config.enable_rare_sampler`.
 
 ### `apm_config.max_sender_retries`
 
