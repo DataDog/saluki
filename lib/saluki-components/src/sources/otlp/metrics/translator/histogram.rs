@@ -332,9 +332,12 @@ impl OtlpMetricsTranslator {
 
 #[cfg(test)]
 mod tests {
+    use otlp_protos::opentelemetry::proto::metrics::v1::{
+        number_data_point::Value as OtlpNumberDataPointValue, NumberDataPoint as OtlpNumberDataPoint,
+    };
     use saluki_core::data_model::{event::metric::MetricValues, tags::Tag};
 
-    use super::super::tests::{distribution_sketch, nanos_from_seconds};
+    use super::super::tests::{distribution_sketch, metric_by_name, nanos_from_seconds, scalar_value};
     use super::*;
     use crate::sources::otlp::Metrics;
 
@@ -706,5 +709,179 @@ mod tests {
 
         let events = run_histogram(&mut translator, "otlp.histogram", vec![dp], false, &metrics);
         assert!(events.is_empty());
+    }
+
+    // The translator mirrors the Agent's: it checks neither the minimum nor the maximum of a histogram point before it
+    // emits them as the gauges `.min` and `.max`. The encoder drops the non-finite gauges, so none reaches the wire.
+    // This test pins the parity with the Agent. A translator-side fix is expected to change these assertions.
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L133-L151
+    #[test]
+    fn delta_histogram_emits_non_finite_extrema_next_to_finite_count_and_sum() {
+        for (min, max) in [(f64::INFINITY, f64::NEG_INFINITY), (f64::NAN, 2.0)] {
+            let metrics = Metrics::for_tests();
+            let mut translator = OtlpMetricsTranslator::for_tests();
+            translator.config = translator
+                .config
+                .with_histogram_mode(HistogramMode::NoBuckets)
+                .with_send_histogram_aggregations(true);
+
+            let dp = OtlpHistogramDataPoint {
+                count: 2,
+                sum: Some(3.0),
+                min: Some(min),
+                max: Some(max),
+                bucket_counts: vec![1, 1],
+                explicit_bounds: vec![1.5],
+                time_unix_nano: nanos_from_seconds(1),
+                ..Default::default()
+            };
+
+            let events = run_histogram(&mut translator, "otlp.histogram", vec![dp], true, &metrics);
+
+            assert_eq!(events.len(), 4, "expected count, sum, min and max");
+            assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 2.0);
+            assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 3.0);
+            let (min_out, max_out) = (
+                scalar_value(metric_by_name(&events, "otlp.histogram.min")),
+                scalar_value(metric_by_name(&events, "otlp.histogram.max")),
+            );
+            assert_eq!(min_out.to_bits(), min.to_bits());
+            assert_eq!(max_out.to_bits(), max.to_bits());
+            assert!(!min_out.is_finite(), "the minimum {min} is not finite");
+        }
+    }
+
+    // The translator mirrors the Agent's: it checks the sum of a cumulative histogram point and not the difference of two
+    // sums, so it emits an overflowing difference as +Inf. The cache keeps the value of the point that overflowed, so the
+    // next difference is finite. The encoder drops the +Inf point, so it does not reach the wire. This test pins the
+    // parity with the Agent. A translator-side fix is expected to change these assertions.
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L110-L121
+    #[test]
+    fn cumulative_histogram_sum_difference_that_overflows_emits_infinity_and_then_the_finite_recovery() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator
+            .config
+            .with_histogram_mode(HistogramMode::NoBuckets)
+            .with_send_histogram_aggregations(true);
+
+        // The values are finite, and the difference of the first two does not fit in an `f64`.
+        let points = [-1e308, 1e308, 1.5e308]
+            .into_iter()
+            .zip(1..)
+            .map(|(sum, number)| OtlpHistogramDataPoint {
+                count: number,
+                sum: Some(sum),
+                bucket_counts: vec![number],
+                start_time_unix_nano: nanos_from_seconds(1),
+                time_unix_nano: nanos_from_seconds(1 + number),
+                ..Default::default()
+            })
+            .collect();
+
+        let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
+
+        let scalars: Vec<(&str, f64)> = events
+            .iter()
+            .map(|event| {
+                let metric = event.try_as_metric().expect("event should be a metric");
+                (&**metric.context().name(), scalar_value(metric))
+            })
+            .collect();
+        // The first point reports nothing. The second reports a count of 1 and the overflowing sum, and the third
+        // reports a count of 1 and the finite difference.
+        assert_eq!(scalars.len(), 4, "{scalars:?}");
+        assert_eq!(scalars[0], ("otlp.histogram.count", 1.0));
+        assert_eq!(scalars[1], ("otlp.histogram.sum", f64::INFINITY));
+        assert_eq!(scalars[2], ("otlp.histogram.count", 1.0));
+        assert_eq!(scalars[3].0, "otlp.histogram.sum");
+        assert!((scalars[3].1 - 5e307).abs() < 1e293, "{}", scalars[3].1);
+    }
+
+    #[test]
+    fn delta_histogram_with_unsorted_bounds_emits_aggregations_and_one_sketch() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator.config.with_send_histogram_aggregations(true);
+
+        // The bounds 2 and 1 are not in order, but the bucket counts match them in number.
+        let dp = OtlpHistogramDataPoint {
+            count: 3,
+            sum: Some(4.0),
+            bucket_counts: vec![1, 1, 1],
+            explicit_bounds: vec![2.0, 1.0],
+            time_unix_nano: nanos_from_seconds(1),
+            ..Default::default()
+        };
+
+        let events = run_histogram(&mut translator, "otlp.histogram", vec![dp], true, &metrics);
+
+        assert_eq!(events.len(), 3, "expected count, sum and one sketch");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 3.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 4.0);
+        assert_eq!(
+            distribution_sketch(metric_by_name(&events, "otlp.histogram")).count(),
+            3
+        );
+    }
+
+    // The previous values of sums and the previous extrema of histograms are cached apart. A cumulative monotonic sum
+    // that has the name of a derived series of a cumulative histogram, `.min`, reports its own differences.
+    #[test]
+    fn a_sum_named_like_the_minimum_of_a_cumulative_histogram_keeps_its_own_differences() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator.config.with_send_histogram_aggregations(true);
+
+        let histogram_points = [(1, 1.0, 1.0, 1.0), (2, 3.0, 1.0, 2.0), (3, 6.0, 1.0, 3.0)]
+            .into_iter()
+            .zip(1..)
+            .map(|((count, sum, min, max), number)| OtlpHistogramDataPoint {
+                count,
+                sum: Some(sum),
+                min: Some(min),
+                max: Some(max),
+                bucket_counts: vec![count, 0],
+                explicit_bounds: vec![10.0],
+                start_time_unix_nano: nanos_from_seconds(1),
+                time_unix_nano: nanos_from_seconds(1 + number),
+                ..Default::default()
+            })
+            .collect();
+        let sum_points = [10.0, 20.0, 35.0]
+            .into_iter()
+            .zip(1..)
+            .map(|(value, number)| OtlpNumberDataPoint {
+                value: Some(OtlpNumberDataPointValue::AsDouble(value)),
+                start_time_unix_nano: nanos_from_seconds(1),
+                time_unix_nano: nanos_from_seconds(1 + number),
+                ..Default::default()
+            })
+            .collect();
+
+        let mut events = run_histogram(&mut translator, "collide", histogram_points, false, &metrics);
+        let context = TranslationContext {
+            resource_attributes: &[],
+            metrics: &metrics,
+        };
+        let dims = Dimensions {
+            name: "collide.min".to_string(),
+            ..Default::default()
+        };
+        events.extend(translator.map_number_monotonic_metrics(dims, sum_points, &context));
+
+        let total = |name: &str| -> f64 {
+            events
+                .iter()
+                .filter_map(|event| event.try_as_metric())
+                .filter(|metric| {
+                    &**metric.context().name() == name && !matches!(metric.values(), MetricValues::Distribution(_))
+                })
+                .map(scalar_value)
+                .sum()
+        };
+        assert_eq!(total("collide.count"), 2.0);
+        assert_eq!(total("collide.sum"), 5.0);
+        assert_eq!(total("collide.min"), 25.0);
     }
 }
