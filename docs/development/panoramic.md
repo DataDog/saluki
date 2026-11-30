@@ -81,6 +81,7 @@ target/release/panoramic plan test/integration/cases/adp-cmd-host --subject-os l
 | `-v` | Print the details of every step. |
 | `--log-level <level>` | The log level of panoramic and its libraries. The default is `info`. |
 | `--kind-cluster-name <name>`, `--no-delete-kind-cluster` | The kind cluster of the cases that run pods, and whether to keep it after the run. |
+| `--kind-setup-timeout <timeout>` | How long making the kind cluster and loading the images may take before the first case, written like a case `timeout`. The default is `30m`. |
 
 `PANORAMIC_SET` takes the `--set` entries as a comma-separated list. CI uses it to run the cases against the images a
 pipeline built. `NAME` is the reference exactly as the case or the participant type writes it. A name given twice is
@@ -262,7 +263,9 @@ connect to it.
 - a reference to something that does not exist, or whose value is not known in time;
 - a cycle in the order of creation or start;
 - a step that does not decode, or that names a participant, process, command, operation or endpoint that does not
-  exist on that OS.
+  exist on that OS;
+- a step that presumes what no earlier entry of the procedure shows, such as an `intake_from` absence of items that no
+  earlier step expects from a sender.
 
 Panoramic cannot check that a program exists in an image, that a script is correct, or that the software opens its
 listeners. Those fail at start, in `exec`, or at a readiness timeout, with the output attached.
@@ -320,46 +323,45 @@ container, the participant also collects the input capture of the baseline sende
 
 ## Steps
 
-A step is a map with a `step` key and the fields of the step. Every field is required unless the table says so.
-`on` names a participant. A duration has a unit: `500ms`, `30s`, `5m`. A step has a budget, which is its `timeout`,
-`duration` or `during`. A step that does not report within its budget and 10 seconds of slack is `errored`. The case
-timeout stops a step that is still running, and the step is `interrupted`. A step takes a reference only in its
-template fields: `pattern` of the two log steps, `path` of `file_contains`, and `command`, `args` and `env` of `exec`.
+A case's `procedure` tells panoramic what to do after the participants start. Each `step` names either an **action**
+that changes something or an **assertion** that checks a condition. The other fields are arguments to that step.
 
-| Step | Fields | What it checks or does |
-| --- | --- | --- |
-| `log_contains` | `on`, `process` (optional), `pattern`, `regex` (optional), `timeout` | A line of the process output holds the text. Without `process`, it searches every process and the container log. |
-| `log_not_contains` | `on`, `pattern`, `regex` (optional), `during` | Fails as soon as a line holds the text, whether the line is older than the step or arrives during `during`. Passes after `during` with no match. It searches every process and the container log. |
-| `process_stable_for` | `on`, `process` (optional), `duration` | The process, or every process, keeps running. |
-| `exits_with` | `on`, `process`, `code`, `timeout` | The process exits with the code. A death by signal has code 256. |
-| `port_listening` | `on`, `endpoint`, `timeout` | The endpoint accepts a connection. |
-| `http_check` | `on`, `endpoint`, `path`, `status`, `body` (optional), `insecure_skip_verify` (optional), `timeout` | A `GET` answers as expected. `status` is `{equal: n}` or `{not_equal: n}`, and `body` is `{equal: text}` or `{contains: text}`. It sends no client certificate, so it cannot reach the privileged routes of ADP. |
-| `file_contains` | `on`, `path`, `pattern`, `timeout` | A file in the participant holds the text. |
-| `config_key_equals` | `on`, `key`, `value`, `view`, `timeout` | A key of the ADP configuration has the value. `view` is `source` or `runtime`. |
-| `intake_has_metric` | `on`, `name`, `metric_type`, `value`, `tags`, `tags_match` (all optional), `timeout` | An intake holds a metric that meets every criterion. |
-| `compare` | `telemetry`, `comparison`, `baseline`, and options | The intake participants `comparison` and `baseline` hold the same telemetry. `telemetry` is `metrics`, `traces`, `logs`, `events` or `service_checks`. The options are `require_dogstatsd_forwarded_packets`, `otlp_direct_analysis_mode` and `additional_span_ignore_fields` (traces only), and `logs` (logs only). It has no budget of its own: it has the rest of the case timeout. |
-| `exec` | `on`, `command`, `args` (optional), `env` (optional), `output_contains` (optional), `timeout` | Action. Runs a command in a running participant. `command` is a list, or the name of a command of the participant. |
-| `send` | `on`, `endpoint`, `payload`, `repeat` (optional, default 1), `timeout` | Action. Writes the text of `payload` to an endpoint `repeat` times, one datagram or connection each. |
-| `config_set` | `on`, `key`, `value`, `timeout` | Action. Sets a key of the runtime configuration, with the text `value`. It retries until `timeout`. |
-| `dogstatsd_replay` | `on`, `endpoint`, `payloads`, `payload_interval` (optional), `capture_duration`, `stats_duration`, `expected_metrics`, `timeout` | Action. Sends payloads while a capture runs, then replays the capture until the statistics hold every expected metric. `stats_duration` is a whole number of seconds. |
+For example, `test/integration/cases/dogstatsd-intake-metric/config.yaml` waits for ADP's UDP listener to start,
+then runs these two steps:
 
-An `exec` that fails quotes the output of the command. A step needs the participants, processes, endpoints, commands
-or operations that it names, and the plan checks each for every OS. Three steps need an operation of `agent-adp`:
-`config_key_equals`, `config_set` and `dogstatsd_replay`. `intake_has_metric` and `compare` need the `dump` operation
-of `datadog-intake`.
+```yaml
+- step: send
+  on: adp
+  endpoint: dogstatsd_udp
+  payload: "integration.intake.counter:3|c|#source:integration-test"
+  repeat: 2
+  timeout: 10s
+- step: intake_has_metric
+  on: intake
+  name: integration.intake.counter
+  metric_type: rate
+  value: 0.6
+  tags: [source:integration-test]
+  timeout: 120s
+```
 
-**`intake_has_metric`.** Each poll normalizes the metrics in the intake per context and type: a context is the
-name and the tags, with the host as a `host:<value>` tag. Counts and rates are summed, sketches are merged, and a
-gauge takes its latest value, so a value split across flushes is compared as its total. Expect totals: a partial sum can match an
-early poll. Contexts are never combined, and one context must meet every criterion. `value` uses approximate float
-equality, and is an error with `metric_type: sketch`. `tags_match` is `subset`, the default, or `exact`. Both sides
-of the tags are sorted and deduplicated first. Under `exact`, `tags: []` means no tags and no host. `exact` does not
-show that no other context arrived. A failure lists the contexts with the expected name, or the other names when
-none has it.
+The action sends two counts of 3 to the participant named `adp`. ADP exports the total as a rate: 6 counts in
+10 seconds, or 0.6 per second. The assertion polls the `intake` participant's `dump` operation until it finds the
+matching series or its time runs out. Neither step needs to know how its participant runs.
 
-Steps run in order. A step that does not pass stops the procedure, and the steps after it are `not_run`. A
-`parallel` block runs its members together, and holds assertions only. A step reaches a participant through its
-operations and endpoints, so it does not depend on the participant type.
+Panoramic runs steps in order. A `parallel` block runs assertions together and waits for them all. It cannot contain
+actions or another block. If a step does not pass, panoramic leaves later procedure entries `not_run`.
+
+Give time limits a unit such as `30s`. Most steps take their budget from `timeout`, `duration` or `during`.
+The [`compare` step](#writing-a-comparison-case) uses the time left in the case. An unmet condition fails a step.
+If a step does not report within its budget plus 10 seconds, panoramic marks it `errored`.
+If the case timeout stops a running step, panoramic marks it `interrupted`.
+
+To find the available steps, start at `register` in `bin/correctness/panoramic/src/steps/mod.rs`.
+Each step's implementation defines its YAML fields, which fields accept [references](#references), and what it needs
+from its participants.
+When it plans the case, panoramic checks those fields and needs for every OS in `subject_os`. For example, it rejects
+the procedure above if `adp` has no `dogstatsd_udp` endpoint or `intake` offers no `dump` operation.
 
 ## Observation
 
@@ -471,15 +473,120 @@ An integration case runs `agent-adp` as the subject, and a `datadog-intake` when
 case from `test/integration/cases` that uses the same steps.
 
 - When ADP must stay up, end with a `parallel` block of `process_stable_for` and a `log_not_contains` on
-  `panic|PANIC` with `regex: true`, so a crash fails the case. When ADP must exit, use `exits_with`.
+  `panicked at|panic: |PANIC` with `regex: true`, so a crash fails the case. When ADP must exit, use `exits_with`.
 - Give each step a budget that covers the start of the Agent and ADP. The cases give a readiness step 30 to 60
   seconds, and an `intake_has_metric` 120 seconds to cover a flush.
 - Before a `send` to a UDP endpoint, wait for the listener's own startup log with `log_contains`. A probe cannot
   confirm a UDP listener, so `port_listening` is not a readiness gate for it.
 - Use `config_key_equals`, `config_set` or an `exec` of the `adp` command for the privileged API of ADP.
-  `http_check` cannot reach it.
+  `http_check` and `http_request` cannot reach it.
+- To check which intake each kind of telemetry reaches, give each destination its own `datadog-intake` and send one
+  fixture for each signal. The `intake` connection sets `DD_DD_URL` and `DD_APM_DD_URL`, and environment masks
+  `datadog.yaml`, so a case that sets other intake URLs in `datadog.yaml` does not use it. Give each connection a name
+  of your own, such as `main` or `extra`, and refer to its `url` from a template of `datadog.yaml`. See
+  [References](#references). Panoramic accepts a connection that a template refers to. `otlp-traces-endpoints` does
+  this.
+- When several API keys deliver to one intake, `intake_from` takes `api_keys`. It lists every key that may deliver
+  selected items, and a request with any other key, or with no key, fails the step. A map gives the exact number of
+  items of each key. A list expects at least one item of each key, and suits `trace_stats`, which takes no count. Give
+  every step that expects an item the keys of its intake, so that a key that the case does not name cannot deliver. The
+  reports, the kept files and the `Debug` form of the step never show the value of a key. The case file, the output of
+  `panoramic plan` and the `plan.json` of a failed case do show it, so use only synthetic keys.
+- To check that telemetry does not reach an intake, use `intake_from` with `count: 0` and an explicit `settle`. Let
+  `settle` cover the time that a wrong delivery needs to arrive. The plan rejects the step unless an earlier entry of
+  the procedure has a step that expects the same items from a sender, at any intake. Both steps need the same
+  `telemetry` and `select`, so an absence cannot pass because the payload went nowhere, or because of a typo in
+  `select`. A step in the same `parallel` entry does not count.
 - List only the OSes in `subject_os` where the case passes. On macOS and Windows, write a destination for each file.
   See [Files](#files).
+
+### Checking a metric at the intake
+
+In the [DogStatsD example](#steps), one metric series must match all the criteria. A series has a name, a set of tags
+(including `host:<value>` when present) and a type. On each poll, `intake_has_metric` sums counts and rates across
+flushes, merges sketches and takes the latest gauge value. Ask for the total: a partial sum can match an early poll.
+`value` uses approximate equality and is not valid for sketches.
+
+With the default `tags_match: subset`, the series can have more tags than the case names. Use `exact` to compare the
+full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an
+exact match does not rule out other series. A mismatch message shows the series with that name, or other names it found.
+
+### Checking the reply to an HTTP request
+
+`http_check` sends a `GET` until the reply has the status it wants. To check the reply to one exact request, use
+`http_request`. It sends the request once, and it does not retry, poll or follow a redirect. Wait for the endpoint
+with an earlier step, such as `log_contains` or `port_listening`. `http_request` is an action, so it cannot be in a
+`parallel` block. It cannot reach a Windows container, because the courier there sends only a `GET`. It cannot reach an
+endpoint with `tls: true`, because its client does not trust a test certificate.
+
+`test/integration/cases/otlp-rcv-http` is an example. It sends the same requests to the OTLP/HTTP receivers of ADP and
+the Agent, and each ADP step has a `known` entry for a difference that an issue tracks. Its request bodies are files
+in `bodies/`, which `make generate-correctness-fixtures` writes. See [Static fixtures](./testing.md#static-fixtures).
+
+This example sends an OTLP payload and checks for an empty protobuf reply:
+
+```yaml
+- step: http_request
+  on: adp
+  endpoint: otlp_http
+  request:
+    method: POST
+    path: /v1/metrics
+    headers: {Content-Type: application/x-protobuf, Accept-Encoding: gzip}
+    body: {file: bodies/metrics_protobuf.pb}
+  expect:
+    status: 200
+    headers: {content-type: application/x-protobuf, content-encoding: null}
+    body: {base64: CgA=}
+  known:
+    gap: gap/otlp-http-response-format
+    issue: 3482
+    reason: ADP answers a plain-text OK instead of an empty ExportMetricsServiceResponse.
+    expect:
+      headers: {content-type: "text/plain; charset=utf-8"}
+      body: {text: OK}
+  timeout: 10s
+```
+
+The `request` holds what the step sends:
+
+- `method` is any HTTP method. `path` starts with `/` and can hold a query. The step sends the path as written, so the
+  plan rejects a path that the URL parser would change. Examples are a `.` or `..` segment, a space, a `#`, and a
+  character that needs a percent escape. Write the escape in the path yourself.
+- `headers` are sent as written. Panoramic compares header names without regard to letter case, and a name given
+  twice is an error. The client adds no `Content-Type`, `Content-Encoding` or `Accept-Encoding` of its own. It sets
+  `Host`, `Content-Length` and `Accept: */*` itself, so a case cannot name `Host`, `Content-Length` or
+  `Transfer-Encoding`. A value cannot start or end with white space, because a peer trims it.
+- `body` holds exactly one of `text`, `base64` or `file`. A `file` is relative to the case directory, and panoramic
+  reads it when it plans the case. Without `body`, the body is empty.
+- `content_encoding: gzip` makes the step gzip the body and send `Content-Encoding: gzip`. A case that sets it cannot
+  name `Content-Encoding` in `headers`.
+
+The `expect` holds what the reply must meet:
+
+- `status` is the exact status, from 100 to 599. It is required.
+- `headers` gives the exact value of each header it names, or `null` for a header that the reply must not have. The
+  values of a repeated header are joined with `, `. A value cannot start or end with white space, because the client
+  trims it from the reply. The step ignores the headers that `expect` does not name.
+- `body` gives the exact bytes of the body, from `text`, `base64` or `file`. The step compares the body as it
+  arrives, and does not decompress it.
+- `body_contains` gives bytes that the body contains, from `text` or `base64`. It cannot be empty, because every body
+  meets an empty check. A case sets `body` or `body_contains`, not both.
+
+A `known` entry records the reply that ADP gives because of an open gap. It needs `gap`, in the form `gap/<name>`, the
+`issue` and a `reason`. Its `expect` replaces some parts of the step's `expect`: the status, a header that `expect`
+names, or the body check. The step keeps the other parts. It is an error for the entry to replace nothing, to replace
+a part with the same value, or to check a part that `expect` does not check.
+
+- **Known:** the reply meets `expect` with the replacements, and none of the replaced parts of `expect`. The step
+  passes, and its message names the gap and the issue.
+- **Stale:** the reply meets a replaced part of `expect`. The gap is fixed there, so the step fails. Remove that part
+  from the entry, or remove the entry.
+- **Unexpected:** the reply meets neither. The step fails, and lists each part of `expect` and of the entry that
+  the reply does not meet.
+
+A request that gets no reply in time fails, and a known entry does not cover it. Each message shows the method, the
+path, the status, the value of each header that `expect` names, and the first 200 bytes of the body.
 
 ## Writing a comparison case
 
@@ -500,3 +607,303 @@ A comparison case runs the Agent and ADP on the same load and compares what each
 
 The correctness cases have 8 or 12 minutes to run. A case with pods runs on kind: panoramic creates a missing
 cluster, with one node.
+
+### What each side must hold
+
+A comparison answers two questions:
+
+1. Did the fixture's output reach each intake? Two empty intakes can look equal. So can two intakes that hold only
+   unrelated telemetry. Set expectations from the fixture, not from what ADP sends today. If the case samples or
+   drops telemetry, choose output that should survive.
+2. Does ADP's output match the Agent's? For metrics and traces, `compare` still compares the sides when an expectation
+   fails. The failure lists unmet expectations by side first, then differences from the comparison. A
+   [known difference](#known-differences) cannot excuse an unmet expectation.
+
+`compare` does not see the encoding or the endpoint of a request. A side that falls back from V3 to V2 sends the same
+series and sketches, so `compare` passes it. A case about the encoding must assert the request path with `intake_from`
+and `path`, as `otlp-metrics-v3` and `dsd-plain-v3` do.
+
+For logs, `logs.min_count` sets the minimum number of records per intake. If you include a `metrics` section, set
+`min_series`, `series` or both, even if the step also declares a known difference:
+
+- `min_series`: the minimum number of series that each side is expected to hold after the filter that removes
+  internal telemetry.
+- `series`: a list of criteria. One series of each side must meet each criterion. A criterion has a `name`, and
+  optionally `tags`, `tags_match`, `metric_type` and `value`. See
+  [Checking a metric at the intake](#checking-a-metric-at-the-intake).
+
+For traces, set expectations under `traces`:
+
+- `min_traces` and `min_spans`: the minimum numbers of traces and spans that each side is expected to hold.
+- `max_traces` and `max_spans`: the maximum numbers of traces and spans that each side is expected to hold. Use them
+  when a sampler drops part of the fixture. If both sides keep every trace, the sides still match, but each side fails
+  its limit. A limit can't be below the minimum of the same name.
+  `test/correctness/cases/otlp-traces-sampling/config.yaml` sets each limit from the count of the side that keeps more.
+- `spans`: select spans by `service` and optionally by `name` (the operation name) or `resource`. Each entry needs
+  at least one of `name`, `resource` or `meta`. See [Check span tags at each intake](#check-span-tags-at-each-intake).
+  An entry can also check the trace chunk that holds each span. See
+  [Check the sampling decision of a span](#check-the-sampling-decision-of-a-span).
+- `absent`: spans that neither intake may hold. See [Check that both sides drop a span](#check-that-both-sides-drop-a-span).
+- `min_stats_groups`: the minimum number of APM stats groups that each side is expected to hold. A group is one
+  aggregation key.
+- `require_ssi`: whether each side must hold a span with Single Step Instrumentation metadata. It defaults to `true`.
+  The Agent and ADP add that metadata to the spans that they send, so the check shows that onboarding ran.
+
+```yaml
+- step: compare
+  telemetry: traces
+  comparison: intake-adp
+  baseline: intake-agent
+  traces:
+    min_traces: 4
+    min_spans: 12
+    spans:
+      - {service: api-gateway, name: opentelemetry.server.request}
+      - {service: product-db, resource: SELECT * FROM products}
+    min_stats_groups: 3
+```
+
+When comparing stats, set `min_stats_groups` if you set span or trace expectations or turn off `require_ssi`.
+This minimum counts the groups each intake holds. In spans-only mode (`otlp_direct_analysis_mode: true`), omit
+`min_stats_groups` and `require_ssi`.
+
+For example, `test/correctness/cases/otlp-traces-stats/config.yaml` requires at least 37 stats groups in each intake.
+Its `spans` entries also check that the named probe spans arrived. Neither check proves that a span counted toward
+the right group. The [group comparison](#why-one-span-can-produce-two-group-differences) tests that separately.
+
+#### Check span tags at each intake
+
+If ADP and the Agent both leave a password in a URL, their spans can match.
+`test/correctness/cases/otlp-traces-obfuscation/config.yaml` checks the scrubbed URL itself, not just whether the
+intakes agree:
+
+```yaml
+spans:
+  - service: probe-obf-url-full-userinfo
+    name: client.request
+    meta: {http.url: "https://example.com/obf/full?page=2"}
+```
+
+The service and operation name select the spans. Each intake must hold at least one, and **every** selected span
+must have that `http.url`. One clean span cannot hide a second span with the password. A failure names the intake
+and the entry, and shows which tags are missing or have a wrong value.
+
+A string in `meta` means exact equality. A map can set `equals`, `not_contains` or both. For example,
+`{not_contains: canary-7f3a}` rejects a tag that contains the fixture's secret. A missing tag fails this check too.
+
+#### Check the sampling decision of a span
+
+An intake receives each span in a trace chunk. The chunk has a sampling `priority`, a `dropped_trace` mark and tags. A
+sampler that keeps every trace on both sides sends equal spans, so a comparison cannot see it.
+`test/correctness/cases/otlp-traces-sampling/config.yaml` checks the decision for each probe span. A `spans` entry can
+set these fields of the chunk:
+
+```yaml
+spans:
+  - service: probe-sampling
+    name: otlpprobe.tsamp.002.keep
+    priority: 1
+    dropped_trace: false
+    meta: {_dd.p.dm: "-9"}
+    chunk_tags: {_dd.otlp_sr: "0.50"}
+```
+
+- `priority`: the sampling priority of the chunk, for example `1` for an automatic keep.
+- `dropped_trace`: whether the chunk is marked as dropped. A side still sends a dropped chunk when it holds the spans
+  of an analytics event, or when error tracking standalone mode forwards a trace without an error.
+- `chunk_tags`: the tags of the chunk, with the same values as `meta`: a string for an exact value, or a map of
+  `equals` and `not_contains`. A missing tag fails the entry.
+
+As for `meta`, every span that the entry selects must meet these fields. `side` applies to them too. An `absent` entry
+takes none of them.
+
+#### When only one side meets an expectation
+
+The same case sends a SQL statement with a literal. The Agent scrubs the `db.statement` tag; ADP keeps the literal.
+Here the case requires the scrubbed text on the Agent's intake:
+
+```yaml
+spans:
+  - side: baseline
+    service: probe-obf-sql-simple
+    meta: {db.statement: "SELECT id FROM obf_simple WHERE token = ? AND n = ?"}
+```
+
+`side` belongs to the expectation. Use `baseline` for the Agent, `comparison` for ADP, or omit it to require both.
+It does not excuse a difference between the intakes. A separate [known difference](#known-differences) covers
+`span.meta.db.statement` for the affected services. If ADP starts meeting the expectation too, the step fails and
+tells you to remove `side`. Both intakes must then keep sending the scrubbed value.
+
+If both sides leak the same value, there is no difference for a `known_differences` entry to match. For example,
+the case records the raw command both send under [issue #3451](https://github.com/DataDog/saluki/issues/3451).
+That expectation records the defect, not a successful scrub. When either side fixes it, the expectation must change.
+
+#### Check that both sides drop a span
+
+In `test/correctness/cases/otlp-traces-conversion/config.yaml`, the fixture sends a span with a zero trace ID.
+Neither intake should receive it. A valid control span from the same service must reach both intakes:
+
+```yaml
+spans:
+  - {service: probe-conv-zero, name: Internal, resource: otlpprobe.conv.zero.control}
+absent:
+  - {service: probe-conv-zero, resource: otlpprobe.conv.zero.trace_id}
+```
+
+`absent` selects by `service` and at least one of `name` or `resource`. If either intake has a matching span, the
+failure names that side. An `absent` entry takes neither `meta` nor `side`: there should be no span to inspect on
+*either* side. Its control must be a `spans` entry for the same service without `side`. Otherwise a fixture that
+sends nothing to one intake could look like a successful drop.
+
+### When the intakes hold different sets
+
+Suppose ADP drops a span and changes the resource on another. `compare` reports the missing span by service, name
+and resource. It still pairs the remaining spans by span ID and reports the changed resource. It also checks APM
+stats when enabled, and reports stale known differences. For metrics, it lists the series on one side only and
+compares the values of the series the intakes have in common.
+
+A split trace need not lose any spans. If ADP puts a span in a different trace, the span ID still pairs it with the
+Agent's span, but `trace_id` differs. Neither `additional_span_ignore_fields` nor a known difference can hide that
+field, even with a wildcard in the known difference path.
+
+## Known differences
+
+A correctness case compares the Agent's intake (`baseline`) with ADP's intake (`comparison`). A **gap** is a
+difference between their outputs that we intend to fix. Instead of disabling the case, describe the mismatch in a
+`known_differences` entry on its `compare` step. The case can then pass with that difference and still catch others.
+Only `logs`, `metrics` and `traces` accept `known_differences`. Metric entries cover series types. Trace entries cover
+span fields, whole spans or APM stats.
+
+### Read a known difference
+
+The log comparison tests in `bin/correctness/panoramic/src/steps/analysis/logs/mod.rs` use two logs with the same
+message. In `known_differences_pass_and_unknown_ones_fail`, the baseline status is `info` and the comparison status
+is `Info`. These are test inputs, not an open ADP gap. Here is how a case could allow the status values to differ:
+
+```yaml
+logs:
+  known_differences:
+    - gap: gap/status-strings
+      paths: [envelope.status]
+      kinds: [value]
+      reason: The two logs use different capitalization for the status.
+```
+
+- **Covered:** `info` and `Info` differ at `envelope.status`. This entry allows the difference. The `reason` explains
+  it to the reader; it does not restrict the rule to those two strings.
+- **Unexpected:** The test logs also differ at `content.attr.k`: one holds `1`, the other `2`. The status entry does
+  not cover that path. Unless another entry covers it, the step fails and reports the attribute.
+- **Stale:** Suppose both logs have status `info`. The status entry no longer matches a difference, so the step
+  fails. Remove the entry when the gap is fixed.
+
+Logs, metrics and traces use the same ratchet to enforce this last rule. Without `when`, each path in an
+entry must match at least one difference. With `when`, each listed value must match a difference at each path.
+
+A test in `bin/correctness/panoramic/src/steps/analysis/ratchet.rs` shows what happens when two fixtures have a
+status gap. The entry covers `envelope.status` with
+`when: {fixture_id: [severity-0, severity-1]}`. If ADP fixes `severity-0`, the step reports that path as stale for
+`severity-0`, even though `severity-1` still differs. Remove the fixed fixture from `when`; keep the other one.
+
+### Choose what the entry covers
+
+- `gap` names the defect and `reason` explains it. `issue` is its GitHub issue number.
+- `paths` names the fields to match. For logs, `content.message` names the message inside the log content;
+  `envelope.status` names the status on the envelope. In a dotted path, `*` matches one segment and `**` matches zero
+  or more.
+- `kinds` limits the kind of difference: `value` (the values differ), `missing` (baseline only) or `extra`
+  (comparison only). Logs also support `location` for a field that moved. Without `kinds`, any kind matches.
+- `when` limits which records the entry covers. Each named field must match one of its listed values. For logs,
+  `when` reads the baseline log's fields. A request header belongs to no log, so a rule with `when` cannot cover it.
+  A log or stats entry without `when` applies to every record of that kind.
+
+### When a metric has a different type
+
+In `test/correctness/cases/otlp-metrics-cumulative-monotonic/config.yaml`, the Agent sends
+`raymond.test.cumulative.as.gauge` as a count of 30.
+ADP sends its rate over ten seconds as a gauge of 3. Comparing 30 to 3 would not test either value. The case
+records the type difference under `metrics`:
+
+```yaml
+known_differences:
+  - gap: gap/otlp-rate-as-gauge-test-name
+    issue: 3406
+    paths: [type]
+    when: {name: [raymond.test.cumulative.as.gauge]}
+    reason: ADP reports this sum as a gauge of its rate, and the Agent reports it as a count
+```
+
+A metric entry needs an `issue` and covers only `type` for the names in `when`. If you specify `kinds`, use `[value]`.
+Each intake must hold the same name and tags with exactly one type. If those types differ, `compare` leaves that pair
+out of the value comparison. A missing series or an extra type is not a type difference.
+
+The fixture sends another sum, `otlp.cumulative.monotonic`. Its count must still match. To check the values of the
+pair that `compare` left out, the case uses `intake_has_metric` on each intake: count 30 on one, gauge 3 on the other.
+
+### APM stats in an OTLP trace case
+
+The `otlp-traces` fixture sends spans. ADP and the Agent each compute APM stats from those spans and send the stats
+to their own intake. For example, a stats group can hold a hit count for a particular service and resource.
+`compare` normally checks both outputs. The `otlp-traces-ottl-transform` case uses a collector as its baseline and
+sets `otlp_direct_analysis_mode: true`. That option checks spans only, so the step cannot declare a stats gap.
+
+The stats comparison checks every group, not just the first mismatch. Each entry under `traces.known_differences`
+needs an `issue`. Choose the path according to what differs:
+
+- `stats.groups`: one intake has a group that the other lacks. Use `when` to identify the group by its fields, for
+  example `{service: [api-gateway]}`.
+- `stats.<field>`: both intakes have the group, but a field differs. For example, `stats.hits` covers a difference
+  in the hit count. A field path also covers differences inside that field, such as a value inside a sketch.
+
+#### Why one span can produce two group differences
+
+The `otlp-traces-stats` fixture gives each behavior it tests a distinct operation name. This makes a group easy to
+find in a failure, but the name alone does not identify the group. `compare` pairs groups by their full aggregation
+key. For each pair it compares hits, errors, duration and the duration sketches after merging time buckets.
+
+For example, `otlpprobe.tstat.self_parent` names a span whose parent ID is its own span ID. The Agent counts it as a
+child; ADP counts it as a root. Because `is_trace_root` is part of the key, neither group pairs with the other.
+The case uses two `stats.groups` entries for [the same gap](https://github.com/DataDog/saluki/issues/3414):
+
+- `missing`: only the Agent has the group with this name and `is_trace_root: false`.
+- `extra`: only ADP has the group with this name and `is_trace_root: true`.
+
+Each entry's `when` names the operation and its root flag. If ADP starts counting the child but still counts the root,
+only the `missing` entry goes stale. A separate `span.parent_id` entry covers the field on the span itself.
+
+### A span field or an ignored field?
+
+For a string HTTP status code, the Agent sends both the text and the number. ADP sends only the number.
+`test/correctness/cases/otlp-traces/config.yaml` records [this gap][status-issue] on the HTTP spans:
+
+```yaml
+- gap: gap/otlp-http-status-code-string
+  issue: 3433
+  paths: [span.meta.http.status_code]
+  kinds: [missing]
+  when: {service: [api-gateway]}
+  reason: The Agent sends a string HTTP status code in `meta` next to the number. ADP sends the number only.
+```
+
+`span.<field>` applies to spans that the two intakes have in common, including in spans-only mode. Use `when` to
+select spans by `service`, `name`, `resource` or a combination of these fields. Here, only the missing text on
+`api-gateway` spans matches. The numeric status code still has to agree. If ADP starts sending the same text, the
+entry goes stale. Putting the field in `additional_span_ignore_fields` instead would skip it on every span, even
+after a fix.
+
+If the outputs differ by design, compare what should agree. For example, the Agent and ADP each set a log timestamp
+when they encode the log. Panoramic checks that the timestamps are within a minute of each other rather than treating
+their difference as a defect.
+
+### When only one intake receives a span
+
+Use `span.<field>` if the spans pair and one field differs. Use `paths: [spans]` only if an open gap explains why
+the entire span is on one side. For example, the Agent keeps `otlpprobe.conv.high.mixed_a` in the trace conversion
+case, but ADP drops it. There is no ADP span whose fields `compare` could check.
+
+The entry for [this gap](https://github.com/DataDog/saluki/issues/3445) sets `kinds: [missing]` and lists the affected
+resources in `when`. Use `extra` for a span only ADP sends. A whole-span entry must set `kinds` to `[missing]` or
+`[extra]` and select by `name` or `resource`; `service` alone is too broad. Panoramic matches `when` against the span on
+the side that has it. If ADP sends the span too, the `missing` path goes stale for that resource and `compare` checks
+the paired spans.
+
+[status-issue]: https://github.com/DataDog/saluki/issues/3433
