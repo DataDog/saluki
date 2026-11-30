@@ -10,13 +10,12 @@ use std::{
 use async_trait::async_trait;
 use datadog_agent_apm::semantics::SemanticRegistryProvider;
 use metrics::Counter;
-use saluki_core::data_model::event::trace::AttributeValueExt as _;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     components::{transforms::*, BuildContext},
     data_model::{
         event::{
-            trace::{AttributeValue, Trace, TraceIngestInfo},
+            trace::{AttributeValue, AttributeValueExt, Trace, TraceIngestInfo},
             trace_stats::{ClientStatsBucket, ClientStatsPayload, TraceStats},
             Event, EventType,
         },
@@ -39,6 +38,7 @@ use crate::common::datadog::get_tracer_hostname;
 use crate::common::datadog::version_data::ContainerVersionData;
 use crate::common::otlp::util::extract_trace_container_tags;
 use crate::common::traces::normalize::normalized_tag_value;
+use crate::common::traces::TAG_PROCESS_TAGS;
 use crate::config::AgentEnv;
 
 mod aggregation;
@@ -58,9 +58,6 @@ use self::weight::weight;
 
 /// Default flush interval for the APM stats transform.
 const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(10);
-
-/// Tag key for process tags in span meta.
-const TAG_PROCESS_TAGS: &str = "_dd.tags.process";
 
 /// Attribute key for the Git commit SHA, set on the tracer payload or in span meta.
 const TAG_GIT_COMMIT_SHA: &str = "_dd.git.commit.sha";
@@ -133,6 +130,7 @@ impl TransformBuilder for ApmStatsTransformConfiguration {
             agent_hostname,
             workload_provider: self.workload_provider.clone(),
             splits: metrics_builder.register_counter("component_stats_splits_total"),
+            future_clamps: metrics_builder.register_counter("component_stats_future_bucket_clamps_total"),
         }))
     }
 
@@ -160,6 +158,7 @@ struct ApmStats {
     agent_hostname: MetaString,
     workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     splits: Counter,
+    future_clamps: Counter,
 }
 
 impl ApmStats {
@@ -523,6 +522,7 @@ impl Transform for ApmStats {
 
                 _ = flush_ticker.tick() => {
                     let stats_payloads = self.concentrator.flush(now_nanos(), final_flush);
+                    self.future_clamps.increment(self.concentrator.drain_future_clamps());
                     if !stats_payloads.is_empty() {
                         debug!(stats_payloads = stats_payloads.len(), "Flushing APM stats.");
 
@@ -803,6 +803,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             splits: Counter::noop(),
+            future_clamps: Counter::noop(),
         };
 
         let span = make_test_span("test-service", "test-operation", "test-resource");
@@ -823,6 +824,7 @@ mod tests {
             agent_hostname: MetaString::from(agent_hostname),
             workload_provider: None,
             splits: Counter::noop(),
+            future_clamps: Counter::noop(),
         }
     }
 
@@ -908,6 +910,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             splits: Counter::noop(),
+            future_clamps: Counter::noop(),
         };
 
         // Create a span with 0.5 sample rate (weight = 2.0)
@@ -961,7 +964,7 @@ mod tests {
 
         for span in trace.spans() {
             if let Some(stat_span) = concentrator.new_stat_span_from_span(span, TraceIngestInfo::Datadog) {
-                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now_nanos());
+                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
             }
         }
 
@@ -1002,7 +1005,7 @@ mod tests {
 
         for span in trace.spans() {
             if let Some(stat_span) = concentrator.new_stat_span_from_span(span, TraceIngestInfo::Datadog) {
-                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now_nanos());
+                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
             }
         }
 
@@ -1038,7 +1041,7 @@ mod tests {
 
         for span in &spans {
             if let Some(stat_span) = concentrator.new_stat_span_from_span(span, TraceIngestInfo::Datadog) {
-                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now_nanos());
+                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
             }
         }
 
@@ -1126,7 +1129,7 @@ mod tests {
                     receiver_sampling_rate: 1.0,
                 },
             ) {
-                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now_nanos());
+                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
             }
         }
 
@@ -1184,7 +1187,7 @@ mod tests {
                     receiver_sampling_rate: 1.0,
                 },
             ) {
-                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now_nanos());
+                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
             }
 
             // Client span with span.kind=client but no _top_level or _dd.measured
@@ -1203,7 +1206,7 @@ mod tests {
                     receiver_sampling_rate: 1.0,
                 },
             ) {
-                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now_nanos());
+                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
             }
 
             let stats = concentrator.flush(now + BUCKET_DURATION_NS * 3, true);
@@ -1239,7 +1242,7 @@ mod tests {
                     receiver_sampling_rate: 1.0,
                 },
             ) {
-                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now_nanos());
+                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
             }
 
             // Client span with span.kind=client
@@ -1258,7 +1261,7 @@ mod tests {
                     receiver_sampling_rate: 1.0,
                 },
             ) {
-                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now_nanos());
+                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
             }
 
             let stats = concentrator.flush(now + BUCKET_DURATION_NS * 3, true);
@@ -1312,7 +1315,7 @@ mod tests {
                     receiver_sampling_rate: 1.0,
                 },
             ) {
-                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now_nanos());
+                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
             }
 
             let stats = concentrator.flush(now + BUCKET_DURATION_NS * 3, true);
@@ -1364,7 +1367,7 @@ mod tests {
                     receiver_sampling_rate: 1.0,
                 },
             ) {
-                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now_nanos());
+                concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
             }
 
             let stats = concentrator.flush(now + BUCKET_DURATION_NS * 3, true);
@@ -1426,7 +1429,7 @@ mod tests {
 
             for span in &spans {
                 if let Some(stat_span) = concentrator.new_stat_span_from_span(span, TraceIngestInfo::Datadog) {
-                    concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now_nanos());
+                    concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
                 }
             }
 
@@ -1537,6 +1540,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             splits: Counter::noop(),
+            future_clamps: Counter::noop(),
         };
         let mut attrs = FastHashMap::default();
         attrs.insert(
@@ -1774,6 +1778,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             splits: MetricsBuilder::default().register_counter("component_stats_splits_total"),
+            future_clamps: Counter::noop(),
         };
         let flush = |groups: usize| vec![make_payload_with_buckets("host1", vec![make_bucket_with_stats(groups)])];
 
@@ -1940,6 +1945,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             splits: Counter::noop(),
+            future_clamps: Counter::noop(),
         };
 
         // Root span carries a span-level version attribute (set by otel_span_to_dd_span with
@@ -2057,6 +2063,7 @@ mod tests {
             workload_provider: workload_provider
                 .map(|provider| Arc::new(provider) as Arc<dyn WorkloadProvider + Send + Sync>),
             splits: Counter::noop(),
+            future_clamps: Counter::noop(),
         }
     }
 
@@ -2202,6 +2209,7 @@ mod tests {
             agent_hostname: MetaString::from("agent-host"),
             workload_provider: None,
             splits: Counter::noop(),
+            future_clamps: Counter::noop(),
         };
         let trace_with = |payload_hostname: &str, root_hostname: Option<&str>| {
             let mut attrs = FastHashMap::default();
@@ -2245,6 +2253,7 @@ mod tests {
             agent_hostname: MetaString::from("agent-host"),
             workload_provider: None,
             splits: Counter::noop(),
+            future_clamps: Counter::noop(),
         };
 
         // A serverless OTLP resource reports no hostname, so its stats use the configured one. The trace payload
@@ -2270,6 +2279,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             splits: Counter::noop(),
+            future_clamps: Counter::noop(),
         };
         // A v0.4 root span keeps the tags the decoder promoted from it, here from an earlier span than the one the
         // payload's fields come from.
