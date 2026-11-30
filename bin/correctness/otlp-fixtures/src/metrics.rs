@@ -14,6 +14,7 @@ use prost::Message as _;
 use crate::common::{boolean, double, int, kv, string, LAMBDA_ARN};
 
 pub mod edge_cases;
+pub mod nonfinite;
 
 /// One second after the Unix epoch, in nanoseconds.
 const ONE_SECOND_NANOS: u64 = 1_000_000_000;
