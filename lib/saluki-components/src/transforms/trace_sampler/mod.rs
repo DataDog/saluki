@@ -405,7 +405,7 @@ impl TraceSampler {
     /// or `None` if pre-sampling doesn't apply.
     ///
     /// See: https://github.com/DataDog/datadog-agent/blob/be33ac1490c4a34602cbc65a211406b73ad6d00b/pkg/trace/api/otlp.go#L561-L585
-    fn otlp_pre_sample(&mut self, trace: &mut Trace, root_span_idx: usize) -> Option<(i32, &'static str)> {
+    fn otlp_pre_sample(&self, trace: &Trace, root_span_idx: usize) -> Option<(i32, &'static str)> {
         let TraceIngestInfo::Otlp { receiver_sampling_rate } = trace.ingest_info() else {
             return None;
         };
@@ -422,11 +422,6 @@ impl TraceSampler {
                 (PRIORITY_AUTO_DROP, DECISION_MAKER_PROBABILISTIC)
             }
         };
-        if priority == PRIORITY_AUTO_KEEP {
-            if let Some(root_span) = trace.spans_mut().get_mut(root_span_idx) {
-                root_span.attributes.remove(PROB_RATE_KEY);
-            }
-        }
         Some((priority, dm))
     }
 
@@ -614,9 +609,6 @@ impl TraceSampler {
             // The receiver gives a trace that its rate drops the priority 0.
             rescue_priority = PRIORITY_AUTO_DROP;
             if sample_by_rate(root_trace_id, receiver_sampling_rate) {
-                if let Some(root_span) = trace.spans_mut().get_mut(root_span_idx) {
-                    root_span.attributes.remove(PROB_RATE_KEY);
-                }
                 return SamplerOutcome::new(
                     true,
                     PRIORITY_AUTO_KEEP,
@@ -2450,6 +2442,69 @@ mod tests {
         assert!(trace.dropped_trace);
         assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
         assert_eq!(trace.decision_maker, None);
+    }
+
+    /// A kept OTLP trace keeps the `_dd.prob_sr` that its root span arrived with. The Agent does not read or change
+    /// the key when its receiver keeps a trace.
+    #[test]
+    fn otlp_receiver_keep_leaves_the_prob_rate_on_the_root() {
+        let mut sampler = create_test_sampler();
+        sampler.probabilistic_sampler_enabled = false;
+
+        let mut root = create_top_level_span(1);
+        root.attributes
+            .insert(MetaString::from_static(PROB_RATE_KEY), AttributeValue::Float(0.5));
+        let mut trace = create_otlp_test_trace(
+            vec![root],
+            OTLP_TEST_RECEIVER_SAMPLING_RATE,
+            OTLP_RECEIVER_KEPT_TRACE_ID,
+        );
+
+        let SamplerOutcome {
+            keep,
+            decision_maker,
+            root_span_idx,
+            ..
+        } = sampler.run_samplers(&mut trace);
+        assert!(keep, "the receiver rate should keep the trace");
+        assert_eq!(decision_maker, DECISION_MAKER_PROBABILISTIC);
+        assert_eq!(
+            trace.spans()[root_span_idx.unwrap()]
+                .attributes
+                .get(PROB_RATE_KEY)
+                .and_then(AttributeValue::as_num),
+            Some(0.5)
+        );
+    }
+
+    /// Error tracking standalone mode pre-samples an OTLP trace as the receiver does, and also leaves the
+    /// `_dd.prob_sr` of the root span alone.
+    #[test]
+    fn ets_otlp_receiver_keep_leaves_the_prob_rate_on_the_root() {
+        let mut sampler = create_sampler_with_ets_legacy();
+
+        let mut root = create_test_span(1, 0);
+        root.attributes
+            .insert(MetaString::from_static(PROB_RATE_KEY), AttributeValue::Float(0.5));
+        let mut trace = create_otlp_test_trace(
+            vec![root],
+            OTLP_TEST_RECEIVER_SAMPLING_RATE,
+            OTLP_RECEIVER_KEPT_TRACE_ID,
+        );
+
+        let SamplerOutcome {
+            priority,
+            root_span_idx,
+            ..
+        } = sampler.run_samplers(&mut trace);
+        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        assert_eq!(
+            trace.spans()[root_span_idx.unwrap()]
+                .attributes
+                .get(PROB_RATE_KEY)
+                .and_then(AttributeValue::as_num),
+            Some(0.5)
+        );
     }
 
     /// ETS + OTLP + probabilistic_sampler_enabled=true: `OTLPReceiver` defers, no pre-sampling.
