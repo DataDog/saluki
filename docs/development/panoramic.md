@@ -654,7 +654,7 @@ The series share the name prefix of the sketch, so a step that selects `<name>` 
 
 Both classes look at the count and the bins of each sketch, and not at its summary. The average of a zero-count sketch
 of the Agent is NaN, and a sketch is not a scalar point, so it does not make a step error. A scalar class returns an
-error for a selected sketch, as before.
+error for a selected sketch.
 
 An absence of sketches follows the same rule as an absence of other points. It needs an earlier step with the same
 `select` that expects sketches or zero-count sketches from a sender, at any intake. A `.count` series of the same name
