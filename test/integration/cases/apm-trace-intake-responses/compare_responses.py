@@ -1,8 +1,9 @@
 #!/opt/datadog-agent/embedded/bin/python3
 """Sends the same trace intake requests to ADP's native intake and to the trace-agent, and compares the answers.
 
-ADP serves the trace endpoints on 8126 and the trace-agent, in the same container and with the same configuration,
-listens on 8127. Every request goes to both, and their status, headers and body must match, except for:
+ADP serves the trace endpoints on the port in `ADP_APM_RECEIVER_PORT` (8126 by default) and the trace-agent, in the
+same container and with the same configuration, listens on 8127. Every request goes to both, and their status, headers
+and body must match, except for:
 
 - `Date`, which is the time of the answer.
 - `Datadog-Agent-State`, the hash of the `/info` body: ADP serves `/info` itself, so it hashes its own body (see the
@@ -18,12 +19,13 @@ when every answer matches.
 """
 
 import http.client
+import os
 import socket
 import sys
 import time
 from pathlib import Path
 
-ADP = ("127.0.0.1", 8126)
+ADP = ("127.0.0.1", int(os.environ.get("ADP_APM_RECEIVER_PORT", "8126")))
 TRACE_AGENT = ("127.0.0.1", 8127)
 RESULT = Path("/tmp/apm-trace-intake-responses-result")
 
