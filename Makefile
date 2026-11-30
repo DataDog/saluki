@@ -66,22 +66,22 @@ export CARGO_BINSTALL_STRATEGIES ?= crate-meta-data,compile
 ifeq ($(CI),true)
 	override CARGO_BINSTALL_STRATEGIES = compile
 endif
-export CARGO_TOOL_VERSION_cargo-binstall ?= 1.18.1
-export CARGO_TOOL_VERSION_dd-rust-license-tool ?= 1.0.6
-export CARGO_TOOL_VERSION_cargo-deny ?= 0.18.9
-export CARGO_TOOL_VERSION_cargo-hack ?= 0.6.30
+export CARGO_TOOL_VERSION_cargo-binstall ?= 1.28.0
+export CARGO_TOOL_VERSION_dd-rust-license-tool ?= 1.0.7
+export CARGO_TOOL_VERSION_cargo-deny ?= 0.22.0
+export CARGO_TOOL_VERSION_cargo-hack ?= 0.6.46
 export CARGO_TOOL_VERSION_cargo-nextest ?= 0.9.152
-export CARGO_TOOL_VERSION_cargo-xwin ?= 0.22.0
-export CARGO_TOOL_VERSION_cargo-autoinherit ?= 0.1.5
+export CARGO_TOOL_VERSION_cargo-xwin ?= 0.24.1
+export CARGO_TOOL_VERSION_cargo-autoinherit ?= 0.1.6
 export CARGO_TOOL_VERSION_cargo-sort ?= 1.0.9
-export CARGO_TOOL_VERSION_dummyhttp ?= 1.1.0
-export CARGO_TOOL_VERSION_cargo-machete ?= 0.9.1
-export CARGO_TOOL_VERSION_rustfilt ?= 0.2.1
-export CARGO_TOOL_VERSION_cargo-auditable ?= 0.7.4
+export CARGO_TOOL_VERSION_dummyhttp ?= 1.1.3
+export CARGO_TOOL_VERSION_cargo-machete ?= 0.10.1
+export CARGO_TOOL_VERSION_rustfilt ?= 0.2.2
+export CARGO_TOOL_VERSION_cargo-auditable ?= 0.7.7
 # renovate: datasource=github-releases depName=DataDog/ddprof
-export DDPROF_VERSION ?= 0.20.0
+export DDPROF_VERSION ?= 0.27.1
 # renovate: datasource=github-releases depName=DataDog/lading
-export LADING_VERSION ?= 0.33.0
+export LADING_VERSION ?= 0.34.0
 
 # Windows cross-compilation settings. These targets currently assume a local macOS host.
 export WINDOWS_CROSS_TARGET ?= x86_64-pc-windows-msvc
