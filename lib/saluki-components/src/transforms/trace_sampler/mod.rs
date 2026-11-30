@@ -439,8 +439,16 @@ impl TraceSampler {
 
     /// Apply Single Span Sampling to the trace
     /// Returns true if the trace was modified
+    ///
+    /// A span asks for it with a numeric `_dd.span_sampling.mechanism`. The Agent reads the key as a metric, so a
+    /// string or a bool does not ask for it.
     fn single_span_sampling(&self, trace: &mut Trace) -> bool {
-        let retained = trace.retain_spans(|_, span| span.attributes.contains_key(KEY_SPAN_SAMPLING_MECHANISM));
+        let retained = trace.retain_spans(|_, span| {
+            span.attributes
+                .get(KEY_SPAN_SAMPLING_MECHANISM)
+                .and_then(AttributeValue::as_num)
+                .is_some()
+        });
         if retained > 0 {
             trace.dropped_trace = false;
             trace.priority = Some(PRIORITY_USER_KEEP);
@@ -2722,6 +2730,39 @@ mod tests {
         assert!(!trace.dropped_trace);
         assert!(trace.spans()[0].attributes.contains_key(KEY_ANALYZED_SPANS));
         assert!(!trace.spans()[1].attributes.contains_key(KEY_ANALYZED_SPANS));
+    }
+
+    /// The Agent keeps a span for single span sampling only if its `_dd.span_sampling.mechanism` is a number, because
+    /// it reads the key as a metric. A string or a bool does not ask for it.
+    #[test]
+    fn single_span_sampling_keeps_only_spans_with_a_numeric_mechanism() {
+        let sampler = create_test_sampler();
+        let span_with = |span_id: u64, value: AttributeValue| {
+            let mut attrs = saluki_common::collections::FastHashMap::default();
+            attrs.insert(MetaString::from(KEY_SPAN_SAMPLING_MECHANISM), value);
+            create_test_span(span_id, 0).with_attributes(attrs)
+        };
+
+        let mut trace = create_test_trace(vec![
+            span_with(1, AttributeValue::Int(8)),
+            span_with(2, AttributeValue::Float(8.0)),
+            span_with(3, AttributeValue::String(MetaString::from("8"))),
+            span_with(4, AttributeValue::Bool(true)),
+            create_test_span(5, 0),
+        ]);
+
+        assert!(sampler.single_span_sampling(&mut trace));
+        let kept: Vec<u64> = trace.spans().iter().map(|span| span.span_id()).collect();
+        assert_eq!(kept, vec![1, 2]);
+        assert_eq!(trace.priority, Some(PRIORITY_USER_KEEP));
+
+        // Spans that only carry a string or a bool do not modify the trace.
+        let mut trace = create_test_trace(vec![
+            span_with(1, AttributeValue::String(MetaString::from("8"))),
+            span_with(2, AttributeValue::Bool(true)),
+        ]);
+        assert!(!sampler.single_span_sampling(&mut trace));
+        assert_eq!(trace.spans().len(), 2);
     }
 
     #[test]
