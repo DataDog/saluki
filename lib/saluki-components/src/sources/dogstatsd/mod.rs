@@ -662,7 +662,7 @@ impl DogStatsDConfiguration {
     }
 
     fn uds_origin_detection_unsupported_on_platform(&self, addresses: &[ListenAddress]) -> bool {
-        self.origin_enrichment.enabled
+        self.origin_enrichment.origin_detection_uds
             && cfg!(not(target_os = "linux"))
             && addresses
                 .iter()
@@ -792,7 +792,7 @@ impl SourceBuilder for DogStatsDConfiguration {
             ));
         }
 
-        let origin_detection_enabled = self.origin_enrichment.enabled;
+        let origin_detection_enabled = self.origin_enrichment.origin_detection_uds;
         // Single CapturedTaggerHandle is cloned to both the resolver (reader of the captured store) and the replay
         // control surface (writer). Both sides reference the same atomic slot.
         let captured_tagger = CapturedTaggerHandle::new();
@@ -3641,7 +3641,7 @@ mod tests {
         workload_provider.add_entity(original_entity, &["container:original"]);
         workload_provider.add_entity(reused_entity, &["container:reused"]);
         let origin_config = OriginEnrichmentConfiguration {
-            enabled: true,
+            origin_detection_uds: true,
             ..OriginEnrichmentConfiguration::for_test()
         };
         let origin_resolver = DogStatsDOriginTagResolver::new(
@@ -3809,7 +3809,7 @@ mod tests {
             port: 0,
             socket_path: Some("/tmp/dsd.sock".to_string()),
             origin_enrichment: OriginEnrichmentConfiguration {
-                enabled: true,
+                origin_detection_uds: true,
                 ..OriginEnrichmentConfiguration::for_test()
             },
             ..DogStatsDConfiguration::for_test()
@@ -3824,7 +3824,7 @@ mod tests {
     fn does_not_warn_for_udp_origin_detection_on_non_linux() {
         let config = DogStatsDConfiguration {
             origin_enrichment: OriginEnrichmentConfiguration {
-                enabled: true,
+                origin_detection_uds: true,
                 ..OriginEnrichmentConfiguration::for_test()
             },
             ..DogStatsDConfiguration::for_test()
