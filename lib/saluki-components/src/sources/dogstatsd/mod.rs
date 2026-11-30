@@ -677,7 +677,7 @@ impl DogStatsDConfiguration {
     }
 
     fn uds_origin_detection_unsupported_on_platform(&self, addresses: &[ListenAddress]) -> bool {
-        self.origin_enrichment.enabled
+        self.origin_enrichment.origin_detection_uds
             && cfg!(not(target_os = "linux"))
             && addresses
                 .iter()
@@ -807,7 +807,7 @@ impl SourceBuilder for DogStatsDConfiguration {
             ));
         }
 
-        let origin_detection_enabled = self.origin_enrichment.enabled;
+        let origin_detection_enabled = self.origin_enrichment.origin_detection_uds;
         // Single CapturedTaggerHandle is cloned to both the resolver (reader of the captured store) and the replay
         // control surface (writer). Both sides reference the same atomic slot.
         let captured_tagger = CapturedTaggerHandle::new();
