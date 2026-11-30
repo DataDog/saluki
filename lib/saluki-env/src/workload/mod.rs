@@ -37,28 +37,6 @@ pub mod providers;
 
 pub mod stores;
 
-/// Resolves live process IDs observed from local socket credentials to workload entities.
-///
-/// This is intentionally narrower than [`WorkloadProvider`]: callers should only use it for current PIDs obtained
-/// directly from the local operating system. Callers that defer processing should retain the returned entity ID rather
-/// than resolve the PID again later. This isn't a general-purpose historical PID lookup API.
-pub trait CaptureEntityResolver {
-    /// Resolves a live process ID to the container entity that owns it, if known.
-    fn resolve_container_entity_for_live_pid(&self, process_id: u32) -> Option<EntityId>;
-}
-
-impl<T> CaptureEntityResolver for Option<T>
-where
-    T: CaptureEntityResolver,
-{
-    fn resolve_container_entity_for_live_pid(&self, process_id: u32) -> Option<EntityId> {
-        match self.as_ref() {
-            Some(resolver) => resolver.resolve_container_entity_for_live_pid(process_id),
-            None => None,
-        }
-    }
-}
-
 /// Provides information about workloads running on the process host.
 pub trait WorkloadProvider {
     /// Gets the tags for an entity.

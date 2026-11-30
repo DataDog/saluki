@@ -20,7 +20,6 @@ const REPLAY_PROCESS_ID_MARKER: u32 = 1u32 << 31;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ProcessOrigin {
     Pinned(Option<EntityId>),
-    Unpinned(u32),
     Replay(u32),
 }
 
@@ -28,7 +27,7 @@ impl ProcessOrigin {
     pub(super) fn container_entity_id(&self) -> Option<&EntityId> {
         match self {
             Self::Pinned(entity_id) => entity_id.as_ref(),
-            Self::Unpinned(_) | Self::Replay(_) => None,
+            Self::Replay(_) => None,
         }
     }
 }
@@ -232,10 +231,6 @@ impl DogStatsDOriginTagResolver {
         match process_origin {
             Some(ProcessOrigin::Replay(process_id)) => {
                 origin.set_process_id(mark_replay_process_id(*process_id));
-                self.resolve_origin_tags(origin)
-            }
-            Some(ProcessOrigin::Unpinned(process_id)) => {
-                origin.set_process_id(*process_id);
                 self.resolve_origin_tags(origin)
             }
             Some(ProcessOrigin::Pinned(process_entity_id)) => {
