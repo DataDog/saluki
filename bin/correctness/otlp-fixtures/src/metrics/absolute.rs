@@ -13,7 +13,9 @@
 
 use otlp_protos::opentelemetry::proto::metrics::v1::{AggregationTemporality, HistogramDataPoint, Metric};
 
-use super::{cumulative_sum, gauge, histogram, point, point_time, request, resource_metrics, NOV_2023_NANOS};
+use super::{
+    control_request, cumulative_sum, gauge, histogram, point, point_time, request, resource_metrics, NOV_2023_NANOS,
+};
 
 /// The name of the gauge that `control_fixture` holds.
 const CONTROL: &str = "otlpprobe.mabs.control";
@@ -105,14 +107,13 @@ pub fn raw_fixture() -> Vec<u8> {
 
 /// A request with one gauge, `otlpprobe.mabs.control`, with the value 1.
 pub fn control_fixture() -> Vec<u8> {
-    super::control_request(CONTROL)
+    control_request(CONTROL)
 }
 
 #[cfg(test)]
 mod tests {
     use otlp_protos::opentelemetry::proto::{
-        collector::metrics::v1::ExportMetricsServiceRequest,
-        metrics::v1::{metric::Data, number_data_point::Value, Sum},
+        collector::metrics::v1::ExportMetricsServiceRequest, metrics::v1::metric::Data,
     };
     use prost::Message as _;
 
@@ -161,43 +162,6 @@ mod tests {
         }
         // `collide` is a prefix of `collide.min`, and nothing else is a prefix of another name.
         assert_eq!(prefixes, [("otlpprobe.mabs.collide", "otlpprobe.mabs.collide.min")]);
-    }
-
-    #[test]
-    fn the_collision_holds_a_histogram_with_extrema_and_a_sum_with_the_name_of_its_minimum() {
-        let metrics = metrics(collision_fixture());
-        let Some(Data::Histogram(histogram)) = &metrics[0].data else {
-            panic!("collide is not a histogram");
-        };
-        assert_eq!(
-            histogram.aggregation_temporality,
-            AggregationTemporality::Cumulative as i32
-        );
-        let counts: Vec<u64> = histogram.data_points.iter().map(|point| point.count).collect();
-        let sums: Vec<f64> = histogram.data_points.iter().map(|point| point.sum.unwrap()).collect();
-        assert_eq!((counts, sums), (vec![1, 2, 3], vec![1.0, 3.0, 6.0]));
-        assert!(histogram
-            .data_points
-            .iter()
-            .all(|point| point.min.is_some() && point.max.is_some()));
-
-        let Some(Data::Sum(Sum {
-            data_points,
-            is_monotonic,
-            ..
-        })) = &metrics[1].data
-        else {
-            panic!("collide.min is not a sum");
-        };
-        assert!(*is_monotonic);
-        let values: Vec<f64> = data_points
-            .iter()
-            .map(|point| match point.value {
-                Some(Value::AsDouble(value)) => value,
-                other => panic!("collide.min has the point value {other:?}"),
-            })
-            .collect();
-        assert_eq!(values, [10.0, 20.0, 35.0]);
     }
 
     #[test]

@@ -95,10 +95,10 @@ procedure:
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mabs.collide.count, metric_type: count, value: 2, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mabs.collide.sum, metric_type: count, value: 5, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mabs.collide.min, metric_type: count, value: 25, timeout: 2m}
-      # ADP warns about the histogram with bucket counts and bounds that do not match, and goes on. The point is not on
-      # the wire, but no step asserts its absence, because no arm delivers it and the plan has no delivery to rest the
-      # absence on. The histogram with unsorted bounds reaches the intake as a sketch with its count and sum, and the
-      # gauge next to the two histograms reaches it too.
+      # ADP warns about the histogram with bucket counts and bounds that do not match, and goes on. The histogram with
+      # unsorted bounds reaches the intake as a sketch with its count and sum, and the gauge next to the two histograms
+      # reaches it too. The total under the shared prefix rests on these deliveries, so a point of the dropped histogram,
+      # as a sketch, a count or a sum, would raise it.
       - step: log_contains
         on: adp
         process: adp
@@ -111,6 +111,10 @@ procedure:
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mabs.unsorted.sum, metric_type: count, value: 4, timeout: 2m}
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mabs.malformed_sibling"}, sender: adp, path: /api/v2/series, count: 1, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mabs.malformed_sibling, metric_type: gauge, value: 1, timeout: 2m}
+      # Every point that the arm delivers is under one prefix, so the exact total catches a leak of `bad_lengths`. It is 8
+      # for `collide` and `collide.min`: 2 sketches, 2 counts and 2 sums of the histogram, and 2 differences of the sum.
+      # Then 3 for `unsorted`, 1 for `malformed_sibling`, and 1 for the control.
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mabs."}, sender: adp, count: 13, timeout: 2m}
       # The raw values of the sum are three gauge points, and the latest is 6.
       - {step: intake_from, on: intake-adp-raw, telemetry: metrics, select: {name_prefix: "otlpprobe.mabs.raw"}, sender: adp, path: /api/v2/series, count: 3, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp-raw, name: otlpprobe.mabs.raw, metric_type: gauge, value: 6, timeout: 2m}
