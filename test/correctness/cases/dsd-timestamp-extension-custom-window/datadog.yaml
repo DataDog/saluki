@@ -18,3 +18,9 @@ dogstatsd_origin_detection: false
 # always ends up with the correct (last seen) value, while DSD might return the last seen value... or the value seen
 # four updates ago, etc etc.
 dogstatsd_workers_count: 1
+
+# The no-aggregation pipeline sends each timestamped sample as its own series, so a run makes hundreds of series
+# payloads in a few seconds. If the intake falls behind, the Agent moves payloads past the default queue size of 100 to
+# its retry queue. The retry queue sends them out of order, and drops the oldest ones when it is full. A larger queue
+# keeps every payload, in order.
+forwarder_high_prio_buffer_size: 4096
