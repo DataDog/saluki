@@ -62,7 +62,10 @@ corpus:
       # - A malformed value, which both sides must handle gracefully.
       #
       # Socket credentials and a resolvable Local Data container ID come before External Data, so External Data seldom
-      # decides the origin here. dsd-origin-detection-external-data covers that.
+      # decides the origin of this load. Two cases make External Data decide it:
+      #
+      # - dsd-origin-detection-matrix-unified-with-client-fields: a probe over UDP, with UDS origin detection on.
+      # - dsd-origin-detection-external-data: with UDS origin detection off, and with the wrong init container flag.
       external_data:
         - "pu-{{ self.pod_uid }},cn-load,it-false"
         - "this-is-not-valid-external-data"
