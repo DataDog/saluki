@@ -399,8 +399,7 @@ impl Encoder for DatadogTrace {
                                 continue;
                             }
                             let container_id = trace.payload.container_id.clone();
-                            let size = estimated_size(&trace);
-                            tag_resolver.submit(&container_id, trace, size, now, &mut released);
+                            tag_resolver.submit(&container_id, trace, &estimated_size, now, &mut released);
                         }
                         if !was_pending && tag_resolver.has_pending() {
                             // The first retry comes one interval after the trace started to wait.

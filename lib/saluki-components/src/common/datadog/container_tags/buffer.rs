@@ -86,7 +86,8 @@ where
     T: Send,
 {
     fn submit(
-        &mut self, container_id: &MetaString, item: T, size: usize, now: Instant, released: &mut Vec<Released<T>>,
+        &mut self, container_id: &MetaString, item: T, size: &dyn Fn(&T) -> usize, now: Instant,
+        released: &mut Vec<Released<T>>,
     ) {
         let lookup = self.lookup.lookup(container_id);
         let complete = lookup.is_complete();
@@ -98,22 +99,24 @@ where
         } else if self.shared.denied().is_denied(now, container_id) {
             self.telemetry.track_denied_by_denylist();
             self.release_container(container_id, &resolution, released);
-        } else if !self.shared.try_reserve(size) {
+        } else {
+            let bytes = size(&item);
+            if self.shared.try_reserve(bytes) {
+                let container = self
+                    .pending
+                    .entry(container_id.clone())
+                    .or_insert_with(|| PendingContainer {
+                        expires_at: now + MAX_BUFFER_DURATION,
+                        items: Vec::new(),
+                    });
+                container.items.push(PendingItem { item, size: bytes });
+                self.pending_items += 1;
+                self.telemetry.track_buffered();
+                self.report_pending();
+                return;
+            }
             self.telemetry.track_denied_by_memory_limit();
             self.release_container(container_id, &resolution, released);
-        } else {
-            let container = self
-                .pending
-                .entry(container_id.clone())
-                .or_insert_with(|| PendingContainer {
-                    expires_at: now + MAX_BUFFER_DURATION,
-                    items: Vec::new(),
-                });
-            container.items.push(PendingItem { item, size });
-            self.pending_items += 1;
-            self.telemetry.track_buffered();
-            self.report_pending();
-            return;
         }
 
         released.push(Released { item, resolution });
@@ -217,8 +220,13 @@ mod tests {
 
         fn submit_sized(&mut self, container_id: &'static str, item: &'static str, size: usize, seconds: u64) {
             let now = self.at(seconds);
-            self.resolver
-                .submit(&MetaString::from(container_id), item, size, now, &mut self.released);
+            self.resolver.submit(
+                &MetaString::from(container_id),
+                item,
+                &|_| size,
+                now,
+                &mut self.released,
+            );
         }
 
         /// Ticks once a second until `seconds`, as a consumer does while items are pending.
@@ -366,7 +374,7 @@ mod tests {
         let now = first.at(13);
         second
             .resolver
-            .submit(&MetaString::from("c1"), "t2", 10, now, &mut second.released);
+            .submit(&MetaString::from("c1"), "t2", &|_| 10, now, &mut second.released);
         assert_eq!(
             1,
             second.released.len(),
@@ -518,6 +526,45 @@ mod tests {
     }
 
     #[test]
+    fn the_size_is_measured_only_for_an_item_that_the_resolver_holds() {
+        let measured = std::cell::Cell::new(0);
+        let size = |_: &&'static str| {
+            measured.set(measured.get() + 1);
+            10
+        };
+        let provider = Arc::new(ScriptedProvider::default());
+        provider.set_tags("complete", &["kube_namespace:prod"]);
+        provider.set_tags("pending", &["image_tag:1"]);
+        let metrics = MetricsBuilder::default();
+        let mut buffering =
+            resolver::<&'static str>(Some(provider.clone()), Some(&ContainerTagsBuffer::new(1_000)), &metrics);
+        let mut no_op = resolver::<&'static str>(Some(provider), None, &metrics);
+        let mut released = Vec::new();
+        let now = Instant::now();
+
+        no_op.submit(&MetaString::from("pending"), "no-op", &size, now, &mut released);
+        buffering.submit(&MetaString::from("complete"), "complete", &size, now, &mut released);
+        assert_eq!(
+            0,
+            measured.get(),
+            "the no-op resolver and a complete container need no size"
+        );
+
+        buffering.submit(&MetaString::from("pending"), "held", &size, now, &mut released);
+        assert_eq!(1, measured.get(), "a held item needs its size once");
+        assert!(buffering.has_pending());
+
+        // The container runs out of time and is denied, so its next item skips the wait and the measurement.
+        let mut later = now;
+        while buffering.has_pending() {
+            later += SECOND;
+            buffering.tick(later, &mut released);
+        }
+        buffering.submit(&MetaString::from("pending"), "denied", &size, later, &mut released);
+        assert_eq!(1, measured.get(), "a denied container needs no size");
+    }
+
+    #[test]
     fn the_no_op_resolver_never_waits() {
         let provider = Arc::new(ScriptedProvider::default());
         provider.set_tags("c1", &["image_tag:1"]);
@@ -526,8 +573,8 @@ mod tests {
         let now = Instant::now();
 
         // An incomplete container and an unknown one both resolve at once.
-        resolver.submit(&MetaString::from("c1"), "known", 10, now, &mut released);
-        resolver.submit(&MetaString::from("unknown"), "unknown", 10, now, &mut released);
+        resolver.submit(&MetaString::from("c1"), "known", &|_| 10, now, &mut released);
+        resolver.submit(&MetaString::from("unknown"), "unknown", &|_| 10, now, &mut released);
 
         let described: Vec<_> = released.iter().map(|r| (r.item, describe(&r.resolution))).collect();
         assert_eq!(
@@ -546,7 +593,7 @@ mod tests {
             resolver::<&'static str>(None, Some(&ContainerTagsBuffer::new(100)), &MetricsBuilder::default());
         let mut released = Vec::new();
 
-        resolver.submit(&MetaString::from("c1"), "item", 10, Instant::now(), &mut released);
+        resolver.submit(&MetaString::from("c1"), "item", &|_| 10, Instant::now(), &mut released);
 
         assert_eq!(
             vec![("item", "tags[]".to_string())],

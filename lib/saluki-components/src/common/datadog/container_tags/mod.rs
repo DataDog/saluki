@@ -171,9 +171,11 @@ pub(crate) struct Released<T> {
 pub(crate) trait ContainerTagsResolver<T>: Send {
     /// Submits an item of the container with the given ID.
     ///
-    /// `size` estimates the bytes that the item holds while it waits. `now` is the current time.
+    /// `size` estimates the bytes that the item holds while it waits. A resolver calls it only for an item that it
+    /// holds. `now` is the current time.
     fn submit(
-        &mut self, container_id: &MetaString, item: T, size: usize, now: Instant, released: &mut Vec<Released<T>>,
+        &mut self, container_id: &MetaString, item: T, size: &dyn Fn(&T) -> usize, now: Instant,
+        released: &mut Vec<Released<T>>,
     );
 
     /// Retries the pending containers, and releases the items of each container that resolved or ran out of time.
@@ -216,7 +218,10 @@ impl<T> ContainerTagsResolver<T> for NoopResolver
 where
     T: Send,
 {
-    fn submit(&mut self, container_id: &MetaString, item: T, _: usize, _: Instant, released: &mut Vec<Released<T>>) {
+    fn submit(
+        &mut self, container_id: &MetaString, item: T, _: &dyn Fn(&T) -> usize, _: Instant,
+        released: &mut Vec<Released<T>>,
+    ) {
         released.push(Released {
             item,
             resolution: self.lookup.lookup(container_id).into_resolution(),

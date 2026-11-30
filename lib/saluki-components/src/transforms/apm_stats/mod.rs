@@ -547,8 +547,8 @@ impl Transform for ApmStats {
                     for payload in stats_payloads {
                         if self.needs_container_tags(&payload) {
                             let container_id = MetaString::from(payload.container_id());
-                            let size = estimated_size(&payload);
-                            self.tag_resolver.submit(&container_id, payload, size, now, &mut released);
+                            self.tag_resolver
+                                .submit(&container_id, payload, &estimated_size, now, &mut released);
                         } else {
                             ready.push(payload);
                         }
