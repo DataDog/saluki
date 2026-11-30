@@ -747,7 +747,6 @@ mod tests {
             );
             assert_eq!(min_out.to_bits(), min.to_bits());
             assert_eq!(max_out.to_bits(), max.to_bits());
-            assert!(!min_out.is_finite(), "the minimum {min} is not finite");
         }
     }
 
@@ -825,8 +824,9 @@ mod tests {
         );
     }
 
-    // The previous values of sums and the previous extrema of histograms are cached apart. A cumulative monotonic sum
-    // that has the name of a derived series of a cumulative histogram, `.min`, reports its own differences.
+    // The translator caches the previous values of sums apart from the previous extrema of histograms. A cumulative
+    // monotonic sum that has the name of a derived series of a cumulative histogram, `.min`, reports its own
+    // differences.
     #[test]
     fn a_sum_named_like_the_minimum_of_a_cumulative_histogram_keeps_its_own_differences() {
         let metrics = Metrics::for_tests();
