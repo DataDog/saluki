@@ -109,7 +109,4 @@ allow-git = [
   # shared with Datadog's other trace implementations. The versions we need are not on crates.io yet, so we consume
   # them from GitHub and pin them to a specific revision in Cargo.toml.
   "https://github.com/DataDog/libdatadog.git",
-
-  # Unmerged fix for byteorder's AIX alignment assertion; see the `[patch.crates-io]` entry in Cargo.toml for details.
-  "https://github.com/amy-kwan/byteorder",
 ]
