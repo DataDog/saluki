@@ -136,7 +136,8 @@
     },
     // cargo-machete 0.10 calls `Path::is_empty`, which is unstable in the
     // pinned Rust toolchain, so it doesn't compile. Remove this rule when the
-    // toolchain in `rust-toolchain.toml` has a stable `Path::is_empty`.
+    // toolchain in `rust-toolchain.toml` has a stable `Path::is_empty`. See
+    // https://github.com/bnjbvr/cargo-machete/issues/298.
     {
       matchManagers: [
         "custom.regex",
