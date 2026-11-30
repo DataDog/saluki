@@ -816,6 +816,113 @@ mod tests {
         assert_eq!(api.requests(), [format!("DELETE /api/v1/namespaces/{}", NAMESPACE)]);
     }
 
+    const CLUSTER_ROLE: &str = "airlock-case-ab12cd34-kubelet";
+
+    /// The object that a successful DELETE of `path`, a ClusterRole or a ClusterRoleBinding, returns.
+    fn deleted_json(path: &str) -> String {
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let (kind, extra) = if path.contains("/clusterrolebindings/") {
+            (
+                "ClusterRoleBinding",
+                r#","roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"ClusterRole","name":"r"}"#,
+            )
+        } else {
+            ("ClusterRole", "")
+        };
+        format!(
+            r#"{{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"{}","metadata":{{"name":"{}"}}{}}}"#,
+            kind, name, extra
+        )
+    }
+
+    /// A ledger that holds the ClusterRole and ClusterRoleBinding `CLUSTER_ROLE`, through the fake's client.
+    fn cluster_role_ledger(api: &FakeApi) -> ResourceLedger {
+        let ledger = ResourceLedger::default();
+        ledger.cluster_role(api.client.clone(), CLUSTER_ROLE.to_string());
+        ledger
+    }
+
+    fn cluster_role_requests() -> [String; 2] {
+        [
+            format!(
+                "DELETE /apis/rbac.authorization.k8s.io/v1/clusterrolebindings/{}",
+                CLUSTER_ROLE
+            ),
+            format!(
+                "DELETE /apis/rbac.authorization.k8s.io/v1/clusterroles/{}",
+                CLUSTER_ROLE
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_cluster_role_and_its_binding_are_deleted() {
+        let api = FakeApi::start(|method, path, _| match method {
+            "DELETE" => (200, deleted_json(path)),
+            _ => (500, status_json(500, "InternalError", "unexpected request")),
+        })
+        .await;
+        let ledger = cluster_role_ledger(&api);
+
+        let (reclaim, issues) = reclaim(&ledger, BUDGET).await;
+
+        assert_eq!(
+            reclaim,
+            [entry(
+                &format!("cluster_role:{}", CLUSTER_ROLE),
+                ReclaimResult::Reclaimed
+            )]
+        );
+        assert_eq!(issues, []);
+        assert_eq!(api.requests(), cluster_role_requests());
+    }
+
+    #[tokio::test]
+    async fn a_cluster_role_that_is_already_gone_counts_as_reclaimed() {
+        // The garbage collector may delete both objects first, once the namespace that owns them is gone.
+        let api = FakeApi::start(|method, path, _| match method {
+            "DELETE" => not_found(path),
+            _ => (500, status_json(500, "InternalError", "unexpected request")),
+        })
+        .await;
+        let ledger = cluster_role_ledger(&api);
+
+        let (reclaim, issues) = reclaim(&ledger, BUDGET).await;
+
+        assert_eq!(
+            reclaim,
+            [entry(
+                &format!("cluster_role:{}", CLUSTER_ROLE),
+                ReclaimResult::Reclaimed
+            )]
+        );
+        assert_eq!(issues, []);
+        assert_eq!(api.requests(), cluster_role_requests());
+    }
+
+    #[tokio::test]
+    async fn a_failed_cluster_role_binding_delete_is_leaked() {
+        let api = FakeApi::start(|_, _, _| (500, status_json(500, "InternalError", "boom"))).await;
+        let ledger = cluster_role_ledger(&api);
+
+        let (reclaim, issues) = reclaim(&ledger, BUDGET).await;
+
+        assert_eq!(
+            reclaim,
+            [entry(&format!("cluster_role:{}", CLUSTER_ROLE), ReclaimResult::Leaked)]
+        );
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].kind, IssueKind::ResourceLeaked);
+        assert!(
+            issues[0].message.starts_with(&format!(
+                "cluster_role:{}: Failed to delete ClusterRoleBinding '{}': ",
+                CLUSTER_ROLE, CLUSTER_ROLE
+            )) && issues[0].message.contains("boom"),
+            "{}",
+            issues[0].message
+        );
+    }
+
     #[tokio::test]
     async fn a_namespace_that_cannot_be_checked_is_leaked() {
         let api = FakeApi::start(|method, path, _| match method {
