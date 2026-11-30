@@ -213,7 +213,7 @@ impl Encoder for DatadogStats {
                 maybe_payload = payloads_rx.recv() => match maybe_payload {
                     Some(payload) => {
                         if let Err(e) = context.dispatcher().dispatch(payload).await {
-                            error!("Failed to dispatch payload: {}", e);
+                            error!(error = %e, "Failed to dispatch payload.");
                         }
                     }
                     None => break,
@@ -234,7 +234,7 @@ impl Encoder for DatadogStats {
                                 maybe_payload = payloads_rx.recv() => match maybe_payload {
                                     Some(payload) => {
                                         if let Err(e) = context.dispatcher().dispatch(payload).await {
-                                            error!("Failed to dispatch payload: {}", e);
+                                            error!(error = %e, "Failed to dispatch payload.");
                                         }
                                     }
 
@@ -256,7 +256,7 @@ impl Encoder for DatadogStats {
         // Continue draining the payloads receiver until it is closed.
         while let Some(payload) = payloads_rx.recv().await {
             if let Err(e) = context.dispatcher().dispatch(payload).await {
-                error!("Failed to dispatch payload: {}", e);
+                error!(error = %e, "Failed to dispatch payload.");
             }
         }
 
@@ -616,8 +616,9 @@ mod tests {
     }
 
     // Each event buffer below goes on the encoder's input before the encoder runs. On this single-threaded runtime, the
-    // encoder then hands event buffers to the request builder task until that channel is full, while the request
-    // builder task fills the payloads channel from the first event buffer, which holds more stats than both channels.
+    // encoder hands event buffers to the request builder task until that channel is full. At the same time, the request
+    // builder task fills the payloads channel from the first event buffer. That buffer holds more stats than both
+    // channels together.
     #[tokio::test]
     async fn encoder_does_not_deadlock_when_one_event_buffer_fills_the_payloads_channel() {
         const FIRST_BUFFER_STATS: usize = 64;
