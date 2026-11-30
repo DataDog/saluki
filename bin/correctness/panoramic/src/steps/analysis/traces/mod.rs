@@ -224,6 +224,7 @@ impl TracesOptions {
             if entry.issue.is_none() {
                 return Err(format!("known difference '{}' names no 'issue'", entry.gap));
             }
+            entry.reject_values()?;
             if let Some(path) = entry.paths.iter().find(|path| {
                 !path.starts_with(STATS_PREFIX) && !path.starts_with(SPAN_PREFIX) && path.as_str() != SPANS_PATH
             }) {

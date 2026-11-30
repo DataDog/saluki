@@ -1,7 +1,7 @@
 //! Known differences between the baseline and the comparison, tagged with the gap that explains them.
 //!
-//! A known difference lets a case pass while a gap is still open, and fails the case once the difference goes away
-//! (a stale entry), so that every fix has to remove its entries.
+//! A known difference lets a case pass while a gap is still open, and fails the case once the difference that it
+//! covers no longer occurs (a stale entry), so that every fix has to remove its entries.
 
 use std::{collections::BTreeMap, fmt};
 
@@ -83,17 +83,67 @@ pub struct KnownDifference {
     #[serde(default)]
     pub when: BTreeMap<String, Vec<Value>>,
 
+    /// The value at the path on the baseline side. When set, the entry applies only to a difference with that baseline
+    /// value, so the entry is stale once the value changes.
+    #[serde(default)]
+    pub baseline: Option<Value>,
+
+    /// The value at the path on the comparison side. When set, the entry applies only to a difference with that
+    /// comparison value, so the entry is stale once the value changes.
+    #[serde(default)]
+    pub comparison: Option<Value>,
+
     /// Why the difference exists.
     pub reason: String,
 }
 
 impl KnownDifference {
+    /// Returns an error if the entry pins the value of a side, which only a metrics known difference does.
+    pub fn reject_values(&self) -> Result<(), String> {
+        if self.baseline.is_some() || self.comparison.is_some() {
+            return Err(format!(
+                "known difference '{}' sets 'baseline' or 'comparison': only a metrics known difference pins values",
+                self.gap
+            ));
+        }
+        Ok(())
+    }
+
     fn applies(&self, diff: &FieldDiff, view: &BTreeMap<String, Value>) -> bool {
         (self.kinds.is_empty() || self.kinds.contains(&diff.kind))
+            && pin_holds(&self.baseline, &diff.baseline)
+            && pin_holds(&self.comparison, &diff.comparison)
             && self
                 .when
                 .iter()
                 .all(|(field, values)| view.get(field).is_some_and(|value| values.contains(value)))
+    }
+
+    /// Describes the pinned values, as `, with baseline 40 and comparison 70`, or nothing when the entry pins none.
+    fn describe_values(&self) -> String {
+        let pins = [("baseline", &self.baseline), ("comparison", &self.comparison)]
+            .into_iter()
+            .filter_map(|(side, pin)| pin.as_ref().map(|pin| format!("{} {}", side, pin)))
+            .collect::<Vec<_>>();
+        if pins.is_empty() {
+            String::new()
+        } else {
+            format!(", with {}", pins.join(" and "))
+        }
+    }
+}
+
+/// Returns `true` if `pin` is unset, or equals `value`.
+///
+/// Two numbers are equal when their values are, so that a pin of `40` matches the value `40.0`.
+fn pin_holds(pin: &Option<Value>, value: &Option<Value>) -> bool {
+    match (pin, value) {
+        (None, _) => true,
+        (Some(pin), Some(value)) => match (pin.as_f64(), value.as_f64()) {
+            (Some(pin), Some(value)) => pin == value,
+            _ => pin == value,
+        },
+        (Some(_), None) => false,
     }
 }
 
@@ -195,9 +245,15 @@ impl<'a> Ratchet<'a> {
                         Scope::All => String::new(),
                         Scope::Value(field, value) => format!(" when `{}` is {}", field, value),
                     };
+                    let values = entry.describe_values();
+                    let action = if values.is_empty() {
+                        "Remove it from the case."
+                    } else {
+                        "Update its values if the difference changed, or remove it from the case."
+                    };
                     stale.push(format!(
-                        "Known difference for {}{} no longer occurs: path `{}`{} ({}). Remove it from the case.",
-                        entry.gap, issue, path, scope, entry.reason
+                        "Known difference for {}{} no longer occurs: path `{}`{}{} ({}). {}",
+                        entry.gap, issue, path, scope, values, entry.reason, action
                     ));
                 }
             }
@@ -246,6 +302,8 @@ mod tests {
             paths: paths.iter().map(|path| path.to_string()).collect(),
             kinds: kinds.to_vec(),
             when: BTreeMap::new(),
+            baseline: None,
+            comparison: None,
             reason: "test".to_string(),
         }
     }
@@ -354,6 +412,51 @@ mod tests {
                 "Known difference for gap/zero-severity-status no longer occurs: path `envelope.status` when \
                  `fixture_id` is \"severity-0\" (test). Remove it from the case."
             ]
+        );
+    }
+
+    #[test]
+    fn an_entry_that_pins_values_applies_only_to_a_difference_with_those_values() {
+        let mut pinned = entry("gap/count-differs", &["value"], &[]);
+        pinned.baseline = Some(json!(40));
+        pinned.comparison = Some(json!(70));
+        let entries = [pinned];
+        let mut ratchet = Ratchet::new(&entries);
+        let value = |baseline: f64, comparison: Option<f64>| FieldDiff {
+            path: "value".to_string(),
+            kind: DiffKind::Value,
+            baseline: Some(json!(baseline)),
+            comparison: comparison.map(|comparison| json!(comparison)),
+        };
+
+        assert!(!ratchet.allows(&value(40.0, Some(71.0)), &no_view()));
+        assert!(!ratchet.allows(&value(41.0, Some(70.0)), &no_view()));
+        assert!(!ratchet.allows(&value(40.0, None), &no_view()));
+        assert_eq!(
+            ratchet.stale_entries(),
+            vec![
+                "Known difference for gap/count-differs no longer occurs: path `value`, with baseline 40 and \
+                 comparison 70 (test). Update its values if the difference changed, or remove it from the case."
+            ]
+        );
+
+        // A pin of `40` matches the value `40.0`.
+        assert!(ratchet.allows(&value(40.0, Some(70.0)), &no_view()));
+        assert!(ratchet.stale_entries().is_empty(), "{:?}", ratchet.stale_entries());
+    }
+
+    #[test]
+    fn only_an_entry_that_pins_no_value_passes_reject_values() {
+        let mut pinned = entry("gap/a", &["envelope.status"], &[]);
+        assert_eq!(pinned.reject_values(), Ok(()));
+
+        pinned.comparison = Some(json!("Info"));
+        assert_eq!(
+            pinned.reject_values(),
+            Err(
+                "known difference 'gap/a' sets 'baseline' or 'comparison': only a metrics known difference pins values"
+                    .to_string()
+            )
         );
     }
 
