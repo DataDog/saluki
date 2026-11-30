@@ -947,8 +947,8 @@ field, even with a wildcard in the known difference path.
 A correctness case compares the Agent's intake (`baseline`) with ADP's intake (`comparison`). A **gap** is a
 difference between their outputs that we intend to fix. Instead of disabling the case, describe the mismatch in a
 `known_differences` entry on its `compare` step. The case can then pass with that difference and still catch others.
-Only `logs`, `metrics` and `traces` accept `known_differences`. Metric entries cover series types. Trace entries cover
-span fields, whole spans or APM stats.
+Only `logs`, `metrics` and `traces` accept `known_differences`. Metric entries cover the type or the value of a series,
+or a series on one side only. Trace entries cover span fields, whole spans or APM stats.
 
 ### Read a known difference
 
@@ -991,6 +991,9 @@ status gap. The entry covers `envelope.status` with
 - `when` limits which records the entry covers. Each named field must match one of its listed values. For logs,
   `when` reads the baseline log's fields. A request header belongs to no log, so a rule with `when` cannot cover it.
   A log or stats entry without `when` applies to every record of that kind.
+- `baseline` and `comparison` pin the value on each side. The entry then covers only a difference with exactly those
+  values. If the values change, the entry goes stale, and `compare` also reports the new difference. Only metric
+  entries take them. See [When a metric has a different value](#when-a-metric-has-a-different-value).
 
 ### When a metric has a different type
 
@@ -1008,12 +1011,65 @@ known_differences:
     reason: ADP reports this sum as a gauge of its rate, and the Agent reports it as a count
 ```
 
-A metric entry needs an `issue` and covers only `type` for the names in `when`. If you specify `kinds`, use `[value]`.
-Each intake must hold the same name and tags with exactly one type. If those types differ, `compare` leaves that pair
-out of the value comparison. A missing series or an extra type is not a type difference.
+A metric entry needs an `issue`, exactly one path, and `when` with only `name`. It applies to each series with a
+listed name, whatever its tags. With the `type` path, it pins no value. If you specify `kinds`, use `[value]`. Each
+intake must hold the same name and tags with exactly one type. If those types differ, `compare` leaves that pair out
+of the value comparison. A missing series or an extra type is not a type difference.
 
 The fixture sends another sum, `otlp.cumulative.monotonic`. Its count must still match. To check the values of the
 pair that `compare` left out, the case uses `intake_has_metric` on each intake: count 30 on one, gauge 3 on the other.
+
+### When a metric has a different value
+
+The metric comparison tests in `bin/correctness/panoramic/src/steps/analysis/metrics/mod.rs` hold `value.series` in
+both intakes, with the same type and tags. In `a_value_difference_fails_unless_a_known_difference_pins_it`, it's a
+count of 15 in the baseline and of 16 in the comparison. These are test inputs, not an open ADP gap. The entry records
+the difference with the `value` path, and pins the value of each side:
+
+```yaml
+metrics:
+  known_differences:
+    - gap: gap/count-differs
+      issue: 2
+      paths: [value]
+      when: {name: [value.series]}
+      baseline: 15
+      comparison: 16
+      reason: the comparison counts one more
+```
+
+`compare` leaves the pair out of the value comparison only while the baseline holds 15 and the comparison holds 16.
+Copy each value from the failure, which shows `count(15)` and `count(16)`. Set both `baseline` and `comparison`, as
+numbers that differ. A value is read as the type of the series, and a rate at its own interval, as `series` reads it in
+[What each side must hold](#what-each-side-must-hold). The values must be exactly equal. If either value changes, the
+entry goes stale, and `compare` reports the pair with its new values. Update the values if the new difference is still
+the gap, or remove the entry when the gap is fixed. The entry pins both values, so the case doesn't need
+`intake_has_metric` to check the pair that it covers.
+
+An entry can't cover a sketch, which has no single value, or a rate whose interval differs between the intakes.
+
+### When only one intake receives a series
+
+Use the `series` path when one intake holds a series and the other holds no series with the same name and tags, of
+any type. Set `kinds` to `[missing]` for a series that only the baseline holds, and pin its value with `baseline`. Set
+`kinds` to `[extra]` for a series that only the comparison holds, and pin its value with `comparison`. In
+`a_known_series_on_one_side_only_is_left_out_of_the_comparison`, only the comparison holds `extra.series`, a count of 2:
+
+```yaml
+- gap: gap/extra
+  issue: 4
+  paths: [series]
+  kinds: [extra]
+  when: {name: [extra.series]}
+  comparison: 2
+  reason: sent by the comparison only
+```
+
+The failure lists each series on one side only with its type and value, such as
+`extra.series (type: count, value: 2)`. If the value changes, the entry goes stale, and `compare` reports the series.
+If both intakes hold the series, the entry goes stale, and `compare` compares the values of the pair. A series with
+the same name and tags but another type on the other intake isn't on one side only. A `series` entry can't cover a
+sketch.
 
 ### APM stats in an OTLP trace case
 
