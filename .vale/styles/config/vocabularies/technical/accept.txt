@@ -314,3 +314,4 @@ unprefixed
 RC(s?)
 DMG(s?)
 CMake
+[Kk]ubelet('s)?
