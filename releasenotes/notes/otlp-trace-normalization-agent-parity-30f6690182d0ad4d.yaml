@@ -1,0 +1,5 @@
+fixes:
+  - |
+    Normalize OTLP span and span link names, service names, and tag values as the Datadog Agent does. A name that needs
+    repair keeps consecutive periods, so ``http..request!`` becomes ``http..request`` rather than ``http.request``, and
+    service names and tag values keep non-ASCII decimal digits instead of replacing them.

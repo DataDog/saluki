@@ -19,6 +19,9 @@ pub struct Domain {
     /// OTLP metrics translation settings.
     pub metrics: Metrics,
 
+    /// OTLP logs translation settings.
+    pub logs: Logs,
+
     /// OTLP trace ingestion settings.
     pub traces: Traces,
 
@@ -308,6 +311,15 @@ impl FromStr for GrpcTransport {
     }
 }
 
+/// OTLP logs translation settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Logs {
+    /// Whether custom infra tags become the `ddtags` of OTLP log records instead of resource attributes.
+    ///
+    /// Defaults to `false`.
+    pub tags_as_ddtags: bool,
+}
+
 /// OTLP receiver transports and per-signal activation.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Receiver {
@@ -594,24 +606,27 @@ impl Default for Traces {
     }
 }
 
-/// OTLP proxy gating: which signals the proxy forwards, and the Agent endpoint it forwards to.
+/// OTLP proxy gating: which signals ADP proxies to the Agent, and the Agent endpoints it proxies them to.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Proxy {
-    /// Whether the proxy forwards logs.
+    /// Whether ADP proxies logs.
     pub logs_enabled: bool,
 
-    /// Whether the proxy forwards metrics.
+    /// Whether ADP proxies metrics.
     pub metrics_enabled: bool,
 
-    /// Whether the proxy forwards traces.
+    /// Whether ADP proxies traces.
     pub traces_enabled: bool,
 
-    /// Address of the Agent's relocated OTLP/gRPC listener, which the proxy forwards to.
+    /// Address of the Agent's relocated OTLP/gRPC listener, which ADP proxies OTLP/gRPC requests to.
     pub grpc_endpoint: String,
+
+    /// Address of the Agent's relocated OTLP/HTTP listener, which ADP proxies OTLP/HTTP requests to.
+    pub http_endpoint: String,
 }
 
 impl Proxy {
-    /// Returns `true` if the proxy forwards any signal to the Agent.
+    /// Returns `true` if any proxy flag is set, whether or not its signal is enabled.
     pub const fn enabled(&self) -> bool {
         self.logs_enabled || self.metrics_enabled || self.traces_enabled
     }
