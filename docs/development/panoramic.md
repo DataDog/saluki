@@ -133,7 +133,8 @@ ports are fixed.
 | Job | What it runs |
 | --- | --- |
 | `test-integration` | Every integration case on Linux, with the images the pipeline built. |
-| `test-integration-macos-arm64`, `test-integration-macos-amd64` | The cases that declare macOS, as host processes. |
+| `test-integration-macos-arm64` | The cases that declare macOS, as host processes. |
+| `test-integration-macos-amd64` | The same cases on Intel. Pushes to development and merge queue branches skip it. |
 | `test-integration-windows-amd64` | The cases that declare Windows, in Windows containers. |
 | `generate-correctness-pipeline` | Makes one `test-correctness-<case>` job for each correctness case. |
 | `run-correctness-tests` | Runs the generated jobs. A case with pods gets the longer kind template. |
