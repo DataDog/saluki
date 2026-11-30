@@ -1,7 +1,7 @@
 //! Benchmarks for the v0.x trace decoders: v0.4 in MessagePack and JSON, v0.5 and v0.7.
 //!
 //! The payloads mimic a web service's traces: a server span with a few children per chunk, each with the tags a
-//! tracer typically sets. Services, names, envs and tag keys repeat across spans, as they do in real payloads. Every
+//! tracer typically sets. Services, names, environments and tag keys repeat across spans, as in real payloads. Every
 //! format carries the same spans.
 
 use std::collections::HashMap;

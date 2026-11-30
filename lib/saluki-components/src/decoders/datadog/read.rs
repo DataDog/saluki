@@ -521,7 +521,7 @@ pub fn skip_nil(r: &mut &[u8]) {
     *r = &r[1..];
 }
 
-/// An integer as the trace-agent classifies it: signed (which includes positive fixints) or
+/// An integer as the trace-agent classifies it: signed (which includes positive fixint values) or
 /// unsigned (the `uint8` to `uint64` markers).
 enum WireInt {
     Signed(i64),
