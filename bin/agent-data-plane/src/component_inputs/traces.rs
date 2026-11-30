@@ -95,11 +95,12 @@ pub(crate) fn apm_stats_configuration(
 /// Builds the buffer that holds traces and stats until their container has tags.
 ///
 /// Returns `None`, which selects the resolver that never waits, unless `apm_config.enable_container_tags_buffer` is set
-/// and the process runs in Kubernetes. Pending items use 10% of the trace-agent memory limit, or 7 MB without a limit.
+/// and the process runs in Kubernetes. EKS Fargate counts as Kubernetes. Pending items use 10% of the trace-agent memory
+/// limit, or 7 MB without a limit.
 pub(crate) fn container_tags_buffer(
-    traces: &traces::Domain, apm: &apm::Domain, containerized: bool, kubernetes: bool,
+    traces: &traces::Domain, apm: &apm::Domain, containerized: bool, kubernetes: bool, eks_fargate: bool,
 ) -> Option<ContainerTagsBuffer> {
-    (traces.enable_container_tags_buffer && kubernetes)
+    (traces.enable_container_tags_buffer && (kubernetes || eks_fargate))
         .then(|| ContainerTagsBuffer::from_memory_limit(apm.effective_max_memory(containerized)))
 }
 
@@ -315,17 +316,19 @@ mod tests {
             ..Default::default()
         };
 
-        for (enabled, kubernetes, expected) in [
-            (true, true, true),
-            (true, false, false),
-            (false, true, false),
-            (false, false, false),
+        for (enabled, kubernetes, eks_fargate, expected) in [
+            (true, true, false, true),
+            (true, false, false, false),
+            (true, false, true, true),
+            (false, true, false, false),
+            (false, false, true, false),
+            (false, false, false, false),
         ] {
-            let buffer = container_tags_buffer(&traces(enabled), &apm, false, kubernetes);
+            let buffer = container_tags_buffer(&traces(enabled), &apm, false, kubernetes, eks_fargate);
             assert_eq!(
                 expected,
                 buffer.is_some(),
-                "enabled: {enabled}, kubernetes: {kubernetes}"
+                "enabled: {enabled}, kubernetes: {kubernetes}, eks_fargate: {eks_fargate}"
             );
         }
     }
@@ -337,7 +340,7 @@ mod tests {
             ..Default::default()
         };
         let cap = |apm: &apm::Domain, containerized| {
-            container_tags_buffer(&traces, apm, containerized, true)
+            container_tags_buffer(&traces, apm, containerized, true, false)
                 .expect("the buffer should be on")
                 .max_pending_bytes()
         };

@@ -655,6 +655,7 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         &config.domains.apm,
         datadog_agent_config::is_containerized(),
         features::is_kubernetes(),
+        config.shared.static_tags.eks_fargate,
     );
     dd_traces_config.container_tags_buffer = container_tags_buffer.clone();
     let trace_sampler_config = trace_sampler_configuration(
