@@ -47,8 +47,8 @@ fn delta_histogram(probe: &str, sum: f64, min: f64, max: f64) -> Metric {
     )
 }
 
-/// A delta exponential histogram of two observations in two buckets at scale 0, with sum 4, the given minimum and
-/// maximum 3.
+/// A delta exponential histogram of two observations in two buckets at scale 0. Its sum is 4, its minimum is `min`, and
+/// its maximum is 3.
 fn exponential_histogram(probe: &str, min: f64) -> Metric {
     let point = ExponentialHistogramDataPoint {
         start_time_unix_nano: NOV_2023_NANOS,
@@ -160,8 +160,8 @@ mod tests {
         }
     }
 
-    fn probe_data(name: &str) -> Data {
-        probe(name).data.expect("a probe has data")
+    fn probe_data(probe_name: &str) -> Data {
+        probe(probe_name).data.expect("a probe has data")
     }
 
     fn sum_values(probe_name: &str) -> Vec<f64> {

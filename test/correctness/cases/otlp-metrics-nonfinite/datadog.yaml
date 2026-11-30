@@ -1,5 +1,5 @@
 # OTLP correctness test configuration for Agent Data Plane and the Core Agent.
-# Using a fixed hostname is both required to avoid errors, and also will ensure consistent tags.
+# Using a fixed hostname is both required to avoid errors, and also ensures consistent tags.
 hostname: "correctness-testing"
 
 # Dummy API key.
@@ -16,8 +16,8 @@ otlp_config:
       mode: nobuckets
       send_aggregation_metrics: true
 
-# Send series with the V2 metrics encoding. The intake is not a Datadog URL, so the default `datadog_only` would send
-# series with V2 as well, and the case says so to not depend on that default.
+# Send series with the V2 metrics encoding. The intake is not a Datadog URL, so the default `datadog_only` also sends
+# series with V2. The case sets V2 explicitly so that it does not depend on that default.
 use_v3_api:
   series:
     enabled: "false"
