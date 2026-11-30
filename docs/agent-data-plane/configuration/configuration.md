@@ -27,8 +27,6 @@ tracking.
 
 | Config Key                                                      | Description                                       | Issue   |
 | --------------------------------------------------------------- | ------------------------------------------------- | ------- |
-| `apm_config.apm_dd_url`                                         | APM intake URL override                           | [#2419] |
-| `apm_config.traces_send_to_main_endpoint`                       | Send traces and stats to the main endpoint        | [#2419] |
 | `dogstatsd_client_drop_detection.dropped_ratio_threshold`       | Client drop ratio that marks a client unhealthy   | [#3088] |
 | `dogstatsd_client_drop_detection.enabled`                       | DogStatsD client drop detection                   | [#3088] |
 | `dogstatsd_client_drop_detection.recovery_confirmation_window`  | Time below threshold before a client recovers     | [#3088] |
@@ -70,7 +68,6 @@ tracking.
 | `logs_config.http_timeout`                                      | HTTP request timeout in seconds                   | [#2973] |
 | `logs_config.logs_dd_url`                                       | Logs intake URL override (proxy or custom intake) | [#2973] |
 | `logs_config.logs_no_ssl`                                       | Disable TLS for logs intake                       | [#2973] |
-| `logs_config.processing_rules`                                  | Global log processing rules                       | [#2975] |
 | `logs_config.sender_backoff_base`                               | Retry backoff base (seconds)                      | [#2974] |
 | `logs_config.sender_backoff_factor`                             | Retry backoff growth factor                       | [#2974] |
 | `logs_config.sender_backoff_max`                                | Retry backoff cap (seconds)                       | [#2974] |
@@ -104,7 +101,6 @@ tracking.
 | `otlp_config.logs.batch.flush_timeout`                          | OTLP logs exporter batch flush timeout            | [#2973] |
 | `otlp_config.logs.batch.max_size`                               | OTLP logs exporter batch max size                 | [#2973] |
 | `otlp_config.logs.batch.min_size`                               | OTLP logs exporter batch min size                 | [#2973] |
-| `otlp_config.logs.infra_attributes.tags_as_ddtags`              | Write infra tags as `ddtags` on OTLP logs         | [#2972] |
 | `otlp_config.metrics.infra_attributes.as_tags`                  | Promote infrastructure attributes to tags         | [#2559] |
 | `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091] |
 | `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091] |
@@ -125,8 +121,13 @@ architecture is fundamentally different or the feature is platform-specific.
 | `aggregator_flush_metrics_and_serialize_in_parallel_buffer_size`                         | Parallel flush: series/sketch buffer size          | See below                                                                                                                                                                                                                                                                 |
 | `aggregator_flush_metrics_and_serialize_in_parallel_chan_size`                           | Parallel flush: channel size                       | See below                                                                                                                                                                                                                                                                 |
 | `aggregator_use_tags_store`                                                              | Enable shared tag deduplication store              | See below                                                                                                                                                                                                                                                                 |
+| `apm_config.max_sender_retries`                                                          | Failed sends before a payload is dropped           | See below                                                                                                                                                                                                                                                                 |
+| `apm_config.stats_writer.connection_limit`                                               | Concurrent stats requests                          | ADP sends traces and APM stats from one forwarder, so a writer can't have its own connection limit. Nothing uses this key in practice, so ADP doesn't implement it.                                                                                                       |
+| `apm_config.stats_writer.queue_size`                                                     | Pending stats payloads                             | ADP sends traces and APM stats from one forwarder with a byte-bounded retry queue, so a writer can't have its own queue size. Nothing uses this key in practice, so ADP doesn't implement it.                                                                             |
+| `apm_config.sync_flushing`                                                               | Flush payloads on request, not on a timer          | See below                                                                                                                                                                                                                                                                 |
+| `apm_config.trace_writer.connection_limit`                                               | Concurrent trace requests                          | ADP sends traces and APM stats from one forwarder, so a writer can't have its own connection limit. Nothing uses this key in practice, so ADP doesn't implement it.                                                                                                       |
+| `apm_config.trace_writer.queue_size`                                                     | Pending trace payloads                             | See below                                                                                                                                                                                                                                                                 |
 | `config_id`                                                                              | Fleet Automation config ID tag                     | Core Agent uses this only on Agent HA telemetry metrics.                                                                                                                                                                                                                  |
-| `data_plane.experimental.otlp.proxy.agent_receiver_http_endpoint`                        | Relocated Agent OTLP/HTTP listener                 | See below                                                                                                                                                                                                                                                                 |
 | `data_plane.telemetry_enabled`                                                           | ADP telemetry toggle                               | See below                                                                                                                                                                                                                                                                 |
 | `data_plane.telemetry_listen_addr`                                                       | ADP telemetry listen address                       | See below                                                                                                                                                                                                                                                                 |
 | `dogstatsd_host_socket_path`                                                             | Host UDS socket dir for DSD                        | Not read by DSD server; admission controller only.                                                                                                                                                                                                                        |
@@ -273,13 +274,20 @@ Related ADP-specific tuning is exposed through context/tag-set resolver settings
 `dogstatsd_cached_tagsets_limit`, not through `aggregator_use_tags_store`. Setting
 `aggregator_use_tags_store` has no effect in ADP.
 
-### `data_plane.experimental.otlp.proxy.agent_receiver_http_endpoint`
+### `apm_config.max_sender_retries`
 
-ADP proxies every signal to the Agent over gRPC, at
-`data_plane.experimental.otlp.proxy.agent_receiver_grpc_endpoint`, including signals it receives
-over HTTP. It never sends to this endpoint. The Agent relocates only the receiver protocols
-configured under `otlp_config.receiver.protocols`, so without a gRPC receiver, proxied signals
-have no destination.
+The trace-agent drops a trace or stats payload after this many failed sends, 4 by default. ADP follows its forwarder: it
+retries with backoff, up to `forwarder_backoff_max`, until the byte-bounded retry queue evicts the payload. Nothing uses this key in practice, so ADP doesn't implement it.
+
+### `apm_config.sync_flushing`
+
+The trace-agent flushes its writers only when the host asks, which serverless deployments use. ADP's encoders flush on
+timers and ADP has no host flush, so ADP doesn't support this mode. Nothing uses this key in practice, so ADP doesn't implement it.
+
+### `apm_config.trace_writer.queue_size`
+
+The trace-agent deprecates this key and always queues one payload. ADP sends traces from a forwarder with a byte-bounded
+retry queue and doesn't read it. Nothing uses this key in practice, so ADP doesn't implement it.
 
 ### `data_plane.telemetry_enabled`
 
@@ -327,6 +335,20 @@ topology, but only receives metrics during a time-bounded request. To collect st
 `/dogstatsd/stats?collection_duration_secs=N` API. The handler waits for the requested collection
 window, then returns count and last-seen time per metric context inline as JSON. The CLI uses the
 same API and renders the result as either summary or cardinality analysis.
+
+ADP's per-metric statistics differ from the core agent's in these ways:
+
+- ADP collects statistics on demand, for a fixed window. The core agent keeps a cumulative map
+  for as long as `dogstatsd_metrics_stats_enable` is `true`. ADP counts only the samples that
+  arrive during the requested window, and keeps nothing between requests.
+- `dogstatsd_metrics_stats_enable` does not control the ADP statistics API. The API is always
+  available. In ADP, the key only controls the DogStatsD metric debug log.
+- Use `agent-data-plane dogstatsd stats` to read ADP's statistics. The core agent's
+  `agent dogstatsd-stats` command reads the core agent's own statistics, not ADP's.
+- ADP does not log the core agent's warning about a burst of metrics.
+- ADP records each metric before metric mapping (`dogstatsd_mapper_profiles`) and enrichment.
+  The core agent records each metric after them, so metric names and tags can differ between
+  the two outputs.
 
 ADP also exposes aggregate DogStatsD counters through its internal telemetry scrape endpoint. This
 endpoint is separate from `/dogstatsd/stats`: it does not return the per-metric count and last-seen
@@ -601,6 +623,7 @@ default values.
 | `additional_endpoints`                                          | Dual-ship to extra endpoints                    |
 | `aggregator_stop_timeout`                                       | Timeout (s) for aggregator flush on stop        |
 | `apm_config.connection_limit`                                   | APM receiver connection limit                   |
+| `apm_config.connection_reset_interval`                          | Traces and stats connection reset period (secs) |
 | `apm_config.decoder_timeout`                                    | Trace decoder wait timeout, in milliseconds     |
 | `apm_config.decoders`                                           | Number of concurrent trace decoders             |
 | `apm_config.features`                                           | Beta APM feature flags                          |
@@ -612,20 +635,14 @@ default values.
 | `apm_config.max_cpu_percent`                                    | trace-agent CPU target, in percent              |
 | `apm_config.max_memory`                                         | trace-agent memory target, in bytes             |
 | `apm_config.max_payload_size`                                   | Maximum trace payload size, in bytes            |
-| `apm_config.obfuscation.cache.enabled`                          | Cache obfuscated statements                     |
-| `apm_config.obfuscation.cache.max_size`                         | Maximum size of the obfuscation cache, in bytes |
 | `apm_config.obfuscation.sql_exec_plan.enabled`                  | Obfuscate SQL execution plans                   |
 | `apm_config.obfuscation.sql_exec_plan_normalize.enabled`        | Normalize SQL execution plans                   |
 | `apm_config.receiver_timeout`                                   | APM receiver request timeout, in seconds        |
 | `apm_config.sql_obfuscation_mode`                               | SQL obfuscator mode                             |
 | `apm_config.telemetry.enabled`                                  | Enable the tracer telemetry proxy               |
 | `cri_socket_path`                                               | containerd/CRI socket path                      |
-| `data_plane.experimental.otlp.proxy.logs`                       | Proxy OTLP logs to the Agent                    |
-| `data_plane.experimental.otlp.proxy.metrics`                    | Proxy OTLP metrics to the Agent                 |
-| `data_plane.experimental.otlp.proxy.traces`                     | Proxy OTLP traces to the Agent                  |
 | `dd_url`                                                        | Override intake endpoint URL                    |
 | `dogstatsd_mapper_cache_size`                                   | Mapper result LRU cache size                    |
-| `dogstatsd_metrics_stats_enable`                                | Enable per-metric debug stats                   |
 | `dogstatsd_queue_size`                                          | Packet channel buffer size                      |
 | `dogstatsd_workers_count`                                       | Number of DSD processing workers                |
 | `env`                                                           | Agent environment name                          |
@@ -637,6 +654,7 @@ default values.
 | `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop         |
 | `log_enabled`                                                   | Deprecated name for `logs_enabled`              |
 | `log_level`                                                     | Log verbosity directives                        |
+| `logs_config.processing_rules`                                  | Global logs processing rules                    |
 | `logs_enabled`                                                  | Enable the logs agent                           |
 | `min_tls_version`                                               | Minimum TLS version for HTTPS connections       |
 | `multi_region_failover.enabled`                                 | Enable multi-region failover mode               |
@@ -657,8 +675,8 @@ does.
 ADP also sends logs to these endpoints, which the core Agent never does: the Agent sends logs only
 to the endpoints configured under `logs_config`, including `logs_config.additional_endpoints`.
 Only the logs ADP handles itself are affected: native OTLP logs, when it doesn't relay them to the
-core Agent, and check logs. ADP sends native traces to these endpoints too, where the core Agent
-uses `apm_config.additional_endpoints`.
+core Agent, and check logs. ADP doesn't send traces to these endpoints: native traces go to
+`apm_config.additional_endpoints` instead.
 
 ### `aggregator_stop_timeout`
 
@@ -683,6 +701,12 @@ ADP reads this key to describe the trace-agent's configuration to tracers in the
 `/info` response. ADP doesn't limit the relay's own connections: the trace-agent behind the
 relay applies the limit to the connections it receives from ADP. As in the trace-agent,
 `/info` reports `0` unless the key is set.
+
+### `apm_config.connection_reset_interval`
+
+Resets the connections to the traces intake after this many seconds, for traces and APM stats. As in the
+trace-agent, `0` never resets, and `forwarder_connection_reset_interval` doesn't apply to traces. A negative
+value reads as `0`, with a warning. The APM relay's own connections to the trace-agent aren't reset.
 
 ### `apm_config.decoder_timeout`
 
@@ -731,6 +755,13 @@ ADP recognizes these values:
   it serves, with a warning at startup, and processes them as the trace-agent does by default.
 - `big_resource` raises the span resource limit from `apm_config.max_resource_len` to 15,000
   bytes, as in the trace-agent. It doesn't change the resource limit of the OTLP translation.
+- `sqllexer` selects the `sqllexer` SQL obfuscator when `apm_config.sql_obfuscation_mode` isn't set.
+- `quantize_sql_tables` and `replace_sql_digits` replace digits in SQL table names and
+  identifiers.
+- `keep_sql_alias` keeps SQL aliases instead of removing them.
+- `dollar_quoted_func` treats `$func$` dollar-quoted strings specially in PostgreSQL queries.
+- `table_names` is ignored with a warning: ADP can't collect SQL table names, so it doesn't set
+  the `sql.tables` tag.
 
 The trace-agent behind the APM relay applies every feature to the trace endpoints ADP forwards
 to it.
@@ -788,16 +819,6 @@ ADP reads this key to describe the trace-agent's configuration to tracers in the
 serves with `413 Payload Too Large` once it reaches the limit, as the trace-agent does. The
 trace-agent behind the relay enforces the limit on the requests ADP forwards to it.
 
-### `apm_config.obfuscation.cache.enabled`
-
-ADP caches obfuscated SQL queries. Unlike the trace-agent, it doesn't cache obfuscated MongoDB
-queries.
-
-### `apm_config.obfuscation.cache.max_size`
-
-ADP bounds its SQL obfuscation cache by this size. Unlike the trace-agent, it doesn't cache
-obfuscated MongoDB queries.
-
 ### `apm_config.obfuscation.sql_exec_plan.enabled`
 
 ADP reads this key to describe the trace-agent's configuration to tracers in the APM relay's
@@ -822,10 +843,9 @@ forwards to it.
 
 ### `apm_config.sql_obfuscation_mode`
 
-ADP reads this key to describe the trace-agent's configuration to tracers in the APM relay's
-`/info` response. The trace-agent behind the relay applies it to traces received through the
-relay; ADP doesn't apply it to the traces it receives over OTLP. As in the trace-agent, an
-invalid value logs a warning and falls back to the default obfuscator.
+ADP uses this mode for SQL obfuscation. `obfuscate_only` may differ from the Agent: comments are
+dropped and spacing around parentheses can change. An invalid value logs a warning and falls
+back to the default obfuscator.
 
 ### `apm_config.telemetry.enabled`
 
@@ -848,42 +868,6 @@ the well-known containerd socket paths only. An explicitly empty path leaves con
 undetected.
 
 Container ID resolution through cgroups is independent of this key and is unaffected.
-
-### `data_plane.experimental.otlp.proxy.logs`
-
-ADP has no native path for OTLP logs or metrics while it proxies any signal. When any of
-`data_plane.experimental.otlp.proxy.logs`, `data_plane.experimental.otlp.proxy.metrics`, or
-`data_plane.experimental.otlp.proxy.traces` is `true`, ADP proxies both logs and metrics to the
-Agent, which ingests them on its relocated listener. ADP handles logs and metrics natively only
-when all three settings are `false`. Traces follow `data_plane.experimental.otlp.proxy.traces`
-exactly.
-A `tls` value under `otlp_config.receiver.protocols.grpc` or `otlp_config.receiver.protocols.http` stops ADP
-from starting OTLP ingest while any of the three settings is `true`. ADP doesn't secure the proxied connection
-to the Agent.
-
-### `data_plane.experimental.otlp.proxy.metrics`
-
-ADP has no native path for OTLP logs or metrics while it proxies any signal. When any of
-`data_plane.experimental.otlp.proxy.logs`, `data_plane.experimental.otlp.proxy.metrics`, or
-`data_plane.experimental.otlp.proxy.traces` is `true`, ADP proxies both logs and metrics to the
-Agent, which ingests them on its relocated listener. ADP handles logs and metrics natively only
-when all three settings are `false`. Traces follow `data_plane.experimental.otlp.proxy.traces`
-exactly.
-A `tls` value under `otlp_config.receiver.protocols.grpc` or `otlp_config.receiver.protocols.http` stops ADP
-from starting OTLP ingest while any of the three settings is `true`. ADP doesn't secure the proxied connection
-to the Agent.
-
-### `data_plane.experimental.otlp.proxy.traces`
-
-ADP has no native path for OTLP logs or metrics while it proxies any signal. When any of
-`data_plane.experimental.otlp.proxy.logs`, `data_plane.experimental.otlp.proxy.metrics`, or
-`data_plane.experimental.otlp.proxy.traces` is `true`, ADP proxies both logs and metrics to the
-Agent, which ingests them on its relocated listener. ADP handles logs and metrics natively only
-when all three settings are `false`. Traces follow `data_plane.experimental.otlp.proxy.traces`
-exactly.
-A `tls` value under `otlp_config.receiver.protocols.grpc` or `otlp_config.receiver.protocols.http` stops ADP
-from starting OTLP ingest while any of the three settings is `true`. ADP doesn't secure the proxied connection
-to the Agent.
 
 ### `dd_url`
 
@@ -910,10 +894,6 @@ the regex evaluation cost without amortization.
 
 If you previously set `dogstatsd_mapper_cache_size: 0` in the core agent to turn off the
 mapper, clear `dogstatsd_mapper_profiles` instead when running ADP.
-
-### `dogstatsd_metrics_stats_enable`
-
-See `dogstatsd_stats_enable`
 
 ### `dogstatsd_queue_size`
 
@@ -1091,9 +1071,9 @@ The core Agent treats `log_enabled` as a deprecated spelling of `logs_enabled`: 
 runs when either key is `true`, and the Agent logs a deprecation warning when `log_enabled` is
 `true`. ADP reads it the same way, but doesn't log the warning.
 
-ADP doesn't yet act on the result. The core Agent refuses to start its OTLP receiver when
-`otlp_config.logs.enabled` is `true` but the logs agent isn't enabled. ADP doesn't apply this
-check, and accepts OTLP logs whatever `logs_enabled` and `log_enabled` say.
+Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. ADP doesn't yet
+apply the Agent's check that starts no OTLP receiver at all when `otlp_config.logs.enabled` is
+`true` but the logs agent isn't enabled: ADP still serves OTLP metrics and traces then.
 
 ### `log_level`
 
@@ -1117,6 +1097,33 @@ under it. ADP applies those directive strings as configured:
 log_level: warn,agent_data_plane=debug,hyper=warn
 ```
 
+### `logs_config.processing_rules`
+
+The core Agent applies these rules to every log it sends, in order: `exclude_at_match` drops
+logs that match a pattern, `include_at_match` drops logs that don't, and `mask_sequences`
+replaces matches with a placeholder. ADP applies them to check logs and to OTLP logs it
+handles natively, matching against the same content as the Agent. `exclude_truncated`,
+`remap_source`, and `multi_line` don't affect these logs in either, so ADP accepts them and
+does nothing with them.
+
+Like the Agent, ADP only reads the rules when `logs_enabled` (or its deprecated spelling
+`log_enabled`) is `true`, and doesn't start when they're invalid. The rules can also be a
+string that holds a JSON array of rules, and an empty string means no rules. ADP differs in
+these ways:
+
+- Patterns use the Rust `regex` crate rather than Go's `regexp` package. Their dialects
+  differ: for example, `\w`, `\d`, `\s`, and `\b` match Unicode characters in ADP, and only
+  ASCII characters in the Agent. A pattern that only Go accepts stops ADP from starting.
+- ADP doesn't check the patterns of `multi_line` rules, since it doesn't apply them. The Agent
+  doesn't start when one of them is invalid.
+- Placeholders follow the `regex` crate's expansion rules, which differ from Go's for
+  unusual group references: `$01` and `${01}` refer to group 1 rather than expanding to
+  nothing, `${}` and `${ 1}` expand to nothing rather than being kept as they are, and `$é` is
+  kept as it is rather than expanding to nothing.
+- For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
+  `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
+  is, so a pattern that relies on those escapes doesn't match in ADP.
+
 ### `logs_enabled`
 
 The core Agent runs its logs agent when `logs_enabled` (or its deprecated spelling
@@ -1124,8 +1131,9 @@ The core Agent runs its logs agent when `logs_enabled` (or its deprecated spelli
 `otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
 and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
 
-ADP reads `logs_enabled`, but doesn't yet apply this check, and accepts OTLP logs whatever
-`logs_enabled` says.
+Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. It doesn't yet
+apply the check that starts no OTLP receiver at all: ADP still serves OTLP metrics and traces
+then.
 
 ### `min_tls_version`
 
@@ -1182,8 +1190,8 @@ leaves the output off and logs a warning. A configured `otlp_config.debug` secti
 doesn't turn it on in ADP. ADP writes the output to its log at the `info` level, so a higher log level hides it.
 The format of the lines is ADP's own. `detailed` prints trace and span IDs as lists of numbers. Support is
 partial because of this format, and because ADP doesn't read the section's other settings, such as log sampling.
-In OTLP proxy mode, ADP doesn't honor this key, including for the traces it decodes itself when `proxy_traces` is
-false. Issue #3281 tracks this.
+ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
+signal. Issue #3281 tracks this.
 
 ### `otlp_config.logs.enabled`
 
@@ -1192,8 +1200,9 @@ OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented
 When it's `true` but `logs_enabled` isn't, the Agent logs an error and starts no OTLP
 receiver at all.
 
-ADP reads `otlp_config.logs.enabled`, but doesn't yet gate on it: it accepts OTLP logs whenever
-any OTLP signal is enabled, natively and in proxy mode.
+Like the core Agent, ADP serves OTLP logs only when `otlp_config.logs.enabled` and `logs_enabled`
+are both `true`. ADP doesn't yet apply the Agent's check that starts no OTLP receiver at all when
+`logs_enabled` isn't `true`: ADP still serves OTLP metrics and traces then.
 
 ### `secret_backend_command`
 
@@ -1378,7 +1387,20 @@ This ADP-only key is independent from `metric_tag_filterlist`. Remote Config upd
 
 Whole-tag filtering runs first. If `metric_tag_filterlist` uses `action: include`, add the value-filtered tag key to its `tags` list or the whole-tag rule removes it before value filtering. Value rules do not operate on bare tags such as `customer_id`, because they have no value. An empty string in a key/value tag such as `customer_id:` is a value and is subject to the allow-list; include `""` in `values` to retain it. An empty `values` list treats every key/value tag as a mismatch.
 
-Distinct metric prefixes must not overlap, even when the rules target different tags. Multiple rules may use the same prefix when they target different tags. ADP rejects overlapping rules at startup so each metric matches at most one prefix. ADP also rejects empty metric prefixes and tag names, duplicate prefix and tag pairs, and tag names containing `:`. As with `metric_tag_filterlist`, ADP does not trim configured strings: prefixes, tag names, values, and replacements preserve whitespace and match exactly. Configure a replacement that cannot collide with a real tag value.
+Like `metric_tag_filterlist`, ADP compares `tag_name` with tag keys as Datadog stores them, normalizing both, so `tag_name: Customer ID` applies to `customer_id:top-1` and `CUSTOMER_ID:top-1`. Values are still matched exactly, so `customer_id:Top-1` does not match a configured `top-1`. A replacement tag uses the normalized tag name, such as `customer_id:other`. See `SPEC.md` in the `datadog-agent-tag-normalization` crate (`lib/datadog-agent/tag-normalization/`) for the rules.
+
+Multiple rules may use the same prefix when they target different tags. Metric prefixes are compared exactly, without normalization. ADP rejects the configuration at startup when:
+
+- distinct metric prefixes overlap, even when the rules target different tags, so that each metric matches at most one prefix
+- a metric prefix or tag name is empty
+- a tag name contains `:`
+
+ADP ignores, with a warning:
+
+- a rule whose tag name is 200 bytes or more once normalized, since Datadog never stores such a tag with a value
+- a rule whose tag name normalizes to the same key as an earlier rule for the same prefix, such as `Customer ID` after `customer_id`
+
+ADP does not trim configured strings: prefixes, values, and replacements preserve whitespace and match exactly. Whitespace in a tag name is normalized like any other character, so a trailing space becomes `_`. Configure a replacement that cannot collide with a real tag value.
 
 ### `dogstatsd_permissive_decoding`
 
@@ -1387,6 +1409,14 @@ By default, ADP parses DogStatsD packets with the same leniency as the core agen
 ### `dogstatsd_string_interner_size_bytes`
 
 Accepts a bare integer number of bytes or a human-readable byte-size string such as `12MiB`. When unset, ADP derives the byte budget from `dogstatsd_string_interner_size`.
+
+### `apm_config.obfuscation.sql.dbms`
+
+SQL dialect to use when a span has neither `db.type` nor `db.system`. Per-span hints take precedence.
+
+### `apm_config.obfuscation.sql.table_names`
+
+ADP ignores this key, and the `table_names` entry of `apm_config.features`, and logs a warning when either is set. The SQL obfuscator can't collect table names yet, so ADP doesn't set the `sql.tables` tag.
 
 ### `dogstatsd_mapper_string_interner_size`
 
@@ -1423,8 +1453,10 @@ The following settings work in ADP with the same behavior as the core agent.
 | `agent_ipc.grpc_max_message_size`                                                          | Max inbound gRPC message size for IPC client       |
 | `allow_arbitrary_tags`                                                                     | Relax backend tag validation via HTTP header       |
 | `api_key`                                                                                  | API key for endpoint auth                          |
+| `apm_config.additional_endpoints`                                                          | Dual-ship traces and stats to extra endpoints      |
 | `apm_config.analyzed_rate_by_service`                                                      | Legacy per-service event extraction rates          |
 | `apm_config.analyzed_spans`                                                                | Per service|operation APM event extraction rates   |
+| `apm_config.apm_dd_url`                                                                    | APM intake URL override                            |
 | `apm_config.apm_non_local_traffic`                                                         | Accept non-local traffic on the APM receiver       |
 | `apm_config.compute_stats_by_span_kind`                                                    | Compute APM stats per span kind                    |
 | `apm_config.enable_rare_sampler`                                                           | Enable the APM rare-span sampler                   |
@@ -1465,6 +1497,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `apm_config.receiver_socket`                                                               | APM receiver Unix domain socket path               |
 | `apm_config.replace_tags`                                                                  | Regex-based trace tag replacement rules            |
 | `apm_config.target_traces_per_second`                                                      | Target sampled traces per second                   |
+| `apm_config.traces_send_to_main_endpoint`                                                  | Send traces and stats to the main endpoint         |
 | `auth_token_file_path`                                                                     | Agent authentication token file path               |
 | `autoscaling.failover.enabled`                                                             | Enable autoscaling failover metric routing         |
 | `autoscaling.failover.metrics`                                                             | Metric names forwarded to DCA for failover         |
@@ -1485,7 +1518,11 @@ The following settings work in ADP with the same behavior as the core agent.
 | `data_plane.dogstatsd.aggregator_tag_filter_cache_capacity`                                | Tag-filter deduplication cache size                |
 | `data_plane.dogstatsd.enabled`                                                             | Enable the DogStatsD pipeline                      |
 | `data_plane.enabled`                                                                       | Enable the data plane                              |
-| `data_plane.experimental.otlp.proxy.agent_receiver_grpc_endpoint`                          | Agent OTLP/gRPC listener that ADP proxies to       |
+| `data_plane.experimental.otlp.proxy.agent_receiver_grpc_endpoint`                          | OTLP/gRPC proxy destination                        |
+| `data_plane.experimental.otlp.proxy.agent_receiver_http_endpoint`                          | OTLP/HTTP proxy destination                        |
+| `data_plane.experimental.otlp.proxy.logs`                                                  | Proxy OTLP logs to the Agent                       |
+| `data_plane.experimental.otlp.proxy.metrics`                                               | Proxy OTLP metrics to the Agent                    |
+| `data_plane.experimental.otlp.proxy.traces`                                                | Proxy OTLP traces to the Agent                     |
 | `data_plane.log_file`                                                                      | ADP log file path                                  |
 | `data_plane.otlp.enabled`                                                                  | Enable the OTLP pipeline                           |
 | `data_plane.remote_agent_enabled`                                                          | Enable remote agent mode                           |
@@ -1508,6 +1545,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `dogstatsd_log_file_max_size`                                                              | DSD log file max size                              |
 | `dogstatsd_logging_enabled`                                                                | Enables DSD metric logging                         |
 | `dogstatsd_mapper_profiles`                                                                | Metric mapping profile definitions                 |
+| `dogstatsd_metrics_stats_enable`                                                           | Enable per-metric debug stats                      |
 | `dogstatsd_no_aggregation_pipeline`                                                        | Enable no-agg timestamped path                     |
 | `dogstatsd_non_local_traffic`                                                              | Accept non-localhost UDP/TCP                       |
 | `dogstatsd_origin_detection`                                                               | Enable UDS origin detection                        |
@@ -1578,9 +1616,12 @@ The following settings work in ADP with the same behavior as the core agent.
 | `observability_pipelines_worker.metrics.enabled`                                           | Route metrics to OPW instance                      |
 | `observability_pipelines_worker.metrics.url`                                               | OPW metrics intake URL                             |
 | `observability_pipelines_worker.metrics.use_v3_api.series`                                 | Use V3 series for OPW                              |
+| `observability_pipelines_worker.traces.enabled`                                            | Route traces and stats to OPW                      |
+| `observability_pipelines_worker.traces.url`                                                | OPW traces intake URL                              |
 | `origin_detection_unified`                                                                 | Unified origin detection mode                      |
+| `otlp_config.logs.infra_attributes.tags_as_ddtags`                                         | Write infra tags as `ddtags` on OTLP logs          |
 | `otlp_config.metrics.delta_ttl`                                                            | TTL (seconds) for cached delta-conversion points   |
-| `otlp_config.metrics.enabled`                                                              | otlp_config.metrics.enabled                        |
+| `otlp_config.metrics.enabled`                                                              | Accept OTLP metrics                                |
 | `otlp_config.metrics.histograms.mode`                                                      | OTLP histogram bucket reporting mode               |
 | `otlp_config.metrics.histograms.send_aggregation_metrics`                                  | Emit OTLP histogram aggregation metrics.           |
 | `otlp_config.metrics.instrumentation_scope_metadata_as_tags`                               | Add instrumentation scope metadata as metric tags. |
@@ -1610,10 +1651,10 @@ The following settings work in ADP with the same behavior as the core agent.
 | `otlp_config.receiver.protocols.http.tls.ca_file`                                          | HTTP TLS CA file path                              |
 | `otlp_config.receiver.protocols.http.tls.cert_file`                                        | HTTP TLS cert file path                            |
 | `otlp_config.receiver.protocols.http.tls.key_file`                                         | HTTP TLS key file path                             |
-| `otlp_config.traces.enabled`                                                               | otlp_config.traces.enabled                         |
+| `otlp_config.traces.enabled`                                                               | Accept OTLP traces                                 |
 | `otlp_config.traces.infra_attributes.container_tag_promotion`                              | OTLP trace container-tag promotion                 |
 | `otlp_config.traces.infra_attributes.enabled`                                              | OTLP trace infrastructure-attribute enrichment     |
-| `otlp_config.traces.internal_port`                                                         | otlp_config.traces.internal_port                   |
+| `otlp_config.traces.internal_port`                                                         | Trace-agent OTLP port                              |
 | `otlp_config.traces.probabilistic_sampler.sampling_percentage`                             | OTLP trace sampling percentage                     |
 | `otlp_config.traces.span_name_as_resource_name`                                            | Use the OTLP span name as the operation name       |
 | `otlp_config.traces.span_name_remappings`                                                  | Remap OTLP span names to preferred names           |
@@ -1655,6 +1696,8 @@ The following settings work in ADP with the same behavior as the core agent.
 | `vector.metrics.enabled`                                                                   | Route metrics to OPW (legacy alias)                |
 | `vector.metrics.url`                                                                       | OPW metrics intake URL (legacy alias)              |
 | `vector.metrics.use_v3_api.series`                                                         | Use V3 series for Vector                           |
+| `vector.traces.enabled`                                                                    | Route traces to OPW (legacy alias)                 |
+| `vector.traces.url`                                                                        | OPW traces intake URL (legacy alias)               |
 | `vsock_addr`                                                                               | vsock address for Agent IPC endpoint               |
 
 
@@ -1689,6 +1732,102 @@ procfs is detected, and `/proc` otherwise.
 This is the unprivileged (internal) API endpoint. Addresses must include a URL scheme
 (for example, `tcp://`). See `data_plane.secure_api_listen_address` for the privileged
 endpoint.
+
+### `data_plane.experimental.otlp.proxy.agent_receiver_grpc_endpoint`
+
+ADP proxies the OTLP/gRPC requests of each proxied signal, traces included, to the Agent's
+relocated OTLP/gRPC receiver at this address. When `otlp_config.receiver.protocols.grpc.transport` is
+`unix`, it is a socket path.
+
+ADP starts no OTLP ingest when a signal is proxied and this address reaches one of ADP's own OTLP
+listeners, `otlp_config.receiver.protocols.grpc.endpoint` or `otlp_config.receiver.protocols.http.endpoint`,
+because ADP would proxy requests to itself.
+
+The Agent relocates only the receiver protocols configured under `otlp_config.receiver.protocols`.
+ADP serves both protocols when their endpoints are set, so a proxied request on a protocol that the
+configuration doesn't list fails: the client gets `502 Bad Gateway` over HTTP, or `UNAVAILABLE` over
+gRPC.
+
+This key is transitional and is planned for removal: ADP proxies to the Agent only until its own OTLP
+support is complete.
+
+### `data_plane.experimental.otlp.proxy.agent_receiver_http_endpoint`
+
+ADP proxies the OTLP/HTTP requests of each proxied signal, traces included, to the Agent's
+relocated OTLP/HTTP receiver at this address. When `otlp_config.receiver.protocols.http.transport` is
+`unix`, it is a socket path.
+
+ADP starts no OTLP ingest when a signal is proxied and this address reaches one of ADP's own OTLP
+listeners, `otlp_config.receiver.protocols.grpc.endpoint` or `otlp_config.receiver.protocols.http.endpoint`,
+because ADP would proxy requests to itself.
+
+The Agent relocates only the receiver protocols configured under `otlp_config.receiver.protocols`.
+ADP serves both protocols when their endpoints are set, so a proxied request on a protocol that the
+configuration doesn't list fails: the client gets `502 Bad Gateway` over HTTP, or `UNAVAILABLE` over
+gRPC.
+
+This key is transitional and is planned for removal: ADP proxies to the Agent only until its own OTLP
+support is complete.
+
+### `data_plane.experimental.otlp.proxy.logs`
+
+When `true`, ADP doesn't process OTLP logs itself. It streams each OTLP logs request to the
+Agent's relocated OTLP receiver and returns the Agent's response: OTLP/gRPC requests go to
+`data_plane.experimental.otlp.proxy.agent_receiver_grpc_endpoint`, and OTLP/HTTP requests to
+`data_plane.experimental.otlp.proxy.agent_receiver_http_endpoint`. The other signals follow their
+own settings.
+
+A disabled signal stays disabled: when OTLP logs aren't enabled, ADP doesn't serve them,
+whatever this setting says. OTLP logs need `otlp_config.logs.enabled` and `logs_enabled`.
+Like the Agent, ADP still counts the setting: when any of
+`data_plane.experimental.otlp.proxy.logs`, `data_plane.experimental.otlp.proxy.metrics`, or
+`data_plane.experimental.otlp.proxy.traces` is `true`, the Agent relocates its OTLP receiver.
+A `tls` value under `otlp_config.receiver.protocols.grpc` or `otlp_config.receiver.protocols.http` stops ADP
+from starting OTLP ingest while any of the three settings is `true`. ADP doesn't secure the proxied connection
+to the Agent.
+
+This key is transitional and is planned for removal: ADP proxies to the Agent only until its own OTLP
+support is complete.
+
+### `data_plane.experimental.otlp.proxy.metrics`
+
+When `true`, ADP doesn't process OTLP metrics itself. It streams each OTLP metrics request to the
+Agent's relocated OTLP receiver and returns the Agent's response: OTLP/gRPC requests go to
+`data_plane.experimental.otlp.proxy.agent_receiver_grpc_endpoint`, and OTLP/HTTP requests to
+`data_plane.experimental.otlp.proxy.agent_receiver_http_endpoint`. The other signals follow their
+own settings.
+
+A disabled signal stays disabled: when OTLP metrics aren't enabled, ADP doesn't serve them,
+whatever this setting says. OTLP metrics need `otlp_config.metrics.enabled`.
+Like the Agent, ADP still counts the setting: when any of
+`data_plane.experimental.otlp.proxy.logs`, `data_plane.experimental.otlp.proxy.metrics`, or
+`data_plane.experimental.otlp.proxy.traces` is `true`, the Agent relocates its OTLP receiver.
+A `tls` value under `otlp_config.receiver.protocols.grpc` or `otlp_config.receiver.protocols.http` stops ADP
+from starting OTLP ingest while any of the three settings is `true`. ADP doesn't secure the proxied connection
+to the Agent.
+
+This key is transitional and is planned for removal: ADP proxies to the Agent only until its own OTLP
+support is complete.
+
+### `data_plane.experimental.otlp.proxy.traces`
+
+When `true`, ADP doesn't process OTLP traces itself. It streams each OTLP traces request to the
+Agent's relocated OTLP receiver and returns the Agent's response: OTLP/gRPC requests go to
+`data_plane.experimental.otlp.proxy.agent_receiver_grpc_endpoint`, and OTLP/HTTP requests to
+`data_plane.experimental.otlp.proxy.agent_receiver_http_endpoint`. The other signals follow their
+own settings.
+
+A disabled signal stays disabled: when OTLP traces aren't enabled, ADP doesn't serve them,
+whatever this setting says. OTLP traces need `otlp_config.traces.enabled`.
+Like the Agent, ADP still counts the setting: when any of
+`data_plane.experimental.otlp.proxy.logs`, `data_plane.experimental.otlp.proxy.metrics`, or
+`data_plane.experimental.otlp.proxy.traces` is `true`, the Agent relocates its OTLP receiver.
+A `tls` value under `otlp_config.receiver.protocols.grpc` or `otlp_config.receiver.protocols.http` stops ADP
+from starting OTLP ingest while any of the three settings is `true`. ADP doesn't secure the proxied connection
+to the Agent.
+
+This key is transitional and is planned for removal: ADP proxies to the Agent only until its own OTLP
+support is complete.
 
 ### `data_plane.log_file`
 
@@ -1758,6 +1897,10 @@ them. This lets runtime configuration changes start and stop the debug log witho
 the topology. This feature is for support and troubleshooting. It does not change normal
 metric forwarding, and it does not replace the on-demand `/dogstatsd/stats` API.
 
+The destination records each metric before metric mapping (`dogstatsd_mapper_profiles`) and
+enrichment. The core agent records each metric after them, so metric names and tags in the
+file can differ from the core agent's.
+
 Use these settings to control the file:
 
 | Config Key                     | Behavior                                                                                    |
@@ -1775,6 +1918,13 @@ The default `dogstatsd_log_file` path is
 This debug log differs from the `dogstatsd_capture_*` settings. The debug log records decoded
 metric summaries after DogStatsD parsing. The capture settings record raw DogStatsD traffic
 for packet-level investigation, and they remain tracked separately under [#1381].
+
+### `dogstatsd_metrics_stats_enable`
+
+When `true`, ADP writes the DogStatsD metric debug log, as the core agent does. The DogStatsD
+metric debug log section describes the file. ADP's DogStatsD statistics API is always
+available, whatever the value of this key. The DogStatsD statistics section describes how
+ADP's statistics differ from the core agent's `agent dogstatsd-stats` output.
 
 ### UDS origin detection on macOS
 
@@ -1800,8 +1950,9 @@ When neither `apm_config.env` nor `env` is set, the first `env:` entry in `tags`
 
 ### `hostname`
 
-ADP uses this only in standalone mode, where the fixed host provider requires a configured
-hostname. In connected mode the hostname comes from the Datadog Agent.
+ADP uses this only in standalone mode, where the fixed host provider reports it as-is. When
+it's unset or empty, ADP sends data without a host, as the Agent does in sidecar deployments
+such as ECS Fargate. In connected mode the hostname comes from the Datadog Agent.
 
 ### Payload debug logging (`log_payloads`)
 
@@ -1865,6 +2016,32 @@ metric.
 The empty `prefix` matches every stored metric name. The empty `except_prefix` keeps every
 stored metric name, making the rule a no-op.
 
+### `metric_tag_filterlist`
+
+ADP matches `metric_tag_filterlist` rules against metric names and tag keys as Datadog stores
+them, which is what you see in Datadog. Both the configured strings and incoming metrics are
+normalized for comparison, so a rule for `my-service.requests` with the tag key `Env` applies to
+the metric `my_service.requests` and removes tags such as `env:prod` and `ENV:Prod`. Rules whose
+metric names normalize to the same name are merged; if they configure both `include` and
+`exclude`, ADP keeps only the `exclude` rules and logs a warning. ADP ignores, with a warning,
+a rule whose metric name Datadog never stores, such as `123`. It also ignores any tag key
+containing `:`, since tag keys can't contain one: list the key only, such as `env`.
+Whitespace in a tag key is normalized like any other character, so `"env "` becomes `env_`
+and no longer matches `env`. Tags that are kept are sent unchanged. See
+`SPEC.md` in the `datadog-agent-tag-normalization` crate (`lib/datadog-agent/tag-normalization/`)
+for the rules.
+
+### `otlp_config.logs.infra_attributes.tags_as_ddtags`
+
+Controls whether custom infrastructure tags on OTLP logs become the `ddtags` of each log record instead of
+resource attributes. The default `false` writes every tag as a resource attribute, so a custom tag, such as a
+Kubernetes label that the tagger adds, becomes a log attribute. When `true`, custom tags become log tags.
+Unified service tags, convention keys, Kubernetes Datadog tag keys, and keys with the `datadog.container.tag.`
+prefix stay resource attributes in both cases.
+
+This only matters when ADP handles OTLP logs itself: in proxy mode, the core Agent processes the logs and
+applies this key.
+
 ### `otlp_config.metrics.delta_ttl`
 
 Controls how long previously seen data points are kept in memory when converting cumulative
@@ -1900,7 +2077,8 @@ series are acceptable. Set it to `none` to disable entity and global tag enrichm
 
 Address that ADP listens on for OTLP gRPC requests. Defaults to `localhost:4317`.
 An empty value in `datadog.yaml` or the Agent configuration stream disables the gRPC receiver. An empty
-environment variable counts as unset. If both receiver endpoints are empty, ADP exits at startup with an error.
+environment variable counts as unset. If both receiver endpoints are empty, ADP logs an error and doesn't start
+OTLP ingest. The other pipelines keep running.
 The Datadog Agent doesn't disable the receiver for an empty value. Its receiver listens on a port that the system
 picks, on all interfaces. ADP doesn't copy this, because clients can't know that port.
 
@@ -1933,7 +2111,8 @@ ADP starts no OTLP ingest if this key is set while any `data_plane.experimental.
 
 Address that ADP listens on for OTLP HTTP requests. Defaults to `localhost:4318`.
 An empty value in `datadog.yaml` or the Agent configuration stream disables the HTTP receiver. An empty
-environment variable counts as unset. If both receiver endpoints are empty, ADP exits at startup with an error.
+environment variable counts as unset. If both receiver endpoints are empty, ADP logs an error and doesn't start
+OTLP ingest. The other pipelines keep running.
 The Datadog Agent doesn't disable the receiver for an empty value. Its receiver listens on a port that the system
 picks, on all interfaces. ADP doesn't copy this, because clients can't know that port.
 
@@ -2066,12 +2245,10 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#1754]: https://github.com/DataDog/saluki/issues/1754
 [#1755]: https://github.com/DataDog/saluki/issues/1755
 [#2079]: https://github.com/DataDog/saluki/issues/2079
-[#2419]: https://github.com/DataDog/saluki/issues/2419
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
 [#2559]: https://github.com/DataDog/saluki/issues/2559
 [#2969]: https://github.com/DataDog/saluki/issues/2969
-[#2972]: https://github.com/DataDog/saluki/issues/2972
 [#2973]: https://github.com/DataDog/saluki/issues/2973
 [#2974]: https://github.com/DataDog/saluki/issues/2974
 [#2975]: https://github.com/DataDog/saluki/issues/2975

@@ -45,6 +45,24 @@ pub enum ApmFeature {
     /// `big_resource`: span resources are truncated at 15,000 bytes, rather than at `apm_config.max_resource_len`.
     BigResource,
 
+    /// Selects the `sqllexer` SQL obfuscator when no SQL obfuscation mode is configured.
+    Sqllexer,
+
+    /// Collects the table names of SQL queries into the `sql.tables` tag.
+    TableNames,
+
+    /// Replaces digits in SQL table names and identifiers. Same effect as `ReplaceSqlDigits`.
+    QuantizeSqlTables,
+
+    /// Replaces digits in SQL table names and identifiers. Same effect as `QuantizeSqlTables`.
+    ReplaceSqlDigits,
+
+    /// Keeps SQL aliases instead of removing them.
+    KeepSqlAlias,
+
+    /// Treats `$func$` dollar-quoted strings specially in PostgreSQL queries.
+    DollarQuotedFunc,
+
     /// An unrecognized feature ID, carried verbatim.
     Other(String),
 }
@@ -61,6 +79,12 @@ impl ApmFeature {
             ApmFeature::DisableConvertTraces => "disable-convert-traces",
             ApmFeature::Component2Name => "component2name",
             ApmFeature::BigResource => "big_resource",
+            ApmFeature::Sqllexer => "sqllexer",
+            ApmFeature::TableNames => "table_names",
+            ApmFeature::QuantizeSqlTables => "quantize_sql_tables",
+            ApmFeature::ReplaceSqlDigits => "replace_sql_digits",
+            ApmFeature::KeepSqlAlias => "keep_sql_alias",
+            ApmFeature::DollarQuotedFunc => "dollar_quoted_func",
             ApmFeature::Other(feature) => feature,
         }
     }
@@ -77,6 +101,12 @@ impl From<&str> for ApmFeature {
             "disable-convert-traces" => ApmFeature::DisableConvertTraces,
             "component2name" => ApmFeature::Component2Name,
             "big_resource" => ApmFeature::BigResource,
+            "sqllexer" => ApmFeature::Sqllexer,
+            "table_names" => ApmFeature::TableNames,
+            "quantize_sql_tables" => ApmFeature::QuantizeSqlTables,
+            "replace_sql_digits" => ApmFeature::ReplaceSqlDigits,
+            "keep_sql_alias" => ApmFeature::KeepSqlAlias,
+            "dollar_quoted_func" => ApmFeature::DollarQuotedFunc,
             other => ApmFeature::Other(other.to_owned()),
         }
     }
@@ -355,9 +385,6 @@ pub struct ProbabilisticSampler {
 /// Trace obfuscation, one group per supported subsystem.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Obfuscation {
-    /// Cache of obfuscated statements.
-    pub cache: ObfuscationCache,
-
     /// Credit-card obfuscation in span metadata.
     pub credit_cards: CreditCardObfuscation,
 
@@ -398,22 +425,15 @@ pub struct Obfuscation {
     pub sql_exec_plan_normalize_enabled: bool,
 }
 
-/// Cache of obfuscated statements (`apm_config.obfuscation.cache`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct ObfuscationCache {
-    /// Whether obfuscated statements are cached (`apm_config.obfuscation.cache.enabled`).
-    pub enabled: bool,
-
-    /// Maximum size of the cache, in bytes (`apm_config.obfuscation.cache.max_size`). Zero disables the cache.
-    pub max_size: u64,
-}
-
 /// SQL obfuscator mode.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SqlObfuscationMode {
     /// The default obfuscator, configured with an empty value.
     #[default]
     Default,
+
+    /// The legacy obfuscator after an invalid mode, regardless of the `sqllexer` feature.
+    Legacy,
 
     /// Obfuscate the query with the `sqllexer` obfuscator (`obfuscate_only`).
     ObfuscateOnly,
@@ -430,7 +450,7 @@ impl SqlObfuscationMode {
     /// Returns the mode's configuration value: empty for the default obfuscator.
     pub fn as_str(&self) -> &'static str {
         match self {
-            SqlObfuscationMode::Default => "",
+            SqlObfuscationMode::Default | SqlObfuscationMode::Legacy => "",
             SqlObfuscationMode::ObfuscateOnly => "obfuscate_only",
             SqlObfuscationMode::NormalizeOnly => "normalize_only",
             SqlObfuscationMode::ObfuscateAndNormalize => "obfuscate_and_normalize",
@@ -608,6 +628,12 @@ mod tests {
             ("disable-convert-traces", ApmFeature::DisableConvertTraces),
             ("component2name", ApmFeature::Component2Name),
             ("big_resource", ApmFeature::BigResource),
+            ("sqllexer", ApmFeature::Sqllexer),
+            ("table_names", ApmFeature::TableNames),
+            ("quantize_sql_tables", ApmFeature::QuantizeSqlTables),
+            ("replace_sql_digits", ApmFeature::ReplaceSqlDigits),
+            ("keep_sql_alias", ApmFeature::KeepSqlAlias),
+            ("dollar_quoted_func", ApmFeature::DollarQuotedFunc),
         ] {
             assert_eq!(ApmFeature::from(id), feature, "{id}");
         }
@@ -640,7 +666,13 @@ mod tests {
             ApmFeature::TooManyRequests,
             ApmFeature::DisableConvertTraces,
             ApmFeature::Component2Name,
-            ApmFeature::Other("table_names".to_owned()),
+            ApmFeature::Sqllexer,
+            ApmFeature::TableNames,
+            ApmFeature::QuantizeSqlTables,
+            ApmFeature::ReplaceSqlDigits,
+            ApmFeature::KeepSqlAlias,
+            ApmFeature::DollarQuotedFunc,
+            ApmFeature::Other("error_rare_sample_tracer_drop".to_owned()),
         ] {
             assert_eq!(ApmFeature::from(feature.as_str()), feature);
         }

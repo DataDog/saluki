@@ -113,11 +113,6 @@ impl Memo {
         self.results.insert(key, result.clone());
         self.sources.push(std::mem::replace(s, result));
     }
-
-    #[cfg(test)]
-    pub(crate) fn entries_and_sources(&self) -> (usize, usize) {
-        (self.results.len(), self.sources.len())
-    }
 }
 
 /// How an attribute is truncated.
