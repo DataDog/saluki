@@ -626,6 +626,7 @@ default values.
 | `apm_config.connection_reset_interval`                          | Traces and stats connection reset period (secs) |
 | `apm_config.decoder_timeout`                                    | Trace decoder wait timeout, in milliseconds     |
 | `apm_config.decoders`                                           | Number of concurrent trace decoders             |
+| `apm_config.enable_container_tags_buffer`                       | Hold traces and stats for container tags        |
 | `apm_config.features`                                           | Beta APM feature flags                          |
 | `apm_config.filter_tags.reject`                                 | Tags that drop a trace                          |
 | `apm_config.filter_tags.require`                                | Tags a trace must have to be kept               |
@@ -723,6 +724,26 @@ yet. Until it does, the trace-agent behind the APM relay applies the limit to th
 ADP forwards to it. As in the trace-agent, `0` means half the available parallelism, and at
 least one. ADP reads a negative value as `0`, with a warning, where the trace-agent fails to
 start.
+
+### `apm_config.enable_container_tags_buffer`
+
+The buffer is active only in Kubernetes, including EKS Fargate. ADP detects Kubernetes from the
+`KUBERNETES_SERVICE_PORT` or `KUBERNETES` environment variable. The buffer looks up high
+cardinality container tags, and a container with a `kube_` tag is complete. It retries each
+second, and releases pending items on the first tick after their 12-second wait. A timed-out
+container stays denied for two minutes after the last lookup. Pending items use at most 10% of
+`apm_config.max_memory`, or 7 MB when that limit is `0`. When the buffer is on, the tags of the
+container replace the container tags of a trace. The buffer flushes pending traces and stats
+when their components stop.
+
+ADP differs from the trace-agent in these ways:
+
+- ADP has one 12-second limit. The trace-agent has a 12-second limit and a hard limit one second
+  later.
+- ADP decides that a container is complete from its `kube_` tags only. It doesn't use the
+  completeness flag of the tagger.
+- ADP doesn't set the container debug fields of a payload.
+- ADP names the buffer metrics by its own conventions.
 
 ### `apm_config.features`
 
@@ -1430,7 +1451,6 @@ The following settings work in ADP with the same behavior as the core agent.
 | `apm_config.apm_dd_url`                                                                    | APM intake URL override                            |
 | `apm_config.apm_non_local_traffic`                                                         | Accept non-local traffic on the APM receiver       |
 | `apm_config.compute_stats_by_span_kind`                                                    | Compute APM stats per span kind                    |
-| `apm_config.enable_container_tags_buffer`                                                  | Hold traces and stats for container tags           |
 | `apm_config.enable_rare_sampler`                                                           | Enable the APM rare-span sampler                   |
 | `apm_config.env`                                                                           | Trace environment                                  |
 | `apm_config.error_tracking_standalone.enabled`                                             | Enable Error Tracking standalone                   |
@@ -1674,15 +1694,6 @@ The following settings work in ADP with the same behavior as the core agent.
 
 
 ## Additional Notes
-
-### `apm_config.enable_container_tags_buffer`
-
-The buffer is active only in Kubernetes. It looks up high cardinality container tags and treats
-a container with a `kube_` tag as complete. It retries each second and releases pending items
-on the first tick after their 12-second wait. A timed-out container stays denied for two minutes
-after the last lookup. Pending items use at most 10% of `apm_config.max_memory`, or 7 MB when
-that limit is `0`. ADP detects Kubernetes from `KUBERNETES_SERVICE_PORT` or `KUBERNETES`.
-The buffer flushes pending traces and stats when their components stop.
 
 ### `apm_config.receiver_port`
 
