@@ -254,9 +254,10 @@ struct CasePods {
     namespace: String,
     /// The UID of the namespace, which owns the case's cluster-wide objects.
     namespace_uid: Arc<OnceCell<String>>,
-    /// Set once the service account of the pods with the realization option `kubelet` may read the kubelet API and
-    /// the cluster's metadata.
-    kubelet: Arc<OnceCell<()>>,
+    /// The result of giving the pods with the realization option `kubelet` their access to the kubelet API and the
+    /// cluster's metadata. Participants are created concurrently, and the first one to need the access makes it. A
+    /// failure is kept, so every other such participant reports its cause and does not make the objects again.
+    kubelet: Arc<OnceCell<Result<(), String>>>,
     /// The case's directory on the node.
     dir: String,
     tasks: CaseTasks,
@@ -325,8 +326,20 @@ impl Scope for CasePods {
         }
         if planned.options.get(KUBELET) == Some(&true) {
             self.kubelet
-                .get_or_try_init(|| self.grant_kubelet(cancel, deadline))
-                .await?;
+                .get_or_init(|| async {
+                    self.grant_kubelet(cancel, deadline)
+                        .await
+                        .map_err(|e| format!("{:#}", e))
+                })
+                .await
+                .clone()
+                .map_err(|e| {
+                    generic_error!(
+                        "Participant '{}' needs the case's kubelet access, which could not be given: {}",
+                        name,
+                        e
+                    )
+                })?;
         }
         let PodPlan { pod, files, late } = self.plan(name, planned, values)?;
         let mut forwards = BTreeMap::new();
