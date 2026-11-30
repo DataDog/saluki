@@ -121,6 +121,8 @@ architecture is fundamentally different or the feature is platform-specific.
 | `aggregator_flush_metrics_and_serialize_in_parallel_buffer_size`                         | Parallel flush: series/sketch buffer size          | See below                                                                                                                                                                                                                                                                 |
 | `aggregator_flush_metrics_and_serialize_in_parallel_chan_size`                           | Parallel flush: channel size                       | See below                                                                                                                                                                                                                                                                 |
 | `aggregator_use_tags_store`                                                              | Enable shared tag deduplication store              | See below                                                                                                                                                                                                                                                                 |
+| `apm_config.bucket_size_seconds`                                                         | APM stats bucket size in seconds                   | See below                                                                                                                                                                                                                                                                 |
+| `apm_config.disable_rare_sampler`                                                        | Disable the APM rare-span sampler                  | See below                                                                                                                                                                                                                                                                 |
 | `apm_config.max_sender_retries`                                                          | Failed sends before a payload is dropped           | See below                                                                                                                                                                                                                                                                 |
 | `apm_config.stats_writer.connection_limit`                                               | Concurrent stats requests                          | ADP sends traces and APM stats from one forwarder, so a writer can't have its own connection limit. Nothing uses this key in practice, so ADP doesn't implement it.                                                                                                       |
 | `apm_config.stats_writer.queue_size`                                                     | Pending stats payloads                             | ADP sends traces and APM stats from one forwarder with a byte-bounded retry queue, so a writer can't have its own queue size. Nothing uses this key in practice, so ADP doesn't implement it.                                                                             |
@@ -273,6 +275,21 @@ and `SharedTagSet` structural sharing.
 Related ADP-specific tuning is exposed through context/tag-set resolver settings such as
 `dogstatsd_cached_tagsets_limit`, not through `aggregator_use_tags_store`. Setting
 `aggregator_use_tags_store` has no effect in ADP.
+
+### `apm_config.bucket_size_seconds`
+
+The core Agent uses `apm_config.bucket_size_seconds` as the duration of the buckets in its trace
+concentrator, and flushes stats at the same period. It defaults to 10 seconds.
+
+ADP always uses 10-second buckets and flushes every 10 seconds. Setting this key has no effect in ADP.
+
+### `apm_config.disable_rare_sampler`
+
+The core Agent deprecated `apm_config.disable_rare_sampler`. It reads the key only to log a warning,
+because the rare sampler is off by default.
+
+ADP ignores this key, and its rare sampler is also off by default. To turn the rare sampler on, set
+`apm_config.enable_rare_sampler`.
 
 ### `apm_config.max_sender_retries`
 
@@ -2216,6 +2233,7 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#1754]: https://github.com/DataDog/saluki/issues/1754
 [#1755]: https://github.com/DataDog/saluki/issues/1755
 [#2079]: https://github.com/DataDog/saluki/issues/2079
+[#2425]: https://github.com/DataDog/saluki/issues/2425
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
 [#2559]: https://github.com/DataDog/saluki/issues/2559
