@@ -619,6 +619,10 @@ fn estimated_size(payload: &ClientStatsPayload) -> usize {
 }
 
 /// Appends the released payloads to `ready`, with the tags of their containers applied.
+///
+/// A payload takes the container's tags in place of its own. A failed lookup clears its container ID and its tags. Both
+/// follow
+/// [`enrichStatsWithCtags`](https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/trace/writer/stats.go#L186-L194).
 fn apply_container_tags(
     released: &mut Vec<Released<ClientStatsPayload>>, mut ready: Vec<ClientStatsPayload>,
 ) -> Vec<ClientStatsPayload> {
