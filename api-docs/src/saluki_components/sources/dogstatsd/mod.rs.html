@@ -660,7 +660,7 @@
 <a href=#660 id=660 data-nosnippet>660</a>    }
 <a href=#661 id=661 data-nosnippet>661</a>
 <a href=#662 id=662 data-nosnippet>662</a>    <span class="kw">fn </span>uds_origin_detection_unsupported_on_platform(<span class="kw-2">&amp;</span><span class="self">self</span>, addresses: <span class="kw-2">&amp;</span>[ListenAddress]) -&gt; bool {
-<a href=#663 id=663 data-nosnippet>663</a>        <span class="self">self</span>.origin_enrichment.enabled
+<a href=#663 id=663 data-nosnippet>663</a>        <span class="self">self</span>.origin_enrichment.origin_detection_uds
 <a href=#664 id=664 data-nosnippet>664</a>            &amp;&amp; <span class="macro">cfg!</span>(not(target_os = <span class="string">"linux"</span>))
 <a href=#665 id=665 data-nosnippet>665</a>            &amp;&amp; addresses
 <a href=#666 id=666 data-nosnippet>666</a>                .iter()
@@ -820,7 +820,7 @@
 <a href=#820 id=820 data-nosnippet>820</a>            context_resolvers,
 <a href=#821 id=821 data-nosnippet>821</a>            default_hostname: <span class="self">self</span>.default_hostname.clone(),
 <a href=#822 id=822 data-nosnippet>822</a>            enable_payloads: <span class="self">self</span>.enable_payloads,
-<a href=#823 id=823 data-nosnippet>823</a>            origin_detection_enabled: <span class="self">self</span>.origin_enrichment.enabled,
+<a href=#823 id=823 data-nosnippet>823</a>            origin_detection_enabled: <span class="self">self</span>.origin_enrichment.origin_detection_uds,
 <a href=#824 id=824 data-nosnippet>824</a>            stream_log_too_big: <span class="self">self</span>.stream_log_too_big,
 <a href=#825 id=825 data-nosnippet>825</a>            disable_verbose_logs: <span class="self">self</span>.disable_verbose_logs,
 <a href=#826 id=826 data-nosnippet>826</a>            additional_tags: <span class="self">self</span>.additional_tags().into(),
