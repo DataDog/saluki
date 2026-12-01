@@ -61,7 +61,10 @@ use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::net::{
     client::http::{into_client_body, HttpClient, HttpClientBuilder, TlsMinimumVersion},
     util::{
-        middleware::{HttpInspectionLayer, RetryCircuitBreaker, RetryCircuitBreakerError, RetryCircuitBreakerLayer},
+        middleware::{
+            HttpInspectionLayer, RetryCircuitBreakerCancellationHandle, RetryCircuitBreakerError,
+            RetryCircuitBreakerLayer,
+        },
         retry::{DiskUsageRetrieverImpl, PersistedQueueArgs, PushResult, RetryCauseTelemetry, RetryQueue, Retryable},
     },
 };
@@ -980,7 +983,7 @@ async fn run_endpoint_io_loop<B>(
     let retry_policy = config
         .retry
         .to_default_http_retry_policy(secrets, endpoint_telemetry.retry_cause);
-    let mut service = build_endpoint_service(
+    let (mut service, mut cancellation) = build_endpoint_service(
         &io,
         &config,
         retry_policy,
@@ -1037,7 +1040,7 @@ async fn run_endpoint_io_loop<B>(
                     if !config.stop_wait_for_inflight {
                         // Only requests dispatched before input closed use the cancelled token. Keep the same
                         // service, including its concurrency limit and backoff, for the final send attempts.
-                        service = service.with_cancellation(CancellationToken::new());
+                        cancellation.set_cancellation(CancellationToken::new());
                     }
                 }
             },
@@ -1153,10 +1156,15 @@ async fn run_endpoint_io_loop<B>(
 fn build_endpoint_service<B>(
     io: &ForwarderIo<B>, config: &ForwarderConfiguration, retry_policy: SecretsHttpRetryPolicy<Incoming>,
     endpoint_request_mapper: EndpointRequestMapper<B>, endpoint_url: String, in_flight_shutdown: &CancellationToken,
-) -> RetryCircuitBreaker<
-    impl Service<Request<TransactionBody<B>>, Response = Response<Incoming>, Error = BoxError, Future: Send + 'static>,
-    SecretsHttpRetryPolicy<Incoming>,
->
+) -> (
+    impl Service<
+        Request<TransactionBody<B>>,
+        Response = Response<Incoming>,
+        Error = RetryCircuitBreakerError<BoxError, Request<TransactionBody<B>>>,
+        Future: Send + 'static,
+    >,
+    RetryCircuitBreakerCancellationHandle<SecretsHttpRetryPolicy<Incoming>>,
+)
 where
     B: Body + Buf + Clone + Send + Sync + 'static,
     B::Data: Send,
@@ -1167,14 +1175,8 @@ where
         retry_circuit_breaker = retry_circuit_breaker.with_cancellation(in_flight_shutdown.clone());
     }
 
-    ServiceBuilder::new()
-        // Keep the breaker accessible so shutdown can replace its cancellation token without resetting its backoff.
+    let service = ServiceBuilder::new()
         .layer(retry_circuit_breaker)
-        // Signal backend support for arbitrary tag values when configured.
-        .map_request(with_allow_arbitrary_tags(config.allow_arbitrary_tags))
-        // Set the User-Agent and DD-Agent-Version headers indicating the version of the data plane sending the request.
-        .map_request(with_version_info())
-        .concurrency_limit(config.effective_endpoint_concurrency())
         // Stamp logs requests with the send time, after any wait for a concurrency permit or the circuit breaker. This
         // runs on every attempt, so retries carry a fresh value. It runs before the endpoint mapper, which can add the
         // endpoint's base path to the request path.
@@ -1188,7 +1190,19 @@ where
         .map_request(move |request| endpoint_request_mapper(request))
         .layer(build_diagnostics_layer(io.emitter.clone(), endpoint_url))
         .map_request(|req: Request<TransactionBody<B>>| req.map(into_client_body))
-        .service(io.client.clone())
+        .service(io.client.clone());
+
+    // Keep access to cancellation while the outer layers enforce concurrency and prepare headers before the breaker.
+    let cancellation = service.cancellation_handle();
+    let service = ServiceBuilder::new()
+        // Signal backend support for arbitrary tag values when configured.
+        .map_request(with_allow_arbitrary_tags(config.allow_arbitrary_tags))
+        // Set the User-Agent and DD-Agent-Version headers indicating the version of the data plane sending the request.
+        .map_request(with_version_info())
+        .concurrency_limit(config.effective_endpoint_concurrency())
+        .service(service);
+
+    (service, cancellation)
 }
 
 /// Builds the retry queue of one endpoint, persisting it to disk when retry storage is enabled.

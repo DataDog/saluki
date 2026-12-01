@@ -97,3 +97,4 @@ saluki-metrics = { workspace = true, features = ["test"] }
 saluki-tls = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 tokio-test = { workspace = true }
+tower = { workspace = true, features = ["limit"] }
