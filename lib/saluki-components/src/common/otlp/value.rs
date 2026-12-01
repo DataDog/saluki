@@ -120,12 +120,16 @@ fn write_es6_double<W: ?Sized + io::Write>(writer: &mut W, value: f64) -> io::Re
         // Rust writes the shortest digits in decimal, without an exponent, and without a fraction for whole numbers.
         return write!(writer, "{value}");
     }
-    // Rust writes `1e21` and `1.5e-7`; ES6 writes a sign on positive exponents, as in `1e+21`.
-    let exponent_form = format!("{value:e}");
-    match exponent_form.split_once('e') {
-        Some((mantissa, exponent)) if !exponent.starts_with('-') => write!(writer, "{mantissa}e+{exponent}"),
-        _ => writer.write_all(exponent_form.as_bytes()),
+    if magnitude < 1e-6 {
+        // Rust writes a negative exponent with its sign, as ES6 does, as in `1.5e-7`.
+        return write!(writer, "{value:e}");
     }
+    // Rust writes `1e21`; ES6 writes a sign on positive exponents, as in `1e+21`.
+    let exponent_form = format!("{value:e}");
+    let (mantissa, exponent) = exponent_form
+        .split_once('e')
+        .expect("Rust's exponent form has an exponent");
+    write!(writer, "{mantissa}e+{exponent}")
 }
 
 /// A `serde_json` formatter that writes doubles in the ES6 number format, as Go's `encoding/json` does. `serde_json`
