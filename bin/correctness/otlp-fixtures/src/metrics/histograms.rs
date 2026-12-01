@@ -9,13 +9,16 @@
 //! A probe name starts with `otlpprobe.mdist.`, and no probe name is a prefix of another. The fixture of the `counters`
 //! case also holds an exponential histogram, because only the `counters` mode sends its sketch.
 //!
-//! No probe has a point on which the receivers differ: bucket counts and bounds of mismatched length or empty bucket
-//! counts with bounds (DataDog/saluki#3561), and an exponential histogram point flagged with no recorded value
-//! (DataDog/saluki#3563).
+//! No probe has a point on which the receivers differ. The TODO comments below name each such point and its issue.
 //!
 //! The bounds of a probe are 1 and 10, which make the buckets `(-inf, 1]`, `(1, 10]` and `(10, inf)`, unless the
 //! description of the probe says otherwise. A cumulative probe has the start time `NOV_2023_NANOS`, which is before any
 //! receiver starts. Every minimum and maximum is finite.
+
+// TODO(#3561): send a point whose bucket counts and bounds have mismatched lengths, and a point with bounds and no
+// bucket counts, and record a known difference for each series that only one side sends.
+// TODO(#3563): send an exponential histogram point flagged with no recorded value, and record a known difference for
+// each series that only one side sends.
 
 use otlp_protos::opentelemetry::proto::metrics::v1::{
     exponential_histogram_data_point::Buckets, metric::Data, AggregationTemporality, DataPointFlags,
@@ -180,10 +183,11 @@ pub fn counters_fixture() -> Vec<u8> {
     request(vec![resource_metrics(None, None, metrics)])
 }
 
+// TODO(#3562): send the exponential histogram `exp` in the `nobuckets` case too, and record a known difference for its
+// sketch, which only the Agent sends in this mode.
 /// One request that holds the shared probes, for the `nobuckets` case.
 ///
-/// The request has no exponential histogram: the receivers do not send the same metrics for one in this mode
-/// (DataDog/saluki#3562).
+/// The request has no exponential histogram: the receivers do not send the same metrics for one in this mode.
 pub fn nobuckets_fixture() -> Vec<u8> {
     request(vec![resource_metrics(None, None, shared_probes())])
 }
