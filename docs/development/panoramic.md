@@ -554,13 +554,15 @@ values. The step needs at least one picked log, or exactly `count` when the step
 every field of `fields` with its value, and every tag of `tags` in its `ddtags`. A string field compares as itself, and
 any other value as JSON.
 
-Set `count` to the number of logs that the fixture sends, so that the step waits for all of them.
+Set `count` to the number of logs that the fixture sends, so that the step waits for all of them. `count` counts every
+picked log, and a copy of a record counts as a log. So give `select` one record, such as a `fixture_id` that only one
+record has, and set `count` to the number of copies that the sender sends.
 
 ```yaml
 - step: intake_has_log
   on: intake-adp
   select: {fixture_id: container-id}
-  fields: {container_id: "{{ load.container_id }}", service: origin-service}
+  fields: {container.id: "{{ load.container_id }}", service: origin-service}
   tags: ["kube_container_name:load"]
   count: 3
   timeout: 2m
