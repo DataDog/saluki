@@ -1101,6 +1101,8 @@ expansion rules. ADP differs in these ways:
 
 - Unicode property and case-folding tables come from the Rust `regex` crate rather than Go's
   standard library.
+- ADP caps pattern nesting depth at 250 by default to prevent call-stack overflow during regex
+  compilation, whereas Go allows up to 1000.
 - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
   `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
   is, so a pattern that relies on those escapes doesn't match in ADP.

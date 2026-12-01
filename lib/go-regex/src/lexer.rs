@@ -30,11 +30,27 @@ enum PrevToken {
     Repetition,
 }
 
+/// Start offset and kind of the most recent repeatable atom emitted in a scope.
+#[derive(Clone, Copy, Debug)]
+struct AtomSpan {
+    /// Byte offset in the emitted buffer where this atom begins.
+    out_start: usize,
+    /// Byte offset in the original pattern where this atom begins.
+    src_start: usize,
+    /// Whether this atom is itself an unwrapped repetition operator (so a separated outer quantifier must wrap it in
+    /// `(?:...)` rather than attaching directly to the inner quantifier).
+    is_repetition: bool,
+}
+
 /// Per-group lexical state used to mirror Go's quantifier and bare-flag semantics.
 #[derive(Clone, Copy, Debug)]
 struct Scope {
-    /// Whether the current alternation branch has a repeatable operand on the stack.
-    has_atom: bool,
+    /// Most recent repeatable operand emitted in the current alternation branch.
+    last_atom: Option<AtomSpan>,
+    /// Emitted byte offset where this group's opening `(` began.
+    group_out_start: usize,
+    /// Original byte offset where this group's opening `(` began.
+    group_src_start: usize,
     /// Go's active ungreedy (`U`) flag in this scope (including buffered bare flag directives).
     ungreedy: bool,
     /// The ungreedy (`U`) flag active in the already-emitted output for this scope.
@@ -57,37 +73,15 @@ struct PendingFlag {
 /// byte span back to original UTF-8 char boundaries.
 enum Sink {
     Emit(String),
-    MapSpan {
-        emitted: usize,
-        query_start: usize,
-        query_end: usize,
-        orig_start: Option<usize>,
-        orig_end: Option<usize>,
-    },
+    MapSpan(Vec<(usize, usize)>),
 }
 
 impl Sink {
-    #[allow(clippy::too_many_arguments)]
-    fn record_map_span(
-        emitted: &mut usize, query_start: usize, query_end: usize, orig_start: &mut Option<usize>,
-        orig_end: &mut Option<usize>, len: usize, at: usize, end: usize,
-    ) {
-        if len == 0 {
-            return;
+    fn len(&self) -> usize {
+        match self {
+            Self::Emit(buf) => buf.len(),
+            Self::MapSpan(spans) => spans.len(),
         }
-        let next = *emitted + len;
-        if orig_start.is_none() && query_start >= *emitted && query_start < next {
-            *orig_start = Some(at);
-        }
-        if query_start < query_end {
-            let last_byte = query_end - 1;
-            if last_byte >= *emitted && last_byte < next {
-                *orig_end = Some(end);
-            }
-        } else if orig_end.is_none() && query_end >= *emitted && query_end < next {
-            *orig_end = Some(at);
-        }
-        *emitted = next;
     }
 
     fn push_str(&mut self, text: &str, at: usize, end: usize, limit: usize) -> Result<(), Error> {
@@ -103,23 +97,16 @@ impl Sink {
                 }
                 buf.push_str(text);
             }
-            Self::MapSpan {
-                emitted,
-                query_start,
-                query_end,
-                orig_start,
-                orig_end,
-            } => {
-                Self::record_map_span(
-                    emitted,
-                    *query_start,
-                    *query_end,
-                    orig_start,
-                    orig_end,
-                    text.len(),
-                    at,
-                    end,
-                );
+            Self::MapSpan(spans) => {
+                if spans.len() + text.len() > limit {
+                    return Err(error(
+                        ErrorKind::ResourceLimit,
+                        "emitted pattern exceeds byte limit",
+                        at,
+                        end,
+                    ));
+                }
+                spans.resize(spans.len() + text.len(), (at, end));
             }
         }
         Ok(())
@@ -141,23 +128,51 @@ impl Sink {
                     buf.push(byte as char);
                 }
             }
-            Self::MapSpan {
-                emitted,
-                query_start,
-                query_end,
-                orig_start,
-                orig_end,
-            } => {
-                Self::record_map_span(
-                    emitted,
-                    *query_start,
-                    *query_end,
-                    orig_start,
-                    orig_end,
-                    bytes.len(),
-                    at,
-                    end,
-                );
+            Self::MapSpan(spans) => {
+                if spans.len() + bytes.len() > limit {
+                    return Err(error(
+                        ErrorKind::ResourceLimit,
+                        "emitted pattern exceeds byte limit",
+                        at,
+                        end,
+                    ));
+                }
+                spans.resize(spans.len() + bytes.len(), (at, end));
+            }
+        }
+        Ok(())
+    }
+
+    /// Wraps the emitted slice `[out_start..]` in `(?:...)` so a quantifier separated by an empty `\Q\E` or bare
+    /// flag directive wraps the preceding repetition instead of fusing with its inner operator.
+    fn wrap_non_capturing(
+        &mut self, out_start: usize, src_start: usize, close_at: usize, close_end: usize, limit: usize,
+    ) -> Result<(), Error> {
+        match self {
+            Self::Emit(buf) => {
+                if buf.len() + 4 > limit {
+                    return Err(error(
+                        ErrorKind::ResourceLimit,
+                        "emitted pattern exceeds byte limit",
+                        close_at,
+                        close_end,
+                    ));
+                }
+                buf.insert_str(out_start, "(?:");
+                buf.push(')');
+            }
+            Self::MapSpan(spans) => {
+                if spans.len() + 4 > limit {
+                    return Err(error(
+                        ErrorKind::ResourceLimit,
+                        "emitted pattern exceeds byte limit",
+                        close_at,
+                        close_end,
+                    ));
+                }
+                let open_span = spans.get(out_start).copied().unwrap_or((src_start, src_start));
+                spans.splice(out_start..out_start, [open_span; 3]);
+                spans.push((close_at, close_end));
             }
         }
         Ok(())
@@ -190,7 +205,9 @@ impl<'a> Lexer<'a> {
             subexp_names,
             seen_rust_names: HashSet::new(),
             scopes: vec![Scope {
-                has_atom: false,
+                last_atom: None,
+                group_out_start: 0,
+                group_src_start: 0,
                 ungreedy: false,
                 emitted_ungreedy: false,
             }],
@@ -592,30 +609,34 @@ impl<'a> Lexer<'a> {
 
     /// Scans a `\Q...\E` (or unterminated `\Q...`) literal quote sequence.
     ///
-    /// Returns `true` if the quoted sequence emitted zero characters.
-    fn scan_quoted(&mut self) -> Result<bool, Error> {
+    /// Returns `Some((out_start, src_start))` for the last literal emitted, or `None` if the quoted sequence emitted
+    /// zero characters.
+    fn scan_quoted(&mut self) -> Result<Option<(usize, usize)>, Error> {
         let after_q = &self.src[self.pos + 2..];
         if after_q.is_empty() {
             self.pos += 2;
-            return Ok(true);
+            return Ok(None);
         }
         if after_q.starts_with("\\E") {
             self.pos += 4;
-            return Ok(true);
+            return Ok(None);
         }
 
         self.flush_pending_flags()?;
         self.pos += 2;
+        let mut last_char = None;
         while self.pos < self.src.len() {
             if self.rest().starts_with("\\E") {
                 self.pos += 2;
                 break;
             }
             let at = self.pos;
+            let atom_out = self.sink.len();
             let ch = self.take().expect("pos is before end of src");
             self.emit_literal(ch, at)?;
+            last_char = Some((atom_out, at));
         }
-        Ok(false)
+        Ok(last_char)
     }
 
     /// Scans a `(?...` group header or flag directive.
@@ -637,6 +658,7 @@ impl<'a> Lexer<'a> {
             }
 
             self.flush_pending_flags()?;
+            let group_out_start = self.sink.len();
             let end_pos = at + prefix_len + end + 1;
             self.pos = end_pos;
 
@@ -655,7 +677,9 @@ impl<'a> Lexer<'a> {
 
             let parent = self.current_scope();
             self.scopes.push(Scope {
-                has_atom: false,
+                last_atom: None,
+                group_out_start,
+                group_src_start: at,
                 ungreedy: parent.ungreedy,
                 emitted_ungreedy: parent.emitted_ungreedy,
             });
@@ -664,11 +688,14 @@ impl<'a> Lexer<'a> {
 
         if rest.starts_with(':') {
             self.flush_pending_flags()?;
+            let group_out_start = self.sink.len();
             self.pos = at + 3;
             self.emit_str("(?:", at)?;
             let parent = self.current_scope();
             self.scopes.push(Scope {
-                has_atom: false,
+                last_atom: None,
+                group_out_start,
+                group_src_start: at,
                 ungreedy: parent.ungreedy,
                 emitted_ungreedy: parent.emitted_ungreedy,
             });
@@ -735,13 +762,16 @@ impl<'a> Lexer<'a> {
 
         if term == ':' {
             self.flush_pending_flags()?;
+            let group_out_start = self.sink.len();
             buf[len] = b':';
             len += 1;
             self.emit_ascii(&buf[..len], at)?;
             let parent = self.current_scope();
             let child_ungreedy = flags[3].unwrap_or(parent.ungreedy);
             self.scopes.push(Scope {
-                has_atom: false,
+                last_atom: None,
+                group_out_start,
+                group_src_start: at,
                 ungreedy: child_ungreedy,
                 emitted_ungreedy: child_ungreedy,
             });
@@ -806,23 +836,36 @@ impl<'a> Lexer<'a> {
 
             if ch == '[' {
                 self.flush_pending_flags()?;
+                let out_start = self.sink.len();
                 self.scan_class()?;
-                self.current_scope_mut().has_atom = true;
+                self.current_scope_mut().last_atom = Some(AtomSpan {
+                    out_start,
+                    src_start: at,
+                    is_repetition: false,
+                });
                 prev = PrevToken::Other;
                 continue;
             }
 
             if ch == '\\' {
                 if self.rest().starts_with("\\Q") {
-                    let is_empty = self.scan_quoted()?;
-                    if !is_empty {
-                        self.current_scope_mut().has_atom = true;
+                    if let Some((out_start, src_start)) = self.scan_quoted()? {
+                        self.current_scope_mut().last_atom = Some(AtomSpan {
+                            out_start,
+                            src_start,
+                            is_repetition: false,
+                        });
                     }
                     prev = PrevToken::Other;
                 } else {
                     self.flush_pending_flags()?;
+                    let out_start = self.sink.len();
                     self.scan_escape(false, true)?;
-                    self.current_scope_mut().has_atom = true;
+                    self.current_scope_mut().last_atom = Some(AtomSpan {
+                        out_start,
+                        src_start: at,
+                        is_repetition: false,
+                    });
                     prev = PrevToken::Other;
                 }
                 continue;
@@ -833,6 +876,7 @@ impl<'a> Lexer<'a> {
                     self.scan_group_header()?;
                 } else {
                     self.flush_pending_flags()?;
+                    let group_out_start = self.sink.len();
                     self.take();
                     if matches!(self.sink, Sink::Emit(_)) {
                         self.subexp_names.push(String::new());
@@ -840,7 +884,9 @@ impl<'a> Lexer<'a> {
                     self.emit_str("(", at)?;
                     let parent = self.current_scope();
                     self.scopes.push(Scope {
-                        has_atom: false,
+                        last_atom: None,
+                        group_out_start,
+                        group_src_start: at,
                         ungreedy: parent.ungreedy,
                         emitted_ungreedy: parent.emitted_ungreedy,
                     });
@@ -854,8 +900,12 @@ impl<'a> Lexer<'a> {
                 self.take();
                 self.emit_str(")", at)?;
                 if self.scopes.len() > 1 {
-                    self.scopes.pop();
-                    self.current_scope_mut().has_atom = true;
+                    let closed = self.scopes.pop().expect("len > 1");
+                    self.current_scope_mut().last_atom = Some(AtomSpan {
+                        out_start: closed.group_out_start,
+                        src_start: closed.group_src_start,
+                        is_repetition: false,
+                    });
                 }
                 prev = PrevToken::Other;
                 continue;
@@ -865,14 +915,14 @@ impl<'a> Lexer<'a> {
                 self.flush_pending_flags()?;
                 self.take();
                 self.emit_str("|", at)?;
-                self.current_scope_mut().has_atom = false;
+                self.current_scope_mut().last_atom = None;
                 prev = PrevToken::Other;
                 continue;
             }
 
             let repeat_end = if ch == '{' { self.try_parse_repeat() } else { None };
             if matches!(ch, '*' | '+' | '?') || repeat_end.is_some() {
-                if !self.current_scope().has_atom {
+                let Some(atom) = self.current_scope().last_atom else {
                     let end = repeat_end.unwrap_or(at + 1);
                     return Err(error(
                         ErrorKind::InvalidSyntax,
@@ -880,12 +930,20 @@ impl<'a> Lexer<'a> {
                         at,
                         end,
                     ));
-                }
+                };
                 if prev == PrevToken::Repetition {
                     return Err(self.fail("nested repetition operator", at));
                 }
 
                 let end = repeat_end.unwrap_or(at + 1);
+                if atom.is_repetition {
+                    // An empty `\Q\E` or bare flag directive separated a previous repetition from this quantifier.
+                    // Wrap the inner repetition in `(?:...)` so the outer quantifier wraps it instead of turning a
+                    // trailing `?` into a lazy suffix or failing to parse as stacked quantifiers.
+                    self.sink
+                        .wrap_non_capturing(atom.out_start, atom.src_start, at, end, self.limits.emitted_bytes)?;
+                }
+
                 let token = &self.src[at..end];
                 self.pos = end;
                 self.emit_str(token, at)?;
@@ -908,11 +966,16 @@ impl<'a> Lexer<'a> {
                     }
                 }
 
+                self.current_scope_mut().last_atom = Some(AtomSpan {
+                    is_repetition: true,
+                    ..atom
+                });
                 prev = PrevToken::Repetition;
                 continue;
             }
 
             self.flush_pending_flags()?;
+            let out_start = self.sink.len();
             prev = PrevToken::Other;
             self.take();
             if ch == '{' {
@@ -920,7 +983,11 @@ impl<'a> Lexer<'a> {
             } else {
                 self.emit_char(ch, at)?;
             }
-            self.current_scope_mut().has_atom = true;
+            self.current_scope_mut().last_atom = Some(AtomSpan {
+                out_start,
+                src_start: at,
+                is_repetition: false,
+            });
         }
 
         self.flush_pending_flags()?;
@@ -954,27 +1021,16 @@ pub(crate) fn prepare(pattern: &str, limits: Limits) -> Result<Prepared, Error> 
 ///
 /// Called only on AST parse or validation errors so the happy path pays no source-map allocation cost.
 pub(crate) fn map_prepared_span(pattern: &str, limits: Limits, span: Range<usize>) -> Range<usize> {
-    let lexer = Lexer::new(
-        pattern,
-        Sink::MapSpan {
-            emitted: 0,
-            query_start: span.start,
-            query_end: span.end,
-            orig_start: None,
-            orig_end: None,
-        },
-        limits,
-    );
+    let lexer = Lexer::new(pattern, Sink::MapSpan(Vec::with_capacity(pattern.len())), limits);
 
     match lexer.run() {
-        Ok((
-            Sink::MapSpan {
-                orig_start, orig_end, ..
-            },
-            _,
-        )) => {
-            let start = orig_start.unwrap_or(pattern.len());
-            let end = orig_end.unwrap_or(pattern.len());
+        Ok((Sink::MapSpan(spans), _)) => {
+            let start = spans.get(span.start).map_or(pattern.len(), |&(s, _)| s);
+            let end = if span.start < span.end {
+                spans.get(span.end - 1).map_or(pattern.len(), |&(_, e)| e)
+            } else {
+                spans.get(span.end).map_or(pattern.len(), |&(s, _)| s)
+            };
             if start <= end {
                 start..end
             } else {

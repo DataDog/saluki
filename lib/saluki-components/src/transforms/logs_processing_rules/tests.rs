@@ -381,6 +381,22 @@ fn supports_advanced_go_dialect_rules() {
         &[exclude(r"a\Q\E+"), exclude("b(?i)+c")],
         &[("aaa", None), ("bbbC", None), ("ok", Some("ok"))],
     );
+    assert_cases(
+        &[mask("a+(?i)?b", "MASK")],
+        &[("b", Some("MASK")), ("B", Some("MASK")), ("aaB", Some("MASK"))],
+    );
+    assert_cases(
+        &[mask(r"a+\Q\E?b", "MASK")],
+        &[("b", Some("MASK")), ("aab", Some("MASK"))],
+    );
+    assert_cases(
+        &[mask("a+?(?i)?b", "MASK")],
+        &[("b", Some("MASK")), ("aaB", Some("MASK"))],
+    );
+    assert_cases(
+        &[mask("a+(?i)*b", "MASK")],
+        &[("b", Some("MASK")), ("aaB", Some("MASK"))],
+    );
 }
 
 #[test]

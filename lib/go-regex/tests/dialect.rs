@@ -235,6 +235,46 @@ fn supports_advanced_go_dialect_constructs() {
         Regex::new("(?U)a(?-U)+").unwrap().find("aaa").map(|m| m.as_str()),
         Some("aaa")
     );
+    // Separated nested quantifiers wrap the inner repetition instead of fusing with it.
+    let re = Regex::new("a+(?i)?b").unwrap();
+    assert_eq!(re.find("b").map(|m| m.as_str()), Some("b"));
+    assert_eq!(re.find("B").map(|m| m.as_str()), Some("B"));
+    assert_eq!(re.find("aaB").map(|m| m.as_str()), Some("aaB"));
+    assert_eq!(re.find("AAB").map(|m| m.as_str()), Some("B"));
+
+    let re = Regex::new(r"a+\Q\E?b").unwrap();
+    assert_eq!(re.find("b").map(|m| m.as_str()), Some("b"));
+    assert_eq!(re.find("aab").map(|m| m.as_str()), Some("aab"));
+
+    let re = Regex::new("a+?(?i)?b").unwrap();
+    assert_eq!(re.find("b").map(|m| m.as_str()), Some("b"));
+    assert_eq!(re.find("aaB").map(|m| m.as_str()), Some("aaB"));
+
+    let re = Regex::new("a+(?i)*b").unwrap();
+    assert_eq!(re.find("b").map(|m| m.as_str()), Some("b"));
+    assert_eq!(re.find("aaB").map(|m| m.as_str()), Some("aaB"));
+
+    let re = Regex::new(r"a+\Q\E{0,1}b").unwrap();
+    assert_eq!(re.find("b").map(|m| m.as_str()), Some("b"));
+    assert_eq!(re.find("aab").map(|m| m.as_str()), Some("aab"));
+
+    assert_eq!(Regex::new("a+(?U)?").unwrap().find("aa").map(|m| m.as_str()), Some(""));
+    assert_eq!(
+        Regex::new("a+(?U)??").unwrap().find("aa").map(|m| m.as_str()),
+        Some("aa")
+    );
+    assert_eq!(
+        Regex::new("(?U)a+(?-U)?").unwrap().find("aa").map(|m| m.as_str()),
+        Some("a")
+    );
+    let re = Regex::new("a+(?i)?(?m)*b").unwrap();
+    assert_eq!(re.find("b").map(|m| m.as_str()), Some("b"));
+    assert_eq!(re.find("aaB").map(|m| m.as_str()), Some("aaB"));
+
+    let re = Regex::new(r"\Qab\E+\Q\E?c").unwrap();
+    assert_eq!(re.find("ac").map(|m| m.as_str()), Some("ac"));
+    assert_eq!(re.find("abbc").map(|m| m.as_str()), Some("abbc"));
+
     assert_eq!(
         Regex::new("a+(?i)*").unwrap().find("aaa").map(|m| m.as_str()),
         Some("aaa")
@@ -243,6 +283,11 @@ fn supports_advanced_go_dialect_constructs() {
         Regex::new(r"a+\Q\E*").unwrap().find("aaa").map(|m| m.as_str()),
         Some("aaa")
     );
+
+    // Nested repeat product across a bare flag separator still enforces Go's 1000 limit with an exact span.
+    let err = Regex::new("a{50}(?i){50}").expect_err("50 * 50 exceeds Go repeat limit");
+    assert_eq!(err.kind(), ErrorKind::InvalidSyntax);
+    assert_eq!(err.span(), Some(1..5));
 }
 
 #[test]

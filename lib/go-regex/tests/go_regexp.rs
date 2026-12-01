@@ -1,7 +1,8 @@
 //! Go `regexp` Perl-mode test vectors derived from Go's `src/regexp/all_test.go`, `src/regexp/find_test.go`,
 //! `src/regexp/example_test.go`, and `src/regexp/exec_test.go`.
 
-use go_regex::{ErrorKind, Regex};
+use go_regex::{ErrorKind, GoReplacement, Regex};
+use regex::Replacer;
 
 #[test]
 fn go_good_and_bad_compile() {
@@ -777,14 +778,16 @@ fn go_replace_all_and_example_tests() {
     assert_eq!(re2.replace_all("-ab-axxb-", "$1W"), "--xx-");
     assert_eq!(re2.replace_all("-ab-axxb-", "${1}W"), "-W-xxW-");
 
-    // ExampleRegexp_ExpandString style multiline named replacement from example_test.go.
+    // ExampleRegexp_ExpandString from example_test.go.
     let kv = Regex::new(r"(?m)(?P<key>\w+):\s+(?P<value>\w+)$").unwrap();
     let content =
         "\n\t# comment line\n\toption1: value1\n\toption2: value2\n\n\t# another comment line\n\toption3: value3\n";
-    let replaced = kv.replace_all(content, "$key=$value");
-    assert!(replaced.contains("option1=value1"));
-    assert!(replaced.contains("option2=value2"));
-    assert!(replaced.contains("option3=value3"));
+    let mut repl = GoReplacement::new("$key=$value\n");
+    let mut expanded = String::new();
+    for caps in kv.captures_iter(content) {
+        repl.replace_append(&caps, &mut expanded);
+    }
+    assert_eq!(expanded, "option1=value1\noption2=value2\noption3=value3\n");
 }
 
 struct SubexpCase {

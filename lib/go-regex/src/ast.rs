@@ -41,6 +41,39 @@ pub(crate) fn validate(ast: &Ast, limits: Limits) -> Result<(), ValidationError>
             return Err(ValidationError::AstNodes);
         }
 
+        if let Ast::Concat(concat) = node {
+            // Go applies bare flag directives such as `(?i)` directly to subsequent atoms without inserting a Concat
+            // wrapper node. Exclude `Ast::Flags` children from height: 0 non-flag children has height 1 (empty match),
+            // 1 non-flag child inherits that child's height (weight 0), and >=2 non-flag children adds 1.
+            let mut flag_count = 0usize;
+            let mut non_flag_count = 0usize;
+            for child in &concat.asts {
+                if matches!(child, Ast::Flags(_)) {
+                    flag_count += 1;
+                } else {
+                    non_flag_count += 1;
+                }
+            }
+
+            nodes = nodes.saturating_add(flag_count);
+            if nodes > limits.ast_nodes {
+                return Err(ValidationError::AstNodes);
+            }
+
+            let weight = if non_flag_count == 1 { 0 } else { 1 };
+            let next_depth = depth.saturating_add(weight);
+            if next_depth > limits.nesting {
+                return Err(ValidationError::Nesting);
+            }
+
+            for child in &concat.asts {
+                if !matches!(child, Ast::Flags(_)) {
+                    stack.push((child, product, next_depth));
+                }
+            }
+            continue;
+        }
+
         let weight = if matches!(node, Ast::Group(group) if !group.is_capturing()) {
             0
         } else {
@@ -72,7 +105,6 @@ pub(crate) fn validate(ast: &Ast, limits: Limits) -> Result<(), ValidationError>
                 stack.push((&rep.ast, product, next_depth));
             }
             Ast::Group(group) => stack.push((&group.ast, product, next_depth)),
-            Ast::Concat(concat) => stack.extend(concat.asts.iter().map(|child| (child, product, next_depth))),
             Ast::Alternation(alt) => stack.extend(alt.asts.iter().map(|child| (child, product, next_depth))),
             _ => {}
         }

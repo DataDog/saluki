@@ -353,6 +353,16 @@ fn go_parse_and_simplify_patterns_compile_and_match() {
     let re = Regex::new(&nest_249_noncap_star).expect("249 nested (?:)* must compile under default limits");
     assert!(re.is_match(""));
 
+    // Bare flags inside Concat must not add an extra height layer: 249 captures around (?i)a has height 250 (passes),
+    // while 250 captures around (?i)a has height 251 (exceeds default limit 250).
+    let nest_249_flag = format!("{}(?i)a{}", "(".repeat(249), ")".repeat(249));
+    let re = Regex::new(&nest_249_flag).expect("249 nested captures around (?i)a must compile under default limits");
+    assert!(re.is_match("A"));
+
+    let nest_250_flag = format!("{}(?i)a{}", "(".repeat(250), ")".repeat(250));
+    let err = Regex::new(&nest_250_flag).expect_err("250 nested captures around (?i)a must exceed default limit 250");
+    assert_eq!(err.kind(), ErrorKind::ResourceLimit);
+
     // Go's maxHeight = 1000 boundary (999 passes, 1000 fails), verified with Limits { nesting: 1000 } on an 8 MiB
     // stack because regex-automata's Thompson compiler recurses on the call stack in unoptimized debug builds.
     std::thread::Builder::new()
@@ -378,9 +388,17 @@ fn go_parse_and_simplify_patterns_compile_and_match() {
                 .expect("999 nested (?:)* must compile with nesting = 1000");
             assert!(re.is_match(""));
 
+            let nest_999_flag = format!("{}(?i)a{}", "(".repeat(999), ")".repeat(999));
+            let re = RegexBuilder::new(&nest_999_flag)
+                .limits(go_limits)
+                .build()
+                .expect("999 nested captures around (?i)a must compile with nesting = 1000");
+            assert!(re.is_match("A"));
+
             for pat in [
                 format!("{}{}", "(".repeat(1000), ")".repeat(1000)),
                 format!("{}{}", "(?:".repeat(1000), ")*".repeat(1000)),
+                format!("{}(?i)a{}", "(".repeat(1000), ")".repeat(1000)),
             ] {
                 let err = RegexBuilder::new(&pat)
                     .limits(go_limits)
