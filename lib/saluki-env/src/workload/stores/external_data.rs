@@ -218,7 +218,9 @@ impl ExternalDataStoreResolver {
 
     /// Resolves the given raw external data again, and returns the result only if it differs from `current`.
     ///
-    /// The comparison borrows the latest snapshot, so an unchanged result is not cloned.
+    /// Returns `None` if the result is unchanged, `Some(None)` if the external data no longer resolves, and
+    /// `Some(Some(_))` if it resolves to other entities. The comparison borrows the latest snapshot, so an unchanged
+    /// result is not cloned.
     pub(crate) fn resolve_if_changed(
         &self, external_data: &RawExternalData<'_>, current: Option<&ResolvedExternalData>,
     ) -> Option<Option<ResolvedExternalData>> {
