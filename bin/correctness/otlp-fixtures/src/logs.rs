@@ -434,8 +434,8 @@ pub fn severity_body_fixture() -> Vec<u8> {
             array(vec![int(1), string("two"), map(vec![kv("k", boolean(false))])]),
         ),
         ("body-empty", empty()),
-        // In `AsString`, absent values and empty bytes inside an array or map are `null`, and a NaN anywhere empties
-        // the whole string. A later duplicate key replaces a NaN before the JSON is written, so it doesn't.
+        // In `AsString`, absent values and empty bytes inside an array or map are `null`. A NaN makes the whole string
+        // empty, unless a later entry with the same map key replaces it.
         (
             "body-map-nulls",
             map(vec![kv("absent", empty()), kv("eb", bytes(b"")), kv("s", string("x"))]),
