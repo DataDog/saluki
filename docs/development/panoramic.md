@@ -1074,6 +1074,11 @@ such as `exp (type: sketch, count: 4)`. If the value changes, the entry goes sta
 If both intakes hold the series, the entry goes stale, and `compare` compares the values of the pair. A series with
 the same name and tags but another type on the other intake isn't on one side only.
 
+`test/correctness/cases/otlp-metrics-histogram-nobuckets/config.yaml` records real gaps this way. The Agent sends the
+`.count` and `.sum` of a malformed histogram point that ADP drops, each with a `missing` entry. ADP sends the `.count`
+and `.sum` of an exponential point flagged with no recorded value, each with an `extra` entry. The sketch of an
+exponential histogram that only the Agent sends has a `missing` entry that pins its count.
+
 ### APM stats in an OTLP trace case
 
 The `otlp-traces` fixture sends spans. ADP and the Agent each compute APM stats from those spans and send the stats
