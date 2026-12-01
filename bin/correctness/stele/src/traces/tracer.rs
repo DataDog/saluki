@@ -412,7 +412,7 @@ impl From<&proto::SpanEvent> for SpanEvent {
 impl SpanEvent {
     fn from_etp(event: &etp_proto::SpanEvent, strings: &[String]) -> Self {
         Self {
-            // The ETP proto renamed time_unix_nano to `time` (same semantics).
+            // The ETP proto renamed `time_unix_nano` to `time` (same semantics).
             time_unix_nano: event.time,
             name: resolve_ref(strings, event.nameRef),
             attributes: event

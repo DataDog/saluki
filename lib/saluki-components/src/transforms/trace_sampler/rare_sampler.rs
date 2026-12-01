@@ -190,7 +190,7 @@ impl RareSampler {
             return RareOutcome::Missed;
         }
 
-        // Update TTLs first (last use of env — NLL ends the borrow of trace here).
+        // Update the TTL values first (last use of env; NLL ends the borrow of trace here).
         self.record_all_top_level_spans(trace, env, now, now + self.ttl);
 
         // Now safe to mutably borrow trace.
@@ -556,8 +556,8 @@ mod tests {
         //
         // Trace 1 [r1]:       r1 new → kept, r1 gets _dd.rare=1. r1 TTL set.
         // Trace 2 [r1, r2]:   r1 within TTL (skipped), r2 new → kept, r2 gets _dd.rare=1.
-        //                     Sampling trace 2 refreshes both r1 and r2 TTLs.
-        // Trace 3 [r1]:       r1 TTL was refreshed by trace 2 → dropped.
+        //                     Sampling trace 2 refreshes the TTL of both r1 and r2.
+        // Trace 3 [r1]:       the r1 TTL was refreshed by trace 2 → dropped.
         let mut sampler = RareSampler::new(true, 100.0, Duration::from_secs(300), 200, SamplerCounters::new());
 
         let mut trace1 = make_trace(vec![make_top_level_span("s1", "op", "r1")]);
