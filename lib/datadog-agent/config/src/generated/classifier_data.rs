@@ -47,6 +47,20 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
+        yaml_path: "apm_config.bucket_size_seconds",
+        support_level: SupportLevel::Incompatible(Severity::Low),
+        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
+        default: DefaultValue::Json("10"),
+        presence_matters: true,
+    },
+    ClassifierEntry {
+        yaml_path: "apm_config.disable_rare_sampler",
+        support_level: SupportLevel::Incompatible(Severity::Low),
+        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
+        default: DefaultValue::Json("false"),
+        presence_matters: true,
+    },
+    ClassifierEntry {
         yaml_path: "apm_config.max_sender_retries",
         support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
@@ -642,13 +656,6 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
-        yaml_path: "logs_config.processing_rules",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("[]"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
         yaml_path: "logs_config.sender_backoff_base",
         support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
@@ -884,13 +891,6 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
         default: DefaultValue::Json("8192"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
-        yaml_path: "otlp_config.logs.infra_attributes.tags_as_ddtags",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("false"),
         presence_matters: false,
     },
     ClassifierEntry {

@@ -2,7 +2,7 @@ use otlp_common::{any_value::Value, AnyValue, KeyValue, KeyValueList};
 use otlp_protos::opentelemetry::proto::logs::v1::LogRecord;
 use otlp_protos::opentelemetry::proto::resource::v1::Resource;
 use saluki_core::data_model::tags::TagSet;
-use serde_json::json;
+use serde_json::{json, Value as JsonValue};
 
 use super::*;
 
@@ -24,7 +24,255 @@ fn transform_attributes(attributes: Vec<KeyValue>) -> Log {
         attributes,
         ..Default::default()
     };
-    transform_log_record(lr, &Resource::default(), None, None, None, TagSet::default())
+    transform_log_record(lr, &Resource::default(), None, None, None, TagSet::default(), None)
+        .expect("the record should transform")
+}
+
+fn value(value: Value) -> AnyValue {
+    AnyValue { value: Some(value) }
+}
+
+fn empty() -> AnyValue {
+    AnyValue { value: None }
+}
+
+fn map(entries: Vec<(&str, AnyValue)>) -> AnyValue {
+    value(Value::KvlistValue(KeyValueList {
+        values: entries.into_iter().map(|(key, value)| key_value(key, value)).collect(),
+    }))
+}
+
+fn array(values: Vec<AnyValue>) -> AnyValue {
+    value(Value::ArrayValue(otlp_common::ArrayValue { values }))
+}
+
+/// Nests `leaf` in `depth` maps, keyed `m1` to `m<depth>` from the outside in.
+fn nested_maps(depth: usize, leaf: AnyValue) -> AnyValue {
+    (1..=depth)
+        .rev()
+        .fold(leaf, |inner, level| map(vec![(&format!("m{}", level), inner)]))
+}
+
+/// Nests `leaf` in `depth` arrays of one map each, keyed `level1` to `level<depth>` from the outside in.
+fn nested_through_arrays(depth: usize, leaf: AnyValue) -> AnyValue {
+    (1..=depth).rev().fold(leaf, |inner, level| {
+        array(vec![map(vec![(&format!("level{}", level), inner)])])
+    })
+}
+
+/// Returns the log's message, status, and additional properties as one JSON object, as the Agent's
+/// `HTTPLogItem` holds them without its `ddtags`.
+fn item_json(log: &Log) -> JsonValue {
+    let mut item = serde_json::Map::new();
+    item.insert("message".to_string(), json!(log.message()));
+    item.insert("status".to_string(), json!(log.status()));
+    for (key, value) in log.additional_properties() {
+        item.insert(key.to_string(), value.clone());
+    }
+    JsonValue::Object(item)
+}
+
+#[test]
+fn values_coerce_as_the_reference() {
+    // Each target is what the Agent's `transform` returns for the record, marshaled by `HTTPLogItem.MarshalJSON`
+    // without its `ddtags`, at the Agent version that `_version.txt` pins.
+    struct Case {
+        name: &'static str,
+        record: Vec<KeyValue>,
+        body: Option<AnyValue>,
+        resource: Vec<KeyValue>,
+        scope: Vec<KeyValue>,
+        target: &'static str,
+    }
+    let case = |name, record| Case {
+        name,
+        record,
+        body: None,
+        resource: vec![],
+        scope: vec![],
+        target: "",
+    };
+    let body = |name, body| Case {
+        body: Some(body),
+        ..case(name, vec![])
+    };
+
+    let cases = [
+        Case {
+            target: r#"{"array":[1,"","aGk=",[true],{},"collapsed",{"a.b":2}],"bytes":"/wBh","bytes_empty":"","empty":"","map.inner_bytes":"aGk=","map.inner_value_empty":"","message":"","spread":"x","status":""}"#,
+            ..case(
+                "record values keep their types, and other values become strings",
+                vec![
+                    key_value("empty", empty()),
+                    key_value("bytes_empty", value(Value::BytesValue(vec![]))),
+                    key_value("bytes", value(Value::BytesValue(vec![0xff, 0x00, b'a']))),
+                    key_value("map_empty", map(vec![])),
+                    key_value(
+                        "map",
+                        map(vec![
+                            ("inner_empty", map(vec![])),
+                            ("inner_value_empty", empty()),
+                            ("inner_bytes", value(Value::BytesValue(b"hi".to_vec()))),
+                        ]),
+                    ),
+                    key_value(
+                        "array",
+                        array(vec![
+                            value(Value::IntValue(1)),
+                            empty(),
+                            value(Value::BytesValue(b"hi".to_vec())),
+                            array(vec![value(Value::BoolValue(true))]),
+                            map(vec![]),
+                            map(vec![("", string("collapsed"))]),
+                            map(vec![("a", map(vec![("b", value(Value::IntValue(2)))]))]),
+                        ]),
+                    ),
+                    key_value("", map(vec![("spread", string("x"))])),
+                ],
+            )
+        },
+        Case {
+            target: r#"{"attr_depth_4":[{"level1":[{"level2":[{"level3":[{"level4":"leaf"}]}]}]}],"attr_depth_5":[{"level1":[{"level2":[{"level3":[{"level4":["{\"level5\":\"leaf\"}"]}]}]}]}],"attr_depth_6":[{"level1":[{"level2":[{"level3":[{"level4":["{\"level5\":[{\"level6\":\"leaf\"}]}"]}]}]}]}],"message":"","status":""}"#,
+            ..case(
+                "a map that arrays nest at depth 10 becomes a string",
+                (4..=6)
+                    .map(|depth| {
+                        key_value(
+                            &format!("attr_depth_{}", depth),
+                            nested_through_arrays(depth, string("leaf")),
+                        )
+                    })
+                    .collect(),
+            )
+        },
+        Case {
+            target: r#"{"m.m1.m2.m3.m4.m5.m6.m7.m8.m9":"{\"m10\":1}","message":"","n.m1.m2.m3.m4.m5.m6.m7.m8.m9":1,"status":""}"#,
+            ..case(
+                "a map at depth 10 becomes a string",
+                vec![
+                    key_value("m", nested_maps(10, value(Value::IntValue(1)))),
+                    key_value("n", nested_maps(9, value(Value::IntValue(1)))),
+                ],
+            )
+        },
+        Case {
+            target: r#"{"message":"12","otel.scope.name":"1.5","status":"true"}"#,
+            ..case(
+                "reserved attributes become strings",
+                vec![
+                    key_value("message", value(Value::IntValue(12))),
+                    key_value("level", value(Value::BoolValue(true))),
+                    key_value("ddtags", value(Value::IntValue(5))),
+                    key_value("otel.library.name", value(Value::DoubleValue(1.5))),
+                ],
+            )
+        },
+        Case {
+            target: r#"{"message":"{\"k\":\"v\"}","status":""}"#,
+            ..case(
+                "a map message becomes JSON",
+                vec![key_value("msg", map(vec![("k", string("v"))]))],
+            )
+        },
+        Case {
+            body: Some(value(Value::DoubleValue(1e21))),
+            target: r#"{"message":"1e+21","status":""}"#,
+            ..case(
+                "an empty message falls back to the body",
+                vec![key_value("msg", empty())],
+            )
+        },
+        Case {
+            target: r#"{"message":"-3","status":""}"#,
+            ..body("an integer body", value(Value::IntValue(-3)))
+        },
+        Case {
+            target: r#"{"message":"Ym9keQ==","status":""}"#,
+            ..body("a bytes body", value(Value::BytesValue(b"body".to_vec())))
+        },
+        Case {
+            target: r#"{"message":"NaN","status":""}"#,
+            ..body("a NaN body", value(Value::DoubleValue(f64::NAN)))
+        },
+        Case {
+            target: r#"{"message":"[\"<&>\"]","status":""}"#,
+            ..body("an array body", array(vec![string("<&>")]))
+        },
+        Case {
+            resource: vec![
+                key_value("res_empty", empty()),
+                key_value("res_inf", value(Value::DoubleValue(f64::NEG_INFINITY))),
+                key_value("res_bytes", value(Value::BytesValue(b"hi".to_vec()))),
+                key_value("service", value(Value::IntValue(3))),
+            ],
+            scope: vec![
+                key_value("scope_bool", value(Value::BoolValue(false))),
+                key_value("scope_empty", empty()),
+                key_value("scope_array", array(vec![value(Value::IntValue(2))])),
+            ],
+            target: r#"{"message":"","otel.service":"3","res_bytes":"aGk=","res_empty":"","res_inf":"-Infinity","scope_array":"[2]","scope_bool":"false","scope_empty":"","status":""}"#,
+            ..case("resource and scope attributes become strings", vec![])
+        },
+        Case {
+            resource: vec![key_value("d", string("resource"))],
+            target: r#"{"d":"resource","message":"","status":""}"#,
+            ..case(
+                "a NaN record attribute that a resource attribute overwrites",
+                vec![key_value("d", value(Value::DoubleValue(f64::NAN)))],
+            )
+        },
+    ];
+
+    for case in cases {
+        let lr = LogRecord {
+            attributes: case.record,
+            body: case.body,
+            ..Default::default()
+        };
+        let resource = Resource {
+            attributes: case.resource,
+            ..Default::default()
+        };
+        let scope = otlp_common::InstrumentationScope {
+            attributes: case.scope,
+            ..Default::default()
+        };
+        let log = transform_log_record(lr, &resource, Some(&scope), None, None, TagSet::default(), None)
+            .unwrap_or_else(|e| panic!("{}: {}", case.name, e));
+
+        let target: JsonValue = serde_json::from_str(case.target).expect("the target should be JSON");
+        assert_eq!(item_json(&log), target, "{}", case.name);
+    }
+}
+
+#[test]
+fn non_finite_record_attributes_drop_the_log() {
+    // The Agent fails to marshal each of these logs, and drops it.
+    let cases = [
+        ("a NaN attribute", value(Value::DoubleValue(f64::NAN))),
+        (
+            "an infinity in an array",
+            array(vec![value(Value::DoubleValue(f64::INFINITY))]),
+        ),
+        ("a NaN in a map", map(vec![("d", value(Value::DoubleValue(f64::NAN)))])),
+        (
+            "a NaN leaf at depth 10",
+            nested_maps(9, value(Value::DoubleValue(f64::NAN))),
+        ),
+        (
+            "a negative infinity in a map in an array",
+            array(vec![map(vec![("d", value(Value::DoubleValue(f64::NEG_INFINITY)))])]),
+        ),
+    ];
+
+    for (name, attribute) in cases {
+        let lr = LogRecord {
+            attributes: vec![key_value("x", attribute)],
+            ..Default::default()
+        };
+        let result = transform_log_record(lr, &Resource::default(), None, None, None, TagSet::default(), None);
+        assert!(result.is_err(), "{}: {:?}", name, result.map(|log| item_json(&log)));
+    }
 }
 
 #[test]
@@ -246,7 +494,8 @@ fn duplicate_reserved_keys_resolve_as_the_reference() {
         };
         let mut tags = TagSet::default();
         tags.insert_tag("res:tag");
-        let log = transform_log_record(lr, &Resource::default(), None, None, None, tags);
+        let log = transform_log_record(lr, &Resource::default(), None, None, None, tags, None)
+            .expect("the record should transform");
 
         assert_eq!(log.message(), case.message, "{}: message", case.name);
         assert_eq!(log.status(), case.status, "{}: status", case.name);
@@ -276,7 +525,8 @@ proptest::proptest! {
             time_unix_nano,
             ..Default::default()
         };
-        let log = transform_log_record(lr, &Resource::default(), None, None, None, TagSet::default());
+        let log = transform_log_record(lr, &Resource::default(), None, None, None, TagSet::default(), None)
+        .expect("the record should transform");
         let formatted = log.additional_properties()["@timestamp"]
             .as_str()
             .expect("@timestamp should be a string")
@@ -367,7 +617,8 @@ fn timestamps_fall_back_to_the_observed_timestamp() {
             observed_time_unix_nano,
             ..Default::default()
         };
-        let log = transform_log_record(lr, &Resource::default(), None, None, None, TagSet::default());
+        let log = transform_log_record(lr, &Resource::default(), None, None, None, TagSet::default(), None)
+            .expect("the record should transform");
 
         let props = log.additional_properties();
         let context = format!("timestamp {}, observed {}", time_unix_nano, observed_time_unix_nano);
@@ -421,7 +672,8 @@ fn event_name_overwrites_attributes_with_the_same_key() {
             attributes: attributes(scope_attr),
             ..Default::default()
         };
-        let log = transform_log_record(lr, &resource, Some(&scope), None, None, TagSet::default());
+        let log = transform_log_record(lr, &resource, Some(&scope), None, None, TagSet::default(), None)
+            .expect("the record should transform");
 
         assert_eq!(
             log.additional_properties().get("otel.event_name"),
@@ -588,7 +840,8 @@ fn scope_metadata_follows_the_reference_precedence() {
             attributes: attributes(case.scope_attributes),
             ..Default::default()
         };
-        let log = transform_log_record(lr, &resource, Some(&scope), None, None, TagSet::default());
+        let log = transform_log_record(lr, &resource, Some(&scope), None, None, TagSet::default(), None)
+            .expect("the record should transform");
 
         let actual = log
             .additional_properties()
@@ -669,4 +922,246 @@ fn status_from_severity_number_matches_the_reference() {
             severity_number
         );
     }
+}
+
+/// A `datadog.log.source` case: the record, resource, and scope attributes, and the expected source and properties.
+struct LogSourceCase {
+    name: &'static str,
+    record: Vec<KeyValue>,
+    resource: Vec<KeyValue>,
+    scope: Vec<KeyValue>,
+    source: &'static str,
+    properties: JsonValue,
+}
+
+fn log_source_case(name: &'static str) -> LogSourceCase {
+    LogSourceCase {
+        name,
+        record: vec![],
+        resource: vec![],
+        scope: vec![],
+        source: DEFAULT_SOURCE.as_ref(),
+        properties: json!({}),
+    }
+}
+
+/// Checks the source of each case, and that the properties holding a source stay in the log.
+fn check_log_source_cases(cases: Vec<LogSourceCase>) {
+    for case in cases {
+        let lr = LogRecord {
+            attributes: case.record,
+            ..Default::default()
+        };
+        let resource = Resource {
+            attributes: case.resource,
+            ..Default::default()
+        };
+        let scope = otlp_common::InstrumentationScope {
+            attributes: case.scope,
+            ..Default::default()
+        };
+        let log = transform_log_record(lr, &resource, Some(&scope), None, None, TagSet::default(), None)
+            .unwrap_or_else(|e| panic!("{}: {}", case.name, e));
+
+        assert_eq!(log.source().as_deref(), Some(case.source), "{}", case.name);
+        let properties: serde_json::Map<String, JsonValue> = log
+            .additional_properties()
+            .iter()
+            .filter(|(key, _)| key.to_lowercase().contains("source"))
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect();
+        assert_eq!(JsonValue::Object(properties), case.properties, "{}", case.name);
+    }
+}
+
+#[test]
+fn log_source_follows_the_reference() {
+    // The Agent's logs agent exporter uses the final `datadog.log.source` property as the source when it's a non-empty
+    // string. Record attributes keep their types, and resource and scope attributes become strings.
+    let attr = |value| vec![key_value(LOG_SOURCE_ATTR, value)];
+    let cases = vec![
+        log_source_case("no attribute keeps the default source"),
+        LogSourceCase {
+            record: attr(string("record-source")),
+            source: "record-source",
+            properties: json!({"datadog.log.source": "record-source"}),
+            ..log_source_case("a record string sets the source")
+        },
+        LogSourceCase {
+            record: attr(string("")),
+            properties: json!({"datadog.log.source": ""}),
+            ..log_source_case("an empty record string keeps the default source")
+        },
+        LogSourceCase {
+            record: attr(empty()),
+            properties: json!({"datadog.log.source": ""}),
+            ..log_source_case("an empty record value keeps the default source")
+        },
+        LogSourceCase {
+            record: attr(value(Value::BytesValue(vec![]))),
+            properties: json!({"datadog.log.source": ""}),
+            ..log_source_case("empty record bytes keep the default source")
+        },
+        LogSourceCase {
+            record: attr(value(Value::IntValue(1))),
+            properties: json!({"datadog.log.source": 1}),
+            ..log_source_case("a record int keeps the default source")
+        },
+        LogSourceCase {
+            record: attr(value(Value::DoubleValue(1.5))),
+            properties: json!({"datadog.log.source": 1.5}),
+            ..log_source_case("a record double keeps the default source")
+        },
+        LogSourceCase {
+            record: attr(value(Value::BoolValue(true))),
+            properties: json!({"datadog.log.source": true}),
+            ..log_source_case("a record bool keeps the default source")
+        },
+        LogSourceCase {
+            record: attr(array(vec![string("x")])),
+            properties: json!({"datadog.log.source": ["x"]}),
+            ..log_source_case("a record array keeps the default source")
+        },
+        LogSourceCase {
+            record: attr(value(Value::BytesValue(vec![0xff, 0x00, b'a']))),
+            source: "/wBh",
+            properties: json!({"datadog.log.source": "/wBh"}),
+            ..log_source_case("record bytes set the source to their base64")
+        },
+        LogSourceCase {
+            record: vec![key_value("datadog.log", map(vec![("source", string("nested-source"))]))],
+            source: "nested-source",
+            properties: json!({"datadog.log.source": "nested-source"}),
+            ..log_source_case("a flattened record map sets the source")
+        },
+        LogSourceCase {
+            record: vec![key_value("Datadog.Log.Source", string("mixed-case"))],
+            properties: json!({"Datadog.Log.Source": "mixed-case"}),
+            ..log_source_case("a record key matches only in lowercase")
+        },
+        LogSourceCase {
+            resource: attr(string("resource-source")),
+            source: "resource-source",
+            properties: json!({"datadog.log.source": "resource-source"}),
+            ..log_source_case("a resource string sets the source")
+        },
+        LogSourceCase {
+            resource: attr(value(Value::IntValue(1))),
+            source: "1",
+            properties: json!({"datadog.log.source": "1"}),
+            ..log_source_case("a resource int becomes a string source")
+        },
+        LogSourceCase {
+            resource: attr(value(Value::DoubleValue(f64::NAN))),
+            source: "NaN",
+            properties: json!({"datadog.log.source": "NaN"}),
+            ..log_source_case("a resource NaN becomes a string source")
+        },
+        LogSourceCase {
+            resource: attr(empty()),
+            properties: json!({"datadog.log.source": ""}),
+            ..log_source_case("an empty resource value keeps the default source")
+        },
+        LogSourceCase {
+            resource: attr(value(Value::BytesValue(vec![]))),
+            properties: json!({"datadog.log.source": ""}),
+            ..log_source_case("empty resource bytes keep the default source")
+        },
+        LogSourceCase {
+            scope: attr(value(Value::BoolValue(false))),
+            source: "false",
+            properties: json!({"datadog.log.source": "false"}),
+            ..log_source_case("a scope bool becomes a string source")
+        },
+        LogSourceCase {
+            scope: attr(value(Value::DoubleValue(f64::INFINITY))),
+            source: "Infinity",
+            properties: json!({"datadog.log.source": "Infinity"}),
+            ..log_source_case("a scope infinity becomes a string source")
+        },
+        LogSourceCase {
+            scope: attr(string("")),
+            properties: json!({"datadog.log.source": ""}),
+            ..log_source_case("an empty scope string keeps the default source")
+        },
+        LogSourceCase {
+            record: attr(string("record-source")),
+            resource: attr(string("resource-source")),
+            source: "resource-source",
+            properties: json!({"datadog.log.source": "resource-source"}),
+            ..log_source_case("a resource attribute overwrites a record attribute")
+        },
+        LogSourceCase {
+            record: attr(string("record-source")),
+            resource: attr(string("")),
+            properties: json!({"datadog.log.source": ""}),
+            ..log_source_case("an empty resource string overwrites a record source")
+        },
+        LogSourceCase {
+            record: attr(value(Value::IntValue(1))),
+            resource: attr(value(Value::IntValue(2))),
+            source: "2",
+            properties: json!({"datadog.log.source": "2"}),
+            ..log_source_case("a resource int overwrites a record int")
+        },
+        LogSourceCase {
+            resource: attr(string("resource-source")),
+            scope: attr(string("scope-source")),
+            source: "scope-source",
+            properties: json!({"datadog.log.source": "scope-source"}),
+            ..log_source_case("a scope attribute overwrites a resource attribute")
+        },
+        LogSourceCase {
+            record: attr(string("record-source")),
+            scope: attr(string("")),
+            properties: json!({"datadog.log.source": ""}),
+            ..log_source_case("an empty scope string overwrites a record source")
+        },
+        LogSourceCase {
+            record: attr(value(Value::DoubleValue(f64::NAN))),
+            resource: attr(string("resource-source")),
+            source: "resource-source",
+            properties: json!({"datadog.log.source": "resource-source"}),
+            ..log_source_case("a resource attribute overwrites a record NaN")
+        },
+    ];
+    check_log_source_cases(cases);
+}
+
+#[test]
+fn a_non_finite_record_log_source_drops_the_log() {
+    let lr = LogRecord {
+        attributes: vec![key_value(LOG_SOURCE_ATTR, value(Value::DoubleValue(f64::NAN)))],
+        ..Default::default()
+    };
+    let result = transform_log_record(lr, &Resource::default(), None, None, None, TagSet::default(), None);
+    assert!(result.is_err(), "{:?}", result.map(|log| log.source().clone()));
+}
+
+#[test]
+#[ignore = "target for `gap/value-formatting`"]
+fn target_log_source_value_formatting() {
+    // The Agent's source is `AsString` of a resource or scope array or map, so it follows pdata's JSON.
+    let attr = |value| vec![key_value(LOG_SOURCE_ATTR, value)];
+    let cases = vec![
+        LogSourceCase {
+            resource: attr(array(vec![value(Value::DoubleValue(1.0))])),
+            source: "[1]",
+            properties: json!({"datadog.log.source": "[1]"}),
+            ..log_source_case("a resource array of a whole double")
+        },
+        LogSourceCase {
+            // A non-finite element makes `AsString` fail, so it returns an empty string.
+            resource: attr(array(vec![value(Value::DoubleValue(f64::NAN))])),
+            properties: json!({"datadog.log.source": ""}),
+            ..log_source_case("a resource array of a NaN keeps the default source")
+        },
+        LogSourceCase {
+            scope: attr(map(vec![("b", value(Value::DoubleValue(1.0)))])),
+            source: r#"{"b":1}"#,
+            properties: json!({"datadog.log.source": r#"{"b":1}"#}),
+            ..log_source_case("a scope map of a whole double")
+        },
+    ];
+    check_log_source_cases(cases);
 }

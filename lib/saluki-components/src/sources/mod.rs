@@ -18,12 +18,13 @@ pub use self::heartbeat::HeartbeatConfiguration;
 mod otlp;
 pub use self::otlp::{
     CumulativeMonotonicMode, HistogramMode, InitialCumulativeMonotonicValue, OtlpConfiguration, OtlpContextSettings,
-    OtlpDebugVerbosity, OtlpMetricsSettings, SummaryMode,
+    OtlpDebugVerbosity, OtlpLogsSettings, OtlpMetricsSettings, SummaryMode,
 };
 pub use crate::common::otlp::{
+    infra_attributes::ContainerTagPromotion,
     proxy::OtlpProxyDestinations,
     receiver::{GrpcTransport, OtlpGrpcReceiver, OtlpHttpReceiver, OtlpKeepalive, OtlpReceiver, OtlpReceiverTls},
-    traces::translator::{ContainerTagPromotion, OtlpTracesSettings},
+    traces::translator::OtlpTracesSettings,
     CorsConfiguration, OtlpRoute, OtlpRoutes,
 };
 pub use crate::common::proxy::{listener_reached_by, Destination as ProxyDestination};

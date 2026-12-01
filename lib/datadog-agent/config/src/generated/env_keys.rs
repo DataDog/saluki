@@ -955,6 +955,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_PROCESSING_RULES"],
+        path: &["logs_config", "processing_rules"],
+        decode: EnvDecode::JsonArrayOrRawString,
+    },
+    EnvKey {
         env_vars: &["DD_LOGS_ENABLED"],
         path: &["logs_enabled"],
         decode: EnvDecode::Bool,
@@ -1060,6 +1065,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_OTLP_CONFIG_LOGS_ENABLED"],
         path: &["otlp_config", "logs", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_OTLP_CONFIG_LOGS_INFRA_ATTRIBUTES_TAGS_AS_DDTAGS"],
+        path: &["otlp_config", "logs", "infra_attributes", "tags_as_ddtags"],
         decode: EnvDecode::Bool,
     },
     EnvKey {
