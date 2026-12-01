@@ -17,6 +17,7 @@ pub mod edge_cases;
 pub mod histograms;
 pub mod hosts;
 pub mod labels;
+pub mod nondefault;
 pub mod nonfinite;
 pub mod sums;
 pub mod zerobins;

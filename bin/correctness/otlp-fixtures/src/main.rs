@@ -157,6 +157,42 @@ fn main() -> ExitCode {
             metrics::labels::kafka_parity_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-nondefault-keep/millstone-main-adp.yaml",
+            metrics::nondefault::keep_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nondefault-keep/millstone-main-agent.yaml",
+            metrics::nondefault::keep_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nondefault-keep/millstone-idle-first-adp.yaml",
+            metrics::nondefault::ttl_idle_first_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nondefault-keep/millstone-idle-first-agent.yaml",
+            metrics::nondefault::ttl_idle_first_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nondefault-keep/millstone-idle-second-adp.yaml",
+            metrics::nondefault::ttl_idle_second_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nondefault-keep/millstone-idle-second-agent.yaml",
+            metrics::nondefault::ttl_idle_second_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nondefault-keep/millstone-resend-adp.yaml",
+            metrics::nondefault::ttl_resend_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nondefault-keep/millstone-resend-agent.yaml",
+            metrics::nondefault::ttl_resend_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nondefault-drop/millstone.yaml",
+            metrics::nondefault::drop_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-nonfinite/millstone-paired-adp.yaml",
             metrics::nonfinite::paired_fixture,
         ),
