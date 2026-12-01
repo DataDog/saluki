@@ -318,7 +318,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_resolved_origin_keeps_the_pod_of_unresolved_external_data() {
-        // The Agent falls back to the pod that External Data names when its container does not resolve.
+        // External Data whose container does not resolve still names its pod.
         let resolver = origin_resolver();
         let external_data = |raw: &'static str| {
             let mut origin = RawOrigin::default();
