@@ -150,7 +150,8 @@ fn put_prefixed_str_if_absent(attributes: &mut Vec<KeyValue>, key: &str, value: 
 /// Returns the entities of an OTLP resource, in the order of `entityIDsFromAttributes`.
 ///
 /// Every value of an entity attribute counts, whatever its type: it converts to a string with
-/// [`otlp_value_as_string`], as `pdata`'s `AsString` does. Doubles in arrays and maps differ from `pdata` (#3397).
+/// [`otlp_value_as_string`], as `pdata`'s `AsString` does, apart from the differences that its `# Missing` section
+/// lists.
 fn entity_ids_from_attributes(attributes: &[KeyValue]) -> impl Iterator<Item = EntityId> {
     let value = |key| first_attribute(attributes, key).map(otlp_value_as_string);
     let namespace = value(K8S_NAMESPACE_NAME);
