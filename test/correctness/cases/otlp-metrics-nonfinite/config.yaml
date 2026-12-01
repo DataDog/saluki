@@ -4,10 +4,10 @@ description: >-
   or histogram whose difference overflows to infinity. Neither translator checks these outputs. The Agent sends the
   non-finite points, and ADP drops them at egress and keeps every finite point, including the finite points of a series
   that also overflows. Each side is asserted against the numbers of the fixture, on its own intake. The case has no
-  `compare` step, because a comparison decodes every value as a number, and a non-finite value is not one. The steps
-  on ADP read the whole dump of its intake, so any non-finite value that ADP sends fails the case. The steps on the
-  Agent read only the series that they select, and tell NaN, +Inf and -Inf apart. A control gauge goes to each side
-  after the other requests.
+  `compare` step, because the two sides differ on purpose. The steps on ADP have no `points`, so any non-finite value
+  that ADP sends fails the case. The steps on the Agent set `points`, so they let the series that they do not select
+  hold non-finite values, and they tell NaN, +Inf and -Inf apart. A control gauge goes to each side after the other
+  requests.
 timeout: 8m
 subject_os: [linux]
 
@@ -72,11 +72,10 @@ procedure:
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/paired-agent.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/control-adp.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/control-agent.yaml], timeout: 2m}
-  # Each side delivers what the fixture produces on its own intake, and the counts are exact. The steps on ADP read the
-  # whole dump of its intake, so a non-finite point under any name makes them error. The steps on the Agent read only
-  # what they select, because its intake holds non-finite points, which do not decode as numbers. An Agent probe
-  # is selected by its name and a dot, so that the sketch that the Agent also builds from the exponential histogram
-  # stays out of the selection.
+  # Each side delivers what the fixture produces on its own intake, and the counts are exact. The steps on ADP have no
+  # `points`, so a non-finite point under any name makes them error. The steps on the Agent set `points`, because its
+  # intake holds non-finite points. An Agent probe is selected by its name and a dot, so that the sketch that the Agent
+  # also builds from the exponential histogram stays out of the selection.
   - parallel:
       # The finite outputs of ADP.
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.inf_extrema."}, sender: adp, path: /api/v2/series, count: 2, timeout: 2m}
@@ -141,8 +140,8 @@ procedure:
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.hist_sum_overflow.sum"}, points: positive_infinity, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
   # ADP delivers nothing under the names of the non-finite extrema, finite or not. The overflow series of ADP hold no
   # non-finite point. Their finite points are in the step above, so the last two absences select the non-finite points.
-  # The first four read the whole dump of the intake of ADP, so this entry also errors on a non-finite point under any
-  # other name. The Agent steps above show that the fixture produces each non-finite output, so none of these absences
+  # The first four have no `points`, so this entry also errors on a non-finite point that ADP sends under any other
+  # name. The Agent steps above show that the fixture produces each non-finite output, so none of these absences
   # holds because the fixture failed.
   - parallel:
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.inf_extrema.min"}, count: 0, settle: 15s, timeout: 2m}
