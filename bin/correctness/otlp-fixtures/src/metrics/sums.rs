@@ -48,13 +48,16 @@ pub const RATE_AS_GAUGE_NAMES: [&str; 14] = [
 /// The `k8s.pod.uid` of the two pods of the probe `cum.pods`.
 const POD_UIDS: [&str; 2] = ["otlpprobe-pod-a", "otlpprobe-pod-b"];
 
-fn name(probe: &str) -> String {
+/// 2100-01-01T00:00:00Z, in nanoseconds. It is after the start of any receiver, and after every point time.
+const YEAR_2100_NANOS: u64 = 4_102_444_800 * ONE_SECOND_NANOS;
+
+pub(super) fn name(probe: &str) -> String {
     format!("otlpprobe.msum.{}", probe)
 }
 
 /// The points of a cumulative series, in the order of the list. An item is `(start, number, value)`: the point starts
 /// at `start` and is reported at the time of point `number`.
-fn cumulative_points(points: &[(u64, u64, f64)]) -> Vec<NumberDataPoint> {
+pub(super) fn cumulative_points(points: &[(u64, u64, f64)]) -> Vec<NumberDataPoint> {
     points
         .iter()
         .map(|&(start, number, value)| NumberDataPoint {
@@ -125,8 +128,8 @@ fn summary_probe() -> Metric {
 ///
 /// Both receivers send the outputs below with the default `auto` setting for the first value of a cumulative monotonic
 /// sum. That setting reports the first value only when the series starts after the receiver started. Every cumulative
-/// series here starts before that, so its first point reports nothing. Point `n` of a probe is at the time
-/// `point_time(n)`. A total is the sum of the values that the receiver reports for the probe.
+/// series here starts before that, except `first.future`, so its first point reports nothing. Point `n` of a probe is
+/// at the time `point_time(n)`. A total is the sum of the values that the receiver reports for the probe.
 ///
 /// - `cum.basic`, with the values 100, 101, 103 and 107: the count 7, from the differences 1, 2 and 4.
 /// - `cum.reset_value`, with 100, 108, 4 and 20: the count 24. The fall to 4 is a reset, which reports nothing. The
@@ -150,6 +153,11 @@ fn summary_probe() -> Metric {
 /// - `cum.pods`, in four resources of two pods, with the points A 100, B 200, A 104 and B 208: the count 12. The pod is
 ///   part of the identity of a series, so each pod has a series of its own. The differences are 4 and 8. The tags do
 ///   not hold the pod.
+/// - `first.past`, with 1000 and 1003, where both points start at `NOV_2023_NANOS`: the count 3. The series starts
+///   before the receiver, so the setting `auto` reports the difference 3 and not the first value 1000.
+/// - `first.future`, with 2000 and 2005, where both points start at `YEAR_2100_NANOS`: the count 2005. The series
+///   starts after the receiver, so the setting `auto` reports the first value 2000 and the difference 5. No point
+///   starts at its own time, and both points have one start time, so point 2 continues the sequence.
 /// - `cum.nonmono`, a non-monotonic cumulative sum of 5 and 3: the gauge 3.
 /// - `delta.mono`, a delta sum of 1, 2 and 4: the count 7.
 /// - `delta.nonmono`, a non-monotonic delta sum of 8 and -2: the count 6.
@@ -231,6 +239,14 @@ pub fn sums_probes() -> Vec<ResourceMetrics> {
                 .into_iter()
                 .map(into_int)
                 .collect(),
+        ),
+        cumulative(
+            "first.past",
+            cumulative_points(&[(start, 1, 1000.0), (start, 2, 1003.0)]),
+        ),
+        cumulative(
+            "first.future",
+            cumulative_points(&[(YEAR_2100_NANOS, 1, 2000.0), (YEAR_2100_NANOS, 2, 2005.0)]),
         ),
         non_monotonic_sum(
             &name("cum.nonmono"),
@@ -541,6 +557,28 @@ mod tests {
         let zero_start = sum_of("cum.zero_start").data_points;
         assert_eq!(zero_start[0].start_time_unix_nano, NOV_2023_NANOS);
         assert!(zero_start[1..].iter().all(|point| point.start_time_unix_nano == 0));
+    }
+
+    #[test]
+    fn the_first_value_probes_start_before_and_after_the_receivers_and_continue_their_sequence() {
+        let past = sum_of("first.past").data_points;
+        let future = sum_of("first.future").data_points;
+
+        // Point 2 continues the sequence of point 1: one start time, which is no point's own time, and a rising value.
+        for points in [&past, &future] {
+            assert!(points
+                .iter()
+                .all(|point| point.start_time_unix_nano == points[0].start_time_unix_nano));
+            assert!(points
+                .iter()
+                .all(|point| point.start_time_unix_nano != point.time_unix_nano));
+            assert!(doubles(points).windows(2).all(|pair| pair[0] < pair[1]));
+        }
+
+        // A receiver starts after `NOV_2023_NANOS` and before `YEAR_2100_NANOS`.
+        assert_eq!(past[0].start_time_unix_nano, NOV_2023_NANOS);
+        assert_eq!(future[0].start_time_unix_nano, YEAR_2100_NANOS);
+        assert!(future.iter().all(|point| point.time_unix_nano < YEAR_2100_NANOS));
     }
 
     #[test]
