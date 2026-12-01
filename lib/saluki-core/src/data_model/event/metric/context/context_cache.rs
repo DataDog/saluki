@@ -114,7 +114,7 @@ use std::{
 
 use hashbrown::HashTable;
 use saluki_common::{hash::NoopU64BuildHasher, sync::shutdown::ShutdownHandle, time::get_coarse_monotonic_seconds};
-use tokio::{pin, select, time::sleep};
+use tokio::{pin, select, task::consume_budget, time::sleep};
 
 use super::{Context, ContextInner, ContextKey};
 use crate::{
@@ -164,6 +164,12 @@ const LEAVING_PROBE_BUDGET: usize = 2;
 ///
 /// A sweep checks a quarter of the leaving slots, or this number if it is larger.
 const LEAVING_SWEEP_MINIMUM: usize = 64;
+
+/// The number of scanned slots that charges one unit of cooperative task budget during an expiration sweep.
+///
+/// Charging by scanned work lets small caches finish a sweep without yielding, while large sweeps yield before they
+/// starve other tasks on the same runtime worker.
+const SWEEP_BUDGET_SLOTS: usize = 256;
 
 /// A sharded cache of resolved contexts.
 ///
@@ -313,8 +319,8 @@ impl State {
 
     /// Expires idle contexts once each `SWEEP_INTERVAL` until shutdown.
     ///
-    /// Each pass locks one shard at a time. The task yields after each shard that changed, so a long sweep does not
-    /// hold a runtime worker.
+    /// Each pass locks one shard at a time and consumes one unit of cooperative task budget per `SWEEP_BUDGET_SLOTS`
+    /// scanned slots, so a large sweep does not starve other tasks on the runtime worker.
     async fn drive_expiration(self: Arc<Self>, idle: Duration, shutdown: ShutdownHandle) {
         pin!(shutdown);
         loop {
@@ -325,12 +331,15 @@ impl State {
 
             let cutoff = expiration_cutoff(self.current_epoch(), idle);
             let mut expired = 0;
+            let mut scanned_carry = 0;
             for shard in &self.shards {
-                let (count, reaped) = shard.0.write().unwrap().sweep(cutoff);
+                let (count, scanned) = shard.0.write().unwrap().sweep(cutoff);
                 expired += count;
-                if count != 0 || reaped != 0 {
-                    tokio::task::yield_now().await;
+                scanned_carry += scanned;
+                for _ in 0..scanned_carry / SWEEP_BUDGET_SLOTS {
+                    consume_budget().await;
                 }
+                scanned_carry %= SWEEP_BUDGET_SLOTS;
             }
             if expired != 0 {
                 self.telemetry.items_expired_total().increment(expired as u64);
@@ -574,10 +583,10 @@ impl Shard {
     /// Checks up to `budget` leaving entries, and removes each entry whose context has dropped.
     ///
     /// The probe cursor wraps around `leaving`. Thus, repeated calls with a small budget check every entry in turn.
-    /// Returns the number of entries removed.
+    /// Returns the number of entries checked.
     fn reap_leaving(&mut self, budget: usize) -> usize {
-        let before = self.leaving.len();
-        for _ in 0..before.min(budget) {
+        let probes = self.leaving.len().min(budget);
+        for _ in 0..probes {
             if self.next_leaving_probe >= self.leaving.len() {
                 self.next_leaving_probe = 0;
             }
@@ -588,17 +597,20 @@ impl Shard {
                 self.next_leaving_probe += 1;
             }
         }
-        before - self.leaving.len()
+        probes
     }
 
     /// Expires the slots that were idle before `cutoff`, reaps dead leaving entries, and shrinks the shard.
     ///
-    /// A `cutoff` of `None` skips expiration. Returns the number of expired slots and the number of reaped leaving
-    /// entries.
+    /// A `cutoff` of `None` skips expiration. Returns the number of expired slots and the total number of resident and
+    /// leaving slots scanned.
     fn sweep(&mut self, cutoff: Option<u32>) -> (usize, usize) {
-        let expired = cutoff.map_or(0, |cutoff| self.expire(cutoff));
+        let (expired, resident_scanned) = cutoff.map_or((0, 0), |cutoff| {
+            let scanned = self.resident.len();
+            (self.expire(cutoff), scanned)
+        });
         // Check at least a quarter of the leaving slots during each sweep.
-        let reaped = self.reap_leaving(self.leaving.len().div_ceil(4).max(LEAVING_SWEEP_MINIMUM));
+        let leaving_scanned = self.reap_leaving(self.leaving.len().div_ceil(4).max(LEAVING_SWEEP_MINIMUM));
         if self.resident.len() <= self.resident.capacity() / 4 {
             self.resident.shrink_to(self.resident.len() * 2);
         }
@@ -610,7 +622,7 @@ impl Shard {
                 index_hash(slot_key(&self.resident, &self.leaving, i))
             });
         }
-        (expired, reaped)
+        (expired, resident_scanned + leaving_scanned)
     }
 
     /// Removes each resident slot whose last access epoch is older than `cutoff`, and returns the number removed.
@@ -737,14 +749,15 @@ mod tests {
         let resident = shard.resident.capacity();
         let index = shard.index.capacity();
 
-        assert_eq!(shard.sweep(Some(1)), (248, 0));
+        assert_eq!(shard.sweep(Some(0)), (0, 256));
+        assert_eq!(shard.sweep(Some(1)), (248, 256));
         assert!(shard.resident.capacity() < resident / 2);
         assert!(shard.index.capacity() < index / 2);
         for i in 0..8 {
             assert!(get(&shard, &i.to_string()).is_some());
         }
 
-        assert_eq!(shard.sweep(Some(2)), (8, 0));
+        assert_eq!(shard.sweep(Some(2)), (8, 8));
         assert_eq!(shard.resident.capacity(), 0);
         assert_eq!(shard.index.capacity(), 0);
         assert!(!insert(&mut shard, "new", 2));
@@ -784,7 +797,7 @@ mod tests {
             let mut shard = cache.state.shards[0].0.write().unwrap();
             let last_seen = shard.resident[0].last_seen.load(Relaxed);
             let cutoff = expiration_cutoff(last_seen + 21, Duration::from_secs(20));
-            assert_eq!(shard.sweep(cutoff), (1, 0));
+            assert_eq!(shard.sweep(cutoff), (1, 2));
             assert_eq!(shard.resident.capacity(), 0);
             assert_eq!(shard.index.len(), 1);
         }
