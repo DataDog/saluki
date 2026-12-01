@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    DogStatsD External Data now resolves to the container that it names when the container appears after the sender's
+    first packet, or when the container restarts. Before, a sender that kept sending kept the first result: no origin
+    tags, or the tags of a container that no longer existed.

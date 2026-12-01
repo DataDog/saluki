@@ -163,6 +163,13 @@ impl ResolvedOrigin {
             .map(ResolvedExternalData::pod_entity_id)
             .or(self.inner.external_data_pod_uid.as_ref())
     }
+
+    /// Returns a copy of this origin with `resolved_external_data` in place of its resolved External Data.
+    fn with_resolved_external_data(&self, resolved_external_data: Option<ResolvedExternalData>) -> Self {
+        let mut inner = ResolvedOriginInner::clone(&self.inner);
+        inner.resolved_external_data = resolved_external_data;
+        Self { inner: Arc::new(inner) }
+    }
 }
 
 /// Resolves and tracks origins.
@@ -206,7 +213,9 @@ impl OriginResolver {
     ///
     /// If the raw origin is "empty" -- no origin information is available -- then `None` is returned.
     ///
-    /// The resolved origin may be cached for speeding up future lookups.
+    /// The resolved origin may be cached for speeding up future lookups. Its External Data is resolved again on each
+    /// lookup, as the Agent resolves it again for each packet: the container that External Data names can appear after
+    /// the first lookup, or change when the container restarts.
     pub fn get_resolved_origin(&self, origin: RawOrigin<'_>) -> Option<ResolvedOrigin> {
         // If there's no origin information at all, then there's nothing to key off of.
         if origin.is_empty() {
@@ -218,6 +227,15 @@ impl OriginResolver {
         match self.origin_cache.get(&origin_key) {
             Some(resolved_origin) => {
                 trace!(?origin_key, "Found origin in cache.");
+                let Some(raw_ed) = origin.external_data() else {
+                    return Some(resolved_origin);
+                };
+                let resolved_external_data = self.ed_resolver.resolve(raw_ed);
+                if resolved_external_data.as_ref() == resolved_origin.resolved_external_data() {
+                    return Some(resolved_origin);
+                }
+                let resolved_origin = resolved_origin.with_resolved_external_data(resolved_external_data);
+                self.origin_cache.insert(origin_key, resolved_origin.clone());
                 Some(resolved_origin)
             }
             None => {
@@ -241,8 +259,10 @@ mod tests {
     // current documented contract of `OriginResolver`: field-to-entity resolution and its caching behavior.
     use std::num::NonZeroUsize;
 
+    use saluki_core::data_model::origin::ExternalData;
+
     use super::*;
-    use crate::workload::stores::ExternalDataStore;
+    use crate::workload::{aggregator::MetadataStore as _, stores::ExternalDataStore, MetadataOperation};
 
     fn origin_resolver() -> OriginResolver {
         let external_data_store = ExternalDataStore::with_entity_limit(NonZeroUsize::new(usize::MAX).unwrap());
@@ -337,6 +357,70 @@ mod tests {
 
         // With no pod UID, External Data names no pod.
         assert_eq!(external_data("cn-redis").external_data_pod_uid(), None);
+    }
+
+    #[tokio::test]
+    async fn get_resolved_origin_resolves_external_data_attached_after_a_miss() {
+        // A sender can send External Data before the store has its container, for example while its pod starts. The
+        // Agent resolves External Data for each packet, so it resolves the container once it knows it. A miss must
+        // not stay cached while the sender keeps sending.
+        let mut store = ExternalDataStore::with_entity_limit(NonZeroUsize::new(usize::MAX).unwrap());
+        let resolver = OriginResolver::new(store.resolver());
+        let mut origin = RawOrigin::default();
+        origin.set_external_data(Some("pu-1234,cn-redis,it-false"));
+
+        let before = resolver
+            .get_resolved_origin(origin.clone())
+            .expect("non-empty origin should resolve");
+        assert!(before.resolved_external_data().is_none());
+
+        let container = EntityId::Container("abcdef".into());
+        store.process_operation(MetadataOperation::attach_external_data(
+            container.clone(),
+            ExternalData::new("1234".into(), "redis".into()),
+        ));
+
+        let after = resolver
+            .get_resolved_origin(origin)
+            .expect("non-empty origin should resolve");
+        assert_eq!(
+            after
+                .resolved_external_data()
+                .map(ResolvedExternalData::container_entity_id),
+            Some(&container),
+            "the container attached after the first lookup should resolve"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_resolved_origin_follows_a_restarted_container() {
+        // A restarted container has a new container ID, and the same pod UID and container name. External Data names the
+        // new container once the store has it.
+        let mut store = ExternalDataStore::with_entity_limit(NonZeroUsize::new(usize::MAX).unwrap());
+        let resolver = OriginResolver::new(store.resolver());
+        let mut origin = RawOrigin::default();
+        origin.set_external_data(Some("pu-1234,cn-redis,it-false"));
+        let external_data = || ExternalData::new("1234".into(), "redis".into());
+        let container = |origin: &ResolvedOrigin| {
+            origin
+                .resolved_external_data()
+                .map(|red| red.container_entity_id().clone())
+        };
+
+        let first = EntityId::Container("abcdef".into());
+        store.process_operation(MetadataOperation::attach_external_data(first.clone(), external_data()));
+        let before = resolver.get_resolved_origin(origin.clone()).expect("should resolve");
+        assert_eq!(container(&before), Some(first.clone()));
+
+        // While External Data resolves to the same container, the cached instance is returned.
+        let again = resolver.get_resolved_origin(origin.clone()).expect("should resolve");
+        assert!(Arc::ptr_eq(&before.inner, &again.inner));
+
+        let second = EntityId::Container("bcdefg".into());
+        store.process_operation(MetadataOperation::delete(first));
+        store.process_operation(MetadataOperation::attach_external_data(second.clone(), external_data()));
+        let after = resolver.get_resolved_origin(origin).expect("should resolve");
+        assert_eq!(container(&after), Some(second));
     }
 
     #[tokio::test]
