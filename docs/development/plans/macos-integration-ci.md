@@ -92,9 +92,11 @@ The effort lands as four stacked pull requests. Each one ticks its box and adds 
   - CI runs 4 slots on arm64. A temporary sampler records the runner's listeners, to check the first runs for
     listeners that panoramic doesn't declare.
   - Expected saving: about 5 min per job.
-- [ ] **3. Shorter cases.**
-  - Shorten stability windows from 10s to 5s where the case isn't about lasting behavior.
-  - Fix the `dogstatsd-replay-unix` stats race.
+- [x] **3. Shorter cases.**
+  - Shorten stability windows from 10s to 5s where the case isn't about lasting behavior and a readiness step comes
+    before the window. Cases that check the configuration stream keep 10s, because the stream retries every 5s.
+  - Fix the `dogstatsd-replay-unix` stats race: the replay starts only after ADP logs that the statistics window is
+    open.
   - Check the `adp-config-otlp` keys against one configuration snapshot.
   - ADP retries its first IPC connect with exponential backoff.
 - [ ] **4. Build caches.**

@@ -184,14 +184,14 @@ mod scripted {
     /// Builds the step `factory` makes from `fields`, written as YAML, and runs it against `app`, scripted by
     /// `realized` and `observation`, within the step's own budget.
     pub(super) async fn run(
-        factory: &dyn StepFactory, fields: &str, realized: &Scripted, observation: &Observation,
+        factory: &dyn StepFactory, fields: &str, realized: &dyn Realized, observation: &Observation,
     ) -> StepReport {
         run_with_peer(factory, fields, realized, &Scripted::default(), observation).await
     }
 
     /// As [`run`], with `peer` scripted by `peer`, observed as `app` is.
     pub(super) async fn run_with_peer(
-        factory: &dyn StepFactory, fields: &str, realized: &Scripted, peer: &Scripted, observation: &Observation,
+        factory: &dyn StepFactory, fields: &str, realized: &dyn Realized, peer: &Scripted, observation: &Observation,
     ) -> StepReport {
         let suite = tempfile::tempdir().unwrap();
         let dir = suite.path().join("scripted");

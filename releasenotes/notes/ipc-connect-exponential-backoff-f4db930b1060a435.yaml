@@ -1,0 +1,5 @@
+enhancements:
+  - |
+    Agent Data Plane connects to the Core Agent sooner when both start at the same time. When a connection
+    attempt fails, Agent Data Plane retries after 100 milliseconds, and doubles the delay up to 2 seconds,
+    instead of waiting 2 seconds before each retry. It still retries for at least 20 seconds before it gives up.

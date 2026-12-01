@@ -32,6 +32,7 @@ use tokio::{
     select,
     sync::{mpsc, oneshot, watch},
 };
+use tracing::info;
 
 type StatsRequestReceiver = mpsc::Receiver<(oneshot::Sender<StatsResponse>, u64)>;
 
@@ -155,6 +156,9 @@ impl Destination for DogStatsDStats {
                         stats_response_tx = Some(response_tx);
                         current_stats = Some(HashMap::new());
                         collection_done.as_mut().reset(Instant::now() + Duration::from_secs(collection_period_secs));
+                        // The panoramic step `dogstatsd_replay` waits for this message before it replays traffic. Change
+                        // the text in both places together.
+                        info!(duration_secs = collection_period_secs, "Started DogStatsD statistics collection.");
                     }
                 },
                 maybe_events = context.events().next() => match maybe_events {
