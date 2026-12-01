@@ -81,7 +81,7 @@ The effort lands as four stacked pull requests. Each one ticks its box and adds 
     subcommand as the ADP build (`make build-integration-harness-host`).
   - Provision the Agent in the background while the builds run.
   - Expected saving: 1–1.5 min.
-- [ ] **2. Parallel host slots in panoramic.**
+- [x] **2. Parallel host slots in panoramic.**
   - The harness owns every port: the six literal `DEFAULT_ENV` ports become endpoints, and macOS gets endpoints for the
     Agent's relocated OTLP receiver (4319/4320).
   - Each host case is planned for a host slot. Slot k gets `/tmp/panoramic-k` and +10·k on every host port. Slot 0
@@ -89,7 +89,8 @@ The effort lands as four stacked pull requests. Each one ticks its box and adds 
   - The runner runs host cases in slots (`run --host-slots`). Before the first case, a check fails if two slots would
     hold the same address.
   - The macOS Agent gets its own `log_file` and `confd_path`, and reclaim stops host processes in parallel.
-  - CI runs 4 slots on arm64.
+  - CI runs 4 slots on arm64. A temporary sampler records the runner's listeners, to check the first runs for
+    listeners that panoramic doesn't declare.
   - Expected saving: about 5 min per job.
 - [ ] **3. Shorter cases.**
   - Shorten stability windows from 10s to 5s where the case isn't about lasting behavior.
@@ -108,6 +109,7 @@ The effort lands as four stacked pull requests. Each one ticks its box and adds 
 ## Follow-ups
 
 - Turn on host slots on amd64, after a check of `dogstatsd-replay-unix` there.
+- Remove the listener sampler once the first runs with host slots show no undeclared listeners.
 - Lower the job timeouts once the new p99 is known.
 - Ask CI-platform to:
   - bake the toolchain, cargo-binstall, cargo-auditable, cargo-nextest and `buildcache` into the Tart image;

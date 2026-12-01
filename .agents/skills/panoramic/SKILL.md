@@ -64,10 +64,10 @@ target/release/panoramic run \
 ```
 
 Use comma-separated names with `-t` and `-p 1` when one case needs attributable output. Cases with
-host processes always run one at a time. Each run
-creates a timestamped `panoramic-*` directory beneath the base. `make clean-test-logs` deletes the
-Panoramic directory under the shared test-output root; `make clean` includes that target. Stdout and
-`run.json` identify the directory for a run.
+host processes run one at a time, unless `--host-slots <n>` lets up to `n` of them run at once, each
+in its own host slot. Each run creates a timestamped `panoramic-*` directory beneath the base.
+`make clean-test-logs` deletes the Panoramic directory under the shared test-output root; `make clean`
+includes that target. Stdout and `run.json` identify the directory for a run.
 
 ## Interpret the result
 

@@ -378,6 +378,8 @@ pub struct TestResult {
     pub(crate) skip_reason: Option<String>,
     /// The subject OS a participant case ran for.
     pub(crate) subject_os: Option<Os>,
+    /// The host slot a test that runs host processes ran in. Set by the runner.
+    pub(crate) host_slot: Option<usize>,
     /// Each participant of a participant case, by name.
     pub(crate) participants: BTreeMap<String, ParticipantRun>,
     /// The files collected from a participant case that its outcome keeps.
@@ -446,6 +448,7 @@ impl TestResult {
             assertion_details: Vec::new(),
             skip_reason: None,
             subject_os: None,
+            host_slot: None,
             participants: BTreeMap::new(),
             collected: Vec::new(),
         };

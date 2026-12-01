@@ -98,6 +98,7 @@ where
         let cancel = CancellationToken::new();
         let tasks = CaseTasks::new(&cancel);
         let cx = Preparing {
+            root: None,
             ledger: &ledger,
             tasks: &tasks,
             cancel: &cancel,

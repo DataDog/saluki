@@ -205,15 +205,16 @@ impl SpecContext<'_> {
         serde_json::from_value(with).map_err(|e| format!("with: {}", e))
     }
 
-    /// The text of the file the case supplies under a name the participant type declares, as written.
+    /// The text of the file the case supplies under `key`, as written. The key is a name the participant type declares,
+    /// or a destination as the case writes it.
     ///
-    /// Returns `None` when the case supplies no file under that name.
+    /// Returns `None` when the case supplies no file under that key.
     ///
     /// # Errors
     ///
-    /// Returns an error if the case supplies a directory or a file that is not UTF-8 under that name.
-    pub(crate) fn file_text(&self, name: &str) -> Result<Option<&str>, String> {
-        let Some(file) = self.case.files.get(name) else {
+    /// Returns an error if the case supplies a directory or a file that is not UTF-8 under that key.
+    pub(crate) fn file_text(&self, key: &str) -> Result<Option<&str>, String> {
+        let Some(file) = self.case.files.get(key) else {
             return Ok(None);
         };
         match &file.source {

@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 
 use self::dogstatsd::{Capture, Replay, Stats};
 use super::datadog_agent::{
-    self, ListenAt, Listener, With, DATADOG_YAML, DATADOG_YAML_PATH, DOGSTATSD_FORWARD, EVERY_OS, IMAGE, INTAKE,
-    NOT_WINDOWS, SHARED_ENV_INTAKE,
+    self, ListenAt, Listener, With, DATADOG_YAML, DATADOG_YAML_PATH, DOGSTATSD_FORWARD, EVERY_OS, HOST_DATADOG_YAML,
+    IMAGE, INTAKE, NOT_WINDOWS, SHARED_ENV_INTAKE,
 };
 use crate::core::handle::{Handle, HandleError};
 use crate::core::participant::{Enclosure, Os, ParticipantType, SpecContext};
@@ -60,6 +60,62 @@ const LISTENERS: &[Listener] = &[
         name: "agent_otlp_http",
         protocol: Protocol::Http,
         address: ListenAt::Port(44318),
+        on: EVERY_OS,
+        opt_in: None,
+    },
+    Listener {
+        name: "agent_otlp_relocated_grpc",
+        protocol: Protocol::Grpc,
+        address: ListenAt::Port(4319),
+        on: &[Os::Macos],
+        opt_in: None,
+    },
+    Listener {
+        name: "agent_otlp_relocated_http",
+        protocol: Protocol::Http,
+        address: ListenAt::Port(4320),
+        on: &[Os::Macos],
+        opt_in: None,
+    },
+    Listener {
+        name: "cmd",
+        protocol: Protocol::Tcp,
+        address: ListenAt::Port(45001),
+        on: EVERY_OS,
+        opt_in: None,
+    },
+    Listener {
+        name: "expvar",
+        protocol: Protocol::Tcp,
+        address: ListenAt::Port(45000),
+        on: EVERY_OS,
+        opt_in: None,
+    },
+    Listener {
+        name: "process_cmd",
+        protocol: Protocol::Tcp,
+        address: ListenAt::Port(46062),
+        on: EVERY_OS,
+        opt_in: None,
+    },
+    Listener {
+        name: "agent_ipc",
+        protocol: Protocol::Tcp,
+        address: ListenAt::Port(45004),
+        on: EVERY_OS,
+        opt_in: None,
+    },
+    Listener {
+        name: "secure_api",
+        protocol: Protocol::Tcp,
+        address: ListenAt::Port(45101),
+        on: EVERY_OS,
+        opt_in: None,
+    },
+    Listener {
+        name: "telemetry",
+        protocol: Protocol::Tcp,
+        address: ListenAt::Port(45102),
         on: EVERY_OS,
         opt_in: None,
     },
@@ -139,6 +195,20 @@ const AGENT_PROGRAM: &str = "/tmp/saluki-dda/datadog-agent/bin/agent/agent";
 /// ADP's loader needs a `datadog.yaml` to exist. A case configures ADP through `env`, so it is empty.
 const EMPTY_DATADOG_YAML: FileSource = FileSource::Bytes {
     label: "empty datadog.yaml",
+    bytes: b"",
+};
+
+/// The Agent's settings whose macOS defaults are under `/opt/datadog-agent`, as the variable, the `datadog.yaml` key,
+/// and the value in the participant's directory. Under `/opt/datadog-agent`, the Agent reads the checks of an Agent
+/// that is installed on the host, and cannot write its log.
+const AGENT_PATHS: [(&str, &str, &str); 2] = [
+    ("DD_LOG_FILE", "log_file", "{{ self.dir }}/agent.log"),
+    ("DD_CONFD_PATH", "confd_path", "{{ self.dir }}/conf.d"),
+];
+
+/// A file that makes `conf.d` exist. The Agent skips a file that is not YAML, so `conf.d` holds no checks.
+const EMPTY_CONF_D: FileSource = FileSource::Bytes {
+    label: "empty conf.d",
     bytes: b"",
 };
 
@@ -231,8 +301,8 @@ fn add_endpoints(cx: &SpecContext<'_>, spec: &mut ParticipantSpec) -> Result<(),
     Ok(())
 }
 
-/// The spec on macOS: the Agent, then ADP, as two programs in the participant's directory. ADP does not wait for the
-/// Agent's IPC credentials.
+/// The spec on macOS: the Agent, then ADP, as two programs in the participant's directory. The Agent also keeps its log
+/// and its checks there. ADP does not wait for the Agent's IPC credentials.
 fn host_processes(cx: &SpecContext<'_>) -> Result<ParticipantSpec, String> {
     let with: With = cx.with()?;
     if with.host_view {
@@ -254,6 +324,12 @@ fn host_processes(cx: &SpecContext<'_>) -> Result<ParticipantSpec, String> {
         .is_some_and(|value| value.text() == "true")
     {
         agent_env.insert("DD_DATA_PLANE_FORCE_ENABLE".to_string(), Template::parse("true")?);
+    }
+    // A program's environment masks the participant's, so a setting the case makes withdraws the default.
+    for (key, file_key, value) in AGENT_PATHS {
+        if !datadog_agent::case_sets(cx, key, file_key)? {
+            agent_env.insert(key.to_string(), Template::parse(value)?);
+        }
     }
     let programs = vec![
         Program {
@@ -285,14 +361,20 @@ fn host_processes(cx: &SpecContext<'_>) -> Result<ParticipantSpec, String> {
             "DD_AUTH_TOKEN_FILE_PATH".to_string(),
             Template::parse("{{ self.dir }}/auth_token")?,
         )]),
-        files: BTreeMap::from([(
-            "./datadog.yaml".to_string(),
-            FileSpec {
-                source: EMPTY_DATADOG_YAML,
+        files: [
+            (HOST_DATADOG_YAML, EMPTY_DATADOG_YAML),
+            ("./conf.d/.placeholder", EMPTY_CONF_D),
+        ]
+        .into_iter()
+        .map(|(destination, source)| {
+            let file = FileSpec {
+                source,
                 mode: None,
                 supervises: false,
-            },
-        )]),
+            };
+            (destination.to_string(), file)
+        })
+        .collect(),
         ready: BTreeMap::from([("dogstatsd_udp".to_string(), ready)]),
         consumes: BTreeMap::from([("intake", SHARED_ENV_INTAKE)]),
         commands: BTreeMap::from([
@@ -430,5 +512,120 @@ impl Operation for ConfigSet {
             )));
         }
         Ok(json!({}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::case::CASE_FILE;
+    use crate::core::plan::{Launch, PlannedParticipant};
+
+    /// Fields of `adp` that place the case's `datadog.yaml` where the Agent and ADP read it.
+    const PLACES_DATADOG_YAML: &str = "    files: {./datadog.yaml: datadog.yaml}\n";
+
+    /// Plans for macOS a case whose one participant, `adp`, is an `agent-adp` with `extra` as more of its fields. With
+    /// `datadog_yaml`, the case directory holds a `datadog.yaml` of that text.
+    fn plan_macos(extra: &str, datadog_yaml: Option<&str>) -> PlannedParticipant {
+        let config = format!(
+            "timeout: 1m\nsubject_os: [macos]\nparticipants:\n  adp:\n    type: agent-adp\n    subject: true\n    \
+             realization: {{enclosure: host-process-group}}\n{}procedure: []\n",
+            extra
+        );
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("case");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(CASE_FILE), config).unwrap();
+        if let Some(text) = datadog_yaml {
+            std::fs::write(dir.join(DATADOG_YAML), text).unwrap();
+        }
+        let mut plans = crate::load_and_plan(&dir, &BTreeMap::new()).unwrap_or_else(|errors| {
+            panic!(
+                "the case should plan: {:?}",
+                errors.iter().map(ToString::to_string).collect::<Vec<_>>()
+            )
+        });
+        plans.remove(&Os::Macos).unwrap().participants.remove("adp").unwrap()
+    }
+
+    /// The environment of program `name` of `adp`, as text.
+    fn program_env(adp: &PlannedParticipant, name: &str) -> BTreeMap<String, String> {
+        let Launch::Programs(programs) = &adp.launch else {
+            panic!("agent-adp on macOS should run programs");
+        };
+        let program = programs
+            .iter()
+            .find(|program| program.name == name)
+            .unwrap_or_else(|| panic!("agent-adp on macOS should have program '{}'", name));
+        program
+            .env
+            .iter()
+            .map(|(key, value)| (key.clone(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_macos_agent_keeps_its_log_and_checks_in_its_own_directory() {
+        let adp = plan_macos("", None);
+        let dir = adp.dir.clone().expect("a host participant should have a directory");
+
+        let agent = program_env(&adp, "agent");
+        assert_eq!(agent.get("DD_LOG_FILE"), Some(&format!("{}/agent.log", dir)));
+        assert_eq!(agent.get("DD_CONFD_PATH"), Some(&format!("{}/conf.d", dir)));
+        let data_plane = program_env(&adp, "adp");
+        for (key, _, _) in AGENT_PATHS {
+            assert!(!data_plane.contains_key(key) && !adp.env.contains_key(key), "{}", key);
+        }
+        assert!(
+            adp.files.iter().any(|file| file.destination == "./conf.d/.placeholder"),
+            "conf.d should be placed"
+        );
+    }
+
+    #[test]
+    fn a_case_that_sets_the_agent_log_file_or_checks_directory_withdraws_the_default() {
+        let cases = [
+            ("DD_LOG_FILE", "    env: {DD_LOG_FILE: /elsewhere/agent.log}\n", None),
+            (
+                "DD_LOG_FILE",
+                PLACES_DATADOG_YAML,
+                Some("log_file: /elsewhere/agent.log\n"),
+            ),
+            ("DD_CONFD_PATH", "    env: {DD_CONFD_PATH: /elsewhere/conf.d}\n", None),
+            (
+                "DD_CONFD_PATH",
+                PLACES_DATADOG_YAML,
+                Some("confd_path: /elsewhere/conf.d\n"),
+            ),
+        ];
+        for (withdrawn, extra, datadog_yaml) in cases {
+            let adp = plan_macos(extra, datadog_yaml);
+
+            let agent = program_env(&adp, "agent");
+            for (key, _, _) in AGENT_PATHS {
+                assert_eq!(agent.contains_key(key), key != withdrawn, "{} with {:?}", key, extra);
+            }
+            if datadog_yaml.is_none() {
+                // With the Agent's own entry gone, the participant's entry reaches it.
+                assert!(
+                    adp.env[withdrawn].to_string().starts_with("/elsewhere/"),
+                    "{}",
+                    withdrawn
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_datadog_yaml_of_a_macos_case_withdraws_a_default_of_the_shared_environment() {
+        let adp = plan_macos(PLACES_DATADOG_YAML, Some("cmd_port: 7777\n"));
+
+        assert!(!adp.env.contains_key("DD_CMD_PORT"));
+        let unwired = adp.endpoints["cmd"].unwired.as_ref().expect("cmd should not be wired");
+        assert!(
+            unwired.why.starts_with("datadog.yaml sets 'cmd_port'"),
+            "{}",
+            unwired.why
+        );
     }
 }

@@ -74,6 +74,7 @@ target/release/panoramic plan test/integration/cases/adp-cmd-host --subject-os l
 | `--subject-os <os>` | The OS to run for. It defaults to the OS of the host. |
 | `--set <name>=<reference>` | Run `<reference>` where a case names the image or host program `<name>`. |
 | `-p <n>` | How many cases run at once. The default is 4. |
+| `--host-slots <n>`, `PANORAMIC_HOST_SLOTS` | How many cases with host processes run at once, each in its own [host slot](#host-processes), from 1 to 8. A run uses no more host slots than `-p`. The default is 1. |
 | `-f`, `--fail-fast` | Stop after the first failure. |
 | `--no-tui` | Print plain text, not the terminal display. |
 | `-o json` | Print the run report as JSON. |
@@ -106,7 +107,8 @@ case with its `suite`, its `runtime` and its `timeout`. The `runtime` is `linux`
 `panoramic plan <case> --subject-os <os>` prints what the case does on that OS as JSON, and starts nothing. `--text`
 prints the same for people. It shows each participant's realization, image, command, environment and files, each
 endpoint and connection with its address, and the order in which participants start. It plans the case for every OS in
-`subject_os`, so a field that fails on any of them is an error on any host.
+`subject_os`, so a field that fails on any of them is an error on any host. `--host-slot <k>` prints the plan for
+[host slot](#host-processes) `k`, from 0 to 7. The default is 0.
 
 ### Checks before the first case
 
@@ -117,16 +119,18 @@ Before any case starts, one check covers the whole selection. It runs outside th
 2. Each image is in the daemon. Panoramic pulls an image that is missing, once.
 3. Each host program exists and runs. `./x` is a file of the participant, so it is found later. A bare name is
    found on the `PATH`. Any other path is relative to the directory panoramic runs in.
-4. The courier exists for each container OS in use.
-5. For pods, the kind cluster exists and holds the images. Panoramic makes a missing cluster. The cluster must
+4. No two [host slots](#host-processes) hold one address.
+5. The courier exists for each container OS in use.
+6. For pods, the kind cluster exists and holds the images. Panoramic makes a missing cluster. The cluster must
    have one node.
 
 A failed check is a harness error that names the case. The run stops with exit code 2 before any case starts.
 
 ### Which cases run at once
 
-Cases in containers and pods run in parallel, up to `-p`. Cases with host processes run one at a time, because their
-ports are fixed.
+Cases run in parallel, up to `-p`. A case with host processes also needs a free [host slot](#host-processes), so
+no more of them run at once than `--host-slots`. A case that waits for a host slot does not keep a case in a
+container or a pod from starting.
 
 ### CI
 
@@ -296,12 +300,16 @@ is withdrawn, and the case must wire the endpoint itself. Panoramic says so when
 case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software reads for the setting.
 
 - *Endpoints of `agent-adp`.* `dogstatsd_udp`, `apm_tcp`, `api`, `agent_otlp_grpc` and `agent_otlp_http` exist by
-  default. Opt-in endpoints are `otlp_grpc`, `otlp_http`, `dogstatsd_tcp`, `dogstatsd_uds`, `dogstatsd_uds_stream`
-  and `apm_uds` (Linux only), and `dogstatsd_pipe` on Windows. The case turns one on when it writes the reference
-  under the key that the software reads.
+  default. So do the `tcp` endpoints `cmd`, `expvar`, `process_cmd`, `agent_ipc`, `secure_api` and `telemetry`, for
+  the other listeners that the default environment moves. On macOS, `agent_otlp_relocated_grpc` and
+  `agent_otlp_relocated_http` hold the Agent's OTLP receiver when ADP's OTLP is on. Opt-in endpoints are
+  `otlp_grpc`, `otlp_http`, `dogstatsd_tcp`, `dogstatsd_uds`, `dogstatsd_uds_stream` and `apm_uds` (Linux only), and
+  `dogstatsd_pipe` on Windows. The case turns one on when it writes the reference under the key that the software
+  reads.
 - *Endpoints of `agent`.* `dogstatsd_udp`, `apm_tcp`, `agent_otlp_grpc`, `agent_otlp_http` and `otel_otlp_grpc`
-  exist by default. `otel_otlp_grpc` is for the collector in `otel-config.yaml`, which the case places as a template.
-  `dogstatsd_uds`, `dogstatsd_uds_stream` and `apm_uds` are opt in.
+  exist by default, and so do `cmd`, `expvar`, `process_cmd` and `agent_ipc`. `otel_otlp_grpc` is for the collector
+  in `otel-config.yaml`, which the case places as a template. `dogstatsd_uds`, `dogstatsd_uds_stream` and `apm_uds`
+  are opt in.
 - *`with`.* `host_view: true` mounts `/proc` and the cgroup tree of the host, and the Docker socket where there is
   one, and points the software at them. It is not for host processes or Windows. `own_ip: {env: [...], hosts: [...]}`
   sets each variable in `env` to the address of the participant, and maps each name in `hosts` to it. It is for
@@ -322,6 +330,10 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   `dogstatsd_stats`.
 - *macOS.* ADP and the Agent are two programs. The paths are `target/release/agent-data-plane` and
   `/tmp/saluki-dda/datadog-agent/bin/agent/agent`. `--set` replaces each. `host_view` and `ADP_DD_` keys are errors.
+  The Agent's macOS defaults for `log_file` and `confd_path` are under `/opt/datadog-agent`, where an Agent that is
+  installed on the host keeps its own log and checks. So the Agent program gets `DD_LOG_FILE` and `DD_CONFD_PATH` in
+  the participant's directory: `agent.log` and an empty `conf.d`. A case that sets either setting in `env` or
+  `./datadog.yaml` withdraws that entry.
 - *Windows.* The image is `saluki-images/agent-data-plane:testing-windows`. It adds no entrypoint of its own.
   Panoramic replaces the base image's entrypoint with one that starts the Agent and then ADP, writes their logs and
   exit records, and restarts nothing. It keeps the container up after both exit, so panoramic can read what they left.
@@ -436,14 +448,22 @@ case must place the supervisor that writes the files.
 
 A participant with `host-process-group` runs its programs on the machine that runs panoramic.
 
-- The state directory is `/tmp/panoramic`, for every case. Panoramic refuses to start while it exists. The macOS
-  job removes it first.
-- One case with host processes runs at a time. The ports are fixed, so two such cases would collide.
-- A port that a case binds is below 49152. macOS hands out the ports above it as source ports, and refuses to bind
-  a port that another process holds.
+- Panoramic plans a case with host processes for each host slot of the run. Slot 0 has the state directory
+  `/tmp/panoramic`, and keeps each port as declared. Slot k has `/tmp/panoramic-k`, and adds 10 * k to each port of a
+  host participant. The plan holds the result: each directory, socket path, port, connection and readiness pattern.
+- A run has one host slot, unless `--host-slots` gives more. Each case with host processes runs in the lowest free
+  slot. Cases in different slots run at the same time.
+- Before the first case, panoramic checks that no two slots hold one address of an endpoint. An address that two
+  slots hold is a harness error that names the address, and the case and endpoint that hold it in each slot.
+- Write a port in a host process case as an endpoint reference. A literal port holds the same port in every slot,
+  and the check does not see it. Put a socket path under `{{ self.dir }}`, so that each slot has its own.
+- Panoramic refuses to start a case while its state directory exists. The macOS job removes `/tmp/panoramic` first.
+- A port that a case binds is below 49152. Planning checks the port of each endpoint of a host participant, in its
+  slot. macOS hands out the ports above it as source ports, and refuses to bind a port that another process holds.
 - A program runs with a cleared environment, plus `PATH`, `HOME` and `TMPDIR` of the runner.
-- Panoramic stops a program with SIGTERM to its process group, and SIGKILL after two seconds. A descendant that
-  leaves the group, for example with `setsid`, does not get the signal, and it may outlive the case.
+- Panoramic stops a program with SIGTERM to its process group, and SIGKILL after two seconds. It stops the programs
+  of a case at the same time, then removes the state directory. A descendant that leaves the group, for example with
+  `setsid`, does not get the signal, and it may outlive the case.
 - A process has no record and no output file. A host process on Windows is not built.
 - A program that dies by signal n has code 256 and the signal.
 - Requests go from the runner to the port of the endpoint, so TLS requests work.
@@ -456,10 +476,10 @@ the base for panoramic alone. `make clean-test-logs` deletes it.
 
 | File | Holds |
 | --- | --- |
-| `run.json` | The whole run: the state, the totals, the selected cases and their reports. |
-| `<suite>/<case>/result.json` | One case: its outcome, `assertions` (one entry for each step), `phase_timings`, participants, `reclaim` entries and issues. |
-| `<suite>/<case>/result.log` | A short text summary of the case. |
-| `<suite>/<case>/plan.json` | The plan of a case that did not pass, as `panoramic plan` prints it. |
+| `run.json` | The whole run: the state, the totals, `parallelism`, `host_slots`, the selected cases and their reports. |
+| `<suite>/<case>/result.json` | One case: its outcome, `assertions` (one entry for each step), `phase_timings`, participants, `reclaim` entries and issues. A case with host processes also has its `host_slot`. |
+| `<suite>/<case>/result.log` | A short text summary of the case. A case with host processes has a line such as `Host slot 2 (/tmp/panoramic-2, ports +20)`. |
+| `<suite>/<case>/plan.json` | The plan of a case that did not pass, for the host slot it ran in, as `panoramic plan` prints it. |
 | `<suite>/<case>/<participant>/` | The logs of each process, and `collected/` with the files the case collects. |
 
 `run.json` changes during the run, so a passing entry does not show that the run finished. Read the state first. Its
