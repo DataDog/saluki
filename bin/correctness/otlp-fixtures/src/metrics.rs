@@ -305,13 +305,14 @@ pub fn control_fixture() -> Vec<u8> {
 
 /// Series and sketches that a case sends over the v3 series and v3 sketches paths of an intake.
 ///
-/// The fixture holds 6 series points whose names start with `otlpprobe.v3.series.`, and 3 sketch points whose names
+/// The fixture holds 8 series points whose names start with `otlpprobe.v3.series.`, and 3 sketch points whose names
 /// start with `otlpprobe.v3.sketch.`. The prefix tells a case which intake path the points must arrive on. A resource
 /// with a host holds a gauge, a delta monotonic sum, a delta monotonic sum that asks for a rate, a non-monotonic
 /// cumulative sum, which is a gauge, and a histogram. A Lambda resource, which gives its metrics no host, holds a gauge
-/// and a histogram. So the series and the sketches each include a point with a host and a point without one. A third
-/// resource holds the gauge and the histogram of `labels::v3_mapped_probes`, with the tags of the attribute mappings. A
-/// new probe in the fixture takes one of the two prefixes, and changes the counts.
+/// and a histogram. So the series and the sketches each include a point with a host and a point without one. Two more
+/// resources each hold a gauge whose host comes from the literal `host` attribute, and from the Kubernetes node and
+/// cluster. A last resource holds the gauge and the histogram of `labels::v3_mapped_probes`, with the tags of the
+/// attribute mappings. A new probe in the fixture takes one of the two prefixes, and changes the counts.
 pub fn v3_fixture() -> Vec<u8> {
     request(vec![
         resource_metrics(
@@ -347,6 +348,25 @@ pub fn v3_fixture() -> Vec<u8> {
                     NOV_2023_NANOS + 10 * ONE_SECOND_NANOS,
                 ),
             ],
+        ),
+        resource_metrics(
+            resource(vec![kv("host", string("v3-literal"))]),
+            None,
+            vec![gauge(
+                "otlpprobe.v3.series.host_literal",
+                vec![point(NOV_2023_NANOS, 1.0, vec![])],
+            )],
+        ),
+        resource_metrics(
+            resource(vec![
+                kv("k8s.node.name", string("n")),
+                kv("k8s.cluster.name", string("c")),
+            ]),
+            None,
+            vec![gauge(
+                "otlpprobe.v3.series.host_k8s",
+                vec![point(NOV_2023_NANOS, 1.0, vec![])],
+            )],
         ),
         resource_metrics(
             resource(aws_lambda_attributes()),
@@ -393,6 +413,6 @@ mod tests {
                 (_, name) => panic!("'{}' is not a probe of its prefix", name),
             }
         }
-        assert_eq!((series, sketches), (6, 3));
+        assert_eq!((series, sketches), (8, 3));
     }
 }
