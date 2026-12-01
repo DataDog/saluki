@@ -24,19 +24,72 @@ static SKETCH_CONFIG: Config = Config::new(
 );
 const MAX_BIN_WIDTH: u32 = u32::MAX;
 
+/// The serialization of a summary field that keeps NaN and each infinity apart.
+///
+/// JSON has no number for NaN or an infinity, and `serde_json` writes each of them as `null`, so a sketch could not tell
+/// them apart after a round trip. A finite value serializes as a number, and any other value as the string `"NaN"`,
+/// `"Infinity"` or `"-Infinity"`. Deserialization reads a number or one of these strings, and nothing else: `null` is
+/// an error.
 #[cfg(feature = "serde")]
-mod serde_helpers {
-    use serde::{Deserialize, Deserializer};
+mod non_finite {
+    use std::fmt;
 
-    /// Deserializes an `f64` field, restoring JSON `null` to `NaN`.
-    ///
-    /// `serde_json` serializes non-finite floating-point values as `null`. This preserves the value's non-finite
-    /// semantics when a sketch is round-tripped through JSON without fabricating a zero value.
-    pub(super) fn null_as_nan<'de, D>(deserializer: D) -> Result<f64, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Ok(Option::<f64>::deserialize(deserializer)?.unwrap_or(f64::NAN))
+    use serde::de::{self, Deserializer, Visitor};
+    use serde::Serializer;
+
+    const NAN: &str = "NaN";
+    const INFINITY: &str = "Infinity";
+    const NEG_INFINITY: &str = "-Infinity";
+
+    pub(super) fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        if value.is_nan() {
+            serializer.serialize_str(NAN)
+        } else if *value == f64::INFINITY {
+            serializer.serialize_str(INFINITY)
+        } else if *value == f64::NEG_INFINITY {
+            serializer.serialize_str(NEG_INFINITY)
+        } else {
+            serializer.serialize_f64(*value)
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        deserializer.deserialize_any(NumberOrName)
+    }
+
+    struct NumberOrName;
+
+    impl Visitor<'_> for NumberOrName {
+        type Value = f64;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(
+                formatter,
+                "a number, or \"{}\", \"{}\" or \"{}\"",
+                NAN, INFINITY, NEG_INFINITY
+            )
+        }
+
+        fn visit_f64<E: de::Error>(self, value: f64) -> Result<f64, E> {
+            Ok(value)
+        }
+
+        fn visit_i64<E: de::Error>(self, value: i64) -> Result<f64, E> {
+            Ok(value as f64)
+        }
+
+        fn visit_u64<E: de::Error>(self, value: u64) -> Result<f64, E> {
+            Ok(value as f64)
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<f64, E> {
+            match value {
+                NAN => Ok(f64::NAN),
+                INFINITY => Ok(f64::INFINITY),
+                NEG_INFINITY => Ok(f64::NEG_INFINITY),
+                _ => Err(E::invalid_value(de::Unexpected::Str(value), &self)),
+            }
+        }
     }
 }
 
@@ -78,19 +131,19 @@ pub struct DDSketch {
     count: u64,
 
     /// The minimum value of all observations within the sketch.
-    #[cfg_attr(feature = "serde", serde(deserialize_with = "serde_helpers::null_as_nan"))]
+    #[cfg_attr(feature = "serde", serde(with = "non_finite"))]
     min: f64,
 
     /// The maximum value of all observations within the sketch.
-    #[cfg_attr(feature = "serde", serde(deserialize_with = "serde_helpers::null_as_nan"))]
+    #[cfg_attr(feature = "serde", serde(with = "non_finite"))]
     max: f64,
 
     /// The sum of all observations within the sketch.
-    #[cfg_attr(feature = "serde", serde(deserialize_with = "serde_helpers::null_as_nan"))]
+    #[cfg_attr(feature = "serde", serde(with = "non_finite"))]
     sum: f64,
 
     /// The average value of all observations within the sketch.
-    #[cfg_attr(feature = "serde", serde(deserialize_with = "serde_helpers::null_as_nan"))]
+    #[cfg_attr(feature = "serde", serde(with = "non_finite"))]
     avg: f64,
 }
 
@@ -1027,16 +1080,54 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
-    fn json_null_summary_round_trips_as_nan() {
+    fn a_non_finite_summary_round_trips_through_json_as_a_string() {
+        for (value, written) in [
+            (f64::NAN, "\"NaN\""),
+            (f64::INFINITY, "\"Infinity\""),
+            (f64::NEG_INFINITY, "\"-Infinity\""),
+            (2.5, "2.5"),
+        ] {
+            let mut sketch = DDSketch::default();
+            sketch.insert(42.0);
+            sketch.set_min(value);
+            sketch.set_max(value);
+            sketch.set_sum(value);
+            sketch.set_avg(value);
+
+            let encoded = serde_json::to_string(&sketch).expect("sketch should serialize");
+            for field in ["min", "max", "sum", "avg"] {
+                let expected = format!("\"{}\":{}", field, written);
+                assert!(encoded.contains(&expected), "{} is not in {}", expected, encoded);
+            }
+
+            let decoded: DDSketch = serde_json::from_str(&encoded).expect("sketch should deserialize");
+            for summary in [
+                decoded.stored_min(),
+                decoded.stored_max(),
+                decoded.stored_sum(),
+                decoded.stored_avg(),
+            ] {
+                assert_eq!(summary.to_bits(), value.to_bits(), "{}", encoded);
+            }
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_summary_that_is_null_or_another_string_does_not_deserialize() {
         let mut sketch = DDSketch::default();
         sketch.insert(42.0);
-        sketch.set_avg(f64::NAN);
+        let mut encoded = serde_json::to_value(&sketch).expect("sketch should serialize");
 
-        let encoded = serde_json::to_string(&sketch).expect("sketch should serialize");
-        assert!(encoded.contains("\"avg\":null"));
-
-        let decoded: DDSketch = serde_json::from_str(&encoded).expect("sketch should deserialize");
-        assert!(decoded.avg().expect("sketch should not be empty").is_nan());
+        for summary in [
+            serde_json::Value::Null,
+            serde_json::json!("nan"),
+            serde_json::json!("inf"),
+        ] {
+            encoded["avg"] = summary.clone();
+            let decoded = serde_json::from_value::<DDSketch>(encoded.clone());
+            assert!(decoded.is_err(), "{} should not deserialize", summary);
+        }
     }
 }
 
