@@ -1324,7 +1324,7 @@ mod tests {
             ("multi_line", "bad_multi", "("),
             ("multi_line", "rust_only_multi", r"(?x)a"),
             ("exclude_at_match", "unsupported_zero", "(a){0}"),
-            ("mask_sequences", "rust_named_group", r"(?<n>a)"),
+            ("mask_sequences", "rust_only_unicode_flag", r"(?u)a"),
         ] {
             let domain = logs::Domain {
                 processing_rules: logs::ProcessingRules::Entries(vec![logs::ProcessingRuleEntry {

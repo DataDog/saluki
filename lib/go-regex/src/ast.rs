@@ -54,7 +54,11 @@ pub(crate) fn validate(ast: &Ast, limits: Limits) -> Result<(), ValidationError>
                         RepetitionRange::Exactly(n) | RepetitionRange::AtLeast(n) => n,
                         RepetitionRange::Bounded(_, n) => n,
                     };
-                    product = product.saturating_mul(u64::from(count));
+                    product = if count == 0 {
+                        1
+                    } else {
+                        product.saturating_mul(u64::from(count))
+                    };
                     if count > 1000 || product > 1000 {
                         let span = rep.op.span;
                         return Err(ValidationError::RepeatLimit(span.start.offset..span.end.offset));

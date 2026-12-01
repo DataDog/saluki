@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 regex = { workspace = true, features = ["std", "perf", "unicode"] }
-regex-syntax = { workspace = true, features = ["std"] }
+regex-syntax = { workspace = true, features = ["std", "unicode-gencat"] }
 
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }

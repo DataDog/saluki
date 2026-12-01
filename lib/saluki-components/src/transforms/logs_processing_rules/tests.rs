@@ -294,6 +294,18 @@ fn placeholder_expansion() {
             input: "a",
             expected: "[a|a]",
         },
+        Case {
+            pattern: "(?<n>a)",
+            placeholder: "[${n}|$n]",
+            input: "a",
+            expected: "[a|a]",
+        },
+        Case {
+            pattern: "(a)",
+            placeholder: "$1²",
+            input: "a",
+            expected: "a²",
+        },
     ];
 
     for case in cases {
@@ -358,7 +370,7 @@ fn go_dialect_customer_categories_match_go_semantics() {
 
 #[test]
 fn rejects_rust_only_and_unsupported_go_patterns() {
-    for pattern in [r"(?x)a", r"(?<name>a)", "(a){0}", "(?P<1>a)"] {
+    for pattern in [r"(?x)a", r"(?R)a", r"(?u)a", "(a){0}", "(?P<1>a)", "(?<1>a)"] {
         let rules = vec![exclude(pattern)];
         assert!(
             compile_rules(&rules).is_err(),

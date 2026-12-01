@@ -49,6 +49,29 @@ impl Sink {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn record_map_span(
+        emitted: &mut usize, query_start: usize, query_end: usize, orig_start: &mut Option<usize>,
+        orig_end: &mut Option<usize>, len: usize, at: usize, end: usize,
+    ) {
+        if len == 0 {
+            return;
+        }
+        let next = *emitted + len;
+        if orig_start.is_none() && query_start >= *emitted && query_start < next {
+            *orig_start = Some(at);
+        }
+        if query_start < query_end {
+            let last_byte = query_end - 1;
+            if last_byte >= *emitted && last_byte < next {
+                *orig_end = Some(end);
+            }
+        } else if orig_end.is_none() && query_end >= *emitted && query_end < next {
+            *orig_end = Some(at);
+        }
+        *emitted = next;
+    }
+
     fn push_str(&mut self, text: &str, at: usize, end: usize, limit: usize) -> Result<(), Error> {
         match self {
             Self::Emit(buf) => {
@@ -69,14 +92,16 @@ impl Sink {
                 orig_start,
                 orig_end,
             } => {
-                let next = *emitted + text.len();
-                if orig_start.is_none() && *query_start >= *emitted && *query_start < next {
-                    *orig_start = Some(at);
-                }
-                if orig_end.is_none() && *query_end >= *emitted && *query_end < next {
-                    *orig_end = Some(at);
-                }
-                *emitted = next;
+                Self::record_map_span(
+                    emitted,
+                    *query_start,
+                    *query_end,
+                    orig_start,
+                    orig_end,
+                    text.len(),
+                    at,
+                    end,
+                );
             }
         }
         Ok(())
@@ -105,14 +130,16 @@ impl Sink {
                 orig_start,
                 orig_end,
             } => {
-                let next = *emitted + bytes.len();
-                if orig_start.is_none() && *query_start >= *emitted && *query_start < next {
-                    *orig_start = Some(at);
-                }
-                if orig_end.is_none() && *query_end >= *emitted && *query_end < next {
-                    *orig_end = Some(at);
-                }
-                *emitted = next;
+                Self::record_map_span(
+                    emitted,
+                    *query_start,
+                    *query_end,
+                    orig_start,
+                    orig_end,
+                    bytes.len(),
+                    at,
+                    end,
+                );
             }
         }
         Ok(())
@@ -445,11 +472,15 @@ impl<'a> Lexer<'a> {
         let at = self.pos;
         let rest = &self.src[at + 2..];
 
-        if let Some(after_p) = rest.strip_prefix("P<") {
-            let Some(end) = after_p.find('>') else {
+        let named_prefix = rest
+            .strip_prefix("P<")
+            .map(|after| (4usize, after))
+            .or_else(|| rest.strip_prefix('<').map(|after| (3usize, after)));
+        if let Some((prefix_len, after_open)) = named_prefix {
+            let Some(end) = after_open.find('>') else {
                 return Err(self.fail("unterminated capture group name", at));
             };
-            let name = &after_p[..end];
+            let name = &after_open[..end];
             if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
                 return Err(self.fail("invalid Go capture group name", at));
             }
@@ -458,10 +489,10 @@ impl<'a> Lexer<'a> {
                     ErrorKind::UnsupportedFeature,
                     "digit-leading capture group names are not supported",
                     at,
-                    at + 4 + end + 1,
+                    at + prefix_len + end + 1,
                 ));
             }
-            let end_pos = at + 4 + end + 1;
+            let end_pos = at + prefix_len + end + 1;
             self.pos = end_pos;
             self.emit_str(&self.src[at..end_pos], at)?;
             return Ok(PrevToken::Other);

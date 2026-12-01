@@ -103,16 +103,22 @@ fn accepts_all_seven_customer_go_syntax_categories() {
         r"\p{^Greek}",
         r"\P{^Greek}",
         r"\pL",
+        r"(?<name>a)",
     ] {
         Regex::new(pattern).unwrap_or_else(|err| panic!("pattern {pattern:?} should compile: {err}"));
     }
+
+    // Both Go named capture spellings (?P<name>...) and (?<name>...) capture identically.
+    let re = Regex::new(r"(?<word>\w+)").unwrap();
+    let caps = re.captures("hello").unwrap();
+    assert_eq!(caps.name("word").map(|m| m.as_str()), Some("hello"));
+    assert_eq!(re.replace_all("hello", "[${word}|$word]"), "[hello|hello]");
 }
 
 #[test]
 fn rejects_rust_only_and_invalid_go_syntax() {
     for pattern in [
         r"\1",
-        r"(?<name>a)",
         r"(?x)a",
         r"(?R)a",
         r"(?u)a",
@@ -127,12 +133,16 @@ fn rejects_rust_only_and_invalid_go_syntax() {
         r"a{1,2}??",
         r"a{1001}",
         r"(?:a{100}){100}",
+        r"(?:(?:a{50}){50}){0}",
         r"[[:foo:]]",
         r"\p{White_Space}",
         r"[a-\w]",
         r"[z-a]",
         r"(?P<>a)",
         r"(?P<a-b>a)",
+        r"(?<>a)",
+        r"(?<a-b>a)",
+        r"(?<abc",
         r"[\b]",
     ] {
         let err = Regex::new(pattern).expect_err(&format!("must reject {pattern:?}"));
@@ -151,7 +161,9 @@ fn reports_unsupported_go_features_explicitly() {
         "(a){0,0}",
         "(?:(a)){0}",
         "(?P<1>a)",
+        "(?<1>a)",
         "(?P<x>a)(?P<x>b)",
+        "(?<x>a)(?<x>b)",
         r"\x{D800}",
         r"a\Q\E+",
         r"\Q\E*",
@@ -247,14 +259,16 @@ fn malformed_and_multibyte_errors_have_valid_original_utf8_spans() {
         }
     }
 
-    // Multibyte patterns failing in lexer, AST parse, and AST validation must all yield valid char boundaries.
-    for pattern in [
-        "é\\x{ZZ}",
-        "é[中-",
-        "é\\Q[[\\E(",
-        "é中(a){0}",
-        "é中a{1001}",
-        "é\\p{White_Space}",
+    // Multibyte and zero-width-trailing patterns must map errors to exact original UTF-8 byte ranges.
+    for (pattern, expected_span) in [
+        ("é\\x{ZZ}", 2..8),
+        ("é[中", 2..6),
+        ("é[中-", 7..7),
+        ("é\\Q[[\\E(", 8..9),
+        ("(a){0}\\Q\\E", 0..6),
+        ("é中(a){0}\\Q\\E", 5..11),
+        ("é中a{1001}\\Q\\E", 6..12),
+        ("é\\p{White_Space}", 2..17),
     ] {
         let err = Regex::new(pattern).expect_err(&format!("{pattern:?} must error"));
         let span = err.span().expect("error must carry span");
@@ -266,6 +280,7 @@ fn malformed_and_multibyte_errors_have_valid_original_utf8_spans() {
             pattern.is_char_boundary(span.start) && pattern.is_char_boundary(span.end),
             "{pattern:?}: {err}"
         );
+        assert_eq!(span, expected_span, "{pattern:?}: {err}");
     }
 
     // Long unterminated \Q quote succeeds cleanly within default limits.
@@ -286,6 +301,9 @@ fn go_replacement_template_semantics() {
         ("(a)", "[${a-b}]", "a", "[${a-b}]"),
         ("(a)", "[${1]", "a", "[${1]"),
         ("(a)", "[$é]", "a", "[]"),
+        ("(a)", "$1²", "a", "a²"),
+        ("(a)", "[$1\u{0661}]", "a", "[]"),
+        ("(a)", "[${1}\u{0661}]", "a", "[a\u{0661}]"),
         ("(a)", "[$$1]", "a", "[$1]"),
         ("(a)", "[$]", "a", "[$]"),
         ("(a)", "[$-]", "a", "[$-]"),
@@ -299,6 +317,7 @@ fn go_replacement_template_semantics() {
         ("(a)", "[$100000000]", "a", "[]"),
         ("(a)(b)?", "[$2]", "a", "[]"),
         ("(?P<n>a)", "[${n}|$n]", "a", "[a|a]"),
+        ("(?<n>a)", "[${n}|$n]", "a", "[a|a]"),
         ("(?P<n_1>a)", "[${n_1}|$n_1]", "a", "[a|a]"),
         ("(a)", "plain text", "a", "plain text"),
     ];

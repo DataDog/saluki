@@ -1,8 +1,11 @@
 //! Go-compatible replacement template expansion (`regexp.Regexp.Expand`).
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::sync::LazyLock;
 
 use regex::{Captures, Replacer};
+use regex_syntax::hir::{Class, ClassUnicode, HirKind};
 
 /// Maximum numeric group index prefix before Go treats the reference as a group name.
 const MAX_GROUP_INDEX_PREFIX: usize = 100_000_000;
@@ -16,8 +19,8 @@ const MAX_GROUP_INDEX_PREFIX: usize = 100_000_000;
 ///   indices.
 /// - Malformed braced references such as `${}`, `${ 1}`, `${a-b}`, and
 ///   `${1` are emitted literally.
-/// - Unbraced names scan Unicode letters, numbers, and `_` (so `$é` looks up group name `"é"` and expands to an
-///   empty string when unmatched).
+/// - Unbraced names scan Unicode letters (`L`), decimal digits (`Nd`), and `_` (so `$é` looks up group name
+///   `"é"` and expands to an empty string when unmatched, while non-decimal numbers like `²` terminate the name).
 #[derive(Clone, Copy, Debug)]
 pub struct GoReplacement<'a> {
     template: &'a str,
@@ -88,7 +91,7 @@ fn extract(after_dollar: &str) -> Option<(&str, Option<usize>, &str)> {
 
     let mut name_end = 0;
     for (idx, ch) in body.char_indices() {
-        if !(ch == '_' || ch.is_alphabetic() || ch.is_numeric()) {
+        if !is_name_char(ch) {
             break;
         }
         name_end = idx + ch.len_utf8();
@@ -123,4 +126,32 @@ fn parse_group_index(name: &str) -> Option<usize> {
     }
 
     Some(num)
+}
+
+/// Returns `true` if `ch` is a valid Go replacement reference name character (Unicode `L`, `Nd`, or `_`).
+fn is_name_char(ch: char) -> bool {
+    if ch.is_ascii() {
+        return ch.is_ascii_alphanumeric() || ch == '_';
+    }
+
+    static UNICODE_NAME_CHARS: LazyLock<ClassUnicode> = LazyLock::new(|| {
+        let hir = regex_syntax::parse(r"[\p{L}\p{Nd}]").expect("constant Unicode class parses");
+        match hir.into_kind() {
+            HirKind::Class(Class::Unicode(class)) => class,
+            _ => unreachable!("constant Unicode class produces Class::Unicode"),
+        }
+    });
+
+    UNICODE_NAME_CHARS
+        .ranges()
+        .binary_search_by(|range| {
+            if ch < range.start() {
+                Ordering::Greater
+            } else if ch > range.end() {
+                Ordering::Less
+            } else {
+                Ordering::Equal
+            }
+        })
+        .is_ok()
 }
