@@ -142,11 +142,13 @@ impl SynchronousTransform for OttlFilter {
 mod tests {
     use std::collections::HashMap;
 
+    use saluki_common::collections::FastHashMap;
     use saluki_core::{
         components::{transforms::*, BuildContext},
         data_model::event::{trace::AttributeValue, Event},
         topology::EventsBuffer,
     };
+    use stringtheory::MetaString;
 
     use super::*;
     use crate::components::test_support::{make_span, make_trace};
@@ -486,5 +488,141 @@ mod tests {
         assert!(buffer.try_push(Event::Trace(trace)).is_none());
         transform.transform_buffer(&mut buffer);
         assert_eq!(span_count_in_buffer(&buffer), 0);
+    }
+
+    /// Returns a span whose attribute `k` holds `value`, which can be of any type.
+    fn span_with_attribute(value: AttributeValue) -> Span {
+        let mut attributes = FastHashMap::default();
+        attributes.insert(MetaString::from("k"), value);
+        make_span(1, 1, HashMap::new()).with_attributes(attributes)
+    }
+
+    /// Runs a filter with `condition` over a trace of `span`, and returns the number of spans that remain.
+    async fn spans_left_by(condition: &str, span: Span) -> usize {
+        let cfg_json = serde_json::json!({ "ottl_filter_config": { "traces": { "span": [condition] } } });
+        let mut transform = test_config(cfg_json).build(test_component_context()).await.unwrap();
+        let mut buffer = EventsBuffer::default();
+        assert!(buffer.try_push(Event::Trace(make_trace(vec![span], None))).is_none());
+        transform.transform_buffer(&mut buffer);
+        span_count_in_buffer(&buffer)
+    }
+
+    /// A condition reads the string attributes of a span only. An integer, a float or a boolean attribute has no value
+    /// for it, so a condition that equals the value of that attribute is false, and the span stays. The same value as a
+    /// string drops the span.
+    #[tokio::test]
+    async fn a_condition_does_not_see_an_attribute_that_is_not_a_string() {
+        struct Case {
+            name: &'static str,
+            condition: &'static str,
+            typed: AttributeValue,
+            as_string: &'static str,
+        }
+
+        let cases = [
+            Case {
+                name: "int",
+                condition: "attributes[\"k\"] == 5",
+                typed: AttributeValue::Int(5),
+                as_string: "5",
+            },
+            Case {
+                name: "float",
+                condition: "attributes[\"k\"] == 1.5",
+                typed: AttributeValue::Float(1.5),
+                as_string: "1.5",
+            },
+            Case {
+                name: "bool",
+                condition: "attributes[\"k\"] == true",
+                typed: AttributeValue::Bool(true),
+                as_string: "true",
+            },
+        ];
+
+        for case in cases {
+            assert_eq!(
+                spans_left_by(case.condition, span_with_attribute(case.typed)).await,
+                1,
+                "{}: a typed attribute stays",
+                case.name
+            );
+            // The string compares with a string literal. The condition above compares with a literal of its type.
+            let string_condition = format!("attributes[\"k\"] == \"{}\"", case.as_string);
+            assert_eq!(
+                spans_left_by(
+                    &string_condition,
+                    span_with_attribute(AttributeValue::String(case.as_string.into()))
+                )
+                .await,
+                0,
+                "{}: the same value as a string is dropped",
+                case.name
+            );
+        }
+    }
+
+    /// A path other than `attributes` and `resource.attributes` has no resolver, so the condition fails to parse and the
+    /// component does not build. No correctness case can use a span name, a kind or a status in a condition.
+    #[tokio::test]
+    async fn a_condition_on_a_span_field_other_than_the_attributes_fails_at_build() {
+        for condition in [
+            "name == \"x\"",
+            "kind == SPAN_KIND_SERVER",
+            "status.code == STATUS_CODE_ERROR",
+            "resource.dropped_attributes_count == 0",
+        ] {
+            let cfg_json = serde_json::json!({ "ottl_filter_config": { "traces": { "span": [condition] } } });
+            let result = test_config(cfg_json).build(test_component_context()).await;
+            assert!(result.is_err(), "{condition} must make build fail");
+        }
+    }
+
+    /// The conditions of `otlp-traces-ottl-filtering`, which the Agent's collector runs too: a string condition on a
+    /// span attribute, a typed one, and one on a resource attribute.
+    #[tokio::test]
+    async fn the_conditions_of_the_correctness_case_build_and_drop_the_string_probes_only() {
+        let conditions = [
+            "attributes[\"container.name\"] == \"app_container_1\"",
+            "resource.attributes[\"deployment.environment\"] == \"production\"",
+            "attributes[\"probe.drop\"] == \"yes\"",
+            "attributes[\"probe.n\"] == 5",
+        ];
+        let cfg_json = serde_json::json!({
+            "ottl_filter_config": { "error_mode": "ignore", "traces": { "span": conditions } }
+        });
+        let mut transform = test_config(cfg_json).build(test_component_context()).await.unwrap();
+
+        let typed = |key: &str, value: AttributeValue| {
+            let mut attributes = FastHashMap::default();
+            attributes.insert(MetaString::from(key), value);
+            make_span(1, 1, HashMap::new()).with_attributes(attributes)
+        };
+        let string = |key: &str, value: &str| make_span(1, 1, HashMap::from([(key.into(), value.into())]));
+        let probes = [
+            // The string probes: dropped and kept.
+            (string("probe.drop", "yes"), 0),
+            (string("probe.drop", "no"), 1),
+            (string("container.name", "app_container_1"), 0),
+            (string("container.name", "app_container_2"), 1),
+            // The integer probes: the condition on the number is false for both, so neither drops.
+            (typed("probe.n", AttributeValue::Int(5)), 1),
+            (typed("probe.n", AttributeValue::Int(6)), 1),
+        ];
+        for (span, expected) in probes {
+            let mut buffer = EventsBuffer::default();
+            assert!(buffer.try_push(Event::Trace(make_trace(vec![span], None))).is_none());
+            transform.transform_buffer(&mut buffer);
+            assert_eq!(span_count_in_buffer(&buffer), expected);
+        }
+
+        // A resource in the environment of the condition drops its spans, and one without it keeps them.
+        for (resource, expected) in [(Some(vec!["deployment.environment:production"]), 0), (None, 1)] {
+            let mut buffer = EventsBuffer::default();
+            let trace = make_trace(vec![make_span(1, 1, HashMap::new())], resource);
+            assert!(buffer.try_push(Event::Trace(trace)).is_none());
+            transform.transform_buffer(&mut buffer);
+            assert_eq!(span_count_in_buffer(&buffer), expected);
+        }
     }
 }

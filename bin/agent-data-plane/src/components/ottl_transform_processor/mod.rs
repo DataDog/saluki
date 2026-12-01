@@ -789,4 +789,71 @@ mod tests {
             "trace span should still be transformed"
         );
     }
+
+    // ---- Group 9: The statements of the OTTL transform correctness case ----
+
+    #[tokio::test]
+    async fn the_statements_of_the_correctness_case_write_strings_on_the_probe_they_name() {
+        // The statements are the ones of `otlp-traces-ottl-transform`, which the Agent's collector runs too. The
+        // collector writes the number as a number, and sets the sampling priority and the operation name of the span.
+        // Here each value is a string attribute, and the span keeps its name.
+        let statements = [
+            "set(attributes[\"test_attr\"], \"test-val\")",
+            "set(attributes[\"probe.s\"], \"five\") where attributes[\"probe.id\"] == \"ottl.str\"",
+            "set(attributes[\"probe.n\"], 5) where attributes[\"probe.id\"] == \"ottl.int\"",
+            "set(attributes[\"probe.x\"], 1.5) where attributes[\"probe.id\"] == \"ottl.double\"",
+            "set(attributes[\"sampling.priority\"], 2) where attributes[\"probe.id\"] == \"ottl.priority\"",
+            "set(attributes[\"operation.name\"], \"ottl.renamed\") where attributes[\"probe.id\"] == \"ottl.timing\"",
+        ];
+        let written = [
+            ("ottl.str", "probe.s", "five"),
+            ("ottl.int", "probe.n", "5"),
+            ("ottl.double", "probe.x", "1.5"),
+            ("ottl.priority", "sampling.priority", "2"),
+            ("ottl.timing", "operation.name", "ottl.renamed"),
+        ];
+        let mut transform = build_transform(Some(serde_json::json!({
+            "ottl_transform_config": { "error_mode": "ignore", "trace_statements": statements }
+        })))
+        .await;
+
+        // One trace for each probe, then a span with no `probe.id`, like one of the load.
+        let mut buffer = EventsBuffer::default();
+        for (id, (probe, _, _)) in written.iter().enumerate() {
+            let span = make_span(id as u64, 1, HashMap::from([("probe.id".into(), (*probe).into())]));
+            assert!(buffer.try_push(Event::Trace(make_trace(vec![span], None))).is_none());
+        }
+        let load = make_span(99, 1, HashMap::new());
+        assert!(buffer.try_push(Event::Trace(make_trace(vec![load], None))).is_none());
+        transform.transform_buffer(&mut buffer);
+
+        for index in 0..=written.len() {
+            assert_eq!(
+                get_span_attr(&buffer, index, "test_attr").as_deref(),
+                Some("test-val"),
+                "span {index}"
+            );
+            for (owner, key, value) in written {
+                let expected = (index < written.len() && written[index].0 == owner).then_some(value);
+                assert_eq!(
+                    get_span_attr(&buffer, index, key).as_deref(),
+                    expected,
+                    "span {index}, key {key}"
+                );
+            }
+        }
+        let names: Vec<_> = buffer
+            .events::<Trace>()
+            .flat_map(|trace| trace.spans())
+            .map(|span| span.name().to_string())
+            .collect();
+        assert!(names.iter().all(|name| name == "op"), "{names:?}");
+        assert!(
+            buffer
+                .events::<Trace>()
+                .flat_map(|trace| trace.spans())
+                .all(|span| !span.attributes.contains_key("_sampling_priority_v1")),
+            "the sampling priority is not a metric"
+        );
+    }
 }
