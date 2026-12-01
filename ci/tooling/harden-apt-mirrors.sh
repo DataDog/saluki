@@ -6,8 +6,8 @@
 # `apt-get update` fails. When that mirror is slow, apt waits until the CI job times out. This script
 # does two things to prevent this:
 #
-# - It sets a short per-request timeout and one retry. A slow mirror then gives a fast error, and apt
-#   moves to the next mirror.
+# - It sets a short per-request timeout. A slow mirror then gives a fast error, and apt moves to the
+#   next mirror.
 # - It adds a second, independent mirror to each apt source:
 #   - Ubuntu (amd64): archive.ubuntu.com, then mirror.leaseweb.net/ubuntu.
 #   - Ubuntu (ports architectures, such as arm64): ports.ubuntu.com, then mirror.leaseweb.net/ubuntu-ports.
@@ -48,9 +48,11 @@ debian_main_mirrors="http://cdn-aws.deb.debian.org/debian http://deb.debian.org/
 debian_security_mirrors="http://cdn-aws.deb.debian.org/debian-security http://deb.debian.org/debian-security"
 
 # Fail fast on a slow or unreachable mirror. `Acquire::http::Timeout` is a per-connection idle timeout,
-# so a mirror that stalls gives an error after 10 seconds.
+# so a mirror that stalls gives an error after 10 seconds. Keep the default `Acquire::Retries` (3, with
+# backoff, since apt 2.3) so that a transient error still gets retried. Against a stalled mirror, the
+# retries add only a few seconds.
 mkdir -p /etc/apt/apt.conf.d
-printf 'Acquire::Retries "1";\nAcquire::http::Timeout "10";\nAcquire::https::Timeout "10";\n' \
+printf 'Acquire::http::Timeout "10";\nAcquire::https::Timeout "10";\n' \
     > /etc/apt/apt.conf.d/99saluki-mirror-resilience
 
 # deb822 sources: replace a single default URI with an ordered list of mirrors. The patterns match only
