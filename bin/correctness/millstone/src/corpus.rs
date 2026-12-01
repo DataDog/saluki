@@ -69,6 +69,7 @@ fn get_finalized_corpus_blueprint(config: &Config) -> Result<CorpusBlueprint, Ge
         }
         Payload::Static(_)
         | Payload::StaticBase64(_)
+        | Payload::OtlpLogs(_)
         | Payload::OpenTelemetryMetrics(_)
         | Payload::OpenTelemetryTraces(_)
         | Payload::OpenTelemetryLogs(_)
@@ -94,6 +95,7 @@ fn generate_payloads(mut rng: StdRng, blueprint: CorpusBlueprint) -> Result<(Vec
         }
         Payload::Static(payload) => generate_static_payloads(&payload, &mut payloads, blueprint.size),
         Payload::StaticBase64(payload) => generate_static_base64_payloads(&payload, &mut payloads, blueprint.size)?,
+        Payload::OtlpLogs(payload) => generate_static_bytes_payloads(payload.build()?, &mut payloads, blueprint.size),
         Payload::OpenTelemetryMetrics(config) => {
             let mut generator = OpentelemetryMetrics::new(config, usize::MAX, &mut rng)?;
             generate_payloads_inner(&mut generator, rng, &mut payloads, blueprint.size, 8192)?

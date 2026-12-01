@@ -28,6 +28,8 @@ mod corpus;
 mod driver;
 use self::driver::Driver;
 
+mod otlp;
+
 mod target;
 
 fn main() {
