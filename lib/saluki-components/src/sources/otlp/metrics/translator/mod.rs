@@ -488,7 +488,7 @@ impl OtlpMetricsTranslator {
     fn should_consume_initial_value(&self, start_ts: u64, ts: u64) -> bool {
         match self.config.initial_cumulative_monotonic_value {
             InitialCumulativeMonotonicValue::Auto => {
-                // We report the first value if the timeseries started after the translator process started.
+                // We report the first value if the time series started after the translator process started.
                 self.process_start_time_ns < start_ts && start_ts != ts
             }
             InitialCumulativeMonotonicValue::Keep => true,

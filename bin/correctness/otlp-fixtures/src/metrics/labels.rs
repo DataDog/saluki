@@ -98,7 +98,7 @@ fn absent_value(key: &str) -> KeyValue {
 /// - `system.cpu.utilization` of 0.25, with `state:idle`. The comparison leaves out the prefix `system.`, so only the
 ///   steps on the intakes see it. A remapping receiver renames it with `otel.`, which the count under `otel.` and the
 ///   steps on the intakes find. Such a receiver also copies it as `system.cpu.idle`, which the case does not find: the
-///   cpu check of the Agent sends `system.cpu.idle` to both intakes.
+///   CPU check of the Agent sends `system.cpu.idle` to both intakes.
 /// - `jvm.gc.collections.count`, a delta monotonic sum of 4 with `name:G1 Young Generation` and of 8 with
 ///   `name:G1 Old Generation`, and `jvm.gc.collections.elapsed`, of 16 and 32 with the same tags. A remapping receiver
 ///   copies them as `jvm.gc.minor_collection_count` and its relatives, with the name of the collector as a tag.
