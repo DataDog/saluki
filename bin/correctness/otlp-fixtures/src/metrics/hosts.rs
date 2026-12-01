@@ -164,7 +164,8 @@ fn source_cases() -> Vec<(&'static str, Vec<KeyValue>)> {
 ///    a host, so the series has no host. A Fargate launch type matches without regard to case.
 /// 2. The literal `host` attribute.
 /// 3. `datadog.host.name`.
-/// 4. The launch type `fargate`, which matches with case. It gives no host.
+/// 4. The launch type `fargate`, which matches with case. It stops the resolution, so the series gets the hostname of
+///    the Agent.
 /// 5. The rule of the cloud provider: AWS reads `host.id`, GCP reads `host.name` and the project, and Azure reads
 ///    `host.id` and then `host.name`.
 /// 6. The Kubernetes node, with its cluster when there is one.
