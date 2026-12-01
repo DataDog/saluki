@@ -348,6 +348,53 @@ fn enforces_resource_limits() {
             "expected ResourceLimit for {pattern:?}, got {err}"
         );
     }
+
+    // Separated repetition chains enforce Limits::nesting fail-fast before shifting the output buffer:
+    // a chain of `nesting - 1` repetitions on a single-height atom (height == nesting) succeeds, while `nesting`
+    // repetitions (height == nesting + 1) and a ~1 MiB pathological chain return ResourceLimit immediately.
+    let small_limits = Limits {
+        nesting: 4,
+        ..Limits::default()
+    };
+    let ok_chain = "a*(?)*(?)*"; // 3 repetitions + leaf = height 4
+    let re = RegexBuilder::new(ok_chain)
+        .limits(small_limits)
+        .build()
+        .expect("separated repetition chain at exact nesting boundary must succeed");
+    assert_eq!(re.find("aaa").map(|m| m.as_str()), Some("aaa"));
+
+    let too_deep_chain = "a*(?)*(?)*(?)*"; // 4 repetitions + leaf = height 5
+    let err = RegexBuilder::new(too_deep_chain)
+        .limits(small_limits)
+        .build()
+        .expect_err("separated repetition chain above nesting boundary must fail");
+    assert_eq!(err.kind(), ErrorKind::ResourceLimit);
+
+    let moderate_chain = format!("a*{}", "(?)*".repeat(50));
+    let re = Regex::new(&moderate_chain).expect("51 separated repetitions must succeed under default limits");
+    assert_eq!(re.find("aa").map(|m| m.as_str()), Some("aa"));
+
+    let pathological_chain = "a".to_owned() + &"*(?)".repeat(262_143);
+    let err = Regex::new(&pathological_chain).expect_err("long separated repetition chain must fail fast");
+    assert_eq!(err.kind(), ErrorKind::ResourceLimit);
+
+    // Exact default nesting = 250 boundary (249 repetitions + leaf = height 250), run on an 8 MiB stack because
+    // regex-automata's recursive Thompson repetition compiler uses larger frames in unoptimized debug builds.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let default_ok_chain = format!("a*{}", "(?)*".repeat(248));
+            let re =
+                Regex::new(&default_ok_chain).expect("249 separated repetitions must succeed under default limits");
+            assert_eq!(re.find("aa").map(|m| m.as_str()), Some("aa"));
+
+            let default_too_deep = format!("a*{}", "(?)*".repeat(249));
+            let err = Regex::new(&default_too_deep).expect_err("250 separated repetitions must exceed default limit");
+            assert_eq!(err.kind(), ErrorKind::ResourceLimit);
+        })
+        .expect("spawn 8 MiB stack thread")
+        .join()
+        .expect("8 MiB stack thread panicked");
 }
 
 #[test]

@@ -30,16 +30,16 @@ enum PrevToken {
     Repetition,
 }
 
-/// Start offset and kind of the most recent repeatable atom emitted in a scope.
+/// Start offset and repetition chain depth of the most recent repeatable atom emitted in a scope.
 #[derive(Clone, Copy, Debug)]
 struct AtomSpan {
     /// Byte offset in the emitted buffer where this atom begins.
     out_start: usize,
     /// Byte offset in the original pattern where this atom begins.
     src_start: usize,
-    /// Whether this atom is itself an unwrapped repetition operator (so a separated outer quantifier must wrap it in
-    /// `(?:...)` rather than attaching directly to the inner quantifier).
-    is_repetition: bool,
+    /// Number of repetition operators already applied to this atom (`0` for a plain atom; `> 0` means a separated
+    /// outer quantifier must wrap it in `(?:...)` and check `limits.nesting` before shifting the buffer).
+    repeat_depth: u32,
 }
 
 /// Per-group lexical state used to mirror Go's quantifier and bare-flag semantics.
@@ -841,7 +841,7 @@ impl<'a> Lexer<'a> {
                 self.current_scope_mut().last_atom = Some(AtomSpan {
                     out_start,
                     src_start: at,
-                    is_repetition: false,
+                    repeat_depth: 0,
                 });
                 prev = PrevToken::Other;
                 continue;
@@ -853,7 +853,7 @@ impl<'a> Lexer<'a> {
                         self.current_scope_mut().last_atom = Some(AtomSpan {
                             out_start,
                             src_start,
-                            is_repetition: false,
+                            repeat_depth: 0,
                         });
                     }
                     prev = PrevToken::Other;
@@ -864,7 +864,7 @@ impl<'a> Lexer<'a> {
                     self.current_scope_mut().last_atom = Some(AtomSpan {
                         out_start,
                         src_start: at,
-                        is_repetition: false,
+                        repeat_depth: 0,
                     });
                     prev = PrevToken::Other;
                 }
@@ -904,7 +904,7 @@ impl<'a> Lexer<'a> {
                     self.current_scope_mut().last_atom = Some(AtomSpan {
                         out_start: closed.group_out_start,
                         src_start: closed.group_src_start,
-                        is_repetition: false,
+                        repeat_depth: 0,
                     });
                 }
                 prev = PrevToken::Other;
@@ -936,7 +936,17 @@ impl<'a> Lexer<'a> {
                 }
 
                 let end = repeat_end.unwrap_or(at + 1);
-                if atom.is_repetition {
+                if atom.repeat_depth > 0 {
+                    // Every base atom has AST height >= 1, so applying another repetition yields height >=
+                    // repeat_depth + 2. Fail fast before shifting the emitted buffer in `wrap_non_capturing`.
+                    if atom.repeat_depth.saturating_add(2) > self.limits.nesting {
+                        return Err(error(
+                            ErrorKind::ResourceLimit,
+                            "pattern nesting depth exceeds limit",
+                            at,
+                            end,
+                        ));
+                    }
                     // An empty `\Q\E` or bare flag directive separated a previous repetition from this quantifier.
                     // Wrap the inner repetition in `(?:...)` so the outer quantifier wraps it instead of turning a
                     // trailing `?` into a lazy suffix or failing to parse as stacked quantifiers.
@@ -967,7 +977,7 @@ impl<'a> Lexer<'a> {
                 }
 
                 self.current_scope_mut().last_atom = Some(AtomSpan {
-                    is_repetition: true,
+                    repeat_depth: atom.repeat_depth.saturating_add(1),
                     ..atom
                 });
                 prev = PrevToken::Repetition;
@@ -986,7 +996,7 @@ impl<'a> Lexer<'a> {
             self.current_scope_mut().last_atom = Some(AtomSpan {
                 out_start,
                 src_start: at,
-                is_repetition: false,
+                repeat_depth: 0,
             });
         }
 
