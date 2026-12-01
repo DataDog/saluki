@@ -54,8 +54,8 @@ procedure:
             - {name: otlp.rate.sum, metric_type: rate, value: 5}
             # The value of the attribute is not case-sensitive.
             - {name: otlpprobe.astype.rate_mixed_case, metric_type: rate, value: 5}
-            # The values `count` and `gauge` ask for no change, so a delta sum stays a count, and an unknown value or a
-            # value that is not a string changes nothing.
+            # The values `count` and `gauge` ask for no change, so a delta sum stays a count. An unknown value, or a
+            # value that is not a string, changes nothing.
             - {name: otlpprobe.astype.count, metric_type: count, value: 5}
             - {name: otlpprobe.astype.gauge, metric_type: count, value: 5}
             - {name: otlpprobe.astype.unknown, metric_type: count, value: 5}

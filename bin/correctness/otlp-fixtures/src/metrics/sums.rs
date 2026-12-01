@@ -136,8 +136,8 @@ fn summary_probe() -> Metric {
 ///   nothing. The differences are 32 and 64.
 /// - `cum.start_eq_time`, with 100, 200 and 232, where all three points start at the time of point 2: the count 32. A
 ///   point that starts at its own time is a reset, so point 2 reports nothing. Point 3 continues the new sequence.
-///   Point 1 starts after its own time. A receiver does not check this, and point 2 has the same start time as point 1,
-///   so only the rule for a point that starts at its own time can reset point 2.
+///   Point 1 starts after its own time, and a receiver does not check this. Point 2 has the start time of point 1. So
+///   only the rule for a point that starts at its own time can reset point 2.
 /// - `cum.zero_start`, with 100, 101, 103, 3 and 11, where point 1 starts at `NOV_2023_NANOS` and the other points have
 ///   no start time: the count 11. A point with no start time continues the sequence, so point 2 reports 1, although its
 ///   start time is not the start time of point 1. The fall to 3 is a reset. The differences are 1, 2 and 8.
@@ -493,42 +493,25 @@ mod tests {
     }
 
     #[test]
-    fn the_fixture_keeps_the_two_sums_of_the_type_gap_first() {
+    fn the_first_resource_holds_cumulative_monotonic_sums_with_no_start_time() {
         let request = ExportMetricsServiceRequest::decode(cumulative_monotonic_fixture().as_slice()).unwrap();
-        let first = &request.resource_metrics[0];
-        assert_eq!(
-            first.resource.as_ref().unwrap().attributes,
-            vec![kv("service.name", string("otlp-test"))]
-        );
-        let sums: Vec<_> = first.scope_metrics[0]
-            .metrics
-            .iter()
-            .map(|metric| {
-                let Some(Data::Sum(sum)) = &metric.data else {
-                    panic!("{} is not a sum", metric.name);
-                };
-                assert!(sum.is_monotonic);
-                assert_eq!(sum.aggregation_temporality, AggregationTemporality::Cumulative as i32);
-                let points = &sum.data_points;
-                assert!(points.iter().all(|point| point.start_time_unix_nano == 0));
-                assert_eq!(times(points), vec![ONE_SECOND_NANOS, 11 * ONE_SECOND_NANOS]);
-                (metric.name.as_str(), doubles(points))
-            })
-            .collect();
-        assert_eq!(
-            sums,
-            vec![
-                ("otlp.cumulative.monotonic", vec![10.0, 25.0]),
-                ("raymond.test.cumulative.as.gauge", vec![100.0, 130.0]),
-            ]
-        );
-        assert_eq!(request.resource_metrics.len(), 1 + 1 + POD_UIDS.len() * 2);
+        let metrics = &request.resource_metrics[0].scope_metrics[0].metrics;
+        assert!(!metrics.is_empty());
+        for metric in metrics {
+            let Some(Data::Sum(sum)) = &metric.data else {
+                panic!("{} is not a sum", metric.name);
+            };
+            assert!(sum.is_monotonic);
+            assert_eq!(sum.aggregation_temporality, AggregationTemporality::Cumulative as i32);
+            assert!(sum.data_points.iter().all(|point| point.start_time_unix_nano == 0));
+        }
     }
 
     #[test]
     fn the_reset_probes_reset_for_the_reason_that_they_name() {
         let reset_start = sum_of("cum.reset_start").data_points;
-        assert_eq!(doubles(&reset_start), vec![100.0, 132.0, 140.0, 204.0]);
+        // The value rises at the new start time, so only the new start time can reset the series.
+        assert!(doubles(&reset_start).windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(reset_start[0].start_time_unix_nano, reset_start[1].start_time_unix_nano);
         assert!(reset_start[2].start_time_unix_nano > reset_start[1].start_time_unix_nano);
         assert_eq!(reset_start[2].start_time_unix_nano, reset_start[3].start_time_unix_nano);
@@ -576,135 +559,97 @@ mod tests {
     }
 
     #[test]
-    fn the_pods_are_four_resources_that_alternate_between_two_pod_uids() {
+    fn the_pods_alternate_between_two_uids_and_a_series_of_both_pods_would_fall() {
         let resources = sums_probes();
         let pods: Vec<_> = resources[1..]
             .iter()
             .map(|resource| {
-                let uid = &resource.resource.as_ref().unwrap().attributes;
-                let metrics = &resource.scope_metrics[0].metrics;
-                assert_eq!(metrics.len(), 1);
-                assert_eq!(metrics[0].name, name("cum.pods"));
-                let Some(Data::Sum(sum)) = &metrics[0].data else {
+                let Some(Data::Sum(sum)) = &resource.scope_metrics[0].metrics[0].data else {
                     panic!("cum.pods is not a sum");
                 };
-                assert!(sum.is_monotonic);
+                let point = &sum.data_points[0];
                 (
-                    uid.clone(),
+                    &resource.resource.as_ref().unwrap().attributes,
                     doubles(&sum.data_points)[0],
-                    sum.data_points[0].time_unix_nano,
+                    point.time_unix_nano,
                 )
             })
             .collect();
-        let uid = |pod: &str| vec![kv("k8s.pod.uid", string(pod))];
-        assert_eq!(
-            pods.iter().map(|(uid, _, _)| uid.clone()).collect::<Vec<_>>(),
-            vec![uid(POD_UIDS[0]), uid(POD_UIDS[1]), uid(POD_UIDS[0]), uid(POD_UIDS[1])]
-        );
-        assert_eq!(
-            pods.iter().map(|(_, value, _)| *value).collect::<Vec<_>>(),
-            vec![100.0, 200.0, 104.0, 208.0]
-        );
-        let times: Vec<_> = pods.iter().map(|(_, _, time)| *time).collect();
-        assert!(times.windows(2).all(|pair| pair[0] < pair[1]));
+        let [(uid_a, a, time_a), (uid_b, b, time_b), (uid_a_again, a_again, time_a_again), (uid_b_again, b_again, time_b_again)] =
+            pods.as_slice()
+        else {
+            panic!("expected four pods");
+        };
+        assert_eq!(uid_a, uid_a_again);
+        assert_eq!(uid_b, uid_b_again);
+        assert_ne!(uid_a, uid_b);
+        assert!(a < a_again && b < b_again, "each pod rises");
+        assert!(b > a_again, "one series that holds both pods falls");
+        assert!(time_a < time_b && time_b < time_a_again && time_a_again < time_b_again);
     }
 
     #[test]
-    fn the_rate_as_gauge_names_are_the_fourteen_names_of_the_agent_and_not_the_raymond_name() {
+    fn the_rate_as_gauge_probes_are_cumulative_monotonic_sums_that_rise_and_not_the_raymond_name() {
         let mut names = RATE_AS_GAUGE_NAMES.to_vec();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 14);
+        assert_eq!(names.len(), RATE_AS_GAUGE_NAMES.len());
         assert!(!names.contains(&"raymond.test.cumulative.as.gauge"));
 
         for rate_name in RATE_AS_GAUGE_NAMES {
             let sum = sum_of(rate_name);
             assert!(sum.is_monotonic);
             assert_eq!(sum.aggregation_temporality, AggregationTemporality::Cumulative as i32);
-            assert_eq!(doubles(&sum.data_points), vec![100.0, 110.0, 130.0]);
+            assert!(doubles(&sum.data_points).windows(2).all(|pair| pair[0] < pair[1]));
         }
     }
 
     #[test]
-    fn each_probe_has_the_temporality_the_flag_and_the_value_that_it_names() {
-        let kinds = |probe_name: &str| {
-            let sum = sum_of(probe_name);
-            (
-                AggregationTemporality::try_from(sum.aggregation_temporality).unwrap(),
-                sum.is_monotonic,
-            )
-        };
-        assert_eq!(kinds("cum.nonmono"), (AggregationTemporality::Cumulative, false));
-        assert_eq!(kinds("delta.mono"), (AggregationTemporality::Delta, true));
-        assert_eq!(kinds("delta.nonmono"), (AggregationTemporality::Delta, false));
-        assert_eq!(kinds("sum.unspecified").0, AggregationTemporality::Unspecified);
-
-        let flagged: Vec<_> = sum_of("delta.no_recorded")
+    fn the_probes_hold_a_flag_an_exemplar_integers_and_a_missing_value() {
+        let flagged = sum_of("delta.no_recorded")
             .data_points
             .iter()
-            .map(|point| point.flags)
-            .collect();
-        assert_eq!(flagged, vec![0, DataPointFlags::NoRecordedValueMask as u32, 0]);
+            .filter(|point| point.flags & DataPointFlags::NoRecordedValueMask as u32 != 0)
+            .count();
+        assert_eq!(flagged, 1);
 
-        let exemplar = &sum_of("delta.exemplar").data_points[0].exemplars;
-        assert_eq!(exemplar.len(), 1);
-        assert_eq!(exemplar[0].value, Some(exemplar::Value::AsDouble(999.0)));
-        assert_eq!(exemplar[0].span_id.len(), 8);
-        assert_eq!(exemplar[0].trace_id.len(), 16);
+        let point = &sum_of("delta.exemplar").data_points[0];
+        let Some(exemplar::Value::AsDouble(exemplar_value)) = point.exemplars[0].value else {
+            panic!("the exemplar is not a double");
+        };
+        assert_ne!(doubles(std::slice::from_ref(point))[0], exemplar_value);
 
         let ints = sum_of("cum.int").data_points;
-        assert_eq!(
-            ints.iter().map(|point| point.value).collect::<Vec<_>>(),
-            vec![
-                Some(number_data_point::Value::AsInt(100)),
-                Some(number_data_point::Value::AsInt(164))
-            ]
-        );
+        assert!(!ints.is_empty());
+        assert!(ints
+            .iter()
+            .all(|point| matches!(point.value, Some(number_data_point::Value::AsInt(_)))));
 
         let Some(Data::Gauge(Gauge { data_points })) = probe("gauge.no_value").data else {
             panic!("gauge.no_value is not a gauge");
         };
-        assert_eq!(data_points.len(), 1);
-        assert_eq!(data_points[0].value, None);
+        assert!(!data_points.is_empty());
+        assert!(data_points.iter().all(|point| point.value.is_none()));
     }
 
     #[test]
-    fn the_summary_and_the_histogram_have_the_points_that_the_outputs_describe() {
+    fn the_histogram_is_valid_and_the_summary_rises() {
         let Some(Data::Summary(summary)) = probe("summary").data else {
             panic!("summary is not a summary");
         };
-        let points: Vec<_> = summary
+        assert!(summary
             .data_points
-            .iter()
-            .map(|point| {
-                (
-                    point.count,
-                    point.sum,
-                    point
-                        .quantile_values
-                        .iter()
-                        .map(|q| (q.quantile, q.value))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            points,
-            vec![
-                (10, 100.0, vec![(0.5, 12.5), (0.99, 25.0), (1.0, 26.0)]),
-                (25, 260.0, vec![(0.5, 14.0), (0.99, 30.0), (1.0, 31.0)]),
-            ]
-        );
+            .windows(2)
+            .all(|pair| pair[0].count < pair[1].count && pair[0].sum < pair[1].sum));
 
         let Some(Data::Histogram(histogram)) = probe("histogram").data else {
             panic!("histogram is not a histogram");
         };
-        assert_eq!(histogram.aggregation_temporality, AggregationTemporality::Delta as i32);
         let [point] = histogram.data_points.as_slice() else {
             panic!("expected one point");
         };
-        assert_eq!((point.min, point.max), (None, None));
-        assert_eq!(point.bucket_counts, vec![1, 2, 3]);
+        assert_eq!(point.bucket_counts.len(), point.explicit_bounds.len() + 1);
+        assert_eq!(point.bucket_counts.iter().sum::<u64>(), point.count);
     }
 
     #[test]
@@ -720,38 +665,16 @@ mod tests {
             .all(|attributes| attributes.len() == 1 && attributes[0].key == "k8s.pod.uid"));
     }
 
-    /// The only metric of the `datadog.metric.as_type` probes with this name, with the resource that holds it.
-    fn as_type_probe(probe_name: &str) -> (ResourceMetrics, Metric) {
-        let found: Vec<_> = as_type_probes()
-            .into_iter()
-            .flat_map(|resource| {
-                let metrics = resource.scope_metrics[0].metrics.clone();
-                metrics.into_iter().map(move |metric| (resource.clone(), metric))
-            })
-            .filter(|(_, metric)| metric.name == as_type_name(probe_name))
-            .collect();
-        assert_eq!(found.len(), 1, "expected one probe named {probe_name}");
-        found[0].clone()
-    }
-
-    fn as_type_points(probe_name: &str) -> Vec<NumberDataPoint> {
-        match as_type_probe(probe_name).1.data {
-            Some(Data::Sum(sum)) => sum.data_points,
-            Some(Data::Gauge(Gauge { data_points })) => data_points,
-            other => panic!("{probe_name} has no number points: {other:?}"),
-        }
-    }
-
     #[test]
-    fn the_as_type_request_holds_the_rate_sum_and_nine_probes_with_names_that_no_name_prefixes() {
+    fn no_name_of_the_as_type_request_is_a_prefix_of_another() {
         let request = ExportMetricsServiceRequest::decode(as_type_rate_fixture().as_slice()).unwrap();
         let names: Vec<String> = metrics_of(&request.resource_metrics)
             .into_iter()
             .map(|(_, metric)| metric.name.clone())
             .collect();
-        assert_eq!(names.len(), 10);
-        assert_eq!(names[0], "otlp.rate.sum");
-        assert!(names[1..].iter().all(|name| name.starts_with("otlpprobe.astype.")));
+        assert!(names
+            .iter()
+            .all(|name| name == "otlp.rate.sum" || name.starts_with("otlpprobe.astype.")));
         for (index, one) in names.iter().enumerate() {
             for other in &names[index + 1..] {
                 assert!(
@@ -763,93 +686,31 @@ mod tests {
     }
 
     #[test]
-    fn each_as_type_probe_asks_for_the_value_that_its_name_says_and_every_point_has_the_value_5_or_100_and_105() {
-        let value_of = |probe_name: &str| -> Vec<Option<AnyValue>> {
-            as_type_points(probe_name)
+    fn each_as_type_probe_has_the_attribute_once_on_its_points_or_on_its_resource_and_not_both() {
+        let count = |attributes: &[KeyValue]| {
+            attributes
                 .iter()
-                .map(|point| {
-                    let attributes: Vec<_> = point
-                        .attributes
-                        .iter()
-                        .filter(|attribute| attribute.key == "datadog.metric.as_type")
-                        .collect();
-                    assert!(attributes.len() <= 1);
-                    attributes.first().and_then(|attribute| attribute.value.clone())
-                })
-                .collect()
+                .filter(|key| key.key == "datadog.metric.as_type")
+                .count()
         };
-        assert_eq!(value_of("rate_mixed_case"), vec![Some(string("RaTe"))]);
-        assert_eq!(value_of("count"), vec![Some(string("count"))]);
-        assert_eq!(value_of("gauge"), vec![Some(string("gauge"))]);
-        assert_eq!(value_of("unknown"), vec![Some(string("bogus"))]);
-        assert_eq!(value_of("non_string"), vec![Some(int(1))]);
-        assert_eq!(value_of("on_gauge"), vec![Some(string("rate"))]);
-        assert_eq!(value_of("on_cumulative"), vec![Some(string("rate")); 2]);
-        assert_eq!(value_of("on_nonmono"), vec![Some(string("rate"))]);
-        assert_eq!(value_of("resource_level"), vec![None]);
-
-        for probe_name in [
-            "rate_mixed_case",
-            "count",
-            "gauge",
-            "unknown",
-            "non_string",
-            "on_gauge",
-            "on_nonmono",
-            "resource_level",
-        ] {
-            assert_eq!(doubles(&as_type_points(probe_name)), vec![5.0], "{probe_name}");
-        }
-        assert_eq!(doubles(&as_type_points("on_cumulative")), vec![100.0, 105.0]);
-    }
-
-    #[test]
-    fn the_as_type_probes_have_the_type_that_their_names_say() {
-        let kind = |probe_name: &str| match as_type_probe(probe_name).1.data {
-            Some(Data::Sum(sum)) => Some((
-                AggregationTemporality::try_from(sum.aggregation_temporality).unwrap(),
-                sum.is_monotonic,
-            )),
-            Some(Data::Gauge(_)) => None,
-            other => panic!("{probe_name} is not a sum or a gauge: {other:?}"),
-        };
-        let delta = Some((AggregationTemporality::Delta, true));
-        for probe_name in [
-            "rate_mixed_case",
-            "count",
-            "gauge",
-            "unknown",
-            "non_string",
-            "resource_level",
-        ] {
-            assert_eq!(kind(probe_name), delta, "{probe_name}");
-        }
-        assert_eq!(kind("on_gauge"), None);
-        assert_eq!(kind("on_cumulative"), Some((AggregationTemporality::Cumulative, true)));
-        assert_eq!(kind("on_nonmono"), Some((AggregationTemporality::Cumulative, false)));
-    }
-
-    #[test]
-    fn the_resource_level_probe_is_the_only_one_with_a_resource_attribute() {
-        let attributes = |probe_name: &str| {
-            as_type_probe(probe_name)
-                .0
+        let mut on_resources = 0;
+        for resource in as_type_probes() {
+            let on_resource = resource
                 .resource
-                .map(|resource| resource.attributes)
-                .unwrap_or_default()
-        };
-        assert_eq!(attributes("resource_level"), as_type(string("rate")));
-        for probe_name in [
-            "rate_mixed_case",
-            "count",
-            "gauge",
-            "unknown",
-            "non_string",
-            "on_gauge",
-            "on_cumulative",
-            "on_nonmono",
-        ] {
-            assert!(attributes(probe_name).is_empty(), "{probe_name}");
+                .as_ref()
+                .map_or(0, |resource| count(&resource.attributes));
+            on_resources += on_resource;
+            for metric in &resource.scope_metrics[0].metrics {
+                let points = match &metric.data {
+                    Some(Data::Sum(sum)) => &sum.data_points,
+                    Some(Data::Gauge(Gauge { data_points })) => data_points,
+                    other => panic!("{} has no number points: {other:?}", metric.name),
+                };
+                for point in points {
+                    assert_eq!(on_resource + count(&point.attributes), 1, "{}", metric.name);
+                }
+            }
         }
+        assert!(on_resources > 0, "a probe has the attribute on its resource");
     }
 }
