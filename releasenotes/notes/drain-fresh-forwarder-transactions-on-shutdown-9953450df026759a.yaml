@@ -1,0 +1,6 @@
+fixes:
+  - |
+    Agent Data Plane now attempts to send fresh payloads in the forwarder's high-priority queue
+    before it stops, including payloads from the final metrics flush. These attempts are bounded
+    by the graceful shutdown timeout. Failed and previously aborted requests still require disk
+    persistence to survive a restart.
