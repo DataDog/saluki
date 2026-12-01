@@ -1099,10 +1099,8 @@ Like the Agent, ADP only reads the rules when `logs_enabled` (or its deprecated 
 an empty string means no rules. Patterns and placeholders follow Go's `regexp` syntax and
 expansion rules. ADP differs in these ways:
 
-- Rare Go constructs that Rust's `regex` engine cannot preserve (such as captures inside
-  `(a){0}`, digit-leading group names, duplicate group names, or surrogate hex escapes) fail
-  validation at startup. Unicode property and case-folding tables follow the Rust `regex`
-  crate.
+- Unicode property and case-folding tables come from the Rust `regex` crate rather than Go's
+  standard library.
 - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
   `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
   is, so a pattern that relies on those escapes doesn't match in ADP.

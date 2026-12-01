@@ -369,8 +369,23 @@ fn go_dialect_customer_categories_match_go_semantics() {
 }
 
 #[test]
-fn rejects_rust_only_and_unsupported_go_patterns() {
-    for pattern in [r"(?x)a", r"(?R)a", r"(?u)a", "(a){0}", "(?P<1>a)", "(?<1>a)"] {
+fn supports_advanced_go_dialect_rules() {
+    assert_cases(
+        &[mask("(?P<x>hi)|(?P<x>bye)", "[$x]")],
+        &[("hi and bye", Some("[hi] and [bye]"))],
+    );
+    assert_cases(&[mask("a(?P<1W>x*)b", "$1W")], &[("-ab-axxb-", Some("--xx-"))]);
+    assert_cases(&[mask("(a)(b){0}(c)", ".$1|$3.")], &[("xacx", Some("x.a|c.x"))]);
+    assert_cases(&[exclude(r"\x{D800}")], &[("plain text", Some("plain text"))]);
+    assert_cases(
+        &[exclude(r"a\Q\E+"), exclude("b(?i)+c")],
+        &[("aaa", None), ("bbbC", None), ("ok", Some("ok"))],
+    );
+}
+
+#[test]
+fn rejects_rust_only_and_invalid_go_patterns() {
+    for pattern in [r"(?x)a", r"(?R)a", r"(?u)a", r"\1", r"\Q\E*", "(?i)*", "(", "a{1001}"] {
         let rules = vec![exclude(pattern)];
         assert!(
             compile_rules(&rules).is_err(),

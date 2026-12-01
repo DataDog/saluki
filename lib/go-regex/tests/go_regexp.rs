@@ -787,49 +787,97 @@ fn go_replace_all_and_example_tests() {
     assert!(replaced.contains("option3=value3"));
 }
 
+struct SubexpCase {
+    pat: &'static str,
+    num: usize,
+    names: &'static [&'static str],
+    indices: &'static [(&'static str, Option<usize>)],
+}
+
 #[test]
 fn go_subexp_parse_and_long_backtrack_tests() {
     // Ported from subexpCases in src/regexp/all_test.go.
-    let cases: &[(&str, usize, &[&str], &[(&str, Option<usize>)])] = &[
-        ("", 0, &[""], &[("", None), ("missing", None)]),
-        (".*", 0, &[""], &[("", None), ("missing", None)]),
-        ("abba", 0, &[""], &[("", None), ("missing", None)]),
-        ("ab(b)a", 1, &["", ""], &[("", None), ("missing", None)]),
-        ("ab(.*)a", 1, &["", ""], &[("", None), ("missing", None)]),
-        ("(.*)ab(.*)a", 2, &["", "", ""], &[("", None), ("missing", None)]),
-        ("(.*)(ab)(.*)a", 3, &["", "", "", ""], &[("", None), ("missing", None)]),
-        (
-            "(.*)((a)b)(.*)a",
-            4,
-            &["", "", "", "", ""],
-            &[("", None), ("missing", None)],
-        ),
-        (
-            r"(.*)(\(ab)(.*)a",
-            3,
-            &["", "", "", ""],
-            &[("", None), ("missing", None)],
-        ),
-        (
-            r"(.*)(\(a\)b)(.*)a",
-            3,
-            &["", "", "", ""],
-            &[("", None), ("missing", None)],
-        ),
-        (
-            "(?P<foo>.*)(?P<bar>(a)b)(?P<foo>.*)a",
-            4,
-            &["", "foo", "bar", "", "foo"],
-            &[("", None), ("missing", None), ("foo", Some(1)), ("bar", Some(2))],
-        ),
+    let empty_indices: &[(&str, Option<usize>)] = &[("", None), ("missing", None)];
+    let cases = [
+        SubexpCase {
+            pat: "",
+            num: 0,
+            names: &[""],
+            indices: empty_indices,
+        },
+        SubexpCase {
+            pat: ".*",
+            num: 0,
+            names: &[""],
+            indices: empty_indices,
+        },
+        SubexpCase {
+            pat: "abba",
+            num: 0,
+            names: &[""],
+            indices: empty_indices,
+        },
+        SubexpCase {
+            pat: "ab(b)a",
+            num: 1,
+            names: &["", ""],
+            indices: empty_indices,
+        },
+        SubexpCase {
+            pat: "ab(.*)a",
+            num: 1,
+            names: &["", ""],
+            indices: empty_indices,
+        },
+        SubexpCase {
+            pat: "(.*)ab(.*)a",
+            num: 2,
+            names: &["", "", ""],
+            indices: empty_indices,
+        },
+        SubexpCase {
+            pat: "(.*)(ab)(.*)a",
+            num: 3,
+            names: &["", "", "", ""],
+            indices: empty_indices,
+        },
+        SubexpCase {
+            pat: "(.*)((a)b)(.*)a",
+            num: 4,
+            names: &["", "", "", "", ""],
+            indices: empty_indices,
+        },
+        SubexpCase {
+            pat: r"(.*)(\(ab)(.*)a",
+            num: 3,
+            names: &["", "", "", ""],
+            indices: empty_indices,
+        },
+        SubexpCase {
+            pat: r"(.*)(\(a\)b)(.*)a",
+            num: 3,
+            names: &["", "", "", ""],
+            indices: empty_indices,
+        },
+        SubexpCase {
+            pat: "(?P<foo>.*)(?P<bar>(a)b)(?P<foo>.*)a",
+            num: 4,
+            names: &["", "foo", "bar", "", "foo"],
+            indices: &[("", None), ("missing", None), ("foo", Some(1)), ("bar", Some(2))],
+        },
     ];
 
-    for &(pat, num, names, indices) in cases {
-        let re = Regex::new(pat).unwrap_or_else(|err| panic!("compile {pat:?}: {err}"));
-        assert_eq!(re.num_subexp(), num, "{pat:?}: num_subexp");
-        assert_eq!(re.subexp_names(), names, "{pat:?}: subexp_names");
-        for &(name, expected_idx) in indices {
-            assert_eq!(re.subexp_index(name), expected_idx, "{pat:?}: subexp_index({name:?})");
+    for case in cases {
+        let re = Regex::new(case.pat).unwrap_or_else(|err| panic!("compile {:?}: {err}", case.pat));
+        assert_eq!(re.num_subexp(), case.num, "{:?}: num_subexp", case.pat);
+        assert_eq!(re.subexp_names(), case.names, "{:?}: subexp_names", case.pat);
+        for &(name, expected_idx) in case.indices {
+            assert_eq!(
+                re.subexp_index(name),
+                expected_idx,
+                "{:?}: subexp_index({name:?})",
+                case.pat
+            );
         }
     }
 

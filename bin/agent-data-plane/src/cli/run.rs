@@ -1294,6 +1294,13 @@ mod tests {
                     ..Default::default()
                 },
                 logs::ProcessingRuleEntry {
+                    rule_type: "mask_sequences".into(),
+                    name: "duplicate_and_digit_names".into(),
+                    pattern: "(?P<1>a)(?P<x>hi)|(?P<x>bye)(b){0}".into(),
+                    replace_placeholder: "$x".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
                     rule_type: "multi_line".into(),
                     name: "multiline".into(),
                     pattern: r"\d{4}-\d{2}-\d{2}".into(),
@@ -1303,7 +1310,7 @@ mod tests {
         };
 
         let rules = validate_logs_processing_rules(&domain).expect("valid Go rules should pass");
-        assert_eq!(rules.len(), 8);
+        assert_eq!(rules.len(), 9);
         assert_eq!(logs_pipeline_input(&domain), LOGS_PROCESS);
     }
 
@@ -1323,7 +1330,8 @@ mod tests {
         for (rule_type, name, pattern) in [
             ("multi_line", "bad_multi", "("),
             ("multi_line", "rust_only_multi", r"(?x)a"),
-            ("exclude_at_match", "unsupported_zero", "(a){0}"),
+            ("exclude_at_match", "invalid_empty_quote_repeat", r"\Q\E*"),
+            ("exclude_at_match", "invalid_repeat_count", "a{1001}"),
             ("mask_sequences", "rust_only_unicode_flag", r"(?u)a"),
         ] {
             let domain = logs::Domain {

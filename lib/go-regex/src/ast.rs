@@ -17,11 +17,11 @@ use crate::Limits;
 /// Error reported by [`validate`] with a prepared-pattern byte span when applicable.
 pub(crate) enum ValidationError {
     /// Total AST node count exceeds `Limits::ast_nodes`.
-    AstNodeLimit,
+    AstNodes,
     /// Expression tree height exceeds `Limits::nesting`.
-    NestingLimit,
+    Nesting,
     /// A repetition count or nested repetition product exceeds Go's limit of 1000.
-    RepeatLimit(Range<usize>),
+    Repeat(Range<usize>),
 }
 
 /// Validates Go AST invariants and resource limits iteratively.
@@ -38,7 +38,7 @@ pub(crate) fn validate(ast: &Ast, limits: Limits) -> Result<(), ValidationError>
             nodes += count_class_nodes(&class.kind);
         }
         if nodes > limits.ast_nodes {
-            return Err(ValidationError::AstNodeLimit);
+            return Err(ValidationError::AstNodes);
         }
 
         let weight = if matches!(node, Ast::Group(group) if !group.is_capturing()) {
@@ -48,7 +48,7 @@ pub(crate) fn validate(ast: &Ast, limits: Limits) -> Result<(), ValidationError>
         };
         let next_depth = depth.saturating_add(weight);
         if next_depth > limits.nesting {
-            return Err(ValidationError::NestingLimit);
+            return Err(ValidationError::Nesting);
         }
 
         match node {
@@ -65,7 +65,7 @@ pub(crate) fn validate(ast: &Ast, limits: Limits) -> Result<(), ValidationError>
                     };
                     if count > 1000 || product > 1000 {
                         let span = rep.op.span;
-                        return Err(ValidationError::RepeatLimit(span.start.offset..span.end.offset));
+                        return Err(ValidationError::Repeat(span.start.offset..span.end.offset));
                     }
                 }
 

@@ -294,19 +294,19 @@ fn normalize_pattern(pattern: &str, limits: Limits) -> Result<Normalized, Error>
 
     if let Err(err) = ast::validate(&parsed_ast, limits) {
         return Err(match err {
-            ast::ValidationError::AstNodeLimit => error(
+            ast::ValidationError::AstNodes => error(
                 ErrorKind::ResourceLimit,
                 "AST node count exceeds limit",
                 0,
                 pattern.len(),
             ),
-            ast::ValidationError::NestingLimit => error(
+            ast::ValidationError::Nesting => error(
                 ErrorKind::ResourceLimit,
                 "expression nesting depth exceeds limit",
                 0,
                 pattern.len(),
             ),
-            ast::ValidationError::RepeatLimit(span) => {
+            ast::ValidationError::Repeat(span) => {
                 let mapped = lexer::map_prepared_span(pattern, limits, span);
                 error(
                     ErrorKind::InvalidSyntax,
