@@ -163,7 +163,10 @@ test-integration:
   stage: e2e
   needs: []
   retry: 2
-  timeout: 38m
+  # Tag pipelines build the slower `optimized-release` profile, which takes the amd64 job close to 30m. The
+  # script budget below leaves headroom for that build. The job timeout leaves time outside the script budget
+  # for `after_script` and the artifact upload.
+  timeout: 48m
   id_tokens:
     DD_STS_OIDC_TOKEN:
       aud: dd-sts
@@ -175,7 +178,7 @@ test-integration:
       - $PANORAMIC_LOG_DIR/
     when: always
   variables:
-    RUNNER_SCRIPT_TIMEOUT: 30m
+    RUNNER_SCRIPT_TIMEOUT: 40m
     RUNNER_AFTER_SCRIPT_TIMEOUT: 5m
     PANORAMIC_LOG_DIR: integration-logs/${CI_JOB_ID}
   before_script:
