@@ -93,18 +93,29 @@ procedure:
             # A string: both sides write the tag.
             - {service: probe-ottl-transform, name: ottl.str, meta: {probe.s: five, test_attr: test-val}}
             # A number. The collector sets an integer or a double, which it sends in `metrics`. ADP sets its text, and sends it
-            # in `meta`. The entries of the comparison pin that tag, and the entries of the baseline wait for a check of
-            # `metrics`: `probe.n` is 5 for `ottl.int`, and `probe.x` is 1.5 for `ottl.double`.
+            # in `meta`. Each side must hold the value where it sends it, and nothing at the other place.
             - {service: probe-ottl-transform, name: ottl.int}
-            - {side: comparison, service: probe-ottl-transform, name: ottl.int, meta: {probe.n: "5"}}
+            - {side: baseline, service: probe-ottl-transform, name: ottl.int, metrics: {probe.n: 5}, meta: {probe.n: {absent: true}}}
+            - {side: comparison, service: probe-ottl-transform, name: ottl.int, meta: {probe.n: "5"}, metrics: {probe.n: {absent: true}}}
             - {service: probe-ottl-transform, name: ottl.double}
-            - {side: comparison, service: probe-ottl-transform, name: ottl.double, meta: {probe.x: "1.5"}}
+            - {side: baseline, service: probe-ottl-transform, name: ottl.double, metrics: {probe.x: 1.5}, meta: {probe.x: {absent: true}}}
+            - {side: comparison, service: probe-ottl-transform, name: ottl.double, meta: {probe.x: "1.5"}, metrics: {probe.x: {absent: true}}}
             # The sampling priority. The collector sets it before the OTLP receiver decides the sampling of the trace, so the
             # receiver takes it as a decision of the user, with the decision maker `-4`. ADP sets a tag after its receiver has
             # decided, so the trace keeps the receiver's priority 1 and the decision maker `-9`.
             - {service: probe-ottl-transform, name: ottl.priority}
-            - {side: baseline, service: probe-ottl-transform, name: ottl.priority, priority: 2, meta: {_dd.p.dm: "-4"}}
-            - {side: comparison, service: probe-ottl-transform, name: ottl.priority, priority: 1, meta: {sampling.priority: "2", _dd.p.dm: "-9"}}
+            - side: baseline
+              service: probe-ottl-transform
+              name: ottl.priority
+              priority: 2
+              meta: {_dd.p.dm: "-4", sampling.priority: {absent: true}}
+              metrics: {_sampling_priority_v1: 2}
+            - side: comparison
+              service: probe-ottl-transform
+              name: ottl.priority
+              priority: 1
+              meta: {sampling.priority: "2", _dd.p.dm: "-9"}
+              metrics: {_sampling_priority_v1: {absent: true}}
             # The operation name. The collector names the span `ottl.renamed`. The resource is the name that the span came
             # with. ADP keeps the name, and sets a tag.
             - {service: probe-ottl-transform, resource: ottl.timing}
