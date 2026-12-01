@@ -233,12 +233,13 @@ impl TracesExpectations {
     }
 }
 
-/// A span that a side must hold, by its service, its operation name, its resource, its `meta` tags, its `metrics` and
-/// its chunk.
+/// A span that a side must hold, by its service, its operation name, its resource, its `meta` tags, its `metrics`, its
+/// chunk and its payloads.
 ///
 /// The service, the name and the resource select the spans of a side, and the other fields say what every selected
-/// span must hold: the `meta` tags and the `metrics` of the span, and the `priority`, the `dropped_trace` mark and the
-/// `chunk_tags` of the trace chunk that holds it. A side meets the entry when it selects at least one span and every
+/// span must hold: the `meta` tags and the `metrics` of the span, the `priority`, the `dropped_trace` mark and the
+/// `chunk_tags` of the trace chunk that holds it, and the `env` of the tracer payload and of the Agent payload that hold
+/// it. A side meets the entry when it selects at least one span and every
 /// selected span meets every one of them, so a second span that leaks what the first one scrubbed fails it. A failure
 /// names the fields that a selected span holds wrong, so a field that a side should have scrubbed shows its value.
 ///
@@ -256,6 +257,7 @@ pub struct ExpectedSpan {
     priority: Option<i32>,
     dropped_trace: Option<bool>,
     chunk_tags: BTreeMap<String, MetaExpectation>,
+    env: Option<String>,
     side: Option<Side>,
 }
 
@@ -275,7 +277,7 @@ impl TryFrom<ExpectedSpanFields> for AbsentSpan {
         if !fields.meta.is_empty() || !fields.metrics.is_empty() || fields.has_chunk_checks() || fields.side.is_some() {
             return Err(format!(
                 "an `absent` span of service '{}' takes a `name` and a `resource`, but no `meta`, no chunk check \
-                 (`priority`, `dropped_trace` or `chunk_tags`), no `metrics` and no `side`: a span that must not \
+                 (`priority`, `dropped_trace`, `chunk_tags` or `env`), no `metrics` and no `side`: a span that must not \
                  exist has no tags to check, and both sides must drop it",
                 fields.service
             ));
@@ -347,13 +349,15 @@ struct ExpectedSpanFields {
     #[serde(default)]
     chunk_tags: BTreeMap<String, MetaExpectation>,
     #[serde(default)]
+    env: Option<String>,
+    #[serde(default)]
     side: Option<Side>,
 }
 
 impl ExpectedSpanFields {
-    /// Returns whether the entry checks the trace chunk of the span.
+    /// Returns whether the entry checks the trace chunk or the payloads of the span.
     fn has_chunk_checks(&self) -> bool {
-        self.priority.is_some() || self.dropped_trace.is_some() || !self.chunk_tags.is_empty()
+        self.priority.is_some() || self.dropped_trace.is_some() || !self.chunk_tags.is_empty() || self.env.is_some()
     }
 }
 
@@ -378,6 +382,7 @@ impl TryFrom<ExpectedSpanFields> for ExpectedSpan {
             priority: fields.priority,
             dropped_trace: fields.dropped_trace,
             chunk_tags: fields.chunk_tags,
+            env: fields.env,
             side: fields.side,
         })
     }
@@ -421,6 +426,7 @@ impl ExpectedSpan {
             || self.priority.is_some()
             || self.dropped_trace.is_some()
             || !self.chunk_tags.is_empty()
+            || self.env.is_some()
     }
 
     /// Returns a line for each `meta` tag, each metric, and each field of the chunk, of `span` that the expectation
@@ -445,6 +451,16 @@ impl ExpectedSpan {
         mismatches.extend(tag_mismatches("chunk_tags", &self.chunk_tags, |key| {
             span.chunk_tag(key)
         }));
+        if let Some(expected) = &self.env {
+            for (payload, env) in [("tracer", span.tracer_env()), ("agent", span.agent_env())] {
+                if env != expected {
+                    mismatches.push(format!(
+                        "the `env` of the {} payload is `{}`, not `{}`",
+                        payload, env, expected
+                    ));
+                }
+            }
+        }
         mismatches
     }
 
@@ -456,7 +472,8 @@ impl ExpectedSpan {
     }
 
     /// Writes the expectation as `service=.., name=.., resource=.., meta.<key> .., metrics.<key> ..`, followed by the
-    /// chunk fields as `priority=..`, `dropped_trace=..` and `chunk_tags.<key> ..`, leaving out what it doesn't set.
+    /// chunk fields as `priority=..`, `dropped_trace=..` and `chunk_tags.<key> ..`, and `env=..`, leaving out what it
+    /// doesn't set.
     fn describe(&self) -> String {
         let mut parts = vec![format!("service={}", self.service)];
         if let Some(name) = &self.name {
@@ -479,6 +496,9 @@ impl ExpectedSpan {
         }
         for (key, expected) in &self.chunk_tags {
             parts.push(format!("chunk_tags.{} {}", key, expected.describe()));
+        }
+        if let Some(env) = &self.env {
+            parts.push(format!("env={}", env));
         }
         parts.join(", ")
     }

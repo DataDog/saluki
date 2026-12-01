@@ -1831,6 +1831,51 @@ mod tests {
         spans
     }
 
+    /// The fixture spans, with span `span_id` sent under `tracer_env` in its tracer payload and `agent_env` in its Agent
+    /// payload.
+    fn spans_in_env(span_id: u64, tracer_env: &str, agent_env: &str) -> Vec<Value> {
+        let mut spans = fixture_spans(false);
+        for span in spans.iter_mut().filter(|span| span["span_id"] == span_id) {
+            span["tracer_metadata"]["env"] = json!(tracer_env);
+            span["agent_metadata"]["env"] = json!(agent_env);
+        }
+        spans
+    }
+
+    #[tokio::test]
+    async fn a_span_must_have_the_env_on_both_of_its_payloads() {
+        let fields = direct("spans: [{service: db, name: db.query, env: staging}]");
+
+        let staging = tracing(spans_in_env(11, "staging", "staging"), &[]);
+        let report = compare(&fields, &staging, &staging).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        // Both sides leave the Agent payload without the env: the equality of the sides does not excuse it, and the
+        // failure names the payload.
+        let tracer_only = tracing(spans_in_env(11, "staging", "none"), &[]);
+        let report = compare(&fields, &tracer_only, &tracer_only).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        for side in ["baseline", "comparison"] {
+            assert!(
+                report.message.contains(&format!(
+                    "The {} holds no span that meets `spans[0]` (service=db, name=db.query, env=staging)",
+                    side
+                )),
+                "{}: {}",
+                side,
+                report.message
+            );
+        }
+        assert!(
+            report
+                .message
+                .contains("span 11 has the `env` of the agent payload is `none`, not `staging`"),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("of the tracer payload"), "{}", report.message);
+    }
+
     #[tokio::test]
     async fn a_chunk_that_each_side_holds_as_expected_passes() {
         let kept = tracing(spans_in_chunk(11, 2, true, json!({"_dd.p.dm": "-4"})), &[]);
