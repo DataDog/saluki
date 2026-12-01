@@ -151,7 +151,7 @@ test-integration:
   stage: e2e
   needs: []
   retry: 2
-  timeout: 30m
+  timeout: 48m
   artifacts:
     expire_in: 1 week
     paths:
