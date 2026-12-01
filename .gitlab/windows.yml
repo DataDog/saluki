@@ -1,8 +1,43 @@
+# The Windows runners use the shell executor, so a job reuses the build directory of the job before it. Each job runs
+# its build in a `docker run` container that bind-mounts that directory. When GitLab cancels a job or the job times out,
+# GitLab stops the job's shell but not the container. The container keeps running, and its processes keep files such as
+# `rustc.exe` and proc-macro DLLs open. The next job then cannot clean the directory, and its source fetch fails.
+#
+# To prevent this, each container that mounts the build directory gets the label `saluki-ci-dir`, set to the build
+# directory. Only one job uses a build directory at a time, so a running container with the label of the current build
+# directory is stale. The hook below removes these containers before the source fetch.
+.windows-remove-stale-containers-script: &windows-remove-stale-containers-script
+  - |
+    $ErrorActionPreference = "Continue"
+    $staleContainers = @(docker ps -q --filter "label=saluki-ci-dir=$env:CI_PROJECT_DIR")
+    foreach ($container in $staleContainers) {
+      Write-Host "Removing stale build container $container that mounts $env:CI_PROJECT_DIR"
+      docker rm -f $container
+      if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: could not remove container $container (exit $LASTEXITCODE)." }
+    }
+
+# Removes the build container of this job. Use it as the first after_script entry, so that a job that times out does not
+# leave its container running. GitLab ends after_script when an entry fails, so this entry only logs a failure.
+.windows-stop-build-container-script: &windows-stop-build-container-script
+  - |
+    $ErrorActionPreference = "Continue"
+    $buildContainer = @(docker ps -q --filter "name=^/?$env:WINDOWS_CI_CONTAINER$")
+    if ($buildContainer.Count -gt 0) {
+      Write-Host "Removing build container $env:WINDOWS_CI_CONTAINER, which is still running"
+      docker rm -f $env:WINDOWS_CI_CONTAINER
+      if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: could not remove container $env:WINDOWS_CI_CONTAINER (exit $LASTEXITCODE)." }
+    }
+
 .windows-amd64-test-job:
   tags: ["windows-v2:2025"]
   interruptible: true
+  hooks:
+    pre_get_sources_script:
+      - *windows-remove-stale-containers-script
   variables:
     ARCH: "x64"
+    # Name of the build container of this job. The after_script of the job removes the container by this name.
+    WINDOWS_CI_CONTAINER: "saluki-ci-${CI_JOB_ID}"
     # Use the Windows LTSC2022 build image pre-cached on the Windows runner image.
     # Pin to the same Windows LTSC2022 build image tag the datadog-agent CI pipeline uses
     # (CI_IMAGE_WIN_LTSC2022_X64 in DataDog/datadog-agent .gitlab-ci.yml). Bump in lockstep
@@ -47,6 +82,8 @@ unit-tests-windows-amd64:
     - *windows-build-image-pull-script
     - >
       docker run --rm
+      --name $env:WINDOWS_CI_CONTAINER
+      --label "saluki-ci-dir=$env:CI_PROJECT_DIR"
       -m 24576M
       --storage-opt "size=50GB"
       -v "$(Get-Location):c:\mnt"
@@ -69,6 +106,7 @@ unit-tests-windows-amd64:
       powershell.exe -NoProfile -NonInteractive -File c:\mnt\ci\tooling\windows-unit-tests.ps1
     - If ($lastExitCode -ne "0") { exit "$lastExitCode" }
   after_script:
+    - *windows-stop-build-container-script
     - powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ci\tooling\windows-upload-test-results.ps1 -JUnitPath target\nextest\ci\junit.xml
   artifacts:
     when: always
@@ -130,6 +168,8 @@ test-integration-windows-amd64:
       Write-Host "Using WINDOWS_ADP_BASE_IMAGE=$WindowsAdpBaseImage"
     - >
       docker run --rm
+      --name $env:WINDOWS_CI_CONTAINER
+      --label "saluki-ci-dir=$env:CI_PROJECT_DIR"
       -m 24576M
       --storage-opt "size=50GB"
       -v "$(Get-Location):c:\mnt"
@@ -154,13 +194,16 @@ test-integration-windows-amd64:
       powershell.exe -NoProfile -NonInteractive -File c:\mnt\ci\tooling\windows-integration-tests.ps1
     - If ($lastExitCode -ne "0") { exit "$lastExitCode" }
   after_script:
+    # Remove the build container first, so that the conversion below reads logs that no process still writes.
+    - *windows-stop-build-container-script
     # Convert after the script ends, so an attempt that timed out still has a report. The converter runs in the build
     # image, which has Python. Skip it when the image is missing, so the conversion never starts a cold pull.
     - |
       $ErrorActionPreference = "Continue"
       docker image inspect ${WINBUILDIMAGE} *> $null
       if ($LASTEXITCODE -eq 0) {
-        docker run --rm -v "$(Get-Location):c:\mnt" -w c:\mnt -e CI_JOB_STATUS -e PANORAMIC_LOG_DIR ${WINBUILDIMAGE} `
+        docker run --rm --label "saluki-ci-dir=$env:CI_PROJECT_DIR" `
+          -v "$(Get-Location):c:\mnt" -w c:\mnt -e CI_JOB_STATUS -e PANORAMIC_LOG_DIR ${WINBUILDIMAGE} `
           powershell.exe -NoProfile -NonInteractive -Command `
           'python ci\tooling\panoramic_junit.py $env:PANORAMIC_LOG_DIR integration --wait 60'
         # GitLab ends after_script when an entry fails, which would skip the upload.
@@ -218,6 +261,8 @@ test-integration-windows-amd64:
     - *windows-build-image-pull-script
     - >
       docker run --rm
+      --name $env:WINDOWS_CI_CONTAINER
+      --label "saluki-ci-dir=$env:CI_PROJECT_DIR"
       -m 24576M
       --storage-opt "size=50GB"
       -v "$(Get-Location):c:\mnt"
@@ -243,6 +288,8 @@ test-integration-windows-amd64:
       ${WINBUILDIMAGE}
       powershell.exe -NoProfile -NonInteractive -File c:\mnt\ci\tooling\windows-build-adp.ps1
     - If ($lastExitCode -ne "0") { exit "$lastExitCode" }
+  after_script:
+    - *windows-stop-build-container-script
   artifacts:
     paths:
       - ${ZIP_NAME}
