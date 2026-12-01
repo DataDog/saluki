@@ -43,6 +43,8 @@ MACOS_TEST_AGENT_DMG_DIR ?= /tmp/saluki-dda-dmg-cache
 MACOS_TEST_AGENT_INSTALL_DIR ?= /tmp/saluki-dda/datadog-agent
 
 # General build settings used for tooling, etc.
+# Set CARGO_TIMINGS=true to make the host builds that use this write cargo timing reports under target/cargo-timings/.
+CARGO_TIMINGS_ARG = $(if $(filter true,$(CARGO_TIMINGS)),--timings)
 export GO_BUILD_IMAGE ?= golang:1.23-bullseye
 export GO_APP_IMAGE ?= ubuntu:24.04
 # TODO: move this to test/output when everyone has it in their gitignore
@@ -321,7 +323,7 @@ ifeq ($(shell command -v cargo-binstall >/dev/null || echo not-found), not-found
 		tmpdir=$$(mktemp -d); \
 		trap 'rm -rf "$$tmpdir"' EXIT; \
 		echo "[*] Downloading $$url..."; \
-		curl -fsSL "$$url" -o "$$tmpdir/$$asset"; \
+		curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 15 "$$url" -o "$$tmpdir/$$asset"; \
 		case "$$ext" in \
 			zip) unzip -q "$$tmpdir/$$asset" -d "$$tmpdir" ;; \
 			tgz) tar -xzf "$$tmpdir/$$asset" -C "$$tmpdir" ;; \
@@ -663,7 +665,7 @@ test-correctness-case: ## Runs a single correctness test case by name (usage: ma
 build-panoramic: check-rust-build-tools
 build-panoramic: ## Builds the panoramic binary (ADP integration test runner)
 	@echo "[*] Building panoramic..."
-	@cargo build --profile release --package panoramic
+	@cargo build --profile release --package panoramic $(CARGO_TIMINGS_ARG)
 
 # The courier runs inside images panoramic does not control, so it links statically against musl. rust-lld ships with
 # the toolchain and needs no musl C toolchain on the host.
@@ -704,13 +706,16 @@ build-adp-host: ## Builds the agent-data-plane binary for the current host (Carg
 	@echo "[*] Building agent-data-plane ($(BUILD_PROFILE), host target)..."
 	@APP_GIT_HASH="$(ADP_APP_GIT_HASH)" \
 		APP_BUILD_TIME="$(APP_BUILD_TIME)" \
-		cargo $(ADP_CARGO_BUILD_SUBCMD) --profile $(BUILD_PROFILE) --bin agent-data-plane
+		cargo $(ADP_CARGO_BUILD_SUBCMD) --profile $(BUILD_PROFILE) --bin agent-data-plane $(CARGO_TIMINGS_ARG)
 
-.PHONY: build-correctness-tools-host
-build-correctness-tools-host: check-rust-build-tools
-build-correctness-tools-host: ## Builds datadog-intake and millstone for the current host, where the macOS integration cases run them
-	@echo "[*] Building datadog-intake and millstone (release, host target)..."
-	@cargo build --profile release --bin datadog-intake --bin millstone
+.PHONY: build-integration-harness-host
+build-integration-harness-host: check-rust-build-tools
+build-integration-harness-host: $(if $(filter true,$(CI)),cargo-install-cargo-auditable)
+build-integration-harness-host: ## Builds panoramic, datadog-intake and millstone for the current host, where the macOS integration cases run them
+	@echo "[*] Building panoramic, datadog-intake and millstone (release, host target)..."
+# One invocation with --bin resolves features across the workspace, as build-adp-host does. With the same cargo
+# subcommand as build-adp-host, the ADP build then reuses the crates that this build compiles.
+	@cargo $(ADP_CARGO_BUILD_SUBCMD) --profile release --bin panoramic --bin datadog-intake --bin millstone $(CARGO_TIMINGS_ARG)
 
 .PHONY: build-adp-aix
 build-adp-aix: BUILD_PROFILE ?= aix-optimized-release
@@ -787,7 +792,9 @@ provision-macos-test-env: ## Installs the macOS Datadog Agent named in .datadog-
 	@echo "[*] Agent binary: $(MACOS_TEST_AGENT_INSTALL_DIR)/bin/agent/agent"
 
 .PHONY: test-integration-macos-ci
-test-integration-macos-ci: build-panoramic build-adp-host build-correctness-tools-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
+# CI runs these prerequisites one per script line in .gitlab/e2e.yml, so that the log timestamps show the duration of
+# each, and it provisions in the background while the builds run. Keep the two lists the same.
+test-integration-macos-ci: build-integration-harness-host build-adp-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
 
 # Installs the Rust toolchain $(1) with the components $(2), unless rustup already has all of them. `rustup toolchain
 # install` downloads the channel manifest even when nothing is missing, so this check lets a machine or an image that
