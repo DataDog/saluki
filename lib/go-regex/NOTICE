@@ -3,6 +3,8 @@ src/regexp/syntax/parse.go for flat-class, escape, and repetition grammar, and
 src/regexp/regexp.go for replacement template expansion.
 src/properties.rs lists property identifiers from Go src/unicode/tables.go;
 no Unicode character ranges or folding tables are imported.
+Test vectors under tests/ (including tests/fixtures/re2-search.txt) are
+derived from Go's src/regexp/ and src/regexp/syntax/ test suites.
 
 Go source copyright (c) 2009 The Go Authors. All rights reserved.
 Redistribution and use in source and binary forms, with or without

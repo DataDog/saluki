@@ -12,6 +12,10 @@
 //!   contain invalid UTF-8 bytes decoded as `U+FFFD` is out of scope.
 //! - **Leftmost-first matching**: Matches Go's default Perl leftmost-first semantics (`regexp.Compile`). Go's POSIX
 //!   leftmost-longest mode (`regexp.CompilePOSIX` / `Regexp.Longest`) is out of scope.
+//! - **Default nesting limit**: `Limits::nesting` uses Go's expression-height metric (non-capturing groups add zero
+//!   height) and defaults to `250` to prevent stack overflows in `regex-automata`'s recursive Thompson NFA compiler
+//!   on 2 MiB stacks. Callers with larger stacks can raise `Limits::nesting` up to Go's `1000` via
+//!   `RegexBuilder::limits`.
 #![deny(warnings)]
 #![deny(missing_docs)]
 
@@ -37,7 +41,10 @@ pub struct Limits {
     pub emitted_bytes: usize,
     /// Maximum number of AST nodes allowed in the parsed pattern.
     pub ast_nodes: usize,
-    /// Maximum expression tree height, matching Go's `maxHeight` (default: 1000).
+    /// Maximum expression tree height (default: 250; non-capturing groups add zero height, matching Go).
+    ///
+    /// Go's `maxHeight` is `1000`, but `regex-automata`'s Thompson NFA compiler recurses on the call stack, so the
+    /// default stays at `250` for stack safety on 2 MiB threads. Callers with larger stacks can raise this to `1000`.
     pub nesting: u32,
     /// Maximum compiled NFA size in bytes passed to `regex::RegexBuilder::size_limit`.
     pub compiled_bytes: usize,
@@ -49,7 +56,7 @@ impl Default for Limits {
             input_bytes: 1 << 20,
             emitted_bytes: 8 << 20,
             ast_nodes: 1_000_000,
-            nesting: 1000,
+            nesting: 250,
             compiled_bytes: 10 << 20,
         }
     }
