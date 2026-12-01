@@ -44,8 +44,8 @@ procedure:
         telemetry: traces
         comparison: intake-adp
         baseline: intake-agent
-        # The fixture holds 37 traces and 48 spans. Its spans have 35 groups that both sides compute. The Agent computes
-        # two more, and ADP three more.
+        # The fixture holds 37 traces and 48 spans. Its spans have 36 groups that both sides compute. The Agent computes
+        # one more, and ADP one more.
         traces:
           min_traces: 37
           min_spans: 48
@@ -83,18 +83,12 @@ procedure:
             - {service: probe-stats-measured, name: otlpprobe.tstat.measured_resource}
             - {service: probe-stats-client, name: otlpprobe.tstat.client_computed}
             - {service: probe-stats-client, name: otlpprobe.tstat.client_computed_child}
-          # The Agent computes 37 of the groups, and ADP 38.
+          # Each side computes 37 of the groups.
           min_stats_groups: 37
           # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference of a probe, so
           # that each side's part of a difference goes stale on its own. An entry for a group names the field of the
           # group that differs.
           known_differences:
-            - gap: gap/otlp-stats-computed-resource
-              issue: 3412
-              paths: [stats.groups]
-              kinds: [extra]
-              when: {name: [otlpprobe.tstat.client_computed, otlpprobe.tstat.client_computed_child]}
-              reason: The Agent computes no stats for a resource with `_dd.stats_computed`. ADP computes them.
             - gap: gap/otlp-measured-top-level-attributes
               issue: 3413
               paths: [stats.groups, span.metrics._dd.measured]
@@ -125,12 +119,6 @@ procedure:
               kinds: [extra]
               when: {name: [otlpprobe.tstat.measured_resource_root, otlpprobe.tstat.measured_resource]}
               reason: ADP writes an integer `_dd.measured` of a resource as a string tag. The Agent does not.
-            - gap: gap/otlp-measured-top-level-attributes
-              issue: 3413
-              paths: [stats.groups, span.metrics._top_level]
-              kinds: [missing]
-              when: {name: [otlpprobe.tstat.top_level_attribute]}
-              reason: The Agent marks a span with `_dd.top_level` top-level, and computes its stats. ADP does not.
             - gap: gap/otlp-self-parent
               issue: 3414
               paths: [stats.groups]
