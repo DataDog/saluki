@@ -50,8 +50,8 @@ impl OtlpLogsPayload {
     ///
     /// # Errors
     ///
-    /// If the payload isn't valid base64 or doesn't decode as an `ExportLogsServiceRequest`, or if an entry of
-    /// `resource_attributes` names a fixture that no resource holds, an error is returned.
+    /// If the payload isn't valid base64, or doesn't decode as an `ExportLogsServiceRequest`, an error is returned. An
+    /// error is also returned if an entry of `resource_attributes` names a fixture that no resource holds.
     pub fn build(&self) -> Result<Bytes, GenericError> {
         let encoded = base64::engine::general_purpose::STANDARD
             .decode(self.static_base64.trim())
