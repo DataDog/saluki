@@ -1,11 +1,10 @@
 # OTLP logs correctness test configuration, shared by the core Agent and Agent Data Plane.
-# Using a fixed hostname is both required to avoid errors, and also will ensure consistent tags.
+# A fixed hostname prevents errors and keeps the tags of both sides the same.
 hostname: "correctness-testing"
 
 # Dummy API key.
 api_key: dummy-api-key-correctness-testing
 
-# We have to specifically configure the health port to use.
 health_port: 5555
 
 # The Agent only builds its OTLP logs pipeline when both the logs agent and OTLP logs are enabled. Set both
