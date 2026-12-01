@@ -1039,7 +1039,8 @@ pub fn enrichment_fixture() -> Vec<u8> {
 ///
 /// The sender's own pod and container exist only when the case runs, so the case sets the attributes that name them.
 /// The resources here hold only the other attributes. Each resource exercises how the infra attributes processor
-/// places the tags of a real container or pod, and which unified service tag attributes the resource has.
+/// places the tags of a real container or pod. The resources differ in the unified service tag attributes that they
+/// have.
 pub fn k8s_origin_fixture() -> Vec<u8> {
     let cases: Vec<(&str, Vec<KeyValue>)> = vec![
         // gap/infra-attributes: the container's tags, including `service`, `env` and `version` from its environment,
