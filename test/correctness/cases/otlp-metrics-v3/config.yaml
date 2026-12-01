@@ -49,7 +49,8 @@ procedure:
         baseline: intake-agent
         # The fixture has six series and three sketches. The rate is a delta sum that asks for a rate, and the
         # non-monotonic sum is a gauge. The mapped series and the mapped sketch have the tags of the attribute mappings:
-        # ADP and the Agent write them in the same way in the V3 encoding.
+        # ADP and the Agent write them in the same way in the V3 encoding. Both also have the data point attribute
+        # `device`. Each side moves the `device` tag of the series to a resource, and keeps it on the sketch.
         metrics:
           min_series: 9
           series:
@@ -63,12 +64,15 @@ procedure:
             - name: otlpprobe.v3.series.mapped
               metric_type: gauge
               value: 1
+              tags_match: exact
               tags: ["host:v3-host", "service:otlp-test", "env:production", "container_id:v3-container",
-                     "kube_namespace:v3-ns"]
+                     "kube_namespace:v3-ns", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
             - name: otlpprobe.v3.sketch.mapped
               metric_type: sketch
+              tags_match: exact
               tags: ["host:v3-host", "service:otlp-test", "env:production", "container_id:v3-container",
-                     "kube_namespace:v3-ns"]
+                     "kube_namespace:v3-ns", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
+                     "device:eth0"]
       - step: intake_from
         on: intake-adp
         telemetry: metrics

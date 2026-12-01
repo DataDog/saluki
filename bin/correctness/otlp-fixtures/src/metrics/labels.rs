@@ -592,17 +592,19 @@ fn mapped_resource() -> Option<Resource> {
 /// and the delta histogram `otlpprobe.v3.sketch.mapped`. Both have the tags `host:v3-host`, `service:otlp-test`,
 /// `env:production`, `container_id:v3-container` and `kube_namespace:v3-ns`, which both receivers write in the V3
 /// encoding as in the V2 one.
+///
+/// The point of each probe has the attribute `device` of `eth0`, which gives the tag `device:eth0`. In the V3 encoding,
+/// both receivers move the tag of a series to a `device` resource, which the comparison does not read, so the series
+/// has no `device` tag. The sketch keeps `device:eth0` as a tag.
 pub fn v3_mapped_probes() -> ResourceMetrics {
+    let device = || vec![kv("device", string("eth0"))];
+
     ResourceMetrics {
         resource: mapped_resource(),
         scope_metrics: vec![ScopeMetrics {
             metrics: vec![
-                gauge("otlpprobe.v3.series.mapped", vec![point(NOV_2023_NANOS, 1.0, vec![])]),
-                delta_histogram(
-                    "otlpprobe.v3.sketch.mapped",
-                    NOV_2023_NANOS,
-                    NOV_2023_NANOS + 10 * ONE_SECOND_NANOS,
-                ),
+                gauge("otlpprobe.v3.series.mapped", vec![point(NOV_2023_NANOS, 1.0, device())]),
+                attributed_histogram("otlpprobe.v3.sketch.mapped", device()),
             ],
             ..Default::default()
         }],
