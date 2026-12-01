@@ -197,6 +197,26 @@ fn main() -> ExitCode {
             traces::stats_fixture,
         ),
         (
+            "test/integration/cases/otlp-metrics-edge-cases/millstone-collision-adp.yaml",
+            metrics::edge_cases::collision_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-metrics-edge-cases/millstone-malformed-adp.yaml",
+            metrics::edge_cases::malformed_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-metrics-edge-cases/millstone-control-adp.yaml",
+            metrics::edge_cases::control_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-metrics-edge-cases/millstone-raw-adp-raw.yaml",
+            metrics::edge_cases::raw_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-metrics-edge-cases/millstone-control-adp-raw.yaml",
+            metrics::edge_cases::control_fixture,
+        ),
+        (
             "test/integration/cases/otlp-routing-mixed-grpc/millstone-metrics-grpc.yaml",
             || routing::metrics_fixture("mixed-grpc", "grpc"),
         ),
@@ -283,6 +303,22 @@ fn main() -> ExitCode {
         (
             "test/integration/cases/otlp-traces-endpoints-mrf/millstone-traces-agent.yaml",
             || routing::traces_fixture("endpoints-mrf-agent", "http", 9),
+        ),
+        (
+            "test/integration/cases/otlp-traces-hazards/millstone-sql-adp.yaml",
+            traces::sql_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-traces-hazards/millstone-sql-agent.yaml",
+            traces::sql_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-traces-hazards/millstone-control-adp.yaml",
+            traces::control_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-traces-hazards/millstone-control-agent.yaml",
+            traces::control_fixture,
         ),
     ];
 
