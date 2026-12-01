@@ -51,10 +51,9 @@ fn captured_process_id_from_replay(process_id: u32) -> Option<u32> {
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct OriginEnrichmentConfiguration {
-    /// Whether or not to enable origin detection.
-    ///
-    /// If disabled, no origin tags will be added to events even if the origin information is detected.
-    pub enabled: bool,
+    /// Whether or not to enable UDS origin detection: the container of the process that sent a UDS packet, found from
+    /// the socket credentials, is an origin.
+    pub origin_detection_uds: bool,
 
     /// Whether or not a client-provided entity ID should take precedence over automatically detected origin metadata.
     ///
@@ -92,11 +91,11 @@ pub struct OriginEnrichmentConfiguration {
 
 #[cfg(test)]
 impl OriginEnrichmentConfiguration {
-    /// Creates a fixture configuration with origin detection disabled, for tests that exercise enrichment behavior
+    /// Creates a fixture configuration with UDS origin detection disabled, for tests that exercise enrichment behavior
     /// rather than configuration.
     pub(super) fn for_test() -> Self {
         Self {
-            enabled: false,
+            origin_detection_uds: false,
             entity_id_precedence: false,
             tag_cardinality: OriginTagCardinality::Low,
             origin_detection_unified: false,
@@ -130,10 +129,6 @@ impl DogStatsDOriginTagResolver {
     ) -> SharedTagSet {
         let mut collected_tags = SharedTagSet::default();
 
-        if !self.config.enabled {
-            return collected_tags;
-        }
-
         // Examine the various possible entity ID values, and based on their state, use one or more of them to grab any
         // enriched tags attached to the entities. We evalulate a number of possible entity IDs:
         //
@@ -142,7 +137,10 @@ impl DogStatsDOriginTagResolver {
         // - Local Data-based pod UID (extracted from `dd.internal.entity_id` tag)
         // - External Data-based container ID (derived from pod UID and container name in External Data)
         // - External Data-based pod UID (raw pod UID from External Data)
-        let maybe_process_entity_id = process_entity_id;
+        //
+        // A traffic capture records the sender's process ID even with UDS origin detection disabled, so the process
+        // entity is used only when UDS origin detection is enabled.
+        let maybe_process_entity_id = process_entity_id.filter(|_| self.config.origin_detection_uds);
         let maybe_local_container_id = origin.local_data();
         let maybe_local_pod_uid = origin.pod_uid();
         let maybe_external_container_id = origin.resolved_external_data().map(|red| red.container_entity_id());
@@ -392,13 +390,13 @@ mod tests {
         DogStatsDOriginTagResolver::new(config, Arc::new(workload_provider), CapturedTaggerHandle::new())
     }
 
-    /// Builds a resolver with origin detection enabled at `tag_cardinality`.
+    /// Builds a resolver with UDS origin detection enabled at `tag_cardinality`.
     fn enabled_resolver(
         tag_cardinality: OriginTagCardinality, workload_provider: TestWorkloadProvider,
         captured_tagger: CapturedTaggerHandle,
     ) -> DogStatsDOriginTagResolver {
         let config = OriginEnrichmentConfiguration {
-            enabled: true,
+            origin_detection_uds: true,
             tag_cardinality,
             ..OriginEnrichmentConfiguration::for_test()
         };
@@ -578,7 +576,7 @@ mod tests {
 
         for (entity_id_precedence, resolved_origin, expected_tags) in cases {
             let tag_resolver_config = OriginEnrichmentConfiguration {
-                enabled: true,
+                origin_detection_uds: true,
                 entity_id_precedence,
                 tag_cardinality: OriginTagCardinality::High,
                 origin_detection_unified: false,
@@ -609,7 +607,7 @@ mod tests {
         let ext_data_invalid = ResolvedExternalData::new(EID_EXTERNAL_POD.clone(), EID_EXTERNAL_CID_INVALID.clone());
 
         let tag_resolver_config = OriginEnrichmentConfiguration {
-            enabled: true,
+            origin_detection_uds: true,
             entity_id_precedence: false,
             tag_cardinality: OriginTagCardinality::High,
             origin_detection_unified: true,
@@ -679,17 +677,54 @@ mod tests {
     }
 
     #[test]
-    fn origin_detection_disabled() {
-        // When origin detection is disabled, no tags should be resolved even if we do have mapped tags for the given
-        // resolved origin.
-        let tag_resolver_config = OriginEnrichmentConfiguration::for_test();
-        assert!(!tag_resolver_config.enabled);
+    fn origin_detection_disabled_ignores_only_the_process_origin() {
+        // With UDS origin detection disabled, the Agent does not use the sender's process as an origin, and still uses
+        // the origin fields that the client sends.
+        for unified in [false, true] {
+            // The client's origin fields are parsed only with client origin detection on.
+            let tag_resolver_config = OriginEnrichmentConfiguration {
+                origin_detection_unified: unified,
+                origin_detection_client: true,
+                ..OriginEnrichmentConfiguration::for_test()
+            };
+            assert!(!tag_resolver_config.origin_detection_uds);
+            let origin_tags_resolver = build_tags_resolver_with_default_tags(tag_resolver_config);
 
-        let origin_tags_resolver = build_tags_resolver_with_default_tags(tag_resolver_config);
+            let process_only = origin(Some(&EID_PID), None, None, None);
+            let actual_tags = origin_tags_resolver.collect_origin_tags(&process_only);
+            assert!(actual_tags.is_empty(), "unified={unified}: {actual_tags:?}");
 
-        let resolved_origin = origin(Some(&EID_PID), None, None, None);
-        let actual_tags = origin_tags_resolver.collect_origin_tags(&resolved_origin);
-        assert!(actual_tags.is_empty());
+            for (resolved_origin, expected_tags) in [
+                (
+                    origin(Some(&EID_PID), Some(&EID_LOCAL_CID), None, None),
+                    tags_for_entity(&EID_LOCAL_CID),
+                ),
+                (
+                    origin(Some(&EID_PID), None, Some(&EID_LOCAL_POD), None),
+                    tags_for_entity(&EID_LOCAL_POD),
+                ),
+            ] {
+                let actual_tags = origin_tags_resolver.collect_origin_tags(&resolved_origin);
+                assert_eq!(
+                    actual_tags, expected_tags,
+                    "unified={unified}: failed to resolve the expected tags for origin {:?}",
+                    resolved_origin
+                );
+            }
+        }
+
+        // Only the unified scheme uses External Data.
+        let unified_resolver = build_tags_resolver_with_default_tags(OriginEnrichmentConfiguration {
+            origin_detection_unified: true,
+            origin_detection_client: true,
+            ..OriginEnrichmentConfiguration::for_test()
+        });
+        let ext_data = ResolvedExternalData::new(EID_EXTERNAL_POD.clone(), EID_EXTERNAL_CID_VALID.clone());
+        let external_only = origin(Some(&EID_PID), None, None, Some(&ext_data));
+        assert_eq!(
+            unified_resolver.collect_origin_tags(&external_only),
+            tags_for_entity(&EID_EXTERNAL_CID_VALID)
+        );
     }
 
     #[test]

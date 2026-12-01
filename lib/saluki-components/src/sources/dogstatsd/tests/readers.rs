@@ -183,7 +183,7 @@ async fn uds_datagram_reader_pins_origin_before_decode() {
     workload_provider.add_entity(original_entity, &["container:original"]);
     workload_provider.add_entity(reused_entity, &["container:reused"]);
     let origin_config = OriginEnrichmentConfiguration {
-        enabled: true,
+        origin_detection_uds: true,
         ..OriginEnrichmentConfiguration::for_test()
     };
     let origin_resolver =
