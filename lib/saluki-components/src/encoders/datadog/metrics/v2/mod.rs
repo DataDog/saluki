@@ -29,9 +29,6 @@ use crate::common::datadog::{
 pub(super) const SERIES_V2_COMPRESSED_SIZE_LIMIT: usize = 512_000; // 500 KiB
 pub(super) const SERIES_V2_UNCOMPRESSED_SIZE_LIMIT: usize = 5_242_880; // 5 MiB
 
-#[cfg(test)]
-mod legacy;
-
 /// Creates a V2 request builder for the given endpoint.
 ///
 /// # Errors
