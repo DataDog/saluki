@@ -558,6 +558,9 @@ Set `count` to the number of logs that the fixture sends, so that the step waits
 picked log, and a copy of a record counts as a log. So give `select` one record, such as a `fixture_id` that only one
 record has, and set `count` to the number of copies that the sender sends.
 
+The step checks each dump of the intake on its own, and passes on the first dump that meets it. It does not see a log
+that arrives after that dump. Run it after the sender finishes, so that no more logs of the fixture can arrive.
+
 ```yaml
 - step: intake_has_log
   on: intake-adp
