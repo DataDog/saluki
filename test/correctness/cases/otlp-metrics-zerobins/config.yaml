@@ -5,8 +5,7 @@ description: >-
   of zero and populated bins for each of them. ADP drops that distribution and keeps the `.count` and `.sum` series of
   the point. Valid points keep their sketch on both sides, and an empty histogram that follows a valid one adds none.
   Each side is asserted against the numbers of the fixture, on its own intake. The case has no `compare` step, because
-  the two sides differ on purpose, and the mock intake writes the non-finite average of the Agent's sketches as `null`.
-  A valid histogram goes to each side after the other requests.
+  the two sides differ on purpose. A valid histogram goes to each side after the other requests.
 timeout: 8m
 subject_os: [linux]
 
@@ -74,10 +73,10 @@ procedure:
   # Each side delivers what the fixture produces on its own intake, and the counts are exact. The sketch of the control
   # reaches each intake in this entry, so a side that is dead or stuck fails here and not in the absences below. A step
   # that reads sketches selects the sketch of a probe by its name, and does not count the `.count` and `.sum` series
-  # that share its prefix. It never reads the summary of a sketch, which is `null` when the Agent sends a non-finite
-  # average. The aggregation series of a dropped distribution show that ADP translated its point. The step that reads the
-  # sketches of `empty.delta` watches for the whole settle, so a second sketch fails it. The aggregation series of the
-  # valid point and of the empty point of `empty.delta` add up to the valid point's.
+  # that share its prefix. It does not look at the summary of a sketch, whose average is NaN when the Agent sends a
+  # count of zero. The aggregation series of a dropped distribution show that ADP translated its point. The step that
+  # reads the sketches of `empty.delta` watches for the whole settle, so a second sketch fails it. The aggregation
+  # series of the valid point and of the empty point of `empty.delta` add up to the valid point's.
   - parallel:
       # ADP delivers the sketches of the valid points, and the aggregation series of every probe.
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.zerobins.valid.delta"}, points: sketch, sender: adp, path: /api/beta/sketches, count: 1, timeout: 2m}
