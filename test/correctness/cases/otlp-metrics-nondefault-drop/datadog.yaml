@@ -1,0 +1,20 @@
+# OTLP correctness test configuration: a receiver that drops the first value of a cumulative monotonic sum, and host
+# tags that it adds to every metric for a while after the Agent starts.
+hostname: "correctness-testing"
+api_key: dummy-api-key-correctness-testing
+health_port: 5555
+
+# The Agent and ADP add these tags to every metric, OTLP metrics included, during `expected_tags_duration`. The case
+# sets no `env`, cluster name or provider, so the tags are the same on both sides.
+expected_tags_duration: 15m
+tags:
+  - otlpprobe_team:053
+
+otlp_config:
+  metrics:
+    sums:
+      initial_cumulative_monotonic_value: drop
+  receiver:
+    protocols:
+      grpc:
+        endpoint: "0.0.0.0:{{ self.endpoints.agent_otlp_grpc.port }}"
