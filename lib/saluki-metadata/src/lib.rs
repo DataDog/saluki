@@ -2,10 +2,9 @@ use std::sync::OnceLock;
 
 use serde::{Serialize, Serializer};
 
-#[allow(dead_code)]
-mod details {
-    include!(concat!(env!("OUT_DIR"), "/details.rs"));
-}
+const UNKNOWN_GIT_HASH: &str = "unknown";
+const UNKNOWN_BUILD_TIME: &str = "0000-00-00 00:00:00";
+const TARGET_ARCH: &str = env!("SALUKI_METADATA_TARGET_ARCH");
 
 static APP_DETAILS: OnceLock<AppDetails> = OnceLock::new();
 
@@ -19,7 +18,8 @@ static UNREGISTERED_APP_DETAILS: AppDetails =
 /// fall under the general umbrella of "build metadata."
 ///
 /// If the application hasn't registered its details through [`set_app_details`], the name and version fields report
-/// `"unknown"` and `0.0.0` respectively. Build metadata is always populated, since it's captured at compile time.
+/// `"unknown"` and `0.0.0` respectively. The build metadata reports the defaults that [`AppDetails`] lists, except the
+/// target architecture, which this crate always knows.
 pub fn get_app_details() -> &'static AppDetails {
     APP_DETAILS.get().unwrap_or(&UNREGISTERED_APP_DETAILS)
 }
@@ -41,9 +41,13 @@ pub fn set_app_details(details: AppDetails) {
 
 /// Declares the details for the application being compiled.
 ///
-/// The caller supplies the three names that identify the application. Everything else is filled in automatically: the
-/// version comes from the calling crate's Cargo manifest, and the build metadata from `saluki-metadata`'s own build
-/// script.
+/// The caller supplies the three names that identify the application, as constant expressions. The macro fills in the
+/// rest in the calling crate: the version from its Cargo manifest, and the build metadata from the environment
+/// variables that [`AppDetails`] lists. When one of these variables changes, Cargo rebuilds only the calling crate.
+///
+/// When `APP_DEV_BUILD` is `false`, the calling crate fails to compile if `APP_GIT_HASH` or `APP_BUILD_TIME` is unset or
+/// holds a placeholder. This keeps a release binary from shipping placeholder metadata. The check also fails `cargo
+/// check`.
 ///
 /// # Examples
 ///
@@ -59,8 +63,9 @@ pub fn set_app_details(details: AppDetails) {
 /// <!-- vale on -->
 #[macro_export]
 macro_rules! declare_app_details {
-    (full_name = $full_name:expr, short_name = $short_name:expr, identifier = $identifier:expr $(,)?) => {
-        $crate::AppDetails::new(
+    (full_name = $full_name:expr, short_name = $short_name:expr, identifier = $identifier:expr $(,)?) => {{
+        // `cargo check` evaluates a `const` item, but not an inline `const` block in a function body.
+        const __DECLARED_APP_DETAILS: $crate::AppDetails = $crate::AppDetails::new(
             $full_name,
             $short_name,
             $identifier,
@@ -71,6 +76,27 @@ macro_rules! declare_app_details {
                 $crate::const_parse_u32(env!("CARGO_PKG_VERSION_PATCH")),
             ),
         )
+        .with_build_metadata(
+            option_env!("APP_GIT_HASH"),
+            option_env!("APP_BUILD_TIME"),
+            option_env!("APP_DEV_BUILD"),
+        );
+        __DECLARED_APP_DETAILS
+    }};
+}
+
+/// Panics with a message that names the build metadata variables that hold placeholders.
+///
+/// A `const` panic can't join strings, so each set of names gets its own message.
+macro_rules! release_build_placeholder_panic {
+    ($names:literal) => {
+        panic!(concat!(
+            "APP_DEV_BUILD is 'false', marking this a release build, but the following build metadata environment \
+             variables are unset or still hold their placeholder defaults: ",
+            $names,
+            ". Set them in whichever build entry point is being used, or set APP_DEV_BUILD=true if this isn't actually \
+             a release build."
+        ))
     };
 }
 
@@ -86,6 +112,13 @@ pub const fn const_parse_u32(s: &str) -> u32 {
     }
 }
 
+const fn non_empty_or(value: Option<&'static str>, default: &'static str) -> &'static str {
+    match value {
+        Some(value) if !value.is_empty() => value,
+        _ => default,
+    }
+}
+
 /// Application details.
 ///
 /// # Configuration
@@ -94,16 +127,18 @@ pub const fn const_parse_u32(s: &str) -> u32 {
 /// [`declare_app_details!`] and registered with [`set_app_details`]. The version comes from that binary's Cargo
 /// manifest.
 ///
-/// The remaining fields describe the build rather than the application, so they're captured at compile time from the
-/// following environment variables:
+/// The remaining fields describe the build rather than the application. [`declare_app_details!`] captures them when
+/// the calling crate compiles, from the following environment variables:
 ///
 /// - `APP_GIT_HASH`: Git hash of the application. If this isn't set, the default value is `"unknown"`.
 /// - `APP_BUILD_TIME`: Build time of the application. If this isn't set, the default value is `"0000-00-00 00:00:00"`.
 /// - `APP_DEV_BUILD`: Whether the application is a development build. If this isn't set, the default value is `true`.
-/// - `TARGET`: Target architecture of the application. If this isn't set, the default value is `"unknown-arch"`.
 ///
-/// Environment variables prefixed with `APP_` are expected to be set by the build script/tooling, while others are
-/// provided automatically by Cargo.
+/// The build tooling sets these variables. An empty value counts as unset. Details from [`AppDetails::new`] and the
+/// details of an unregistered application report the default values.
+///
+/// The target architecture comes from the `TARGET` environment variable that Cargo gives to the build script of this
+/// crate. If this isn't set, the default value is `"unknown-arch"`.
 #[derive(Serialize)]
 pub struct AppDetails {
     full_name: &'static str,
@@ -119,8 +154,8 @@ pub struct AppDetails {
 impl AppDetails {
     /// Creates a new `AppDetails` from the given application identity.
     ///
-    /// Build metadata is filled in from the values captured at compile time, so callers can't get it wrong. Prefer
-    /// [`declare_app_details!`], which also derives the version from the calling crate's Cargo manifest.
+    /// The Git hash, the build time, and the development build flag report their default values. Prefer
+    /// [`declare_app_details!`], which captures them, and the version, in the calling crate.
     pub const fn new(
         full_name: &'static str, short_name: &'static str, identifier: &'static str, version: Version,
     ) -> Self {
@@ -129,10 +164,49 @@ impl AppDetails {
             short_name,
             identifier,
             version,
-            git_hash: details::DETECTED_GIT_HASH,
-            build_time: details::DETECTED_APP_BUILD_TIME,
-            dev_build: details::DETECTED_APP_DEV_BUILD,
-            target_arch: details::DETECTED_TARGET_ARCH,
+            git_hash: UNKNOWN_GIT_HASH,
+            build_time: UNKNOWN_BUILD_TIME,
+            dev_build: true,
+            target_arch: TARGET_ARCH,
+        }
+    }
+
+    /// Sets the build metadata from the raw values of the `APP_*` build environment variables.
+    ///
+    /// [`declare_app_details!`] calls this with `option_env!` values from the calling crate. A value that is `None` or
+    /// empty gives the default value. Only `"false"`, in any letter case, marks a release build.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `dev_build` marks a release build and the Git hash or the build time holds a placeholder. In a `const`
+    /// item, the panic fails the build.
+    #[doc(hidden)]
+    pub const fn with_build_metadata(
+        self, git_hash: Option<&'static str>, build_time: Option<&'static str>, dev_build: Option<&'static str>,
+    ) -> Self {
+        let git_hash = non_empty_or(git_hash, UNKNOWN_GIT_HASH);
+        let build_time = non_empty_or(build_time, UNKNOWN_BUILD_TIME);
+        let dev_build = match dev_build {
+            Some(value) => !value.as_bytes().eq_ignore_ascii_case(b"false"),
+            None => true,
+        };
+
+        if !dev_build {
+            let placeholder_git_hash = matches!(git_hash.as_bytes(), b"unknown" | b"not-in-git");
+            let placeholder_build_time = matches!(build_time.as_bytes().first_chunk::<10>(), Some(b"0000-00-00"));
+            match (placeholder_git_hash, placeholder_build_time) {
+                (true, true) => release_build_placeholder_panic!("APP_GIT_HASH, APP_BUILD_TIME"),
+                (true, false) => release_build_placeholder_panic!("APP_GIT_HASH"),
+                (false, true) => release_build_placeholder_panic!("APP_BUILD_TIME"),
+                (false, false) => {}
+            }
+        }
+
+        Self {
+            git_hash,
+            build_time,
+            dev_build,
+            ..self
         }
     }
 
@@ -166,7 +240,8 @@ impl AppDetails {
 
     /// Returns the Git hash used to build the application.
     ///
-    /// If the Git hash couldn't be detected, this will return `"unknown"`.
+    /// Returns `"unknown"` if `APP_GIT_HASH` was unset at build time, or if the details don't come from
+    /// [`declare_app_details!`].
     pub fn git_hash(&self) -> &'static str {
         self.git_hash
     }
@@ -180,7 +255,8 @@ impl AppDetails {
 
     /// Returns the build time of the application.
     ///
-    /// If the build time couldn't be detected, this will return `"0000-00-00 00:00:00"`.
+    /// Returns `"0000-00-00 00:00:00"` if `APP_BUILD_TIME` was unset at build time, or if the details don't come from
+    /// [`declare_app_details!`].
     pub fn build_time(&self) -> &'static str {
         self.build_time
     }
@@ -190,7 +266,8 @@ impl AppDetails {
     /// Development builds generally encompass all local builds, and any CI builds which aren't related to versioned
     /// artifacts intended for public release.
     ///
-    /// If the development build flag couldn't be detected, this will return `true`.
+    /// Returns `false` only if the details come from [`declare_app_details!`] and `APP_DEV_BUILD` was `false` at build
+    /// time.
     pub fn is_dev_build(&self) -> bool {
         self.dev_build
     }
@@ -263,5 +340,76 @@ impl Serialize for Version {
     {
         // Redirect serialization entirely to the 'raw' string slice
         serializer.serialize_str(self.raw)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REAL_GIT_HASH: Option<&str> = Some("abc1234");
+    const REAL_BUILD_TIME: Option<&str> = Some("2026-12-01T00:00:00Z");
+
+    fn details() -> AppDetails {
+        AppDetails::new("Test Application", "test", "ta", Version::new("1.2.3", 1, 2, 3))
+    }
+
+    #[test]
+    fn new_reports_default_build_metadata() {
+        let details = details();
+        assert_eq!(details.git_hash(), "unknown");
+        assert_eq!(details.build_time(), "0000-00-00 00:00:00");
+        assert!(details.is_dev_build());
+        assert_eq!(details.target_arch(), env!("SALUKI_METADATA_TARGET_ARCH"));
+    }
+
+    #[test]
+    fn unset_or_empty_build_metadata_gives_defaults() {
+        for value in [None, Some("")] {
+            let details = details().with_build_metadata(value, value, value);
+            assert_eq!(details.git_hash(), "unknown");
+            assert_eq!(details.build_time(), "0000-00-00 00:00:00");
+            assert!(details.is_dev_build());
+        }
+    }
+
+    #[test]
+    fn build_metadata_comes_from_the_given_values() {
+        let details = details().with_build_metadata(REAL_GIT_HASH, REAL_BUILD_TIME, Some("true"));
+        assert_eq!(details.git_hash(), "abc1234");
+        assert_eq!(details.build_time(), "2026-12-01T00:00:00Z");
+        assert!(details.is_dev_build());
+    }
+
+    #[test]
+    fn only_false_marks_a_release_build() {
+        for (value, dev_build) in [
+            ("false", false),
+            ("FALSE", false),
+            ("False", false),
+            ("true", true),
+            ("0", true),
+        ] {
+            let details = details().with_build_metadata(REAL_GIT_HASH, REAL_BUILD_TIME, Some(value));
+            assert_eq!(details.is_dev_build(), dev_build, "APP_DEV_BUILD={value}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "placeholder defaults: APP_GIT_HASH, APP_BUILD_TIME.")]
+    fn release_build_rejects_unset_metadata() {
+        details().with_build_metadata(None, None, Some("false"));
+    }
+
+    #[test]
+    #[should_panic(expected = "placeholder defaults: APP_GIT_HASH.")]
+    fn release_build_rejects_a_git_hash_from_outside_git() {
+        details().with_build_metadata(Some("not-in-git"), REAL_BUILD_TIME, Some("false"));
+    }
+
+    #[test]
+    #[should_panic(expected = "placeholder defaults: APP_BUILD_TIME.")]
+    fn release_build_rejects_the_makefile_build_time_placeholder() {
+        details().with_build_metadata(REAL_GIT_HASH, Some("0000-00-00T00:00:00-00:00"), Some("false"));
     }
 }

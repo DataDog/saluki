@@ -288,6 +288,7 @@ mod tests {
     use crate::core::record::ActiveStep;
     use crate::core::result::{ErrorKind, Issue, IssueKind, StopCause, StoppedBy, TimeoutAttribution};
     use crate::events::TestEvent;
+    use crate::revision::UNKNOWN_REVISION;
 
     const LABELS: [&str; 5] = ["PASS", "FAIL", "ERROR", "TIMEOUT", "INTERRUPTED"];
 
@@ -434,7 +435,15 @@ mod tests {
         finished: bool,
     ) -> RunCollector {
         let selected = selected.iter().map(|name| name.to_string()).collect();
-        let report = RunReport::new(Vec::new(), "linux".to_string(), 1, 1, log_dir.to_path_buf(), selected);
+        let report = RunReport::new(
+            UNKNOWN_REVISION.to_string(),
+            Vec::new(),
+            "linux".to_string(),
+            1,
+            1,
+            log_dir.to_path_buf(),
+            selected,
+        );
         let mut collector = RunCollector::start(report, fail_fast);
         for event in &events {
             collector.observe(event);
@@ -508,6 +517,7 @@ mod tests {
         );
 
         let mut long_run = RunReport::new(
+            UNKNOWN_REVISION.to_string(),
             Vec::new(),
             "linux".to_string(),
             1,

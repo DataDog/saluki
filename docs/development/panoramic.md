@@ -83,6 +83,8 @@ target/release/panoramic plan test/integration/cases/adp-cmd-host --subject-os l
 | `--log-level <level>` | The log level of panoramic and its libraries. The default is `info`. |
 | `--kind-cluster-name <name>`, `--no-delete-kind-cluster` | The kind cluster of the cases that run pods, and whether to keep it after the run. |
 | `--kind-setup-timeout <timeout>` | How long making the kind cluster and loading the images may take before the first case, written like a case `timeout`. The default is `30m`. |
+| `--revision <sha>`, `PANORAMIC_REVISION` | The revision that `run.json` reports. See [Results](#results). |
+| `--ci-commit-sha <sha>`, `CI_COMMIT_SHA` | The commit of the CI pipeline, which `run.json` reports when `--revision` is unset. |
 
 `PANORAMIC_SET` takes the `--set` entries as a comma-separated list. CI uses it to run the cases against the images a
 pipeline built. `NAME` is the reference exactly as the case or the participant type writes it. A name given twice is
@@ -138,11 +140,104 @@ container or a pod from starting.
 | --- | --- |
 | `test-integration-linux-arm64` | Every integration case on Linux, with the images the pipeline built. |
 | `test-integration-linux-amd64` | The same cases on Intel. Pushes to development and merge queue branches skip it. |
-| `test-integration-macos-arm64` | The cases that declare macOS, as host processes. |
-| `test-integration-macos-amd64` | The same cases on Intel. Pushes to development and merge queue branches skip it. |
+| `test-integration-macos-arm64` | The cases that declare macOS, as host processes. It builds ADP, and takes the harness from the [harness cache](#the-macos-harness-cache). |
+| `test-integration-macos-amd64` | The same cases on Intel. It keeps its [build directory](#the-persistent-build-directory-of-the-amd64-macos-jobs) between jobs, and takes the harness from the [harness cache](#the-macos-harness-cache) when the cache has it. Pushes to development and merge queue branches skip it. |
+| `build-macos-harness-arm64` | Builds panoramic, datadog-intake and millstone for arm64 macOS, unless the [harness cache](#the-macos-harness-cache) has them. |
 | `test-integration-windows-amd64` | The cases that declare Windows, in Windows containers. |
 | `generate-correctness-pipeline` | Makes one `test-correctness-<case>` job for each correctness case. |
 | `run-correctness-tests` | Runs the generated jobs. A case with pods gets the longer kind template. |
+
+#### The macOS harness cache
+
+The harness is panoramic, datadog-intake and millstone. When the cache doesn't have it, `build-macos-harness-arm64`
+builds it and stores it in the GitLab generic package registry. `ci/tooling/harness_cache.py` computes the key and reads
+and writes the registry. The key is a hash of the Git blobs of these files:
+
+- the files of the local packages that the three binaries depend on, from `cargo metadata`
+- the files outside those packages that their sources embed
+- `Cargo.lock`, `rust-toolchain.toml`, `.cargo/config.toml`, and the manifest of the workspace and of each member
+
+The key also covers the target triple, the profile and a salt. When you change the recipe of
+`make build-integration-harness-host`, bump `SALT` in the script. To see what a key covers, run
+`python3 ci/tooling/harness_cache.py key --explain`.
+
+A pipeline on the default branch publishes a harness that every pipeline can use. A pipeline on another ref publishes
+a harness that only that pipeline uses. Every branch of the project is protected, so the scripts compare
+`CI_COMMIT_BRANCH` with `CI_DEFAULT_BRANCH`, and not `CI_COMMIT_REF_PROTECTED`.
+
+The scripts send `CI_JOB_TOKEN` in the `JOB-TOKEN` header, which is the only form of a job token that the generic
+package registry accepts. When the registry redirects a download to object storage, the scripts follow the redirect
+without the token.
+
+`test-integration-macos-arm64` builds ADP first. Then `ci/tooling/get-macos-harness.sh` polls the registry every 10
+seconds, for up to `HARNESS_CACHE_WAIT` seconds. The job sets 480 seconds. When the registry has no harness yet, the
+test job does one of these:
+
+- When the build job fails, it publishes a failure marker. The test job then stops with an error that links to the
+  build job. Retry the test job only after the build job passes. A test job that starts before then finds the marker
+  again.
+- When the build job builds the harness but can't upload it, its marker says so. The test job then builds the harness.
+- When the wait ends, or the test job can't read the registry, the test job builds the harness.
+
+No job builds the harness for amd64 ahead of `test-integration-macos-amd64`. That job sets `HARNESS_CACHE_WAIT` to 0,
+so `get-macos-harness.sh` looks for the shared harness once. When the registry doesn't have it, the job builds the
+harness. The job also sets `HARNESS_CACHE_PUBLISH` to `true`, so on the default branch it then publishes the
+shared harness. A failed upload is a warning. On another ref, the job publishes nothing, because no other job reads its
+harness.
+
+#### The persistent build directory of the amd64 macOS jobs
+
+The amd64 macOS runners are hosts that keep their disk between jobs. At the start of each job, `git clean` deletes
+`target/`, because Git doesn't track it. So `test-integration-macos-amd64` sets `MACOS_PERSISTENT_TARGET` to `true`,
+and runs `python3 ci/tooling/macos_target_dir.py link --profile release` before its first build. The script keeps
+`target/release/` in `~/.cache/saluki-ci/target/<CI_CONCURRENT_ID>/target/release/` on the host, and links it into
+`target/`. `git clean` deletes the link, not the directory that it points to. So cargo builds only what changed since
+the last job on the host.
+
+Only `target/release/` persists. The harness always builds with this profile, and ADP builds with it in every pipeline
+except tag pipelines. Tag pipelines build ADP with `optimized-release`, in the checkout, from scratch. The rest of
+`target/`, such as `target/cargo-timings/`, also stays in the checkout. So the job artifacts hold the timing reports of
+that job only.
+
+Next to the persistent directory, the script keeps a copy of the `rust-toolchain.toml` of the last job. Before it
+links, the script deletes the persistent directory in these cases:
+
+- The copy differs from `rust-toolchain.toml` in the checkout. With a new compiler, cargo builds everything again.
+- `du -sk` reports more than 40 GiB. Cargo never deletes old artifacts, so the directory grows with each change to
+  the dependencies. The job log shows the size before each build.
+
+The script never fails the job. When it can't check or prepare the persistent directory, it prints a warning, and cargo
+builds in the checkout from scratch. To turn it off, set `MACOS_PERSISTENT_TARGET` to `false`. To clear it on a host,
+delete `~/.cache/saluki-ci/target/`.
+
+A program that starts from `target/release/` shows that path in its command line. The real path of the persistent
+directory also holds `/target/release/`. So the `pkill -f /target/release/...` patterns in `before_script` match the
+program through either path.
+
+#### Retries of the macOS jobs
+
+`test-integration-macos-arm64` and `test-integration-macos-amd64` retry a failed job up to two times, but only when the
+failure comes from the infrastructure. A retry runs the whole job again. So a failed build, a failed test case or a
+job that runs past its timeout fails at once. GitLab retries the job in these cases:
+
+- GitLab reports a runner system failure, a stuck job, a scheduler failure, an API failure, a data integrity failure
+  or an unknown failure.
+- The script exits with 75 (`EX_TEMPFAIL`).
+
+The script exits with 75 in these cases:
+
+- `ci/tooling/install_macos_agent.py` can't download the Agent DMG because of the network or the server. An HTTP 4xx
+  status other than 408 and 429 happens again on each run, so the installer exits with 1 for it.
+- `make cargo-install-cargo-auditable` fails. This step only installs the Rust version in `rust-toolchain.toml`,
+  cargo-binstall and cargo-auditable.
+
+`make` exits with 2 when a recipe fails, whatever the exit code of the recipe. So the job runs the installer before
+`make provision-macos-test-env`, and gives the tool step the exit code 75 itself. When you add a download to the job,
+give its failure the exit code 75 in the same way. A problem with the harness cache never fails the job, so this step
+doesn't need the exit code.
+
+`build-macos-harness-arm64` retries only on the failures that GitLab reports. When its script fails, its failure marker
+stops the test job, so a retry of the build job can't help that test job.
 
 ## The case file
 
@@ -495,6 +590,16 @@ report types are in `bin/correctness/panoramic/src/machine_output.rs`, and `sche
 runner writes `plan.json` from the settled outcome, so a case that does not pass keeps it, even a case that the run
 cancelled or dropped after its cleanup grace. A skipped case has no plan. The report lists the file under
 `artifacts`.
+
+The `build_revision` key of `run.json` names the commit that the run tests. Panoramic reads it when the run starts,
+from the first source that is set:
+
+1. `--revision`, or `PANORAMIC_REVISION`.
+2. `--ci-commit-sha`, or `CI_COMMIT_SHA`, which GitLab CI sets.
+3. The Git checkout that holds the first test directory. A checkout with changes that are not committed gets a
+   `-dirty` suffix. A new file is a change, unless Git ignores it.
+
+The key is `unknown` when the source is not a commit SHA, or when Git cannot read the checkout.
 
 The exit code of a run is:
 
