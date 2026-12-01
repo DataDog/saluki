@@ -445,4 +445,25 @@ mod tests {
         assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.max")), 3.0);
         assert!(scalar_value(metric_by_name(&events, "otlp.exphist.min")).is_nan());
     }
+
+    #[test]
+    fn point_with_an_unconvertible_bucket_keeps_its_aggregations() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator.config.with_send_histogram_aggregations(true);
+
+        // The second bucket has the index i32::MAX + 1.
+        let dp = OtlpExponentialHistogramDataPoint {
+            positive: Some(OtlpExponentialHistogramBuckets {
+                offset: i32::MAX,
+                bucket_counts: vec![1, 1],
+            }),
+            ..exp_histogram_dp(2, 4.0, None, None)
+        };
+        let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp], true, &metrics);
+
+        assert_eq!(events.len(), 2, "expected the count and the sum, and no distribution");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.count")), 2.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.sum")), 4.0);
+    }
 }
