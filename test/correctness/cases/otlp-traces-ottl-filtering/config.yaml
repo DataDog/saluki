@@ -1,6 +1,9 @@
 description: >-
   ADP and the Agent's embedded collector each receive the same OTLP traces over gRPC and filter spans with the same OTTL
-  conditions, and their intakes must hold the same spans.
+  conditions, and their intakes must hold the same spans. A generated load and a fixed set of probes go to both. Each
+  condition on a string has a probe that it drops and a sibling that it keeps, and the case requires the dropped spans
+  to be absent from both intakes. One condition compares an integer attribute, which the collector reads and ADP does
+  not.
 timeout: 8m
 subject_os: [linux]
 # E2E correctness test: DDOT (baseline) vs ADP (comparison), both with the same
@@ -38,9 +41,34 @@ participants:
     files:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.otel_otlp_grpc}
+  # The random load has no known attributes, so this sends the probes that the conditions drop and keep.
+  probes:
+    type: millstone
+    files:
+      millstone.yaml: {from: millstone-probes.yaml, template: true}
+    connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.otel_otlp_grpc}
 procedure:
+  # ADP reads the same four conditions, in the same order, as the collector in `collector.yaml`.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_filter.error_mode
+    value: Ignore
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_filter.span_conditions
+    value:
+      - 'attributes["container.name"] == "app_container_1"'
+      - 'resource.attributes["deployment.environment"] == "production"'
+      - 'attributes["probe.drop"] == "yes"'
+      - 'attributes["probe.n"] == 5'
+    timeout: 60s
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  - {step: log_contains, on: probes, process: comparison, pattern: Millstone finished sending, timeout: 1m}
+  - {step: log_contains, on: probes, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Both sides flush what they received while the load stays up.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the spans itself, and does not proxy the traces to the Agent.
@@ -51,14 +79,36 @@ procedure:
         baseline: intake-agent
         # Baseline is OTel-based (DDOT); use OTLP-direct analysis (skip stats comparison, do not require baseline SSI).
         otlp_direct_analysis_mode: true
-        # The filter drops every span of the `api-gateway` resource, which has `deployment.environment: production`. The
-        # spans of `product-service` survive: a trace with a server span and a cache span for each payload.
+        # The filter drops every span of the load's `api-gateway` resource, which has `deployment.environment: production`.
+        # The spans of `product-service` survive: a trace with a server span and a cache span for each payload.
         traces:
           min_traces: 1000
           min_spans: 2000
           spans:
             - {service: product-service, resource: ProductService/GetProduct}
             - {service: product-service, resource: ProductService/ListProducts}
+            # The probes that the conditions keep, with the tag that each one carries. The gateway control is in a resource with
+            # no environment, so it also shows that the drop of the load's `api-gateway` spans is not a drop of the service.
+            - {service: probe-ottl-filter, name: ottl.str_keep, meta: {probe.drop: "no"}}
+            - {service: probe-ottl-filter, name: ottl.int_keep}
+            - {service: probe-ottl-filter, name: ottl.container_keep, meta: {container.name: app_container_2}}
+            - {service: api-gateway, name: ottl.gateway_control}
+            # The collector reads the integer `probe.n` and drops this span. ADP keeps it.
+            - {side: comparison, service: probe-ottl-filter, name: ottl.int_drop}
+          # Both sides drop the spans that a condition on a string matches: the load's `api-gateway` spans, and the probes of
+          # the string and container conditions. Each service has a span in `spans` that both sides keep.
+          absent:
+            - {service: api-gateway, resource: "GET /api/v1/products/{id}"}
+            - {service: api-gateway, resource: "GET /api/v1/products"}
+            - {service: probe-ottl-filter, name: ottl.str_drop}
+            - {service: probe-ottl-filter, name: ottl.container_drop}
+          known_differences:
+            - gap: gap/otlp-ottl-typed-values
+              issue: 3566
+              paths: [spans]
+              kinds: [extra]
+              when: {name: [ottl.int_drop]}
+              reason: The collector reads the integer `probe.n` and drops the span. ADP reads the string attributes of a span only, so the condition has no value to compare, and ADP keeps the span.
         # OTel baseline vs ADP: load/agent and pipeline add fields that differ or are absent in the other.
         additional_span_ignore_fields:
           - agent_metadata.target_tps
@@ -69,4 +119,20 @@ procedure:
         telemetry: spans
         select: {service: product-service}
         sender: adp
+        timeout: 1m
+      # ADP keeps the three probes that its conditions leave and `ottl.int_drop`.
+      - step: intake_from
+        on: intake-adp
+        telemetry: spans
+        select: {service: probe-ottl-filter}
+        sender: adp
+        count: 4
+        timeout: 1m
+      # ADP drops every `api-gateway` span of the load, so the gateway control is the only one left.
+      - step: intake_from
+        on: intake-adp
+        telemetry: spans
+        select: {service: api-gateway}
+        sender: adp
+        count: 1
         timeout: 1m
