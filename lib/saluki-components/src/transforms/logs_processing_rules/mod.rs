@@ -12,15 +12,15 @@
 //!
 //! The first rule that drops a log stops the processing of that log.
 //!
-//! Patterns and placeholders use the syntax of the `regex` crate, where `$1` and `${name}` refer to capture groups.
-//! The rules are expected to have been validated already: building the transform only fails when a pattern doesn't
-//! compile.
+//! Patterns and placeholders use Go's regular expression syntax (`go_regex_re2`), where `$1` and `${name}`
+//! refer to capture groups. The rules are expected to have been validated already: building the transform only fails
+//! when a pattern doesn't compile.
 
 use std::borrow::Cow;
 
 use async_trait::async_trait;
+use go_regex_re2::Regex;
 use metrics::Counter;
-use regex::Regex;
 use saluki_core::accounting::{MemoryBounds, MemoryBoundsBuilder};
 use saluki_core::{
     components::{transforms::*, BuildContext},

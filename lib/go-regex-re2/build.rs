@@ -52,12 +52,9 @@ fn main() {
 
     // Probe headers first without emitting link metadata, compile the C++ shim, then emit pkg-config link flags so
     // saluki_re2_shim precedes libre2 and Abseil on the linker command line.
-    let headers = pkg_config::Config::new()
-        .cargo_metadata(false)
-        .probe("re2")
-        .expect(
-            "failed to locate system re2 via pkg-config; install re2 (and abseil) or set RE2_INCLUDE_DIR and RE2_LIB_DIR",
-        );
+    let headers = pkg_config::Config::new().cargo_metadata(false).probe("re2").expect(
+        "failed to locate system re2 via pkg-config; install re2 (and abseil) or set RE2_INCLUDE_DIR and RE2_LIB_DIR",
+    );
 
     for path in &headers.include_paths {
         build.include(path);

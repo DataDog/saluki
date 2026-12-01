@@ -38,6 +38,7 @@ dependencies = [
  "datadog-protos",
  "derive-where",
  "futures",
+ "go-regex-re2",
  "http",
  "http-body-util",
  "hyper",
@@ -3021,6 +3022,18 @@ name = "go-duration"
 version = "0.1.0"
 
 [[package]]
+name = "go-regex-re2"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "icu_properties",
+ "pkg-config",
+ "serde",
+ "serde_json",
+ "simdutf8",
+]
+
+[[package]]
 name = "granit-parser"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5812,6 +5825,7 @@ dependencies = [
  "fnv",
  "foldhash 0.2.0",
  "futures",
+ "go-regex-re2",
  "hashbrown 0.17.1",
  "headers",
  "http",

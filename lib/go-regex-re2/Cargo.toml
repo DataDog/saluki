@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 icu_properties = { workspace = true }
+simdutf8 = { workspace = true }
 
 [build-dependencies]
 cc = { workspace = true }

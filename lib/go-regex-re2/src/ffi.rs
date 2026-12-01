@@ -22,8 +22,8 @@ type CaptureNameCallback = extern "C" fn(ctx: *mut c_void, index: i32, name: *co
 
 extern "C" {
     fn saluki_re2_compile(
-        pattern: *const u8, pattern_len: usize, max_mem: i64, out_handle: *mut *mut SalukiRe2,
-        out_error: *mut *mut u8, out_error_len: *mut usize,
+        pattern: *const u8, pattern_len: usize, max_mem: i64, out_handle: *mut *mut SalukiRe2, out_error: *mut *mut u8,
+        out_error_len: *mut usize,
     ) -> i32;
     fn saluki_re2_free(handle: *mut SalukiRe2);
     fn saluki_re2_string_free(ptr: *mut u8);
@@ -137,7 +137,7 @@ impl Re2Handle {
             let bytes = unsafe { slice::from_raw_parts(name, name_len) };
             if let Ok(idx) = usize::try_from(index) {
                 if let Some(slot) = names.get_mut(idx) {
-                    if let Ok(text) = std::str::from_utf8(bytes) {
+                    if let Ok(text) = simdutf8::basic::from_utf8(bytes) {
                         *slot = text.to_string();
                     }
                 }
