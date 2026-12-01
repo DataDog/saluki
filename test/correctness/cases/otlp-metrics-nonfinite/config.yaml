@@ -4,9 +4,10 @@ description: >-
   or histogram whose difference overflows to infinity. Neither translator checks these outputs. The Agent sends the
   non-finite points, and ADP drops them at egress and keeps every finite point, including the finite points of a series
   that also overflows. Each side is asserted against the numbers of the fixture, on its own intake. The case has no
-  `compare` step, because the mock intake writes a non-finite value as `null`, and a comparison decodes every value as a
-  number. The steps on ADP read the whole dump of its intake, so any non-finite value that ADP sends fails the case. The
-  steps on the Agent read only the series that they select. A control gauge goes to each side after the other requests.
+  `compare` step, because a comparison decodes every value as a number, and a non-finite value is not one. The steps
+  on ADP read the whole dump of its intake, so any non-finite value that ADP sends fails the case. The steps on the
+  Agent read only the series that they select, and tell NaN, +Inf and -Inf apart. A control gauge goes to each side
+  after the other requests.
 timeout: 8m
 subject_os: [linux]
 
@@ -73,7 +74,7 @@ procedure:
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/control-agent.yaml], timeout: 2m}
   # Each side delivers what the fixture produces on its own intake, and the counts are exact. The steps on ADP read the
   # whole dump of its intake, so a non-finite point under any name makes them error. The steps on the Agent read only
-  # what they select, because its intake holds non-finite points, which the mock intake writes as `null`. An Agent probe
+  # what they select, because its intake holds non-finite points, which do not decode as numbers. An Agent probe
   # is selected by its name and a dot, so that the sketch that the Agent also builds from the exponential histogram
   # stays out of the selection.
   - parallel:
@@ -131,13 +132,13 @@ procedure:
       - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mnf.control, metric_type: gauge, value: 1, points: finite, timeout: 2m}
       - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mnf.sum_overflow, metric_type: count, value: 5.0e307, points: finite, timeout: 2m}
       - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mnf.hist_sum_overflow.sum, metric_type: count, value: 5.0e307, points: finite, timeout: 2m}
-      # The non-finite points of the Agent, one for each non-finite output of the fixture.
-      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.inf_extrema.min"}, points: non_finite, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
-      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.inf_extrema.max"}, points: non_finite, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
-      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.nan_min.min"}, points: non_finite, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
-      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.exp_nan_min.min"}, points: non_finite, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
-      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.sum_overflow"}, points: non_finite, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
-      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.hist_sum_overflow.sum"}, points: non_finite, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
+      # The non-finite points of the Agent, one for each non-finite output of the fixture, each with its own value.
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.inf_extrema.min"}, points: positive_infinity, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.inf_extrema.max"}, points: negative_infinity, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.nan_min.min"}, points: nan, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.exp_nan_min.min"}, points: nan, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.sum_overflow"}, points: positive_infinity, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mnf.hist_sum_overflow.sum"}, points: positive_infinity, sender: agent, path: /api/v2/series, count: 1, timeout: 2m}
   # ADP delivers nothing under the names of the non-finite extrema, finite or not. The overflow series of ADP hold no
   # non-finite point. Their finite points are in the step above, so the last two absences select the non-finite points.
   # The first four read the whole dump of the intake of ADP, so this entry also errors on a non-finite point under any
