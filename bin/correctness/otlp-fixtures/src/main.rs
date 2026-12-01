@@ -101,6 +101,14 @@ fn main() -> ExitCode {
             logs::enrichment_fixture,
         ),
         (
+            "test/correctness/cases/otlp-logs-k8s-origin/millstone-adp.yaml",
+            logs::k8s_origin_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-logs-k8s-origin/millstone-agent.yaml",
+            logs::k8s_origin_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-logs-severity-body/millstone.yaml",
             logs::severity_body_fixture,
         ),

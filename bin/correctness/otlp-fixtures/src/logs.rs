@@ -1034,3 +1034,48 @@ pub fn enrichment_fixture() -> Vec<u8> {
     }
     .encode_to_vec()
 }
+
+/// Builds the fixture of the `otlp-logs-k8s-origin` case.
+///
+/// The case sets the resource attributes that identify the sender's own pod and container, which exist only when it
+/// runs, so the resources here hold only the attributes that don't. Each resource exercises how the infra attributes
+/// processor places the tags of a real container or pod, and which unified service tag attributes it has.
+pub fn k8s_origin_fixture() -> Vec<u8> {
+    let cases: Vec<(&str, Vec<KeyValue>)> = vec![
+        // gap/infra-attributes: the container's tags, including `service`, `env` and `version` from its environment,
+        // fill the resource.
+        ("k8s-container-id", vec![]),
+        // gap/infra-attributes: the pod's tags fill the resource. The container's tags don't.
+        ("k8s-pod-uid", vec![]),
+        // gap/infra-attributes: a resource that has `service.name` keeps it, and `env` and `version` still fill.
+        (
+            "k8s-container-id-service-kept",
+            vec![kv("service.name", string("resource-service"))],
+        ),
+        // gap/infra-attributes: either environment spelling stops `env` from filling.
+        (
+            "k8s-container-id-env-name",
+            vec![kv("deployment.environment.name", string("resource-env"))],
+        ),
+    ];
+
+    let resources = cases
+        .into_iter()
+        .enumerate()
+        .map(|(index, (id, mut attributes))| {
+            attributes.push(kv("host.name", string("k8s-origin-host")));
+            resource_logs(
+                attributes,
+                vec![scope_logs(
+                    InstrumentationScope::default(),
+                    vec![record(index as u64, id, vec![])],
+                )],
+            )
+        })
+        .collect();
+
+    ExportLogsServiceRequest {
+        resource_logs: resources,
+    }
+    .encode_to_vec()
+}

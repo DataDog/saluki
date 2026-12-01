@@ -1,0 +1,169 @@
+description: >-
+  ADP's OTLP receiver and the Agent's each receive OTLP logs from a pod, whose resources name the pod's own container
+  or the pod itself. Both enrich the logs with the tags that the kubelet gives that container or pod, including the
+  unified service tags from the container's environment. Each side's logs must hold those tags, and the intakes must
+  hold the same logs.
+timeout: 10m
+subject_os: [linux]
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    # The tags of the sender's container and pod come from the kubelet.
+    realization: {enclosure: kubernetes-pod}
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_REMOTE_AGENT_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_LOGS: "false"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_METRICS: "false"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_TRACES: "false"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api}
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+  # The sender waits idle, so that it sends only once both sides know its pod. Its container's environment gives the
+  # container the unified service tags.
+  load:
+    image: saluki-images/correctness-tools:latest
+    command: [sleep, infinity]
+    env:
+      DD_SERVICE: k8s-origin-service
+      DD_ENV: k8s-origin-env
+      DD_VERSION: 1.0.0
+    files:
+      /etc/millstone/adp.yaml: {from: millstone-adp.yaml, template: true}
+      /etc/millstone/agent.yaml: {from: millstone-agent.yaml, template: true}
+    connect: {adp: adp.otlp_grpc, agent: agent.agent_otlp_grpc}
+procedure:
+  # Each side enriches a log with the tags that its tagger holds when the log arrives. Both must know the sender's
+  # container and pod first: ADP's workload provider through the remote tagger, and the baseline's tagger directly.
+  - step: exec
+    on: adp
+    command:
+      - sh
+      - -c
+      - >-
+        until /opt/datadog-agent/embedded/bin/agent-data-plane debug workload tags --json 2>/dev/null
+        | grep "container_id://$1" >/dev/null
+        && /opt/datadog-agent/embedded/bin/agent-data-plane debug workload tags --json 2>/dev/null
+        | grep "kubernetes_pod_uid://$2" >/dev/null; do sleep 1; done
+      - gate
+      - "{{ load.container_id }}"
+      - "{{ load.pod_uid }}"
+    timeout: 3m
+  - step: exec
+    on: agent
+    command:
+      - sh
+      - -c
+      - >-
+        until /opt/datadog-agent/bin/agent/agent tagger-list 2>/dev/null | grep "container_id://$1" >/dev/null
+        && /opt/datadog-agent/bin/agent/agent tagger-list 2>/dev/null | grep "kubernetes_pod_uid://$2" >/dev/null;
+        do sleep 1; done
+      - gate
+      - "{{ load.container_id }}"
+      - "{{ load.pod_uid }}"
+    timeout: 3m
+  - {step: exec, on: load, command: [/usr/local/bin/millstone, /etc/millstone/adp.yaml], timeout: 2m}
+  - {step: exec, on: load, command: [/usr/local/bin/millstone, /etc/millstone/agent.yaml], timeout: 2m}
+  # The comparison can't show that either side enriched a log: two logs without the tags are equal. So each side must
+  # hold the tags of the sender's container or pod.
+  - parallel:
+      - step: intake_has_log
+        on: intake-adp
+        select: {fixture_id: k8s-container-id}
+        # The container's tags, including the unified service tags from its environment, fill the resource. The
+        # translator then turns the known keys into tags.
+        fields:
+          container.id: "{{ load.container_id }}"
+          service.name: k8s-origin-service
+          deployment.environment: k8s-origin-env
+          service.version: 1.0.0
+          kube_container_name: load
+        tags:
+          - "container_id:{{ load.container_id }}"
+          - service:k8s-origin-service
+          - env:k8s-origin-env
+          - version:1.0.0
+          - kube_container_name:load
+          - short_image:correctness-tools
+        timeout: 2m
+      - step: intake_has_log
+        on: intake-agent
+        select: {fixture_id: k8s-container-id}
+        fields:
+          container.id: "{{ load.container_id }}"
+          service.name: k8s-origin-service
+          deployment.environment: k8s-origin-env
+          service.version: 1.0.0
+          kube_container_name: load
+        tags:
+          - "container_id:{{ load.container_id }}"
+          - service:k8s-origin-service
+          - env:k8s-origin-env
+          - version:1.0.0
+          - kube_container_name:load
+          - short_image:correctness-tools
+        timeout: 2m
+      - step: intake_has_log
+        on: intake-adp
+        select: {fixture_id: k8s-pod-uid}
+        # The pod's tags fill the resource.
+        fields: {k8s.pod.uid: "{{ load.pod_uid }}", pod_phase: running}
+        tags: [pod_phase:running, kube_qos:BestEffort]
+        timeout: 2m
+      - step: intake_has_log
+        on: intake-agent
+        select: {fixture_id: k8s-pod-uid}
+        fields: {k8s.pod.uid: "{{ load.pod_uid }}", pod_phase: running}
+        tags: [pod_phase:running, kube_qos:BestEffort]
+        timeout: 2m
+      - step: intake_has_log
+        on: intake-adp
+        select: {fixture_id: k8s-container-id-service-kept}
+        # The resource keeps its `service.name`, and `env` and `version` still fill.
+        fields: {service.name: resource-service, deployment.environment: k8s-origin-env, service.version: 1.0.0}
+        tags: [service:resource-service, env:k8s-origin-env, kube_container_name:load]
+        timeout: 2m
+      - step: intake_has_log
+        on: intake-agent
+        select: {fixture_id: k8s-container-id-service-kept}
+        fields: {service.name: resource-service, deployment.environment: k8s-origin-env, service.version: 1.0.0}
+        tags: [service:resource-service, env:k8s-origin-env, kube_container_name:load]
+        timeout: 2m
+      - step: intake_has_log
+        on: intake-adp
+        select: {fixture_id: k8s-container-id-env-name}
+        # `deployment.environment.name` stops `env` from filling, and `service` still fills.
+        fields: {deployment.environment.name: resource-env, service.name: k8s-origin-service}
+        tags: [env:resource-env, service:k8s-origin-service, kube_container_name:load]
+        timeout: 2m
+      - step: intake_has_log
+        on: intake-agent
+        select: {fixture_id: k8s-container-id-env-name}
+        fields: {deployment.environment.name: resource-env, service.name: k8s-origin-service}
+        tags: [env:resource-env, service:k8s-origin-service, kube_container_name:load]
+        timeout: 2m
+  - step: compare
+    telemetry: logs
+    comparison: intake-adp
+    baseline: intake-agent
+    logs:
+      # Every record carries a unique `fixture_id`, so records pair even when a gap changes their message or timestamp.
+      identity_fields: ["fixture_id"]
+      min_count: 12
