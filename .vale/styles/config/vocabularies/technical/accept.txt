@@ -315,3 +315,6 @@ RC(s?)
 DMG(s?)
 CMake
 [Kk]ubelet('s)?
+toolchain(s?)
+dotenv
+glibc
