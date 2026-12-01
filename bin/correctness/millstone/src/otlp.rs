@@ -1,8 +1,8 @@
 //! OTLP logs requests with resource attributes that the configuration sets.
 //!
 //! Some values exist only when a case runs, such as the pod UID or the container ID of the sender. A static request
-//! can't hold them, so the configuration sets them: panoramic fills them into the configuration as references, and
-//! millstone writes them into the resources of the request before it sends it.
+//! can't hold them. The configuration gives them as references, and panoramic fills them in. Millstone then writes
+//! them into the resources of the request before it sends it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
