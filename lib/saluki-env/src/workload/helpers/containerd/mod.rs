@@ -3,11 +3,13 @@ use std::{
     time::Duration,
 };
 
-use containerd_protos::services::{
-    containers::v1::{containers_client::ContainersClient, Container, ListContainersRequest},
-    events::v1::{events_client::EventsClient, SubscribeRequest},
-    namespaces::v1::{namespaces_client::NamespacesClient, ListNamespacesRequest, Namespace},
-    tasks::v1::{tasks_client::TasksClient, ListPidsRequest},
+use containerd_protos::{
+    services::{
+        events::v1::{events_client::EventsClient, SubscribeRequest},
+        namespaces::v1::{namespaces_client::NamespacesClient, ListNamespacesRequest, Namespace},
+        tasks::v1::{tasks_client::TasksClient, ListTasksRequest},
+    },
+    v1::types::Process,
 };
 use futures::{Stream, StreamExt as _, TryStreamExt as _};
 use hyper_util::rt::TokioIo;
@@ -25,7 +27,7 @@ use crate::features::ContainerdDetector;
 pub mod events;
 use self::events::{decode_envelope_to_event, ContainerdEvent, ContainerdTopic};
 
-const MAX_LIST_CONTAINERS_RESPONSE_SIZE: usize = 16 * 1024 * 1024;
+const MAX_LIST_RESPONSE_SIZE: usize = 16 * 1024 * 1024;
 
 /// Containerd gRPC client configuration.
 pub struct ContainerdConfiguration {
@@ -47,16 +49,6 @@ pub enum ClientError {
     /// Received an invalid event response from containerd.
     #[snafu(display("invalid containerd event response: {}", reason))]
     InvalidEvent { reason: String },
-}
-
-impl ClientError {
-    /// Gets the status of the response, if this is a response error.
-    pub fn as_response_error(&self) -> Option<tonic::Status> {
-        match self {
-            ClientError::Response { source } => Some(source.clone()),
-            _ => None,
-        }
-    }
 }
 
 /// Containerd gRPC client.
@@ -119,26 +111,6 @@ impl ContainerdClient {
         Ok(namespaces.namespaces)
     }
 
-    /// Lists all containers in the given namespace.
-    ///
-    /// ## Errors
-    ///
-    /// If an error occurs while sending the request or receiving the response, an error will be returned.
-    pub async fn list_containers(&self, namespace: &Namespace) -> Result<Vec<Container>, ClientError> {
-        let request = ListContainersRequest::default();
-        let request = create_timed_namespaced_request(request, namespace, self.query_timeout);
-
-        let client = ContainersClient::new(self.channel.clone());
-        let response = client
-            .max_decoding_message_size(MAX_LIST_CONTAINERS_RESPONSE_SIZE)
-            .list(request)
-            .await
-            .context(Response)?
-            .into_inner();
-
-        Ok(response.containers)
-    }
-
     /// Watches for specific containerd events in the given namespace.
     ///
     /// Multiple topics (topics map directly to event types) can be watched on the same stream.
@@ -185,21 +157,27 @@ impl ContainerdClient {
             .boxed())
     }
 
-    /// Lists all process IDs for the given container in the given namespace.
+    /// Lists all tasks in the given namespace.
+    ///
+    /// Each task is the main process of a container. Its ID is the container ID, and its PID is the PID of that main
+    /// process.
     ///
     /// ## Errors
     ///
     /// If an error occurs while sending the request or receiving the response, an error will be returned.
-    pub async fn list_pids_for_container(
-        &self, namespace: &Namespace, container_id: String,
-    ) -> Result<Vec<u32>, ClientError> {
-        let request = ListPidsRequest { container_id };
+    pub async fn list_tasks(&self, namespace: &Namespace) -> Result<Vec<Process>, ClientError> {
+        let request = ListTasksRequest::default();
         let request = create_timed_namespaced_request(request, namespace, self.query_timeout);
 
-        let mut client = TasksClient::new(self.channel.clone());
-        let response = client.list_pids(request).await.context(Response)?.into_inner();
+        let client = TasksClient::new(self.channel.clone());
+        let response = client
+            .max_decoding_message_size(MAX_LIST_RESPONSE_SIZE)
+            .list(request)
+            .await
+            .context(Response)?
+            .into_inner();
 
-        Ok(response.processes.into_iter().map(|p| p.pid).collect())
+        Ok(response.tasks)
     }
 }
 
@@ -248,8 +226,7 @@ mod tests {
             name: "k8s.io".to_string(),
             labels: Default::default(),
         };
-        let request =
-            create_timed_namespaced_request(ListContainersRequest::default(), &namespace, Duration::from_secs(4));
+        let request = create_timed_namespaced_request(ListTasksRequest::default(), &namespace, Duration::from_secs(4));
 
         assert_eq!(
             Some("4000000u"),
