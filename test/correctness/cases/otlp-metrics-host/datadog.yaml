@@ -14,3 +14,15 @@ otlp_config:
     protocols:
       grpc:
         max_recv_msg_size_mib: 4
+
+# DogStatsD filters. They do not apply to OTLP metrics, so the gauges that they name must reach each intake with
+# every tag. The Agent applies `metric_tag_filterlist` only with ADP unless this is false. Setting it keeps the
+# filters in force on the Agent too.
+metric_tag_filterlist_adp_only: false
+metric_filterlist:
+  - otlphost.filter.named
+metric_tag_filterlist:
+  - metric_name: otlphost.filter.tagged
+    action: exclude
+    tags:
+      - drop_me
