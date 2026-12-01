@@ -10,6 +10,9 @@ use serde_json::{
     Map as JsonMap, Value as JsonValue,
 };
 
+/// Enough zeros to pad any double in the decimal range of ES6.
+const ZEROS: &[u8; 20] = b"00000000000000000000";
+
 /// Renders an OTLP value as a string, as the Datadog Agent does wherever it needs a string.
 ///
 /// The Agent converts values with `pcommon.Value.AsString` from the OpenTelemetry Collector's `pdata` module
@@ -109,13 +112,14 @@ fn float64_as_string(value: f64) -> String {
     String::from_utf8(out).expect("a number is ASCII")
 }
 
-/// Writes a finite double in the ES6 number format, which `float64AsString` and Go's `encoding/json` both use: the
-/// shortest digits that read back as the same value, in decimal from 1e-6 up to 1e21, and in exponent form with a sign
-/// outside that range, as in `1e+21` and `1e-7`. Whole numbers have no fraction, as in `3` and `-0`.
+/// Writes a finite double in the ES6 number format. `float64AsString` and Go's `encoding/json` both use this format.
+/// It has the shortest digits that read back as the same value. Magnitudes from 1e-6 up to 1e21 are in decimal. Other
+/// magnitudes are in exponent form with a sign, as in `1e+21` and `1e-7`. Whole numbers have no fraction, as in `3` and
+/// `-0`.
 ///
-/// The digits come from `serde_json`, which breaks ties between equally close shortest digit strings to the even digit,
-/// as Go does, where Rust's own formatting doesn't. Only the notation changes: `serde_json` writes `3.0`, `1e+20`, and
-/// `1.5e-6` where ES6 writes `3`, `100000000000000000000`, and `0.0000015`.
+/// The digits come from `serde_json`. Like Go, it breaks a tie between two equally close digit strings to the even
+/// digit. Rust's own formatting doesn't. Only the notation changes: `serde_json` writes `3.0`, `1e+20`, and `1.5e-6`,
+/// where ES6 writes `3`, `100000000000000000000`, and `0.0000015`.
 fn write_es6_double<W: ?Sized + io::Write>(writer: &mut W, value: f64) -> io::Result<()> {
     // The longest output of `serde_json` is 24 bytes, as in `-2.2250738585072014e-308`.
     let mut buffer = [0; 32];
@@ -163,9 +167,6 @@ fn write_es6_double<W: ?Sized + io::Write>(writer: &mut W, value: f64) -> io::Re
     }
     Ok(())
 }
-
-/// Enough zeros to pad any double in the decimal range of ES6.
-const ZEROS: &[u8; 20] = b"00000000000000000000";
 
 /// A `serde_json` formatter that writes doubles in the ES6 number format, as Go's `encoding/json` does. `serde_json`
 /// writes `1.0` and `1e20` where Go writes `1` and `100000000000000000000`.

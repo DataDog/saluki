@@ -51,9 +51,9 @@ enum ContentField<'a> {
 /// - `status`, the log's status, even when it's empty. It's set after every other property, so it overwrites a
 ///   `status` property.
 ///
-/// The content is serialized with `serde_json`, with its keys sorted by their bytes, as Go sorts map keys, and with
-/// doubles in Go's layout, such as `3` and `100000000000000000000` for `3.0` and `1e20`. Its escaping differs from Go's
-/// `encoding/json` (`gap/json-encoding`): `<`, `>`, `&`, U+2028, and U+2029 aren't escaped.
+/// The content is serialized with `serde_json`. Its keys are sorted by their bytes, as Go sorts map keys. Its doubles
+/// are in Go's layout, such as `3` and `100000000000000000000` for `3.0` and `1e20`. Go's `encoding/json` escapes `<`,
+/// `>`, `&`, U+2028, and U+2029, and the content doesn't (`gap/json-encoding`).
 ///
 /// A renderer keeps its serialization buffer between logs, up to [`CONTENT_BUFFER_RETENTION_LIMIT_BYTES`], and its
 /// field list, up to [`CONTENT_FIELDS_RETENTION_LIMIT`], so rendering many logs reuses their allocations.
