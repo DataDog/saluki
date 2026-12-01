@@ -426,6 +426,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_resolved_origin_keeps_the_pod_while_a_container_restarts() {
+        // A restarting container is deleted before its replacement exists. External Data then names no container, and
+        // still names its pod, as in the Agent.
+        let mut store = ExternalDataStore::with_entity_limit(NonZeroUsize::new(usize::MAX).unwrap());
+        let resolver = OriginResolver::new(store.resolver());
+        let mut origin = RawOrigin::default();
+        origin.set_external_data(Some("pu-1234,cn-redis,it-false"));
+        let pod = EntityId::PodUid("1234".into());
+
+        let container = EntityId::Container("abcdef".into());
+        store.process_operation(MetadataOperation::attach_external_data(
+            container.clone(),
+            ExternalData::new("1234".into(), "redis".into()),
+        ));
+        let before = resolver.get_resolved_origin(origin.clone()).expect("should resolve");
+        assert!(before.resolved_external_data().is_some());
+        assert_eq!(before.external_data_pod_uid(), Some(&pod));
+
+        store.process_operation(MetadataOperation::delete(container));
+        let during = resolver.get_resolved_origin(origin).expect("should resolve");
+        assert!(during.resolved_external_data().is_none());
+        assert_eq!(during.external_data_pod_uid(), Some(&pod));
+    }
+
+    #[tokio::test]
     async fn get_resolved_origin_distinguishes_different_local_data() {
         // Raw origins that differ only in their Local Data resolve to distinct, non-equal resolved origins.
         let resolver = origin_resolver();
