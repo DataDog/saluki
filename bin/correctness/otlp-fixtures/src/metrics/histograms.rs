@@ -9,6 +9,10 @@
 //! A probe name starts with `otlpprobe.mdist.`, and no probe name is a prefix of another. The fixture of the `counters`
 //! case also holds an exponential histogram, because only the `counters` mode sends its sketch.
 //!
+//! No probe has a point on which the receivers differ: bucket counts and bounds of mismatched length or empty bucket
+//! counts with bounds (DataDog/saluki#3561), and an exponential histogram point flagged with no recorded value
+//! (DataDog/saluki#3563).
+//!
 //! The bounds of a probe are 1 and 10, which make the buckets `(-inf, 1]`, `(1, 10]` and `(10, inf)`, unless the
 //! description of the probe says otherwise. A cumulative probe has the start time `NOV_2023_NANOS`, which is before any
 //! receiver starts. Every minimum and maximum is finite.
@@ -178,7 +182,8 @@ pub fn counters_fixture() -> Vec<u8> {
 
 /// One request that holds the shared probes, for the `nobuckets` case.
 ///
-/// The request has no exponential histogram: the receivers do not send the same metrics for one in this mode.
+/// The request has no exponential histogram: the receivers do not send the same metrics for one in this mode
+/// (DataDog/saluki#3562).
 pub fn nobuckets_fixture() -> Vec<u8> {
     request(vec![resource_metrics(None, None, shared_probes())])
 }
