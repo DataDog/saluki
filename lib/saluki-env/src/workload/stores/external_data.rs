@@ -219,7 +219,7 @@ impl ExternalDataStoreResolver {
     /// Resolves the given raw external data again, and returns the result only if it differs from `current`.
     ///
     /// The comparison borrows the latest snapshot, so an unchanged result is not cloned.
-    pub fn resolve_if_changed(
+    pub(crate) fn resolve_if_changed(
         &self, external_data: &RawExternalData<'_>, current: Option<&ResolvedExternalData>,
     ) -> Option<Option<ResolvedExternalData>> {
         let snapshot = self.snapshot.load();
