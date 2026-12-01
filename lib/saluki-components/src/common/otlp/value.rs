@@ -1,6 +1,6 @@
 //! Renders OTLP attribute values as strings.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::borrow::Cow;
 
 use base64::{engine::general_purpose, Engine as _};
 use otlp_protos::opentelemetry::proto::common::v1::any_value::Value as OtlpValue;
@@ -38,8 +38,8 @@ pub(crate) fn otlp_value_as_string(value: Option<&OtlpValue>) -> Cow<'_, str> {
 ///
 /// - Absent values, and empty bytes, are `null`. Other bytes are base64 strings.
 /// - The last of duplicate map keys wins. `AsRaw` builds a Go map, so a later key replaces an earlier one before Go
-///   encodes the JSON and rejects non-finite doubles. Duplicates are removed before any value is converted, so an
-///   overwritten value can't fail the conversion here either.
+///   encodes the JSON and rejects non-finite doubles. Only the value of the last of duplicate keys is converted here, so
+///   an overwritten value can't fail the conversion either.
 ///
 /// Returns `None` if a kept value is a NaN or infinite double, which Go's `json.Encoder` rejects.
 fn otlp_value_as_raw(value: Option<&OtlpValue>) -> Option<JsonValue> {
@@ -60,16 +60,13 @@ fn otlp_value_as_raw(value: Option<&OtlpValue>) -> Option<JsonValue> {
                 .collect::<Option<_>>()?,
         ),
         Some(OtlpValue::KvlistValue(kvlist)) => {
-            let mut entries = HashMap::with_capacity(kvlist.values.len());
-            for kv in &kvlist.values {
-                entries.insert(
-                    kv.key.as_str(),
-                    kv.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()),
-                );
-            }
+            // From the last entry back, so the first of each key that's seen is the one that wins.
             let mut obj = JsonMap::new();
-            for (key, value) in entries {
-                obj.insert(key.to_string(), otlp_value_as_raw(value)?);
+            for kv in kvlist.values.iter().rev() {
+                if !obj.contains_key(&kv.key) {
+                    let value = kv.value.as_ref().and_then(|wrapper| wrapper.value.as_ref());
+                    obj.insert(kv.key.clone(), otlp_value_as_raw(value)?);
+                }
             }
             JsonValue::Object(obj)
         }
