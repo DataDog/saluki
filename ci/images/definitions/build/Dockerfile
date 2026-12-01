@@ -27,6 +27,15 @@ COPY --from=agent-build-image /opt/toolchains/aarch64 /opt/toolchains/aarch64
 
 FROM toolchain-${TARGETARCH} AS toolchain
 
+# buildcache, the compiler cache of the ADP image builds. It links OpenSSL, libstdc++, and libgcc_s statically, so its
+# build dependencies stay out of the image.
+FROM ${BASE_IMAGE} AS buildcache
+RUN --mount=type=bind,from=ci-scripts,target=/scripts \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates cmake g++ git libssl-dev ninja-build && \
+    BUILDCACHE_STATIC=1 /scripts/install-buildcache.sh
+
 FROM ${BASE_IMAGE}
 
 ARG RUST_VERSION=1.96.0
@@ -67,6 +76,8 @@ COPY --from=agent-build-image /usr/bin/vault /usr/bin/vault
 COPY --from=agent-build-image /usr/local/aws-cli /usr/local/aws-cli
 COPY --from=agent-build-image /usr/local/bin/datadog-ci /usr/local/bin/datadog-ci
 RUN ln -s /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws
+
+COPY --from=buildcache /usr/local/bin/buildcache /usr/local/bin/buildcache
 
 # Pre-install the Python dependencies our tooling needs (requirements.txt), so jobs don't pay to download them on every
 # run. They go to the system interpreter, which is what the Makefile falls back to when there is no local virtualenv,

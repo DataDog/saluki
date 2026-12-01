@@ -121,6 +121,7 @@ check "dd-sts" expect_output "${dd_sts_version:+dd-sts ${dd_sts_version}}" dd-st
 check "Vault" vault version
 check "the AWS CLI" aws --version
 check "Go" go version
+check "buildcache" buildcache --version
 check "CMake" cmake --version
 check "Perl" perl --version
 check "the host C compiler" cc --version

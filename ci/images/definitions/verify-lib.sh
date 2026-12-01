@@ -56,6 +56,24 @@ pinned_value() {
     sed -nE "s/^(readonly )?$2=\"([^\"]+)\".*/\2/p" "$1" | head -n 1
 }
 
+# Checks the tools that `base-ci` supplies. The verify scripts of `base-ci`, `general-ci`, and `smp-ci` run it from the
+# repository root. It doesn't use the Docker daemon.
+base_ci_checks() {
+    local aws_version
+    aws_version="$(pinned_value ci/images/scripts/install-awscli.sh VERSION)"
+    check "that the job runs as root" test "$(id -u)" -eq 0
+    check "the Docker CLI" docker --version
+    check "the Datadog buildx fork" expect_output "-dd" docker buildx version
+    check "crane" crane version
+    check "ddsign" command -v ddsign
+    check "dd-package" command -v dd-package
+    check "the AWS CLI" expect_output "${aws_version:+aws-cli/${aws_version} }" aws --version
+    check "jq" jq --version
+    check "Git" git --version
+    check "curl" curl --version
+    check "unzip" unzip -v
+}
+
 # Builds a test crate for a target and a toolchain, with the environment that the target script sets for the ADP build,
 # and runs the glibc floor check of the ADP build on it. The crate has no dependencies, so the build runs offline. A
 # target without a glibc floor fails, because the check then skips.
