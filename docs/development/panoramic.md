@@ -550,9 +550,10 @@ exact match does not rule out other series. A mismatch message shows the series 
 
 `intake_has_log` checks the fields and tags of the logs at an intake. It reads each log's semantic view: the envelope
 fields, the other top-level keys and the content properties, in one map. `select` picks the logs whose fields equal its
-values. The step passes once the intake holds at least one picked log, and each picked log holds every field of
-`fields` with its value and every tag of `tags` in its `ddtags`. A string field compares as itself, and any other
-value as JSON.
+values. The step needs at least one picked log, or exactly `count` when the step sets it. Each picked log must hold
+every field of `fields` with its value, and every tag of `tags` in its `ddtags`. A string field compares as itself, and
+any other value as JSON. Set `count` to the number of logs that the fixture sends, so that the step waits for all of
+them.
 
 ```yaml
 - step: intake_has_log
@@ -560,6 +561,7 @@ value as JSON.
   select: {fixture_id: container-id}
   fields: {container_id: "{{ load.container_id }}", service: origin-service}
   tags: ["kube_container_name:load"]
+  count: 3
   timeout: 2m
 ```
 

@@ -1,16 +1,17 @@
 //! `intake_has_log`: every log of an intake that a selection picks holds the expected fields and tags.
 //!
 //! A log's fields are its semantic view (see `stele::Log::semantic_view`): the envelope fields, the other top-level keys
-//! and the content properties, in one map. `select` picks the logs whose fields equal its values. The step passes once
-//! the intake holds at least one picked log, and every picked log holds each field of `fields` with its value and each
-//! tag of `tags` in its `ddtags`. A picked log that misses one fails the step, so a log sent before its origin's tags
-//! resolved fails it too.
+//! and the content properties, in one map. `select` picks the logs whose fields equal its values. The step needs at
+//! least one picked log, or exactly `count` when the step sets it. Every picked log must hold each field of `fields`
+//! with its value, and each tag of `tags` in its `ddtags`. A picked log that misses one fails the step. So a log that
+//! a side sent before it resolved its origin's tags fails the step too.
 //!
 //! The values can hold references, such as `{{ load.container_id }}`, so a case can expect values that exist only
 //! when it runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -71,6 +72,8 @@ struct IntakeHasLog {
     fields: BTreeMap<String, Template>,
     #[serde(default)]
     tags: Vec<Template>,
+    #[serde(default)]
+    count: Option<NonZeroUsize>,
     timeout: Timeout,
 }
 
@@ -79,6 +82,7 @@ struct Expected {
     select: BTreeMap<String, String>,
     fields: BTreeMap<String, String>,
     tags: Vec<String>,
+    count: Option<NonZeroUsize>,
 }
 
 impl Expected {
@@ -140,6 +144,7 @@ impl Expected {
         }
         match (picked, failures.is_empty()) {
             (0, _) => Outcome::NonePicked { seen },
+            (picked, true) if self.count.is_some_and(|count| count.get() != picked) => Outcome::OtherCount { picked },
             (picked, true) => Outcome::Met { picked },
             (picked, false) => Outcome::Unmet {
                 picked,
@@ -157,6 +162,9 @@ enum Outcome {
 
     /// Every one of `picked` logs holds what the step expects.
     Met { picked: usize },
+
+    /// Every one of `picked` logs holds what the step expects, but the step expects another number of logs.
+    OtherCount { picked: usize },
 
     /// Of `picked` logs, `failed` miss what the step expects. `failures` holds each distinct description of what a
     /// log misses, with the number of logs that it describes.
@@ -277,6 +285,7 @@ impl IntakeHasLog {
                 .iter()
                 .map(|tag| cx.fill(tag, false))
                 .collect::<Result<_, _>>()?,
+            count: self.count,
         })
     }
 }
@@ -312,6 +321,14 @@ fn describe(expected: &Expected, outcome: Outcome, out: &mut String) {
             if failures.len() > MAX_LISTED {
                 let _ = write!(out, "\n  (+{} more)", failures.len() - MAX_LISTED);
             }
+        }
+        Outcome::OtherCount { picked } => {
+            let count = expected.count.map(NonZeroUsize::get).unwrap_or_default();
+            let _ = write!(
+                out,
+                "\nEach picked log holds what the step expects, but the intake holds {} picked log(s), not {}.",
+                picked, count
+            );
         }
         Outcome::Met { .. } => {}
     }
@@ -396,6 +413,27 @@ mod tests {
             report.message
         );
         assert!(report.message.contains(": other"), "{}", report.message);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_a_count_fails_until_the_intake_holds_that_many_picked_logs() {
+        let payload = format!(
+            "[{}, {}]",
+            log("pod", "abc", "kube_namespace:ns"),
+            log("pod", "abc", "kube_namespace:ns")
+        );
+        let counted = |count| FIELDS.replace("timeout: 2s", &format!("count: {count}, timeout: 2s"));
+
+        let report = run(&IntakeHasLogFactory, &counted(3), &holds(&payload), &observation()).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains("holds 2 picked log(s), not 3"),
+            "{}",
+            report.message
+        );
+
+        let report = run(&IntakeHasLogFactory, &counted(2), &holds(&payload), &observation()).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
     }
 
     #[test]
