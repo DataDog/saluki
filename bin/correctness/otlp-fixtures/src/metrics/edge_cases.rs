@@ -1,4 +1,10 @@
-//! The fixtures of the `otlp-metrics-absolute` case: OTLP data that only ADP is asked to translate, and a control.
+//! The fixtures of the `otlp-metrics-edge-cases` case: OTLP metric edge cases that ADP must translate correctly, then
+//! go on to deliver healthy metrics.
+//!
+//! The edge cases are a sum whose name collides with a series derived from a histogram, malformed histograms, and a
+//! sum in the raw value mode. The case checks only ADP, against exact expected values. It does not compare ADP with the
+//! Agent, because the Agent does not handle these inputs: it rejects the raw value mode, and it stops at a histogram
+//! whose bucket counts and bounds do not match.
 //!
 //! - The collision request holds a cumulative histogram and a cumulative monotonic sum whose name is the name of a
 //!   derived series of the histogram, `.min`. ADP keeps the previous numbers of sums apart from the previous extrema of
@@ -8,7 +14,7 @@
 //! - The raw request holds a cumulative monotonic sum that a translator reports as the raw values of a gauge.
 //! - The control follows the other requests on the same sender, so a receiver that is dead or stuck cannot deliver it.
 //!
-//! A probe name starts with `otlpprobe.mabs.`. No probe name is a prefix of another, except that the sum `collide.min`
+//! A probe name starts with `otlpprobe.medge.`. No probe name is a prefix of another, except that the sum `collide.min`
 //! has the name of a derived series of the histogram `collide`.
 
 use otlp_protos::opentelemetry::proto::metrics::v1::{AggregationTemporality, HistogramDataPoint, Metric};
@@ -18,10 +24,10 @@ use super::{
 };
 
 /// The name of the gauge that `control_fixture` holds.
-const CONTROL: &str = "otlpprobe.mabs.control";
+const CONTROL: &str = "otlpprobe.medge.control";
 
 fn name(probe: &str) -> String {
-    format!("otlpprobe.mabs.{}", probe)
+    format!("otlpprobe.medge.{}", probe)
 }
 
 /// A delta histogram of three observations in `bucket_counts`, with the given explicit bounds, a sum of 4, and no
@@ -105,7 +111,7 @@ pub fn raw_fixture() -> Vec<u8> {
     )])
 }
 
-/// A request with one gauge, `otlpprobe.mabs.control`, with the value 1.
+/// A request with one gauge, `otlpprobe.medge.control`, with the value 1.
 pub fn control_fixture() -> Vec<u8> {
     control_request(CONTROL)
 }
@@ -161,7 +167,7 @@ mod tests {
             }
         }
         // `collide` is a prefix of `collide.min`, and nothing else is a prefix of another name.
-        assert_eq!(prefixes, [("otlpprobe.mabs.collide", "otlpprobe.mabs.collide.min")]);
+        assert_eq!(prefixes, [("otlpprobe.medge.collide", "otlpprobe.medge.collide.min")]);
     }
 
     #[test]

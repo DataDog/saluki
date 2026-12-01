@@ -7,6 +7,6 @@ volume: 1
 corpus:
   size: 1
   payload:
-    # ExportMetricsServiceRequest with one cumulative sum, built by bin/correctness/otlp-fixtures.
+    # ExportMetricsServiceRequest with one gauge, built by bin/correctness/otlp-fixtures.
     # Regenerate it with `make generate-correctness-fixtures` rather than editing it here.
-    static_base64: "CnUScxJxChJvdGxwcHJvYmUubWFicy5yYXc6WwobEQAAKjb+nJcXGQDkNYoAnZcXIQAAAAAAAPA/ChsRAAAqNv6clxcZAMhB3gKdlxchAAAAAAAACEAKGxEAACo2/pyXFxkArE0yBZ2XFyEAAAAAAAAYQBACGAE="
+    static_base64: "CjMSMRIvChdvdGxwcHJvYmUubWVkZ2UuY29udHJvbCoUChIZAOQ1igCdlxchAAAAAAAA8D8="

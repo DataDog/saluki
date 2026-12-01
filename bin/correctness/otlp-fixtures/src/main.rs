@@ -197,24 +197,24 @@ fn main() -> ExitCode {
             traces::stats_fixture,
         ),
         (
-            "test/integration/cases/otlp-metrics-absolute/millstone-collision-adp.yaml",
-            metrics::absolute::collision_fixture,
+            "test/integration/cases/otlp-metrics-edge-cases/millstone-collision-adp.yaml",
+            metrics::edge_cases::collision_fixture,
         ),
         (
-            "test/integration/cases/otlp-metrics-absolute/millstone-malformed-adp.yaml",
-            metrics::absolute::malformed_fixture,
+            "test/integration/cases/otlp-metrics-edge-cases/millstone-malformed-adp.yaml",
+            metrics::edge_cases::malformed_fixture,
         ),
         (
-            "test/integration/cases/otlp-metrics-absolute/millstone-control-adp.yaml",
-            metrics::absolute::control_fixture,
+            "test/integration/cases/otlp-metrics-edge-cases/millstone-control-adp.yaml",
+            metrics::edge_cases::control_fixture,
         ),
         (
-            "test/integration/cases/otlp-metrics-absolute/millstone-raw-adp-raw.yaml",
-            metrics::absolute::raw_fixture,
+            "test/integration/cases/otlp-metrics-edge-cases/millstone-raw-adp-raw.yaml",
+            metrics::edge_cases::raw_fixture,
         ),
         (
-            "test/integration/cases/otlp-metrics-absolute/millstone-control-adp-raw.yaml",
-            metrics::absolute::control_fixture,
+            "test/integration/cases/otlp-metrics-edge-cases/millstone-control-adp-raw.yaml",
+            metrics::edge_cases::control_fixture,
         ),
         (
             "test/integration/cases/otlp-routing-mixed-grpc/millstone-metrics-grpc.yaml",
