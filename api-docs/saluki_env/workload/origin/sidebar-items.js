@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["OriginResolver","ResolvedExternalData","ResolvedOrigin"]};
+window.SIDEBAR_ITEMS = {"struct":["LocalData","OriginResolver","ResolvedExternalData","ResolvedOrigin"]};

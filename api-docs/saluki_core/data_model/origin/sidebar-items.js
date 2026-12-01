@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["OriginTagCardinality"],"struct":["ExternalData","RawExternalData","RawOrigin"],"trait":["OriginTagsResolver"]};
+window.SIDEBAR_ITEMS = {"enum":["OriginTagCardinality"],"struct":["ExternalData","RawExternalData","RawLocalData","RawOrigin"],"trait":["OriginTagsResolver"]};
