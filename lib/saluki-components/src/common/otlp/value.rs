@@ -37,8 +37,9 @@ pub(crate) fn otlp_value_as_string(value: Option<&OtlpValue>) -> Cow<'_, str> {
 /// Converts an OTLP value into JSON, as `pcommon.Value.AsRaw` converts it before `AsString` encodes it.
 ///
 /// - Absent values, and empty bytes, are `null`. Other bytes are base64 strings.
-/// - The last of duplicate map keys wins. Duplicates are removed before any value is converted, as `AsRaw` builds a Go
-///   map first, so an overwritten value can't fail the conversion.
+/// - The last of duplicate map keys wins. `AsRaw` builds a Go map, so a later key replaces an earlier one before Go
+///   encodes the JSON and rejects non-finite doubles. Duplicates are removed before any value is converted, so an
+///   overwritten value can't fail the conversion here either.
 ///
 /// Returns `None` if a kept value is a NaN or infinite double, which Go's `json.Encoder` rejects.
 fn otlp_value_as_raw(value: Option<&OtlpValue>) -> Option<JsonValue> {
