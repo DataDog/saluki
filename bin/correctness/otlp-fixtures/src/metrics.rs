@@ -15,6 +15,7 @@ use crate::common::{boolean, double, int, kv, string, LAMBDA_ARN};
 
 pub mod edge_cases;
 pub mod histograms;
+pub mod labels;
 pub mod nonfinite;
 pub mod sums;
 pub mod zerobins;
@@ -306,39 +307,6 @@ fn source_cases() -> Vec<(&'static str, Vec<KeyValue>)> {
     ]
 }
 
-/// Four gauge points that differ only by resource host, starting with an empty resource.
-pub fn configured_tags_fixture() -> Vec<u8> {
-    request(vec![
-        host_gauge(resource(vec![]), 1.0),
-        host_gauge(host_name(""), 2.0),
-        host_gauge(host_name("correctness-testing"), 3.0),
-        host_gauge(host_name("custom"), 4.0),
-    ])
-}
-
-/// One gauge with a semantic-convention and a custom resource attribute.
-pub fn resource_attributes_fixture() -> Vec<u8> {
-    service_request(
-        vec![kv("custom.resource.attribute", string("present"))],
-        None,
-        unit_gauge("otlpresource.metric"),
-    )
-}
-
-/// One gauge with the core mappings and both environment convention forms.
-pub fn core_resource_attributes_fixture() -> Vec<u8> {
-    service_request(
-        vec![
-            kv("service.instance.id", string("instance-42")),
-            kv("deployment.environment.name", string("production")),
-            kv("deployment.environment", string("legacy")),
-            kv("custom.resource.attribute", string("present")),
-        ],
-        None,
-        unit_gauge("otlpresource.metric"),
-    )
-}
-
 /// An AWS resource with both an EC2 instance ID and a `host.name`.
 pub fn ec2_host_fixture() -> Vec<u8> {
     service_request(
@@ -377,20 +345,6 @@ pub fn fargate_fixture() -> Vec<u8> {
         ],
         None,
         unit_gauge("otlp.fargate.metric"),
-    )
-}
-
-/// Instrumentation scope name, version, and attributes.
-pub fn scope_metadata_fixture() -> Vec<u8> {
-    service_request(
-        vec![],
-        Some(InstrumentationScope {
-            name: "my-instrument".to_string(),
-            version: "1.0.0".to_string(),
-            attributes: vec![kv("scope.attr", string("scope-value"))],
-            ..Default::default()
-        }),
-        unit_gauge("otlp.scope.metric"),
     )
 }
 
@@ -446,32 +400,6 @@ pub fn summary_fixture() -> Vec<u8> {
     )])
 }
 
-/// Kafka metric names that historically triggered remapping, tag copying, filter fan-out, and collision renaming.
-pub fn kafka_parity_fixture() -> Vec<u8> {
-    let tagged = |key: &str, values: &[&str]| {
-        values
-            .iter()
-            .zip(1..)
-            .map(|(value, n)| point(NOV_2023_NANOS, f64::from(n), vec![kv(key, string(value))]))
-            .collect::<Vec<_>>()
-    };
-    request(vec![resource_metrics(
-        None,
-        None,
-        vec![
-            gauge("kafka.producer.request-rate", tagged("client-id", &["producer-1"])),
-            gauge("kafka.producer.byte-rate", tagged("client-id", &["producer-1"])),
-            gauge("kafka.network.io", tagged("state", &["out", "in", "unknown"])),
-            gauge(
-                "kafka.request.time.avg",
-                tagged("type", &["produce", "fetchconsumer", "fetchfollower"]),
-            ),
-            gauge("kafka.purgatory.size", tagged("type", &["unexpected"])),
-            gauge("kafka.consumer_group.offset", tagged("group", &["analytics"])),
-        ],
-    )])
-}
-
 /// Three gauges named `otlpprobe.ctl.{a,b,c}`, with the values 1, 2 and 3.
 ///
 /// The `otlp-metrics` case sends them next to its random load, whose metric names are random, so that the case can
@@ -492,12 +420,13 @@ pub fn control_fixture() -> Vec<u8> {
 
 /// Series and sketches that a case sends over the v3 series and v3 sketches paths of an intake.
 ///
-/// The fixture holds 5 series points whose names start with `otlpprobe.v3.series.`, and 2 sketch points whose names
+/// The fixture holds 6 series points whose names start with `otlpprobe.v3.series.`, and 3 sketch points whose names
 /// start with `otlpprobe.v3.sketch.`. The prefix tells a case which intake path the points must arrive on. A resource
 /// with a host holds a gauge, a delta monotonic sum, a delta monotonic sum that asks for a rate, a non-monotonic
 /// cumulative sum, which is a gauge, and a histogram. A Lambda resource, which gives its metrics no host, holds a gauge
-/// and a histogram. So the series and the sketches each include a point with a host and a point without one. A new
-/// probe in the fixture takes one of the two prefixes, and changes the counts.
+/// and a histogram. So the series and the sketches each include a point with a host and a point without one. A third
+/// resource holds the gauge and the histogram of `labels::v3_mapped_probes`, with the tags of the attribute mappings. A
+/// new probe in the fixture takes one of the two prefixes, and changes the counts.
 pub fn v3_fixture() -> Vec<u8> {
     request(vec![
         resource_metrics(
@@ -546,6 +475,7 @@ pub fn v3_fixture() -> Vec<u8> {
                 ),
             ],
         ),
+        labels::v3_mapped_probes(),
     ])
 }
 
@@ -578,6 +508,6 @@ mod tests {
                 (_, name) => panic!("'{}' is not a probe of its prefix", name),
             }
         }
-        assert_eq!((series, sketches), (5, 2));
+        assert_eq!((series, sketches), (6, 3));
     }
 }

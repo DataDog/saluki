@@ -118,11 +118,11 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-configured-tags/millstone.yaml",
-            metrics::configured_tags_fixture,
+            metrics::labels::configured_tags_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-core-resource-attributes/millstone.yaml",
-            metrics::core_resource_attributes_fixture,
+            metrics::labels::core_resource_attributes_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-cumulative-monotonic/millstone.yaml",
@@ -154,7 +154,7 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-kafka-parity/millstone.yaml",
-            metrics::kafka_parity_fixture,
+            metrics::labels::kafka_parity_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-nonfinite/millstone-paired-adp.yaml",
@@ -190,11 +190,11 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-resource-attributes/millstone.yaml",
-            metrics::resource_attributes_fixture,
+            metrics::labels::resource_attributes_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-scope-metadata/millstone.yaml",
-            metrics::scope_metadata_fixture,
+            metrics::labels::scope_metadata_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-summary-mode/millstone.yaml",
