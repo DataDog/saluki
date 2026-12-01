@@ -265,6 +265,10 @@ fn main() -> ExitCode {
             traces::stats_fixture,
         ),
         (
+            "test/correctness/cases/otlp-traces-nondefault-a/millstone.yaml",
+            traces::nondefault_a_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-traces-toplevel-off/millstone.yaml",
             traces::toplevel_off_fixture,
         ),

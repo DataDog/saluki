@@ -1,0 +1,74 @@
+# Using a fixed hostname is both required to avoid errors, and also will ensure consistent tags.
+hostname: "correctness-testing"
+
+# Dummy API key.
+api_key: dummy-api-key-correctness-testing
+
+# We have to specifically configure the health port to use.
+health_port: 5555
+
+log_level: debug
+
+# Disable process and container collection.
+process_config:
+  process_collection:
+    enabled: false
+  container_collection:
+    enabled: false
+
+# Every APM setting that the case moves off its default. The sampler of the traces keeps all that its target allows.
+#
+# The features are one list, because `DD_APM_FEATURES` would replace it. ADP reads `table_names` and ignores it, and it
+# does not read `component2name` and `big_resource`. The marking by span kind is a feature for the core agent, and a
+# separate key for ADP.
+apm_config:
+  enabled: true
+  target_traces_per_second: 1000000
+  env: staging
+  mode: edge
+  enable_rare_sampler: true
+  features:
+    - enable_otlp_compute_top_level_by_span_kind
+    - component2name
+    - big_resource
+    - table_names
+    - keep_sql_alias
+    - replace_sql_digits
+    - dollar_quoted_func
+  obfuscation:
+    http:
+      remove_query_string: true
+      remove_paths_with_digits: true
+    memcached:
+      keep_command: true
+    redis:
+      remove_all_args: true
+    valkey:
+      remove_all_args: true
+    mongodb:
+      keep_values: [n]
+      obfuscate_sql_values: [q]
+    elasticsearch:
+      keep_values: [n]
+      obfuscate_sql_values: [q]
+    credit_cards:
+      luhn: true
+      keep_values: [payment.kept]
+    remove_stack_traces: true
+
+# Only the core agent reads this one. It adds a tag to the payload.
+otelcollector:
+  gateway:
+    mode: true
+
+# Enable OTLP receiver on gRPC, and let it keep half of the traces. The rare sampler can keep a trace that the receiver
+# drops.
+otlp_config:
+  receiver:
+    protocols:
+      grpc:
+        endpoint: "0.0.0.0:{{ self.endpoints.agent_otlp_grpc.port }}"
+  traces:
+    enable_otlp_compute_top_level_by_span_kind: true
+    probabilistic_sampler:
+      sampling_percentage: 50
