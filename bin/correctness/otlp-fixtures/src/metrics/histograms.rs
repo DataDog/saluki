@@ -89,29 +89,36 @@ fn exponential_probe() -> Metric {
 /// - `otlp.histogram`, a delta histogram with the buckets 1, 2 and 3, count 6, and sum 23.5. It has no minimum and no
 ///   maximum. In `counters` mode: the series `.bucket` 1, 2 and 3. In `nobuckets` mode: the series `.count` 6 and
 ///   `.sum` 23.5.
+///
 /// - `delta_minmax`, a delta histogram with the buckets 1, 2 and 4, count 7, sum 30, minimum 0.5 and maximum 12. In
 ///   `counters` mode: the series `.bucket` 1, 2 and 4. In `nobuckets` mode: the series `.count` 7 and `.sum` 30, and
 ///   the gauges `.min` 0.5 and `.max` 12.
+///
 /// - `cumulative.rise`, a cumulative histogram of three points with the buckets 1, 1 and 1, then 3, 5 and 9, then 4,
 ///   9 and 17. The counts are 3, 17 and 30, and the sums are 10, 50 and 80. Each point has the minimum 0.5 and the
 ///   maximum 20. The first point reports nothing. In `counters` mode: the series `.bucket` 3, 8 and 16, which are the
 ///   differences. In `nobuckets` mode: the series `.count` 27 and `.sum` 70. A cumulative histogram has no `.min` and
 ///   no `.max`.
+///
 /// - `cumulative.fall`, a cumulative histogram of three points with one start time. The buckets are 4, 8 and 16, then
 ///   1, 2 and 4, then 9, 10 and 28. The counts are 28, 7 and 47, and the sums are 100, 20 and 260. The count of point 2
 ///   falls, so point 2 is a reset and has no `.count` and no `.sum`. Point 3 continues from point 2. The buckets of a
 ///   point do not depend on its count. In `counters` mode: the series `.bucket` 5, 2 and 12, which are the sums of the
 ///   differences -3 and 8, -6 and 8, and -12 and 24. In `nobuckets` mode: the series `.count` 40 and `.sum` 240.
+///
 /// - `bounds_format`, a delta histogram with the bounds `FORMAT_BOUNDS`, the buckets 1, 2, 4, 8, 16, 32 and 64, count
 ///   127, and sum 3000000. In `counters` mode: 7 series `.bucket` with the values of the buckets. The bounds in the
 ///   tags are `-inf`, `-2.0`, `0`, `1e-05`, `0.001`, `1e+06.0`, `1.2e+06.0` and `inf`. In `nobuckets` mode: the series
 ///   `.count` 127 and `.sum` 3000000.
+///
 /// - `bucketless`, a delta histogram with no buckets and no bounds, count 5, and sum 10. In `counters` mode: no
 ///   series, because the point has no bucket. In `nobuckets` mode: the series `.count` 5 and `.sum` 10.
+///
 /// - `no_recorded`, a delta histogram of two points. Point 1 has the buckets 1, 0 and 0, count 1, and sum 0.5. Point
 ///   2 has the buckets 0, 8 and 0, count 8, and sum 40, and the flag that says it records no value. A receiver skips
 ///   point 2. In `counters` mode: the series `.bucket` 1, 0 and 0. In `nobuckets` mode: the series `.count` 1 and
 ///   `.sum` 0.5.
+///
 /// - `no_sum`, a delta histogram with the buckets 2, 0 and 1, count 3, and no sum. A receiver takes the sum as 0. In
 ///   `counters` mode: the series `.bucket` 2, 0 and 1. In `nobuckets` mode: the series `.count` 3 and `.sum` 0.
 fn shared_probes() -> Vec<Metric> {
