@@ -4,15 +4,15 @@
 //! normalizes what the intake's `dump` holds per metric context and type, so a value split across flushes is compared
 //! as its total. The step passes once one metric context meets every criterion by itself; contexts are never combined.
 //!
-//! The step decodes the whole `dump` of the intake. The mock intake writes a NaN or an infinite point value as `null`,
-//! and a whole dump decodes every value as a number, so a `null` point in any metric of the intake is an error. A dump
-//! that does not decode makes the step error at once, because a later dump holds the same data. A dump that does not
-//! arrive does not: the step tries again until `timeout`.
+//! The step decodes the whole `dump` of the intake. The mock intake writes a NaN or an infinite point value as the
+//! string `"NaN"`, `"Infinity"` or `"-Infinity"`, and a whole dump decodes every value as a number, so a non-finite
+//! point in any metric of the intake is an error. A dump that does not decode makes the step error at once, because a
+//! later dump holds the same data. A dump that does not arrive does not: the step tries again until `timeout`.
 //!
-//! To check the finite points of a metric on an intake that holds `null` points, set `points: finite`. The step then
+//! To check the finite points of a metric on an intake that holds non-finite points, set `points: finite`. The step then
 //! decodes only the metrics that have the name of the criterion, so a metric with another name cannot fail it. It leaves
-//! the `null` points of the selected metrics out before it normalizes them. A selected metric that is a sketch, or that
-//! has a point value of another kind, is still an error:
+//! the non-finite points of the selected metrics out before it normalizes them. A selected metric that is a sketch, or
+//! that has a point value of another kind, is still an error:
 //!
 //! ```yaml
 //! - step: intake_has_metric
@@ -29,7 +29,7 @@
 //! - `on`: the intake participant.
 //! - `name`, `metric_type`, `value`, `tags` and `tags_match`: the criteria. Only `name` is required.
 //! - `points`: only `finite`. Reads only the metrics that have the name of the criterion, and leaves out the points
-//!   whose value is `null`. A selected sketch is an error with it.
+//!   whose value is not finite. A selected sketch is an error with it.
 //! - `timeout`: how long to wait for a metric that meets the criteria.
 
 use std::collections::BTreeSet;
@@ -68,7 +68,7 @@ impl StepFactory for IntakeHasMetricFactory {
         let fields: Fields = fields.decode()?;
         if let Some(points) = fields.points.filter(|points| *points != Points::Finite) {
             return Err(format!(
-                "'points: {}' is not an option here: a value criterion never meets a point that is null, so the only \
+                "'points: {}' is not an option here: a value criterion never meets a point that is not finite, so the only \
                  option is 'points: finite'",
                 points.name()
             ));
@@ -112,8 +112,8 @@ struct Fields {
 struct IntakeHasMetric {
     on: String,
     criteria: MetricCriteria,
-    /// Whether to read only the selected metrics, and leave out the points whose value is `null`, which the mock intake
-    /// writes for NaN and infinity. Without it, the step decodes the whole dump.
+    /// Whether to read only the selected metrics, and leave out the points whose value is NaN or an infinity. Without it,
+    /// the step decodes the whole dump.
     finite_only: bool,
     timeout: Timeout,
 }
@@ -124,7 +124,7 @@ struct Snapshot {
     failures: Vec<NormalizationFailure>,
     /// The names of the metrics that the step does not select.
     other_names: BTreeSet<String>,
-    /// How many points that are null the step left out.
+    /// How many points that are not finite the step left out.
     left_out: usize,
 }
 
@@ -258,7 +258,7 @@ impl IntakeHasMetric {
         if snapshot.left_out > 0 {
             let _ = write!(
                 out,
-                "\nThe step left out {} point(s) of '{}' that are null.",
+                "\nThe step left out {} point(s) of '{}' that are not finite.",
                 snapshot.left_out, name
             );
         }
@@ -294,6 +294,7 @@ mod tests {
 
     use super::super::scripted::{observation, run, Scripted, DUMP_FILE};
     use super::*;
+    use crate::steps::intake::fixtures::{count, gauge};
 
     const FIELDS: &str = "{on: app, name: app.count, metric_type: count, value: 3, timeout: 2s}";
 
@@ -325,7 +326,7 @@ mod tests {
         assert!(report.message.contains("Docker refused the exec"), "{}", report.message);
     }
 
-    /// A dump that has the metrics `items` as the mock intake writes them: a NaN or an infinity is `null`.
+    /// A dump that has the metrics `items`.
     fn dump_of(items: serde_json::Value) -> Scripted {
         Scripted {
             files: [(DUMP_FILE, Ok(json!({"metrics": items}).to_string().into_bytes()))].into(),
@@ -342,11 +343,11 @@ mod tests {
             },
             {
                 "context": {"name": "app.gauge", "tags": []},
-                "values": [[1, {"mtype": "Gauge", "value": null}]],
+                "values": [[1, gauge(f64::NAN)]],
             },
             {
                 "context": {"name": "app.mixed", "tags": []},
-                "values": [[1, {"mtype": "Count", "value": null}], [2, {"mtype": "Count", "value": 5.0}]],
+                "values": [[1, count(f64::INFINITY)], [2, count(5.0)]],
             },
         ]))
     }
@@ -359,8 +360,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_null_point_anywhere_in_the_dump_errors_at_once_without_points() {
-        // `app.count` is finite and meets the criterion, but the dump holds a null in other metrics.
+    async fn a_non_finite_point_anywhere_in_the_dump_errors_at_once_without_points() {
+        // `app.count` is finite and meets the criterion, but the dump holds non-finite values in other metrics.
         let (report, elapsed) = timed(FIELDS, &contaminated()).await;
 
         assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
@@ -371,7 +372,7 @@ mod tests {
         );
         assert!(elapsed < POLL_INTERVAL, "{:?}", elapsed);
 
-        // A null in the selected metric errors the same way.
+        // A non-finite value in the selected metric errors the same way.
         let fields = "{on: app, name: app.mixed, metric_type: count, value: 5, timeout: 2s}";
         let (report, elapsed) = timed(fields, &contaminated()).await;
         assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
@@ -396,7 +397,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_finite_metric_passes_next_to_a_metric_with_a_null_point_with_finite_points() {
+    async fn a_finite_metric_passes_next_to_a_metric_with_a_non_finite_point_with_finite_points() {
         let fields = "{on: app, name: app.count, metric_type: count, value: 3, points: finite, timeout: 2s}";
         let report = run(&IntakeHasMetricFactory, fields, &contaminated(), &observation()).await;
 
@@ -409,8 +410,8 @@ mod tests {
         let cases = [
             (json!([[1, sketch]]), "the metric 'app.count' holds a sketch"),
             (
-                json!([[1, {"mtype": "Count", "value": "NaN"}]]),
-                "which is neither a number nor null",
+                json!([[1, {"mtype": "Count", "value": null}]]),
+                "which is neither a number nor \"NaN\"",
             ),
         ];
         for (values, why) in cases {
@@ -425,7 +426,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn finite_points_checks_the_finite_points_of_a_metric_that_also_has_a_null_point() {
+    async fn finite_points_checks_the_finite_points_of_a_metric_that_also_has_a_non_finite_point() {
         let fields = "{on: app, name: app.mixed, metric_type: count, value: 5, points: finite, timeout: 2s}";
         let report = run(&IntakeHasMetricFactory, fields, &contaminated(), &observation()).await;
         assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
@@ -438,14 +439,14 @@ mod tests {
         assert!(
             report
                 .message
-                .contains("left out 1 point(s) of 'app.mixed' that are null"),
+                .contains("left out 1 point(s) of 'app.mixed' that are not finite"),
             "{}",
             report.message
         );
     }
 
     #[tokio::test(start_paused = true)]
-    async fn finite_points_does_not_make_a_metric_of_only_null_points_meet_a_criterion() {
+    async fn finite_points_does_not_make_a_metric_of_only_non_finite_points_meet_a_criterion() {
         let fields = "{on: app, name: app.gauge, metric_type: gauge, value: 1, points: finite, timeout: 2s}";
         let report = run(&IntakeHasMetricFactory, fields, &contaminated(), &observation()).await;
 
@@ -465,7 +466,9 @@ mod tests {
             IntakeHasMetricFactory.build(&fields).unwrap_err()
         };
 
-        assert!(build("non_finite").contains("is not an option here"));
-        assert!(build("nan").contains("unknown variant `nan`"));
+        for points in ["non_finite", "nan", "positive_infinity", "negative_infinity"] {
+            assert!(build(points).contains("is not an option here"), "{}", points);
+        }
+        assert!(build("inf").contains("unknown variant `inf`"));
     }
 }

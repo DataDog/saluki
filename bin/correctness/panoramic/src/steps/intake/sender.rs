@@ -67,14 +67,15 @@
 //!   timeout: 2m
 //! ```
 //!
-//! The mock intake writes a NaN or an infinite point value as JSON `null`, and the step decodes a whole answer into
-//! metric types, where one `null` fails the read. With `points`, the step reads only the selected items, and the JSON
-//! kind of each point value, so a `null` in another metric cannot fail it. `points` also says which points count: the
-//! `finite` points, whose value is a number, or the `non_finite` points, whose value is `null`. The `null` does not tell
-//! NaN and infinity apart. A selected item that is a sketch, or that has a value of another kind, fails the read. Select
-//! the series by its full name, so that a sketch of the same metric stays out of the selection. Without `points`, the
-//! step keeps its strict read of the whole answer, and a `null` anywhere in it is an error. Use `points` only on an
-//! intake that is known to hold a `null`:
+//! The mock intake writes a NaN or an infinite point value as the string `"NaN"`, `"Infinity"` or `"-Infinity"`, and the
+//! step decodes a whole answer into metric types, which take a number only, so one such value fails the read. With
+//! `points`, the step reads only the selected items, and the JSON value of each point, so a non-finite value in another
+//! metric cannot fail it. `points` also says which points count: the `finite` points, whose value is a number, the
+//! `non_finite` points, whose value is one of the three strings, or the points of one of them: `nan`,
+//! `positive_infinity` or `negative_infinity`. A selected item that is a sketch, or that has a value of another kind,
+//! fails the read. Select the series by its full name, so that a sketch of the same metric stays out of the selection.
+//! Without `points`, the step keeps its strict read of the whole answer, and a non-finite value anywhere in it is an
+//! error. Use `points` only on an intake that is known to hold a non-finite value:
 //!
 //! ```yaml
 //! - step: intake_from
@@ -83,7 +84,7 @@
 //!   select: {name_prefix: "app.latency.min"}
 //!   sender: agent
 //!   path: /api/v2/series
-//!   points: non_finite
+//!   points: positive_infinity
 //!   count: 1
 //!   timeout: 2m
 //! ```
@@ -97,9 +98,11 @@
 //! rejects the step unless an earlier procedure entry has a step that expects the same items from a sender. That step
 //! can be at any intake. Both steps need the same `telemetry` and the same `select`. The earlier step must not use
 //! `count: 0`. A step in the same `parallel` entry does not count, because those steps run together. So a typo in
-//! `select`, or an absence in the first entry, fails the plan. With `points: finite` or `points: non_finite`, the
-//! earlier step needs the same class, because an absence of non-finite points follows only a delivery of them. An
-//! absence without `points` counts every point, so a delivery of either class shows that the payload went somewhere:
+//! `select`, or an absence in the first entry, fails the plan. With `points`, the earlier step needs the same class or a
+//! class that it holds, because an absence of non-finite points follows only a delivery of them. A delivery of NaN
+//! points satisfies an absence of `non_finite` points, and a delivery of `non_finite` points does not satisfy an absence
+//! of `nan` points. An absence without `points` counts every point, so a delivery of any class shows that the payload
+//! went somewhere:
 //!
 //! ```yaml
 //! - step: intake_from
@@ -116,8 +119,8 @@
 //! - `on`: the intake participant.
 //! - `telemetry`: `metrics`, `spans`, `trace_stats` or `logs`.
 //! - `select`: `{name_prefix: <prefix>}` for `metrics`, and `{service: <name>}` for the others.
-//! - `points`: `finite` or `non_finite`. Which points of the selected metrics count, as described above. Only for
-//!   `metrics`.
+//! - `points`: `finite`, `non_finite`, `nan`, `positive_infinity` or `negative_infinity`. Which points of the selected
+//!   metrics count, as described above. Only for `metrics`.
 //! - `sender`: `adp`, `agent` or `trace-agent`. Required, except with `count: 0`, where it is not allowed.
 //! - `path`: the path of the requests that carry the selected items, such as `/api/intake/metrics/v3/series`. It starts
 //!   with `/`. Without it, the path does not matter. Not allowed with `count: 0`.
@@ -446,6 +449,9 @@ impl Target {
                 let class = match class {
                     Some(Points::Finite) => "finite ",
                     Some(Points::NonFinite) => "non-finite ",
+                    Some(Points::Nan) => "NaN ",
+                    Some(Points::PositiveInfinity) => "positive-infinity ",
+                    Some(Points::NegativeInfinity) => "negative-infinity ",
                     None => "",
                 };
                 format!(
@@ -466,10 +472,13 @@ impl Target {
     }
 
     /// The claims that a delivery of the selected items shows: that they reach an intake, and, if the selection counts
-    /// one class of points, that points of either class do.
+    /// one class of points, that the points of each class that holds it do, and that points of any class do.
     fn reach_claims(&self) -> Vec<String> {
         let mut claims = vec![self.reach_claim()];
-        if self.points.is_some() {
+        if let Some(points) = self.points {
+            for wider in points.wider() {
+                claims.push(format!("{} reach an intake", self.describe_class(Some(*wider))));
+            }
             claims.push(format!("{} reach an intake", self.describe_class(None)));
         }
         claims
@@ -1258,6 +1267,7 @@ mod tests {
     use crate::core::observe::{Kept, Observation};
     use crate::core::participant::Os;
     use crate::core::reference::Values;
+    use crate::steps::intake::fixtures::{gauge, metric_json};
 
     const ADP: &str = "agent-data-plane/1.9.0";
     const AGENT: &str = "datadog-agent/7.87.0";
@@ -2034,17 +2044,10 @@ mod tests {
         assert!(outcome.elapsed < Duration::from_secs(2), "{:?}", outcome.elapsed);
     }
 
-    /// A value of a point as the mock intake writes it: a NaN or an infinity is `null`.
-    fn written(value: f64) -> Value {
-        json!({"mtype": "Gauge", "value": value})
-    }
-
     /// A metric item of the mock intake with one gauge point for each of `values`.
     fn gauge_series(name: &str, values: &[f64]) -> Value {
-        json!({
-            "context": {"name": name, "tags": []},
-            "values": values.iter().enumerate().map(|(at, value)| json!([at, written(*value)])).collect::<Vec<_>>(),
-        })
+        let values: Vec<Value> = values.iter().map(|value| gauge(*value)).collect();
+        metric_json(name, &[], &values)
     }
 
     /// A recorded request of `user_agent` that carries the metric `items`.
@@ -2061,12 +2064,12 @@ mod tests {
         ))
     }
 
-    /// An answer with three points of `fx.a`, one of them non-finite, and a non-finite point of another metric.
+    /// An answer with five points of `fx.a`, three of them non-finite, and a non-finite point of another metric.
     fn contaminated_answer() -> Result<Vec<u8>, HandleError> {
         records(vec![series_request(
             ADP,
             vec![
-                gauge_series("fx.a", &[1.0, f64::NAN, 2.0]),
+                gauge_series("fx.a", &[1.0, f64::NAN, 2.0, f64::INFINITY, f64::NEG_INFINITY]),
                 gauge_series("other", &[f64::INFINITY]),
             ],
         )])
@@ -2074,7 +2077,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn each_class_counts_its_points_of_the_selected_series_whatever_else_the_answer_holds() {
-        for (points, count) in [("finite", 2), ("non_finite", 1)] {
+        for (points, count) in [
+            ("finite", 2),
+            ("non_finite", 3),
+            ("nan", 1),
+            ("positive_infinity", 1),
+            ("negative_infinity", 1),
+        ] {
             let outcome = watch(&class_step(points, count), vec![contaminated_answer()]).await;
             assert_status(&outcome, StepStatus::Passed);
             assert_eq!(outcome.elapsed, Duration::from_secs(2), "{}", points);
@@ -2083,7 +2092,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_class_fails_when_the_series_holds_another_number_of_its_points() {
-        for (points, count, have) in [("finite", 3, 2), ("non_finite", 2, 1), ("finite", 1, 2)] {
+        for (points, count, have) in [("finite", 3, 2), ("non_finite", 2, 3), ("finite", 1, 2), ("nan", 2, 1)] {
             let outcome = watch(&class_step(points, count), vec![contaminated_answer()]).await;
             assert_status(&outcome, StepStatus::Failed);
             assert_mentions(
@@ -2097,7 +2106,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_step_without_points_reads_the_whole_answer_and_errors_on_a_null_anywhere() {
+    async fn a_step_without_points_reads_the_whole_answer_and_errors_on_a_non_finite_value_anywhere() {
         let answer = records(vec![series_request(
             ADP,
             vec![gauge_series("fx.a", &[1.0]), gauge_series("other", &[f64::NAN])],
@@ -2168,8 +2177,8 @@ mod tests {
                 "the metric 'fx.a' holds a sketch",
             ),
             (
-                json!({"context": {"name": "fx.a", "tags": []}, "values": [[0, {"mtype": "Gauge", "value": "NaN"}]]}),
-                "which is neither a number nor null",
+                json!({"context": {"name": "fx.a", "tags": []}, "values": [[0, {"mtype": "Gauge", "value": null}]]}),
+                "which is neither a number nor \"NaN\"",
             ),
             (
                 json!({"context": {"name": "fx.a", "tags": []}, "values": [[0, {"mtype": "Gauge"}]]}),
@@ -2218,11 +2227,11 @@ mod tests {
         }
 
         let result =
-            fields("{on: i, telemetry: metrics, select: {name_prefix: fx}, points: nan, sender: adp, timeout: 1m}");
+            fields("{on: i, telemetry: metrics, select: {name_prefix: fx}, points: inf, sender: adp, timeout: 1m}");
         let Err(error) = result else {
             panic!("an unknown class should not decode");
         };
-        assert!(error.contains("unknown variant `nan`"), "{}", error);
+        assert!(error.contains("unknown variant `inf`"), "{}", error);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2943,7 +2952,7 @@ procedure:
 
     #[test]
     fn an_absence_of_a_class_plans_after_a_delivery_of_its_class_at_any_intake() {
-        for points in ["finite", "non_finite"] {
+        for points in ["finite", "non_finite", "nan", "positive_infinity", "negative_infinity"] {
             for on in ["here", "there"] {
                 let procedure = format!(
                     "  - {}\n  - {}\n",
@@ -2958,11 +2967,32 @@ procedure:
     }
 
     #[test]
+    fn an_absence_of_non_finite_points_plans_after_a_delivery_of_one_non_finite_value() {
+        for delivered in ["nan", "positive_infinity", "negative_infinity"] {
+            let procedure = format!(
+                "  - {}\n  - {}\n",
+                class_delivery("here", delivered),
+                class_absence("there", "non_finite")
+            );
+            if let Err(errors) = plan_case(&presumption_case(&procedure)) {
+                panic!("{}: {}", delivered, errors.join("\n"));
+            }
+        }
+    }
+
+    #[test]
     fn an_absence_of_a_class_does_not_plan_after_a_delivery_of_another_class_or_of_no_class() {
         let unqualified = delivery("here", Telemetry::Metrics);
         for (delivered, absent, claim) in [
             ("finite", "non_finite", "non-finite metric data points"),
             ("non_finite", "finite", "finite metric data points"),
+            ("non_finite", "nan", "NaN metric data points"),
+            ("nan", "positive_infinity", "positive-infinity metric data points"),
+            (
+                "positive_infinity",
+                "negative_infinity",
+                "negative-infinity metric data points",
+            ),
         ] {
             let procedure = format!(
                 "  - {}\n  - {}\n",
@@ -2998,6 +3028,7 @@ procedure:
         for delivered in [
             class_delivery("here", "finite"),
             class_delivery("here", "non_finite"),
+            class_delivery("here", "nan"),
             delivery("here", Telemetry::Metrics),
         ] {
             let procedure = format!("  - {}\n  - {}\n", delivered, absent);

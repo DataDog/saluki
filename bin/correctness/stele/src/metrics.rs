@@ -115,6 +115,13 @@ impl Metric {
 /// the two values being compared must be within 99.999999% to 100% of the larger number, which is sufficiently precise
 /// for our concerns.
 ///
+/// # Serialization
+///
+/// JSON has no number for NaN or an infinity, so the value of a count, a rate or a gauge serializes as the string
+/// `"NaN"`, `"Infinity"` or `"-Infinity"` when it is not finite. Deserialization reads a number only: a value that is
+/// not finite does not decode, so a reader that decodes a whole dump cannot take it for a number. A reader that expects
+/// non-finite values reads the JSON before it decodes it. A sketch keeps its own serialization.
+///
 /// [bitbanging_io]: https://bitbashing.io/comparing-floats.html
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "mtype")]
@@ -122,6 +129,7 @@ pub enum MetricValue {
     /// A count.
     Count {
         /// The value of the count.
+        #[serde(serialize_with = "non_finite::serialize")]
         value: f64,
     },
 
@@ -134,12 +142,14 @@ pub enum MetricValue {
         interval: u64,
 
         /// The per-second value of the rate.
+        #[serde(serialize_with = "non_finite::serialize")]
         value: f64,
     },
 
     /// A gauge.
     Gauge {
         /// The value of the gauge.
+        #[serde(serialize_with = "non_finite::serialize")]
         value: f64,
     },
 
@@ -148,6 +158,33 @@ pub enum MetricValue {
         /// The sketch data.
         sketch: DDSketch,
     },
+}
+
+/// The serialization of a scalar value that keeps NaN and each infinity apart.
+pub mod non_finite {
+    use serde::Serializer;
+
+    /// The string that stands for NaN.
+    pub const NAN: &str = "NaN";
+
+    /// The string that stands for positive infinity.
+    pub const INFINITY: &str = "Infinity";
+
+    /// The string that stands for negative infinity.
+    pub const NEG_INFINITY: &str = "-Infinity";
+
+    /// Serializes a finite `value` as a number, and any other value as its string.
+    pub(crate) fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        if value.is_nan() {
+            serializer.serialize_str(NAN)
+        } else if *value == f64::INFINITY {
+            serializer.serialize_str(INFINITY)
+        } else if *value == f64::NEG_INFINITY {
+            serializer.serialize_str(NEG_INFINITY)
+        } else {
+            serializer.serialize_f64(*value)
+        }
+    }
 }
 
 impl PartialEq for MetricValue {
@@ -878,6 +915,29 @@ mod tests {
 
         MetricValue::Sketch {
             sketch: DDSketch::try_from(dogsketch).expect("test sketch should be valid"),
+        }
+    }
+
+    #[test]
+    fn a_scalar_value_serializes_nan_and_each_infinity_as_a_string_and_decodes_only_a_number() {
+        let cases = [
+            (f64::NAN, serde_json::json!("NaN")),
+            (f64::INFINITY, serde_json::json!("Infinity")),
+            (f64::NEG_INFINITY, serde_json::json!("-Infinity")),
+            (2.5, serde_json::json!(2.5)),
+        ];
+        for (value, written) in cases {
+            for metric_value in [
+                MetricValue::Count { value },
+                MetricValue::Rate { interval: 10, value },
+                MetricValue::Gauge { value },
+            ] {
+                let json = serde_json::to_value(&metric_value).unwrap();
+                assert_eq!(json["value"], written, "{:?}", metric_value);
+
+                let decoded = serde_json::from_value::<MetricValue>(json);
+                assert_eq!(decoded.is_ok(), value.is_finite(), "{:?}", metric_value);
+            }
         }
     }
 
