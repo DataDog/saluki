@@ -11,6 +11,7 @@ build-correctness-tools-image:
       --tag ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}
       --build-arg BUILD_IMAGE=${PUBLIC_BASE_IMAGE}
       --build-arg APP_IMAGE=${PUBLIC_BASE_IMAGE}
+      --build-arg CI
       --label git.repository=${CI_PROJECT_NAME}
       --label git.branch=${CI_COMMIT_REF_NAME}
       --label git.commit=${CI_COMMIT_SHA}
