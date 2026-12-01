@@ -8,6 +8,8 @@ use hyper::header::HeaderValue;
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use serde::Deserialize;
 
+use crate::otlp::OtlpLogsPayload;
+
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 pub enum TargetAddress {
@@ -117,6 +119,10 @@ pub enum Payload {
     #[serde(rename = "static_base64")]
     StaticBase64(String),
 
+    /// A static OTLP logs request, embedded in the config as base64, with resource attributes that the config sets.
+    #[serde(rename = "otlp_logs")]
+    OtlpLogs(OtlpLogsPayload),
+
     /// OpenTelemetry-encoded metrics.
     #[serde(rename = "opentelemetry_metrics")]
     OpenTelemetryMetrics(lading_payload::opentelemetry::metric::Config),
@@ -141,6 +147,7 @@ impl Payload {
             Self::DogStatsD(_) => "DogStatsD",
             Self::Static(_) => "Static",
             Self::StaticBase64(_) => "Static Base64",
+            Self::OtlpLogs(_) => "OTLP Logs",
             Self::OpenTelemetryMetrics(_) => "OpenTelemetry Metrics",
             Self::OpenTelemetryTraces(_) => "OpenTelemetry Traces",
             Self::OpenTelemetryLogs(_) => "OpenTelemetry Logs",
@@ -154,9 +161,10 @@ impl Payload {
     pub fn http_headers(&self) -> &'static [(&'static str, &'static str)] {
         match self {
             // OTLP/HTTP receivers reject protobuf bodies that are not labeled as such.
-            Self::OpenTelemetryMetrics(_) | Self::OpenTelemetryTraces(_) | Self::OpenTelemetryLogs(_) => {
-                &[("content-type", "application/x-protobuf")]
-            }
+            Self::OpenTelemetryMetrics(_)
+            | Self::OpenTelemetryTraces(_)
+            | Self::OpenTelemetryLogs(_)
+            | Self::OtlpLogs(_) => &[("content-type", "application/x-protobuf")],
             // Mimic a tracing library: the trace-agent reads the tracer's language and version from these headers.
             Self::DatadogTraces(_) => &[
                 ("content-type", "application/msgpack"),
@@ -203,6 +211,7 @@ impl CorpusBlueprint {
                         .map_err(|e| generic_error!("Invalid static_base64 payload: {}", e))
                 }
             }
+            Payload::OtlpLogs(payload) => payload.build().map(|_| ()),
             Payload::OpenTelemetryMetrics(config) => config
                 .valid()
                 .map_err(|e| generic_error!("Invalid OpenTelemetry Metrics payload configuration: {}", e)),
@@ -492,6 +501,73 @@ corpus:
             ("content-type", "application/msgpack")
         );
         config.corpus.validate().unwrap();
+    }
+
+    fn otlp_logs_config(fixture_id: &str) -> Config {
+        use otlp_protos::opentelemetry::proto::{
+            collector::logs::v1::ExportLogsServiceRequest,
+            common::v1::{any_value::Value, AnyValue, KeyValue},
+            logs::v1::{LogRecord, ResourceLogs, ScopeLogs},
+        };
+        use prost::Message as _;
+
+        let request = ExportLogsServiceRequest {
+            resource_logs: vec![ResourceLogs {
+                scope_logs: vec![ScopeLogs {
+                    log_records: vec![LogRecord {
+                        attributes: vec![KeyValue {
+                            key: "fixture_id".to_string(),
+                            value: Some(AnyValue {
+                                value: Some(Value::StringValue("pod-uid".to_string())),
+                            }),
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let static_base64 = base64::engine::general_purpose::STANDARD.encode(request.encode_to_vec());
+        serde_saphyr::from_str(&format!(
+            r#"
+seed: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+target: "http://baseline:4318/v1/logs"
+volume: 1
+corpus:
+  size: 1
+  payload:
+    otlp_logs:
+      static_base64: "{static_base64}"
+      resource_attributes:
+        - fixture_id: {fixture_id}
+          set: {{k8s.pod.uid: "0b6f2c1e-1a2b-4c3d-8e9f-001122334455"}}
+"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn parses_an_otlp_logs_corpus() {
+        let config = otlp_logs_config("pod-uid");
+
+        assert!(matches!(config.corpus.payload, Payload::OtlpLogs(_)));
+        assert_eq!(
+            config.corpus.payload.http_headers()[0],
+            ("content-type", "application/x-protobuf")
+        );
+        config.corpus.validate().unwrap();
+    }
+
+    #[test]
+    fn rejects_an_otlp_logs_corpus_that_names_an_unknown_fixture() {
+        let config = otlp_logs_config("pod-uuid");
+
+        let error = config
+            .corpus
+            .validate()
+            .expect_err("an unknown fixture should be rejected");
+        assert!(error.to_string().contains("'pod-uuid'"), "{}", error);
     }
 
     fn config_with_target(target: &str, http_path: Option<&str>) -> Config {
