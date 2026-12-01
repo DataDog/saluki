@@ -650,8 +650,8 @@ mod tests {
 
     // ADP caps the memory of its context resolver with `otlp_string_interner_size`, and `otlp_allow_context_heap_allocs`
     // decides whether a name that does not fit may use the heap. The Agent has no such limit. A point whose context
-    // cannot be resolved is dropped with a warning, and it counts as received: the translator counts it before it
-    // resolves the context.
+    // cannot be resolved is dropped with a warning, and no counter records the drop (#3590). The test uses noop
+    // counters, so it checks the events only.
     #[test]
     fn translate_metrics_drops_a_point_whose_context_does_not_fit_when_the_heap_is_not_allowed() {
         // A name longer than a `MetaString` stores inline, so that the resolver must intern it or allocate it. The
