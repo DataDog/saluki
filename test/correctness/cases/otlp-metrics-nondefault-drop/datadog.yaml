@@ -4,8 +4,9 @@ hostname: "correctness-testing"
 api_key: dummy-api-key-correctness-testing
 health_port: 5555
 
-# The Agent and ADP add these tags to every metric, OTLP metrics included, during `expected_tags_duration`. The case
-# sets no `env`, cluster name or provider, so the tags are the same on both sides.
+# The Agent and ADP add these tags to every metric, OTLP metrics included, during `expected_tags_duration`. With the
+# default duration of zero, neither side adds them to a metric, so the tag shows that each side reads the duration. The
+# case sets no `env`, cluster name or provider, so the tags are the same on both sides.
 expected_tags_duration: 15m
 tags:
   - otlpprobe_team:053
