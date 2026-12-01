@@ -6,7 +6,7 @@ use base64::{engine::general_purpose, Engine as _};
 use otlp_protos::opentelemetry::proto::common::v1::any_value::Value as OtlpValue;
 use serde::Serialize;
 use serde_json::{
-    ser::{Formatter, Serializer},
+    ser::{CompactFormatter, Formatter, Serializer},
     Map as JsonMap, Value as JsonValue,
 };
 
@@ -27,9 +27,7 @@ use serde_json::{
 ///
 /// # Missing
 ///
-/// The JSON of arrays and maps differs from `pcommon` (#3397): U+2028 and U+2029 aren't escaped. And for any double,
-/// when two shortest digit strings are equally close, Rust and Go can pick different last digits, as in
-/// `1888570120608320.3` where Go writes `1888570120608320.2`.
+/// The JSON of arrays and maps differs from `pcommon` (#3397): U+2028 and U+2029 aren't escaped.
 pub(crate) fn otlp_value_as_string(value: Option<&OtlpValue>) -> Cow<'_, str> {
     match value {
         Some(OtlpValue::ArrayValue(_) | OtlpValue::KvlistValue(_)) => {
@@ -114,23 +112,60 @@ fn float64_as_string(value: f64) -> String {
 /// Writes a finite double in the ES6 number format, which `float64AsString` and Go's `encoding/json` both use: the
 /// shortest digits that read back as the same value, in decimal from 1e-6 up to 1e21, and in exponent form with a sign
 /// outside that range, as in `1e+21` and `1e-7`. Whole numbers have no fraction, as in `3` and `-0`.
+///
+/// The digits come from `serde_json`, which breaks ties between equally close shortest digit strings to the even digit,
+/// as Go does, where Rust's own formatting doesn't. Only the notation changes: `serde_json` writes `3.0`, `1e+20`, and
+/// `1.5e-6` where ES6 writes `3`, `100000000000000000000`, and `0.0000015`.
 fn write_es6_double<W: ?Sized + io::Write>(writer: &mut W, value: f64) -> io::Result<()> {
-    let magnitude = value.abs();
-    if magnitude == 0.0 || (1e-6..1e21).contains(&magnitude) {
-        // Rust writes the shortest digits in decimal, without an exponent, and without a fraction for whole numbers.
-        return write!(writer, "{value}");
+    // The longest output of `serde_json` is 24 bytes, as in `-2.2250738585072014e-308`.
+    let mut buffer = [0; 32];
+    let mut cursor = io::Cursor::new(&mut buffer[..]);
+    CompactFormatter.write_f64(&mut cursor, value)?;
+    let len = cursor.position() as usize;
+    let formatted = &buffer[..len];
+
+    let Some(e) = formatted.iter().position(|&byte| byte == b'e') else {
+        return writer.write_all(formatted.strip_suffix(b".0").unwrap_or(formatted));
+    };
+    let (sign, mantissa) = match &formatted[..e] {
+        [b'-', rest @ ..] => (&b"-"[..], rest),
+        mantissa => (&b""[..], mantissa),
+    };
+    let (exponent_negative, exponent_digits) = match &formatted[e + 1..] {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        rest => (false, rest),
+    };
+    if !(1e-6..1e21).contains(&value.abs()) {
+        writer.write_all(sign)?;
+        writer.write_all(mantissa)?;
+        writer.write_all(if exponent_negative { b"e-" } else { b"e+" })?;
+        return writer.write_all(exponent_digits);
     }
-    if magnitude < 1e-6 {
-        // Rust writes a negative exponent with its sign, as ES6 does, as in `1.5e-7`.
-        return write!(writer, "{value:e}");
+
+    // In [1e-6, 1e-5) or [1e16, 1e21), ES6 writes decimal notation where `serde_json` writes an exponent.
+    let exponent = exponent_digits
+        .iter()
+        .fold(0_usize, |exponent, digit| exponent * 10 + usize::from(digit - b'0'));
+    writer.write_all(sign)?;
+    if exponent_negative {
+        writer.write_all(b"0.")?;
+        writer.write_all(&ZEROS[..exponent - 1])?;
     }
-    // Rust writes `1e21`; ES6 writes a sign on positive exponents, as in `1e+21`.
-    let exponent_form = format!("{value:e}");
-    let (mantissa, exponent) = exponent_form
-        .split_once('e')
-        .expect("Rust's exponent form has an exponent");
-    write!(writer, "{mantissa}e+{exponent}")
+    for &byte in mantissa {
+        if byte != b'.' {
+            writer.write_all(&[byte])?;
+        }
+    }
+    if !exponent_negative {
+        let digits = mantissa.iter().filter(|&&byte| byte != b'.').count();
+        writer.write_all(&ZEROS[..exponent + 1 - digits])?;
+    }
+    Ok(())
 }
+
+/// Enough zeros to pad any double in the decimal range of ES6.
+const ZEROS: &[u8; 20] = b"00000000000000000000";
 
 /// A `serde_json` formatter that writes doubles in the ES6 number format, as Go's `encoding/json` does. `serde_json`
 /// writes `1.0` and `1e20` where Go writes `1` and `100000000000000000000`.
@@ -301,6 +336,20 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        #[test]
+        fn property_test_es6_doubles_read_back_and_use_es6_notation(bits: u64) {
+            let value = f64::from_bits(bits);
+            proptest::prop_assume!(value.is_finite());
+            let written = float64_as_string(value);
+            let read_back: f64 = written.parse().expect("the double reads back");
+            proptest::prop_assert_eq!(read_back.to_bits(), value.to_bits(), "{}", written);
+            let in_decimal_range = value == 0.0 || (1e-6..1e21).contains(&value.abs());
+            proptest::prop_assert_eq!(!written.contains('e'), in_decimal_range, "{}", written);
+            proptest::prop_assert!(!written.ends_with(".0"), "{}", written);
+        }
+    }
+
     #[test]
     fn float64_as_string_matches_pcommon() {
         for (value, expected) in [
@@ -317,6 +366,18 @@ mod tests {
             (1e21, "1e+21"),
             (1.5e300, "1.5e+300"),
             (-1e21, "-1e+21"),
+            (1.5e-6, "0.0000015"),
+            (-1e-6, "-0.000001"),
+            (9.999999999999999e-6, "0.000009999999999999999"),
+            (1e-5, "0.00001"),
+            (1e15, "1000000000000000"),
+            (1e16, "10000000000000000"),
+            (-1e16, "-10000000000000000"),
+            (123456789012345680000.0, "123456789012345680000"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (5e-324, "5e-324"),
+            // Go breaks the tie between `1888570120608320.2` and `1888570120608320.3` to the even digit.
+            (1888570120608320.2, "1888570120608320.2"),
             (f64::NAN, "NaN"),
             (f64::INFINITY, "Infinity"),
             (f64::NEG_INFINITY, "-Infinity"),
