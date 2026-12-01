@@ -115,8 +115,8 @@ procedure:
           known_differences:
             - gap: gap/otlp-rate-as-gauge-test-name
               issue: 3406
-              paths: [type]
-              when: {name: [raymond.test.cumulative.as.gauge]}
+              names: [raymond.test.cumulative.as.gauge]
+              difference: type
               reason: ADP reports this sum as a gauge of its rate, and the Agent reports it as a count
       # The known difference takes the gauge sum out of the comparison, so each side's value is checked here. The
       # Agent counts the difference of the two points, and ADP reports its rate over the ten seconds between them.

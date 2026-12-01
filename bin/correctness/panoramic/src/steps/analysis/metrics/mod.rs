@@ -1,15 +1,14 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use serde::Deserialize;
-use serde_json::{json, Value};
 use stele::{Metric, MetricValue};
 use tracing::{error, info, warn};
 
 use super::expectations::MetricsExpectations;
 use super::join_failures;
-use super::ratchet::{DiffKind, FieldDiff, KnownDifference, Ratchet};
 use crate::steps::intake::metrics::{
     get_formatted_metric_value, MetricType, NormalizedMetric, NormalizedMetricContext, NormalizedMetrics,
 };
@@ -17,18 +16,6 @@ use crate::steps::intake::{CollectedData, MetricCriteria};
 
 /// A metric context and type pair, used for comparing metrics between different sets.
 type ContextTypePair<'a> = (&'a NormalizedMetricContext, MetricType);
-
-/// The path of a series whose type differs between the sides.
-const TYPE_PATH: &str = "type";
-
-/// The path of a series whose value differs between the sides.
-const VALUE_PATH: &str = "value";
-
-/// The path of a series that only one side holds.
-const SERIES_PATH: &str = "series";
-
-/// The field of the view of a series that a metrics known difference must scope its entry to.
-const NAME_FIELD: &str = "name";
 
 /// Options for metrics analysis, set in the `metrics` section of a `compare` step.
 ///
@@ -48,23 +35,34 @@ pub struct MetricsOptions {
     ///
     /// A covered series is left out of the comparison. An entry that matches nothing fails the analysis, so that fixing
     /// a gap requires removing its entries.
-    pub known_differences: Vec<KnownDifference>,
+    pub known_differences: Vec<MetricsKnownDifference>,
 }
 
 impl MetricsOptions {
-    /// Checks that the section sets an expectation, and that each known difference names an issue and covers one path
-    /// of named series, with the kinds and the pinned values that the path takes.
+    /// Checks that the section sets an expectation, and that each known difference names a series and is a difference.
     ///
     /// # Errors
     ///
-    /// If the section sets no expectation, or if a known difference names no issue, has a path, a kind or a pinned
-    /// value that a metrics known difference does not take, or is not scoped to series names with
-    /// `when: {name: [...]}`, an error is returned.
+    /// If the section sets no expectation, or if a known difference names no series or pins the same value on both
+    /// sides, an error is returned.
     pub fn validate(&self) -> Result<(), String> {
         if self.min_series.is_none() && self.series.is_empty() {
             return Err("'metrics' sets no expectation: set 'min_series' or 'series'".to_string());
         }
-        self.known_differences.iter().try_for_each(validate_known_difference)
+        for entry in &self.known_differences {
+            if entry.names.is_empty() {
+                return Err(format!("known difference '{}' names no series", entry.gap));
+            }
+            if let SeriesDifference::Value { baseline, comparison } = entry.difference {
+                if baseline == comparison {
+                    return Err(format!(
+                        "known difference '{}' sets the same 'baseline' and 'comparison', which is no difference",
+                        entry.gap
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Returns what each side must hold.
@@ -76,91 +74,150 @@ impl MetricsOptions {
     }
 }
 
-/// Checks that a metrics known difference names an issue and covers one path of named series, with the kinds and the
-/// pinned values that the path takes.
-fn validate_known_difference(entry: &KnownDifference) -> Result<(), String> {
-    if entry.issue.is_none() {
-        return Err(format!("known difference '{}' names no 'issue'", entry.gap));
-    }
-    let path = match entry.paths.as_slice() {
-        [path] if [TYPE_PATH, VALUE_PATH, SERIES_PATH].contains(&path.as_str()) => path.as_str(),
-        _ => {
-            return Err(format!(
-                "known difference '{}' has the paths [{}]: a metrics known difference has exactly one path, '{}', \
-                 '{}' or '{}'",
-                entry.gap,
-                entry.paths.join(", "),
-                TYPE_PATH,
-                VALUE_PATH,
-                SERIES_PATH
-            ))
-        }
-    };
-    // For each side, `None` when the entry must pin the value of the series on that side, or why it can't.
-    let (baseline_rule, comparison_rule) = if path == SERIES_PATH {
-        match entry.kinds.as_slice() {
-            [DiffKind::Missing] => (None, Some("only the baseline holds the series")),
-            [DiffKind::Extra] => (Some("only the comparison holds the series"), None),
-            _ => {
-                return Err(format!(
-                    "known difference '{}' covers a series on one side only, so it must set `kinds` to `[missing]` or \
-                     `[extra]`",
-                    entry.gap
-                ))
-            }
-        }
-    } else if entry.kinds.iter().any(|kind| *kind != DiffKind::Value) {
-        return Err(format!(
-            "known difference '{}' has a kind other than 'value': a difference at '{}' is always a 'value' difference",
-            entry.gap, path
-        ));
-    } else if path == VALUE_PATH {
-        (None, None)
-    } else {
-        let unpinned = Some("a type difference pins no value");
-        (unpinned, unpinned)
-    };
-    if entry.when.keys().ne([NAME_FIELD]) {
-        return Err(format!(
-            "known difference '{}' must name its series with `when: {{{}: [...]}}`, and nothing else",
-            entry.gap, NAME_FIELD
-        ));
-    }
-    for (side, pin, rule) in [
-        ("baseline", &entry.baseline, baseline_rule),
-        ("comparison", &entry.comparison, comparison_rule),
-    ] {
-        match (pin, rule) {
-            (None, None) => {
-                return Err(format!(
-                    "known difference '{}' covers '{}', so it must set '{}' to the value of the series on that side",
-                    entry.gap, path, side
-                ))
-            }
-            (Some(_), Some(unpinned)) => {
-                return Err(format!(
-                    "known difference '{}' sets '{}', but {}",
-                    entry.gap, side, unpinned
-                ))
-            }
-            (Some(pin), None) if pin.as_f64().is_none() => {
-                return Err(format!(
-                    "known difference '{}' sets '{}' to {}, which is not a number",
-                    entry.gap, side, pin
-                ))
-            }
-            _ => {}
+/// A known difference of metrics, set in the `known_differences` of a `compare` step.
+///
+/// The entry covers exactly one series of each name that it lists. A second series of the same name with the same
+/// difference fails the analysis, so that the entry can't hide a series that a regression adds.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsKnownDifference {
+    /// The gap ID that explains the difference, such as `gap/otlp-rate-as-gauge-test-name`.
+    pub gap: String,
+
+    /// The number of the GitHub issue that tracks the gap.
+    pub issue: u64,
+
+    /// The names of the series that the entry covers.
+    pub names: Vec<String>,
+
+    /// The difference of each series.
+    pub difference: SeriesDifference,
+
+    /// Why the difference exists.
+    pub reason: String,
+}
+
+/// How a series differs between the sides.
+///
+/// A value is a number: the value of a count or a gauge, the value of a rate at its own interval, or the count of a
+/// sketch. An entry pins the value on each side that holds the series, so the entry goes stale once a value changes.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SeriesDifference {
+    /// Each side holds the series with exactly one type, and the types differ.
+    Type,
+
+    /// Both sides hold the series with the same type, and the values differ.
+    Value { baseline: f64, comparison: f64 },
+
+    /// Only the baseline holds the series: the comparison holds no series of its name and tags, of any type.
+    Missing { baseline: f64 },
+
+    /// Only the comparison holds the series: the baseline holds no series of its name and tags, of any type.
+    Extra { comparison: f64 },
+}
+
+impl SeriesDifference {
+    /// Describes the difference of the series `name`, such as ``the value of `a`, with baseline 1 and comparison 2``.
+    fn describe(&self, name: &str) -> String {
+        match self {
+            Self::Type => format!("the type of `{}`", name),
+            Self::Value { baseline, comparison } => format!(
+                "the value of `{}`, with baseline {} and comparison {}",
+                name, baseline, comparison
+            ),
+            Self::Missing { baseline } => format!("`{}` in the baseline only, with the value {}", name, baseline),
+            Self::Extra { comparison } => format!("`{}` in the comparison only, with the value {}", name, comparison),
         }
     }
-    if path == VALUE_PATH
-        && entry.baseline.as_ref().and_then(Value::as_f64) == entry.comparison.as_ref().and_then(Value::as_f64)
-    {
-        return Err(format!(
-            "known difference '{}' sets the same 'baseline' and 'comparison', which is no difference",
-            entry.gap
-        ));
+}
+
+/// The known differences of a case, and the series that each one covers, for each of its names.
+struct Coverage<'a> {
+    entries: &'a [MetricsKnownDifference],
+
+    /// For each entry, for each of its names, the contexts of the series that the entry covers.
+    covered: Vec<Vec<Vec<NormalizedMetricContext>>>,
+}
+
+impl<'a> Coverage<'a> {
+    fn new(entries: &'a [MetricsKnownDifference]) -> Self {
+        let covered = entries
+            .iter()
+            .map(|entry| vec![Vec::new(); entry.names.len()])
+            .collect();
+        Self { entries, covered }
     }
-    Ok(())
+
+    /// Returns `true` if an entry covers the series of `context` with `difference`, and records that each such entry
+    /// covers it.
+    fn covers(&mut self, context: &NormalizedMetricContext, difference: SeriesDifference) -> bool {
+        let mut covered = false;
+        for (entry, by_name) in self.entries.iter().zip(&mut self.covered) {
+            if entry.difference != difference {
+                continue;
+            }
+            if let Some(index) = entry.names.iter().position(|name| name == context.name()) {
+                by_name[index].push(context.clone());
+                covered = true;
+            }
+        }
+        covered
+    }
+
+    /// Returns a failure for the names that an entry covers no series of (a stale entry), and one for the names that an
+    /// entry covers more than one series of.
+    fn failures(&self) -> [Option<(GenericError, Vec<String>)>; 2] {
+        let mut stale = Vec::new();
+        let mut ambiguous = Vec::new();
+        for (entry, by_name) in self.entries.iter().zip(&self.covered) {
+            for (name, contexts) in entry.names.iter().zip(by_name) {
+                let difference = entry.difference.describe(name);
+                match contexts.as_slice() {
+                    [] => {
+                        let action = if entry.difference == SeriesDifference::Type {
+                            "Remove it from the case."
+                        } else {
+                            "Update its values if the difference changed, or remove it from the case."
+                        };
+                        stale.push(format!(
+                            "Known difference for {} (#{}) no longer occurs: {} ({}). {}",
+                            entry.gap, entry.issue, difference, entry.reason, action
+                        ));
+                    }
+                    [_] => {}
+                    _ => {
+                        let mut line = format!(
+                            "Known difference for {} (#{}) matches {} series, but covers one series of each name: {}.",
+                            entry.gap,
+                            entry.issue,
+                            contexts.len(),
+                            difference
+                        );
+                        for context in contexts {
+                            let _ = write!(line, "\n  - {}", context);
+                        }
+                        ambiguous.push(line);
+                    }
+                }
+            }
+        }
+        [
+            failure(stale, "known difference(s) no longer occur."),
+            failure(ambiguous, "known difference(s) cover more than one series of a name."),
+        ]
+    }
+}
+
+/// Returns a failure that lists `lines`, if there are any, after a message that counts them.
+fn failure(lines: Vec<String>, message: &str) -> Option<(GenericError, Vec<String>)> {
+    if lines.is_empty() {
+        return None;
+    }
+    for line in &lines {
+        error!("{}", line);
+    }
+    Some((generic_error!("{} {}", lines.len(), message), lines))
 }
 
 /// Analyzes metrics for correctness.
@@ -225,19 +282,21 @@ impl MetricsAnalyzer {
             .options
             .map(|options| options.known_differences)
             .unwrap_or_default();
-        let mut ratchet = Ratchet::new(&known_differences);
-        remove_known_type_differences(&mut baseline_metrics, &mut comparison_metrics, &mut ratchet);
-        remove_known_one_sided_series(&mut baseline_metrics, &mut comparison_metrics, &mut ratchet);
-        remove_known_value_differences(&mut baseline_metrics, &mut comparison_metrics, &mut ratchet);
+        let mut coverage = Coverage::new(&known_differences);
+        remove_known_type_differences(&mut baseline_metrics, &mut comparison_metrics, &mut coverage);
+        remove_known_one_sided_series(&mut baseline_metrics, &mut comparison_metrics, &mut coverage);
+        remove_known_value_differences(&mut baseline_metrics, &mut comparison_metrics, &mut coverage);
 
         // Every difference is reported: an unmet expectation, or a series on one side only, does not stop the
         // comparison of the values of the series that both sides hold. A known difference that matched nothing is
         // stale: its gap is fixed, the difference changed, or the entry is wrong.
+        let [stale, ambiguous] = coverage.failures();
         join_failures([
             unmet,
             compare_metric_contexts(&baseline_metrics, &comparison_metrics).err(),
             compare_metric_values(&baseline_metrics, &comparison_metrics).err(),
-            stale_failure(ratchet.stale_entries()),
+            stale,
+            ambiguous,
         ])
     }
 }
@@ -246,9 +305,8 @@ impl MetricsAnalyzer {
 ///
 /// A series has a type difference when each side holds its context with exactly one type, and the two differ. A side
 /// that holds the context with another type as well has an unexpected series, which stays and fails the comparison.
-/// The difference is at `type`, of kind `value`, and the view that an entry's `when` matches holds the series `name`.
 fn remove_known_type_differences(
-    baseline_metrics: &mut NormalizedMetrics, comparison_metrics: &mut NormalizedMetrics, ratchet: &mut Ratchet<'_>,
+    baseline_metrics: &mut NormalizedMetrics, comparison_metrics: &mut NormalizedMetrics, coverage: &mut Coverage<'_>,
 ) {
     let (baseline_only, comparison_only) = context_differences(baseline_metrics, comparison_metrics);
     let is_single_type = |metrics: &NormalizedMetrics, context: &NormalizedMetricContext| {
@@ -256,9 +314,8 @@ fn remove_known_type_differences(
             .metrics()
             .iter()
             .filter(|metric| metric.context() == context)
-            .map(|metric| metric.value_type())
-            .collect::<HashSet<_>>()
-            .len()
+            .take(2)
+            .count()
             == 1
     };
     let mut known = HashSet::new();
@@ -268,17 +325,12 @@ fn remove_known_type_differences(
             continue;
         }
         for comparison_metric in comparison_only.iter().filter(|other| other.context() == context) {
-            let (baseline_type, comparison_type) = (baseline_metric.value_type(), comparison_metric.value_type());
-            let diff = FieldDiff {
-                path: TYPE_PATH.to_string(),
-                kind: DiffKind::Value,
-                baseline: Some(Value::String(baseline_type.to_string())),
-                comparison: Some(Value::String(comparison_type.to_string())),
-            };
-            if ratchet.allows(&diff, &name_view(context)) {
+            if coverage.covers(context, SeriesDifference::Type) {
                 info!(
                     "Known difference: '{}' is a {} in the baseline and a {} in the comparison.",
-                    context, baseline_type, comparison_type
+                    context,
+                    baseline_metric.value_type(),
+                    comparison_metric.value_type()
                 );
                 known.insert(context.clone());
             }
@@ -291,15 +343,16 @@ fn remove_known_type_differences(
 
 /// Removes each series that only one side holds, when a known difference covers it.
 ///
-/// A series is on one side only when the other side holds no series of its context, of any type. The difference is at
-/// `series`, of kind `missing` for a series that only the baseline holds and `extra` for one that only the comparison
-/// holds, with the value of the series on the side that holds it. The view that an entry's `when` matches holds the
-/// series `name`.
+/// A series is on one side only when the other side holds no series of its context, of any type.
 fn remove_known_one_sided_series(
-    baseline_metrics: &mut NormalizedMetrics, comparison_metrics: &mut NormalizedMetrics, ratchet: &mut Ratchet<'_>,
+    baseline_metrics: &mut NormalizedMetrics, comparison_metrics: &mut NormalizedMetrics, coverage: &mut Coverage<'_>,
 ) {
-    let known_in_baseline = known_one_sided_series(baseline_metrics, comparison_metrics, DiffKind::Missing, ratchet);
-    let known_in_comparison = known_one_sided_series(comparison_metrics, baseline_metrics, DiffKind::Extra, ratchet);
+    let known_in_baseline = known_one_sided_series(baseline_metrics, comparison_metrics, coverage, |value| {
+        SeriesDifference::Missing { baseline: value }
+    });
+    let known_in_comparison = known_one_sided_series(comparison_metrics, baseline_metrics, coverage, |value| {
+        SeriesDifference::Extra { comparison: value }
+    });
 
     baseline_metrics
         .remove_matching(|metric| known_in_baseline.contains(&(metric.context().clone(), metric.value_type())));
@@ -307,9 +360,11 @@ fn remove_known_one_sided_series(
         .remove_matching(|metric| known_in_comparison.contains(&(metric.context().clone(), metric.value_type())));
 }
 
-/// Returns the series of `side` whose context `other` does not hold, that a known difference of `kind` covers.
+/// Returns the series of `side` whose context `other` does not hold, that a known difference covers with the
+/// difference that `difference` makes of the value of the series.
 fn known_one_sided_series(
-    side: &NormalizedMetrics, other: &NormalizedMetrics, kind: DiffKind, ratchet: &mut Ratchet<'_>,
+    side: &NormalizedMetrics, other: &NormalizedMetrics, coverage: &mut Coverage<'_>,
+    difference: impl Fn(f64) -> SeriesDifference,
 ) -> HashSet<(NormalizedMetricContext, MetricType)> {
     let other_contexts = other
         .metrics()
@@ -321,30 +376,11 @@ fn known_one_sided_series(
         if other_contexts.contains(metric.context()) {
             continue;
         }
-        let Some(value) = pinned_value(metric.normalized_value()) else {
-            continue;
-        };
-        let (baseline, comparison) = match kind {
-            DiffKind::Missing => (Some(json!(value)), None),
-            _ => (None, Some(json!(value))),
-        };
-        let diff = FieldDiff {
-            path: SERIES_PATH.to_string(),
-            kind,
-            baseline,
-            comparison,
-        };
-        if ratchet.allows(&diff, &name_view(metric.context())) {
+        let difference = difference(pinned_value(metric.normalized_value()));
+        if coverage.covers(metric.context(), difference) {
             info!(
-                "Known difference: '{}' is a {} of {} in the {} only.",
-                metric.context(),
-                metric.value_type(),
-                value,
-                if kind == DiffKind::Missing {
-                    "baseline"
-                } else {
-                    "comparison"
-                }
+                "Known difference: {}.",
+                difference.describe(&metric.context().to_string())
             );
             known.insert((metric.context().clone(), metric.value_type()));
         }
@@ -354,11 +390,11 @@ fn known_one_sided_series(
 
 /// Removes from both sides each series whose value differs between them, when a known difference covers it.
 ///
-/// A series has a value difference when both sides hold its context with the same type, and the values differ. The
-/// difference is at `value`, of kind `value`, with the value of the series on each side. A rate whose interval differs
-/// has no value difference that an entry can cover. The view that an entry's `when` matches holds the series `name`.
+/// A series has a value difference when both sides hold its context with the same type, and the values differ. A rate
+/// whose interval differs, or a sketch whose count is the same on both sides, has no value difference that an entry can
+/// cover.
 fn remove_known_value_differences(
-    baseline_metrics: &mut NormalizedMetrics, comparison_metrics: &mut NormalizedMetrics, ratchet: &mut Ratchet<'_>,
+    baseline_metrics: &mut NormalizedMetrics, comparison_metrics: &mut NormalizedMetrics, coverage: &mut Coverage<'_>,
 ) {
     let comparison_by_pair = comparison_metrics
         .metrics()
@@ -384,16 +420,11 @@ fn remove_known_value_differences(
                 continue;
             }
         }
-        let (Some(baseline), Some(comparison)) = (pinned_value(baseline_value), pinned_value(comparison_value)) else {
-            continue;
+        let difference = SeriesDifference::Value {
+            baseline: pinned_value(baseline_value),
+            comparison: pinned_value(comparison_value),
         };
-        let diff = FieldDiff {
-            path: VALUE_PATH.to_string(),
-            kind: DiffKind::Value,
-            baseline: Some(json!(baseline)),
-            comparison: Some(json!(comparison)),
-        };
-        if ratchet.allows(&diff, &name_view(baseline_metric.context())) {
+        if coverage.covers(baseline_metric.context(), difference) {
             info!(
                 "Known difference: '{}' is {} in the baseline and {} in the comparison.",
                 baseline_metric.context(),
@@ -409,33 +440,13 @@ fn remove_known_value_differences(
     }
 }
 
-/// Returns the view of a series that the `when` of a metrics known difference matches: its name.
-fn name_view(context: &NormalizedMetricContext) -> BTreeMap<String, Value> {
-    BTreeMap::from([(NAME_FIELD.to_string(), json!(context.name()))])
-}
-
-/// Returns the value of a series as a known difference pins it: a number, read at its own interval for a rate.
-///
-/// A sketch has no single value, so no known difference covers its value, or a sketch on one side only.
-fn pinned_value(value: &MetricValue) -> Option<f64> {
+/// Returns the value of a series as a known difference pins it: a number, read at its own interval for a rate, or the
+/// count of a sketch.
+fn pinned_value(value: &MetricValue) -> f64 {
     match value {
-        MetricValue::Count { value } | MetricValue::Gauge { value } | MetricValue::Rate { value, .. } => Some(*value),
-        MetricValue::Sketch { .. } => None,
+        MetricValue::Count { value } | MetricValue::Gauge { value } | MetricValue::Rate { value, .. } => *value,
+        MetricValue::Sketch { sketch } => sketch.count() as f64,
     }
-}
-
-/// Returns a failure that lists the `stale` known differences, if there are any.
-fn stale_failure(stale: Vec<String>) -> Option<(GenericError, Vec<String>)> {
-    if stale.is_empty() {
-        return None;
-    }
-    for line in &stale {
-        error!("{}", line);
-    }
-    Some((
-        generic_error!("{} known difference path(s) no longer occur.", stale.len()),
-        stale,
-    ))
 }
 
 const SAMPLE_MISMATCH_LIMIT: usize = 5;
@@ -483,7 +494,7 @@ fn context_differences<'a>(
 ///
 /// If either target emitted a pair the other one didn't, an error is returned along with details listing every
 /// mismatched pair, grouped into a baseline-only section and a comparison-only section. Each pair is listed with its
-/// value, unless it is a sketch.
+/// value, or the count of a sketch.
 fn compare_metric_contexts(
     baseline_metrics: &NormalizedMetrics, comparison_metrics: &NormalizedMetrics,
 ) -> Result<(), (GenericError, Vec<String>)> {
@@ -502,14 +513,19 @@ fn compare_metric_contexts(
         comparison_only.len()
     ));
 
-    let describe = |metric: &NormalizedMetric| match pinned_value(metric.normalized_value()) {
-        Some(value) => format!(
-            "  - {} (type: {}, value: {})",
+    let describe = |metric: &NormalizedMetric| {
+        let value = pinned_value(metric.normalized_value());
+        let label = match metric.normalized_value() {
+            MetricValue::Sketch { .. } => "count",
+            _ => "value",
+        };
+        format!(
+            "  - {} (type: {}, {}: {})",
             metric.context(),
             metric.value_type(),
+            label,
             value
-        ),
-        None => format!("  - {} (type: {})", metric.context(), metric.value_type()),
+        )
     };
     details.push(format!(
         "Metrics in baseline but not in comparison ({}):",
@@ -682,7 +698,7 @@ mod tests {
     /// The `metrics` section of a case that expects `known.series` to be a count in the baseline and a gauge in the
     /// comparison.
     const KNOWN_TYPE_DIFFERENCE: &str = "{min_series: 1, known_differences: [{gap: gap/as-gauge, issue: 1, \
-        paths: [type], when: {name: [known.series]}, reason: a gauge in the comparison}]}";
+        names: [known.series], difference: type, reason: a gauge in the comparison}]}";
 
     fn analyze(
         baseline: NormalizedMetrics, comparison: NormalizedMetrics, options: &str,
@@ -802,7 +818,7 @@ mod tests {
             ("value.series", &[], "Count", 15.0),
         ]);
         let (error, details) = analyze(baseline(), fixed, KNOWN_TYPE_DIFFERENCE).unwrap_err();
-        assert_eq!(error, "1 known difference path(s) no longer occur.");
+        assert_eq!(error, "1 known difference(s) no longer occur.");
         assert!(details[0].contains("gap/as-gauge (#1)"), "{:?}", details);
 
         // A series that one side lost is not a type difference: the entry is stale, and the loss still fails.
@@ -810,7 +826,7 @@ mod tests {
         let (error, details) = analyze(baseline(), lost, KNOWN_TYPE_DIFFERENCE).unwrap_err();
         assert_eq!(
             error,
-            "Mismatch in metrics pairs between baseline and comparison.\n1 known difference path(s) no longer occur."
+            "Mismatch in metrics pairs between baseline and comparison.\n1 known difference(s) no longer occur."
         );
         assert!(
             details.contains(&"  - known.series (type: count, value: 30)".to_string()),
@@ -826,21 +842,18 @@ mod tests {
 
     #[test]
     fn a_known_type_difference_is_stale_for_each_named_series_that_no_longer_differs() {
-        let options = "{min_series: 1, known_differences: [{gap: gap/as-gauge, issue: 1, paths: [type], \
-            when: {name: [known.series, value.series]}, reason: a gauge in the comparison}]}";
+        let options =
+            "{min_series: 1, known_differences: [{gap: gap/as-gauge, issue: 1, names: [known.series, value.series], \
+            difference: type, reason: a gauge in the comparison}]}";
         let comparison = valued(&[
             ("known.series", &[], "Gauge", 3.0),
             ("value.series", &[], "Count", 15.0),
         ]);
 
         let (error, details) = analyze(baseline(), comparison, options).unwrap_err();
-        assert_eq!(error, "1 known difference path(s) no longer occur.");
+        assert_eq!(error, "1 known difference(s) no longer occur.");
         assert_eq!(details.len(), 1, "{:?}", details);
-        assert!(
-            details[0].contains("path `type` when `name` is \"value.series\""),
-            "{}",
-            details[0]
-        );
+        assert!(details[0].contains("the type of `value.series`"), "{}", details[0]);
     }
 
     #[test]
@@ -888,12 +901,13 @@ mod tests {
     /// The `metrics` section of a case that expects `value.series` to be a count of 15 in the baseline and of 16 in the
     /// comparison.
     const KNOWN_VALUE_DIFFERENCE: &str = "{min_series: 1, known_differences: [{gap: gap/count-differs, issue: 2, \
-        paths: [value], when: {name: [value.series]}, baseline: 15, comparison: 16, reason: the comparison counts one more}]}";
+        names: [value.series], difference: {value: {baseline: 15, comparison: 16}}, \
+        reason: the comparison counts one more}]}";
 
     /// The stale line of `KNOWN_VALUE_DIFFERENCE`.
-    const STALE_VALUE_DIFFERENCE: &str = "Known difference for gap/count-differs (#2) no longer occurs: path `value` \
-        when `name` is \"value.series\", with baseline 15 and comparison 16 (the comparison counts one more). Update its values \
-        if the difference changed, or remove it from the case.";
+    const STALE_VALUE_DIFFERENCE: &str = "Known difference for gap/count-differs (#2) no longer occurs: the value of \
+        `value.series`, with baseline 15 and comparison 16 (the comparison counts one more). Update its values if the \
+        difference changed, or remove it from the case.";
 
     #[test]
     fn a_value_difference_fails_unless_a_known_difference_pins_it() {
@@ -936,7 +950,7 @@ mod tests {
             ("value.series", &[], "Count", 15.0),
         ]);
         let (error, details) = analyze(baseline(), fixed, KNOWN_VALUE_DIFFERENCE).unwrap_err();
-        assert_eq!(error, "1 known difference path(s) no longer occur.");
+        assert_eq!(error, "1 known difference(s) no longer occur.");
         assert_eq!(details, vec![STALE_VALUE_DIFFERENCE]);
 
         // The difference changes: the entry is stale, and the new difference fails with its values.
@@ -950,11 +964,7 @@ mod tests {
             "{}",
             error
         );
-        assert!(
-            error.ends_with("\n1 known difference path(s) no longer occur."),
-            "{}",
-            error
-        );
+        assert!(error.ends_with("\n1 known difference(s) no longer occur."), "{}", error);
         assert_eq!(details.len(), 2, "{:?}", details);
         assert!(details[0].contains("comparison:  count(17)"), "{}", details[0]);
         assert_eq!(details[1], STALE_VALUE_DIFFERENCE);
@@ -963,9 +973,9 @@ mod tests {
     /// The `metrics` section of a case that expects `lost.series` to be a count of 1 that only the baseline holds, and
     /// `extra.series` to be a count of 2 that only the comparison holds.
     const KNOWN_ONE_SIDED_SERIES: &str = "{min_series: 1, known_differences: [\
-        {gap: gap/lost, issue: 3, paths: [series], kinds: [missing], when: {name: [lost.series]}, baseline: 1, \
+        {gap: gap/lost, issue: 3, names: [lost.series], difference: {missing: {baseline: 1}}, \
          reason: dropped by the comparison}, \
-        {gap: gap/extra, issue: 4, paths: [series], kinds: [extra], when: {name: [extra.series]}, comparison: 2, \
+        {gap: gap/extra, issue: 4, names: [extra.series], difference: {extra: {comparison: 2}}, \
          reason: sent by the comparison only}]}";
 
     #[test]
@@ -985,7 +995,7 @@ mod tests {
         let (error, details) = analyze(baseline(), comparison(3.0), KNOWN_ONE_SIDED_SERIES).unwrap_err();
         assert_eq!(
             error,
-            "Mismatch in metrics pairs between baseline and comparison.\n1 known difference path(s) no longer occur."
+            "Mismatch in metrics pairs between baseline and comparison.\n1 known difference(s) no longer occur."
         );
         assert!(
             details.contains(&"  - extra.series (type: count, value: 3)".to_string()),
@@ -1000,22 +1010,21 @@ mod tests {
         assert_eq!(
             details.last().map(String::as_str),
             Some(
-                "Known difference for gap/extra (#4) no longer occurs: path `series` when `name` is \"extra.series\", \
-                 with comparison 2 (sent by the comparison only). Update its values if the difference changed, or \
-                 remove it from the case."
+                "Known difference for gap/extra (#4) no longer occurs: `extra.series` in the comparison only, with the \
+                 value 2 (sent by the comparison only). Update its values if the difference changed, or remove it \
+                 from the case."
             )
         );
     }
 
     #[test]
     fn a_known_series_on_one_side_only_is_stale_when_both_sides_hold_it() {
-        let options =
-            "{min_series: 1, known_differences: [{gap: gap/lost, issue: 3, paths: [series], kinds: [missing], \
-            when: {name: [lost.series]}, baseline: 1, reason: dropped by the comparison}]}";
+        let options = "{min_series: 1, known_differences: [{gap: gap/lost, issue: 3, names: [lost.series], \
+            difference: {missing: {baseline: 1}}, reason: dropped by the comparison}]}";
         let baseline = || valued(&[("lost.series", &[], "Count", 1.0), ("value.series", &[], "Count", 15.0)]);
 
         let (error, details) = analyze(baseline(), baseline(), options).unwrap_err();
-        assert_eq!(error, "1 known difference path(s) no longer occur.");
+        assert_eq!(error, "1 known difference(s) no longer occur.");
         assert_eq!(details.len(), 1, "{:?}", details);
         assert!(details[0].contains("gap/lost (#3)"), "{}", details[0]);
 
@@ -1024,7 +1033,7 @@ mod tests {
         let (error, details) = analyze(baseline(), as_gauge, options).unwrap_err();
         assert_eq!(
             error,
-            "Mismatch in metrics pairs between baseline and comparison.\n1 known difference path(s) no longer occur."
+            "Mismatch in metrics pairs between baseline and comparison.\n1 known difference(s) no longer occur."
         );
         for expected in [
             "  - lost.series (type: count, value: 1)",
@@ -1035,141 +1044,166 @@ mod tests {
     }
 
     #[test]
-    fn no_known_difference_covers_a_sketch_or_a_rate_whose_interval_differs() {
+    fn a_sketch_is_pinned_by_its_count_and_a_rate_whose_interval_differs_is_not_covered() {
         let sketch = json!({"mtype": "Sketch", "sketch": {
             "bins": [{"k": 3, "n": 2}], "count": 2, "min": 1.0, "max": 2.0, "sum": 3.0, "avg": 1.5,
         }});
-        let options = "{min_series: 1, known_differences: [\
-            {gap: gap/sketch, issue: 5, paths: [series], kinds: [missing], when: {name: [sketch.series]}, baseline: 2, \
-             reason: r}, \
-            {gap: gap/interval, issue: 6, paths: [value], when: {name: [rate.series]}, baseline: 3, comparison: 4, \
-             reason: r}]}";
-        let baseline = pointed(&[
-            ("rate.series", &[], json!({"mtype": "Rate", "value": 3, "interval": 10})),
-            ("sketch.series", &[], sketch),
-        ]);
-        let comparison = pointed(&[("rate.series", &[], json!({"mtype": "Rate", "value": 4, "interval": 20}))]);
+        let baseline = || {
+            pointed(&[
+                ("rate.series", &[], json!({"mtype": "Rate", "value": 3, "interval": 10})),
+                ("sketch.series", &[], sketch.clone()),
+            ])
+        };
+        let comparison = || pointed(&[("rate.series", &[], json!({"mtype": "Rate", "value": 4, "interval": 20}))]);
 
-        let (error, details) = analyze(baseline, comparison, options).unwrap_err();
+        let (_, details) = analyze(baseline(), comparison(), "{min_series: 1}").unwrap_err();
         assert!(
-            error.starts_with(
-                "Mismatch in metrics pairs between baseline and comparison.\n1 metrics from baseline and comparison \
-                 did not match."
-            ),
+            details.contains(&"  - sketch.series (type: sketch, count: 2)".to_string()),
+            "{:?}",
+            details
+        );
+
+        let options = "{min_series: 1, known_differences: [\
+            {gap: gap/sketch, issue: 5, names: [sketch.series], difference: {missing: {baseline: 2}}, reason: r}, \
+            {gap: gap/interval, issue: 6, names: [rate.series], difference: {value: {baseline: 3, comparison: 4}}, \
+             reason: r}]}";
+        let (error, details) = analyze(baseline(), comparison(), options).unwrap_err();
+        assert_eq!(
+            error.lines().next(),
+            Some("1 metrics from baseline and comparison did not match."),
             "{}",
             error
         );
+        assert!(error.ends_with("\n1 known difference(s) no longer occur."), "{}", error);
         assert!(
-            error.ends_with("\n2 known difference path(s) no longer occur."),
-            "{}",
-            error
-        );
-        assert!(
-            details.contains(&"  - sketch.series (type: sketch)".to_string()),
+            details.iter().any(|line| line.contains("rate(4 over 20s)")),
             "{:?}",
             details
         );
         assert!(
-            details.iter().any(|line| line.contains("rate(4 over 20s)")),
+            details.last().is_some_and(|line| line.contains("gap/interval (#6)")),
+            "{:?}",
+            details
+        );
+        assert!(
+            !details.iter().any(|line| line.contains("sketch.series")),
             "{:?}",
             details
         );
     }
 
     #[test]
-    fn metrics_known_differences_name_an_issue_and_a_series() {
-        let validate = |entry: &str| {
+    fn a_known_difference_covers_one_series_of_each_name() {
+        let options = "{min_series: 1, known_differences: [{gap: gap/extra, issue: 4, names: [extra.series], \
+            difference: {extra: {comparison: 2}}, reason: sent by the comparison only}]}";
+        let baseline = || valued(&[("value.series", &[], "Count", 15.0)]);
+
+        // A second series of the name, with the same value, fails, though the entry matches it.
+        let regressed = valued(&[
+            ("extra.series", &["bound:1"], "Count", 2.0),
+            ("extra.series", &["bound:2"], "Count", 2.0),
+            ("value.series", &[], "Count", 15.0),
+        ]);
+        let (error, details) = analyze(baseline(), regressed, options).unwrap_err();
+        assert_eq!(error, "1 known difference(s) cover more than one series of a name.");
+        assert_eq!(
+            details,
+            vec![
+                "Known difference for gap/extra (#4) matches 2 series, but covers one series of each name: \
+                 `extra.series` in the comparison only, with the value 2.\n  - extra.series[bound:1]\n  - \
+                 extra.series[bound:2]"
+            ]
+        );
+
+        // A second series of the name with another value is not covered, and fails on its own.
+        let other_value = valued(&[
+            ("extra.series", &["bound:1"], "Count", 2.0),
+            ("extra.series", &["bound:2"], "Count", 3.0),
+            ("value.series", &[], "Count", 15.0),
+        ]);
+        let (error, details) = analyze(baseline(), other_value, options).unwrap_err();
+        assert_eq!(error, "Mismatch in metrics pairs between baseline and comparison.");
+        assert!(
+            details.contains(&"  - extra.series[bound:2] (type: count, value: 3)".to_string()),
+            "{:?}",
+            details
+        );
+        assert!(!details.iter().any(|line| line.contains("bound:1")), "{:?}", details);
+    }
+
+    #[test]
+    fn a_metrics_known_difference_parses_only_with_an_issue_and_the_values_of_its_difference() {
+        let parse = |entry: &str| {
             let options = format!("{{min_series: 1, known_differences: [{}]}}", entry);
-            serde_saphyr::from_str::<MetricsOptions>(&options)
-                .expect("options should parse")
-                .validate()
+            serde_saphyr::from_str::<MetricsOptions>(&options).map_err(|error| error.to_string())
         };
 
         for valid in [
-            "{gap: g, issue: 1, paths: [type], when: {name: [m]}, reason: r}",
-            "{gap: g, issue: 1, paths: [type], kinds: [value], when: {name: [m]}, reason: r}",
-            "{gap: g, issue: 1, paths: [value], when: {name: [m]}, baseline: 40, comparison: 70.5, reason: r}",
-            "{gap: g, issue: 1, paths: [value], kinds: [value], when: {name: [m]}, baseline: 0, comparison: -1, \
-             reason: r}",
-            "{gap: g, issue: 1, paths: [series], kinds: [missing], when: {name: [m]}, baseline: 5, reason: r}",
-            "{gap: g, issue: 1, paths: [series], kinds: [extra], when: {name: [m, n]}, comparison: 0, reason: r}",
+            "{gap: g, issue: 1, names: [m], difference: type, reason: r}",
+            "{gap: g, issue: 1, names: [m], difference: {value: {baseline: 40, comparison: 70.5}}, reason: r}",
+            "{gap: g, issue: 1, names: [m], difference: {missing: {baseline: 5}}, reason: r}",
+            "{gap: g, issue: 1, names: [m, n], difference: {extra: {comparison: 0}}, reason: r}",
         ] {
-            assert_eq!(validate(valid), Ok(()), "{}", valid);
+            let options = parse(valid).unwrap_or_else(|error| panic!("{}: {}", valid, error));
+            assert_eq!(options.validate(), Ok(()), "{}", valid);
         }
-        let cases = [
+        for (invalid, expected) in [
             (
-                "{gap: g, paths: [type], when: {name: [m]}, reason: r}",
-                "names no 'issue'",
+                "{gap: g, names: [m], difference: type, reason: r}",
+                "missing field `issue`",
             ),
             (
-                "{gap: g, issue: 1, paths: [tags], when: {name: [m]}, reason: r}",
-                "has the paths [tags]: a metrics known difference has exactly one path, 'type', 'value' or 'series'",
+                "{gap: g, issue: 1, difference: type, reason: r}",
+                "missing field `names`",
             ),
             (
-                "{gap: g, issue: 1, paths: [type, value], when: {name: [m]}, baseline: 1, comparison: 2, reason: r}",
-                "has the paths [type, value]",
+                "{gap: g, issue: 1, names: [m], reason: r}",
+                "missing field `difference`",
             ),
             (
-                "{gap: g, issue: 1, paths: [type], kinds: [missing], when: {name: [m]}, reason: r}",
-                "a kind other than 'value': a difference at 'type'",
+                "{gap: g, issue: 1, names: [m], difference: tags, reason: r}",
+                "unknown variant `tags`, expected one of type, value, missing, extra",
             ),
             (
-                "{gap: g, issue: 1, paths: [value], kinds: [extra], when: {name: [m]}, baseline: 1, comparison: 2, \
-                 reason: r}",
-                "a kind other than 'value': a difference at 'value'",
-            ),
-            ("{gap: g, issue: 1, paths: [type], reason: r}", "when: {name: [...]}"),
-            (
-                "{gap: g, issue: 1, paths: [type], when: {name: [m], tags: [t]}, reason: r}",
-                "when: {name: [...]}",
+                "{gap: g, issue: 1, names: [m], difference: {type: {baseline: 1}}, reason: r}",
+                "unexpected value for unit enum variant",
             ),
             (
-                "{gap: g, issue: 1, paths: [type], when: {name: [m]}, baseline: count, reason: r}",
-                "sets 'baseline', but a type difference pins no value",
+                "{gap: g, issue: 1, names: [m], difference: {value: {baseline: 40}}, reason: r}",
+                "missing field `comparison`",
             ),
             (
-                "{gap: g, issue: 1, paths: [value], when: {name: [m]}, baseline: 40, reason: r}",
-                "covers 'value', so it must set 'comparison' to the value of the series on that side",
+                "{gap: g, issue: 1, names: [m], difference: {value: {baseline: count(40), comparison: 70}}, reason: r}",
+                "invalid floating point",
             ),
             (
-                "{gap: g, issue: 1, paths: [value], when: {name: [m]}, comparison: 70, reason: r}",
-                "covers 'value', so it must set 'baseline'",
+                "{gap: g, issue: 1, names: [m], difference: {missing: {comparison: 5}}, reason: r}",
+                "unknown field `comparison`, expected one of baseline",
             ),
             (
-                "{gap: g, issue: 1, paths: [value], when: {name: [m]}, baseline: count(40), comparison: 70, reason: r}",
-                "sets 'baseline' to \"count(40)\", which is not a number",
+                "{gap: g, issue: 1, names: [m], difference: {extra: {baseline: 5, comparison: 5}}, reason: r}",
+                "unknown field `baseline`, expected one of comparison",
             ),
             (
-                "{gap: g, issue: 1, paths: [value], when: {name: [m]}, baseline: 40, comparison: 40.0, reason: r}",
-                "sets the same 'baseline' and 'comparison', which is no difference",
+                "{gap: g, issue: 1, names: [m], difference: type, when: {name: [m]}, reason: r}",
+                "unknown field `when`",
+            ),
+        ] {
+            let error = parse(invalid).unwrap_err();
+            assert!(error.contains(expected), "{}: {}", invalid, error);
+        }
+
+        for (entry, expected) in [
+            (
+                "{gap: g, issue: 1, names: [], difference: type, reason: r}",
+                "known difference 'g' names no series",
             ),
             (
-                "{gap: g, issue: 1, paths: [series], when: {name: [m]}, baseline: 5, reason: r}",
-                "must set `kinds` to `[missing]` or `[extra]`",
+                "{gap: g, issue: 1, names: [m], difference: {value: {baseline: 40, comparison: 40.0}}, reason: r}",
+                "known difference 'g' sets the same 'baseline' and 'comparison', which is no difference",
             ),
-            (
-                "{gap: g, issue: 1, paths: [series], kinds: [missing, extra], when: {name: [m]}, baseline: 5, \
-                 reason: r}",
-                "must set `kinds` to `[missing]` or `[extra]`",
-            ),
-            (
-                "{gap: g, issue: 1, paths: [series], kinds: [missing], when: {name: [m]}, reason: r}",
-                "covers 'series', so it must set 'baseline'",
-            ),
-            (
-                "{gap: g, issue: 1, paths: [series], kinds: [missing], when: {name: [m]}, baseline: 5, comparison: 5, \
-                 reason: r}",
-                "sets 'comparison', but only the baseline holds the series",
-            ),
-            (
-                "{gap: g, issue: 1, paths: [series], kinds: [extra], when: {name: [m]}, baseline: 5, comparison: 5, \
-                 reason: r}",
-                "sets 'baseline', but only the comparison holds the series",
-            ),
-        ];
-        for (entry, expected) in cases {
-            let error = validate(entry).unwrap_err();
-            assert!(error.contains(expected), "{}: {}", entry, error);
+        ] {
+            assert_eq!(parse(entry).unwrap().validate(), Err(expected.to_string()), "{}", entry);
         }
     }
 

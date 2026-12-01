@@ -109,9 +109,6 @@ impl StepFactory for CompareFactory {
         if let Some(metrics) = &metrics {
             metrics.validate()?;
         }
-        for entry in logs.iter().flat_map(|logs| &logs.known_differences) {
-            entry.reject_values()?;
-        }
         Ok(Box::new(Compare {
             telemetry,
             comparison,
@@ -446,27 +443,6 @@ mod tests {
             .build(&StepFields::of(serde_saphyr::from_str(fields).unwrap()))
             .unwrap_err();
         assert_eq!(error, "'allow_non_finite' is an option for metrics, not traces");
-    }
-
-    #[test]
-    fn only_a_metrics_known_difference_pins_values() {
-        for fields in [
-            "{telemetry: logs, comparison: app, baseline: peer, logs: {known_differences: [{gap: gap/a, \
-             paths: [envelope.status], baseline: info, reason: r}]}}",
-            "{telemetry: traces, comparison: app, baseline: peer, traces: {known_differences: [{gap: gap/a, \
-             issue: 1, paths: [stats.hits], comparison: 2, reason: r}]}}",
-        ] {
-            let error = CompareFactory
-                .build(&StepFields::of(serde_saphyr::from_str(fields).unwrap()))
-                .unwrap_err();
-            assert_eq!(
-                error,
-                "known difference 'gap/a' sets 'baseline' or 'comparison': only a metrics known difference pins \
-                 values",
-                "{}",
-                fields
-            );
-        }
     }
 
     #[test]
