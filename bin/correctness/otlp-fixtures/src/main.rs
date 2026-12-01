@@ -17,6 +17,7 @@ use base64::Engine as _;
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 
 mod common;
+mod exphist;
 mod logs;
 mod metrics;
 mod rcv_http;
@@ -351,6 +352,22 @@ fn main() -> ExitCode {
         (
             "test/integration/cases/otlp-traces-hazards/millstone-control-agent.yaml",
             traces::control_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-metrics-exphist-extreme/millstone-hazards-adp.yaml",
+            exphist::hazards_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-metrics-exphist-extreme/millstone-hazards-agent.yaml",
+            exphist::hazards_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-metrics-exphist-extreme/millstone-control-adp.yaml",
+            exphist::control_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-metrics-exphist-extreme/millstone-control-agent.yaml",
+            exphist::control_fixture,
         ),
     ];
 
