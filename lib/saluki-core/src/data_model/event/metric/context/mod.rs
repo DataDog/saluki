@@ -3,14 +3,13 @@
 use std::{
     fmt,
     hash::{Hash, Hasher},
-    ops::Deref,
     sync::Arc,
 };
 
 use metrics::Gauge;
 use saluki_common::collections::{ContiguousBitSet, PrehashedHashSet};
 use serde::{Serialize, Serializer};
-use stringtheory::{CheapMetaString, MetaString};
+use stringtheory::MetaString;
 
 mod context_cache;
 
@@ -20,64 +19,9 @@ pub use self::hash::{hash_context_with_host, ContextKey};
 
 mod resolver;
 pub use self::resolver::{ContextResolver, ContextResolverBuilder, TagsResolver, TagsResolverBuilder};
-use crate::data_model::tags::{Tag, TagSet, TagSetIter, TagStr};
+use crate::data_model::tags::{Tag, TagSet, TagSetIter};
 
 const BASE_CONTEXT_SIZE: usize = std::mem::size_of::<Context>() + std::mem::size_of::<ContextInner>();
-
-/// A metric name borrowed from a context.
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
-#[repr(transparent)]
-pub struct ContextName(str);
-
-impl ContextName {
-    fn from_str(name: &str) -> &Self {
-        // SAFETY: ContextName has the same representation as str.
-        unsafe { &*(name as *const str as *const Self) }
-    }
-}
-
-impl AsRef<str> for ContextName {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl CheapMetaString for ContextName {
-    fn try_cheap_clone(&self) -> Option<MetaString> {
-        MetaString::try_inline(&self.0)
-    }
-}
-
-impl From<&ContextName> for MetaString {
-    fn from(name: &ContextName) -> Self {
-        name.as_ref().into()
-    }
-}
-
-impl Deref for ContextName {
-    type Target = str;
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl PartialEq<str> for ContextName {
-    fn eq(&self, other: &str) -> bool {
-        &self.0 == other
-    }
-}
-
-impl PartialEq<MetaString> for ContextName {
-    fn eq(&self, other: &MetaString) -> bool {
-        &self.0 == other.as_ref()
-    }
-}
-
-impl fmt::Display for ContextName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
 
 /// A metric context.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -242,8 +186,8 @@ impl Context {
     }
 
     /// Returns the name of this context.
-    pub fn name(&self) -> &ContextName {
-        ContextName::from_str(&self.inner.name)
+    pub fn name(&self) -> &str {
+        &self.inner.name
     }
 
     /// Returns the host of this context, if one has been set.
@@ -423,8 +367,8 @@ impl<'a> ContextTags<'a> {
     }
 
     /// Returns the first matching tag by key, checking additions before base tags.
-    pub fn get_single_tag(self, name: impl AsRef<str>) -> Option<&'a TagStr> {
-        self.0.get_single_tag(name).map(Tag::as_tag_str)
+    pub fn get_single_tag(self, name: impl AsRef<str>) -> Option<&'a str> {
+        self.0.get_single_tag(name).map(Tag::as_str)
     }
 
     /// Creates an owned mutable tag set in the same order.
@@ -435,7 +379,7 @@ impl<'a> ContextTags<'a> {
 
 impl fmt::Debug for ContextTags<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.into_iter().map(TagStr::as_str)).finish()
+        f.debug_list().entries(*self).finish()
     }
 }
 
@@ -446,7 +390,7 @@ impl Serialize for ContextTags<'_> {
 }
 
 impl<'a> IntoIterator for ContextTags<'a> {
-    type Item = &'a TagStr;
+    type Item = &'a str;
     type IntoIter = ContextTagsIter<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
@@ -465,12 +409,12 @@ pub struct ContextTagsIter<'a> {
 }
 
 impl<'a> Iterator for ContextTagsIter<'a> {
-    type Item = &'a TagStr;
+    type Item = &'a str;
 
     fn next(&mut self) -> Option<Self::Item> {
         let tag = self.tags.next()?;
         self.remaining -= 1;
-        Some(tag.as_tag_str())
+        Some(tag.as_str())
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -522,9 +466,9 @@ impl<'a, 'b> TagSetMutView<'a, 'b> {
     ///
     /// Tags for which `f` returns `false` are flagged for removal. This is a read-only scan;
     /// no mutation occurs until [`finish`][Self::finish] is called.
-    pub fn retain_tags(&mut self, mut f: impl FnMut(&TagStr) -> bool) {
+    pub fn retain_tags(&mut self, mut f: impl FnMut(&str) -> bool) {
         self.context.inner.tags.collect_removals(
-            |tag: &Tag| f(tag.as_tag_str()),
+            |tag: &Tag| f(tag.as_str()),
             &mut self.state.tag_base_removals,
             &mut self.state.tag_addition_removals,
         );
@@ -534,9 +478,9 @@ impl<'a, 'b> TagSetMutView<'a, 'b> {
     ///
     /// Tags for which `f` returns `false` are flagged for removal. This is a read-only scan;
     /// no mutation occurs until [`finish`][Self::finish] is called.
-    pub fn retain_origin_tags(&mut self, mut f: impl FnMut(&TagStr) -> bool) {
+    pub fn retain_origin_tags(&mut self, mut f: impl FnMut(&str) -> bool) {
         self.context.inner.origin_tags.collect_removals(
-            |tag: &Tag| f(tag.as_tag_str()),
+            |tag: &Tag| f(tag.as_str()),
             &mut self.state.origin_base_removals,
             &mut self.state.origin_addition_removals,
         );
@@ -676,7 +620,7 @@ impl fmt::Debug for ContextInner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data_model::tags::Tag;
+    use crate::data_model::tags::BorrowedTag;
 
     const SIZE_OF_CONTEXT_NAME: &str = "size_of_test_metric";
     const SIZE_OF_CONTEXT_CHANGED_NAME: &str = "size_of_test_metric_changed";
@@ -685,6 +629,67 @@ mod tests {
 
     fn tag_set(tags: &[&str]) -> TagSet {
         tags.iter().map(|s| Tag::from(*s)).collect::<TagSet>()
+    }
+
+    #[test]
+    fn context_tags_lookup_matches_exact_keys() {
+        for (tag, key) in [
+            ("", ""),
+            (":", ""),
+            (":foo", ""),
+            ("device", "device"),
+            ("device:", "device"),
+            ("a:b:c", "a"),
+            ("ñ:値:x", "ñ"),
+        ] {
+            let context = Context::from_static_parts("metric", &[tag]);
+            assert_eq!(context.tags().get_single_tag(key), Some(tag), "key {key:?} in {tag:?}");
+        }
+
+        let context = Context::from_static_parts("metric", &["device:sda1", "a:b:c"]);
+        assert_eq!(context.tags().get_single_tag("dev"), None);
+        assert_eq!(context.tags().get_single_tag("a:b"), None);
+    }
+
+    #[test]
+    fn context_tags_preserve_order_duplicates_and_addition_priority() {
+        let base = tag_set(&["device:sda1", "ñ:値:x", "device:sda2", "ñ:値:x"]).into_shared();
+        let mut context = Context::from_parts("metric", base).with_origin_tags(tag_set(&["origin:a"]));
+        assert!(!context.tags().is_modified());
+        assert_eq!(context.tags().get_single_tag("device"), Some("device:sda1"));
+
+        context.mutate_tags(|tags| {
+            tags.insert_tag("device:");
+            tags.insert_tag("device:sda3");
+        });
+        let tags = context.tags();
+        assert!(tags.is_modified());
+        assert_eq!(tags.get_single_tag("device"), Some("device:"));
+        assert!(tags.has_tag("device:"));
+        assert!(!tags.has_tag("device"));
+        assert!(!tags.has_tag("origin:a"));
+
+        let expected = [
+            "device:sda1",
+            "ñ:値:x",
+            "device:sda2",
+            "ñ:値:x",
+            "device:",
+            "device:sda3",
+        ];
+        let mut iter = tags.into_iter();
+        assert_eq!(iter.len(), expected.len());
+        assert_eq!(iter.next(), Some(expected[0]));
+        assert_eq!(iter.len(), expected.len() - 1);
+        assert!(iter.clone().eq(expected[1..].iter().copied()));
+        assert!(iter.eq(expected[1..].iter().copied()));
+        assert_eq!(format!("{tags:?}"), format!("{expected:?}"));
+        assert_eq!(serde_json::to_value(tags).unwrap(), serde_json::json!(expected));
+
+        let mutable = tags.to_mutable();
+        assert!(mutable.is_modified());
+        assert_eq!(mutable.get_single_tag("device").map(Tag::as_str), Some("device:"));
+        assert!((&mutable).into_iter().map(Tag::as_str).eq(expected));
     }
 
     #[test]
@@ -936,8 +941,8 @@ mod tests {
         let mut state = TagSetMutViewState::new();
 
         let mut view = ctx.tags_mut_view(&mut state);
-        view.retain_tags(|tag| tag.name() == "env");
-        view.retain_origin_tags(|tag| tag.as_str() == "origin:a");
+        view.retain_tags(|tag| BorrowedTag::from(tag).name() == "env");
+        view.retain_origin_tags(|tag| tag == "origin:a");
         assert_eq!(view.finish(), 2);
 
         assert_eq!(ctx, context_with_host("metric", "host-a", &["env:prod"], &["origin:a"]));
@@ -953,7 +958,7 @@ mod tests {
         let mut state = TagSetMutViewState::new();
 
         let mut view = ctx.tags_mut_view(&mut state);
-        view.retain_tags(|tag| tag.name() == "env");
+        view.retain_tags(|tag| BorrowedTag::from(tag).name() == "env");
         let removed = view.finish();
 
         assert_eq!(removed, 2);
@@ -969,7 +974,7 @@ mod tests {
         let mut state = TagSetMutViewState::new();
 
         let mut view = ctx.tags_mut_view(&mut state);
-        view.retain_origin_tags(|tag| tag.as_str() == "origin:a");
+        view.retain_origin_tags(|tag| tag == "origin:a");
         let removed = view.finish();
 
         assert_eq!(removed, 2);
@@ -985,8 +990,8 @@ mod tests {
         let mut state = TagSetMutViewState::new();
 
         let mut view = ctx.tags_mut_view(&mut state);
-        view.retain_tags(|tag| tag.name() == "env");
-        view.retain_origin_tags(|tag| tag.as_str() == "origin:a");
+        view.retain_tags(|tag| BorrowedTag::from(tag).name() == "env");
+        view.retain_origin_tags(|tag| tag == "origin:a");
         let removed = view.finish();
 
         assert_eq!(removed, 2);
@@ -1032,9 +1037,9 @@ mod tests {
 
         let mut view = ctx.tags_mut_view(&mut state);
         // Remove b:2 and c:3 (keep a:1).
-        view.retain_tags(|tag| tag.name() == "a");
+        view.retain_tags(|tag| BorrowedTag::from(tag).name() == "a");
         // Remove origin:y (keep origin:x).
-        view.retain_origin_tags(|tag| tag.as_str() == "origin:x");
+        view.retain_origin_tags(|tag| tag == "origin:x");
         let removed = view.finish();
 
         assert_eq!(removed, 3);
@@ -1055,7 +1060,7 @@ mod tests {
         let mut via_view = base.clone();
         let mut state = TagSetMutViewState::new();
         let mut view = via_view.tags_mut_view(&mut state);
-        view.retain_tags(|tag| tag.name() == "env");
+        view.retain_tags(|tag| BorrowedTag::from(tag).name() == "env");
         view.finish();
 
         assert_eq!(direct, via_view);
@@ -1067,11 +1072,11 @@ mod tests {
     #[test]
     fn mut_view_equivalent_to_direct_mutate_origin_tags() {
         let base = context_with_origin("metric", &["env:prod"], &["origin:a", "origin:b", "origin:c"]);
-        let predicate = |tag: &TagStr| tag == "origin:a";
+        let predicate = |tag: &str| tag == "origin:a";
 
         // Path A: direct mutation.
         let mut direct = base.clone();
-        direct.mutate_origin_tags(|tags| tags.retain(|tag| predicate(tag)));
+        direct.mutate_origin_tags(|tags| tags.retain(|tag| predicate(tag.as_str())));
 
         // Path B: mut view.
         let mut via_view = base.clone();
@@ -1091,7 +1096,7 @@ mod tests {
         let mut state = TagSetMutViewState::new();
 
         let mut view = mutated.tags_mut_view(&mut state);
-        view.retain_tags(|tag| tag.name() == "env");
+        view.retain_tags(|tag| BorrowedTag::from(tag).name() == "env");
         view.finish();
 
         // Original is unchanged.
@@ -1128,7 +1133,7 @@ mod tests {
         // First operation.
         let mut ctx1 = Context::from_static_parts("metric1", &["a:1", "b:2"]);
         let mut view1 = ctx1.tags_mut_view(&mut state);
-        view1.retain_tags(|tag| tag.name() == "a");
+        view1.retain_tags(|tag| BorrowedTag::from(tag).name() == "a");
         let removed1 = view1.finish();
 
         assert_eq!(removed1, 1);
@@ -1138,7 +1143,7 @@ mod tests {
         // Second operation reusing the same state.
         let mut ctx2 = Context::from_static_parts("metric2", &["x:1", "y:2", "z:3"]);
         let mut view2 = ctx2.tags_mut_view(&mut state);
-        view2.retain_tags(|tag| tag.name() == "z");
+        view2.retain_tags(|tag| BorrowedTag::from(tag).name() == "z");
         let removed2 = view2.finish();
 
         assert_eq!(removed2, 2);
@@ -1157,7 +1162,7 @@ mod tests {
 
         let mut state = TagSetMutViewState::new();
         let mut view = ctx.tags_mut_view(&mut state);
-        view.retain_tags(|tag| tag.name() == "added");
+        view.retain_tags(|tag| BorrowedTag::from(tag).name() == "added");
         let removed = view.finish();
 
         assert_eq!(removed, 1);
@@ -1175,7 +1180,7 @@ mod tests {
 
         let mut state = TagSetMutViewState::new();
         let mut view = ctx.tags_mut_view(&mut state);
-        view.retain_tags(|tag| tag.name() == "base");
+        view.retain_tags(|tag| BorrowedTag::from(tag).name() == "base");
         let removed = view.finish();
 
         assert_eq!(removed, 1);
@@ -1214,11 +1219,11 @@ mod tests {
         let mut state = TagSetMutViewState::new();
         let mut view = ctx.tags_mut_view(&mut state);
         // First predicate removes "added:a" (keeps base:tag and added:b).
-        view.retain_tags(|tag| tag.as_str() != "added:a");
+        view.retain_tags(|tag| tag != "added:a");
         // Second predicate removes "base:tag" (keeps added:a and added:b).
         // Combined effect: only "added:b" survives both predicates.
         // "added:a" is flagged by both calls -- its duplicate index must be deduplicated.
-        view.retain_tags(|tag| tag.name() != "base");
+        view.retain_tags(|tag| BorrowedTag::from(tag).name() != "base");
         let removed = view.finish();
 
         assert_eq!(removed, 2);
@@ -1233,8 +1238,8 @@ mod tests {
 
         let mut view = ctx.tags_mut_view(&mut state);
         // Both predicates reject "origin:c".
-        view.retain_origin_tags(|tag| tag.as_str() != "origin:c");
-        view.retain_origin_tags(|tag| tag.as_str() == "origin:a");
+        view.retain_origin_tags(|tag| tag != "origin:c");
+        view.retain_origin_tags(|tag| tag == "origin:a");
         let removed = view.finish();
 
         assert_eq!(removed, 2);
@@ -1250,15 +1255,18 @@ mod tests {
         let mut via_two = base.clone();
         let mut state = TagSetMutViewState::new();
         let mut view = via_two.tags_mut_view(&mut state);
-        view.retain_tags(|tag| tag.name() != "region");
-        view.retain_tags(|tag| tag.name() != "cluster");
+        view.retain_tags(|tag| BorrowedTag::from(tag).name() != "region");
+        view.retain_tags(|tag| BorrowedTag::from(tag).name() != "cluster");
         view.finish();
 
         // Path B: single combined predicate.
         let mut via_one = base.clone();
         let mut state2 = TagSetMutViewState::new();
         let mut view2 = via_one.tags_mut_view(&mut state2);
-        view2.retain_tags(|tag| tag.name() != "region" && tag.name() != "cluster");
+        view2.retain_tags(|tag| {
+            let name = BorrowedTag::from(tag).name();
+            name != "region" && name != "cluster"
+        });
         view2.finish();
 
         // Path C: direct mutation.

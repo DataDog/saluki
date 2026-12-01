@@ -1016,7 +1016,6 @@ mod tests {
             // metric must satisfy both.
             if let Ok(Some(metric)) = parse_dsd_metric(&input) {
                 let name = metric.context().name();
-                let name = name.as_ref();
                 prop_assert!(!name.is_empty(), "parsed metric name must be non-empty for input {input:?}");
                 prop_assert!(
                     !name.contains(':'),

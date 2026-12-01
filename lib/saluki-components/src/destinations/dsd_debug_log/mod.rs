@@ -13,7 +13,7 @@ use saluki_core::{
     },
     data_model::{
         event::{metric::Metric, EventType},
-        tags::{TagSet, TagStr},
+        tags::TagSet,
     },
 };
 use saluki_error::{generic_error, GenericError};
@@ -197,14 +197,14 @@ impl MemoryBounds for DogStatsDDebugLogConfiguration {
     }
 }
 
-fn format_tags<'a>(tags: impl IntoIterator<Item = &'a TagStr>) -> String {
+fn format_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> String {
     let mut formatted = String::new();
 
     for tag in tags {
         if !formatted.is_empty() {
             formatted.push(' ');
         }
-        formatted.push_str(tag.as_str());
+        formatted.push_str(tag);
     }
 
     formatted

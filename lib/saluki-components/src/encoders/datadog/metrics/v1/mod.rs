@@ -2,7 +2,7 @@ use http::HeaderValue;
 use saluki_common::iter::ReusableDeduplicator;
 use saluki_core::data_model::{
     event::metric::{Metric, MetricOrigin, MetricValues},
-    tags::{SharedTagSet, TagStr},
+    tags::{BorrowedTag, SharedTagSet},
 };
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 
@@ -30,7 +30,7 @@ pub(super) fn has_emittable_point(metric: &Metric) -> bool {
 
 pub(super) fn encode_series_metric(
     metric: &Metric, additional_tags: &SharedTagSet, buffer: &mut Vec<u8>,
-    tags_deduplicator: &mut ReusableDeduplicator<TagStr>,
+    tags_deduplicator: &mut ReusableDeduplicator<str>,
 ) -> Result<(), serde_json::Error> {
     let mut obj = JsonMap::new();
 
@@ -66,7 +66,7 @@ pub(super) fn encode_series_metric(
     let mut tags_out = Vec::new();
     let mut device: Option<String> = None;
     for tag in deduplicated {
-        let (name, value) = tag.name_and_value();
+        let (name, value) = BorrowedTag::from(tag).name_and_value();
         if name == "dd.internal.resource" {
             continue;
         }
@@ -76,7 +76,7 @@ pub(super) fn encode_series_metric(
                 continue;
             }
         }
-        tags_out.push(JsonValue::String(tag.as_str().to_string()));
+        tags_out.push(JsonValue::String(tag.to_string()));
     }
     obj.insert("tags".into(), JsonValue::Array(tags_out));
 

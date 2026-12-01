@@ -68,7 +68,7 @@ impl TelemetryProcessor {
             let mut tags: Vec<MetaString> = context.tags().into_iter().map(MetaString::from).collect();
             tags.sort();
 
-            let series = groups.entry(context.name().into()).or_default();
+            let series = groups.entry(MetaString::from(context.name())).or_default();
             series
                 .entry(tags)
                 .and_modify(|existing| existing.merge(value))

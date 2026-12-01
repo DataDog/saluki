@@ -347,7 +347,7 @@ mod tests {
     use otlp_protos::opentelemetry::proto::metrics::v1::{
         number_data_point::Value as OtlpNumberDataPointValue, NumberDataPoint as OtlpNumberDataPoint,
     };
-    use saluki_core::data_model::{event::metric::MetricValues, tags::TagStr};
+    use saluki_core::data_model::{event::metric::MetricValues, tags::BorrowedTag};
     use saluki_metrics::test::TestRecorder;
 
     use super::super::tests::{
@@ -447,14 +447,11 @@ mod tests {
             let metric = event.try_as_metric().expect("event should be a metric");
             assert_eq!(metric.context().name(), "valid.histogram.bucket");
             assert_eq!(metric.values(), &MetricValues::counter((timestamp, *value)));
-            assert_eq!(
-                metric.context().tags().get_single_tag("lower_bound").unwrap().value(),
-                Some(lower)
-            );
-            assert_eq!(
-                metric.context().tags().get_single_tag("upper_bound").unwrap().value(),
-                Some(upper)
-            );
+            let tags = metric.context().tags();
+            let lower_bound = tags.get_single_tag("lower_bound").unwrap();
+            let upper_bound = tags.get_single_tag("upper_bound").unwrap();
+            assert_eq!(BorrowedTag::from(lower_bound).value(), Some(lower));
+            assert_eq!(BorrowedTag::from(upper_bound).value(), Some(upper));
         }
     }
 
@@ -643,7 +640,7 @@ mod tests {
             .iter()
             .filter_map(|event| event.try_as_metric())
             .filter(|metric| matches!(metric.values(), MetricValues::Distribution(_)))
-            .map(|metric| &**metric.context().name())
+            .map(|metric| metric.context().name())
             .collect()
     }
 
@@ -847,11 +844,11 @@ mod tests {
             assert_eq!(metric.context().name(), "otlp.histogram.bucket");
             assert_eq!(
                 metric.context().tags().get_single_tag("lower_bound"),
-                Some(TagStr::new(format!("lower_bound:{lower}").as_str()))
+                Some(format!("lower_bound:{lower}").as_str())
             );
             assert_eq!(
                 metric.context().tags().get_single_tag("upper_bound"),
-                Some(TagStr::new(format!("upper_bound:{upper}").as_str()))
+                Some(format!("upper_bound:{upper}").as_str())
             );
             assert_eq!(metric.values(), &MetricValues::counter((1, value)));
         }
@@ -1018,7 +1015,7 @@ mod tests {
             .iter()
             .map(|event| {
                 let metric = event.try_as_metric().expect("event should be a metric");
-                (&**metric.context().name(), scalar_value(metric))
+                (metric.context().name(), scalar_value(metric))
             })
             .collect();
         // The first point reports nothing. The second reports a count of 1 and the overflowing sum, and the third
@@ -1109,7 +1106,7 @@ mod tests {
                 .iter()
                 .filter_map(|event| event.try_as_metric())
                 .filter(|metric| {
-                    &**metric.context().name() == name && !matches!(metric.values(), MetricValues::Distribution(_))
+                    metric.context().name() == name && !matches!(metric.values(), MetricValues::Distribution(_))
                 })
                 .map(scalar_value)
                 .sum()

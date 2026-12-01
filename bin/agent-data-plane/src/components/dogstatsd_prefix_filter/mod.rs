@@ -189,12 +189,13 @@ impl DogStatsDPrefixFilter {
         // This is the common case, covering deployments with no namespace prefix configured as well as metrics that
         // are already prefixed. Rebuilding the context here would clone the host, tags, and origin tags, and
         // recalculate the context key, for every metric, so the name is only rewritten when prefixing changes it.
-        if self.metric_prefix.is_empty() || self.has_excluded_prefix(metric.context().name().as_ref()) {
-            return !self.is_filtered(metric, metric.context().name().as_ref());
+        let name = metric.context().name();
+        if self.metric_prefix.is_empty() || self.has_excluded_prefix(name) {
+            return !self.is_filtered(metric, name);
         }
 
         let mut prefixed_metric_name = self.metric_prefix.clone();
-        prefixed_metric_name.push_str(metric.context().name().as_ref());
+        prefixed_metric_name.push_str(name);
         let new_metric_name = MetaString::from(prefixed_metric_name);
 
         if self.is_filtered(metric, &new_metric_name) {

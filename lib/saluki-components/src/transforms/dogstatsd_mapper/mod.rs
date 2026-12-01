@@ -256,7 +256,7 @@ impl MetricMapper {
         // chain them together for our call into `resolve_with_origin_tags`, avoiding any allocations... but we need
         // some supporting work on the `TagSet` side to make it possible.
 
-        let metric_name = context.name().as_ref();
+        let metric_name = context.name();
         let tags = context.tags();
         let origin_tags = context.origin_tags();
         // TODO: If host-bearing remaps show measurable allocation overhead, preserve the context's underlying host

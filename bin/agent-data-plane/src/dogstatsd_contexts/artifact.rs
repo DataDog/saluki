@@ -31,9 +31,8 @@ impl Serialize for AgentContextSnapshotRecord<'_> {
     {
         let entry = self.0;
         let context = entry.context();
-        let name: &str = context.name().as_ref();
         let mut record = serializer.serialize_struct("AgentContextRecord", 7)?;
-        record.serialize_field("Name", name)?;
+        record.serialize_field("Name", context.name())?;
         record.serialize_field("Host", context.host().unwrap_or_default())?;
         record.serialize_field("Type", agent_metric_type(entry.metric_type()))?;
         record.serialize_field("TaggerTags", &BorrowedTags(context.origin_tags()))?;

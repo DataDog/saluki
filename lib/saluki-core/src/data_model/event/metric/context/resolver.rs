@@ -1402,7 +1402,7 @@ mod tests {
         assert_eq!(resolver.interner.len_bytes(), 0);
 
         // And just a sanity check that we have the expected name and tags in the context:
-        assert_eq!(context.name(), &name);
+        assert_eq!(context.name(), name.as_ref());
 
         let context_tags = context.tags();
         assert_eq!(context_tags.len(), 2);

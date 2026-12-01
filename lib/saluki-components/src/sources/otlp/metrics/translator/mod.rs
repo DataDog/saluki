@@ -505,7 +505,7 @@ mod tests {
         number_data_point::Value as OtlpNumberDataPointValue, Gauge, HistogramDataPoint as OtlpHistogramDataPoint,
         NumberDataPoint as OtlpNumberDataPoint, ScopeMetrics, Sum,
     };
-    use saluki_core::data_model::tags::TagStr;
+    use saluki_core::data_model::tags::BorrowedTag;
 
     use super::*;
     use crate::sources::otlp::metrics::config::HistogramMode;
@@ -821,12 +821,8 @@ mod tests {
         let metric = events[0].try_as_metric().expect("metric event");
         assert_eq!(metric.context().host(), None);
         assert_eq!(
-            metric
-                .context()
-                .tags()
-                .get_single_tag("task_arn")
-                .map(|tag| tag.value()),
-            Some(Some("arn:aws:ecs:region:account:task/task-id"))
+            metric.context().tags().get_single_tag("task_arn"),
+            Some("task_arn:arn:aws:ecs:region:account:task/task-id")
         );
     }
 
@@ -852,8 +848,7 @@ mod tests {
                 .context()
                 .tags()
                 .get_single_tag("task_arn")
-                .map(|tag| tag.value())
-                == Some(Some("arn:aws:ecs:region:account:task/resource-task"))
+                == Some("task_arn:arn:aws:ecs:region:account:task/resource-task")
         }));
     }
 
@@ -883,6 +878,7 @@ mod tests {
                 .context()
                 .tags()
                 .into_iter()
+                .map(BorrowedTag::from)
                 .filter(|tag| tag.name() == "task_arn")
                 .map(|tag| tag.value())
                 .collect::<Vec<_>>();
@@ -1050,7 +1046,7 @@ mod tests {
         let tags = events[0].try_as_metric().expect("metric event").context().tags();
 
         // The semantic-convention mapping is always applied.
-        assert_eq!(tags.get_single_tag("service"), Some(TagStr::new("service:otlp-test")));
+        assert_eq!(tags.get_single_tag("service"), Some("service:otlp-test"));
 
         // The raw resource attributes are not added when the flag is disabled.
         assert_eq!(tags.get_single_tag("service.name"), None);
@@ -1083,21 +1079,23 @@ mod tests {
         let tags = events[0].try_as_metric().expect("metric event").context().tags();
 
         // The semantic-convention mapping remains intact.
-        assert_eq!(tags.get_single_tag("service"), Some(TagStr::new("service:otlp-test")));
+        assert_eq!(tags.get_single_tag("service"), Some("service:otlp-test"));
 
         // Every resource attribute is also emitted as a raw tag.
-        assert_eq!(
-            tags.get_single_tag("service.name"),
-            Some(TagStr::new("service.name:otlp-test"))
-        );
+        assert_eq!(tags.get_single_tag("service.name"), Some("service.name:otlp-test"));
         assert_eq!(
             tags.get_single_tag("custom.resource.attribute"),
-            Some(TagStr::new("custom.resource.attribute:present"))
+            Some("custom.resource.attribute:present")
         );
-        assert_eq!(tags.into_iter().filter(|tag| tag.name() == "service").count(), 1);
         assert_eq!(
             tags.into_iter()
-                .filter(|tag| tag.name() == "custom.resource.attribute")
+                .filter(|tag| BorrowedTag::from(*tag).name() == "service")
+                .count(),
+            1
+        );
+        assert_eq!(
+            tags.into_iter()
+                .filter(|tag| BorrowedTag::from(*tag).name() == "custom.resource.attribute")
                 .count(),
             1
         );
@@ -1118,10 +1116,7 @@ mod tests {
         let events = events_iter.collect::<Vec<_>>();
 
         let tags = events[0].try_as_metric().expect("metric event").context().tags();
-        assert_eq!(
-            tags.get_single_tag("correctness"),
-            Some(TagStr::new("correctness:configured"))
-        );
+        assert_eq!(tags.get_single_tag("correctness"), Some("correctness:configured"));
     }
 
     #[test]
@@ -1148,6 +1143,7 @@ mod tests {
         // Distinct values for the same tag name coexist; tags are not keyed by name alone.
         let service_values: Vec<&str> = tags
             .into_iter()
+            .map(BorrowedTag::from)
             .filter(|tag| tag.name() == "service")
             .map(|tag| tag.value().unwrap_or(""))
             .collect();
@@ -1155,10 +1151,7 @@ mod tests {
         assert!(service_values.contains(&"resource"), "got {service_values:?}");
 
         // The raw resource attribute is also present under its original key.
-        assert_eq!(
-            tags.get_single_tag("service.name"),
-            Some(TagStr::new("service.name:resource"))
-        );
+        assert_eq!(tags.get_single_tag("service.name"), Some("service.name:resource"));
     }
 
     #[test]
@@ -1204,6 +1197,7 @@ mod tests {
         // The resource value wins; the data-point value is dropped.
         let values: Vec<&str> = tags
             .into_iter()
+            .map(BorrowedTag::from)
             .filter(|tag| tag.name() == "custom.key")
             .map(|tag| tag.value().unwrap_or(""))
             .collect();

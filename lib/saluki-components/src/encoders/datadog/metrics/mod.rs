@@ -17,7 +17,7 @@ use saluki_core::{
             EventType,
         },
         payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
-        tags::{SharedTagSet, Tag, TagStr},
+        tags::{SharedTagSet, Tag},
     },
     observability::ComponentMetricsExt as _,
     runtime,
@@ -1684,7 +1684,7 @@ pub(super) fn metric_has_emittable_values(metric: &Metric) -> bool {
 
 fn write_metric_to_v3(
     writer: &mut V3Writer, metric: &Metric, additional_tags: &SharedTagSet,
-    tags_deduplicator: &mut ReusableDeduplicator<TagStr>,
+    tags_deduplicator: &mut ReusableDeduplicator<str>,
 ) {
     if !metric_has_emittable_values(metric) {
         debug!(metric_name = %metric.context().name(), "Dropping metric with no emittable values.");
@@ -1703,8 +1703,7 @@ fn write_metric_to_v3(
 
     let all_tags = tags_deduplicator
         .deduplicated(metric_tags(metric, additional_tags))
-        .filter(|tag| is_sketch || !is_v3_series_resource_tag(tag) && !is_v3_series_device_tag(tag))
-        .map(TagStr::as_str);
+        .filter(|tag| is_sketch || !is_v3_series_resource_tag(tag) && !is_v3_series_device_tag(tag));
     builder.set_tags(all_tags);
 
     // Resources - extract host and, for series, promoted resource tags.
@@ -1718,13 +1717,13 @@ fn write_metric_to_v3(
             .context()
             .origin_tags()
             .into_iter()
-            .map(Tag::as_tag_str)
+            .map(Tag::as_str)
             .chain(metric.context().tags())
-            .chain(additional_tags.into_iter().map(Tag::as_tag_str));
+            .chain(additional_tags.into_iter().map(Tag::as_str));
         for tag in tags_deduplicator.deduplicated(chained_tags) {
-            if let Some(device) = tag.value_if_named("device") {
+            if let Some(device) = tag.strip_prefix("device:") {
                 device_resource = Some(device).filter(|device| !device.is_empty());
-            } else if let Some(resource) = tag.value_if_named("dd.internal.resource") {
+            } else if let Some(resource) = tag.strip_prefix("dd.internal.resource:") {
                 if let Some((rtype, rname)) = resource.split_once(':') {
                     if !rtype.is_empty() && !rname.is_empty() {
                         resources.push((rtype, rname));
@@ -1852,16 +1851,16 @@ fn emittable_scalar_point(point: f64) -> bool {
 /// Returns `true` if `tag` is a `device:<value>` tag.
 ///
 /// V3 series promote this tag to a `device` resource and remove it from the tag list. An empty value adds no resource.
-fn is_v3_series_device_tag(tag: &TagStr) -> bool {
-    tag.value_if_named("device").is_some()
+fn is_v3_series_device_tag(tag: &str) -> bool {
+    tag.strip_prefix("device:").is_some()
 }
 
-/// Returns `true` if `tag` is a `dd.internal.resource:<type>:<name>` tag.
+/// Returns `true` if `tag` is a `dd.internal.resource:<value>` tag.
 ///
 /// V3 series promote this tag to a resource and remove it from the tag list. A value without both a type and a name
 /// adds no resource.
-fn is_v3_series_resource_tag(tag: &TagStr) -> bool {
-    tag.value_if_named("dd.internal.resource").is_some()
+fn is_v3_series_resource_tag(tag: &str) -> bool {
+    tag.strip_prefix("dd.internal.resource:").is_some()
 }
 
 /// Returns every tag of `metric` for the series and sketch encoders, in chain order.
@@ -1869,13 +1868,13 @@ fn is_v3_series_resource_tag(tag: &TagStr) -> bool {
 /// The chain order is the instrumented tags of the context, then `additional_tags`, then the origin tags of the
 /// context. Callers pass the result through a `ReusableDeduplicator`, which keeps the first copy of each tag. Thus, a
 /// duplicate keeps the position of its first source in that order: instrumented, then additional, then origin.
-fn metric_tags<'a>(metric: &'a Metric, additional_tags: &'a SharedTagSet) -> impl Iterator<Item = &'a TagStr> {
+fn metric_tags<'a>(metric: &'a Metric, additional_tags: &'a SharedTagSet) -> impl Iterator<Item = &'a str> {
     metric
         .context()
         .tags()
         .into_iter()
-        .chain(additional_tags.into_iter().map(Tag::as_tag_str))
-        .chain(metric.context().origin_tags().into_iter().map(Tag::as_tag_str))
+        .chain(additional_tags.into_iter().map(Tag::as_str))
+        .chain(metric.context().origin_tags().into_iter().map(Tag::as_str))
 }
 
 /// Creates a V3 HTTP request from encoded payload data.
@@ -3031,6 +3030,34 @@ mod tests {
         ];
         assert_contains_bytes(&payload, &expected_resource_dict);
         assert!(!contains_bytes(&payload, b"host"));
+    }
+
+    #[test]
+    fn v3_series_keeps_bare_tags_and_drops_empty_promotions() {
+        let context = Context::from_static_parts(
+            "series.tags",
+            &["env:prod", "device", "device:eth0", "dd.internal.resource"],
+        )
+        .with_origin_tags(tag_set(["env:stage", "dd.internal.resource:pod:namespace:pod-a"]));
+        let additional_tags = SharedTagSet::from(tag_set([
+            "env:prod",
+            "device:",
+            "dd.internal.resource:",
+            "dd.internal.resource::pod-a",
+            "dd.internal.resource:pod:",
+        ]));
+        let metric = Metric::gauge(context, 1.0);
+
+        let mut writer = V3Writer::new();
+        let mut expected = writer.write(V3MetricType::Gauge, "series.tags");
+        expected.set_tags(["env:prod", "device", "dd.internal.resource", "env:stage"].into_iter());
+        expected.set_resources(&[("pod", "namespace:pod-a")]);
+        expected.add_point(0, 1.0);
+        expected.close();
+
+        let expected = writer.finalize().expect("expected V3 payload should encode");
+        let actual = encode_v3_metrics_batch(&[metric], &additional_tags).expect("V3 series should encode");
+        assert_eq!(actual.payload, expected.payload);
     }
 
     #[test]

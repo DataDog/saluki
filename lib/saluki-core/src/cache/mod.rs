@@ -492,6 +492,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use stringtheory::MetaString;
+
     use super::*;
 
     #[derive(Clone)]
@@ -533,13 +535,16 @@ mod tests {
     #[test]
     fn get_by_borrowed_key() {
         const LONG_NAME: &str = "a.metric.name.longer.than.the.inline.limit";
+        const NEGATIVE: &str = "another.metric.name.with.a.cached.negative";
 
         let cache = CacheBuilder::for_tests().build();
-        cache.insert(stringtheory::MetaString::from(LONG_NAME), 7usize);
+        cache.insert(MetaString::from(LONG_NAME), Some(7usize));
+        cache.insert(MetaString::from(NEGATIVE), None);
 
-        assert_eq!(cache.get(LONG_NAME), Some(7));
-        assert_eq!(cache.get(&stringtheory::MetaString::from(LONG_NAME)), Some(7));
-        assert_eq!(cache.get("missing"), None);
+        assert_eq!(cache.get(LONG_NAME), Some(Some(7)));
+        assert_eq!(cache.get(&MetaString::from(LONG_NAME)), Some(Some(7)));
+        assert_eq!(cache.get(NEGATIVE), Some(None));
+        assert_eq!(cache.get("a.long.metric.name.with.no.cached.result"), None);
     }
 
     #[test]

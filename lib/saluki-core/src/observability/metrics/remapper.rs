@@ -8,6 +8,7 @@
 use stringtheory::MetaString;
 
 use crate::data_model::event::metric::context::{Context, ContextTags};
+use crate::data_model::tags::BorrowedTag;
 
 /// A metric remapping rule.
 ///
@@ -264,7 +265,7 @@ impl RemapperRule {
                     new_tags.push(MetaString::from(tag));
                 } else {
                     // Build our new tag if this one has a value.
-                    match tag.value() {
+                    match BorrowedTag::from(tag).value() {
                         Some(value) => {
                             new_tags.push(MetaString::from(format!("{}:{}", new_tag_name, value)));
                         }
@@ -279,7 +280,7 @@ impl RemapperRule {
         if let Some(excluded_tags) = &self.all_original_tags_except {
             let mut copied_names = Vec::new();
             for tag in metric_tags {
-                let name = tag.name();
+                let name = BorrowedTag::from(tag).name();
                 if excluded_tags.contains(&name)
                     || copied_names.contains(&name)
                     || self
