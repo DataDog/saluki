@@ -154,6 +154,12 @@ pub struct TracesOptions {
     /// sides with no stats do not match. It has no effect with `otlp_direct_analysis_mode`, so the step rejects it there.
     #[serde(default)]
     pub min_stats_groups: Option<NonZeroUsize>,
+
+    /// The maximum number of APM stats groups that each side is expected to hold. With `min_stats_groups` set to the
+    /// same number, it pins the count, so a setting that splits or merges groups on both sides fails the step even when
+    /// the sides match. It has no effect with `otlp_direct_analysis_mode`, so the step rejects it there.
+    #[serde(default)]
+    pub max_stats_groups: Option<NonZeroUsize>,
 }
 
 impl TracesOptions {
@@ -172,6 +178,7 @@ impl TracesOptions {
         for (limit, max, min) in [
             ("traces", self.max_traces, self.min_traces),
             ("spans", self.max_spans, self.min_spans),
+            ("stats_groups", self.max_stats_groups, self.min_stats_groups),
         ] {
             if let Some((max, min)) = max.zip(min).filter(|(max, min)| max < min) {
                 return Err(format!(
@@ -200,11 +207,16 @@ impl TracesOptions {
                     compares_nothing
                 ));
             }
-            if self.min_stats_groups.is_some() {
-                return Err(format!(
-                    "'traces.min_stats_groups' has no effect with 'otlp_direct_analysis_mode', {}",
-                    compares_nothing
-                ));
+            for (key, set) in [
+                ("min_stats_groups", self.min_stats_groups.is_some()),
+                ("max_stats_groups", self.max_stats_groups.is_some()),
+            ] {
+                if set {
+                    return Err(format!(
+                        "'traces.{}' has no effect with 'otlp_direct_analysis_mode', {}",
+                        key, compares_nothing
+                    ));
+                }
             }
         } else if self.min_stats_groups.is_none()
             && (self.require_ssi == Some(false)
@@ -212,6 +224,7 @@ impl TracesOptions {
                 || self.max_traces.is_some()
                 || self.min_spans.is_some()
                 || self.max_spans.is_some()
+                || self.max_stats_groups.is_some()
                 || !self.spans.is_empty()
                 || !self.absent.is_empty())
         {
@@ -296,6 +309,7 @@ impl TracesOptions {
             spans: self.spans.clone(),
             absent: self.absent.clone(),
             min_stats_groups: self.min_stats_groups,
+            max_stats_groups: self.max_stats_groups,
         }
     }
 }

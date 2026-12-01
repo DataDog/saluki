@@ -1003,6 +1003,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sides_over_the_stats_group_limit_fail_even_when_they_match() {
+        // The fixture holds 2 stats groups on each side. The limit passes them at 2, and fails both at 1, though the
+        // sides match.
+        let fields = |max: usize| {
+            format!(
+                "{{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {{min_stats_groups: 1, max_stats_groups: {}}}}}",
+                max
+            )
+        };
+
+        let report = compare(&fields(2), &fixture_traces(), &fixture_traces()).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        let report = compare(&fields(1), &fixture_traces(), &fixture_traces()).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        for side in ["comparison", "baseline"] {
+            let expected = format!("The {} holds 2 stats groups, but `max_stats_groups` is 1.", side);
+            assert!(report.message.contains(&expected), "{}: {}", side, report.message);
+        }
+    }
+
+    #[tokio::test]
     async fn unrelated_spans_that_meet_the_counts_fail_the_named_check() {
         let unrelated = tracing(
             vec![
@@ -2221,6 +2244,20 @@ mod tests {
                 "{telemetry: traces, comparison: app, baseline: peer, otlp_direct_analysis_mode: true, \
                  traces: {min_spans: 9, max_spans: 8}}",
                 "'traces.max_spans' is 8, below 'traces.min_spans', which is 9",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, traces: {max_stats_groups: 4}}",
+                "'traces' sets expectations or turns off 'require_ssi', so it must set 'min_stats_groups'",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 5, max_stats_groups: 4}}",
+                "'traces.max_stats_groups' is 4, below 'traces.min_stats_groups', which is 5",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, otlp_direct_analysis_mode: true, \
+                 traces: {max_stats_groups: 4}}",
+                "'traces.max_stats_groups' has no effect with 'otlp_direct_analysis_mode'",
             ),
             (
                 "{telemetry: traces, comparison: app, baseline: peer, additional_span_ignore_fields: [start, trace_id]}",

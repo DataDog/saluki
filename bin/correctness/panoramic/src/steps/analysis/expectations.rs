@@ -116,6 +116,11 @@ pub struct TracesExpectations {
     ///
     /// It applies only when the step compares stats.
     pub min_stats_groups: Option<NonZeroUsize>,
+
+    /// The maximum number of APM stats groups that each side is expected to hold.
+    ///
+    /// It applies only when the step compares stats.
+    pub max_stats_groups: Option<NonZeroUsize>,
 }
 
 /// What one side of a trace comparison holds.
@@ -169,6 +174,12 @@ impl TracesExpectations {
         let limits = [
             ("traces", "max_traces", held.traces, self.max_traces),
             ("spans", "max_spans", held.spans.len(), self.max_spans),
+            (
+                "stats groups",
+                "max_stats_groups",
+                held.stats_groups,
+                self.max_stats_groups,
+            ),
         ];
         for (what, key, found, max) in limits {
             if let Some(max) = max.filter(|max| found > max.get()) {

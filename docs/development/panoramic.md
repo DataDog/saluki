@@ -822,6 +822,9 @@ For traces, set expectations under `traces`:
 - `absent`: spans that neither intake may hold. See [Check that both sides drop a span](#check-that-both-sides-drop-a-span).
 - `min_stats_groups`: the minimum number of APM stats groups that each side is expected to hold. A group is one
   aggregation key.
+- `max_stats_groups`: the maximum number of APM stats groups that each side is expected to hold. Set it to the
+  value of `min_stats_groups` to pin the count. A setting that splits or merges groups on both sides then fails the
+  step, though the sides match. It can't be below `min_stats_groups`.
 - `require_ssi`: whether each side must hold a span with Single Step Instrumentation metadata. It defaults to `true`.
   The Agent and ADP add that metadata to the spans that they send, so the check shows that onboarding ran.
 
@@ -841,7 +844,7 @@ For traces, set expectations under `traces`:
 
 When comparing stats, set `min_stats_groups` if you set span or trace expectations or turn off `require_ssi`.
 This minimum counts the groups each intake holds. In spans-only mode (`otlp_direct_analysis_mode: true`), omit
-`min_stats_groups` and `require_ssi`.
+`min_stats_groups`, `max_stats_groups` and `require_ssi`.
 
 For example, `test/correctness/cases/otlp-traces-stats/config.yaml` requires at least 37 stats groups in each intake.
 Its `spans` entries also check that the named probe spans arrived. Neither check proves that a span counted toward

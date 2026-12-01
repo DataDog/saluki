@@ -59,13 +59,15 @@ procedure:
         # The fixture holds 6 traces and 8 spans, and the receiver keeps all of them. Both sides compute the stats of
         # the same 6 groups: the root, the span below the service boundary, the orphan, the two peer spans together, the
         # root with a scope, and the root of `probe-ssi`. The `CLIENT` child has no group, because it is neither
-        # top-level nor measured, and the stats by span kind are off.
+        # top-level nor measured, and the stats by span kind are off. The count is exact: with the stats by span kind on,
+        # the `CLIENT` child would add a group, and with the peer tags on, the two peer spans would split into two.
         traces:
           min_traces: 6
           max_traces: 6
           min_spans: 8
           max_spans: 8
           min_stats_groups: 6
+          max_stats_groups: 6
           spans:
             # The marks that follow from how a span relates to its parent. The two peer spans are both roots.
             - {service: probe-tlo-a, name: tlo.root, metrics: {_top_level: 1}}
