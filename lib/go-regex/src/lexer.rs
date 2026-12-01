@@ -68,114 +68,144 @@ struct PendingFlag {
 
 /// Output sink for the lexer.
 ///
-/// The happy path uses `Emit` with a single pre-allocated `String` and no source-map table. When downstream AST
-/// parsing or validation fails, `MapSpan` replays the same lexer without emitting output to map a prepared-pattern
-/// byte span back to original UTF-8 char boundaries.
+/// The happy path uses `Emit` with a single pre-allocated `String` and no source-map table. Separated nested
+/// quantifiers record their `(?:` wrapper opens in `open_wrappers` and append only the closing `)` in O(1), then
+/// materialize all wrapper opens in a single O(N) pass at the end (skipped entirely when `open_wrappers` is empty).
+/// When downstream AST parsing or validation fails, `MapSpan` replays the same lexer to map a prepared-pattern byte
+/// span back to original UTF-8 char boundaries.
 enum Sink {
-    Emit(String),
-    MapSpan(Vec<(usize, usize)>),
+    Emit {
+        buf: String,
+        open_wrappers: Vec<usize>,
+    },
+    MapSpan {
+        spans: Vec<(usize, usize)>,
+        open_wrappers: Vec<(usize, (usize, usize))>,
+    },
 }
 
 impl Sink {
+    /// Current length of the un-spliced backing buffer, used as stable insertion offsets for deferred `(?:` opens.
     fn len(&self) -> usize {
         match self {
-            Self::Emit(buf) => buf.len(),
-            Self::MapSpan(spans) => spans.len(),
+            Self::Emit { buf, .. } => buf.len(),
+            Self::MapSpan { spans, .. } => spans.len(),
+        }
+    }
+
+    /// Total emitted byte length including pending 3-byte `(?:` wrapper opens.
+    fn emitted_len(&self) -> usize {
+        match self {
+            Self::Emit { buf, open_wrappers } => buf.len().saturating_add(open_wrappers.len().saturating_mul(3)),
+            Self::MapSpan { spans, open_wrappers } => spans.len().saturating_add(open_wrappers.len().saturating_mul(3)),
         }
     }
 
     fn push_str(&mut self, text: &str, at: usize, end: usize, limit: usize) -> Result<(), Error> {
+        if self.emitted_len().saturating_add(text.len()) > limit {
+            return Err(error(
+                ErrorKind::ResourceLimit,
+                "emitted pattern exceeds byte limit",
+                at,
+                end,
+            ));
+        }
         match self {
-            Self::Emit(buf) => {
-                if buf.len() + text.len() > limit {
-                    return Err(error(
-                        ErrorKind::ResourceLimit,
-                        "emitted pattern exceeds byte limit",
-                        at,
-                        end,
-                    ));
-                }
-                buf.push_str(text);
-            }
-            Self::MapSpan(spans) => {
-                if spans.len() + text.len() > limit {
-                    return Err(error(
-                        ErrorKind::ResourceLimit,
-                        "emitted pattern exceeds byte limit",
-                        at,
-                        end,
-                    ));
-                }
-                spans.resize(spans.len() + text.len(), (at, end));
-            }
+            Self::Emit { buf, .. } => buf.push_str(text),
+            Self::MapSpan { spans, .. } => spans.resize(spans.len() + text.len(), (at, end)),
         }
         Ok(())
     }
 
     fn push_ascii(&mut self, bytes: &[u8], at: usize, end: usize, limit: usize) -> Result<(), Error> {
         debug_assert!(bytes.is_ascii());
+        if self.emitted_len().saturating_add(bytes.len()) > limit {
+            return Err(error(
+                ErrorKind::ResourceLimit,
+                "emitted pattern exceeds byte limit",
+                at,
+                end,
+            ));
+        }
         match self {
-            Self::Emit(buf) => {
-                if buf.len() + bytes.len() > limit {
-                    return Err(error(
-                        ErrorKind::ResourceLimit,
-                        "emitted pattern exceeds byte limit",
-                        at,
-                        end,
-                    ));
-                }
+            Self::Emit { buf, .. } => {
                 for &byte in bytes {
                     buf.push(byte as char);
                 }
             }
-            Self::MapSpan(spans) => {
-                if spans.len() + bytes.len() > limit {
-                    return Err(error(
-                        ErrorKind::ResourceLimit,
-                        "emitted pattern exceeds byte limit",
-                        at,
-                        end,
-                    ));
-                }
-                spans.resize(spans.len() + bytes.len(), (at, end));
+            Self::MapSpan { spans, .. } => spans.resize(spans.len() + bytes.len(), (at, end)),
+        }
+        Ok(())
+    }
+
+    /// Records a deferred `(?:` wrapper open at `out_start` and appends the closing `)` in O(1), so a quantifier
+    /// separated by an empty `\Q\E` or bare flag directive wraps the preceding repetition without shifting earlier
+    /// bytes.
+    fn wrap_non_capturing(
+        &mut self, out_start: usize, src_start: usize, close_at: usize, close_end: usize, limit: usize,
+    ) -> Result<(), Error> {
+        if self.emitted_len().saturating_add(4) > limit {
+            return Err(error(
+                ErrorKind::ResourceLimit,
+                "emitted pattern exceeds byte limit",
+                close_at,
+                close_end,
+            ));
+        }
+        match self {
+            Self::Emit { buf, open_wrappers } => {
+                open_wrappers.push(out_start);
+                buf.push(')');
+            }
+            Self::MapSpan { spans, open_wrappers } => {
+                let open_span = spans.get(out_start).copied().unwrap_or((src_start, src_start));
+                open_wrappers.push((out_start, open_span));
+                spans.push((close_at, close_end));
             }
         }
         Ok(())
     }
 
-    /// Wraps the emitted slice `[out_start..]` in `(?:...)` so a quantifier separated by an empty `\Q\E` or bare
-    /// flag directive wraps the preceding repetition instead of fusing with its inner operator.
-    fn wrap_non_capturing(
-        &mut self, out_start: usize, src_start: usize, close_at: usize, close_end: usize, limit: usize,
-    ) -> Result<(), Error> {
-        match self {
-            Self::Emit(buf) => {
-                if buf.len() + 4 > limit {
-                    return Err(error(
-                        ErrorKind::ResourceLimit,
-                        "emitted pattern exceeds byte limit",
-                        close_at,
-                        close_end,
-                    ));
-                }
-                buf.insert_str(out_start, "(?:");
-                buf.push(')');
-            }
-            Self::MapSpan(spans) => {
-                if spans.len() + 4 > limit {
-                    return Err(error(
-                        ErrorKind::ResourceLimit,
-                        "emitted pattern exceeds byte limit",
-                        close_at,
-                        close_end,
-                    ));
-                }
-                let open_span = spans.get(out_start).copied().unwrap_or((src_start, src_start));
-                spans.splice(out_start..out_start, [open_span; 3]);
-                spans.push((close_at, close_end));
-            }
+    fn into_emitted(self) -> String {
+        let Self::Emit { buf, mut open_wrappers } = self else {
+            unreachable!()
+        };
+        if open_wrappers.is_empty() {
+            return buf;
         }
-        Ok(())
+        open_wrappers.sort_unstable();
+        let mut out = String::with_capacity(buf.len() + open_wrappers.len() * 3);
+        let mut cursor = 0;
+        for offset in open_wrappers {
+            out.push_str(&buf[cursor..offset]);
+            out.push_str("(?:");
+            cursor = offset;
+        }
+        out.push_str(&buf[cursor..]);
+        out
+    }
+
+    fn into_spans(self) -> Vec<(usize, usize)> {
+        let Self::MapSpan {
+            spans,
+            mut open_wrappers,
+        } = self
+        else {
+            unreachable!()
+        };
+        if open_wrappers.is_empty() {
+            return spans;
+        }
+        open_wrappers.sort_by_key(|&(offset, _)| offset);
+        let mut out = Vec::with_capacity(spans.len() + open_wrappers.len() * 3);
+        let mut cursor = 0;
+        for (offset, open_span) in open_wrappers {
+            out.extend_from_slice(&spans[cursor..offset]);
+            out.extend_from_slice(&[open_span; 3]);
+            cursor = offset;
+        }
+        out.extend_from_slice(&spans[cursor..]);
+        out
     }
 }
 
@@ -194,7 +224,7 @@ struct Lexer<'a> {
 impl<'a> Lexer<'a> {
     fn new(src: &'a str, sink: Sink, limits: Limits) -> Self {
         let subexp_names = match sink {
-            Sink::Emit(_) => vec![String::new()],
+            Sink::Emit { .. } => vec![String::new()],
             Sink::MapSpan { .. } => Vec::new(),
         };
         Self {
@@ -662,7 +692,7 @@ impl<'a> Lexer<'a> {
             let end_pos = at + prefix_len + end + 1;
             self.pos = end_pos;
 
-            if matches!(self.sink, Sink::Emit(_)) {
+            if matches!(self.sink, Sink::Emit { .. }) {
                 self.subexp_names.push(name.to_string());
             }
 
@@ -878,7 +908,7 @@ impl<'a> Lexer<'a> {
                     self.flush_pending_flags()?;
                     let group_out_start = self.sink.len();
                     self.take();
-                    if matches!(self.sink, Sink::Emit(_)) {
+                    if matches!(self.sink, Sink::Emit { .. }) {
                         self.subexp_names.push(String::new());
                     }
                     self.emit_str("(", at)?;
@@ -1016,25 +1046,38 @@ pub(crate) fn prepare(pattern: &str, limits: Limits) -> Result<Prepared, Error> 
         ));
     }
 
-    let lexer = Lexer::new(pattern, Sink::Emit(String::with_capacity(pattern.len())), limits);
+    let lexer = Lexer::new(
+        pattern,
+        Sink::Emit {
+            buf: String::with_capacity(pattern.len()),
+            open_wrappers: Vec::new(),
+        },
+        limits,
+    );
 
-    match lexer.run()? {
-        (Sink::Emit(text), subexp_names) => Ok(Prepared {
-            pattern: text,
-            subexp_names: subexp_names.into_boxed_slice(),
-        }),
-        (Sink::MapSpan { .. }, _) => unreachable!(),
-    }
+    let (sink, subexp_names) = lexer.run()?;
+    Ok(Prepared {
+        pattern: sink.into_emitted(),
+        subexp_names: subexp_names.into_boxed_slice(),
+    })
 }
 
 /// Maps a byte span in the prepared pattern back to original UTF-8 byte boundaries in `pattern`.
 ///
 /// Called only on AST parse or validation errors so the happy path pays no source-map allocation cost.
 pub(crate) fn map_prepared_span(pattern: &str, limits: Limits, span: Range<usize>) -> Range<usize> {
-    let lexer = Lexer::new(pattern, Sink::MapSpan(Vec::with_capacity(pattern.len())), limits);
+    let lexer = Lexer::new(
+        pattern,
+        Sink::MapSpan {
+            spans: Vec::with_capacity(pattern.len()),
+            open_wrappers: Vec::new(),
+        },
+        limits,
+    );
 
     match lexer.run() {
-        Ok((Sink::MapSpan(spans), _)) => {
+        Ok((sink, _)) => {
+            let spans = sink.into_spans();
             let start = spans.get(span.start).map_or(pattern.len(), |&(s, _)| s);
             let end = if span.start < span.end {
                 spans.get(span.end - 1).map_or(pattern.len(), |&(_, e)| e)
@@ -1047,7 +1090,6 @@ pub(crate) fn map_prepared_span(pattern: &str, limits: Limits, span: Range<usize
                 end..start
             }
         }
-        Ok((Sink::Emit(_), _)) => unreachable!(),
         Err(_) => 0..pattern.len(),
     }
 }

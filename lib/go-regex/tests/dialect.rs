@@ -284,10 +284,20 @@ fn supports_advanced_go_dialect_constructs() {
         Some("aaa")
     );
 
-    // Nested repeat product across a bare flag separator still enforces Go's 1000 limit with an exact span.
+    // Grouped separated repetition chains materialize nested deferred wrappers accurately.
+    let re = Regex::new("(a+(?i)?)+(?i)?b").unwrap();
+    assert_eq!(re.find("b").map(|m| m.as_str()), Some("b"));
+    assert_eq!(re.find("B").map(|m| m.as_str()), Some("B"));
+    assert_eq!(re.find("aaB").map(|m| m.as_str()), Some("aaB"));
+
+    // Nested repeat product across bare flag separators maps error spans accurately through deferred wrappers.
     let err = Regex::new("a{50}(?i){50}").expect_err("50 * 50 exceeds Go repeat limit");
     assert_eq!(err.kind(), ErrorKind::InvalidSyntax);
     assert_eq!(err.span(), Some(1..5));
+
+    let err = Regex::new("(a{50}(?i)?)+(?i){50}").expect_err("grouped 50 * 50 exceeds Go repeat limit");
+    assert_eq!(err.kind(), ErrorKind::InvalidSyntax);
+    assert_eq!(err.span(), Some(2..6));
 }
 
 #[test]
@@ -376,6 +386,12 @@ fn enforces_resource_limits() {
 
     let pathological_chain = "a".to_owned() + &"*(?)".repeat(262_143);
     let err = Regex::new(&pathological_chain).expect_err("long separated repetition chain must fail fast");
+    assert_eq!(err.kind(), ErrorKind::ResourceLimit);
+
+    // Grouped separated repetition chain surrounding a large literal body (~600 KiB) must run in O(N) without
+    // quadratic buffer shifting and reject cleanly under default nesting limits.
+    let grouped_pathological = format!("{}{}{}", "(".repeat(400), "a".repeat(600_000), ")+(?i)?".repeat(400));
+    let err = Regex::new(&grouped_pathological).expect_err("deep grouped separated repetition chain must fail fast");
     assert_eq!(err.kind(), ErrorKind::ResourceLimit);
 
     // Exact default nesting = 250 boundary (249 repetitions + leaf = height 250), run on an 8 MiB stack because
