@@ -2,10 +2,10 @@
 //! `delta_ttl` setting.
 //!
 //! A cumulative monotonic series has a first point when it is new, when it has reset, and when a receiver forgot it. A
-//! receiver reports the value of a first point only if the point is the first point of its request, and the setting
-//! `initial_cumulative_monotonic_value` allows it. The setting `auto` allows it when the series starts after the
-//! receiver started, `keep` always allows it, and `drop` never does. The setting `delta_ttl` is the time that a receiver
-//! remembers a series. When a receiver forgot a series, the next point is a first point again.
+//! receiver reports the value of a first point only if the point is the first of the data points of its metric, and
+//! the setting `initial_cumulative_monotonic_value` allows it. The setting `auto` allows it when the series starts after
+//! the receiver started, `keep` always allows it, and `drop` never does. The setting `delta_ttl` is the time that a
+//! receiver remembers a series. When a receiver forgot a series, the next point is a first point again.
 //!
 //! The probes of the sums corpus and the time-to-live probes have the prefix `otlpprobe.msum.`. The probes of the
 //! histogram corpus have the prefix `otlpprobe.mdist.`.
@@ -48,15 +48,15 @@ fn scope_probe() -> ResourceMetrics {
 ///
 /// - `cum.basic`: 107, the first value 100 and the differences 1, 2 and 4.
 /// - `cum.reset_value`: 124, the first value 100 and the differences 8 and 16. The reset at point 3 reports nothing,
-///   because point 3 is not the first point of its request.
+///   because point 3 is not the first of the data points of its metric.
 /// - `cum.reset_start`: 196, the first value 100 and the differences 32 and 64.
 /// - `cum.start_eq_time`: 132, the first value 100 and the difference 32.
 /// - `cum.zero_start`: 111, the first value 100 and the differences 1, 2 and 8.
 /// - `cum.out_of_order`: 106, the first value 100 and the differences 2 and 4.
 /// - `cum.dup_ts`: 148, the first value 100 and the differences 16 and 32.
 /// - `cum.int`: 164, the first value 100 and the difference 64.
-/// - `cum.pods`: 312. Each pod sends its first point in a request of its own, so the first values are 100 and 200. The
-///   differences are 4 and 8.
+/// - `cum.pods`: 312. Each of the four resources holds a metric of one point, so the first point of each pod is the
+///   first of the data points of its metric. The first values are 100 and 200. The differences are 4 and 8.
 /// - `first.past`: 1003, the first value 1000 and the difference 3. `first.future`: 2005, as with `auto`.
 /// - `summary.count`: 25, the first value 10 and the difference 15. `summary.sum` stays 160.
 ///

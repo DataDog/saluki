@@ -123,8 +123,8 @@ procedure:
             - {name: otlpprobe.msum.cum.dup_ts, metric_type: count, value: 148, tags: ["provider_kind:otlpprobe-kind"]}
             # The first value 100, and the difference 64.
             - {name: otlpprobe.msum.cum.int, metric_type: count, value: 164, tags: ["provider_kind:otlpprobe-kind"]}
-            # Each pod sends its first point in a request of its own, so both first values count: 100 and 200. The
-            # differences are 4 and 8.
+            # Each resource holds a metric of one point, so the first point of each pod is the first of the data points
+            # of its metric, and both first values count: 100 and 200. The differences are 4 and 8.
             - {name: otlpprobe.msum.cum.pods, metric_type: count, value: 312, tags: ["provider_kind:otlpprobe-kind"]}
             # The first value 1000, and the difference 3. The setting `auto` reports 3 only.
             - {name: otlpprobe.msum.first.past, metric_type: count, value: 1003, tags: ["provider_kind:otlpprobe-kind"]}
