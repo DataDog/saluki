@@ -215,6 +215,16 @@ fn convert_float_counts_to_int_counts(
 fn build_agent_sketch_from_key_counts(
     key_counts: &[(i16, u64)], total_count: u64, summary: Option<RemappedSketchSummary>,
 ) -> Result<DDSketch, GenericError> {
+    // Each bin below holds at most `u16::MAX` observations. The limit bounds the number of bins, and so the memory,
+    // that a count can take.
+    if total_count > DDSketch::max_observation_count() {
+        return Err(generic_error!(
+            "sketch count {} exceeds the maximum of {}",
+            total_count,
+            DDSketch::max_observation_count()
+        ));
+    }
+
     let mut dogsketch = Dogsketch::new();
     dogsketch.set_cnt(i64::try_from(total_count).map_err(|_| generic_error!("sketch count overflows i64"))?);
 
@@ -422,6 +432,20 @@ mod tests {
         let sketch = convert(-10, 4, None, None).expect("conversion should succeed");
 
         assert_eq!(sketch.count(), 4);
+    }
+
+    #[test]
+    fn too_many_observations_is_an_error() {
+        let limit = DDSketch::max_observation_count();
+
+        assert_eq!(
+            convert(0, limit, None, None)
+                .expect("conversion should succeed")
+                .count(),
+            limit
+        );
+        assert!(convert(0, limit + 1, None, None).is_err());
+        assert!(convert(0, 1 << 62, None, None).is_err());
     }
 
     #[test]

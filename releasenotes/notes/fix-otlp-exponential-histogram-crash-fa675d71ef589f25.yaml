@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    Fix a crash of the OTLP source on an exponential histogram point with an extreme scale or bucket offset. Agent Data
+    Plane now drops the distribution of such a point, and keeps its aggregation metrics, like the Datadog Agent.
+  - |
+    Fix the unbounded memory use of the OTLP source on an exponential histogram point with a very large count in its
+    buckets. Like the Datadog Agent, Agent Data Plane now drops a point that holds more than 268,431,360 observations,
+    with its aggregation metrics.
