@@ -1101,6 +1101,36 @@ mod tests {
     }
 
     #[test]
+    fn the_ottl_environment_variables_reach_the_model_as_one_condition_and_one_statement() {
+        // A list in the environment splits on whitespace, so a condition or a statement with no space is one item.
+        use agent_data_plane_config::domains::traces::OttlErrorMode;
+
+        let loaded = load_with_environment(
+            "ottl_environment",
+            "{}\n",
+            &[
+                ("DD_OTTL_FILTER_CONFIG_ERROR_MODE", "silent"),
+                ("DD_OTTL_FILTER_CONFIG_TRACES_SPAN", r#"attributes["probe"]=="drop""#),
+                ("DD_OTTL_TRANSFORM_CONFIG_ERROR_MODE", "ignore"),
+                (
+                    "DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS",
+                    r#"set(attributes["probe"],"set")"#,
+                ),
+            ],
+        )
+        .expect("the OTTL variables load");
+
+        let traces = &loaded.local().domains.traces;
+        assert_eq!(traces.ottl_filter.error_mode, OttlErrorMode::Silent);
+        assert_eq!(traces.ottl_filter.span_conditions, [r#"attributes["probe"]=="drop""#]);
+        assert_eq!(traces.ottl_transform.error_mode, OttlErrorMode::Ignore);
+        assert_eq!(
+            traces.ottl_transform.trace_statements,
+            [r#"set(attributes["probe"],"set")"#]
+        );
+    }
+
+    #[test]
     fn build_base_rejects_a_malformed_environment_value() {
         let _guard = test_env_lock();
         let path = std::env::temp_dir().join(format!("adp_build_base_bad_{}.yaml", std::process::id()));

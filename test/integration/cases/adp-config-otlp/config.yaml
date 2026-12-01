@@ -43,6 +43,12 @@ participants:
       DD_OTLP_CACHED_TAGSETS_LIMIT: "234567"
       DD_OTLP_ALLOW_CONTEXT_HEAP_ALLOCS: "false"
 
+      # OTTL -- Saluki-only keys. A list in the environment splits on whitespace, so each item has none.
+      DD_OTTL_FILTER_CONFIG_ERROR_MODE: "silent"
+      DD_OTTL_FILTER_CONFIG_TRACES_SPAN: 'attributes["probe"]=="drop"'
+      DD_OTTL_TRANSFORM_CONFIG_ERROR_MODE: "ignore"
+      DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS: 'set(attributes["probe"],"set")'
+
 procedure:
   - step: config_key_equals
     on: adp
@@ -192,6 +198,32 @@ procedure:
     view: runtime
     key: domains.otlp.contexts.allow_context_heap_allocs
     value: false
+    timeout: 60s
+
+  # OTTL -- Saluki-only keys
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_filter.error_mode
+    value: "Silent"
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_filter.span_conditions
+    value: ['attributes["probe"]=="drop"']
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_transform.error_mode
+    value: "Ignore"
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_transform.trace_statements
+    value: ['set(attributes["probe"],"set")']
     timeout: 60s
 
   - parallel:

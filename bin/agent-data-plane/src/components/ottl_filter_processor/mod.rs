@@ -578,6 +578,16 @@ mod tests {
         }
     }
 
+    /// The condition of the `adp-config-otlp` integration case has no space, because a list in the environment splits on
+    /// whitespace. It drops the span that it matches.
+    #[tokio::test]
+    async fn a_condition_with_no_space_builds_and_drops() {
+        let condition = "attributes[\"probe\"]==\"drop\"";
+        let span = make_span(1, 1, HashMap::from([("probe".into(), "drop".into())]));
+
+        assert_eq!(spans_left_by(condition, span).await, 0);
+    }
+
     /// The conditions of `otlp-traces-ottl-filtering`, which the Agent's collector runs too: a string condition on a
     /// span attribute, a typed one, and one on a resource attribute.
     #[tokio::test]

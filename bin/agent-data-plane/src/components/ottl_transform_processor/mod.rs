@@ -792,6 +792,23 @@ mod tests {
 
     // ---- Group 9: The statements of the OTTL transform correctness case ----
 
+    /// The statement of the `adp-config-otlp` integration case has no space, because a list in the environment splits on
+    /// whitespace. It sets the attribute.
+    #[tokio::test]
+    async fn a_statement_with_no_space_builds_and_sets() {
+        let cfg_json = serde_json::json!({
+            "ottl_transform_config": { "trace_statements": ["set(attributes[\"probe\"],\"set\")"] }
+        });
+        let mut transform = build_transform(Some(cfg_json)).await;
+        let mut buffer = EventsBuffer::default();
+        assert!(buffer
+            .try_push(Event::Trace(make_trace(vec![make_span(1, 1, HashMap::new())], None)))
+            .is_none());
+        transform.transform_buffer(&mut buffer);
+
+        assert_eq!(get_span_attr(&buffer, 0, "probe").as_deref(), Some("set"));
+    }
+
     #[tokio::test]
     async fn the_statements_of_the_correctness_case_write_strings_on_the_probe_they_name() {
         // The statements are the ones of `otlp-traces-ottl-transform`, which the Agent's collector runs too. The
