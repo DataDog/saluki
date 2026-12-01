@@ -5,7 +5,8 @@ description: >-
   its own, by the family of the setting that it moves, and holds the input of a test of the Agent for that setting. Each
   side must hold the output that the Agent's test expects, so that two sides that ignore a setting fail, and the two
   intakes must hold the same spans, apart from the known differences. The receiver keeps half of the traces. The
-  probes of the rare sampler hold the traces that it drops, and the rare sampler keeps them.
+  probes of the rare sampler hold the traces that it drops, and the rare sampler keeps them. The case compares the
+  spans only, not the APM stats.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -69,6 +70,9 @@ procedure:
         telemetry: traces
         comparison: intake-adp
         baseline: intake-agent
+        # The step compares the spans only, not the APM stats. A group of stats is keyed by the name, the resource and the
+        # env, and the span checks below hold each of them on each side. The stats would show the same differences
+        # again, and the case would need a root for the Single Step Instrumentation check.
         otlp_direct_analysis_mode: true
         traces:
           # The fixture holds 23 spans, one in each trace. The Agent keeps them all. ADP keeps one fewer, because the
@@ -128,19 +132,17 @@ procedure:
             - {service: probe-feat-big, name: feat.big}
 
             # The rare sampler marks the first top-level span of a trace with a new signature, whatever the decision of
-            # the receiver. The Agent does not change the priority of the receiver and its decision maker `-9` of a trace
-            # that it keeps. ADP gives a rare trace the priority 1 and no decision maker.
-            - {service: probe-feat-rare, name: feat.rare.keep, metrics: {_dd.rare: 1}, priority: 1, dropped_trace: false}
-            - {side: baseline, service: probe-feat-rare, name: feat.rare.keep, meta: {_dd.p.dm: "-9"}, chunk_tags: {_dd.p.dm: "-9"}}
-            - {side: comparison, service: probe-feat-rare, name: feat.rare.keep, meta: {_dd.p.dm: {absent: true}}, chunk_tags: {_dd.p.dm: {absent: true}}}
-            - {service: probe-feat-rare, name: feat.rare.drop, metrics: {_dd.rare: 1}, dropped_trace: false}
-            - {side: baseline, service: probe-feat-rare, name: feat.rare.drop, priority: 0}
-            - {side: comparison, service: probe-feat-rare, name: feat.rare.drop, priority: 1}
-            - {service: probe-feat-rare, name: feat.rare.status, metrics: {_dd.rare: 1}, dropped_trace: false}
-            - {side: baseline, service: probe-feat-rare, name: feat.rare.status, priority: 0}
-            - {side: comparison, service: probe-feat-rare, name: feat.rare.status, priority: 1}
+            # the receiver. It keeps the priority and the decision maker that the receiver gave the trace: the priority
+            # 1 and the decision maker `-9` for a trace that the receiver keeps, and the priority 0 for one that it
+            # drops. The priority 0 shows that the receiver applied its rate of 50 %.
+            - {service: probe-feat-rare, name: feat.rare.keep, metrics: {_dd.rare: 1}, priority: 1, dropped_trace: false, meta: {_dd.p.dm: "-9"}, chunk_tags: {_dd.p.dm: "-9"}}
+            - {service: probe-feat-rare, name: feat.rare.drop, metrics: {_dd.rare: 1}, priority: 0, dropped_trace: false}
+            - {service: probe-feat-rare, name: feat.rare.status, metrics: {_dd.rare: 1}, priority: 0, dropped_trace: false}
             # The tagger holds `provider_kind`, and the infra attributes copy it to the span.
             - {service: probe-feat-rare, name: feat.rare.keep, meta: {provider_kind: gke-autopilot}}
+            # The spans hold no environment, so both payloads take `apm_config.env`. Two sides that ignore the key would
+            # send the same spans under another env.
+            - {service: probe-feat-rare, name: feat.rare.keep, env: staging}
           # The baseline is the Agent, and the comparison is ADP.
           known_differences:
             # The SQL query attributes. ADP adds `sql.query`, and leaves `db.statement` as the tracer sent it.
@@ -189,20 +191,6 @@ procedure:
               kinds: [missing]
               when: {name: [feat.rare.status]}
               reason: The Agent keeps both traces, because the status code is part of the signature of a span. ADP sends the code as a number, which its signature leaves out, and so it keeps the first trace only.
-            # TODO(#3463): ADP keeps the priority and the decision maker of the receiver for a rare trace since the fix of
-            # the priority of the samplers. Drop the next two entries when this case has that fix.
-            - gap: gap/otlp-rare-priority
-              issue: 3463
-              paths: [span.trace_chunk_metadata.priority]
-              kinds: [value]
-              when: {name: [feat.rare.drop, feat.rare.status]}
-              reason: The Agent keeps the priority 0 of the receiver for a rare trace. ADP gives it the priority 1.
-            - gap: gap/otlp-rare-decision-maker
-              issue: 3463
-              paths: [span.meta._dd.p.dm, span.trace_chunk_metadata.tags._dd.p.dm]
-              kinds: [missing]
-              when: {service: [probe-feat-sql, probe-feat-http, probe-feat-cache, probe-feat-json, probe-feat-card, probe-feat-stack, probe-feat-component, probe-feat-big, probe-feat-rare]}
-              reason: The Agent keeps the decision maker `-9` of the receiver for a rare trace that the receiver keeps. ADP writes none.
             - gap: gap/otlp-rare-sampler-enabled-payload-flag
               issue: 3570
               paths: [span.agent_metadata.rare_sampler_enabled]
