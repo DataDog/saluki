@@ -20,6 +20,7 @@ use crate::common::{double, int, kv, string};
 
 mod conversion;
 mod features;
+mod filters;
 mod hazards;
 mod obfuscation;
 mod sampling;
@@ -27,6 +28,7 @@ mod toplevel;
 
 pub use self::conversion::conversion_fixture;
 pub use self::features::obfuscation_features_fixture;
+pub use self::filters::nondefault_b_fixture;
 pub use self::hazards::{control_fixture, sql_fixture};
 pub use self::obfuscation::obfuscation_fixture;
 pub use self::sampling::{ets_fixture, sampling_fixture};
