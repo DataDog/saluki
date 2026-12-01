@@ -354,22 +354,24 @@ mod tests {
 
     #[test]
     fn the_stats_groups_match_the_case() {
-        // A span of a kind that stats count, with no other span of its service and operation name, is a group. An
-        // `INTERNAL` span is none.
+        // A top-level or measured span, with no other span of its service and operation name, is a group. With the
+        // marking by span kind, a root is top-level whatever its kind, and a `SERVER`, `CLIENT`, `PRODUCER` or
+        // `CONSUMER` span is top-level or measured. An `INTERNAL` span that is not a root has no group.
         let spans = spans();
         let groups = |keep: &dyn Fn(&Span) -> bool| {
             spans
                 .iter()
                 .filter(|(_, span)| keep(span))
                 .filter(|(_, span)| {
-                    [
-                        SpanKind::Server,
-                        SpanKind::Client,
-                        SpanKind::Producer,
-                        SpanKind::Consumer,
-                    ]
-                    .into_iter()
-                    .any(|kind| span.kind == kind as i32)
+                    is_root(span)
+                        || [
+                            SpanKind::Server,
+                            SpanKind::Client,
+                            SpanKind::Producer,
+                            SpanKind::Consumer,
+                        ]
+                        .into_iter()
+                        .any(|kind| span.kind == kind as i32)
                 })
                 .map(|(service, span)| (service.clone(), operation(span).to_string(), resource(span)))
                 .collect::<Vec<_>>()
@@ -381,10 +383,10 @@ mod tests {
             all.len(),
             "two spans share a group"
         );
-        assert_eq!(all.len(), 23);
+        assert_eq!(all.len(), 24);
 
         let dropped = dropped_traces(&spans);
-        assert_eq!(groups(&|span| !dropped.contains(&span.trace_id)).len(), 18);
+        assert_eq!(groups(&|span| !dropped.contains(&span.trace_id)).len(), 19);
     }
 
     #[test]

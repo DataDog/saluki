@@ -103,14 +103,16 @@ procedure:
         comparison: intake-adp
         baseline: intake-agent
         # The fixture holds 23 traces and 30 spans. The Agent drops the traces of five roots, with their five children, so
-        # it holds 18 traces and 20 spans, and ADP holds all of them. Each side's spans have the groups of a `SERVER` or
-        # `CLIENT` span: the Agent computes 18 groups, and ADP computes the five groups of the roots that it keeps.
+        # it holds 18 traces and 20 spans, and ADP holds all of them. Each top-level or measured span has a group: the
+        # Agent computes 19 groups, and ADP computes the same groups and the five groups of the roots that the Agent
+        # drops.
         traces:
           min_traces: 18
           max_traces: 23
           min_spans: 20
           max_spans: 30
-          min_stats_groups: 18
+          min_stats_groups: 19
+          max_stats_groups: 24
           # What each side holds in the fields that a setting changes. An entry with a `side` holds one side to a value
           # that the other side does not send yet, and a known difference covers the gap.
           spans:
