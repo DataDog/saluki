@@ -22,7 +22,7 @@ use otlp_protos::opentelemetry::proto::{
 
 use super::{
     cumulative_sum, delta_histogram, gauge, metric, monotonic_sum, non_monotonic_sum, point, point_time, request,
-    resource, resource_metrics, NOV_2023_NANOS, ONE_SECOND_NANOS,
+    resource, resource_metrics, NOV_2023_NANOS, ONE_SECOND_NANOS, POINT_STEP_NANOS,
 };
 use crate::common::{int, kv, string};
 
@@ -156,8 +156,10 @@ fn summary_probe() -> Metric {
 /// - `first.past`, with 1000 and 1003, where both points start at `NOV_2023_NANOS`: the count 3. The series starts
 ///   before the receiver, so the setting `auto` reports the difference 3 and not the first value 1000.
 /// - `first.future`, with 2000 and 2005, where both points start at `YEAR_2100_NANOS`: the count 2005. The series
-///   starts after the receiver, so the setting `auto` reports the first value 2000 and the difference 5. No point
-///   starts at its own time, and both points have one start time, so point 2 continues the sequence.
+///   starts after the receiver, so the setting `auto` reports the first value 2000 and the difference 5. Unlike the
+///   other probes, its points are at `YEAR_2100_NANOS` plus the time of point `n` after `NOV_2023_NANOS`, so each
+///   point is after its start time, as the OTLP data model asks. Both points have one start time, so point 2 continues
+///   the sequence.
 /// - `cum.nonmono`, a non-monotonic cumulative sum of 5 and 3: the gauge 3.
 /// - `delta.mono`, a delta sum of 1, 2 and 4: the count 7.
 /// - `delta.nonmono`, a non-monotonic delta sum of 8 and -2: the count 6.
@@ -246,7 +248,13 @@ pub fn sums_probes() -> Vec<ResourceMetrics> {
         ),
         cumulative(
             "first.future",
-            cumulative_points(&[(YEAR_2100_NANOS, 1, 2000.0), (YEAR_2100_NANOS, 2, 2005.0)]),
+            [(1, 2000.0), (2, 2005.0)]
+                .into_iter()
+                .map(|(number, value)| NumberDataPoint {
+                    start_time_unix_nano: YEAR_2100_NANOS,
+                    ..point(YEAR_2100_NANOS + number * POINT_STEP_NANOS, value, vec![])
+                })
+                .collect(),
         ),
         non_monotonic_sum(
             &name("cum.nonmono"),
@@ -575,10 +583,11 @@ mod tests {
             assert!(doubles(points).windows(2).all(|pair| pair[0] < pair[1]));
         }
 
-        // A receiver starts after `NOV_2023_NANOS` and before `YEAR_2100_NANOS`.
+        // A receiver starts after `NOV_2023_NANOS` and before `YEAR_2100_NANOS`. Each point of `first.future` is after
+        // its start time, so that a receiver that checks the order of the two times keeps the point.
         assert_eq!(past[0].start_time_unix_nano, NOV_2023_NANOS);
         assert_eq!(future[0].start_time_unix_nano, YEAR_2100_NANOS);
-        assert!(future.iter().all(|point| point.time_unix_nano < YEAR_2100_NANOS));
+        assert!(future.iter().all(|point| point.time_unix_nano > YEAR_2100_NANOS));
     }
 
     #[test]
