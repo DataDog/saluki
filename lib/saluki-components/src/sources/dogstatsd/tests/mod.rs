@@ -95,7 +95,7 @@ impl CaptureEntityResolver for CaptureTestEntityResolver {
 }
 
 fn pid_container_entity() -> EntityId {
-    EntityId::from_local_data("ci-pid-container").expect("container entity")
+    EntityId::Container("pid-container".into())
 }
 
 /// A resolver that maps [`TEST_PID`] to [`pid_container_entity`].

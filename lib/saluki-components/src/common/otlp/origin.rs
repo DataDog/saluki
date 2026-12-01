@@ -272,7 +272,7 @@ mod tests {
                 saluki_env::workload::origin::ResolvedOrigin::from_parts(
                     origin.cardinality(),
                     origin.process_id().map(EntityId::ContainerPid),
-                    origin.local_data().and_then(EntityId::from_local_data),
+                    saluki_env::workload::origin::LocalData::from_raw(origin.local_data()),
                     origin.pod_uid().and_then(EntityId::from_pod_uid),
                     Some(saluki_env::workload::origin::ResolvedExternalData::new(
                         EntityId::PodUid("pod-1".into()),

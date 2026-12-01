@@ -145,8 +145,8 @@ async fn uds_datagram_reader_pins_origin_before_decode() {
     let stream = listener.accept().await.expect("listener should yield its socket");
     let sender = UnixDatagram::unbound().expect("sender should be created");
     let process_id = std::process::id();
-    let original_entity = EntityId::from_local_data("ci-original-container").expect("container entity");
-    let reused_entity = EntityId::from_local_data("ci-reused-container").expect("container entity");
+    let original_entity = EntityId::Container("original-container".into());
+    let reused_entity = EntityId::Container("reused-container".into());
     let capture_entity_resolver = Arc::new(CaptureTestEntityResolver::with_pid_mapping(
         process_id,
         original_entity.clone(),

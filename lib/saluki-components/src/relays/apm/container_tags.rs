@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use axum::extract::ConnectInfo;
 use http::{HeaderMap, HeaderName, HeaderValue};
-use saluki_core::data_model::origin::{OriginTagCardinality, RawOrigin};
+use saluki_core::data_model::origin::{OriginTagCardinality, RawLocalData, RawOrigin};
 use saluki_env::workload::{CaptureEntityResolver, EntityId, WorkloadProvider};
 use saluki_io::net::ConnectionAddress;
 use sha2::{Digest as _, Sha256};
@@ -84,9 +84,9 @@ impl ContainerTagsHasher {
                 .filter(|value| !value.is_empty())
         };
 
-        let local_data = header(&ENTITY_ID_HEADER).and_then(EntityId::from_local_data);
-        if let Some(container @ EntityId::Container(_)) = &local_data {
-            return Some(container.clone());
+        let local_data = header(&ENTITY_ID_HEADER).map(RawLocalData::parse).unwrap_or_default();
+        if let Some(container_id) = local_data.container_id() {
+            return Some(EntityId::Container(container_id.into()));
         }
         if let Some(container_id) = header(&CONTAINER_ID_HEADER) {
             return Some(EntityId::Container(container_id.into()));
@@ -104,7 +104,7 @@ impl ContainerTagsHasher {
 
         let workload_provider = self.workload_provider.as_deref()?;
         // Tag lookups follow the alias from a cgroup inode to its container.
-        if let Some(inode @ EntityId::ContainerInode(_)) = local_data {
+        if let Some(inode) = local_data.inode().map(EntityId::ContainerInode) {
             if workload_provider
                 .get_tags_for_entity(&inode, OriginTagCardinality::High)
                 .is_some()
