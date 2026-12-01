@@ -1,0 +1,329 @@
+//! Dialect, resource-limit, replacement-template, and multiline validation tests for `go_regex`.
+
+use std::borrow::Cow;
+
+use go_regex::{validate_multiline_pattern, ErrorKind, Limits, Regex, RegexBuilder};
+
+#[test]
+fn accepts_all_seven_customer_go_syntax_categories() {
+    // 1. ASCII shorthands (\d, \w, \s, \b) and case-folding behavior.
+    let re = Regex::new(r"(?i)\W").unwrap();
+    assert!(!re.is_match("\u{212a}")); // Kelvin sign folds to 'k' in ASCII \w.
+    assert!(!re.is_match("\u{017f}")); // Long s folds to 's' in ASCII \w.
+    assert!(re.is_match("é"));
+    assert!(re.is_match("\u{0661}")); // Arabic-Indic digit is non-ASCII.
+
+    let re = Regex::new(r"(?i)[^\w]").unwrap();
+    assert!(!re.is_match("\u{212a}"));
+    assert!(!re.is_match("\u{017f}"));
+    assert!(re.is_match("é"));
+
+    let re = Regex::new(r"\s").unwrap();
+    assert!(re.is_match(" "));
+    assert!(re.is_match("\t"));
+    assert!(re.is_match("\n"));
+    assert!(re.is_match("\r"));
+    assert!(re.is_match("\x0c"));
+    assert!(!re.is_match("\x0b")); // Go \s excludes vertical tab \v.
+    assert!(!re.is_match("\u{00a0}")); // Go \s excludes NBSP.
+
+    let re = Regex::new(r"\d").unwrap();
+    assert!(re.is_match("5"));
+    assert!(!re.is_match("\u{0661}"));
+
+    let re = Regex::new(r"\b中").unwrap();
+    assert!(!re.is_match("中")); // Non-ASCII word char has no ASCII word boundary.
+    let re = Regex::new(r"\bfoo\b").unwrap();
+    assert!(re.is_match("bar foo baz"));
+    assert!(re.is_match("éfooé")); // 'é' is non-word in ASCII, so boundary exists.
+
+    // 2. Literal '[' inside character classes.
+    let re = Regex::new(r"[[]").unwrap();
+    assert!(re.is_match("[hello]"));
+    assert!(!re.is_match("hello"));
+    let re = Regex::new(r"[^[]").unwrap();
+    assert!(!re.is_match("["));
+    assert!(re.is_match("a"));
+
+    // 3. Literal '-' adjacent to \w / \d / POSIX class in character classes.
+    let re = Regex::new(r"[\w-\.]").unwrap();
+    assert!(re.is_match("a"));
+    assert!(re.is_match("-"));
+    assert!(re.is_match("."));
+    assert!(!re.is_match("!"));
+
+    let re = Regex::new(r"[\d-a]").unwrap();
+    assert!(re.is_match("0"));
+    assert!(re.is_match("-"));
+    assert!(re.is_match("a"));
+    assert!(!re.is_match("b"));
+
+    // 4. Literal '{' not forming a valid Go repetition.
+    let re = Regex::new(r"^{").unwrap();
+    assert!(re.is_match("{json}"));
+    assert!(!re.is_match("a{"));
+
+    let re = Regex::new(r"a{01}").unwrap();
+    assert!(re.is_match("a{01}"));
+    assert!(!re.is_match("a"));
+
+    let re = Regex::new(r"(?i){literal}").unwrap();
+    assert!(re.is_match("{LITERAL}"));
+
+    // 5. \Q...\E literal quoting (including unterminated \Q).
+    let re = Regex::new(r"\Q[\w]{...}\E").unwrap();
+    assert!(re.is_match(r"[\w]{...}"));
+    assert!(!re.is_match("a"));
+
+    let re = Regex::new(r"\Qend[").unwrap();
+    assert!(re.is_match("end["));
+    assert!(!re.is_match("end"));
+
+    // 6. Octal escapes (\0, \033).
+    let re = Regex::new(r"([\0]+)").unwrap();
+    assert!(re.is_match("a\0b"));
+    let re = Regex::new(r"\033\[3[0-9]m").unwrap();
+    assert!(re.is_match("\x1b[31mred"));
+
+    // 7. Escaped \< and \>.
+    let re = Regex::new(r"\<ERROR\>").unwrap();
+    assert!(re.is_match("<ERROR>"));
+    assert!(!re.is_match("ERROR"));
+
+    // Additional flat-class and flag-deduplication Go syntax.
+    for pattern in [
+        r"[]a]",
+        r"[a&&b]",
+        r"[[:space:]]",
+        r"(?ii)a",
+        r"(?i-i)a",
+        r"(?)a",
+        r"a\Q\Eb",
+        r"\p{greek}",
+        r"\p{^Greek}",
+        r"\P{^Greek}",
+        r"\pL",
+    ] {
+        Regex::new(pattern).unwrap_or_else(|err| panic!("pattern {pattern:?} should compile: {err}"));
+    }
+}
+
+#[test]
+fn rejects_rust_only_and_invalid_go_syntax() {
+    for pattern in [
+        r"\1",
+        r"(?<name>a)",
+        r"(?x)a",
+        r"(?R)a",
+        r"(?u)a",
+        r"(?-)",
+        r"(?i-)",
+        r"(?-i-m)",
+        r"\u0041",
+        r"\U00000041",
+        r"a**",
+        r"a*+",
+        r"a{2}*",
+        r"a{1,2}??",
+        r"a{1001}",
+        r"(?:a{100}){100}",
+        r"[[:foo:]]",
+        r"\p{White_Space}",
+        r"[a-\w]",
+        r"[z-a]",
+        r"(?P<>a)",
+        r"(?P<a-b>a)",
+        r"[\b]",
+    ] {
+        let err = Regex::new(pattern).expect_err(&format!("must reject {pattern:?}"));
+        assert_eq!(
+            err.kind(),
+            ErrorKind::InvalidSyntax,
+            "expected InvalidSyntax for {pattern:?}, got {err}"
+        );
+    }
+}
+
+#[test]
+fn reports_unsupported_go_features_explicitly() {
+    for pattern in [
+        "(a){0}",
+        "(a){0,0}",
+        "(?:(a)){0}",
+        "(?P<1>a)",
+        "(?P<x>a)(?P<x>b)",
+        r"\x{D800}",
+        r"a\Q\E+",
+        r"\Q\E*",
+        "a(?i)+",
+        "(?i)*",
+        "a+(?i)*",
+    ] {
+        let err = Regex::new(pattern).expect_err(&format!("must reject unsupported {pattern:?}"));
+        assert_eq!(
+            err.kind(),
+            ErrorKind::UnsupportedFeature,
+            "expected UnsupportedFeature for {pattern:?}, got {err}"
+        );
+    }
+}
+
+#[test]
+fn enforces_resource_limits() {
+    let cases = [
+        (
+            "aaaa",
+            Limits {
+                input_bytes: 3,
+                ..Limits::default()
+            },
+        ),
+        (
+            r"\Q[[[[[[[[\E",
+            Limits {
+                emitted_bytes: 8,
+                ..Limits::default()
+            },
+        ),
+        (
+            "a|b|c|d",
+            Limits {
+                ast_nodes: 3,
+                ..Limits::default()
+            },
+        ),
+        (
+            "[abcd]",
+            Limits {
+                ast_nodes: 3,
+                ..Limits::default()
+            },
+        ),
+        (
+            "((((a))))",
+            Limits {
+                nesting: 3,
+                ..Limits::default()
+            },
+        ),
+        (
+            "a{100}",
+            Limits {
+                compiled_bytes: 64,
+                ..Limits::default()
+            },
+        ),
+    ];
+
+    for (pattern, limits) in cases {
+        let err = RegexBuilder::new(pattern)
+            .limits(limits)
+            .build()
+            .expect_err(&format!("limit should reject {pattern:?}"));
+        assert_eq!(
+            err.kind(),
+            ErrorKind::ResourceLimit,
+            "expected ResourceLimit for {pattern:?}, got {err}"
+        );
+    }
+}
+
+#[test]
+fn malformed_and_multibyte_errors_have_valid_original_utf8_spans() {
+    // Truncated / malformed inputs must never panic.
+    for pattern in [
+        "\\", "[", "[\\", r"\x{", "(?", "[[:", "[a-", r"\p{", "é\\", "(?P<abc", r"\x1",
+    ] {
+        let err = Regex::new(pattern).expect_err(&format!("malformed {pattern:?} must error"));
+        if let Some(span) = err.span() {
+            assert!(
+                span.start <= span.end && span.end <= pattern.len(),
+                "{pattern:?}: {err}"
+            );
+            assert!(
+                pattern.is_char_boundary(span.start) && pattern.is_char_boundary(span.end),
+                "{pattern:?}: {err}"
+            );
+        }
+    }
+
+    // Multibyte patterns failing in lexer, AST parse, and AST validation must all yield valid char boundaries.
+    for pattern in [
+        "é\\x{ZZ}",
+        "é[中-",
+        "é\\Q[[\\E(",
+        "é中(a){0}",
+        "é中a{1001}",
+        "é\\p{White_Space}",
+    ] {
+        let err = Regex::new(pattern).expect_err(&format!("{pattern:?} must error"));
+        let span = err.span().expect("error must carry span");
+        assert!(
+            span.start <= span.end && span.end <= pattern.len(),
+            "{pattern:?}: {err}"
+        );
+        assert!(
+            pattern.is_char_boundary(span.start) && pattern.is_char_boundary(span.end),
+            "{pattern:?}: {err}"
+        );
+    }
+
+    // Long unterminated \Q quote succeeds cleanly within default limits.
+    let long_quote = format!(r"\Q{}", "[".repeat(10_000));
+    let regex = Regex::new(&long_quote).expect("long quote compiles");
+    assert!(regex.is_match(&"[".repeat(10_000)));
+}
+
+#[test]
+fn go_replacement_template_semantics() {
+    let cases = [
+        ("(a)", "[$01]", "a", "[]"),
+        ("(a)", "[${01}]", "a", "[]"),
+        ("(a)", "[$00]", "a", "[]"),
+        ("(a)", "[${00}]", "a", "[]"),
+        ("(a)", "[${}]", "a", "[${}]"),
+        ("(a)", "[${ 1}]", "a", "[${ 1}]"),
+        ("(a)", "[${a-b}]", "a", "[${a-b}]"),
+        ("(a)", "[${1]", "a", "[${1]"),
+        ("(a)", "[$é]", "a", "[]"),
+        ("(a)", "[$$1]", "a", "[$1]"),
+        ("(a)", "[$]", "a", "[$]"),
+        ("(a)", "[$-]", "a", "[$-]"),
+        ("(a)", "[$1x]", "a", "[]"),
+        ("(a)", "[${1}x]", "a", "[ax]"),
+        ("(a)", "[$0|${0}]", "a", "[a|a]"),
+        ("(a)", "[$1|${1}]", "a", "[a|a]"),
+        ("(a)", "[$1-]", "a", "[a-]"),
+        ("(a)", "[$10]", "a", "[]"),
+        ("(a)", "[$99999999]", "a", "[]"),
+        ("(a)", "[$100000000]", "a", "[]"),
+        ("(a)(b)?", "[$2]", "a", "[]"),
+        ("(?P<n>a)", "[${n}|$n]", "a", "[a|a]"),
+        ("(?P<n_1>a)", "[${n_1}|$n_1]", "a", "[a|a]"),
+        ("(a)", "plain text", "a", "plain text"),
+    ];
+
+    for (pattern, template, input, expected) in cases {
+        let regex = Regex::new(pattern).unwrap();
+        assert_eq!(
+            regex.replace_all(input, template),
+            expected,
+            "pattern={pattern:?}, template={template:?}, input={input:?}"
+        );
+    }
+
+    // No-match returns Cow::Borrowed without allocation.
+    let regex = Regex::new("secret").unwrap();
+    assert!(matches!(regex.replace_all("clean message", "***"), Cow::Borrowed("clean message")));
+}
+
+#[test]
+fn validate_multiline_pattern_accepts_go_and_rejects_invalid() {
+    assert!(validate_multiline_pattern(r"\d{4}-\d{2}-\d{2}").is_ok());
+    assert!(validate_multiline_pattern(r"^\Q[INFO]\E").is_ok());
+    assert!(validate_multiline_pattern(r"[[]").is_ok());
+
+    assert!(validate_multiline_pattern("(").is_err());
+    assert!(validate_multiline_pattern(r"(?x)a").is_err());
+    assert!(validate_multiline_pattern("(a){0}").is_err());
+}
