@@ -163,9 +163,6 @@ test-integration:
   stage: e2e
   needs: []
   retry: 2
-  # Tag pipelines build the slower `optimized-release` profile, which takes the amd64 job close to 30m. The
-  # script budget below leaves headroom for that build. The job timeout leaves time outside the script budget
-  # for `after_script` and the artifact upload.
   timeout: 48m
   id_tokens:
     DD_STS_OIDC_TOKEN:
