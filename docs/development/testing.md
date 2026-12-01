@@ -140,13 +140,16 @@ of the fixture:
 ```yaml
 payload:
   otlp_logs:
+    # `make generate-correctness-fixtures` writes the request here.
     static_base64: ""
     resource_attributes:
       - fixture_id: pod-uid
         set: {k8s.pod.uid: "{{ self.pod_uid }}"}
 ```
 
-Millstone refuses an entry whose fixture has no log record in the request, so a typo fails the case before it sends.
+Create the config with the empty `static_base64` placeholder, then generate the request as for any other static
+fixture. Millstone refuses an empty request. It also refuses an entry whose fixture has no log record in the request, so
+a typo fails the case before it sends.
 
 The `otlp-rcv-http` case sends each request with `http_request`, which reads the body from a file in the `bodies/`
 directory of the case. `otlp-fixtures` writes these files with the same command. A file holds the bytes of the request
