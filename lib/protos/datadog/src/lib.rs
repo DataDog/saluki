@@ -47,6 +47,15 @@ pub mod metrics {
     pub mod v3 {
         pub use super::super::include::intake_v3::*;
     }
+
+    /// Piecemeal-generated builder types for incremental metrics encoding.
+    pub mod builders {
+        pub use super::super::agent_payload_piecemeal_include::datadog::agentpayload::{
+            metric_payload::*,
+            sketch_payload::{sketch::*, SketchBuilder},
+            MetadataBuilder, MetricPayloadBuilder, OriginBuilder, SketchPayloadBuilder,
+        };
+    }
 }
 
 /// Event-related definitions.
