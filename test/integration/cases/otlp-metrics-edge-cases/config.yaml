@@ -1,10 +1,11 @@
 description: >-
-  ADP translates OTLP metric edge cases correctly, and goes on to deliver healthy metrics. The edge cases are a sum
+  ADP handles OTLP metric edge cases, and goes on to deliver healthy metrics. The edge cases are a sum
   whose name collides with a series derived from a histogram, malformed histograms, and a sum in the raw value mode.
   Two ADPs each run an arm. The first receives a cumulative histogram next to a sum that is named like the minimum of
   the histogram, which must each report their own differences. It then receives a histogram whose bucket counts and
   bounds do not match, a histogram whose bounds are not sorted, and a gauge. ADP drops the first histogram and delivers
-  the other two. The second arm reports the raw values of a cumulative monotonic sum. After these requests, a control
+  the other two. The case checks that a sketch arrives for the histogram with unsorted bounds, but not what the sketch
+  holds. The second arm reports the raw values of a cumulative monotonic sum. After these requests, a control
   gauge goes to each arm. The control of each arm must reach its intake, and neither process may crash. The case
   checks only ADP, against exact expected values, because the Agent does not handle these inputs: it rejects the raw
   value mode, and it stops at a histogram whose bucket counts and bounds do not match.
@@ -100,7 +101,9 @@ procedure:
       # ADP warns about the histogram with bucket counts and bounds that do not match, and goes on. The histogram with
       # unsorted bounds reaches the intake as a sketch with its count and sum, and the gauge next to the two histograms
       # reaches it too. The total under the shared prefix rests on these deliveries, so a point of the dropped histogram,
-      # as a sketch, a count or a sum, would raise it.
+      # as a sketch, a count or a sum, would raise it. The count and the sum come from the data point, not from its
+      # buckets, so the case checks that the sketch arrives, not what it holds.
+      # TODO: check the bins of the sketch. `intake_has_metric` takes no `value` with `metric_type: sketch`.
       - step: log_contains
         on: adp
         process: adp
