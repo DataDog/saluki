@@ -1037,9 +1037,9 @@ pub fn enrichment_fixture() -> Vec<u8> {
 
 /// Builds the fixture of the `otlp-logs-k8s-origin` case.
 ///
-/// The case sets the resource attributes that identify the sender's own pod and container, which exist only when it
-/// runs, so the resources here hold only the attributes that don't. Each resource exercises how the infra attributes
-/// processor places the tags of a real container or pod, and which unified service tag attributes it has.
+/// The sender's own pod and container exist only when the case runs, so the case sets the attributes that name them.
+/// The resources here hold only the other attributes. Each resource exercises how the infra attributes processor
+/// places the tags of a real container or pod, and which unified service tag attributes the resource has.
 pub fn k8s_origin_fixture() -> Vec<u8> {
     let cases: Vec<(&str, Vec<KeyValue>)> = vec![
         // gap/infra-attributes: the container's tags, including `service`, `env` and `version` from its environment,

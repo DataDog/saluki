@@ -52,6 +52,8 @@ participants:
 procedure:
   # Each side enriches a log with the tags that its tagger holds when the log arrives. Both must know the sender's
   # container and pod first: ADP's workload provider through the remote tagger, and the baseline's tagger directly.
+  # The `service` tag comes from the container's environment, so it shows that the kubelet's tags for the container
+  # arrived, not only its ID.
   - step: exec
     on: adp
     command:
@@ -61,7 +63,9 @@ procedure:
         until /opt/datadog-agent/embedded/bin/agent-data-plane debug workload tags --json 2>/dev/null
         | grep "container_id://$1" >/dev/null
         && /opt/datadog-agent/embedded/bin/agent-data-plane debug workload tags --json 2>/dev/null
-        | grep "kubernetes_pod_uid://$2" >/dev/null; do sleep 1; done
+        | grep "kubernetes_pod_uid://$2" >/dev/null
+        && /opt/datadog-agent/embedded/bin/agent-data-plane debug workload tags --json 2>/dev/null
+        | grep "service:k8s-origin-service" >/dev/null; do sleep 1; done
       - gate
       - "{{ load.container_id }}"
       - "{{ load.pod_uid }}"
@@ -73,7 +77,8 @@ procedure:
       - -c
       - >-
         until /opt/datadog-agent/bin/agent/agent tagger-list 2>/dev/null | grep "container_id://$1" >/dev/null
-        && /opt/datadog-agent/bin/agent/agent tagger-list 2>/dev/null | grep "kubernetes_pod_uid://$2" >/dev/null;
+        && /opt/datadog-agent/bin/agent/agent tagger-list 2>/dev/null | grep "kubernetes_pod_uid://$2" >/dev/null
+        && /opt/datadog-agent/bin/agent/agent tagger-list 2>/dev/null | grep "service:k8s-origin-service" >/dev/null;
         do sleep 1; done
       - gate
       - "{{ load.container_id }}"
@@ -102,6 +107,8 @@ procedure:
           - version:1.0.0
           - kube_container_name:load
           - short_image:correctness-tools
+        # Millstone sends each record three times, and `compare` needs all of them.
+        count: 3
         timeout: 2m
       - step: intake_has_log
         on: intake-agent
@@ -119,6 +126,7 @@ procedure:
           - version:1.0.0
           - kube_container_name:load
           - short_image:correctness-tools
+        count: 3
         timeout: 2m
       - step: intake_has_log
         on: intake-adp
@@ -126,12 +134,14 @@ procedure:
         # The pod's tags fill the resource.
         fields: {k8s.pod.uid: "{{ load.pod_uid }}", pod_phase: running}
         tags: [pod_phase:running, kube_qos:BestEffort]
+        count: 3
         timeout: 2m
       - step: intake_has_log
         on: intake-agent
         select: {fixture_id: k8s-pod-uid}
         fields: {k8s.pod.uid: "{{ load.pod_uid }}", pod_phase: running}
         tags: [pod_phase:running, kube_qos:BestEffort]
+        count: 3
         timeout: 2m
       - step: intake_has_log
         on: intake-adp
@@ -139,12 +149,14 @@ procedure:
         # The resource keeps its `service.name`, and `env` and `version` still fill.
         fields: {service.name: resource-service, deployment.environment: k8s-origin-env, service.version: 1.0.0}
         tags: [service:resource-service, env:k8s-origin-env, kube_container_name:load]
+        count: 3
         timeout: 2m
       - step: intake_has_log
         on: intake-agent
         select: {fixture_id: k8s-container-id-service-kept}
         fields: {service.name: resource-service, deployment.environment: k8s-origin-env, service.version: 1.0.0}
         tags: [service:resource-service, env:k8s-origin-env, kube_container_name:load]
+        count: 3
         timeout: 2m
       - step: intake_has_log
         on: intake-adp
@@ -152,12 +164,14 @@ procedure:
         # `deployment.environment.name` stops `env` from filling, and `service` still fills.
         fields: {deployment.environment.name: resource-env, service.name: k8s-origin-service}
         tags: [env:resource-env, service:k8s-origin-service, kube_container_name:load]
+        count: 3
         timeout: 2m
       - step: intake_has_log
         on: intake-agent
         select: {fixture_id: k8s-container-id-env-name}
         fields: {deployment.environment.name: resource-env, service.name: k8s-origin-service}
         tags: [env:resource-env, service:k8s-origin-service, kube_container_name:load]
+        count: 3
         timeout: 2m
   - step: compare
     telemetry: logs
