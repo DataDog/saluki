@@ -30,7 +30,7 @@ Three options exist for linking C++ `google/re2` into Rust:
 
 ## Measured macOS release footprint
 
-Measured on the latest `lib/go-regex-re2` build:
+Measured on commit `2dab64c5f4` (`lib/go-regex-re2`):
 
 - **Target**: `aarch64-apple-darwin`
 - **Profile**: `release` (`cargo build --release -p agent-data-plane`)
@@ -51,7 +51,7 @@ Measured on the latest `lib/go-regex-re2` build:
 - **25/26 Go-recorded oracle fixtures** (`fixture-0` through `fixture-24`) match Go bit-for-bit on `subexp_names`, `is_match`, `captures_iter`, and `replace_all`.
 - Modern RE2 (`2025-11-05`) matches Go across all 7 observed customer-corpus categories (ASCII `\d`/`\w`/`\s`/`\b`, literal `[` in classes, `[\w-\.]` ranges, literal `{`, `\Q...\E`, octal escapes, `\<`/`\>`), plus Go 1.22+ `(?<name>...)`, `\x{D800}`, duplicate/digit capture names, and separated quantifiers.
 - **Unrewritten upstream C++ RE2 vs. Go deltas**:
-  - `fixture-25` (`\p{greek}`): RE2 without ICU looks up Unicode script names case-sensitively (rejects `\p{greek}`, accepts `\p{Greek}`), whereas Go 1.24+ accepts case-insensitive names.
+  - `fixture-25` (`\p{greek}`): RE2 without ICU looks up Unicode script names case-sensitively (rejects `\p{greek}`, accepts `\p{Greek}`), whereas Go 1.25+ accepts case-insensitive names.
   - `\C`: RE2 accepts `\C` (single byte), whereas Go rejects it. `lib/go-regex-re2` validates UTF-8 character boundaries on returned offsets and returns `MatchErrorKind::NonCharBoundary`; `logs_processing_rules` fails closed by dropping the affected log.
   - `a{99999999999}`: RE2 parses overflowing repeat counts as literal text, whereas Go rejects them.
   - `GlobalReplace`: RE2 uses `\1` backreferences rather than Go's `$name`/`$1`/`${name}`/`$$`, so `lib/go-regex-re2` implements Go's `Regexp.Expand` in `src/replace.rs` over RE2 submatch byte offsets.

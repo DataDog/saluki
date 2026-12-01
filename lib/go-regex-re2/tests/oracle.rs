@@ -54,7 +54,7 @@ fn replay_go_recorded_oracle_fixtures() {
         assert_eq!(req.id, reference.id);
         assert_eq!(req.operation, "replace_all");
 
-        // Upstream C++ RE2 (without ICU) looks up Unicode script names case-sensitively, whereas Go 1.24+ matches
+        // Upstream C++ RE2 (without ICU) looks up Unicode script names case-sensitively, whereas Go 1.25+ matches
         // Unicode property names case-insensitively. Keep RE2 unrewritten so the comparison reflects true C++ RE2
         // behavior, assert the documented divergence on fixture-25 (`\p{greek}`), and verify `\p{Greek}` works.
         if req.id == "fixture-25" {

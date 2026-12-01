@@ -4,10 +4,12 @@
 //! replacement templates with Go's `regexp.Regexp.Expand` rules on top of RE2 match offsets.
 //!
 //! Known upstream C++ RE2 differences from Go remain unrewritten: RE2 without ICU looks up Unicode script names
-//! case-sensitively (rejecting `\p{greek}` while accepting `\p{Greek}`), accepts `\C` (which fails closed with
-//! [`MatchErrorKind::NonCharBoundary`] if a match splits a multibyte UTF-8 scalar value), and parses overflowing
-//! repeat counts such as `a{99999999999}` as literal text. See `docs/development/plans/go-regex-re2-comparison.md`
-//! for packaging, licensing, cross-platform, and binary-size comparison notes.
+//! case-sensitively (rejecting `\p{greek}` while accepting `\p{Greek}`), accepts `\C` (offset-returning APIs—`find`,
+//! `find_iter`, `captures`, `captures_iter`, and `replace_all`—fail closed with [`MatchErrorKind::NonCharBoundary`]
+//! if a match splits a multibyte UTF-8 scalar value, while boolean `is_match` reports whether a match exists without
+//! checking UTF-8 boundaries), and parses overflowing repeat counts such as `a{99999999999}` as literal text. See
+//! `docs/development/plans/go-regex-re2-comparison.md` for packaging, licensing, cross-platform, and binary-size
+//! comparison notes.
 #![deny(warnings)]
 #![deny(missing_docs)]
 
