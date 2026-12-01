@@ -6,7 +6,7 @@
 
 use otlp_protos::opentelemetry::proto::{
     collector::trace::v1::ExportTraceServiceRequest,
-    common::v1::{AnyValue, KeyValue},
+    common::v1::{AnyValue, InstrumentationScope, KeyValue},
     resource::v1::Resource,
     trace::v1::{
         span::{Event, Link, SpanKind},
@@ -22,11 +22,13 @@ mod conversion;
 mod hazards;
 mod obfuscation;
 mod sampling;
+mod toplevel;
 
 pub use self::conversion::conversion_fixture;
 pub use self::hazards::{control_fixture, sql_fixture};
 pub use self::obfuscation::obfuscation_fixture;
 pub use self::sampling::{ets_fixture, sampling_fixture};
+pub use self::toplevel::toplevel_off_fixture;
 
 /// 2023-11-14T22:13:20Z, in nanoseconds.
 const BASE_TIME_NANOS: u64 = 1_700_000_000_000_000_000;
@@ -272,6 +274,9 @@ impl ProbeSpan {
 struct ProbeResource {
     service: &'static str,
     attributes: Vec<KeyValue>,
+
+    /// The instrumentation scope of the spans of the resource.
+    scope: Option<InstrumentationScope>,
 }
 
 impl ProbeResource {
@@ -280,6 +285,7 @@ impl ProbeResource {
         Self {
             service,
             attributes: vec![kv("service.name", string(service))],
+            scope: None,
         }
     }
 
@@ -288,11 +294,22 @@ impl ProbeResource {
         Self {
             service: id,
             attributes: Vec::new(),
+            scope: None,
         }
     }
 
     fn with_attribute(mut self, key: &str, value: AnyValue) -> Self {
         self.attributes.push(kv(key, value));
+        self
+    }
+
+    /// Gives the spans of the resource the instrumentation scope with the name `name` and the version `version`.
+    fn with_scope(mut self, name: &str, version: &str) -> Self {
+        self.scope = Some(InstrumentationScope {
+            name: name.to_string(),
+            version: version.to_string(),
+            ..Default::default()
+        });
         self
     }
 }
@@ -333,6 +350,7 @@ fn probe_request_with_seeds(resources: &[ProbeResource], seeds: &[u32], traces: 
                     ..Default::default()
                 }),
                 scope_spans: vec![ScopeSpans {
+                    scope: resource.scope.clone(),
                     spans,
                     ..Default::default()
                 }],

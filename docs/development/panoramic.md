@@ -869,7 +869,8 @@ A string in `meta` means exact equality. A map can set `equals`, `not_contains` 
 require that a span has no such tag, write `{absent: true}`; it takes no `equals` and no `not_contains`.
 
 An entry can also check the numeric `metrics` of a span, such as the top-level mark. A number means exact equality, and
-`{absent: true}` requires that the span has no such metric:
+`{absent: true}` requires that the span has no such metric. `test/correctness/cases/otlp-traces-toplevel-off/config.yaml`
+checks that a `CLIENT` span in the service of its parent has neither mark:
 
 ```yaml
 spans:
