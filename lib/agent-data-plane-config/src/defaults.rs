@@ -79,6 +79,18 @@ pub const DEFAULT_DOGSTATSD_MINIMUM_SAMPLE_RATE: f64 = 0.000000003845;
 /// Default timeout before a partially filled encoder payload is flushed.
 pub const DEFAULT_ENCODER_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Default state of the in-memory debug log capture.
+///
+/// On by default: the capture exists so that recent verbose output is already present after an
+/// incident, which only works if it is running before the incident happens.
+pub const DEFAULT_DEBUG_LOG_CAPTURE_ENABLED: bool = true;
+
+/// Default amount of memory the debug log capture may use to retain log records.
+///
+/// Sized to hold a useful window of recent DEBUG output without being a meaningful share of ADP's
+/// memory budget. This bounds the retained history rather than acting as a hard allocation ceiling.
+pub const DEFAULT_DEBUG_LOG_CAPTURE_MAX_SIZE_BYTES: u64 = 2 * 1024 * 1024;
+
 /// Default zstd compression level for payloads ADP sends.
 ///
 /// Higher than the Agent's default of `1` because ADP compresses more efficiently and can afford

@@ -1311,6 +1311,8 @@ The following settings are specific to ADP and have no equivalent in the core ag
 | `data_plane.experimental.apm.enabled`                           | Run the experimental APM proxy in front of the trace-agent | false                 |
 | `data_plane.experimental.apm.native_trace_intake`               | Serve the trace intake endpoints in ADP                    | false                 |
 | `data_plane.experimental.apm.proxy_destination`                 | HTTP or Unix socket URL of the relocated trace-agent       | http://127.0.0.1:8127 |
+| `data_plane.experimental.debug_log_capture.enabled`             | Whether ADP captures recent debug logs in memory           | true                  |
+| `data_plane.experimental.debug_log_capture.max_size`            | Memory ADP's debug log capture may use                     | 2MiB                  |
 | `dogstatsd_allow_context_heap_allocs`                           | Allow heap allocations for contexts                        | true                  |
 | `dogstatsd_autoscale_udp_listeners`                             | Bind multiple UDP sockets via SO_REUSEPORT                 | false                 |
 | `dogstatsd_buffer_count_max`                                    | Maximum receive buffer count                               | 32768                 |
@@ -1345,6 +1347,15 @@ With `data_plane.experimental.apm.enabled` set, ADP takes over the trace-agent's
 `data_plane.experimental.apm.proxy_destination` accepts either an HTTP endpoint (`http://host:port`, such as the default `http://127.0.0.1:8127`) or a Unix domain socket (`unix:///path/to/socket`, such as `unix:///var/run/datadog/trace-agent.socket`).
 
 Prefer an `http://` destination. Over a `unix://` destination, the trace-agent attributes requests that carry no container headers, and whose container ADP couldn't resolve, to ADP's own container.
+
+> [!WARNING]
+> Settings under `experimental` are unstable and may change, move, or be removed. Do not rely on backward compatibility.
+
+### `data_plane.experimental.debug_log_capture.*`
+
+ADP continuously captures DEBUG-level and above log records into a compressed in-memory ring buffer, independently of `log_level`, and includes them in flare output. This means recent verbose output is already available after an incident without having to reproduce it with debug logging turned on. Set `data_plane.experimental.debug_log_capture.enabled` to `false` to turn the capture off entirely. Applied when logging is initialized; changing it at runtime has no effect.
+
+`data_plane.experimental.debug_log_capture.max_size` sizes the window of debug log history retained in memory: larger values keep more history at the cost of a larger idle footprint. This bounds the retained history rather than acting as a hard allocation ceiling, so actual heap usage runs somewhat above it. Has no effect when `data_plane.experimental.debug_log_capture.enabled` is `false`.
 
 > [!WARNING]
 > Settings under `experimental` are unstable and may change, move, or be removed. Do not rely on backward compatibility.

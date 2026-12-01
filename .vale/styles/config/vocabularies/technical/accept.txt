@@ -315,3 +315,8 @@ RC(s?)
 DMG(s?)
 CMake
 [Kk]ubelet('s)?
+callsite(s?)
+bursty
+overfit
+clusterer
+wildcarded

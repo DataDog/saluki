@@ -54,6 +54,41 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
         documentation: None,
     },
     SalukiKey {
+        yaml_path: "data_plane.experimental.debug_log_capture.enabled",
+        description: "Whether ADP captures recent debug logs in memory",
+        default: "true",
+        documentation: Some(
+            "### `data_plane.experimental.debug_log_capture.*`
+
+\
+             ADP continuously captures DEBUG-level and above log records into a compressed \
+             in-memory ring buffer, independently of `log_level`, and includes them in flare \
+             output. This means recent verbose output is already available after an incident \
+             without having to reproduce it with debug logging turned on. Set \
+             `data_plane.experimental.debug_log_capture.enabled` to `false` to turn the capture off \
+             entirely. Applied when logging is initialized; changing it at runtime has no effect.
+
+\
+             `data_plane.experimental.debug_log_capture.max_size` sizes the window of debug log \
+             history retained in memory: larger values keep more history at the cost of a larger \
+             idle footprint. This bounds the retained history rather than acting as a hard \
+             allocation ceiling, so actual heap usage runs somewhat above it. Has no effect when \
+             `data_plane.experimental.debug_log_capture.enabled` is `false`.
+
+\
+             > [!WARNING]
+\
+             > Settings under `experimental` are unstable and may change, move, or be removed. Do not rely on \
+             backward compatibility.",
+        ),
+    },
+    SalukiKey {
+        yaml_path: "data_plane.experimental.debug_log_capture.max_size",
+        description: "Memory ADP's debug log capture may use",
+        default: "2MiB",
+        documentation: None,
+    },
+    SalukiKey {
         yaml_path: "dogstatsd_allow_context_heap_allocs",
         description: "Allow heap allocations for contexts",
         default: "true",

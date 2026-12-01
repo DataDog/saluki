@@ -134,9 +134,14 @@ pub async fn handle_run_command(
 
     // Create the control plane, and then run: the remote agent builds the rest of the supervisors, and runs memory
     // bounds validation to ensure that we can launch the topology with our configured memory limit, if any.
-    let control_plane = create_control_plane_supervisor(&agent, dogstatsd_api, bootstrap_guard.logging().controller())
-        .await
-        .error_context("Failed to create internal supervisor.")?;
+    let control_plane = create_control_plane_supervisor(
+        &agent,
+        dogstatsd_api,
+        bootstrap_guard.logging().controller(),
+        bootstrap_guard.logging().log_capture(),
+    )
+    .await
+    .error_context("Failed to create internal supervisor.")?;
     agent.run(blueprint, control_plane).await
 }
 

@@ -187,6 +187,18 @@ pub struct Logging {
     ///
     /// When defaulted, the logging stack keeps its own 10 MiB threshold instead.
     pub file_max_size: ConfigValue<u64>,
+
+    /// Whether recent debug-level records are captured in memory for later collection.
+    ///
+    /// Independent of `level`: when enabled, DEBUG and above are captured regardless of what the
+    /// normal outputs emit. Applied when logging is initialized and fixed thereafter.
+    pub debug_log_capture_enabled: bool,
+
+    /// Amount of memory, in bytes, the debug log capture may use to retain records.
+    ///
+    /// Bounds the retained history rather than the layer's total heap usage. Has no effect when
+    /// `debug_log_capture_enabled` is false.
+    pub debug_log_capture_max_size: u64,
 }
 
 /// IPC and remote-agent connection parameters, read once at bootstrap before runtime authority

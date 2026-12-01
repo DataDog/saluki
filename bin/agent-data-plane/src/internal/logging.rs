@@ -3,15 +3,23 @@
 //! ADP logs to its own default log file and treats its own crates as first-party log targets. Everything else about
 //! translating the Datadog Agent's logging settings lives in [`datadog_agent_runtime::logging`].
 
-use std::sync::OnceLock;
+use std::{sync::OnceLock, time::Duration};
 
 use agent_data_plane_config::Logging;
 use agent_data_plane_config_system::ConfigurationSystem;
+use async_trait::async_trait;
 use datadog_agent_commons::platform::PlatformSettings;
 use datadog_agent_runtime::logging::{LoggingSettings, LoggingTranslator};
 use futures::Stream;
-use saluki_app::logging::{LogLevel, LoggingConfiguration};
-use saluki_error::GenericError;
+use saluki_app::logging::{LogCaptureHandle, LogLevel, LoggingConfiguration};
+use saluki_common::sync::shutdown::ShutdownHandle;
+use saluki_core::{
+    diagnostic::DiagnosticsEmitter,
+    runtime::{state::DataspaceRegistry, InitializationError, Supervisable, SupervisorFuture},
+    support::SubsystemIdentifier,
+};
+use saluki_error::{generic_error, GenericError};
+use tracing::debug;
 
 static LOGGING_TRANSLATOR: OnceLock<LoggingTranslator> = OnceLock::new();
 
@@ -80,9 +88,74 @@ pub fn get_translated_log_level_stream(
     get_logging_translator().translate_log_levels(log_levels)
 }
 
+/// Name of the flare artifact holding the captured debug logs.
+const DEBUG_LOG_CAPTURE_ARTIFACT: &str = "debug-logs.log";
+
+/// How long to wait for the capture to be rendered before giving up.
+///
+/// The ring buffer's processor thread serves capture requests in between the log events it is already processing, so
+/// this has to cover both that scheduling delay and the time taken to decompress and render the stored segments. It
+/// stays comfortably inside the flare provider's own per-artifact budget so that a slow capture degrades to a single
+/// missing artifact rather than a truncated flare.
+const DEBUG_LOG_CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// A worker that exposes the captured debug logs as a diagnostic artifact.
+///
+/// The capture itself is always running once logging is initialized; this worker only publishes the read side of it.
+/// It must be added to the control plane supervisor, since registration needs the dataspace task-local that the
+/// supervisor process establishes.
+pub struct DebugLogCaptureWorker {
+    log_capture: LogCaptureHandle,
+}
+
+impl DebugLogCaptureWorker {
+    /// Creates a new `DebugLogCaptureWorker` publishing the given capture handle.
+    pub fn new(log_capture: LogCaptureHandle) -> Self {
+        Self { log_capture }
+    }
+}
+
+#[async_trait]
+impl Supervisable for DebugLogCaptureWorker {
+    fn name(&self) -> &str {
+        "debug-log-capture"
+    }
+
+    async fn initialize(&self, process_shutdown: ShutdownHandle) -> Result<SupervisorFuture, InitializationError> {
+        let log_capture = self.log_capture.clone();
+
+        Ok(Box::pin(async move {
+            let dataspace =
+                DataspaceRegistry::try_current().ok_or_else(|| generic_error!("Dataspace not available."))?;
+
+            let diagnostics = DiagnosticsEmitter::from_dataspace(
+                SubsystemIdentifier::from_segments(["debug-log-capture"]),
+                dataspace,
+            );
+
+            diagnostics.register_collector(DEBUG_LOG_CAPTURE_ARTIFACT, move || {
+                match log_capture.capture_with_timeout(DEBUG_LOG_CAPTURE_TIMEOUT) {
+                    Ok(captured) => captured,
+                    // Report the failure in the artifact itself: an explanation in the flare is more useful than an
+                    // absent file, which is indistinguishable from the feature being disabled.
+                    Err(e) => format!("failed to capture debug logs: {e}\n").into_bytes(),
+                }
+            });
+
+            debug!("Debug log capture diagnostic collector registered.");
+
+            process_shutdown.await;
+            Ok(())
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use agent_data_plane_config::ConfigValue;
+    use agent_data_plane_config::{
+        defaults::{DEFAULT_DEBUG_LOG_CAPTURE_ENABLED, DEFAULT_DEBUG_LOG_CAPTURE_MAX_SIZE_BYTES},
+        ConfigValue,
+    };
     use agent_data_plane_config_system::{EnvPrecedence, LoadedConfiguration};
     use bytesize::ByteSize;
     use tracing::Level;
@@ -102,6 +175,8 @@ mod tests {
             disable_file_logging: false,
             file_max_rolls: 1,
             file_max_size: ConfigValue::defaulted(10_485_760),
+            debug_log_capture_enabled: DEFAULT_DEBUG_LOG_CAPTURE_ENABLED,
+            debug_log_capture_max_size: DEFAULT_DEBUG_LOG_CAPTURE_MAX_SIZE_BYTES,
         }
     }
 
