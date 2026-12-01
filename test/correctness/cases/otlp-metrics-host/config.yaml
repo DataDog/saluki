@@ -35,6 +35,21 @@ participants:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
 procedure:
+  # The case sets the DogStatsD filters of `datadog.yaml`, which must leave the `otlphost.filter.*` gauges as they are.
+  # ADP reads both filters, so the tags of the gauges below show that OTLP metrics bypass them, and not that a filter is
+  # missing.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.dogstatsd.metric_filter.values
+    value: ["otlphost.filter.named"]
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.dogstatsd.tag_filterlist
+    value: [{metric_name: otlphost.filter.tagged, action: Exclude, tags: [drop_me]}]
+    timeout: 60s
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
