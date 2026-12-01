@@ -544,6 +544,39 @@ With the default `tags_match: subset`, the series can have more tags than the ca
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an
 exact match does not rule out other series. A mismatch message shows the series with that name, or other names it found.
 
+### Checking a log at the intake
+
+::: v-pre
+
+`intake_has_log` checks the fields and tags of the logs at an intake. It reads each log's semantic view: the envelope
+fields, the other top-level keys and the content properties, in one map. `select` picks the logs whose fields equal its
+values. The step needs at least one picked log, or exactly `count` when the step sets it. Each picked log must hold
+every field of `fields` with its value, and every tag of `tags` in its `ddtags`. A string field compares as itself, and
+any other value as JSON.
+
+Set `count` to the number of logs that the fixture sends, so that the step waits for all of them. `count` counts every
+picked log, and a copy of a record counts as a log. So give `select` one record, such as a `fixture_id` that only one
+record has, and set `count` to the number of copies that the sender sends.
+
+The step checks each dump of the intake on its own, and passes on the first dump that meets it. It does not see a log
+that arrives after that dump. Run it after the sender finishes, so that no more logs of the fixture can arrive.
+
+```yaml
+- step: intake_has_log
+  on: intake-adp
+  select: {fixture_id: container-id}
+  fields: {container.id: "{{ load.container_id }}", service: origin-service}
+  tags: ["kube_container_name:load"]
+  count: 3
+  timeout: 2m
+```
+
+`select`, `fields` and `tags` take [references](#references), so a case can expect a value that exists only when it
+runs. Every picked log must hold the values, so a log that a side sent before it resolved its origin fails the step.
+Use it next to `compare` when both sides can lose the same field: two logs that lack a field are equal.
+
+:::
+
 ### Checking the reply to an HTTP request
 
 `http_check` sends a `GET` until the reply has the status it wants. To check the reply to one exact request, use

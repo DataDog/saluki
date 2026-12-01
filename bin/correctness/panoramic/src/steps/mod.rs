@@ -22,6 +22,7 @@ mod file_contains;
 mod http_check;
 mod http_request;
 pub(crate) mod intake;
+mod intake_has_log;
 mod intake_has_metric;
 mod log;
 mod port_listening;
@@ -50,6 +51,7 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add_step(Box::new(http_check::HttpCheckFactory));
     registry.add_step(Box::new(http_request::HttpRequestFactory));
     registry.add_step(Box::new(intake::IntakeFromFactory));
+    registry.add_step(Box::new(intake_has_log::IntakeHasLogFactory));
     registry.add_step(Box::new(intake_has_metric::IntakeHasMetricFactory));
     registry.add_step(Box::new(log::LogContainsFactory));
     registry.add_step(Box::new(log::LogNotContainsFactory));
