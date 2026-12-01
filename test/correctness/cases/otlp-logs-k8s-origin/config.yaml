@@ -52,17 +52,20 @@ participants:
 procedure:
   # Each side enriches a log with the tags that its tagger holds when the log arrives. Both must know the sender's
   # container and pod first: ADP's workload provider through the remote tagger, and the baseline's tagger directly.
-  # Each poll reads one snapshot of the tags. The `service`, `env` and `version` values come from the sender's
-  # environment, and no other entity has them, so they show that the kubelet's tags for the container arrived.
+  # Each poll reads one snapshot of the tags, and gives up on a read that takes longer than 10 seconds. The `service`,
+  # `env` and `version` values come from the sender's environment, and no other entity has them. So they show that the
+  # kubelet's tags for the container arrived.
   - step: exec
     on: adp
     command:
       - sh
       - -c
       - >-
-        until s=$(/opt/datadog-agent/embedded/bin/agent-data-plane debug workload tags --json 2>/dev/null) && ok=1
-        && for want in "container_id://$1" "kubernetes_pod_uid://$2" service:k8s-origin-service env:k8s-origin-env
-        version:1.0.0; do case "$s" in *"$want"*) ;; *) ok=0 ;; esac; done && [ "$ok" = 1 ]; do sleep 1; done
+        until s=$(timeout 10 /opt/datadog-agent/embedded/bin/agent-data-plane debug workload tags --json 2>/dev/null)
+        && ok=1 && for want in "container_id://$1" "kubernetes_pod_uid://$2"
+        service:k8s-origin-service env:k8s-origin-env version:1.0.0;
+        do case "$s" in *"$want"*) ;; *) ok=0 ;; esac; done
+        && [ "$ok" = 1 ]; do sleep 1; done
       - gate
       - "{{ load.container_id }}"
       - "{{ load.pod_uid }}"
@@ -73,9 +76,11 @@ procedure:
       - sh
       - -c
       - >-
-        until s=$(/opt/datadog-agent/bin/agent/agent tagger-list 2>/dev/null) && ok=1
-        && for want in "container_id://$1" "kubernetes_pod_uid://$2" service:k8s-origin-service env:k8s-origin-env
-        version:1.0.0; do case "$s" in *"$want"*) ;; *) ok=0 ;; esac; done && [ "$ok" = 1 ]; do sleep 1; done
+        until s=$(timeout 10 /opt/datadog-agent/bin/agent/agent tagger-list 2>/dev/null)
+        && ok=1 && for want in "container_id://$1" "kubernetes_pod_uid://$2"
+        service:k8s-origin-service env:k8s-origin-env version:1.0.0;
+        do case "$s" in *"$want"*) ;; *) ok=0 ;; esac; done
+        && [ "$ok" = 1 ]; do sleep 1; done
       - gate
       - "{{ load.container_id }}"
       - "{{ load.pod_uid }}"
