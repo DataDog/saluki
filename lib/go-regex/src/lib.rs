@@ -1,8 +1,17 @@
 //! Go-compatible regular expressions backed by Rust's `regex` crate.
 //!
-//! Compiles patterns written in Go's `regexp/syntax` dialect into standard `regex::Regex` instances and expands
-//! replacement templates with Go's `regexp.Regexp.ReplaceAll` rules. Unicode property tables and case-folding tables
-//! follow the Rust `regex` crate.
+//! Compiles patterns written in Go's `regexp/syntax` Perl-mode dialect into standard `regex::Regex` instances and
+//! expands replacement templates with Go's `regexp.Regexp.ReplaceAll` rules.
+//!
+//! # Scope and Boundaries
+//!
+//! - **Unicode version**: Unicode property tables and case-folding tables come from the Rust `regex` crate
+//!   (`regex-syntax 0.8.12` ships Unicode 16.0, whereas Go 1.26 ships Unicode 17.0 with 4 newer scripts and newly
+//!   assigned code points).
+//! - **UTF-8 strings**: Matching operates on valid UTF-8 `&str` inputs. Matching raw Go `[]byte` slices that
+//!   contain invalid UTF-8 bytes decoded as `U+FFFD` is out of scope.
+//! - **Leftmost-first matching**: Matches Go's default Perl leftmost-first semantics (`regexp.Compile`). Go's POSIX
+//!   leftmost-longest mode (`regexp.CompilePOSIX` / `Regexp.Longest`) is out of scope.
 #![deny(warnings)]
 #![deny(missing_docs)]
 
@@ -28,7 +37,7 @@ pub struct Limits {
     pub emitted_bytes: usize,
     /// Maximum number of AST nodes allowed in the parsed pattern.
     pub ast_nodes: usize,
-    /// Maximum group and character-class nesting depth.
+    /// Maximum expression tree height, matching Go's `maxHeight` (default: 1000).
     pub nesting: u32,
     /// Maximum compiled NFA size in bytes passed to `regex::RegexBuilder::size_limit`.
     pub compiled_bytes: usize,
@@ -40,7 +49,7 @@ impl Default for Limits {
             input_bytes: 1 << 20,
             emitted_bytes: 8 << 20,
             ast_nodes: 1_000_000,
-            nesting: 250,
+            nesting: 1000,
             compiled_bytes: 10 << 20,
         }
     }
@@ -52,6 +61,8 @@ pub enum ErrorKind {
     /// The input is not valid Go regular expression syntax.
     InvalidSyntax,
     /// The input uses a valid Go feature that cannot be preserved faithfully on Rust's `regex` engine.
+    ///
+    /// Kept for API stability; no valid Go Perl-mode syntax construct currently triggers this variant.
     UnsupportedFeature,
     /// The input exceeded a configured [`Limits`] bound.
     ResourceLimit,
@@ -105,6 +116,7 @@ pub(crate) fn error(kind: ErrorKind, message: impl Into<String>, start: usize, e
 #[derive(Clone, Debug)]
 pub struct Regex {
     inner: regex::Regex,
+    subexp_names: Box<[String]>,
 }
 
 impl Regex {
@@ -112,8 +124,7 @@ impl Regex {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if `pattern` is invalid Go syntax, uses an unsupported Go construct, or exceeds a
-    /// resource limit.
+    /// Returns an [`Error`] if `pattern` is invalid Go syntax or exceeds a resource limit.
     pub fn new(pattern: &str) -> Result<Self, Error> {
         RegexBuilder::new(pattern).build()
     }
@@ -128,6 +139,11 @@ impl Regex {
         self.inner.find(haystack)
     }
 
+    /// Returns an iterator over all non-overlapping matches in `haystack`.
+    pub fn find_iter<'r, 'h>(&'r self, haystack: &'h str) -> regex::Matches<'r, 'h> {
+        self.inner.find_iter(haystack)
+    }
+
     /// Returns the capture groups for the leftmost-first match in `haystack`, if any.
     pub fn captures<'h>(&self, haystack: &'h str) -> Option<regex::Captures<'h>> {
         self.inner.captures(haystack)
@@ -138,11 +154,39 @@ impl Regex {
         self.inner.captures_iter(haystack)
     }
 
+    /// Returns the number of parenthesized subexpressions in this regular expression, matching Go's `NumSubexp`.
+    pub fn num_subexp(&self) -> usize {
+        self.subexp_names.len().saturating_sub(1)
+    }
+
+    /// Returns the names of the parenthesized subexpressions in this regular expression, matching Go's `SubexpNames`.
+    ///
+    /// Index 0 is always `""` (the entire expression), and unnamed capture groups have `""`.
+    pub fn subexp_names(&self) -> &[String] {
+        &self.subexp_names
+    }
+
+    /// Returns the index of the first subexpression with the given `name`, or `None` if `name` is empty or absent,
+    /// matching Go's `SubexpIndex`.
+    pub fn subexp_index(&self, name: &str) -> Option<usize> {
+        if name.is_empty() {
+            return None;
+        }
+        self.subexp_names
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(idx, candidate)| (candidate == name).then_some(idx))
+    }
+
     /// Replaces all non-overlapping matches in `haystack` using Go's replacement template rules.
     ///
     /// Returns `Cow::Borrowed(haystack)` when `haystack` has no match.
     pub fn replace_all<'h>(&self, haystack: &'h str, replacement: &str) -> Cow<'h, str> {
-        self.inner.replace_all(haystack, GoReplacement::new(replacement))
+        self.inner.replace_all(
+            haystack,
+            GoReplacement::with_subexp_names(replacement, &self.subexp_names),
+        )
     }
 
     /// Returns a reference to the underlying `regex::Regex`.
@@ -177,12 +221,12 @@ impl<'a> RegexBuilder<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if the pattern is invalid Go syntax, uses an unsupported Go construct, or exceeds a
-    /// resource limit.
+    /// Returns an [`Error`] if the pattern is invalid Go syntax or exceeds a resource limit.
     pub fn build(&self) -> Result<Regex, Error> {
         let normalized = normalize_pattern(self.pattern, self.limits)?;
-        let inner = regex::RegexBuilder::new(&normalized)
-            .nest_limit(self.limits.nesting.saturating_add(8))
+        let parser_nest_limit = parser_nest_limit(self.limits.nesting);
+        let inner = regex::RegexBuilder::new(&normalized.pattern)
+            .nest_limit(parser_nest_limit)
             .size_limit(self.limits.compiled_bytes)
             .build()
             .map_err(|err| match err {
@@ -192,7 +236,10 @@ impl<'a> RegexBuilder<'a> {
                 _ => error(ErrorKind::UnsupportedFeature, err.to_string(), 0, self.pattern.len()),
             })?;
 
-        Ok(Regex { inner })
+        Ok(Regex {
+            inner,
+            subexp_names: normalized.subexp_names,
+        })
     }
 }
 
@@ -213,19 +260,26 @@ pub fn validate_multiline_pattern(pattern: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn normalize_pattern(pattern: &str, limits: Limits) -> Result<String, Error> {
+struct Normalized {
+    pattern: String,
+    subexp_names: Box<[String]>,
+}
+
+fn parser_nest_limit(nesting: u32) -> u32 {
+    nesting.saturating_mul(2).saturating_add(16)
+}
+
+fn normalize_pattern(pattern: &str, limits: Limits) -> Result<Normalized, Error> {
     let prepared = lexer::prepare(pattern, limits)?;
 
     let mut parser = ParserBuilder::new();
-    parser.octal(false).nest_limit(limits.nesting);
+    parser.octal(false).nest_limit(parser_nest_limit(limits.nesting));
 
-    let mut parsed_ast = parser.build().parse(&prepared).map_err(|err| {
+    let mut parsed_ast = parser.build().parse(&prepared.pattern).map_err(|err| {
         let span = err.span();
         let mapped = lexer::map_prepared_span(pattern, limits, span.start.offset..span.end.offset);
         let kind = match err.kind() {
             regex_syntax::ast::ErrorKind::NestLimitExceeded(_) => ErrorKind::ResourceLimit,
-            regex_syntax::ast::ErrorKind::GroupNameDuplicate { .. }
-            | regex_syntax::ast::ErrorKind::GroupNameInvalid => ErrorKind::UnsupportedFeature,
             _ => ErrorKind::InvalidSyntax,
         };
         error(kind, err.kind().to_string(), mapped.start, mapped.end)
@@ -239,15 +293,12 @@ pub(crate) fn normalize_pattern(pattern: &str, limits: Limits) -> Result<String,
                 0,
                 pattern.len(),
             ),
-            ast::ValidationError::ZeroCountCapture(span) => {
-                let mapped = lexer::map_prepared_span(pattern, limits, span);
-                error(
-                    ErrorKind::UnsupportedFeature,
-                    "captures inside zero-count repetition are not supported",
-                    mapped.start,
-                    mapped.end,
-                )
-            }
+            ast::ValidationError::NestingLimit => error(
+                ErrorKind::ResourceLimit,
+                "expression nesting depth exceeds limit",
+                0,
+                pattern.len(),
+            ),
             ast::ValidationError::RepeatLimit(span) => {
                 let mapped = lexer::map_prepared_span(pattern, limits, span);
                 error(
@@ -272,7 +323,10 @@ pub(crate) fn normalize_pattern(pattern: &str, limits: Limits) -> Result<String,
         ));
     }
 
-    Ok(normalized)
+    Ok(Normalized {
+        pattern: normalized,
+        subexp_names: prepared.subexp_names,
+    })
 }
 
 #[cfg(test)]
@@ -282,24 +336,42 @@ mod tests {
     #[test]
     fn minimal_readable_escaping_keeps_ordinary_characters() {
         let normalized = normalize_pattern(r"\<ERROR\> foo/bar=123 é", Limits::default()).unwrap();
-        assert_eq!(normalized, "<ERROR> foo/bar=123 é");
+        assert_eq!(normalized.pattern, "<ERROR> foo/bar=123 é");
 
         let quoted = normalize_pattern(r"\Q[\w]{...}\E", Limits::default()).unwrap();
-        assert_eq!(quoted, r"\[\\w\]\{\.\.\.\}");
+        assert_eq!(quoted.pattern, r"\[\\w\]\{\.\.\.\}");
 
         let octal = normalize_pattern(r"\033\[3[0-9]m", Limits::default()).unwrap();
-        assert_eq!(octal, r"\x1B\[3[0-9]m");
+        assert_eq!(octal.pattern, r"\x1B\[3[0-9]m");
     }
 
     #[test]
     fn direct_ast_rewrite_matches_expected_ascii_forms() {
-        assert_eq!(normalize_pattern(r"\d", Limits::default()).unwrap(), "[0-9]");
-        assert_eq!(normalize_pattern(r"\D", Limits::default()).unwrap(), "[^0-9]");
-        assert_eq!(normalize_pattern(r"\w", Limits::default()).unwrap(), "[A-Za-z0-9_]");
-        assert_eq!(normalize_pattern(r"\W", Limits::default()).unwrap(), "[^A-Za-z0-9_]");
-        assert_eq!(normalize_pattern(r"\s", Limits::default()).unwrap(), r"[\t\n\f\r ]");
-        assert_eq!(normalize_pattern(r"\S", Limits::default()).unwrap(), r"[^\t\n\f\r ]");
-        assert_eq!(normalize_pattern(r"\b", Limits::default()).unwrap(), r"(?-u:\b)");
-        assert_eq!(normalize_pattern(r"\B", Limits::default()).unwrap(), r"(?-u:\B)");
+        assert_eq!(normalize_pattern(r"\d", Limits::default()).unwrap().pattern, "[0-9]");
+        assert_eq!(normalize_pattern(r"\D", Limits::default()).unwrap().pattern, "[^0-9]");
+        assert_eq!(
+            normalize_pattern(r"\w", Limits::default()).unwrap().pattern,
+            "[A-Za-z0-9_]"
+        );
+        assert_eq!(
+            normalize_pattern(r"\W", Limits::default()).unwrap().pattern,
+            "[^A-Za-z0-9_]"
+        );
+        assert_eq!(
+            normalize_pattern(r"\s", Limits::default()).unwrap().pattern,
+            r"[\t\n\f\r ]"
+        );
+        assert_eq!(
+            normalize_pattern(r"\S", Limits::default()).unwrap().pattern,
+            r"[^\t\n\f\r ]"
+        );
+        assert_eq!(
+            normalize_pattern(r"\b", Limits::default()).unwrap().pattern,
+            r"(?-u:\b)"
+        );
+        assert_eq!(
+            normalize_pattern(r"\B", Limits::default()).unwrap().pattern,
+            r"(?-u:\B)"
+        );
     }
 }

@@ -24,12 +24,27 @@ const MAX_GROUP_INDEX_PREFIX: usize = 100_000_000;
 #[derive(Clone, Copy, Debug)]
 pub struct GoReplacement<'a> {
     template: &'a str,
+    subexp_names: Option<&'a [String]>,
 }
 
 impl<'a> GoReplacement<'a> {
     /// Creates a Go replacement template from `template`.
     pub const fn new(template: &'a str) -> Self {
-        Self { template }
+        Self {
+            template,
+            subexp_names: None,
+        }
+    }
+
+    /// Creates a Go replacement template backed by Go's full subexpression name table.
+    ///
+    /// Resolves duplicate and digit-leading capture names using Go's `Regexp.expand` rule: pick the first
+    /// participating capture group whose name matches.
+    pub(crate) const fn with_subexp_names(template: &'a str, subexp_names: &'a [String]) -> Self {
+        Self {
+            template,
+            subexp_names: Some(subexp_names),
+        }
     }
 }
 
@@ -60,7 +75,16 @@ impl<'a> Replacer for GoReplacement<'a> {
                     }
                 }
                 None => {
-                    if let Some(matched) = caps.name(name) {
+                    if let Some(names) = self.subexp_names {
+                        for (idx, subexp_name) in names.iter().enumerate().skip(1) {
+                            if subexp_name == name {
+                                if let Some(matched) = caps.get(idx) {
+                                    dst.push_str(matched.as_str());
+                                    break;
+                                }
+                            }
+                        }
+                    } else if let Some(matched) = caps.name(name) {
                         dst.push_str(matched.as_str());
                     }
                 }

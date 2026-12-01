@@ -107,6 +107,7 @@ pub(crate) const GO_PROPERTIES: &[(&str, &str)] = &[
     ("ethiopic", "Ethiopic"),
     ("finalpunctuation", "Pf"),
     ("format", "Cf"),
+    ("garay", "Garay"),
     ("georgian", "Georgian"),
     ("glagolitic", "Glagolitic"),
     ("gothic", "Gothic"),
@@ -115,6 +116,7 @@ pub(crate) const GO_PROPERTIES: &[(&str, &str)] = &[
     ("gujarati", "Gujarati"),
     ("gunjalagondi", "Gunjala_Gondi"),
     ("gurmukhi", "Gurmukhi"),
+    ("gurungkhema", "Gurung_Khema"),
     ("han", "Han"),
     ("hangul", "Hangul"),
     ("hanifirohingya", "Hanifi_Rohingya"),
@@ -138,6 +140,7 @@ pub(crate) const GO_PROPERTIES: &[(&str, &str)] = &[
     ("khmer", "Khmer"),
     ("khojki", "Khojki"),
     ("khudawadi", "Khudawadi"),
+    ("kiratrai", "Kirat_Rai"),
     ("l", "L"),
     ("lao", "Lao"),
     ("latin", "Latin"),
@@ -209,6 +212,7 @@ pub(crate) const GO_PROPERTIES: &[(&str, &str)] = &[
     ("oldsoutharabian", "Old_South_Arabian"),
     ("oldturkic", "Old_Turkic"),
     ("olduyghur", "Old_Uyghur"),
+    ("olonal", "Ol_Onal"),
     ("openpunctuation", "Ps"),
     ("oriya", "Oriya"),
     ("osage", "Osage"),
@@ -257,6 +261,7 @@ pub(crate) const GO_PROPERTIES: &[(&str, &str)] = &[
     ("spaceseparator", "Zs"),
     ("spacingmark", "Mc"),
     ("sundanese", "Sundanese"),
+    ("sunuwar", "Sunuwar"),
     ("surrogate", "Cs"),
     ("sylotinagri", "Syloti_Nagri"),
     ("symbol", "S"),
@@ -277,7 +282,9 @@ pub(crate) const GO_PROPERTIES: &[(&str, &str)] = &[
     ("tifinagh", "Tifinagh"),
     ("tirhuta", "Tirhuta"),
     ("titlecaseletter", "Lt"),
+    ("todhri", "Todhri"),
     ("toto", "Toto"),
+    ("tulutigalari", "Tulu_Tigalari"),
     ("ugaritic", "Ugaritic"),
     ("unassigned", "Cn"),
     ("uppercaseletter", "Lu"),
@@ -331,5 +338,15 @@ mod tests {
         assert_eq!(lookup("Greek1"), None);
         assert_eq!(lookup("sc=Greek"), None);
         assert_eq!(lookup(&"a".repeat(128)), None);
+    }
+
+    #[test]
+    fn every_property_entry_compiles_positive_and_negated() {
+        for &(key, _) in GO_PROPERTIES {
+            let pos = format!(r"\p{{{key}}}");
+            let neg = format!(r"\P{{{key}}}");
+            crate::Regex::new(&pos).unwrap_or_else(|err| panic!("failed to compile {pos}: {err}"));
+            crate::Regex::new(&neg).unwrap_or_else(|err| panic!("failed to compile {neg}: {err}"));
+        }
     }
 }

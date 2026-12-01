@@ -1,14 +1,15 @@
 //! Iterative AST validation and rewriting for Go regular expression semantics.
 //!
-//! Rewrites Perl character classes (`\d`, `\w`, `\s`, and their negations) and word boundaries (`\b`, `\B`) to
-//! Go's ASCII definitions while preserving Unicode case folding under `(?i)` (including inside negated classes).
+//! Rewrites Perl character classes (`\d`, `\w`, `\s`, and their negations), word boundaries (`\b`, `\B`),
+//! and captures inside zero-count repetitions to match Go's `regexp` semantics while preserving Unicode case folding
+//! under `(?i)` (including inside negated classes).
 
 use std::ops::Range;
 
 use regex_syntax::ast::{
-    Assertion, AssertionKind, Ast, ClassBracketed, ClassPerl, ClassPerlKind, ClassSet, ClassSetItem, ClassSetRange,
-    ClassSetUnion, Flag, Flags, FlagsItem, FlagsItemKind, Group, GroupKind, Literal, LiteralKind, RepetitionKind,
-    RepetitionRange, Span, SpecialLiteralKind,
+    Alternation, Assertion, AssertionKind, Ast, ClassBracketed, ClassPerl, ClassPerlKind, ClassSet, ClassSetItem,
+    ClassSetRange, ClassSetUnion, ClassUnicode, ClassUnicodeKind, Concat, Flag, Flags, FlagsItem, FlagsItemKind, Group,
+    GroupKind, Literal, LiteralKind, RepetitionKind, RepetitionRange, Span, SpecialLiteralKind,
 };
 
 use crate::Limits;
@@ -17,18 +18,21 @@ use crate::Limits;
 pub(crate) enum ValidationError {
     /// Total AST node count exceeds `Limits::ast_nodes`.
     AstNodeLimit,
-    /// A capturing group appears inside a zero-count repetition such as `(a){0}`.
-    ZeroCountCapture(Range<usize>),
+    /// Expression tree height exceeds `Limits::nesting`.
+    NestingLimit,
     /// A repetition count or nested repetition product exceeds Go's limit of 1000.
     RepeatLimit(Range<usize>),
 }
 
 /// Validates Go AST invariants and resource limits iteratively.
+///
+/// Enforces total AST node count, Go's expression tree height limit (counting non-capturing groups as zero height,
+/// matching Go's `calcHeight`), and Go's 1000 repetition count and nested repetition product limit.
 pub(crate) fn validate(ast: &Ast, limits: Limits) -> Result<(), ValidationError> {
-    let mut stack = vec![(ast, 1u64)];
+    let mut stack = vec![(ast, 1u64, 0u32)];
     let mut nodes = 0usize;
 
-    while let Some((node, mut product)) = stack.pop() {
+    while let Some((node, mut product, depth)) = stack.pop() {
         nodes += 1;
         if let Ast::ClassBracketed(class) = node {
             nodes += count_class_nodes(&class.kind);
@@ -37,18 +41,18 @@ pub(crate) fn validate(ast: &Ast, limits: Limits) -> Result<(), ValidationError>
             return Err(ValidationError::AstNodeLimit);
         }
 
+        let weight = if matches!(node, Ast::Group(group) if !group.is_capturing()) {
+            0
+        } else {
+            1
+        };
+        let next_depth = depth.saturating_add(weight);
+        if next_depth > limits.nesting {
+            return Err(ValidationError::NestingLimit);
+        }
+
         match node {
             Ast::Repetition(rep) => {
-                if matches!(
-                    rep.op.kind,
-                    RepetitionKind::Range(RepetitionRange::Exactly(0) | RepetitionRange::Bounded(0, 0))
-                ) && contains_capturing_group(&rep.ast)
-                {
-                    return Err(ValidationError::ZeroCountCapture(
-                        rep.span.start.offset..rep.span.end.offset,
-                    ));
-                }
-
                 if let RepetitionKind::Range(ref range) = rep.op.kind {
                     let count = match *range {
                         RepetitionRange::Exactly(n) | RepetitionRange::AtLeast(n) => n,
@@ -65,11 +69,11 @@ pub(crate) fn validate(ast: &Ast, limits: Limits) -> Result<(), ValidationError>
                     }
                 }
 
-                stack.push((&rep.ast, product));
+                stack.push((&rep.ast, product, next_depth));
             }
-            Ast::Group(group) => stack.push((&group.ast, product)),
-            Ast::Concat(concat) => stack.extend(concat.asts.iter().map(|child| (child, product))),
-            Ast::Alternation(alt) => stack.extend(alt.asts.iter().map(|child| (child, product))),
+            Ast::Group(group) => stack.push((&group.ast, product, next_depth)),
+            Ast::Concat(concat) => stack.extend(concat.asts.iter().map(|child| (child, product, next_depth))),
+            Ast::Alternation(alt) => stack.extend(alt.asts.iter().map(|child| (child, product, next_depth))),
             _ => {}
         }
     }
@@ -77,7 +81,7 @@ pub(crate) fn validate(ast: &Ast, limits: Limits) -> Result<(), ValidationError>
     Ok(())
 }
 
-/// Rewrites Go Perl classes and word boundaries in place iteratively.
+/// Rewrites Go Perl classes, word boundaries, and zero-count capture repetitions in place iteratively.
 pub(crate) fn normalize(ast: &mut Ast) {
     let mut stack = vec![ast];
 
@@ -97,8 +101,28 @@ pub(crate) fn normalize(ast: &mut Ast) {
             {
                 *node = ascii_word_boundary(assertion.span, assertion.kind.clone());
             }
+            Ast::Repetition(rep) => {
+                let replacement = if matches!(
+                    rep.op.kind,
+                    RepetitionKind::Range(RepetitionRange::Exactly(0) | RepetitionRange::Bounded(0, 0))
+                ) {
+                    let captures = collect_capturing_groups(&rep.ast);
+                    if captures.is_empty() {
+                        None
+                    } else {
+                        Some(zero_count_captures(rep.span, captures))
+                    }
+                } else {
+                    None
+                };
+
+                if let Some(rewritten) = replacement {
+                    *node = rewritten;
+                } else if let Ast::Repetition(rep) = node {
+                    stack.push(&mut rep.ast);
+                }
+            }
             Ast::Group(group) => stack.push(&mut group.ast),
-            Ast::Repetition(rep) => stack.push(&mut rep.ast),
             Ast::Concat(concat) => stack.extend(&mut concat.asts),
             Ast::Alternation(alt) => stack.extend(&mut alt.asts),
             _ => {}
@@ -106,23 +130,62 @@ pub(crate) fn normalize(ast: &mut Ast) {
     }
 }
 
-fn contains_capturing_group(root: &Ast) -> bool {
+/// Collects all capturing group kinds inside `root` in left-to-right pre-order.
+fn collect_capturing_groups(root: &Ast) -> Vec<GroupKind> {
+    let mut captures = Vec::new();
     let mut stack = vec![root];
+
     while let Some(node) = stack.pop() {
         match node {
             Ast::Group(group) => {
                 if group.is_capturing() {
-                    return true;
+                    captures.push(group.kind.clone());
                 }
                 stack.push(&group.ast);
             }
             Ast::Repetition(rep) => stack.push(&rep.ast),
-            Ast::Concat(concat) => stack.extend(&concat.asts),
-            Ast::Alternation(alt) => stack.extend(&alt.asts),
+            Ast::Concat(concat) => stack.extend(concat.asts.iter().rev()),
+            Ast::Alternation(alt) => stack.extend(alt.asts.iter().rev()),
             _ => {}
         }
     }
-    false
+
+    captures
+}
+
+/// Builds `(?:|\P{Any}<cap1><cap2>...)` so zero-count repetitions preserve exact capture slots that never match.
+fn zero_count_captures(span: Span, captures: Vec<GroupKind>) -> Ast {
+    let mut fail_branch = Vec::with_capacity(1 + captures.len());
+    fail_branch.push(Ast::ClassUnicode(Box::new(ClassUnicode {
+        span,
+        negated: true,
+        kind: ClassUnicodeKind::Named("Any".to_string()),
+    })));
+    for kind in captures {
+        fail_branch.push(Ast::Group(Box::new(Group {
+            span,
+            kind,
+            ast: Box::new(Ast::Empty(Box::new(span))),
+        })));
+    }
+
+    Ast::Group(Box::new(Group {
+        span,
+        kind: GroupKind::NonCapturing(Flags {
+            span,
+            items: Vec::new(),
+        }),
+        ast: Box::new(Ast::Alternation(Box::new(Alternation {
+            span,
+            asts: vec![
+                Ast::Empty(Box::new(span)),
+                Ast::Concat(Box::new(Concat {
+                    span,
+                    asts: fail_branch,
+                })),
+            ],
+        }))),
+    }))
 }
 
 enum ClassRef<'a> {

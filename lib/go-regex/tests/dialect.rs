@@ -145,6 +145,9 @@ fn rejects_rust_only_and_invalid_go_syntax() {
         r"(?<a-b>a)",
         r"(?<abc",
         r"[\b]",
+        r"\Q\E*",
+        r"(?i)*",
+        r"[\x{D900}-\x{D800}]",
     ] {
         let err = Regex::new(pattern).expect_err(&format!("must reject {pattern:?}"));
         assert_eq!(
@@ -156,29 +159,90 @@ fn rejects_rust_only_and_invalid_go_syntax() {
 }
 
 #[test]
-fn reports_unsupported_go_features_explicitly() {
-    for pattern in [
-        "(a){0}",
-        "(a){0,0}",
-        "(?:(a)){0}",
-        "(?P<1>a)",
-        "(?<1>a)",
-        "(?P<x>a)(?P<x>b)",
-        "(?<x>a)(?<x>b)",
-        r"\x{D800}",
-        r"a\Q\E+",
-        r"\Q\E*",
-        "a(?i)+",
-        "(?i)*",
-        "a+(?i)*",
-    ] {
-        let err = Regex::new(pattern).expect_err(&format!("must reject unsupported {pattern:?}"));
-        assert_eq!(
-            err.kind(),
-            ErrorKind::UnsupportedFeature,
-            "expected UnsupportedFeature for {pattern:?}, got {err}"
-        );
+fn supports_advanced_go_dialect_constructs() {
+    // Zero-count repetitions containing capturing groups preserve capture slots and never match them.
+    let re = Regex::new("(a)(b){0}(c)").unwrap();
+    assert_eq!(re.num_subexp(), 3);
+    let caps = re.captures("ac").unwrap();
+    assert_eq!(caps.get(1).map(|m| m.as_str()), Some("a"));
+    assert_eq!(caps.get(2), None);
+    assert_eq!(caps.get(3).map(|m| m.as_str()), Some("c"));
+    assert_eq!(re.replace_all("xacxacx", ".$1|$3."), "x.a|c.x.a|c.x");
+
+    let re = Regex::new("(?:(a)){0,0}").unwrap();
+    assert_eq!(re.num_subexp(), 1);
+    let caps = re.captures("").unwrap();
+    assert_eq!(caps.get(0).map(|m| (m.start(), m.end())), Some((0, 0)));
+    assert_eq!(caps.get(1), None);
+
+    // Digit-leading and duplicate capture group names match Go's SubexpNames, SubexpIndex, and ReplaceAll.
+    for pattern in ["(?P<1>a)", "(?<1>a)"] {
+        let re = Regex::new(pattern).unwrap();
+        assert_eq!(re.subexp_names(), &["", "1"]);
+        assert_eq!(re.subexp_index("1"), Some(1));
+        assert_eq!(re.replace_all("a", "[$1|${1}]"), "[a|a]");
     }
+    let re = Regex::new("a(?P<1W>x*)b").unwrap();
+    assert_eq!(re.replace_all("-ab-axxb-", "$1W"), "--xx-");
+    assert_eq!(re.replace_all("-ab-axxb-", "${1}W"), "-W-xxW-");
+
+    for pattern in ["(?P<x>hi)|(?P<x>bye)", "(?<x>hi)|(?<x>bye)"] {
+        let re = Regex::new(pattern).unwrap();
+        assert_eq!(re.subexp_names(), &["", "x", "x"]);
+        assert_eq!(re.subexp_index("x"), Some(1));
+        assert_eq!(re.replace_all("hi", "$x$x"), "hihi");
+        assert_eq!(re.replace_all("bye", "$x$x"), "byebye");
+    }
+
+    // Surrogate hex escapes and \p{Cs}/\P{Cs} compile and behave identically to Go on UTF-8 strings.
+    assert!(!Regex::new(r"\x{D800}").unwrap().is_match("a"));
+    assert!(!Regex::new(r"[\x{D800}]").unwrap().is_match("a"));
+    assert!(Regex::new(r"[^\x{D800}]").unwrap().is_match("a"));
+    assert!(Regex::new(r"[^\x{D800}-\x{DFFF}]").unwrap().is_match("\n"));
+    let re = Regex::new(r"[\x{D7FF}-\x{E000}]").unwrap();
+    assert!(re.is_match("\u{D7FF}"));
+    assert!(re.is_match("\u{E000}"));
+    assert!(!re.is_match("\u{D7FE}"));
+    assert!(!re.is_match("\u{E001}"));
+    assert!(Regex::new(r"\x{000000000061}").unwrap().is_match("a"));
+    assert!(!Regex::new(r"\p{Cs}").unwrap().is_match("a"));
+    assert!(Regex::new(r"\P{Cs}").unwrap().is_match("a"));
+
+    // Empty \Q\E and bare flag directives before quantifiers match Go's parser semantics.
+    assert_eq!(
+        Regex::new(r"a\Q\E+").unwrap().find("aaa").map(|m| m.as_str()),
+        Some("aaa")
+    );
+    assert_eq!(
+        Regex::new("a(?i)+b").unwrap().find("aaaB").map(|m| m.as_str()),
+        Some("aaaB")
+    );
+    assert_eq!(
+        Regex::new("(?i)a(?-i)+b").unwrap().find("AaAb").map(|m| m.as_str()),
+        Some("AaAb")
+    );
+    assert!(!Regex::new("(?i)a(?-i)+b").unwrap().is_match("AaAB"));
+    assert_eq!(
+        Regex::new("a(?U)+b").unwrap().find("aaab").map(|m| m.as_str()),
+        Some("aaab")
+    );
+    assert_eq!(Regex::new("a(?U)+").unwrap().find("aaa").map(|m| m.as_str()), Some("a"));
+    assert_eq!(
+        Regex::new("a(?U)+?").unwrap().find("aaa").map(|m| m.as_str()),
+        Some("aaa")
+    );
+    assert_eq!(
+        Regex::new("(?U)a(?-U)+").unwrap().find("aaa").map(|m| m.as_str()),
+        Some("aaa")
+    );
+    assert_eq!(
+        Regex::new("a+(?i)*").unwrap().find("aaa").map(|m| m.as_str()),
+        Some("aaa")
+    );
+    assert_eq!(
+        Regex::new(r"a+\Q\E*").unwrap().find("aaa").map(|m| m.as_str()),
+        Some("aaa")
+    );
 }
 
 #[test]
@@ -266,8 +330,8 @@ fn malformed_and_multibyte_errors_have_valid_original_utf8_spans() {
         ("é[中", 2..6),
         ("é[中-", 7..7),
         ("é\\Q[[\\E(", 8..9),
-        ("(a){0}\\Q\\E", 0..6),
-        ("é中(a){0}\\Q\\E", 5..11),
+        ("é|(?i)*\\Q\\E", 7..8),
+        ("é|\\Q\\E*", 7..8),
         ("é中a{1001}\\Q\\E", 6..12),
         ("é\\p{White_Space}", 2..17),
     ] {
@@ -348,5 +412,7 @@ fn validate_multiline_pattern_accepts_go_and_rejects_invalid() {
 
     assert!(validate_multiline_pattern("(").is_err());
     assert!(validate_multiline_pattern(r"(?x)a").is_err());
-    assert!(validate_multiline_pattern("(a){0}").is_err());
+    assert!(validate_multiline_pattern("(a){0}").is_ok());
+    assert!(validate_multiline_pattern("a{1001}").is_err());
+    assert!(validate_multiline_pattern(r"\Q\E*").is_err());
 }

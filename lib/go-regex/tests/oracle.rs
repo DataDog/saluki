@@ -2,7 +2,7 @@
 //!
 //! These tests use pre-recorded outputs from Go's `regexp` package and require no Go toolchain at test time.
 
-use go_regex::{ErrorKind, Regex};
+use go_regex::Regex;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -81,26 +81,14 @@ fn recorded_go_oracle_fixtures_match() {
             continue;
         }
 
-        if matches!(req.pattern.as_str(), "(a){0}" | "(?P<1>a)") {
-            let err = compiled.expect_err("known unsupported Go feature must fail explicitly");
-            assert_eq!(
-                err.kind(),
-                ErrorKind::UnsupportedFeature,
-                "{}: unexpected error for {:?}: {err}",
-                req.id,
-                req.pattern
-            );
-            continue;
-        }
-
         let regex = compiled.unwrap_or_else(|err| panic!("{}: failed to compile {:?}: {err}", req.id, req.pattern));
 
-        let actual_names: Vec<String> = regex
-            .as_regex()
-            .capture_names()
-            .map(|name| name.unwrap_or("").to_string())
-            .collect();
-        assert_eq!(actual_names, expected.names, "{}: capture names mismatch", req.id);
+        assert_eq!(
+            regex.subexp_names(),
+            expected.names.as_slice(),
+            "{}: capture names mismatch",
+            req.id
+        );
 
         let actual_results: Vec<Evaluation> = req
             .inputs
