@@ -566,8 +566,7 @@ corpus:
         let error = config
             .corpus
             .validate()
-            .err()
-            .expect("an unknown fixture should be rejected");
+            .expect_err("an unknown fixture should be rejected");
         assert!(error.to_string().contains("'pod-uuid'"), "{}", error);
     }
 

@@ -264,7 +264,7 @@ mod tests {
         };
         let payload = payload(&request, "[{fixture_id: absent, set: {container.id: c-1}}]");
 
-        let error = payload.build().err().expect("an unknown fixture should be rejected");
+        let error = payload.build().expect_err("an unknown fixture should be rejected");
         let message = error.to_string();
         assert!(message.contains("'absent'"), "{}", message);
         assert!(message.contains("present"), "{}", message);
@@ -282,10 +282,7 @@ mod tests {
             static_base64: String::new(),
             resource_attributes: Vec::new(),
         };
-        let error = empty_request
-            .build()
-            .err()
-            .expect("an empty request should be rejected");
+        let error = empty_request.build().expect_err("an empty request should be rejected");
         assert!(error.to_string().contains("no resources"), "{}", error);
     }
 }
