@@ -4837,19 +4837,17 @@ dependencies = [
 [[package]]
 name = "piecemeal"
 version = "0.1.0"
-source = "git+https://github.com/tobz/piecemeal#828e8632116ba7b323991796e6ae842fcabe6291"
-dependencies = [
- "byteorder",
-]
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0054fca5e5e51788a2d744176dd85836dcddb60bc41470fb72258ac1e068829f"
 
 [[package]]
 name = "piecemeal-build"
 version = "0.1.0"
-source = "git+https://github.com/tobz/piecemeal#828e8632116ba7b323991796e6ae842fcabe6291"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b230556fa594bbe6e08dc6688de29f4757a16c4c94e560cf2f2c7ef8fc2e09d1"
 dependencies = [
- "nom 7.1.3",
+ "nom 8.0.0",
  "piecemeal",
- "tracing",
 ]
 
 [[package]]
