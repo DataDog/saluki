@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["Bin","Bucket","DDSketch"]};
+window.SIDEBAR_ITEMS = {"mod":["non_finite"],"struct":["Bin","Bucket","DDSketch"]};
