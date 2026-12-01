@@ -1605,6 +1605,197 @@ mod tests {
         assert!(!report.message.contains("The baseline holds"), "{}", report.message);
     }
 
+    #[tokio::test]
+    async fn a_metric_that_each_side_holds_as_expected_passes() {
+        let held = tracing(spans_with_metrics(11, json!({"_top_level": 1.0, "_dd.rare": 1.5})), &[]);
+
+        // A number matches whether the case writes an integer or a float.
+        let fields = direct(
+            "spans: [{service: db, name: db.query, metrics: {_top_level: 1, _dd.rare: 1.5}}, \
+             {service: api, name: web.request}]",
+        );
+        let report = compare(&fields, &held, &held).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+    }
+
+    #[tokio::test]
+    async fn a_metric_that_a_side_holds_wrong_fails_and_shows_both_values() {
+        let held = tracing(spans_with_metrics(11, json!({"_top_level": 1.0})), &[]);
+        let wrong = tracing(spans_with_metrics(11, json!({"_top_level": 0.0})), &[]);
+        let fields = direct("spans: [{service: db, name: db.query, metrics: {_top_level: 1}}]");
+
+        // One side holds the metric wrong: only that side is named, with the value that it holds and the expected one.
+        let report = compare(&fields, &held, &wrong).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains(
+                "The baseline holds no span that meets `spans[0]` (service=db, name=db.query, metrics._top_level = \
+                 1): 1 span(s) have that service, name and resource, and 1 hold a field wrong: span 11 has \
+                 `metrics._top_level` is `0`, not `1`."
+            ),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("The comparison holds"), "{}", report.message);
+
+        // A metric that a side lacks fails, and a tag of the same key does not stand in for it.
+        let bare = tracing(spans_with_meta(11, json!({"_top_level": "1"})), &[]);
+        let report = compare(&fields, &bare, &bare).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        for side in ["baseline", "comparison"] {
+            assert!(
+                report
+                    .message
+                    .contains(&format!("The {} holds no span that meets `spans[0]`", side)),
+                "{}: {}",
+                side,
+                report.message
+            );
+        }
+        assert!(
+            report.message.contains("span 11 has `metrics._top_level` is missing"),
+            "{}",
+            report.message
+        );
+    }
+
+    #[tokio::test]
+    async fn an_absent_metric_or_tag_passes_when_missing_and_fails_when_present() {
+        let marked = tracing(spans_with_metrics(11, json!({"_top_level": 1.0})), &[]);
+        let unmarked = tracing(fixture_spans(false), &[]);
+        let fields = direct(
+            "spans: [{service: db, name: db.query, metrics: {_top_level: {absent: true}}}, \
+             {service: api, name: web.request, meta: {sql.query: {absent: true}}}]",
+        );
+
+        let report = compare(&fields, &unmarked, &unmarked).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        // The comparison holds the metric, so the entry fails and names that side and the value.
+        let report = compare(&fields, &marked, &unmarked).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains(
+                "The comparison holds no span that meets `spans[0]` (service=db, name=db.query, metrics._top_level \
+                 missing)"
+            ),
+            "{}",
+            report.message
+        );
+        assert!(
+            report
+                .message
+                .contains("span 11 has `metrics._top_level` is `1`, but must be missing"),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("The baseline holds"), "{}", report.message);
+
+        // A tag that must be missing fails when a span holds it, and its line shows the value.
+        let tagged = tracing(spans_with_meta(10, json!({"sql.query": "SELECT ?"})), &[]);
+        let report = compare(&fields, &tagged, &unmarked).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report
+                .message
+                .contains("span 10 has `meta.sql.query` is `SELECT ?`, but must be missing"),
+            "{}",
+            report.message
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunk_tag_can_be_absent_too() {
+        let tagged = tracing(spans_in_chunk(11, 1, false, json!({"_dd.p.dm": "-9"})), &[]);
+        let untagged = tracing(spans_in_chunk(11, 1, false, json!({})), &[]);
+        let fields = direct("spans: [{service: db, name: db.query, chunk_tags: {_dd.p.dm: {absent: true}}}]");
+
+        let report = compare(&fields, &untagged, &untagged).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        let report = compare(&fields, &tagged, &untagged).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report
+                .message
+                .contains("span 11 has `chunk_tags._dd.p.dm` is `-9`, but must be missing"),
+            "{}",
+            report.message
+        );
+    }
+
+    #[tokio::test]
+    async fn a_metric_expectation_holds_every_span_that_it_selects() {
+        // Three spans of the same service and name: two that hold `first`, and one that holds `second`.
+        let both = |first: Value, second: Value| {
+            let mut spans = spans_with_metrics(10, first.clone());
+            spans[2]["metrics"] = first;
+            spans.push({
+                let mut span = span_json("api", "web.request", "GET /y", 3, 30, false);
+                span["metrics"] = second;
+                span
+            });
+            tracing(spans, &[])
+        };
+        let fields = direct("spans: [{service: api, name: web.request, metrics: {_top_level: 1}}]");
+        let marked = json!({"_top_level": 1.0});
+
+        let report = compare(
+            &fields,
+            &both(marked.clone(), marked.clone()),
+            &both(marked.clone(), marked.clone()),
+        )
+        .await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        // One marked span does not excuse a span of the same service and name that lacks the mark.
+        let report = compare(&fields, &both(marked.clone(), json!({})), &both(marked.clone(), marked)).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains("span 30 has `metrics._top_level` is missing"),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("span 10 has"), "{}", report.message);
+        assert!(!report.message.contains("The baseline holds"), "{}", report.message);
+    }
+
+    #[tokio::test]
+    async fn an_entry_for_one_side_fails_once_the_other_side_meets_its_metric_too() {
+        let marked = tracing(spans_with_metrics(11, json!({"_dd.rare": 1.0})), &[]);
+        let unmarked = tracing(fixture_spans(false), &[]);
+        let fields = direct("spans: [{service: db, name: db.query, side: baseline, metrics: {_dd.rare: 1}}]");
+
+        // Only the baseline holds the mark, so the entry sets the sides apart.
+        let report = compare(&fields, &unmarked, &marked).await;
+        assert!(!report.message.contains("Drop `side`"), "{}", report.message);
+        assert!(!report.message.contains("holds no span"), "{}", report.message);
+
+        // The comparison holds the mark too, so the entry no longer needs `side`.
+        let report = compare(&fields, &marked, &marked).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains(
+                "The comparison meets `spans[0]` (service=db, name=db.query, metrics._dd.rare = 1) too, but the \
+                 entry is `side: baseline`. Drop `side`"
+            ),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("The baseline"), "{}", report.message);
+
+        // The baseline loses the mark: the entry fails for the baseline.
+        let report = compare(&fields, &unmarked, &unmarked).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report
+                .message
+                .contains("The baseline holds no span that meets `spans[0]`"),
+            "{}",
+            report.message
+        );
+    }
+
     /// The fixture spans with the chunk of the span `span_id` set to `priority`, the drop mark `dropped_trace` and
     /// `tags`.
     fn spans_in_chunk(span_id: u64, priority: i32, dropped_trace: bool, tags: Value) -> Vec<Value> {
@@ -1897,7 +2088,7 @@ mod tests {
             (
                 "{telemetry: traces, comparison: app, baseline: peer, \
                  traces: {min_stats_groups: 1, spans: [{service: api, meta: {k: {}}}]}}",
-                "a `meta` expectation needs `equals` or `not_contains`",
+                "a `meta` expectation needs `equals`, `not_contains` or `absent: true`",
             ),
             (
                 "{telemetry: traces, comparison: app, baseline: peer, \
@@ -1966,7 +2157,38 @@ mod tests {
             (
                 "{telemetry: traces, comparison: app, baseline: peer, \
                  traces: {min_stats_groups: 1, spans: [{service: api, name: x, chunk_tags: {k: {}}}]}}",
-                "a `meta` expectation needs `equals` or `not_contains`",
+                "a `meta` expectation needs `equals`, `not_contains` or `absent: true`",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x}], \
+                 absent: [{service: api, name: x, metrics: {_top_level: 1}}]}}",
+                "an `absent` span of service 'api' takes a `name` and a `resource`, but no `meta`, no chunk check",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x, metrics: {_top_level: {}}}]}}",
+                "missing field `absent`",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x, metrics: {_top_level: {absent: false}}}]}}",
+                "a `metrics` expectation that is a map must set `absent: true`",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x, metrics: {_top_level: one}}]}}",
+                "expected a number, or the map `{absent: true}`",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x, meta: {k: {absent: true, equals: v}}}]}}",
+                "a `meta` expectation with `absent` takes no `equals` and no `not_contains`",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x, meta: {k: {absent: true, not_contains: v}}}]}}",
+                "a `meta` expectation with `absent` takes no `equals` and no `not_contains`",
             ),
             (
                 "{telemetry: traces, comparison: app, baseline: peer, \

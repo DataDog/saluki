@@ -865,7 +865,21 @@ must have that `http.url`. One clean span cannot hide a second span with the pas
 and the entry, and shows which tags are missing or have a wrong value.
 
 A string in `meta` means exact equality. A map can set `equals`, `not_contains` or both. For example,
-`{not_contains: canary-7f3a}` rejects a tag that contains the fixture's secret. A missing tag fails this check too.
+`{not_contains: canary-7f3a}` rejects a tag that contains the fixture's secret. A missing tag fails this check too. To
+require that a span has no such tag, write `{absent: true}`; it takes no `equals` and no `not_contains`.
+
+An entry can also check the numeric `metrics` of a span, such as the top-level mark. A number means exact equality, and
+`{absent: true}` requires that the span has no such metric:
+
+```yaml
+spans:
+  - service: probe-tlo-a
+    name: tlo.client
+    metrics: {_top_level: {absent: true}, _dd.measured: {absent: true}}
+```
+
+As for `meta`, every span that the entry selects must meet it, and a missing metric fails the check unless it is
+`absent`.
 
 #### Check the sampling decision of a span
 

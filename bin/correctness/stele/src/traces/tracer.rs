@@ -188,6 +188,11 @@ impl Span {
         self.meta.get(meta_key).map(|s| &**s)
     }
 
+    /// Returns the value of the numeric metric of the given key, if it exists.
+    pub fn get_metrics_field(&self, metrics_key: &str) -> Option<f64> {
+        self.metrics.get(metrics_key).map(|value| value.0 .0)
+    }
+
     /// Returns the sampling priority of the trace chunk that holds this span.
     pub fn priority(&self) -> i32 {
         self.trace_chunk_metadata.priority
@@ -653,6 +658,19 @@ mod tests {
             "span_links": [], "span_events": [],
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_span_reports_its_metrics_apart_from_its_tags() {
+        let mut span = span_in_chunk(1, false, &json!({}));
+        span.metrics.insert("_top_level".into(), 1.0.into());
+        span.meta.insert("_dd.origin".into(), "rum".into());
+
+        assert_eq!(span.get_metrics_field("_top_level"), Some(1.0));
+        assert_eq!(span.get_metrics_field("_dd.measured"), None);
+        // A tag is not a metric, and a metric is not a tag.
+        assert_eq!(span.get_metrics_field("_dd.origin"), None);
+        assert_eq!(span.get_meta_field("_top_level"), None);
     }
 
     #[test]
