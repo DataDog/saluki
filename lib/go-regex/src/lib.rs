@@ -233,9 +233,12 @@ pub(crate) fn normalize_pattern(pattern: &str, limits: Limits) -> Result<String,
 
     if let Err(err) = ast::validate(&parsed_ast, limits) {
         return Err(match err {
-            ast::ValidationError::AstNodeLimit => {
-                error(ErrorKind::ResourceLimit, "AST node count exceeds limit", 0, pattern.len())
-            }
+            ast::ValidationError::AstNodeLimit => error(
+                ErrorKind::ResourceLimit,
+                "AST node count exceeds limit",
+                0,
+                pattern.len(),
+            ),
             ast::ValidationError::ZeroCountCapture(span) => {
                 let mapped = lexer::map_prepared_span(pattern, limits, span);
                 error(

@@ -65,8 +65,7 @@ fn assert_cases(rules: &[LogsProcessingRule], cases: Cases<'_>) {
 
 // The cases in the `agent_*` tests are ported from the logs processor tests of the Datadog Agent (`exclusionTests`,
 // `inclusionTests`, `exclusionInclusionTests`, and `masksTests` in `comp/logs-library/processor/processor_test.go`),
-// at DataDog/datadog-agent@e0c8d8d93be. Their inputs are ASCII, so the differences between the regular expression
-// dialects of Go and the `regex` crate don't affect them.
+// at DataDog/datadog-agent@e0c8d8d93be.
 
 #[test]
 fn agent_exclusion_cases() {
@@ -197,130 +196,173 @@ fn empty_content_and_empty_matches_behave_like_the_agent() {
 
 #[test]
 fn placeholder_expansion() {
-    // `go` is what Go's `Regexp.ReplaceAll` gives, where it differs from what the `regex` crate gives.
+    // Expected outputs match Go's `regexp.Regexp.ReplaceAll` expansion semantics.
     struct Case {
         pattern: &'static str,
         placeholder: &'static str,
         input: &'static str,
-        rust: &'static str,
-        go: Option<&'static str>,
+        expected: &'static str,
     }
     let cases = [
         Case {
             pattern: "(a)",
             placeholder: "[$01]",
             input: "a",
-            rust: "[a]",
-            go: Some("[]"),
+            expected: "[]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[${01}]",
             input: "a",
-            rust: "[a]",
-            go: Some("[]"),
+            expected: "[]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[${}]",
             input: "a",
-            rust: "[]",
-            go: Some("[${}]"),
+            expected: "[${}]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[${ 1}]",
             input: "a",
-            rust: "[]",
-            go: Some("[${ 1}]"),
+            expected: "[${ 1}]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$é]",
             input: "a",
-            rust: "[$é]",
-            go: Some("[]"),
+            expected: "[]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$$1]",
             input: "a",
-            rust: "[$1]",
-            go: None,
+            expected: "[$1]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$]",
             input: "a",
-            rust: "[$]",
-            go: None,
+            expected: "[$]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$-]",
             input: "a",
-            rust: "[$-]",
-            go: None,
+            expected: "[$-]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[${1]",
             input: "a",
-            rust: "[${1]",
-            go: None,
+            expected: "[${1]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$1x]",
             input: "a",
-            rust: "[]",
-            go: None,
+            expected: "[]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[${1}x]",
             input: "a",
-            rust: "[ax]",
-            go: None,
+            expected: "[ax]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$0|${0}]",
             input: "a",
-            rust: "[a|a]",
-            go: None,
+            expected: "[a|a]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$10]",
             input: "a",
-            rust: "[]",
-            go: None,
+            expected: "[]",
         },
         Case {
             pattern: "(a)(b)?",
             placeholder: "[$2]",
             input: "a",
-            rust: "[]",
-            go: None,
+            expected: "[]",
         },
         Case {
             pattern: "(?P<n>a)",
             placeholder: "[${n}|$n]",
             input: "a",
-            rust: "[a|a]",
-            go: None,
+            expected: "[a|a]",
         },
     ];
 
     for case in cases {
         assert_eq!(
             apply(&[mask(case.pattern, case.placeholder)], case.input).as_deref(),
-            Some(case.rust),
-            "placeholder {:?} for pattern {:?} (Go gives {:?})",
+            Some(case.expected),
+            "placeholder {:?} for pattern {:?}",
             case.placeholder,
             case.pattern,
-            case.go.unwrap_or(case.rust),
+        );
+    }
+}
+
+#[test]
+fn go_dialect_customer_categories_match_go_semantics() {
+    // 1. ASCII shorthands (\w, \d, \s, \b) with (?i) folding and \s excluding \x0b.
+    assert_cases(
+        &[mask(r"\d+", "N")],
+        &[("id=123 \u{0661}\u{0662}", Some("id=N \u{0661}\u{0662}"))],
+    );
+    assert_cases(&[mask(r"\s+", "_")], &[("a \t\x0b\u{00a0}b", Some("a_\x0b\u{00a0}b"))]);
+    assert_cases(
+        &[exclude(r"(?i)\W")],
+        &[("abc\u{212a}\u{017f}", Some("abc\u{212a}\u{017f}")), ("café", None)],
+    );
+    assert_cases(&[exclude(r"\b中")], &[("中", Some("中"))]);
+
+    // 2. Literal '[' inside character classes.
+    assert_cases(&[include(r"[[]")], &[("[tag] msg", Some("[tag] msg")), ("msg", None)]);
+    assert_cases(&[mask(r"[^[]+", "X")], &[("[abc", Some("[X"))]);
+
+    // 3. Literal '-' adjacent to \w / \d inside character classes.
+    assert_cases(&[mask(r"[\w-\.]+", "X")], &[("foo-bar.baz!", Some("X!"))]);
+    assert_cases(&[mask(r"[\d-a]+", "X")], &[("0-a b", Some("X b"))]);
+
+    // 4. Literal '{' not starting a Go counted repetition.
+    assert_cases(&[include(r"^{")], &[("{\"k\":1}", Some("{\"k\":1}")), ("plain", None)]);
+
+    // 5. \Q...\E quoting and unterminated \Q.
+    assert_cases(
+        &[mask(r"\Q[\w]{...}\E", "LIT")],
+        &[(r"prefix [\w]{...} suffix", Some("prefix LIT suffix"))],
+    );
+    assert_cases(
+        &[exclude(r"\Qend[")],
+        &[("tail end[", None), ("tail end", Some("tail end"))],
+    );
+
+    // 6. Octal escapes (\0, \033).
+    assert_cases(&[mask(r"[\0]+", "")], &[("a\0\0b", Some("ab"))]);
+    assert_cases(
+        &[mask(r"\033\[3[0-9]m", "")],
+        &[("\x1b[31mERROR\x1b[0m", Some("ERROR\x1b[0m"))],
+    );
+
+    // 7. Escaped \< and \>.
+    assert_cases(
+        &[exclude(r"\<ERROR\>")],
+        &[("level <ERROR>", None), ("level ERROR", Some("level ERROR"))],
+    );
+}
+
+#[test]
+fn rejects_rust_only_and_unsupported_go_patterns() {
+    for pattern in [r"(?x)a", r"(?<name>a)", "(a){0}", "(?P<1>a)"] {
+        let rules = vec![exclude(pattern)];
+        assert!(
+            compile_rules(&rules).is_err(),
+            "pattern {pattern:?} must fail to compile"
         );
     }
 }

@@ -1094,19 +1094,15 @@ handles natively, matching against the same content as the Agent. `exclude_trunc
 does nothing with them.
 
 Like the Agent, ADP only reads the rules when `logs_enabled` (or its deprecated spelling
-`log_enabled`) is `true`, and doesn't start when they're invalid. The rules can also be a
-string that holds a JSON array of rules, and an empty string means no rules. ADP differs in
-these ways:
+`log_enabled`) is `true`, and doesn't start when they're invalid (including invalid
+`multi_line` patterns). The rules can also be a string that holds a JSON array of rules, and
+an empty string means no rules. Patterns and placeholders follow Go's `regexp` syntax and
+expansion rules. ADP differs in these ways:
 
-- Patterns use the Rust `regex` crate rather than Go's `regexp` package. Their dialects
-  differ: for example, `\w`, `\d`, `\s`, and `\b` match Unicode characters in ADP, and only
-  ASCII characters in the Agent. A pattern that only Go accepts stops ADP from starting.
-- ADP doesn't check the patterns of `multi_line` rules, since it doesn't apply them. The Agent
-  doesn't start when one of them is invalid.
-- Placeholders follow the `regex` crate's expansion rules, which differ from Go's for
-  unusual group references: `$01` and `${01}` refer to group 1 rather than expanding to
-  nothing, `${}` and `${ 1}` expand to nothing rather than being kept as they are, and `$é` is
-  kept as it is rather than expanding to nothing.
+- Rare Go constructs that Rust's `regex` engine cannot preserve (such as captures inside
+  `(a){0}`, digit-leading group names, duplicate group names, or surrogate hex escapes) fail
+  validation at startup. Unicode property and case-folding tables follow the Rust `regex`
+  crate.
 - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
   `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
   is, so a pattern that relies on those escapes doesn't match in ADP.

@@ -20,11 +20,9 @@ pub struct Domain {
 
 impl Domain {
     /// Decodes and validates the processing rules as the Agent's `GlobalProcessingRules` does
-    /// (`comp/logs/agent/config/config.go`), and returns them in order.
+    /// (`comp/logs/agent/config/config.go`), without compiling their regular expressions.
     ///
-    /// A JSON string is decoded first. Then the rules are validated in order, as the Agent's `ValidateProcessingRules`
-    /// does (`comp/logs/agent/config/processing_rules.go`), and the error is the Agent's message for the first problem
-    /// found. The patterns aren't compiled here: the component that applies the rules compiles them.
+    /// Use [`Domain::validate_processing_rules_with`] when the caller can supply a pattern validator.
     ///
     /// # Errors
     ///
@@ -32,6 +30,28 @@ impl Domain {
     /// name, no type or an unknown type, no pattern where its type needs one, or a `remap_source` rule has no matching
     /// entries or an entry with an empty field.
     pub fn validate_processing_rules(&self) -> Result<Vec<ProcessingRule>, InvalidProcessingRules> {
+        self.validate_processing_rules_with(|_, _| Ok::<(), std::convert::Infallible>(()))
+    }
+
+    /// Decodes and validates the processing rules in order, calling `validate_pattern(pattern, is_multiline)` for each
+    /// pattern-bearing rule.
+    ///
+    /// A JSON string is decoded first. Then the rules are validated in order, as the Agent's `ValidateProcessingRules`
+    /// does (`comp/logs/agent/config/processing_rules.go`), reporting the first problem found. `validate_pattern` runs
+    /// for `exclude_at_match`, `include_at_match`, `mask_sequences`, and `multi_line` rules (with `is_multiline`
+    /// set to `true` only for `multi_line`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a JSON string isn't a JSON array of rules or has a field of the wrong type, a rule has no
+    /// name, no type or an unknown type, no pattern where its type needs one, a pattern fails `validate_pattern`, or a
+    /// `remap_source` rule has no matching entries or an entry with an empty field.
+    pub fn validate_processing_rules_with<E>(
+        &self, mut validate_pattern: impl FnMut(&str, bool) -> Result<(), E>,
+    ) -> Result<Vec<ProcessingRule>, InvalidProcessingRules>
+    where
+        E: fmt::Display,
+    {
         let decoded;
         let entries = match &self.processing_rules {
             ProcessingRules::Entries(entries) => entries,
@@ -56,7 +76,10 @@ impl Domain {
                 &decoded
             }
         };
-        entries.iter().map(ProcessingRuleEntry::validate).collect()
+        entries
+            .iter()
+            .map(|entry| entry.validate(&mut validate_pattern))
+            .collect()
     }
 }
 
@@ -127,7 +150,12 @@ impl ProcessingRuleEntry {
         })
     }
 
-    fn validate(&self) -> Result<ProcessingRule, InvalidProcessingRules> {
+    fn validate<E>(
+        &self, validate_pattern: &mut impl FnMut(&str, bool) -> Result<(), E>,
+    ) -> Result<ProcessingRule, InvalidProcessingRules>
+    where
+        E: fmt::Display,
+    {
         let invalid = |message: String| Err(InvalidProcessingRules(message));
         let Self {
             rule_type,
@@ -143,9 +171,15 @@ impl ProcessingRuleEntry {
         if matches!(
             rule_type.as_str(),
             "exclude_at_match" | "include_at_match" | "mask_sequences" | "multi_line"
-        ) && pattern.is_empty()
-        {
-            return invalid(format!("no pattern provided for processing rule: {name}"));
+        ) {
+            if pattern.is_empty() {
+                return invalid(format!("no pattern provided for processing rule: {name}"));
+            }
+            if let Err(error) = validate_pattern(&pattern, rule_type == "multi_line") {
+                return invalid(format!(
+                    "invalid pattern {pattern} for processing rule: {name}: {error}"
+                ));
+            }
         }
         Ok(match rule_type.as_str() {
             "exclude_at_match" => ProcessingRule::ExcludeAtMatch { name, pattern },
@@ -599,5 +633,66 @@ mod tests {
             processing_rules: ProcessingRules::Entries(vec![entry("mask_sequences", "unclosed", "(")]),
         };
         assert!(domain.validate_processing_rules().is_ok());
+    }
+
+    #[test]
+    fn validate_processing_rules_with_checks_patterns_in_rule_order_and_marks_multiline() {
+        let domain = Domain {
+            processing_rules: ProcessingRules::Entries(vec![
+                entry("exclude_at_match", "exclude", "^debug"),
+                entry("exclude_truncated", "truncated", ""),
+                entry("include_at_match", "include", "keep"),
+                entry("mask_sequences", "mask", "secret"),
+                ProcessingRuleEntry {
+                    matching: vec![source_match("vendor", "acme", "acme_logs")],
+                    ..entry("remap_source", "remap", "")
+                },
+                entry("multi_line", "multi", "[0-9]{4}-"),
+            ]),
+        };
+
+        let mut seen = Vec::new();
+        domain
+            .validate_processing_rules_with(|pattern, is_multiline| {
+                seen.push((pattern.to_string(), is_multiline));
+                Ok::<(), &str>(())
+            })
+            .expect("rules should validate");
+
+        assert_eq!(
+            seen,
+            vec![
+                ("^debug".to_string(), false),
+                ("keep".to_string(), false),
+                ("secret".to_string(), false),
+                ("[0-9]{4}-".to_string(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn validate_processing_rules_with_reports_first_pattern_failure_in_rule_order() {
+        let domain = Domain {
+            processing_rules: ProcessingRules::Entries(vec![
+                entry("multi_line", "bad_multi", "("),
+                entry("", "second_invalid", ""),
+            ]),
+        };
+
+        let error = domain
+            .validate_processing_rules_with(|pattern, is_multiline| {
+                if is_multiline && pattern == "(" {
+                    Err("unclosed group")
+                } else {
+                    Ok(())
+                }
+            })
+            .expect_err("invalid pattern must fail")
+            .to_string();
+
+        assert_eq!(
+            error,
+            "invalid pattern ( for processing rule: bad_multi: unclosed group"
+        );
     }
 }

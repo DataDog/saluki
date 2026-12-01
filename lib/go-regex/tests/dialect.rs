@@ -314,7 +314,10 @@ fn go_replacement_template_semantics() {
 
     // No-match returns Cow::Borrowed without allocation.
     let regex = Regex::new("secret").unwrap();
-    assert!(matches!(regex.replace_all("clean message", "***"), Cow::Borrowed("clean message")));
+    assert!(matches!(
+        regex.replace_all("clean message", "***"),
+        Cow::Borrowed("clean message")
+    ));
 }
 
 #[test]

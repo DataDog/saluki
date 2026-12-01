@@ -518,13 +518,29 @@ fn add_autoscaling_failover_metrics_pipeline_to_blueprint(
 /// The component that applies the logs processing rules.
 const LOGS_PROCESS: &str = "logs_process";
 
+/// Validates configured logs processing rules using Go regular expression rules.
+///
+/// Global `multi_line` patterns are validated with `go_regex::validate_multiline_pattern` so startup validation matches
+/// the Agent even for rules that ADP doesn't execute on check or OTLP logs.
+fn validate_logs_processing_rules(
+    logs: &logs::Domain,
+) -> Result<Vec<logs::ProcessingRule>, logs::InvalidProcessingRules> {
+    logs.validate_processing_rules_with(|pattern, is_multiline| {
+        if is_multiline {
+            go_regex::validate_multiline_pattern(pattern)
+        } else {
+            go_regex::Regex::new(pattern).map(|_| ())
+        }
+    })
+}
+
 /// Returns the component that check and OTLP logs enter the logs pipeline through.
 ///
 /// Logs go through `logs_process` only when there are processing rules that apply to them, so that they don't pay for
 /// an extra component otherwise. Invalid rules select `logs_process` too, though building the logs pipeline fails on
 /// them first.
 fn logs_pipeline_input(logs: &logs::Domain) -> &'static str {
-    match logs.validate_processing_rules() {
+    match validate_logs_processing_rules(logs) {
         Ok(rules) if logs_processing_rules(&rules).is_empty() => "dd_logs_encode",
         _ => LOGS_PROCESS,
     }
@@ -536,11 +552,8 @@ async fn add_baseline_logs_pipeline_to_blueprint(
 ) -> Result<(), GenericError> {
     // Like the Agent's logs agent, fail to start on invalid processing rules. Only the logs pipeline uses them, so the
     // other pipelines don't depend on them being valid.
-    let processing_rules = logs_processing_rules(
-        &logs
-            .validate_processing_rules()
-            .error_context("Invalid processing rules.")?,
-    );
+    let processing_rules =
+        logs_processing_rules(&validate_logs_processing_rules(logs).error_context("Invalid processing rules.")?);
 
     // Create the back half of the logs processing pipeline.
     //
@@ -1230,6 +1243,106 @@ mod tests {
     #[test]
     fn dogstatsd_capture_path_is_empty_without_a_run_path() {
         assert_eq!(super::dogstatsd_capture_path(Path::new(""), &None), PathBuf::new());
+    }
+
+    #[test]
+    fn validate_logs_processing_rules_accepts_go_dialect_patterns() {
+        let domain = logs::Domain {
+            processing_rules: logs::ProcessingRules::Entries(vec![
+                logs::ProcessingRuleEntry {
+                    rule_type: "exclude_at_match".into(),
+                    name: "cat1".into(),
+                    pattern: r"(?i)\W".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "include_at_match".into(),
+                    name: "cat2".into(),
+                    pattern: r"[[]".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "mask_sequences".into(),
+                    name: "cat3".into(),
+                    pattern: r"[\w-\.]".into(),
+                    replace_placeholder: "X".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "exclude_at_match".into(),
+                    name: "cat4".into(),
+                    pattern: r"^{".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "exclude_at_match".into(),
+                    name: "cat5".into(),
+                    pattern: r"\Q[\w]{...}\E".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "mask_sequences".into(),
+                    name: "cat6".into(),
+                    pattern: r"\033\[3[0-9]m".into(),
+                    replace_placeholder: "".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "exclude_at_match".into(),
+                    name: "cat7".into(),
+                    pattern: r"\<ERROR\>".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "multi_line".into(),
+                    name: "multiline".into(),
+                    pattern: r"\d{4}-\d{2}-\d{2}".into(),
+                    ..Default::default()
+                },
+            ]),
+        };
+
+        let rules = validate_logs_processing_rules(&domain).expect("valid Go rules should pass");
+        assert_eq!(rules.len(), 8);
+        assert_eq!(logs_pipeline_input(&domain), LOGS_PROCESS);
+    }
+
+    #[test]
+    fn validate_logs_processing_rules_rejects_invalid_patterns_including_global_multiline() {
+        let valid_multiline_only = logs::Domain {
+            processing_rules: logs::ProcessingRules::Entries(vec![logs::ProcessingRuleEntry {
+                rule_type: "multi_line".into(),
+                name: "valid_multi".into(),
+                pattern: r"[[]".into(),
+                ..Default::default()
+            }]),
+        };
+        assert!(validate_logs_processing_rules(&valid_multiline_only).is_ok());
+        assert_eq!(logs_pipeline_input(&valid_multiline_only), "dd_logs_encode");
+
+        for (rule_type, name, pattern) in [
+            ("multi_line", "bad_multi", "("),
+            ("multi_line", "rust_only_multi", r"(?x)a"),
+            ("exclude_at_match", "unsupported_zero", "(a){0}"),
+            ("mask_sequences", "rust_named_group", r"(?<n>a)"),
+        ] {
+            let domain = logs::Domain {
+                processing_rules: logs::ProcessingRules::Entries(vec![logs::ProcessingRuleEntry {
+                    rule_type: rule_type.into(),
+                    name: name.into(),
+                    pattern: pattern.into(),
+                    ..Default::default()
+                }]),
+            };
+            let error = validate_logs_processing_rules(&domain)
+                .expect_err("invalid pattern must fail")
+                .to_string();
+            assert!(
+                error.starts_with(&format!("invalid pattern {pattern} for processing rule: {name}: ")),
+                "unexpected error: {error}"
+            );
+            assert_eq!(logs_pipeline_input(&domain), LOGS_PROCESS);
+        }
     }
 
     #[tokio::test]

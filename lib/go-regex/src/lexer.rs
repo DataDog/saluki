@@ -10,8 +10,8 @@ use crate::{error, Error, ErrorKind, Limits};
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
 const POSIX_CLASSES: &[&str] = &[
-    "alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper",
-    "word", "xdigit",
+    "alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "word",
+    "xdigit",
 ];
 
 /// Tracks the preceding token to enforce Go repetition and separator rules.
@@ -155,7 +155,8 @@ impl<'a> Lexer<'a> {
     }
 
     fn emit_str(&mut self, text: &str, at: usize) -> Result<(), Error> {
-        self.sink.push_str(text, at, self.pos.max(at), self.limits.emitted_bytes)
+        self.sink
+            .push_str(text, at, self.pos.max(at), self.limits.emitted_bytes)
     }
 
     fn emit_ascii(&mut self, bytes: &[u8], at: usize) -> Result<(), Error> {
