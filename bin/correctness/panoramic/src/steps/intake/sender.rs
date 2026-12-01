@@ -67,15 +67,14 @@
 //!   timeout: 2m
 //! ```
 //!
-//! The mock intake writes a NaN or an infinite point value as the string `"NaN"`, `"Infinity"` or `"-Infinity"`, and the
-//! step decodes a whole answer into metric types, which take a number only, so one such value fails the read. With
-//! `points`, the step reads only the selected items, and the JSON value of each point, so a non-finite value in another
-//! metric cannot fail it. `points` also says which points count: the `finite` points, whose value is a number, the
-//! `non_finite` points, whose value is one of the three strings, or the points of one of them: `nan`,
-//! `positive_infinity` or `negative_infinity`. A selected item that is a sketch, or that has a value of another kind,
+//! The mock intake keeps a NaN or an infinite point value, and the step reads it back. Without `points`, a step on
+//! metrics reads finite values only: a non-finite point in any metric of the answer makes it error at once, so a case
+//! fails on a value that it did not expect. With `points`, the step reads non-finite values, and a non-finite point in a
+//! metric that it does not select cannot fail it. `points` also says which points of the selected metrics count: the
+//! `finite` points, whose value is a number, the `non_finite` points, whose value is NaN or an infinity, or the points
+//! of one of these values: `nan`, `positive_infinity` or `negative_infinity`. A selected sketch is not a scalar point and
 //! fails the read. Select the series by its full name, so that a sketch of the same metric stays out of the selection.
-//! Without `points`, the step keeps its strict read of the whole answer, and a non-finite value anywhere in it is an
-//! error. Use `points` only on an intake that is known to hold a non-finite value:
+//! Use `points` only on an intake that is known to hold a non-finite value:
 //!
 //! ```yaml
 //! - step: intake_from
@@ -143,11 +142,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::Value;
 use stele::{ClientStatisticsAggregator, IntakeRequest, LogsRequest, Metric, Span};
 use tokio::time::{sleep_until, Instant};
 
-use super::points::Points;
+use super::points::{first_non_finite, Points};
 use crate::core::case::Timeout;
 use crate::core::handle::{Handle, HandleError};
 use crate::core::probe::{POLL_INTERVAL, PROBE_TIMEOUT};
@@ -390,13 +388,22 @@ impl KeyMatch {
     }
 }
 
+/// Why a step cannot read the answer of an intake.
+#[derive(Debug)]
+enum Unreadable {
+    /// The answer does not decode as the records of the telemetry.
+    Undecodable(String),
+    /// The answer decodes, and holds a point that the step does not read.
+    Point(String),
+}
+
 /// The telemetry that the step reads, with the selection of its items.
 #[derive(Debug)]
 struct Target {
     telemetry: Telemetry,
     /// The name prefix of metrics, or the service of spans, statistics and logs, that selects the items.
     selector: String,
-    /// Which points of the selected metrics count, or `None` for the strict read of the whole answer.
+    /// Which points of the selected metrics count, or `None` to count every point and read finite values only.
     points: Option<Points>,
 }
 
@@ -511,49 +518,44 @@ impl Target {
     ///
     /// # Errors
     ///
-    /// Returns an error if the answer does not decode as the records of the telemetry.
-    fn selected(&self, body: &[u8], bounds: &[KeyBound]) -> Result<Tally, String> {
-        fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, String> {
+    /// Returns an error if the answer does not decode as the records of the telemetry. For metrics, also returns an
+    /// error if a selected metric has a point that the class of points cannot read, or, without a class, if any metric
+    /// has a point whose value is not finite.
+    fn selected(&self, body: &[u8], bounds: &[KeyBound]) -> Result<Tally, Unreadable> {
+        fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Unreadable> {
             serde_json::from_slice(body).map_err(|e| {
-                if body.is_empty() {
+                Unreadable::Undecodable(if body.is_empty() {
                     "the intake answered with an empty body (check that it serves this route)".to_string()
                 } else {
                     e.to_string()
-                }
+                })
             })
         }
 
         let selector = self.selector.as_str();
         Ok(match self.telemetry {
-            Telemetry::Metrics => match self.points {
-                Some(points) => {
-                    let requests: Vec<IntakeRequest<Vec<Value>>> = decode(body)?;
-                    let mut counted = Vec::with_capacity(requests.len());
-                    for request in &requests {
-                        counted.push((
-                            request.path(),
-                            request.headers(),
-                            points.count_in(request.items(), selector)?,
-                        ));
-                    }
-                    Tally::of(bounds, counted)
-                }
-                None => {
-                    let requests: Vec<IntakeRequest<Vec<Metric>>> = decode(body)?;
-                    Tally::of(
-                        bounds,
-                        requests.iter().map(|request| {
-                            let points = request
+            Telemetry::Metrics => {
+                let requests: Vec<IntakeRequest<Vec<Metric>>> = decode(body)?;
+                let mut counted = Vec::with_capacity(requests.len());
+                for request in &requests {
+                    let points = match self.points {
+                        Some(points) => points.count_in(request.items(), selector).map_err(Unreadable::Point)?,
+                        None => {
+                            if let Some(non_finite) = first_non_finite(request.items()) {
+                                return Err(Unreadable::Point(non_finite.to_string()));
+                            }
+                            request
                                 .items()
                                 .iter()
                                 .filter(|metric| metric.context().name().starts_with(selector))
                                 .map(|metric| metric.values().len() as u64)
-                                .sum::<u64>();
-                            (request.path(), request.headers(), points)
-                        }),
-                    )
+                                .sum::<u64>()
+                        }
+                    };
+                    counted.push((request.path(), request.headers(), points));
                 }
-            },
+                Tally::of(bounds, counted)
+            }
             Telemetry::Spans => {
                 let requests: Vec<IntakeRequest<Vec<Span>>> = decode(body)?;
                 Tally::of(
@@ -988,13 +990,22 @@ impl IntakeFrom {
             }
             let read = match fetch(limit).await {
                 Ok(body) => {
-                    let tally = self.target.selected(&body, &self.bounds).map_err(|why| {
-                        HandleError::Harness(format!(
-                            "the records that '{}' answers at {} do not decode: {}",
-                            self.on,
-                            self.target.telemetry.route(),
-                            why
-                        ))
+                    let tally = self.target.selected(&body, &self.bounds).map_err(|unreadable| {
+                        let route = self.target.telemetry.route();
+                        HandleError::Harness(match unreadable {
+                            Unreadable::Undecodable(why) => {
+                                format!(
+                                    "the records that '{}' answers at {} do not decode: {}",
+                                    self.on, route, why
+                                )
+                            }
+                            Unreadable::Point(why) => {
+                                format!(
+                                    "the step cannot read the records that '{}' answers at {}: {}",
+                                    self.on, route, why
+                                )
+                            }
+                        })
                     })?;
                     let check = self.check(&tally);
                     match check {
@@ -1267,7 +1278,7 @@ mod tests {
     use crate::core::observe::{Kept, Observation};
     use crate::core::participant::Os;
     use crate::core::reference::Values;
-    use crate::steps::intake::fixtures::{gauge, metric_json};
+    use crate::steps::intake::fixtures::{gauge, metric_json, sketch};
 
     const ADP: &str = "agent-data-plane/1.9.0";
     const AGENT: &str = "datadog-agent/7.87.0";
@@ -2116,8 +2127,12 @@ mod tests {
         assert_status(&outcome, StepStatus::Errored);
         assert_mentions(
             &outcome,
-            &["the records that 'intake' answers at /metrics/dump_requests do not decode"],
+            &[
+                "the step cannot read the records that 'intake' answers at /metrics/dump_requests",
+                "the metric 'other' has a point whose value is NaN",
+            ],
         );
+        assert_eq!(outcome.reads, 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2170,36 +2185,43 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_selected_item_that_a_class_cannot_read_errors_at_once() {
-        let sketch = json!({"mtype": "Sketch", "sketch": {"bins": [], "min": null}});
+        let unreadable = "the step cannot read the records that 'intake' answers at /metrics/dump_requests";
+        let undecodable = "the records that 'intake' answers at /metrics/dump_requests do not decode";
         let cases = [
             (
-                json!({"context": {"name": "fx.a", "tags": []}, "values": [[0, sketch]]}),
+                json!({"context": {"name": "fx.a", "tags": []}, "values": [[0, sketch(1.0)]]}),
+                unreadable,
                 "the metric 'fx.a' holds a sketch",
             ),
             (
                 json!({"context": {"name": "fx.a", "tags": []}, "values": [[0, {"mtype": "Gauge", "value": null}]]}),
-                "which is neither a number nor \"NaN\"",
+                undecodable,
+                "invalid type: null",
+            ),
+            (
+                json!({"context": {"name": "fx.a", "tags": []}, "values": [[0, {"mtype": "Gauge", "value": "nan"}]]}),
+                undecodable,
+                "invalid value: string \"nan\"",
             ),
             (
                 json!({"context": {"name": "fx.a", "tags": []}, "values": [[0, {"mtype": "Gauge"}]]}),
-                "has no `value`",
+                undecodable,
+                "missing field `value`",
             ),
-            (json!({"context": {"tags": []}, "values": []}), "has no name"),
+            (
+                json!({"context": {"tags": []}, "values": []}),
+                undecodable,
+                "missing field `name`",
+            ),
         ];
-        for (item, why) in cases {
+        for (item, how, why) in cases {
             let outcome = watch(
                 &class_step("finite", 1),
                 vec![records(vec![series_request(ADP, vec![item])])],
             )
             .await;
             assert_status(&outcome, StepStatus::Errored);
-            assert_mentions(
-                &outcome,
-                &[
-                    "the records that 'intake' answers at /metrics/dump_requests do not decode",
-                    why,
-                ],
-            );
+            assert_mentions(&outcome, &[how, why]);
             assert_eq!(outcome.reads, 1);
         }
     }

@@ -92,6 +92,14 @@ impl Metric {
     pub fn values(&self) -> &[(u64, MetricValue)] {
         &self.values
     }
+
+    /// Keeps only the values for which `keep` returns `true`, in their order.
+    pub fn retain_values<F>(&mut self, mut keep: F)
+    where
+        F: FnMut(&MetricValue) -> bool,
+    {
+        self.values.retain(|(_, value)| keep(value));
+    }
 }
 
 /// A metric value.
@@ -122,9 +130,8 @@ impl Metric {
 /// # Serialization
 ///
 /// JSON has no number for NaN or an infinity, so the value of a count, a rate or a gauge serializes as the string
-/// `"NaN"`, `"Infinity"` or `"-Infinity"` when it is not finite. Deserialization reads a number only: a value that is
-/// not finite does not decode, so a reader that decodes a whole dump cannot take it for a number. A reader that expects
-/// non-finite values reads the JSON before it decodes it. A sketch keeps its own serialization.
+/// `"NaN"`, `"Infinity"` or `"-Infinity"` when it is not finite, and deserializes back to the same value. Any other
+/// value that is not a number, such as `null`, does not deserialize. The summary of a sketch serializes the same way.
 ///
 /// [bitbanging_io]: https://bitbashing.io/comparing-floats.html
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -133,7 +140,7 @@ pub enum MetricValue {
     /// A count.
     Count {
         /// The value of the count.
-        #[serde(serialize_with = "non_finite::serialize")]
+        #[serde(with = "non_finite")]
         value: f64,
     },
 
@@ -146,14 +153,14 @@ pub enum MetricValue {
         interval: u64,
 
         /// The per-second value of the rate.
-        #[serde(serialize_with = "non_finite::serialize")]
+        #[serde(with = "non_finite")]
         value: f64,
     },
 
     /// A gauge.
     Gauge {
         /// The value of the gauge.
-        #[serde(serialize_with = "non_finite::serialize")]
+        #[serde(with = "non_finite")]
         value: f64,
     },
 
@@ -165,20 +172,18 @@ pub enum MetricValue {
 }
 
 /// The serialization of a scalar value that keeps NaN and each infinity apart.
-pub mod non_finite {
+mod non_finite {
+    use std::fmt;
+
+    use serde::de::{self, Deserializer, Visitor};
     use serde::Serializer;
 
-    /// The string that stands for NaN.
-    pub const NAN: &str = "NaN";
-
-    /// The string that stands for positive infinity.
-    pub const INFINITY: &str = "Infinity";
-
-    /// The string that stands for negative infinity.
-    pub const NEG_INFINITY: &str = "-Infinity";
+    const NAN: &str = "NaN";
+    const INFINITY: &str = "Infinity";
+    const NEG_INFINITY: &str = "-Infinity";
 
     /// Serializes a finite `value` as a number, and any other value as its string.
-    pub(crate) fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    pub(super) fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
         if value.is_nan() {
             serializer.serialize_str(NAN)
         } else if *value == f64::INFINITY {
@@ -187,6 +192,46 @@ pub mod non_finite {
             serializer.serialize_str(NEG_INFINITY)
         } else {
             serializer.serialize_f64(*value)
+        }
+    }
+
+    /// Deserializes a number, or the string of a value that is not finite. Any other value is an error.
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        deserializer.deserialize_any(NumberOrName)
+    }
+
+    struct NumberOrName;
+
+    impl Visitor<'_> for NumberOrName {
+        type Value = f64;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(
+                formatter,
+                "a number, or \"{}\", \"{}\" or \"{}\"",
+                NAN, INFINITY, NEG_INFINITY
+            )
+        }
+
+        fn visit_f64<E: de::Error>(self, value: f64) -> Result<f64, E> {
+            Ok(value)
+        }
+
+        fn visit_i64<E: de::Error>(self, value: i64) -> Result<f64, E> {
+            Ok(value as f64)
+        }
+
+        fn visit_u64<E: de::Error>(self, value: u64) -> Result<f64, E> {
+            Ok(value as f64)
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<f64, E> {
+            match value {
+                NAN => Ok(f64::NAN),
+                INFINITY => Ok(f64::INFINITY),
+                NEG_INFINITY => Ok(f64::NEG_INFINITY),
+                _ => Err(E::invalid_value(de::Unexpected::Str(value), &self)),
+            }
         }
     }
 }
@@ -933,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scalar_value_serializes_nan_and_each_infinity_as_a_string_and_decodes_only_a_number() {
+    fn a_scalar_value_round_trips_nan_and_each_infinity_as_a_string() {
         let cases = [
             (f64::NAN, serde_json::json!("NaN")),
             (f64::INFINITY, serde_json::json!("Infinity")),
@@ -949,9 +994,41 @@ mod tests {
                 let json = serde_json::to_value(&metric_value).unwrap();
                 assert_eq!(json["value"], written, "{:?}", metric_value);
 
-                let decoded = serde_json::from_value::<MetricValue>(json);
-                assert_eq!(decoded.is_ok(), value.is_finite(), "{:?}", metric_value);
+                let decoded = serde_json::from_value::<MetricValue>(json).unwrap();
+                assert_eq!(decoded, metric_value);
             }
+        }
+    }
+
+    #[test]
+    fn a_scalar_value_that_is_null_or_another_string_does_not_decode() {
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!("nan"),
+            serde_json::json!("inf"),
+        ] {
+            for mtype in ["Count", "Rate", "Gauge"] {
+                let json = serde_json::json!({"mtype": mtype, "interval": 10, "value": value});
+                assert!(
+                    serde_json::from_value::<MetricValue>(json).is_err(),
+                    "{} {}",
+                    mtype,
+                    value
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_sketch_summary_writes_a_non_finite_value_as_a_scalar_value_does() {
+        let MetricValue::Sketch { mut sketch } = sketch_value(vec![42], vec![70_000]) else {
+            unreachable!("the fixture is a sketch");
+        };
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            sketch.set_avg(value);
+            let sketch_json = serde_json::to_value(MetricValue::Sketch { sketch: sketch.clone() }).unwrap();
+            let gauge_json = serde_json::to_value(MetricValue::Gauge { value }).unwrap();
+            assert_eq!(sketch_json["sketch"]["avg"], gauge_json["value"]);
         }
     }
 

@@ -20,6 +20,13 @@ pub(crate) fn gauge(value: f64) -> Value {
     written(MetricValue::Gauge { value })
 }
 
+/// A sketch point with one observation and the average `avg`, as the mock intake writes it.
+pub(crate) fn sketch(avg: f64) -> Value {
+    json!({"mtype": "Sketch", "sketch": {
+        "bins": [{"k": 1, "n": 1}], "count": 1, "min": 1.0, "max": 1.0, "sum": 1.0, "avg": gauge(avg)["value"],
+    }})
+}
+
 /// Builds a dump entry as JSON, its values stamped in order starting at zero.
 pub(crate) fn metric_json(name: &str, tags: &[&str], values: &[Value]) -> Value {
     json!({

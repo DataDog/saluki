@@ -4,15 +4,15 @@
 //! normalizes what the intake's `dump` holds per metric context and type, so a value split across flushes is compared
 //! as its total. The step passes once one metric context meets every criterion by itself; contexts are never combined.
 //!
-//! The step decodes the whole `dump` of the intake. The mock intake writes a NaN or an infinite point value as the
-//! string `"NaN"`, `"Infinity"` or `"-Infinity"`, and a whole dump decodes every value as a number, so a non-finite
-//! point in any metric of the intake is an error. A dump that does not decode makes the step error at once, because a
-//! later dump holds the same data. A dump that does not arrive does not: the step tries again until `timeout`.
+//! The step decodes the whole `dump` of the intake. The mock intake keeps a NaN or an infinite point value, and the step
+//! reads it back, but without `points` the step reads finite values only: a non-finite point in any metric of the
+//! intake makes it error at once, so a case fails on a value that it did not expect. A dump that does not decode makes
+//! the step error at once too. A later dump holds the same data in both cases. A dump that does not arrive does not: the
+//! step tries again until `timeout`.
 //!
 //! To check the finite points of a metric on an intake that holds non-finite points, set `points: finite`. The step then
-//! decodes only the metrics that have the name of the criterion, so a metric with another name cannot fail it. It leaves
-//! the non-finite points of the selected metrics out before it normalizes them. A selected metric that is a sketch, or
-//! that has a point value of another kind, is still an error:
+//! selects the metrics that have the name of the criterion and leaves out their non-finite points before it normalizes
+//! them. A non-finite point of a metric with another name does not fail it:
 //!
 //! ```yaml
 //! - step: intake_has_metric
@@ -24,12 +24,15 @@
 //!   timeout: 2m
 //! ```
 //!
+//! A sketch is not a scalar point, so a NaN or an infinity in its summary never makes the step error, with or without
+//! `points`.
+//!
 //! The options of the step:
 //!
 //! - `on`: the intake participant.
 //! - `name`, `metric_type`, `value`, `tags` and `tags_match`: the criteria. Only `name` is required.
-//! - `points`: only `finite`. Reads only the metrics that have the name of the criterion, and leaves out the points
-//!   whose value is not finite. A selected sketch is an error with it.
+//! - `points`: only `finite`. Leaves out the points of the selected metrics whose value is not finite, and lets other
+//!   metrics have such points.
 //! - `timeout`: how long to wait for a metric that meets the criteria.
 
 use std::collections::BTreeSet;
@@ -42,7 +45,7 @@ use serde_json::{json, Value};
 use tokio::time::{sleep_until, Instant};
 
 use super::intake::metrics::{get_formatted_metric_value, MetricType, NormalizationFailure, NormalizedMetrics};
-use super::intake::points::{select_by_name, Points, Selected};
+use super::intake::points::{first_non_finite, Points, Selected};
 use super::intake::{CollectedData, MetricCriteria, TagMatch};
 use super::stopped;
 use crate::core::case::Timeout;
@@ -68,8 +71,8 @@ impl StepFactory for IntakeHasMetricFactory {
         let fields: Fields = fields.decode()?;
         if let Some(points) = fields.points.filter(|points| *points != Points::Finite) {
             return Err(format!(
-                "'points: {}' is not an option here: a value criterion never meets a point that is not finite, so the only \
-                 option is 'points: finite'",
+                "'points: {}' is not an option here: the step checks the finite points of a metric, so the only option is \
+                 'points: finite'. Count the points of another class with 'intake_from'",
                 points.name()
             ));
         }
@@ -112,8 +115,8 @@ struct Fields {
 struct IntakeHasMetric {
     on: String,
     criteria: MetricCriteria,
-    /// Whether to read only the selected metrics, and leave out the points whose value is NaN or an infinity. Without it,
-    /// the step decodes the whole dump.
+    /// Whether to leave out the points of the selected metrics whose value is NaN or an infinity. Without it, a point
+    /// with such a value in any metric of the dump is an error.
     finite_only: bool,
     timeout: Timeout,
 }
@@ -152,9 +155,7 @@ impl Step for IntakeHasMetric {
                 let limit = PROBE_TIMEOUT.min(cx.deadline.saturating_duration_since(Instant::now()));
                 match handle.op(DUMP, json!(["metrics"]), limit).await {
                     Ok(dump) => {
-                        let selected = self.select(dump).map_err(|e| {
-                            HandleError::Harness(format!("the dump of '{}' does not decode: {}", self.on, e))
-                        })?;
+                        let selected = self.select(dump)?;
                         let (metrics, failures) = NormalizedMetrics::from_stele_metrics(&selected.metrics);
                         if self.criteria.is_met_by(&metrics) {
                             let message =
@@ -213,18 +214,28 @@ impl Step for IntakeHasMetric {
 }
 
 impl IntakeHasMetric {
-    /// Selects the metrics that have the name of the criterion from `dump`.
+    /// Selects the metrics that have the name of the criterion from `dump`. With `points: finite`, leaves out their
+    /// points whose value is not finite.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dump does not decode. A later dump holds the same data, so the error does not clear.
-    fn select(&self, dump: Value) -> Result<Selected, String> {
-        let name = self.criteria.name();
-        if self.finite_only {
-            return select_by_name(&dump, name);
-        }
-        let collected: CollectedData = serde_json::from_value(dump).map_err(|e| e.to_string())?;
-        Ok(Selected::from_decoded(collected.metrics, name))
+    /// Returns an error if the dump does not decode, or, without `points`, if any metric of it has a point whose value
+    /// is not finite. A later dump holds the same data, so the error does not clear.
+    fn select(&self, dump: Value) -> Result<Selected, HandleError> {
+        let collected: CollectedData = serde_json::from_value(dump)
+            .map_err(|e| HandleError::Harness(format!("the dump of '{}' does not decode: {}", self.on, e)))?;
+        let selected = if self.finite_only {
+            Selected::by_name(collected.metrics, self.criteria.name()).finite()
+        } else {
+            if let Some(non_finite) = first_non_finite(&collected.metrics) {
+                return Err(HandleError::Harness(format!(
+                    "the step cannot read the dump of '{}': {}",
+                    self.on, non_finite
+                )));
+            }
+            Selected::by_name(collected.metrics, self.criteria.name())
+        };
+        Ok(selected)
     }
 
     /// Lists, into `out`, the contexts with the expected name and why each fails, or else the other names observed.
@@ -294,7 +305,7 @@ mod tests {
 
     use super::super::scripted::{observation, run, Scripted, DUMP_FILE};
     use super::*;
-    use crate::steps::intake::fixtures::{count, gauge};
+    use crate::steps::intake::fixtures::{count, gauge, sketch};
 
     const FIELDS: &str = "{on: app, name: app.count, metric_type: count, value: 3, timeout: 2s}";
 
@@ -366,7 +377,9 @@ mod tests {
 
         assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
         assert!(
-            report.message.contains("the dump of 'app' does not decode"),
+            report.message.contains(
+                "the step cannot read the dump of 'app': the metric 'app.gauge' has a point whose value is NaN"
+            ),
             "{}",
             report.message
         );
@@ -405,23 +418,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn finite_points_errors_at_once_on_a_selected_sketch_or_a_value_that_is_not_a_number() {
-        let sketch = json!({"mtype": "Sketch", "sketch": {"bins": [], "min": null}});
-        let cases = [
-            (json!([[1, sketch]]), "the metric 'app.count' holds a sketch"),
-            (
-                json!([[1, {"mtype": "Count", "value": null}]]),
-                "which is neither a number nor \"NaN\"",
-            ),
-        ];
-        for (values, why) in cases {
-            let dump = dump_of(json!([{"context": {"name": "app.count", "tags": []}, "values": values}]));
+    async fn a_value_that_is_neither_a_number_nor_a_non_finite_value_errors_at_once_with_finite_points() {
+        for value in [json!(null), json!("nan")] {
+            let dump = dump_of(json!([{
+                "context": {"name": "app.count", "tags": []},
+                "values": [[1, {"mtype": "Count", "value": value}]],
+            }]));
             let fields = "{on: app, name: app.count, points: finite, timeout: 2s}";
             let (report, elapsed) = timed(fields, &dump).await;
 
             assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
-            assert!(report.message.contains(why), "'{}' is not in: {}", why, report.message);
+            assert!(
+                report.message.contains("the dump of 'app' does not decode"),
+                "{}",
+                report.message
+            );
             assert!(elapsed < POLL_INTERVAL, "{:?}", elapsed);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sketch_with_a_non_finite_summary_is_not_a_non_finite_point() {
+        let dump = dump_of(json!([
+            {"context": {"name": "app.count", "tags": []}, "values": [[1, count(3.0)]]},
+            {"context": {"name": "app.sketch", "tags": []}, "values": [[1, sketch(f64::NAN)]]},
+        ]));
+        for fields in [FIELDS, "{on: app, name: app.sketch, points: finite, timeout: 2s}"] {
+            let report = run(&IntakeHasMetricFactory, fields, &dump, &observation()).await;
+            assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
         }
     }
 
