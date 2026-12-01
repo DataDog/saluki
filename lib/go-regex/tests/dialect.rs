@@ -134,6 +134,7 @@ fn rejects_rust_only_and_invalid_go_syntax() {
         r"a{1001}",
         r"(?:a{100}){100}",
         r"(?:(?:a{50}){50}){0}",
+        r"(?:(?:a{50}){0,}){50}",
         r"[[:foo:]]",
         r"\p{White_Space}",
         r"[a-\w]",
