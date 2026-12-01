@@ -119,7 +119,8 @@ impl Expected {
     /// Checks the logs of one dump.
     fn check<'a>(&self, logs: impl Iterator<Item = &'a Log>) -> Outcome {
         let mut picked = 0;
-        let mut failures = Vec::new();
+        let mut failed = 0;
+        let mut failures = BTreeMap::new();
         let mut seen = BTreeSet::new();
         let first_key = self.select.keys().next().map(String::as_str).unwrap_or_default();
         for log in logs {
@@ -133,13 +134,18 @@ impl Expected {
             picked += 1;
             let mismatches = self.mismatches(log, &view);
             if !mismatches.is_empty() {
-                failures.push(mismatches.join(", "));
+                failed += 1;
+                *failures.entry(mismatches.join(", ")).or_insert(0) += 1;
             }
         }
         match (picked, failures.is_empty()) {
             (0, _) => Outcome::NonePicked { seen },
             (picked, true) => Outcome::Met { picked },
-            (picked, false) => Outcome::Unmet { picked, failures },
+            (picked, false) => Outcome::Unmet {
+                picked,
+                failed,
+                failures,
+            },
         }
     }
 }
@@ -152,8 +158,13 @@ enum Outcome {
     /// Every one of `picked` logs holds what the step expects.
     Met { picked: usize },
 
-    /// Of `picked` logs, the ones in `failures` miss what the step expects, each described.
-    Unmet { picked: usize, failures: Vec<String> },
+    /// Of `picked` logs, `failed` miss what the step expects. `failures` holds each distinct description of what a
+    /// log misses, with the number of logs that it describes.
+    Unmet {
+        picked: usize,
+        failed: usize,
+        failures: BTreeMap<String, usize>,
+    },
 }
 
 /// Writes a field value as the step compares it: a string as itself, and any other value as JSON.
@@ -285,15 +296,18 @@ fn describe(expected: &Expected, outcome: Outcome, out: &mut String) {
                 listed.join(", ")
             );
         }
-        Outcome::Unmet { picked, failures } => {
+        Outcome::Unmet {
+            picked,
+            failed,
+            failures,
+        } => {
             let _ = write!(
                 out,
                 "\n{} of {} picked log(s) miss what the step expects:",
-                failures.len(),
-                picked
+                failed, picked
             );
-            for failure in failures.iter().take(MAX_LISTED) {
-                let _ = write!(out, "\n  - {}", failure);
+            for (failure, logs) in failures.iter().take(MAX_LISTED) {
+                let _ = write!(out, "\n  - {} log(s): {}", logs, failure);
             }
             if failures.len() > MAX_LISTED {
                 let _ = write!(out, "\n  (+{} more)", failures.len() - MAX_LISTED);
@@ -347,17 +361,18 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn fails_when_one_picked_log_misses_a_field_or_tag() {
         let payload = format!(
-            "[{}, {}]",
+            "[{}, {}, {}]",
             log("pod", "abc", "kube_namespace:ns"),
+            log("pod", "", "env:prod"),
             log("pod", "", "env:prod")
         );
 
         let report = run(&IntakeHasLogFactory, FIELDS, &holds(&payload), &observation()).await;
 
         assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
-        assert!(report.message.contains("1 of 2 picked log(s)"), "{}", report.message);
+        assert!(report.message.contains("2 of 3 picked log(s)"), "{}", report.message);
         assert!(
-            report.message.contains("`container.id` is ``, not `abc`"),
+            report.message.contains("- 2 log(s): `container.id` is ``, not `abc`"),
             "{}",
             report.message
         );
