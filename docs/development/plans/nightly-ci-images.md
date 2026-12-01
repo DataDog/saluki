@@ -40,10 +40,13 @@ Line references are against `2287fe00acf`.
 
 ## Decisions
 
-1. **build-ci stays on the Datadog Agent build image.** The pin stays as it is. The Agent image supplies the
+1. **build-ci keeps the toolchains of the Datadog Agent build image, but not its base.** The Agent image supplies the
    crosstool-NG toolchains that set the glibc floor, and Go. Its host binaries need glibc 2.38, so the base must be
-   24.04 or later. A schedule rebuilds build-ci every night, and build-ci takes over every install that its jobs do
-   today.
+   24.04 or later. The Agent image is about 3 GB, and almost all of build-ci, while what build-ci adds is small. Every
+   ADP image build pulls build-ci into an empty Docker daemon, about 105 seconds each time (#3338). So build-ci builds
+   on the mirror `ubuntu:24.04`, and copies only the toolchain of its architecture, Go, Vault, the AWS CLI, and
+   `datadog-ci` from the pinned Agent image. A schedule rebuilds build-ci every night, and build-ci takes over every
+   install that its jobs do today. Every ADP image build uses it, including the SMP builds, so `smp-build` goes away.
 2. **A new `base` image definition supplies the job images that drive Docker.** It lives in
    `ci/images/definitions/base/` and builds the image `saluki/base-ci`, the same `<dir>` to `<dir>-ci` naming as the
    other images. Its parent is `registry.ddbuild.io/docker:29.4.0-noble`: GBI 24.04, the Docker CLI 29.4, the Datadog
@@ -52,7 +55,7 @@ Line references are against `2287fe00acf`.
 3. **A new nightly `adp-app-base` image supplies the public ADP image's base.** It is the mirror `ubuntu:24.04` plus
    `ca-certificates`. Its layers, labels, and environment stay the same as the mirror's. The internal (GBI) ADP images
    are built in `ddoghq/images`, so they are out of scope.
-4. **The image count follows the isolation needs.** build-ci and the slim build image stay on the Agent toolchain. The
+4. **The image count follows the isolation needs.** build-ci has the Agent toolchain, and every Rust build uses it. The
    job images share `base-ci`. The shipped base stays plain Ubuntu. The image that runs the generate and promote jobs
    stays an image we don't build, so a broken `base-ci` can't block its own rebuild.
 5. **Out of scope** (see [Follow-ups](#follow-ups)):
@@ -67,12 +70,11 @@ their parents by tag.
 
 | Image | Parent | Arches | Contents |
 |---|---|---|---|
-| `build-ci` | Agent build image | amd64, arm64 | Today's contents, plus the pinned `RUST_NIGHTLY_VERSION` (rustfmt, miri, rust-src, and a sysroot from `cargo miri setup`), the pinned `RUST_AIX_NIGHTLY_VERSION` (rust-src, rustfmt), a pinned `cargo-fuzz`, `dd-sts`, and `requests`. A new step, `make toolchain-preinstall`, runs after `install-rust.sh`. It replaces the unpinned `nightly` and the `rm -rf …/nightly-*/lib` that strips it. Image layers keep file times only to the second, and `cargo miri setup` rebuilds the sysroot when a file time in `rust-src` changes. So the step installs the toolchains first (`ensure-rust-miri-toolchain` installs the Miri components without the sysroot), sets those times to a whole second, and then runs `make toolchain-preinstall`, which builds the sysroot once. `install-dd-sts.sh` installs `dd-sts` into `/usr/local/bin`. `install-docker-cli.sh` reads the Ubuntu release from `/etc/os-release` instead of the jammy value it hard-codes today. |
-| `build-slim-ci` (today `smp-build`) | mirror `ubuntu:24.04`, plus copies from `build-ci` | amd64 | The same contents as today. The schedule builds it every night and pushes it to `registry.ddbuild.io`, instead of SMP jobs building it on demand in the SMP ECR. It stays off GBI, so that it stays small and matches build-ci (no locale variables). The generate job pins the mirror by digest, with the same `before_script` lines as `adp-app-base`. |
+| `build-ci` | mirror `ubuntu:24.04`, plus copies from the Agent build image | amd64, arm64 | The jobs' tools as today, plus the pinned `RUST_NIGHTLY_VERSION` (rustfmt, miri, rust-src, and a sysroot from `cargo miri setup`), the pinned `RUST_AIX_NIGHTLY_VERSION` (rust-src, rustfmt), a pinned `cargo-fuzz`, `dd-sts`, and `requests`. From the Agent build image, pinned by tag as `AGENT_BUILD_IMAGE`: `/opt/toolchains/<arch>` for its own architecture, `/usr/local/go`, Vault, the AWS CLI, and `datadog-ci`. The C build tools come from apt. `install-protoc.sh` also installs the well-known types of its release under `/usr/include/google`, which the Agent image supplied before. The image sets `PKG_CONFIG_LIBDIR` empty, as the Agent image does, and `XDG_CACHE_HOME`, for the Miri sysroot. It drops `entrypoint.sh`, which only loaded the Agent image's conda `.bashrc`. A new step, `make toolchain-preinstall`, runs after `install-rust.sh`. Image layers keep file times only to the second, and `cargo miri setup` rebuilds the sysroot when a file time in `rust-src` changes. So the step installs the toolchains first (`ensure-rust-miri-toolchain` installs the Miri components without the sysroot), sets those times to a whole second, and then runs `make toolchain-preinstall`, which builds the sysroot once. `install-dd-sts.sh` installs `dd-sts` into `/usr/local/bin`. `install-docker-cli.sh` reads the Ubuntu release from `/etc/os-release` instead of the jammy value it hard-codes today. The generate job pins the mirror by digest, with the same `before_script` lines as `adp-app-base`. |
 | `base-ci` (new) | `docker:29.4.0-noble` | amd64, arm64 | Adds AWS CLI v2 at the version that `install-awscli.sh` pins, from the versioned download URL. general-ci and smp-ci installed whatever was latest. Sets `USER 0`. It sets no environment of its own. Its children set their environment with `ENV` only, because the Kubernetes executor ignores `ENTRYPOINT`. |
 | `general-ci` | `base-ci` | amd64, arm64 | Nothing of its own: the `Dockerfile` is only `FROM ${BASE_IMAGE}`. Its jobs use the Docker CLI, `buildx`, `crane`, `ddsign`, the AWS CLI, `jq`, `tar`, and `sha256sum`, and `base-ci` has all of them. It drops the NodeSource repository, `nodejs`, `datadog-ci@3.0.1`, `binutils`, the AWS CLI install, and `entrypoint.sh`, which only sources the stock `/root/.bashrc`. |
 | `smp-ci` | `base-ci` | amd64 | Installs `rustup`, and then runs `rustup show active-toolchain` next to a bind mount of `rust-toolchain.toml`, so `rustup` installs the channel with `clippy` and `rustfmt` from that one file. Before, the image installed the channel with the minimal profile and without those components, so `cargo metadata` downloaded them at job time. It also has `binutils`, `python3`, `bloaty`, and `pr-commenter`. Git and `jq` come from `base-ci`. It drops the `buildcache` stage, `bc`, `lsb-release`, `bzip2`, the AWS CLI install, `entrypoint.sh`, and `dd-package-dev`, because no job uses them. `dd-package-dev` holds only `dd-build-package` and `fakeroot`. |
-| `buildcache-ci` | builder on `base-ci`, final stage `FROM scratch` | amd64, arm64 | `/buildcache`, built as before, but on Ubuntu 24.04. It now needs glibc 2.39. Its consumers are the ADP image builds on build-ci and the SMP builds on build-slim-ci, and both have glibc 2.39. |
+| `buildcache-ci` | builder on `base-ci`, final stage `FROM scratch` | amd64, arm64 | `/buildcache`, built as before, but on Ubuntu 24.04. It now needs glibc 2.39. Its consumers are the ADP image builds on build-ci, which has glibc 2.39. |
 | `adp-app-base` (new) | mirror `ubuntu:24.04` | amd64, arm64 | Runs `run-stage.sh agent-data-plane app`, so it reuses `00-install-ca-certs.sh`. The generate job pins `PUBLIC_BASE_IMAGE` by digest. The build pushes gzip layers with OCI media types, like the mirror and the public image, with no forced compression, no `--label`, and no `ENV`. The local default is `ubuntu:24.04`. |
 
 ## Image pipeline
@@ -90,7 +92,7 @@ their parents by tag.
 2. **Generate.** The template stays, with these changes:
    - It adds `retry: 2`.
    - The template sets defaults for `PLATFORMS`, `OUTPUT_OPTS`, `LABEL_ARGS`, and `BUILD_ARGS`, and an image job
-     overrides them. So smp-ci and build-slim-ci can build only amd64, and adp-app-base can push gzip layers with no
+     overrides them. So smp-ci can build only amd64, and adp-app-base can push gzip layers with no
      labels.
    - Every image gets `RUST_VERSION` from `rust-toolchain.toml`.
    - It drops `allow_failure`, so that a failure makes the pipeline red.
@@ -112,8 +114,13 @@ their parents by tag.
      - `make check-fmt` passes.
      - `cargo miri setup` doesn't rebuild the sysroot.
      - The tool versions are correct: protoc, vale, kind, docker, datadog-ci, dd-sts, vault, and aws.
-     - The `requirements.txt` pins are installed in `/usr/bin/python3` and import. The job logs `command -v python3`.
-     - A test crate built with `targets/<triple>.sh` passes `20-check-glibc-floor.sh`.
+     - The `requirements.txt` pins are installed in `/usr/bin/python3` and import, and `python3` on PATH is
+       `/usr/bin/python3`.
+     - A test crate without dependencies, built offline with `targets/<triple>.sh`, passes `20-check-glibc-floor.sh`.
+       That script takes the binary as an optional argument, and fails when the binary is missing.
+     - The parts of a build that the Agent image supplied before: the crosstool-NG GCC under `/opt/toolchains/<arch>`,
+       the host `cc`, CMake, Perl, Go, the pinned `protoc`, which compiles a file that imports a well-known type from
+       `/usr/include/google`, and a `PKG_CONFIG_LIBDIR` that is set and empty.
    - base-ci, in the candidate on amd64 and arm64, without a Docker daemon: the job runs as root; the Docker CLI;
      `docker buildx version` contains `-dd`; `crane`, `ddsign`, and `dd-package`; `aws --version` shows the pin of
      `install-awscli.sh`; `jq`, Git, `curl`, and `unzip`. These checks are `base_ci_checks` in `verify-lib.sh`, and the
@@ -133,15 +140,8 @@ their parents by tag.
      For amd64 and arm64, the candidate's layers start with all of the mirror's layers in order, and every layer is
      gzip. `Labels`, `Env`, `User`, `Entrypoint`, `Cmd`, and `WorkingDir` are the same as the mirror's, where an empty
      value and a missing value count as the same. The promote job needs both verify jobs.
-   - build-slim-ci, in the candidate on amd64: `rustc` and `cargo` of the `rust-toolchain.toml` channel, offline; the
-     crosstool-NG GCC under `/opt/toolchains/x86_64`; the host `cc`; CMake, Perl, and make; the pinned `protoc`, which
-     compiles a file that imports a well-known type from `/usr/include/google`; and a `PKG_CONFIG_LIBDIR` that is set
-     and empty. A test crate without dependencies, built offline with `targets/x86_64-unknown-linux-gnu.sh`, passes
-     `20-check-glibc-floor.sh`. That script takes the binary as an optional argument, and fails when the binary is
-     missing.
 4. **Children build on the parent that passed.** `general-ci`, `smp-ci`, and `buildcache-ci` are children of
-   `base-ci`, with `PARENT_ARG` `BASE_IMAGE`. `build-slim-ci` is a child of `build-ci`. PR 2 adds this step, with
-   `build-slim-ci`, the first child. PR 3 adds the children of `base-ci`.
+   `base-ci`, with `PARENT_ARG` `BASE_IMAGE`. PR 3 adds this step, with them.
    - A child's generate job extends `.generate-child-ci-image-definition`, which has `when: always`, and a
      `.<parent>-parent-variables` template (`PARENT_NAME`, `PARENT_KEY`, and `PARENT_ARCHES`). It sets `PARENT_ARG`
      and `needs: [{job: verify-<parent>-image, artifacts: true}]`.
@@ -166,7 +166,7 @@ their parents by tag.
    - The check fails on images that are more than 72 hours old. So the image schedule must run every night from
      the day that PR 1 merges.
    - Each pull request that adds an image to the image pipeline adds its name to `CI_IMAGES_TO_CHECK`:
-     `adp-app-base` and `build-slim-ci` in PR 2, and `base-ci` in PR 3. The check fails until the new image has a
+     `adp-app-base` in PR 2, and `base-ci` in PR 3. The check fails until the new image has a
      `:latest`, so run an image pipeline on `main` after each of these pull requests merges.
    - PR 2 adds a second job from the same template, `check-adp-app-base-freshness`. It checks `adp-app-base` in tag
      pipelines, with `allow_failure`, because a release ships the CA certificates of `adp-app-base:latest`.
@@ -192,10 +192,10 @@ pipeline on `main` passes:
 | check-fmt, generate-api-docs, the miri jobs, check-aix-cross | `ensure-rust-nightly`, `ensure-rust-aix-nightly`, and `ensure-rust-miri` (`Makefile:789-812`) skip `rustup toolchain install` when the toolchain and all of its components are already installed. `rustup toolchain install` downloads the channel manifest even for an installed toolchain. The checks use `rustup toolchain list` and `rustup component list --installed`, because `--no-update` needs rustup 1.29. `ensure-rust-miri` adds `rust-src` explicitly, through a new `ensure-rust-miri-toolchain` target that installs the Miri components without building the sysroot. A new target, `toolchain-preinstall`, depends on all three. build-ci runs it with the Makefile bind mount that `cargo-preinstall` uses. |
 | fuzz:infra (`.gitlab/fuzz.yml:14-21`) | Delete `before_script` and the hard-coded `RUST_NIGHTLY_VERSION`. Add `export CARGO_TOOL_VERSION_cargo-fuzz ?= <version>`, which the Renovate regex already matches, and add `cargo-fuzz` to `cargo-preinstall`. The job runs a new target, `make fuzz-infra`. It depends on `ensure-rust-nightly` and `cargo-install-cargo-fuzz`, and runs `fuzz_infra.py` with `$(PYTHON)` and `--cfg tokio_unstable` added to `RUSTFLAGS`. `fuzz_infra.py` drops its copy of the nightly pin and fails when `RUST_NIGHTLY_VERSION` isn't set, so the `Makefile` is the one source. Add a pinned `requests` to `requirements.txt`. Change `fuzz_infra.py` from `toml` to `tomllib`, which needs `open(…, "rb")`. Delete `install-vault.sh`, because build-ci already has `/usr/bin/vault` 1.17.2, and `fuzz_infra.py` only runs `vault read`. |
 | Linux test-result uploads (`ci/tooling/upload-test-results.sh:76-83`) | Use `dd-sts` from the image when it is there. Otherwise run `ci/images/scripts/install-dd-sts.sh`, which holds the one pinned version and checksum, as macOS still does. This also works with the image of today. |
-| `build-correctness-tools-image` (`.gitlab/e2e.yml:1-20`) | Add `ARG BUILD_BASE=build-clean`. `build-clean` is today's stage and stays the local default. `build-prepped` is `FROM ${BUILD_IMAGE}`, with `/root/.cargo/bin` first in `PATH`. The builder is `FROM ${BUILD_BASE} AS builder`, the same pattern as `Dockerfile.agent-data-plane:28-39`. Delete the unused `ARG RUST_VERSION`. CI passes `BUILD_IMAGE=${SALUKI_BUILD_SLIM_CI_IMAGE}` and `BUILD_BASE=build-prepped`. `datadog-intake` and `millstone` need `protoc` with the well-known types (`datadog-protos`) and the host `cc` (`zstd-sys`, with its bundled sources), and no system library, so `build-slim-ci` has what they need. |
-| SMP baseline and comparison builds (`.gitlab/benchmark.yml:58-89`) | Delete `.resolve-smp-build-image` and `SMP_BUILD_BASE_IMAGE`. A small job, `resolve-build-slim-ci-image`, runs `crane digest` on `DOCKER_BUILD_IMAGE` and writes `SMP_BUILD_IMAGE=<build-slim-ci>@<digest>` to a dotenv report. It takes the repository and the digest from `SALUKI_BUILD_SLIM_CI_IMAGE`, so that an override pipeline can test a candidate. Both build jobs need it with its artifacts, so baseline and comparison use the same image. The three jobs get their rules from one template, `.smp-adp-image-build-rules`, because a job can't need a job that isn't in the pipeline. |
+| `build-correctness-tools-image` (`.gitlab/e2e.yml:1-20`) | Add `ARG BUILD_BASE=build-clean`. `build-clean` is today's stage and stays the local default. `build-prepped` is `FROM ${BUILD_IMAGE}`, with `/root/.cargo/bin` first in `PATH`. The builder is `FROM ${BUILD_BASE} AS builder`, the same pattern as `Dockerfile.agent-data-plane:28-39`. Delete the unused `ARG RUST_VERSION`. CI passes `BUILD_IMAGE=${ADP_BUILD_IMAGE}` and `BUILD_BASE=build-prepped`. `datadog-intake` and `millstone` need `protoc` with the well-known types (`datadog-protos`) and the host `cc` (`zstd-sys`, with its bundled sources), and no system library, so `build-ci` has what they need. |
+| SMP baseline and comparison builds (`.gitlab/benchmark.yml`) | Delete `.resolve-smp-build-image` and `SMP_BUILD_BASE_IMAGE`, and the `smp-build` definition. `.smp-adp-image-build` sets `SMP_BUILD_IMAGE` to `${ADP_BUILD_IMAGE}`, the same build image as the shipped builds. `ci/tooling/build-smp-images.sh` pins it by digest and keys its reuse of SMP images on that digest, so the first SMP build after each nightly promotion builds again. That happened with `smp-build` too, because its hash covered the build-ci digest. |
 | Public `build-adp-image-*` (`.gitlab/build.yml:95-122`) | Set `ADP_PUBLIC_BASE_IMAGE`, their `APP_IMAGE`, to `${SALUKI_ADP_APP_BASE_IMAGE}` in `.gitlab-ci.yml`. A new variable, `APP_IMAGE_BASE_NAME`, sets the `org.opencontainers.image.base.name` label (`build.yml:48`). It defaults to `${APP_IMAGE}` in `.build-adp-definition`, so the internal jobs keep their label. The public jobs set it to `${PUBLIC_BASE_IMAGE}`, so the shipped label keeps the mirror name that it has today and never names `adp-app-base`. |
-| `.gitlab-ci.yml:57-66` | Add `SALUKI_BASE_CI_IMAGE`, `SALUKI_BUILD_SLIM_CI_IMAGE`, and `SALUKI_ADP_APP_BASE_IMAGE`. |
+| `.gitlab-ci.yml:57-66` | Add `SALUKI_BASE_CI_IMAGE` and `SALUKI_ADP_APP_BASE_IMAGE`. |
 
 Local builds stay the same. Each Dockerfile that runs in every pipeline keeps its public defaults: `ubuntu:26.04`, the
 `*-clean` stages, and `scratch`. No Makefile target uses `registry.ddbuild.io`. The rustup checks also let local
@@ -211,8 +211,8 @@ The status of each one is not started, in review (with a link), or merged.
 
 | PR | Scope | Status |
 |---|---|---|
-| 1 | The image pipeline: verify jobs, promotion only from `main`, the Slack notification, and the freshness check | In review ([#3631](https://github.com/DataDog/saluki/pull/3631)) |
-| 2 | No installs at CI time: `adp-app-base`, the build-ci preinstalls, and `build-slim-ci`, with their consumers | Not started |
+| 1 | The image pipeline: verify jobs, promotion only from `main`, the Slack notification, and the freshness check | Merged ([#3631](https://github.com/DataDog/saluki/pull/3631)) |
+| 2 | No installs at CI time: `adp-app-base`, and build-ci on the mirror with the preinstalls, with their consumers | In review ([#3632](https://github.com/DataDog/saluki/pull/3632)) |
 | 3 | The job images on `base-ci`, the final `ci-images.md`, and the removal of this file | Not started |
 
 ### PR 1: the image pipeline
@@ -239,35 +239,36 @@ After merge, on the same day, because the freshness check fails on images that a
 
 ### PR 2: no installs at CI time
 
-- [ ] Add `adp-app-base`, and add it to the freshness check.
-- [ ] Build the public ADP images on `adp-app-base`, with `APP_IMAGE_BASE_NAME`; freshness check of `adp-app-base` in
+- [x] Add `adp-app-base`, and add it to the freshness check.
+- [x] Build the public ADP images on `adp-app-base`, with `APP_IMAGE_BASE_NAME`; freshness check of `adp-app-base` in
   tag pipelines.
-- [ ] build-ci: pinned nightlies, Miri sysroot, cargo-fuzz, `dd-sts`, `requests`, the noble Docker CLI; Makefile checks
+- [x] build-ci: pinned nightlies, Miri sysroot, cargo-fuzz, `dd-sts`, `requests`, the noble Docker CLI; Makefile checks
   and `toolchain-preinstall`; `tomllib`; the test-result upload uses `dd-sts` from the image.
-- [ ] Remove the installs from fuzz:infra, which runs `make fuzz-infra`; delete `install-vault.sh`.
-- [ ] Rename `smp-build` to `build-slim-ci`, build it every night, and add it to the freshness check. Add the
-  digest-checked fan-in ([Image pipeline](#image-pipeline) step 4), because `build-slim-ci` is the first child image.
-  Add the glibc floor check of a test crate, `glibc_floor` in `verify-lib.sh`, to the verify jobs of `build-ci` and
-  `build-slim-ci`.
-- [ ] Use `build-slim-ci` for the SMP and correctness-tools builds. Add a check of the host `cc` to the verify job of
-  `build-slim-ci`.
+- [x] Remove the installs from fuzz:infra, which runs `make fuzz-infra`; delete `install-vault.sh`.
+- [x] build-ci on the mirror, with copies from the Agent build image; `install-protoc.sh` installs the well-known types;
+  the glibc floor check of a test crate, `glibc_floor` in `verify-lib.sh`, and the checks of the parts of a build in
+  the verify job of `build-ci`.
+- [x] Use `build-ci` for the SMP and correctness-tools builds; delete `smp-build`.
 
 Before merge:
 
 1. Run an image pipeline on the branch with `BUILD_HELPER_IMAGES=true`. Every verify job passes, including the layer
-   check of `adp-app-base` and the Miri sysroot and glibc floor checks of build-ci. The log of
-   `generate-build-slim-ci-image` shows `Building on the verified candidate`. Compare the size of the build-ci
-   candidate with `:latest`.
-2. Run one more with a temporary commit that makes `verify-build-ci-image` fail. The child builds on `build-ci:latest`,
-   and the pipeline is red ([Verification](#verification) items 1 and 2).
-3. Bootstrap the two new images. `adp-app-base` and `build-slim-ci` have no `:latest` yet, and the public ADP builds,
-   the SMP builds, and `build-correctness-tools-image` of this pull request fail without one. Tag the verified
-   candidates of step 1 by hand, for example
-   `crane tag registry.ddbuild.io/saluki/adp-app-base:v<pipeline ID>-<short SHA> latest`, and the same for
-   `build-slim-ci`. No job on `main` uses either image yet, so this changes nothing on `main`.
-4. Run the branch pipeline again. Compare its public image with a build from `main` ([Verification](#verification)
-   item 5). The SMP builds and `build-correctness-tools-image` pass, and their logs show no `apt-get` or
-   `syncing channel updates` lines ([Verification](#verification) items 3 and 4).
+   check of `adp-app-base` and the Miri sysroot, glibc floor, and build-part checks of build-ci. Compare the size of
+   the build-ci candidate with `:latest`.
+2. Bootstrap `adp-app-base`. It has no `:latest` yet, and the public ADP builds of this pull request fail without one.
+   Tag the verified candidate of step 1 by hand:
+   `crane tag registry.ddbuild.io/saluki/adp-app-base:v<pipeline ID>-<short SHA> latest`. No job on `main` uses it
+   yet, so this changes nothing on `main`.
+3. Run an override pipeline on the branch with `SALUKI_BUILD_CI_IMAGE` set to the build-ci candidate of step 1. When
+   PR 2 merges, the next image pipeline promotes that image, and every job that uses build-ci switches to it at once.
+   So every job of the pipeline must pass on it, including the integration and correctness tests, the Miri jobs,
+   check-aix-cross, the FIPS builds, and fuzz:infra, started by hand. A job that fails names a tool or a file that the
+   Agent base image supplied: add it to the `Dockerfile` and a check to `verify.sh`.
+4. In that pipeline, compare the GNU build IDs of the shipped binaries (amd64, arm64, and their FIPS variants) with a
+   pipeline on `build-ci:latest` from the same commit, as #3338 did. The binaries must be the same.
+5. Compare its public image with a build from `main` ([Verification](#verification) item 5). The SMP builds and
+   `build-correctness-tools-image` pass, and their logs show no `apt-get` or `syncing channel updates` lines
+   ([Verification](#verification) items 3 and 4).
 
 After merge:
 
@@ -321,6 +322,8 @@ These rules move to `docs/development/ci-images.md` in the last pull request.
 
 | Risk | Check | If it fails |
 |---|---|---|
+| A build-ci job uses a tool or a file of the Agent base image without saying so, for example a package of its apt layer, conda, or its environment. build-ci now has only what its `Dockerfile` installs or copies. | The override pipeline of PR 2 runs every job on the candidate. | Install the tool in the `Dockerfile`, or copy it from the Agent image, and add a check to `verify.sh`. |
+| The shipped binaries change, because the C build tools come from Ubuntu's apt instead of the Agent image's. The crosstool-NG toolchain, Rust, Go, and `protoc` stay the same. | The build IDs of the shipped binaries in the override pipeline of PR 2. | Find the build input that changed, and copy it from the Agent image too. |
 | Docker CLI 29 against the DinD daemon (smp-ci uses `login`, `pull`, and `cp`) | The verify jobs log the daemon version. The override pipeline of PR 3. | Install the noble 27.3.1 CLI package, or set `DOCKER_API_VERSION`. |
 | pr-commenter on noble with `--distribution 20.04`. dd-package is in the GBI layer of `docker:29.4.0-noble`. It reads the release with `lsb_release`, and assumes 22.04 when that command is missing. It installs the `.deb` with apt unless the release is 14.04. The package depends only on `python3-venv`. Its `postinst` installs the Python dependencies into `/opt/pr-commenter/venv`, so PEP 668 doesn't apply. | `verify.sh` for base-ci checks for dd-package. The smp-ci verify job loads pr-commenter. The override pipeline of PR 3 posts a PR comment. | Pass `24.04` to `install-pr-commenter.sh`, which takes the release as its argument. |
 | The pinned pr-commenter, `14692290-a6440fd1`, doesn't load on Python 3.12. Its `requirements.txt` pins `boto3==1.14.53`, which brings `botocore` 1.17.63 and `urllib3` 1.25.11. Both include a copy of `six` older than 1.16. Its import hook has only `find_module`, and Python 3.12 no longer calls that method, so `import boto3` fails. pr-commenter imports `boto3` and `github` when it starts. A finder with only `find_module` fails the same way on Python 3.12.3. | The smp-ci verify job loads the entry point of pr-commenter. If it fails, smp-ci doesn't promote, the jobs keep the jammy `smp-ci:latest`, and the freshness check fails 72 hours later. | Pin a newer pr-commenter. The package source in `DataDog/devtools` (`deb/pr-commenter`) pins `boto3==1.40.30` and `urllib3==2.5.0`. Its CLI posts through the pr-commenter service unless it gets `--legacy`, so check the jobs that post comments in an override pipeline. |
