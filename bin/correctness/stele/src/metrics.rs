@@ -140,7 +140,7 @@ pub enum MetricValue {
     /// A count.
     Count {
         /// The value of the count.
-        #[serde(with = "non_finite")]
+        #[serde(with = "ddsketch::agent::non_finite")]
         value: f64,
     },
 
@@ -153,14 +153,14 @@ pub enum MetricValue {
         interval: u64,
 
         /// The per-second value of the rate.
-        #[serde(with = "non_finite")]
+        #[serde(with = "ddsketch::agent::non_finite")]
         value: f64,
     },
 
     /// A gauge.
     Gauge {
         /// The value of the gauge.
-        #[serde(with = "non_finite")]
+        #[serde(with = "ddsketch::agent::non_finite")]
         value: f64,
     },
 
@@ -169,71 +169,6 @@ pub enum MetricValue {
         /// The sketch data.
         sketch: DDSketch,
     },
-}
-
-/// The serialization of a scalar value that keeps NaN and each infinity apart.
-mod non_finite {
-    use std::fmt;
-
-    use serde::de::{self, Deserializer, Visitor};
-    use serde::Serializer;
-
-    const NAN: &str = "NaN";
-    const INFINITY: &str = "Infinity";
-    const NEG_INFINITY: &str = "-Infinity";
-
-    /// Serializes a finite `value` as a number, and any other value as its string.
-    pub(super) fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
-        if value.is_nan() {
-            serializer.serialize_str(NAN)
-        } else if *value == f64::INFINITY {
-            serializer.serialize_str(INFINITY)
-        } else if *value == f64::NEG_INFINITY {
-            serializer.serialize_str(NEG_INFINITY)
-        } else {
-            serializer.serialize_f64(*value)
-        }
-    }
-
-    /// Deserializes a number, or the string of a value that is not finite. Any other value is an error.
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-        deserializer.deserialize_any(NumberOrName)
-    }
-
-    struct NumberOrName;
-
-    impl Visitor<'_> for NumberOrName {
-        type Value = f64;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(
-                formatter,
-                "a number, or \"{}\", \"{}\" or \"{}\"",
-                NAN, INFINITY, NEG_INFINITY
-            )
-        }
-
-        fn visit_f64<E: de::Error>(self, value: f64) -> Result<f64, E> {
-            Ok(value)
-        }
-
-        fn visit_i64<E: de::Error>(self, value: i64) -> Result<f64, E> {
-            Ok(value as f64)
-        }
-
-        fn visit_u64<E: de::Error>(self, value: u64) -> Result<f64, E> {
-            Ok(value as f64)
-        }
-
-        fn visit_str<E: de::Error>(self, value: &str) -> Result<f64, E> {
-            match value {
-                NAN => Ok(f64::NAN),
-                INFINITY => Ok(f64::INFINITY),
-                NEG_INFINITY => Ok(f64::NEG_INFINITY),
-                _ => Err(E::invalid_value(de::Unexpected::Str(value), &self)),
-            }
-        }
-    }
 }
 
 impl PartialEq for MetricValue {

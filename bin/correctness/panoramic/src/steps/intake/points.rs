@@ -91,6 +91,17 @@ impl Points {
         }
     }
 
+    /// The name of the class as it describes data points in a message, such as `non-finite`.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Finite => "finite",
+            Self::NonFinite => "non-finite",
+            Self::Nan => "NaN",
+            Self::PositiveInfinity => "positive-infinity",
+            Self::NegativeInfinity => "negative-infinity",
+        }
+    }
+
     /// The other classes that hold every point of this class.
     pub(crate) fn wider(self) -> &'static [Points] {
         match self {

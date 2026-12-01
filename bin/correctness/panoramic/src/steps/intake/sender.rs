@@ -453,14 +453,7 @@ impl Target {
         let selector = &self.selector;
         match self.telemetry {
             Telemetry::Metrics => {
-                let class = match class {
-                    Some(Points::Finite) => "finite ",
-                    Some(Points::NonFinite) => "non-finite ",
-                    Some(Points::Nan) => "NaN ",
-                    Some(Points::PositiveInfinity) => "positive-infinity ",
-                    Some(Points::NegativeInfinity) => "negative-infinity ",
-                    None => "",
-                };
+                let class = class.map_or_else(String::new, |class| format!("{} ", class.label()));
                 format!(
                     "{}metric data points with a name that starts with '{}'",
                     class, selector

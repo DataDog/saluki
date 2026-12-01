@@ -24,75 +24,6 @@ static SKETCH_CONFIG: Config = Config::new(
 );
 const MAX_BIN_WIDTH: u32 = u32::MAX;
 
-/// The serialization of a summary field that keeps NaN and each infinity apart.
-///
-/// JSON has no number for NaN or an infinity, and `serde_json` writes each of them as `null`, so a sketch could not tell
-/// them apart after a round trip. A finite value serializes as a number, and any other value as the string `"NaN"`,
-/// `"Infinity"` or `"-Infinity"`. Deserialization reads a number or one of these strings, and nothing else: `null` is
-/// an error.
-#[cfg(feature = "serde")]
-mod non_finite {
-    use std::fmt;
-
-    use serde::de::{self, Deserializer, Visitor};
-    use serde::Serializer;
-
-    const NAN: &str = "NaN";
-    const INFINITY: &str = "Infinity";
-    const NEG_INFINITY: &str = "-Infinity";
-
-    pub(super) fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
-        if value.is_nan() {
-            serializer.serialize_str(NAN)
-        } else if *value == f64::INFINITY {
-            serializer.serialize_str(INFINITY)
-        } else if *value == f64::NEG_INFINITY {
-            serializer.serialize_str(NEG_INFINITY)
-        } else {
-            serializer.serialize_f64(*value)
-        }
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-        deserializer.deserialize_any(NumberOrName)
-    }
-
-    struct NumberOrName;
-
-    impl Visitor<'_> for NumberOrName {
-        type Value = f64;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(
-                formatter,
-                "a number, or \"{}\", \"{}\" or \"{}\"",
-                NAN, INFINITY, NEG_INFINITY
-            )
-        }
-
-        fn visit_f64<E: de::Error>(self, value: f64) -> Result<f64, E> {
-            Ok(value)
-        }
-
-        fn visit_i64<E: de::Error>(self, value: i64) -> Result<f64, E> {
-            Ok(value as f64)
-        }
-
-        fn visit_u64<E: de::Error>(self, value: u64) -> Result<f64, E> {
-            Ok(value as f64)
-        }
-
-        fn visit_str<E: de::Error>(self, value: &str) -> Result<f64, E> {
-            match value {
-                NAN => Ok(f64::NAN),
-                INFINITY => Ok(f64::INFINITY),
-                NEG_INFINITY => Ok(f64::NEG_INFINITY),
-                _ => Err(E::invalid_value(de::Unexpected::Str(value), &self)),
-            }
-        }
-    }
-}
-
 /// [DDSketch][ddsketch] implementation based on the [Datadog Agent][ddagent].
 ///
 /// This implementation is subtly different from the open-source implementations of `DDSketch`, as Datadog made some
@@ -131,19 +62,19 @@ pub struct DDSketch {
     count: u64,
 
     /// The minimum value of all observations within the sketch.
-    #[cfg_attr(feature = "serde", serde(with = "non_finite"))]
+    #[cfg_attr(feature = "serde", serde(with = "super::non_finite"))]
     min: f64,
 
     /// The maximum value of all observations within the sketch.
-    #[cfg_attr(feature = "serde", serde(with = "non_finite"))]
+    #[cfg_attr(feature = "serde", serde(with = "super::non_finite"))]
     max: f64,
 
     /// The sum of all observations within the sketch.
-    #[cfg_attr(feature = "serde", serde(with = "non_finite"))]
+    #[cfg_attr(feature = "serde", serde(with = "super::non_finite"))]
     sum: f64,
 
     /// The average value of all observations within the sketch.
-    #[cfg_attr(feature = "serde", serde(with = "non_finite"))]
+    #[cfg_attr(feature = "serde", serde(with = "super::non_finite"))]
     avg: f64,
 }
 
