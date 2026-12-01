@@ -15,7 +15,7 @@ use serde_json::Value as JsonValue;
 use stringtheory::MetaString;
 use tracing::error;
 
-use crate::common::otlp::Metrics;
+use crate::common::otlp::{value::write_json_with_go_doubles, Metrics};
 
 /// The most serialization buffer capacity that a [`ContentRenderer`] keeps between logs.
 ///
@@ -51,9 +51,9 @@ enum ContentField<'a> {
 /// - `status`, the log's status, even when it's empty. It's set after every other property, so it overwrites a
 ///   `status` property.
 ///
-/// The content is serialized with `serde_json`, with its keys sorted by their bytes, as Go sorts map keys. Its escaping
-/// and number formatting differ from Go's `encoding/json` (`gap/json-encoding`): `<`, `>`, `&`, U+2028, and U+2029
-/// aren't escaped, and floats use `serde_json`'s layout, such as `1.0` and `1e21` where Go writes `1` and `1e+21`.
+/// The content is serialized with `serde_json`, with its keys sorted by their bytes, as Go sorts map keys, and with
+/// doubles in Go's layout, such as `3` and `100000000000000000000` for `3.0` and `1e20`. Its escaping differs from Go's
+/// `encoding/json` (`gap/json-encoding`): `<`, `>`, `&`, U+2028, and U+2029 aren't escaped.
 ///
 /// A renderer keeps its serialization buffer between logs, up to [`CONTENT_BUFFER_RETENTION_LIMIT_BYTES`], and its
 /// field list, up to [`CONTENT_FIELDS_RETENTION_LIMIT`], so rendering many logs reuses their allocations.
@@ -149,11 +149,11 @@ impl ContentRenderer {
             first = false;
 
             let buffer = &mut self.buffer;
-            let written = serde_json::to_writer(&mut *buffer, key).and_then(|()| {
+            let written = write_json_with_go_doubles(&mut *buffer, key).and_then(|()| {
                 buffer.push(b':');
                 match field {
-                    ContentField::String(value) => serde_json::to_writer(&mut *buffer, value),
-                    ContentField::Value(value) => serde_json::to_writer(&mut *buffer, value),
+                    ContentField::String(value) => write_json_with_go_doubles(&mut *buffer, value),
+                    ContentField::Value(value) => write_json_with_go_doubles(&mut *buffer, value),
                 }
             });
             written.map_err(|e| generic_error!("Failed to serialize log property '{}': {}", key, e))?;
@@ -252,8 +252,7 @@ mod tests {
     /// Why a case's current content differs from its target, and the current content, which the test checks exactly.
     /// Remove it in the change that fixes the gap.
     ///
-    /// `gap/json-encoding`: Go escapes `<`, `>`, `&`, U+2028, and U+2029, and writes whole-number floats without a
-    /// fraction and floats under 1e21 in decimal, where `serde_json` doesn't escape them and writes `3.0` and `1e+20`.
+    /// `gap/json-encoding`: Go escapes `<`, `>`, `&`, U+2028, and U+2029, where `serde_json` doesn't escape them.
     struct RenderGap {
         gap: &'static str,
         current: &'static str,
@@ -413,6 +412,7 @@ mod tests {
                     json!({
                         "int": 1_i64,
                         "negative": -42_i64,
+                        "negative-zero": -0.0_f64,
                         "int64-min": i64::MIN,
                         "int64-max": i64::MAX,
                         "zero-float": 0.0_f64,
@@ -430,11 +430,8 @@ mod tests {
                     }),
                 )
             },
-            target: r#"{"bool":true,"fraction":0.1,"int":1,"int64-max":9223372036854775807,"int64-min":-9223372036854775808,"integral":3,"large":1e+21,"large-edge":100000000000000000000,"max-float":1.7976931348623157e+308,"message":"m","min-positive":5e-324,"negative":-42,"null":null,"small":1e-7,"small-edge":0.000001,"status":"info","third":0.3333333333333333,"zero-float":0}"#,
-            gap: Some(RenderGap {
-                gap: "gap/json-encoding",
-                current: r#"{"bool":true,"fraction":0.1,"int":1,"int64-max":9223372036854775807,"int64-min":-9223372036854775808,"integral":3.0,"large":1e+21,"large-edge":1e+20,"max-float":1.7976931348623157e+308,"message":"m","min-positive":5e-324,"negative":-42,"null":null,"small":1e-7,"small-edge":1e-6,"status":"info","third":0.3333333333333333,"zero-float":0.0}"#,
-            }),
+            target: r#"{"bool":true,"fraction":0.1,"int":1,"int64-max":9223372036854775807,"int64-min":-9223372036854775808,"integral":3,"large":1e+21,"large-edge":100000000000000000000,"max-float":1.7976931348623157e+308,"message":"m","min-positive":5e-324,"negative":-42,"negative-zero":-0,"null":null,"small":1e-7,"small-edge":0.000001,"status":"info","third":0.3333333333333333,"zero-float":0}"#,
+            gap: None,
         },
         RenderCase {
             name: "nested",

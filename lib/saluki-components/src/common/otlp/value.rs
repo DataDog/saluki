@@ -1,10 +1,14 @@
 //! Renders OTLP attribute values as strings.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, io};
 
 use base64::{engine::general_purpose, Engine as _};
 use otlp_protos::opentelemetry::proto::common::v1::any_value::Value as OtlpValue;
-use serde_json::{Map as JsonMap, Value as JsonValue};
+use serde::Serialize;
+use serde_json::{
+    ser::{Formatter, Serializer},
+    Map as JsonMap, Value as JsonValue,
+};
 
 /// Renders an OTLP value as a string, as the Datadog Agent does wherever it needs a string.
 ///
@@ -23,12 +27,18 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 ///
 /// # Missing
 ///
-/// The JSON of arrays and maps differs from `pcommon` (#3397): doubles inside them use the `serde_json` layout, as in
-/// `1.0` where Go writes `1`, and U+2028 and U+2029 aren't escaped.
+/// The JSON of arrays and maps differs from `pcommon` (#3397): U+2028 and U+2029 aren't escaped. And for any double,
+/// when two shortest digit strings are equally close, Rust and Go can pick different last digits, as in
+/// `1888570120608320.3` where Go writes `1888570120608320.2`.
 pub(crate) fn otlp_value_as_string(value: Option<&OtlpValue>) -> Cow<'_, str> {
     match value {
         Some(OtlpValue::ArrayValue(_) | OtlpValue::KvlistValue(_)) => {
-            otlp_value_as_raw(value).map_or(Cow::Borrowed(""), |json| Cow::Owned(json.to_string()))
+            let Some(json) = otlp_value_as_raw(value) else {
+                return Cow::Borrowed("");
+            };
+            let mut out = Vec::new();
+            write_json_with_go_doubles(&mut out, &json).expect("writing JSON to a vector doesn't fail");
+            Cow::Owned(String::from_utf8(out).expect("JSON written from strings is UTF-8"))
         }
         scalar => otlp_scalar_as_string(scalar),
     }
@@ -96,17 +106,46 @@ fn float64_as_string(value: f64) -> String {
     if value.is_infinite() {
         return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
     }
+    let mut out = Vec::new();
+    write_es6_double(&mut out, value).expect("writing to a vector doesn't fail");
+    String::from_utf8(out).expect("a number is ASCII")
+}
 
+/// Writes a finite double in the ES6 number format, which `float64AsString` and Go's `encoding/json` both use: the
+/// shortest digits that read back as the same value, in decimal from 1e-6 up to 1e21, and in exponent form with a sign
+/// outside that range, as in `1e+21` and `1e-7`. Whole numbers have no fraction, as in `3` and `-0`.
+fn write_es6_double<W: ?Sized + io::Write>(writer: &mut W, value: f64) -> io::Result<()> {
     let magnitude = value.abs();
-    if magnitude != 0.0 && !(1e-6..1e21).contains(&magnitude) {
-        // Rust writes `1e21` and `1.5e-7`; ES6 writes a sign on positive exponents, as in `1e+21`.
-        let exponent_form = format!("{value:e}");
-        return match exponent_form.split_once('e') {
-            Some((mantissa, exponent)) if !exponent.starts_with('-') => format!("{mantissa}e+{exponent}"),
-            _ => exponent_form,
-        };
+    if magnitude == 0.0 || (1e-6..1e21).contains(&magnitude) {
+        // Rust writes the shortest digits in decimal, without an exponent, and without a fraction for whole numbers.
+        return write!(writer, "{value}");
     }
-    value.to_string()
+    // Rust writes `1e21` and `1.5e-7`; ES6 writes a sign on positive exponents, as in `1e+21`.
+    let exponent_form = format!("{value:e}");
+    match exponent_form.split_once('e') {
+        Some((mantissa, exponent)) if !exponent.starts_with('-') => write!(writer, "{mantissa}e+{exponent}"),
+        _ => writer.write_all(exponent_form.as_bytes()),
+    }
+}
+
+/// A `serde_json` formatter that writes doubles in the ES6 number format, as Go's `encoding/json` does. `serde_json`
+/// writes `1.0` and `1e20` where Go writes `1` and `100000000000000000000`.
+struct GoDoubleFormatter;
+
+impl Formatter for GoDoubleFormatter {
+    fn write_f64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
+        // `serde_json` writes `null` for a NaN or an infinity without calling the formatter, so `value` is finite.
+        write_es6_double(writer, value)
+    }
+}
+
+/// Writes `value` as JSON with `serde_json`, with doubles in Go's layout.
+///
+/// Strings are escaped as `serde_json` escapes them: unlike Go, it doesn't escape `<`, `>`, `&`, U+2028, or U+2029.
+pub(crate) fn write_json_with_go_doubles<W: io::Write, T: ?Sized + Serialize>(
+    writer: W, value: &T,
+) -> serde_json::Result<()> {
+    value.serialize(&mut Serializer::with_formatter(writer, GoDoubleFormatter))
 }
 
 /// Renders an OTLP value as a string for trace metadata. Arrays and maps become JSON.
@@ -231,6 +270,24 @@ mod tests {
                 "",
             ),
             (
+                "doubles use Go's layout",
+                array(vec![
+                    double(1.0),
+                    double(2.5),
+                    double(-0.0),
+                    double(1e20),
+                    double(1e21),
+                    double(1e-6),
+                    double(1e-7),
+                ]),
+                "[1,2.5,-0,100000000000000000000,1e+21,0.000001,1e-7]",
+            ),
+            (
+                "nested doubles use Go's layout",
+                map(vec![("m", Some(map(vec![("w", double(5.0))])))]),
+                r#"{"m":{"w":5}}"#,
+            ),
+            (
                 "an overwritten NaN doesn't empty the string",
                 map(vec![("k", double(f64::NAN)), ("k", string("last wins"))]),
                 r#"{"k":"last wins"}"#,
@@ -261,6 +318,16 @@ mod tests {
             (f64::NEG_INFINITY, "-Infinity"),
         ] {
             assert_eq!(float64_as_string(value), expected, "{value:?}");
+            // JSON has no NaN or infinities, so only finite doubles go through the formatter.
+            if let Some(number) = serde_json::Number::from_f64(value) {
+                let mut json = Vec::new();
+                write_json_with_go_doubles(&mut json, &JsonValue::Number(number)).expect("the number is written");
+                assert_eq!(
+                    String::from_utf8(json).expect("the JSON is UTF-8"),
+                    expected,
+                    "{value:?}"
+                );
+            }
         }
     }
 }
