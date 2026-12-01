@@ -552,8 +552,9 @@ exact match does not rule out other series. A mismatch message shows the series 
 fields, the other top-level keys and the content properties, in one map. `select` picks the logs whose fields equal its
 values. The step needs at least one picked log, or exactly `count` when the step sets it. Each picked log must hold
 every field of `fields` with its value, and every tag of `tags` in its `ddtags`. A string field compares as itself, and
-any other value as JSON. Set `count` to the number of logs that the fixture sends, so that the step waits for all of
-them.
+any other value as JSON.
+
+Set `count` to the number of logs that the fixture sends, so that the step waits for all of them.
 
 ```yaml
 - step: intake_has_log
