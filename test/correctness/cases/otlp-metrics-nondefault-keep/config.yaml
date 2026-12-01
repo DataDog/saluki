@@ -1,6 +1,6 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive OTLP metrics over gRPC with the setting that keeps the first value of
-  a cumulative monotonic sum, a `delta_ttl` of 10 seconds, the histogram aggregations in distributions mode, no scope
+  a cumulative monotonic sum, a `delta_ttl` of 15 seconds, the histogram aggregations in distributions mode, no scope
   tags, and a `provider_kind`, and their intakes must hold the same metrics. Two probes forget a series after the
   `delta_ttl`: one that stays idle, and one that a resend keeps alive on one side only.
 timeout: 12m
@@ -67,17 +67,18 @@ procedure:
   # The main request goes to each side. Each side sends the probes itself, and ADP does not proxy them to the Agent.
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/main-adp.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/main-agent.yaml], timeout: 2m}
-  # `ttl.idle` has a point in each of two requests. A side that forgets a series after the `delta_ttl` of 10 seconds
-  # forgets it during the pause between them. ADP forgets it between 10 and about 20 seconds after its last point,
-  # because it sweeps its cache every 5 seconds, so the pause is longer.
+  # `ttl.idle` has a point in each of two requests. A side that forgets a series after the `delta_ttl` of 15 seconds
+  # forgets it during the pause between them. ADP forgets it between 15 and about 30 seconds after its last point,
+  # because it sweeps its cache every 7.5 seconds, so the pause is longer.
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/idle-first-adp.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/idle-first-agent.yaml], timeout: 2m}
-  - {step: exec, on: sender, command: [sleep, "30"], timeout: 1m}
+  - {step: exec, on: sender, command: [sleep, "40"], timeout: 1m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/idle-second-adp.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/idle-second-agent.yaml], timeout: 2m}
-  # `ttl.resend` has two points, which millstone sends 7 times, 6.5 seconds apart. The Agent drops each resend and does
-  # not refresh the series with it, so the series expires every 10 seconds and its next send starts a new sequence: 4
-  # sequences of 1 + 2. ADP reads the series with each resend, so it keeps it: 1 sequence of 1 + 2.
+  # `ttl.resend` has two points, which millstone sends 3 times, 10 seconds apart. The Agent drops the second send and
+  # does not refresh the series with it, so the series expires 15 seconds after the first send, and the third send
+  # starts a new sequence: 2 sequences of 1 + 2. ADP reads the series with the second send, so it keeps it: 1 sequence
+  # of 1 + 2. Each send is 5 seconds from the expiry of the Agent, so a late or early send does not change the totals.
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/resend-adp.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/resend-agent.yaml], timeout: 2m}
   # Both sides flush what they aggregated. Waiting longer than an aggregation bucket lets the Agent and ADP flush.
@@ -85,7 +86,7 @@ procedure:
   - parallel:
       # ADP runs with the settings that the case configures.
       - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.metrics.sums.initial_cumulative_monotonic_value, value: Keep, timeout: 60s}
-      - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.metrics.delta_ttl.secs, value: 10, timeout: 60s}
+      - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.metrics.delta_ttl.secs, value: 15, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.metrics.histogram_mode, value: Distributions, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.metrics.send_histogram_aggregations, value: true, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.metrics.instrumentation_scope_metadata_as_tags, value: false, timeout: 60s}
@@ -190,8 +191,8 @@ procedure:
             - gap: gap/otlp-delta-ttl-resend-refresh
               issue: 3565
               names: [otlpprobe.msum.ttl.resend]
-              difference: {value: {baseline: 12, comparison: 3}}
-              reason: ADP reads a series for each dropped point, and that keeps it alive. The Agent forgets a series 10 seconds after its last accepted point, so each resend after that starts a new sequence.
+              difference: {value: {baseline: 6, comparison: 3}}
+              reason: ADP reads a series for each dropped point, and that keeps it alive. The Agent forgets a series 15 seconds after its last accepted point, so each resend after that starts a new sequence.
       - step: intake_from
         on: intake-adp
         telemetry: metrics

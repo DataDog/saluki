@@ -1,9 +1,9 @@
 seed: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131]
 target: "{{ self.connections.adp.url }}/opentelemetry.proto.collector.metrics.v1.MetricsService/Export"
-# Each send follows the one before by 6.5 seconds. That is less than the `delta_ttl` of 10 seconds, and two gaps are
-# more.
-volume: 7
-send_delay_us: 6500000
+# Each send follows the one before by 10 seconds. That is 5 seconds less than the `delta_ttl` of 15 seconds, and two
+# gaps are 5 seconds more.
+volume: 3
+send_delay_us: 10000000
 corpus:
   size: 1
   payload:

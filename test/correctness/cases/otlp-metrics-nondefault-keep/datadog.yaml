@@ -1,5 +1,5 @@
 # OTLP correctness test configuration: a receiver that keeps the first value of a cumulative monotonic sum, forgets a
-# series after 10 seconds, sends the histogram aggregations, sends no scope tags, and adds the provider tag.
+# series after 15 seconds, sends the histogram aggregations, sends no scope tags, and adds the provider tag.
 hostname: "correctness-testing"
 api_key: dummy-api-key-correctness-testing
 health_port: 5555
@@ -11,7 +11,7 @@ otlp_config:
   metrics:
     sums:
       initial_cumulative_monotonic_value: keep
-    delta_ttl: 10
+    delta_ttl: 15
     histograms:
       mode: distributions
       send_aggregation_metrics: true
