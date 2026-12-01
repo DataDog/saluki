@@ -128,7 +128,7 @@
 <a href=#128 id=128 data-nosnippet>128</a>    <span class="kw">use </span>otlp_protos::opentelemetry::proto::metrics::v1::number_data_point::Value <span class="kw">as </span>OtlpNumberDataPointValue;
 <a href=#129 id=129 data-nosnippet>129</a>    <span class="kw">use </span>saluki_core::data_model::{event::metric::MetricValues, tags::Tag};
 <a href=#130 id=130 data-nosnippet>130</a>
-<a href=#131 id=131 data-nosnippet>131</a>    <span class="kw">use </span><span class="kw">super</span>::<span class="kw">super</span>::tests::nanos_from_seconds;
+<a href=#131 id=131 data-nosnippet>131</a>    <span class="kw">use </span><span class="kw">super</span>::<span class="kw">super</span>::tests::{nanos_from_seconds, scalar_value};
 <a href=#132 id=132 data-nosnippet>132</a>    <span class="kw">use </span>super::<span class="kw-2">*</span>;
 <a href=#133 id=133 data-nosnippet>133</a>    <span class="kw">use </span><span class="kw">crate</span>::sources::otlp::Metrics;
 <a href=#134 id=134 data-nosnippet>134</a>
@@ -1518,5 +1518,40 @@
 <a href=#1518 id=1518 data-nosnippet>1518</a>        <span class="kw">let </span>metric3 = events[<span class="number">2</span>].try_as_metric().unwrap();
 <a href=#1519 id=1519 data-nosnippet>1519</a>        <span class="macro">assert_eq!</span>(metric3.values(), <span class="kw-2">&amp;</span>MetricValues::gauge((start_ts_s + <span class="number">4</span>, <span class="number">5.0</span>)));
 <a href=#1520 id=1520 data-nosnippet>1520</a>    }
-<a href=#1521 id=1521 data-nosnippet>1521</a>}
+<a href=#1521 id=1521 data-nosnippet>1521</a>
+<a href=#1522 id=1522 data-nosnippet>1522</a>    <span class="comment">// The translator mirrors the Agent's: it checks the value of a point and not the difference of two points, so it
+<a href=#1523 id=1523 data-nosnippet>1523</a>    // emits an overflowing difference as +Inf, and keeps the value of the point that overflowed. The encoder drops the
+<a href=#1524 id=1524 data-nosnippet>1524</a>    // +Inf point, so it does not reach the wire. This test pins the parity with the Agent. A translator-side fix is
+<a href=#1525 id=1525 data-nosnippet>1525</a>    // expected to change these assertions.
+<a href=#1526 id=1526 data-nosnippet>1526</a>    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/metrics_translator.go#L314-L338
+<a href=#1527 id=1527 data-nosnippet>1527</a>    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/ttlcache.go#L89-L113
+<a href=#1528 id=1528 data-nosnippet>1528</a>    </span><span class="attr">#[test]
+<a href=#1529 id=1529 data-nosnippet>1529</a>    </span><span class="kw">fn </span>cumulative_monotonic_difference_that_overflows_emits_infinity_and_then_the_finite_recovery() {
+<a href=#1530 id=1530 data-nosnippet>1530</a>        <span class="kw">let </span>metrics = Metrics::for_tests();
+<a href=#1531 id=1531 data-nosnippet>1531</a>        <span class="kw">let </span><span class="kw-2">mut </span>translator = OtlpMetricsTranslator::for_tests();
+<a href=#1532 id=1532 data-nosnippet>1532</a>
+<a href=#1533 id=1533 data-nosnippet>1533</a>        <span class="comment">// The values are finite, and the difference of the first two does not fit in an `f64`. The start time is
+<a href=#1534 id=1534 data-nosnippet>1534</a>        // before the translator started, so `auto` does not report the first value.
+<a href=#1535 id=1535 data-nosnippet>1535</a>        </span><span class="kw">let </span>points = [-<span class="number">1e308</span>, <span class="number">1e308</span>, <span class="number">1.5e308</span>]
+<a href=#1536 id=1536 data-nosnippet>1536</a>            .into_iter()
+<a href=#1537 id=1537 data-nosnippet>1537</a>            .zip(<span class="number">1</span>..)
+<a href=#1538 id=1538 data-nosnippet>1538</a>            .map(|(value, number)| OtlpNumberDataPoint {
+<a href=#1539 id=1539 data-nosnippet>1539</a>                value: <span class="prelude-val">Some</span>(OtlpNumberDataPointValue::AsDouble(value)),
+<a href=#1540 id=1540 data-nosnippet>1540</a>                start_time_unix_nano: nanos_from_seconds(<span class="number">1</span>),
+<a href=#1541 id=1541 data-nosnippet>1541</a>                time_unix_nano: nanos_from_seconds(<span class="number">1 </span>+ number),
+<a href=#1542 id=1542 data-nosnippet>1542</a>                ..Default::default()
+<a href=#1543 id=1543 data-nosnippet>1543</a>            })
+<a href=#1544 id=1544 data-nosnippet>1544</a>            .collect();
+<a href=#1545 id=1545 data-nosnippet>1545</a>
+<a href=#1546 id=1546 data-nosnippet>1546</a>        <span class="kw">let </span>events = run_monotonic(<span class="kw-2">&amp;mut </span>translator, <span class="string">"otlp.sum"</span>, points, <span class="kw-2">&amp;</span>metrics);
+<a href=#1547 id=1547 data-nosnippet>1547</a>
+<a href=#1548 id=1548 data-nosnippet>1548</a>        <span class="kw">let </span>differences: Vec&lt;f64&gt; = events
+<a href=#1549 id=1549 data-nosnippet>1549</a>            .iter()
+<a href=#1550 id=1550 data-nosnippet>1550</a>            .map(|event| scalar_value(event.try_as_metric().expect(<span class="string">"event should be a metric"</span>)))
+<a href=#1551 id=1551 data-nosnippet>1551</a>            .collect();
+<a href=#1552 id=1552 data-nosnippet>1552</a>        <span class="macro">assert_eq!</span>(differences.len(), <span class="number">2</span>, <span class="string">"{differences:?}"</span>);
+<a href=#1553 id=1553 data-nosnippet>1553</a>        <span class="macro">assert_eq!</span>(differences[<span class="number">0</span>], f64::INFINITY);
+<a href=#1554 id=1554 data-nosnippet>1554</a>        <span class="macro">assert!</span>((differences[<span class="number">1</span>] - <span class="number">5e307</span>).abs() &lt; <span class="number">1e293</span>, <span class="string">"{}"</span>, differences[<span class="number">1</span>]);
+<a href=#1555 id=1555 data-nosnippet>1555</a>    }
+<a href=#1556 id=1556 data-nosnippet>1556</a>}
 </code></pre></div></section></main></body></html>
