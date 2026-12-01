@@ -29,7 +29,7 @@ use saluki_env::{
         stores::{ExternalDataStore, ExternalDataStoreResolver, TagStore, TagStoreQuerier},
         OnDemandPIDResolver,
     },
-    CaptureEntityResolver, WorkloadProvider,
+    WorkloadProvider,
 };
 use saluki_error::{generic_error, GenericError};
 use stringtheory::{interning::GenericMapInterner, MetaString};
@@ -260,12 +260,6 @@ impl WorkloadProvider for RemoteAgentWorkloadProvider {
             |process_id| self.on_demand_pid_resolver.resolve(process_id),
             origin,
         )
-    }
-}
-
-impl CaptureEntityResolver for RemoteAgentWorkloadProvider {
-    fn resolve_container_entity_for_live_pid(&self, process_id: u32) -> Option<EntityId> {
-        self.on_demand_pid_resolver.resolve(process_id)
     }
 }
 
