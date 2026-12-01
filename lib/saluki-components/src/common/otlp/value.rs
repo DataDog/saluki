@@ -1,6 +1,6 @@
 //! Renders OTLP attribute values as strings.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 use base64::{engine::general_purpose, Engine as _};
 use otlp_protos::opentelemetry::proto::common::v1::any_value::Value as OtlpValue;
@@ -19,20 +19,60 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 /// | Double | The ES6 number format, as in `1.5`, `1e+21`, and `-0`, with `NaN`, `Infinity`, and `-Infinity` spelled out |
 /// | Bytes | Base64, with padding |
 /// | Absent | The empty string |
-/// | Array or map | JSON, with map keys sorted |
+/// | Array or map | JSON, as [`otlp_value_as_raw`] describes, or the empty string if a kept value is a NaN or infinity |
 ///
 /// # Missing
 ///
-/// The JSON of arrays and maps differs from `pcommon` (#3397). Inside them, doubles use the `serde_json` layout and
-/// empty values are dropped. Empty bytes become `""` instead of `null`. A non-finite double is dropped instead of
-/// making the whole string empty, and U+2028 and U+2029 aren't escaped.
+/// The JSON of arrays and maps differs from `pcommon` (#3397): doubles inside them use the `serde_json` layout, as in
+/// `1.0` where Go writes `1`, and U+2028 and U+2029 aren't escaped.
 pub(crate) fn otlp_value_as_string(value: Option<&OtlpValue>) -> Cow<'_, str> {
     match value {
-        Some(value @ (OtlpValue::ArrayValue(_) | OtlpValue::KvlistValue(_))) => {
-            otlp_value_to_string(value).map_or(Cow::Borrowed(""), Cow::Owned)
+        Some(OtlpValue::ArrayValue(_) | OtlpValue::KvlistValue(_)) => {
+            otlp_value_as_raw(value).map_or(Cow::Borrowed(""), |json| Cow::Owned(json.to_string()))
         }
         scalar => otlp_scalar_as_string(scalar),
     }
+}
+
+/// Converts an OTLP value into JSON, as `pcommon.Value.AsRaw` converts it before `AsString` encodes it.
+///
+/// - Absent values, and empty bytes, are `null`. Other bytes are base64 strings.
+/// - The last of duplicate map keys wins. Duplicates are removed before any value is converted, as `AsRaw` builds a Go
+///   map first, so an overwritten value can't fail the conversion.
+///
+/// Returns `None` if a kept value is a NaN or infinite double, which Go's `json.Encoder` rejects.
+fn otlp_value_as_raw(value: Option<&OtlpValue>) -> Option<JsonValue> {
+    Some(match value {
+        None => JsonValue::Null,
+        Some(OtlpValue::StringValue(v)) => JsonValue::String(v.clone()),
+        Some(OtlpValue::BoolValue(v)) => JsonValue::Bool(*v),
+        Some(OtlpValue::IntValue(v)) => JsonValue::Number((*v).into()),
+        Some(OtlpValue::DoubleValue(v)) => JsonValue::Number(serde_json::Number::from_f64(*v)?),
+        // `AsRaw` copies bytes by appending them to a nil slice, so empty bytes stay nil, which is `null`.
+        Some(OtlpValue::BytesValue(bytes)) if bytes.is_empty() => JsonValue::Null,
+        Some(OtlpValue::BytesValue(bytes)) => JsonValue::String(general_purpose::STANDARD.encode(bytes)),
+        Some(OtlpValue::ArrayValue(array)) => JsonValue::Array(
+            array
+                .values
+                .iter()
+                .map(|item| otlp_value_as_raw(item.value.as_ref()))
+                .collect::<Option<_>>()?,
+        ),
+        Some(OtlpValue::KvlistValue(kvlist)) => {
+            let mut entries = HashMap::with_capacity(kvlist.values.len());
+            for kv in &kvlist.values {
+                entries.insert(
+                    kv.key.as_str(),
+                    kv.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()),
+                );
+            }
+            let mut obj = JsonMap::new();
+            for (key, value) in entries {
+                obj.insert(key.to_string(), otlp_value_as_raw(value)?);
+            }
+            JsonValue::Object(obj)
+        }
+    })
 }
 
 /// Renders a scalar OTLP value the way `pcommon.Value.AsString` does. An absent value is the empty string.
@@ -124,7 +164,83 @@ pub(crate) fn otlp_value_to_json_value(value: &OtlpValue) -> Option<JsonValue> {
 
 #[cfg(test)]
 mod tests {
+    use otlp_protos::opentelemetry::proto::common::v1::{AnyValue, ArrayValue, KeyValue, KeyValueList};
+
     use super::*;
+
+    fn any(value: Option<OtlpValue>) -> AnyValue {
+        AnyValue { value }
+    }
+
+    fn array(values: Vec<Option<OtlpValue>>) -> OtlpValue {
+        OtlpValue::ArrayValue(ArrayValue {
+            values: values.into_iter().map(any).collect(),
+        })
+    }
+
+    fn map(entries: Vec<(&str, Option<OtlpValue>)>) -> OtlpValue {
+        OtlpValue::KvlistValue(KeyValueList {
+            values: entries
+                .into_iter()
+                .map(|(key, value)| KeyValue {
+                    key: key.to_string(),
+                    value: Some(any(value)),
+                })
+                .collect(),
+        })
+    }
+
+    fn string(value: &str) -> Option<OtlpValue> {
+        Some(OtlpValue::StringValue(value.to_string()))
+    }
+
+    fn double(value: f64) -> Option<OtlpValue> {
+        Some(OtlpValue::DoubleValue(value))
+    }
+
+    fn bytes(value: &[u8]) -> Option<OtlpValue> {
+        Some(OtlpValue::BytesValue(value.to_vec()))
+    }
+
+    #[test]
+    fn otlp_value_as_string_matches_pcommon_for_arrays_and_maps() {
+        // The Agent's output for each value, from `pcommon.Value.AsString` in `pdata` v1.71.0.
+        for (name, value, expected) in [
+            (
+                "absent and empty bytes are null",
+                map(vec![("absent", None), ("eb", bytes(b"")), ("s", string("x"))]),
+                r#"{"absent":null,"eb":null,"s":"x"}"#,
+            ),
+            (
+                "absent and empty bytes in an array are null",
+                array(vec![Some(OtlpValue::IntValue(1)), None, bytes(b"")]),
+                "[1,null,null]",
+            ),
+            ("bytes are base64", array(vec![bytes(b"hi")]), r#"["aGk="]"#),
+            (
+                "keys are sorted and the last duplicate wins",
+                map(vec![("b", string("first")), ("a", double(2.5)), ("b", string("last"))]),
+                r#"{"a":2.5,"b":"last"}"#,
+            ),
+            (
+                "a NaN empties the string",
+                map(vec![("a", string("x")), ("nan", double(f64::NAN))]),
+                "",
+            ),
+            (
+                "a nested infinity empties the string",
+                array(vec![Some(map(vec![("inf", double(f64::INFINITY))]))]),
+                "",
+            ),
+            (
+                "an overwritten NaN doesn't empty the string",
+                map(vec![("k", double(f64::NAN)), ("k", string("last wins"))]),
+                r#"{"k":"last wins"}"#,
+            ),
+        ] {
+            assert_eq!(otlp_value_as_string(Some(&value)), expected, "{name}");
+        }
+    }
 
     #[test]
     fn float64_as_string_matches_pcommon() {
