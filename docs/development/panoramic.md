@@ -16,8 +16,8 @@ in either. The directory says what a case is for.
   a mock intake. Each case runs on every OS in its `subject_os`: Linux, macOS, Windows, or more than one. See
   [Writing an integration case](#writing-an-integration-case).
 - **`test/correctness/cases`** compares ADP with the Datadog Agent. A case sends the same load to both, gives each
-  its own mock intake, and ends with a `compare` step. The cases run on Linux. See
-  [Writing a comparison case](#writing-a-comparison-case).
+  its own mock intake, and ends with a `compare` step. The cases run on Linux. A case where the two sides differ by
+  design asserts each side on its own. See [Writing a comparison case](#writing-a-comparison-case).
 
 ## What a case is
 
@@ -544,6 +544,89 @@ With the default `tags_match: subset`, the series can have more tags than the ca
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an
 exact match does not rule out other series. A mismatch message shows the series with that name, or other names it found.
 
+### Checking metrics with a value that is not a number
+
+The mock intake keeps a NaN or an infinity as a point value. JSON has no number for these values, so the intake writes
+them as the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, and a step reads each string back as its value. The
+summary of a sketch is written the same way. A `null` is never a value: it does not decode, and the step errors.
+
+Without `points`, `intake_has_metric` and `intake_from` read finite values only. A non-finite point in any metric of the
+dump makes such a step error at once, even if the step selects only finite metrics. So an ordinary case fails on a
+non-finite value that it did not expect. A sketch is not a point with a value of its own, so a non-finite summary does
+not make a step error.
+
+The Agent sends a non-finite value for some OTLP inputs, and ADP drops it at egress. A case can pin both behaviors if
+the steps on the intake of the Agent set `points`, and the steps on the intake of ADP don't. Then a non-finite value in
+a dump that a step of ADP reads fails that step. A step passes on the first dump that meets its criterion, so it does
+not see a value that ADP sends after that dump.
+
+`intake_has_metric` takes `points: finite`. The step then leaves out the non-finite points of the metrics that have
+the name of its criterion before it adds up the metric, and a non-finite point in another metric cannot fail it. It
+still fails when the finite points do not meet the criterion, and its message tells how many points it left out. A
+metric with only non-finite points does not exist for the step.
+
+`intake_from` takes `points` for metrics. With it, the step counts the points of one class of the selected metrics:
+
+- `finite`: the points whose value is a number.
+- `non_finite`: the points whose value is NaN or an infinity.
+- `nan`, `positive_infinity` or `negative_infinity`: the points with that one value.
+
+A selected sketch is an error and never a point of a class. Select a series by its full name, so that a sketch of the
+same metric stays out of the selection.
+
+A `count: 0` step that has a class needs an earlier step of the same class, or of a class that it holds, that expects
+points from a sender, at any intake. An absence of non-finite points then follows a delivery of non-finite points, and
+cannot pass because the fixture produced none. A delivery of `nan` points satisfies an absence of `non_finite` points,
+but a delivery of `non_finite` points does not satisfy an absence of `nan` points. An absence without `points` counts
+every point. A delivery of any class satisfies it.
+
+`compare` reads non-finite values too: NaN matches NaN, and an infinity matches the infinity of the same sign. Neither
+matches a finite value. A case that pins a non-finite value that the Agent sends and ADP drops differs by design, so it
+has no `compare` step. Each side is asserted against the numbers that the fixture produces instead. Only the steps on
+the Agent set `points`. The steps on ADP don't, except the absences of a series that also has finite points. For a
+series `app.overflow` that has a point that overflows to infinity and a finite point of 5e307, these steps pin the
+Agent's point of positive infinity, the finite point of the same series on both sides, and the absence of any non-finite
+point at ADP:
+
+```yaml
+- step: intake_from
+  on: intake-agent
+  telemetry: metrics
+  select: {name_prefix: "app.overflow"}
+  points: positive_infinity
+  sender: agent
+  path: /api/v2/series
+  count: 1
+  timeout: 2m
+- step: intake_has_metric
+  on: intake-agent
+  name: app.overflow
+  metric_type: count
+  value: 5.0e307
+  points: finite
+  timeout: 2m
+- step: intake_has_metric
+  on: intake-adp
+  name: app.overflow
+  metric_type: count
+  value: 5.0e307
+  timeout: 2m
+# In a later entry of the procedure:
+- step: intake_from
+  on: intake-adp
+  telemetry: metrics
+  select: {name_prefix: "app.overflow"}
+  points: non_finite
+  count: 0
+  settle: 15s
+  timeout: 2m
+```
+
+The absence has `points`, so a non-finite value of another metric does not fail it. To fail the case on a non-finite
+value under any name that ADP sends after the dumps of the earlier steps, repeat a step without `points` on ADP in an
+entry after the settle, such as the `intake_has_metric` above. It reads the whole dump again and errors on any
+non-finite value in it.
+
 ### Checking the reply to an HTTP request
 
 `http_check` sends a `GET` until the reply has the status it wants. To check the reply to one exact request, use
@@ -636,7 +719,9 @@ A comparison case runs the Agent and ADP on the same load and compares what each
 - Wait for both sides to flush. A sender stays alive once it has sent everything, so the Agent and ADP can still
   resolve its identity. A `process_stable_for` on `load` for a little longer than an aggregation bucket gives them
   the time to flush.
-- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`.
+- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. A case
+  that pins a non-finite value that only the Agent sends has no `compare` step. See
+  [Checking metrics with a value that is not a number](#checking-metrics-with-a-value-that-is-not-a-number).
 
 The correctness cases have 8 or 12 minutes to run. A case with pods runs on kind: panoramic creates a missing
 cluster, with one node.

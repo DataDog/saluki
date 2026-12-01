@@ -145,9 +145,9 @@ async fn uds_datagram_reader_pins_origin_before_decode() {
     let stream = listener.accept().await.expect("listener should yield its socket");
     let sender = UnixDatagram::unbound().expect("sender should be created");
     let process_id = std::process::id();
-    let original_entity = EntityId::from_local_data("ci-original-container").expect("container entity");
-    let reused_entity = EntityId::from_local_data("ci-reused-container").expect("container entity");
-    let capture_entity_resolver = Arc::new(CaptureTestEntityResolver::with_pid_mapping(
+    let original_entity = EntityId::Container("original-container".into());
+    let reused_entity = EntityId::Container("reused-container".into());
+    let pid_provider = Arc::new(PidTestWorkloadProvider::with_pid_mapping(
         process_id,
         original_entity.clone(),
     ));
@@ -160,7 +160,7 @@ async fn uds_datagram_reader_pins_origin_before_decode() {
         MemoryLimiter::noop(),
         true,
         TrafficCapture::new(PathBuf::new(), 1),
-        Some(capture_entity_resolver.clone()),
+        Some(pid_provider.clone()),
         packets_tx,
         test_datagram_socket_context(listen_addr),
     ));
@@ -174,10 +174,10 @@ async fn uds_datagram_reader_pins_origin_before_decode() {
         received.process_origin,
         Some(ProcessOrigin::Pinned(Some(original_entity.clone())))
     );
-    assert_eq!(capture_entity_resolver.resolution_count(), 1);
+    assert_eq!(pid_provider.resolution_count(), 1);
 
     // Simulate the sender exiting and its PID being reused before a decoder worker reaches the queued packet.
-    capture_entity_resolver.set_pid_mapping(process_id, reused_entity.clone());
+    pid_provider.set_pid_mapping(process_id, reused_entity.clone());
 
     let mut workload_provider = TestWorkloadProvider::new();
     workload_provider.add_entity(original_entity, &["container:original"]);

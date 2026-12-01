@@ -6001,6 +6001,7 @@ dependencies = [
  "crossbeam-queue",
  "ddsketch",
  "futures",
+ "hashbrown 0.17.2",
  "http",
  "http-body-util",
  "hyper",

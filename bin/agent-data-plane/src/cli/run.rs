@@ -752,10 +752,6 @@ fn dogstatsd_source_configuration(
         features::is_ecs_fargate(),
     ));
 
-    // One provider serves both roles: the full workload lookup used for origin enrichment, and the narrow live-PID
-    // lookup used to pin a sender entity before packet processing is deferred.
-    let workload_provider = Arc::new(env_provider.workload().clone());
-
     DogStatsDConfiguration {
         default_hostname,
         buffer_size: listeners.buffer_size,
@@ -810,8 +806,7 @@ fn dogstatsd_source_configuration(
             origin_detection_client: origin.detection_client,
         },
         origin_telemetry_enabled: dogstatsd.telemetry.origin_breakdown,
-        workload_provider: Some(workload_provider.clone()),
-        capture_entity_resolver: Some(workload_provider),
+        workload_provider: Some(Arc::new(env_provider.workload().clone())),
         additional_tags,
         capture_path: dogstatsd_capture_path(&listeners.capture_path, &config.shared.run_path),
         capture_depth: listeners.capture_depth,
@@ -1064,13 +1059,12 @@ async fn add_apm_pipeline_to_blueprint(
     semantic_registry: SemanticRegistryProvider,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
-    // In standalone mode there is no workload provider, so the resolver finds nothing and the relay forwards requests
+    // In standalone mode there is no workload provider, so the provider finds nothing and the relay forwards requests
     // without a container ID
     let workload = Arc::new(env_provider.workload().clone());
     let dd_traces_relay = apm_relay_configuration(
         &config,
         datadog_agent_config::is_containerized(),
-        Some(workload.clone()),
         Some(workload),
         config_system.live(|config| &config.shared.endpoints.api_key),
         agent_client.cloned(),

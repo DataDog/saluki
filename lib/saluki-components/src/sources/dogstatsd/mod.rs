@@ -33,7 +33,7 @@ use saluki_core::{
             service_check::ServiceCheck,
             Event, EventType,
         },
-        origin::OriginTagCardinality,
+        origin::{OriginTagCardinality, RawOrigin},
         tags::{RawTags, SharedTagSet},
     },
     pooling::{ElasticObjectPool, ObjectPool as _},
@@ -44,7 +44,7 @@ use saluki_core::{
     },
     topology::{interconnect::EventBufferManager, EventsBuffer, OutputDefinition, DEFAULT_EVENTS_BUFFER_CAPACITY},
 };
-use saluki_env::{workload::CaptureEntityResolver, WorkloadProvider};
+use saluki_env::{workload::EntityId, WorkloadProvider};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::{
     buf::{BytesBuffer, ClearableIoBuffer as _, CollapsibleReadWriteIoBuffer as _, FixedSizeVec, ReadIoBuffer as _},
@@ -389,14 +389,11 @@ pub struct DogStatsDConfiguration {
     ///
     /// Detected origins are only resolved to workload tags when a provider is set. Origin detection itself is
     /// controlled by `origin_enrichment`.
-    pub workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
-
-    /// Resolver to use for mapping live sender PIDs to container entities before deferred processing.
     ///
-    /// This resolver pins the sender entity while socket credentials are current so origin enrichment and traffic
-    /// capture do not resolve a stale or reused PID later. It is set separately from the workload provider because it
-    /// only needs a narrow live-PID lookup.
-    pub capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
+    /// The provider also finds the container of each sender PID when the packet arrives, while the socket credentials
+    /// are current. Origin enrichment and traffic capture use that container, so they don't resolve a stale or reused
+    /// PID later.
+    pub workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
 
     /// Additional tags to add to all metrics.
     ///
@@ -509,7 +506,6 @@ impl DogStatsDConfiguration {
             origin_enrichment: OriginEnrichmentConfiguration::for_test(),
             origin_telemetry_enabled: false,
             workload_provider: None,
-            capture_entity_resolver: None,
             additional_tags: Vec::new(),
             capture_path: PathBuf::new(),
             capture_depth: MIN_CAPTURE_DEPTH,
@@ -841,7 +837,7 @@ impl SourceBuilder for DogStatsDConfiguration {
             decoder_context,
             origin_telemetry_enabled: self.origin_telemetry_enabled,
             eol_required: self.eol_required(),
-            capture_entity_resolver: self.capture_entity_resolver.clone(),
+            workload_provider: self.workload_provider.clone(),
             packet_forwarder_target: self.packet_forwarder_target(),
         }))
     }
@@ -909,7 +905,7 @@ pub struct DogStatsD {
     decoder_context: DecoderContext,
     origin_telemetry_enabled: bool,
     eol_required: EolRequired,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
+    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     packet_forwarder_target: Option<PacketForwarderTarget>,
 }
 
@@ -920,7 +916,7 @@ struct ListenerContext {
     origin_telemetry_enabled: bool,
     eol_required: EolRequired,
     decoder_context: DecoderContext,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
+    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     packet_forwarder: Option<PacketForwarder>,
 }
 
@@ -933,7 +929,7 @@ struct HandlerContext {
     datagram_context: Option<Arc<DatagramSocketContext>>,
     metrics: Metrics,
     decoder_context: DecoderContext,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
+    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     packet_forwarder: Option<PacketForwarder>,
 }
 
@@ -1097,7 +1093,7 @@ impl Source for DogStatsD {
                 origin_telemetry_enabled: self.origin_telemetry_enabled,
                 eol_required: self.eol_required,
                 decoder_context: decoder_context.clone(),
-                capture_entity_resolver: self.capture_entity_resolver.clone(),
+                workload_provider: self.workload_provider.clone(),
                 packet_forwarder: packet_forwarder.clone(),
             };
 
@@ -1175,7 +1171,7 @@ async fn process_listener(
         origin_telemetry_enabled,
         eol_required,
         decoder_context,
-        capture_entity_resolver,
+        workload_provider,
         packet_forwarder,
     } = listener_context;
 
@@ -1218,7 +1214,7 @@ async fn process_listener(
                         datagram_context: datagram_context.clone(),
                         metrics: metrics.clone(),
                         decoder_context: decoder_context.clone(),
-                        capture_entity_resolver: capture_entity_resolver.clone(),
+                        workload_provider: workload_provider.clone(),
                         packet_forwarder: packet_forwarder.clone(),
                     };
 
@@ -1352,7 +1348,7 @@ impl BufferedStreamReader {
     fn new(
         stream: Stream, io_buffer_pool: ElasticObjectPool<BytesBuffer>, memory_limiter: MemoryLimiter,
         origin_detection_enabled: bool, traffic_capture: TrafficCapture,
-        capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
+        workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     ) -> Self {
         debug_assert!(!stream.is_connectionless());
         let (packets_tx, receiver) = mpsc::channel(1);
@@ -1364,7 +1360,7 @@ impl BufferedStreamReader {
             memory_limiter,
             origin_detection_enabled,
             traffic_capture,
-            capture_entity_resolver,
+            workload_provider,
             packets_tx,
         );
 
@@ -1390,7 +1386,7 @@ impl BufferedStreamReader {
 async fn receive_connected_stream(
     mut stream: Stream, io_buffer_pool: ElasticObjectPool<BytesBuffer>, memory_limiter: MemoryLimiter,
     origin_detection_enabled: bool, traffic_capture: TrafficCapture,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
+    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     packets_tx: mpsc::Sender<io::Result<ReceivedBuffer>>,
 ) {
     debug!("Stream reader started.");
@@ -1416,7 +1412,7 @@ async fn receive_connected_stream(
         let process_origin = resolve_process_origin_if_needed(
             origin_detection_enabled,
             &traffic_capture,
-            capture_entity_resolver.as_deref(),
+            workload_provider.as_deref(),
             &peer_addr,
         );
 
@@ -1440,7 +1436,7 @@ async fn receive_connected_stream(
 async fn receive_connectionless_stream(
     mut stream: Stream, io_buffer_pool: ElasticObjectPool<BytesBuffer>, memory_limiter: MemoryLimiter,
     origin_detection_enabled: bool, traffic_capture: TrafficCapture,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
+    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     mut datagram_sender: WorkQueueSender<QueuedDatagram>, socket_context: Arc<DatagramSocketContext>,
 ) {
     debug!(listen_addr = %socket_context.listen_addr, "Datagram reader started.");
@@ -1454,7 +1450,7 @@ async fn receive_connectionless_stream(
                 let process_origin = resolve_process_origin_if_needed(
                     origin_detection_enabled,
                     &traffic_capture,
-                    capture_entity_resolver.as_deref(),
+                    workload_provider.as_deref(),
                     &peer_addr,
                 );
                 Ok(ReceivedBuffer::without_return(
@@ -1824,7 +1820,7 @@ async fn drive_stream(stream: Stream, source_context: SourceContext, handler_con
             memory_limiter,
             handler_context.decoder_context.origin_detection_enabled,
             handler_context.decoder_context.traffic_capture.clone(),
-            handler_context.capture_entity_resolver,
+            handler_context.workload_provider,
             handler_context.datagram_sender,
             socket_context,
         )
@@ -1845,7 +1841,7 @@ async fn drive_connected_stream(stream: Stream, source_context: SourceContext, h
         memory_limiter,
         handler_context.decoder_context.origin_detection_enabled,
         handler_context.decoder_context.traffic_capture.clone(),
-        handler_context.capture_entity_resolver.clone(),
+        handler_context.workload_provider.clone(),
     );
     let receiver = stream_reader.take_receiver();
 
@@ -1980,7 +1976,7 @@ fn process_id_from_peer_addr(peer_addr: &ConnectionAddress) -> Option<i32> {
 }
 
 fn resolve_process_origin(
-    capture_entity_resolver: Option<&(dyn CaptureEntityResolver + Send + Sync)>, peer_addr: &ConnectionAddress,
+    workload_provider: Option<&(dyn WorkloadProvider + Send + Sync)>, peer_addr: &ConnectionAddress,
 ) -> Option<ProcessOrigin> {
     let creds = peer_addr.process_credentials()?;
     if creds.gid == REPLAY_CREDENTIALS_GID {
@@ -1988,21 +1984,21 @@ fn resolve_process_origin(
     }
 
     let process_id = u32::try_from(creds.pid).ok()?;
-    Some(match capture_entity_resolver {
-        Some(resolver) => ProcessOrigin::Pinned(resolver.resolve_container_entity_for_live_pid(process_id)),
-        None => ProcessOrigin::Unpinned(process_id),
-    })
+    let mut origin = RawOrigin::default();
+    origin.set_process_id(process_id);
+    let container_id = workload_provider.and_then(|provider| provider.get_container_id_for_origin(&origin));
+    Some(ProcessOrigin::Pinned(container_id.map(EntityId::Container)))
 }
 
 fn resolve_process_origin_if_needed(
     origin_detection_enabled: bool, traffic_capture: &TrafficCapture,
-    capture_entity_resolver: Option<&(dyn CaptureEntityResolver + Send + Sync)>, peer_addr: &ConnectionAddress,
+    workload_provider: Option<&(dyn WorkloadProvider + Send + Sync)>, peer_addr: &ConnectionAddress,
 ) -> Option<ProcessOrigin> {
     if !origin_detection_enabled && !traffic_capture.is_ongoing() {
         return None;
     }
 
-    resolve_process_origin(capture_entity_resolver, peer_addr)
+    resolve_process_origin(workload_provider, peer_addr)
 }
 
 fn received_payload(buffer: &BytesBuffer, bytes_read: usize) -> &[u8] {

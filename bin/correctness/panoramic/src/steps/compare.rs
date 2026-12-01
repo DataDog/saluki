@@ -310,8 +310,32 @@ mod tests {
     fn holding(value: f64) -> Scripted {
         dumping(json!({"metrics": [{
             "context": {"name": "app.count", "tags": []},
-            "values": [[1, {"mtype": "Count", "value": value}]],
+            "values": [[1, count(value)]],
         }]}))
+    }
+
+    #[tokio::test]
+    async fn a_non_finite_value_matches_the_same_non_finite_value_only() {
+        for (comparison, baseline, status) in [
+            (f64::NAN, f64::NAN, StepStatus::Passed),
+            (f64::INFINITY, f64::INFINITY, StepStatus::Passed),
+            (f64::INFINITY, f64::NEG_INFINITY, StepStatus::Failed),
+            (f64::NAN, 2.0, StepStatus::Failed),
+        ] {
+            let report = run_with_peer(
+                &CompareFactory,
+                FIELDS,
+                &holding(comparison),
+                &holding(baseline),
+                &observation(),
+            )
+            .await;
+            assert_eq!(
+                report.status, status,
+                "{} and {}: {}",
+                comparison, baseline, report.message
+            );
+        }
     }
 
     #[tokio::test]

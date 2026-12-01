@@ -5,7 +5,10 @@ use saluki_core::data_model::{
     tags::SharedTagSet,
 };
 use saluki_env::{
-    workload::{origin::ResolvedOrigin, EntityId},
+    workload::{
+        origin::{LocalData, ResolvedOrigin},
+        EntityId,
+    },
     WorkloadProvider,
 };
 use tracing::trace;
@@ -17,7 +20,6 @@ const REPLAY_PROCESS_ID_MARKER: u32 = 1u32 << 31;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ProcessOrigin {
     Pinned(Option<EntityId>),
-    Unpinned(u32),
     Replay(u32),
 }
 
@@ -25,7 +27,7 @@ impl ProcessOrigin {
     pub(super) fn container_entity_id(&self) -> Option<&EntityId> {
         match self {
             Self::Pinned(entity_id) => entity_id.as_ref(),
-            Self::Unpinned(_) | Self::Replay(_) => None,
+            Self::Replay(_) => None,
         }
     }
 }
@@ -140,7 +142,7 @@ impl DogStatsDOriginTagResolver {
         // A traffic capture records the sender's process ID even with UDS origin detection disabled, so the process
         // entity is used only when UDS origin detection is enabled.
         let maybe_process_entity_id = process_entity_id.filter(|_| self.config.origin_detection_uds);
-        let maybe_local_container_id = origin.local_data();
+        let maybe_local_container_id = origin.local_data().and_then(LocalData::container);
         let maybe_local_pod_uid = origin.pod_uid();
         let maybe_external_container_id = origin.resolved_external_data().map(|red| red.container_entity_id());
         let maybe_external_pod_uid = origin.resolved_external_data().map(|red| red.pod_entity_id());
@@ -231,10 +233,6 @@ impl DogStatsDOriginTagResolver {
                 origin.set_process_id(mark_replay_process_id(*process_id));
                 self.resolve_origin_tags(origin)
             }
-            Some(ProcessOrigin::Unpinned(process_id)) => {
-                origin.set_process_id(*process_id);
-                self.resolve_origin_tags(origin)
-            }
             Some(ProcessOrigin::Pinned(process_entity_id)) => {
                 let resolved_origin = self
                     .workload_provider
@@ -294,7 +292,10 @@ pub fn origin_from_packet<'a>(
 mod tests {
     use std::collections::HashMap;
 
-    use saluki_core::data_model::tags::{RawTags, TagSet};
+    use saluki_core::data_model::{
+        origin::RawLocalData,
+        tags::{RawTags, TagSet},
+    };
     use saluki_env::workload::{origin::ResolvedExternalData, providers::TestWorkloadProvider, EntityId};
     use stringtheory::MetaString;
 
@@ -337,7 +338,10 @@ mod tests {
         ResolvedOrigin::from_parts(
             None,
             maybe_process_id.cloned(),
-            maybe_local_container_id.cloned(),
+            maybe_local_container_id.and_then(|entity_id| match entity_id {
+                EntityId::Container(container_id) => LocalData::from_raw(RawLocalData::parse(container_id)),
+                _ => panic!("Local Data holds a container ID"),
+            }),
             maybe_local_pod_uid.cloned(),
             maybe_external_data.cloned(),
         )
