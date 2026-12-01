@@ -537,3 +537,19 @@ async fn an_invalid_pattern_fails_the_build_naming_the_rule() {
         "unexpected error: {error}"
     );
 }
+
+#[tokio::test]
+async fn byte_splitting_re2_mask_fails_closed_and_drops_log() {
+    // RE2 accepts \C (match single byte). On multibyte UTF-8 ("é"), ^\C produces a non-char-boundary offset [0, 1).
+    // Masking must fail closed by dropping the affected log and incrementing events_dropped rather than panicking or
+    // forwarding unredacted text.
+    let events = vec![Event::Log(Log::new("é")), Event::Log(Log::new("ascii"))];
+
+    let (output, dropped) = run(vec![mask(r"^\C", "X")], events.clone()).await;
+    assert_eq!(output, ["log:Xscii"]);
+    assert_eq!(dropped, Some(1));
+
+    let (output_template, dropped_template) = run(vec![mask(r"^(\C)", "[$1]")], events).await;
+    assert_eq!(output_template, ["log:[a]scii"]);
+    assert_eq!(dropped_template, Some(1));
+}

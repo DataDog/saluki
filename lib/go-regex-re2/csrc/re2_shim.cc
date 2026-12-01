@@ -21,22 +21,31 @@ constexpr int32_t kStatusInvalidSyntax = 1;
 constexpr int32_t kStatusResourceLimit = 2;
 constexpr int32_t kStatusInternal = 3;
 
+constexpr int32_t kMatchError = -1;
+constexpr int32_t kMatchNo = 0;
+constexpr int32_t kMatchYes = 1;
+
 constexpr size_t kUnmatchedOffset = std::numeric_limits<size_t>::max();
 
-char* duplicate_string(const std::string& text, size_t* out_len) noexcept {
+// Allocates a NUL-terminated copy without constructing std::string so catch blocks inside noexcept functions cannot
+// throw and call std::terminate.
+char* duplicate_cstr(const char* data, size_t len, size_t* out_len) noexcept {
   if (out_len != nullptr) {
     *out_len = 0;
   }
-  char* buf = static_cast<char*>(std::malloc(text.size() + 1));
+  if (data == nullptr) {
+    return nullptr;
+  }
+  char* buf = static_cast<char*>(std::malloc(len + 1));
   if (buf == nullptr) {
     return nullptr;
   }
-  if (!text.empty()) {
-    std::memcpy(buf, text.data(), text.size());
+  if (len > 0) {
+    std::memcpy(buf, data, len);
   }
-  buf[text.size()] = '\0';
+  buf[len] = '\0';
   if (out_len != nullptr) {
-    *out_len = text.size();
+    *out_len = len;
   }
   return buf;
 }
@@ -117,7 +126,8 @@ int32_t saluki_re2_compile(
     if (!handle->re.ok()) {
       const int32_t status = classify_error_code(handle->re.error_code());
       if (out_error != nullptr) {
-        *out_error = duplicate_string(handle->re.error(), out_error_len);
+        const std::string& err = handle->re.error();
+        *out_error = duplicate_cstr(err.data(), err.size(), out_error_len);
       }
       return status;
     }
@@ -126,12 +136,19 @@ int32_t saluki_re2_compile(
     return kStatusOk;
   } catch (const std::exception& ex) {
     if (out_error != nullptr) {
-      *out_error = duplicate_string(ex.what(), out_error_len);
+      const char* msg = ex.what();
+      if (msg == nullptr) {
+        static constexpr char kFallback[] = "C++ std::exception in RE2 compile";
+        *out_error = duplicate_cstr(kFallback, sizeof(kFallback) - 1, out_error_len);
+      } else {
+        *out_error = duplicate_cstr(msg, std::strlen(msg), out_error_len);
+      }
     }
     return kStatusInternal;
   } catch (...) {
     if (out_error != nullptr) {
-      *out_error = duplicate_string("unknown C++ exception in RE2 compile", out_error_len);
+      static constexpr char kFallback[] = "unknown C++ exception in RE2 compile";
+      *out_error = duplicate_cstr(kFallback, sizeof(kFallback) - 1, out_error_len);
     }
     return kStatusInternal;
   }
@@ -171,12 +188,12 @@ void saluki_re2_capture_names(
   }
 }
 
-uint8_t saluki_re2_is_match(
+int32_t saluki_re2_is_match(
     const SalukiRe2* handle,
     const char* text,
     size_t text_len) noexcept {
   if (handle == nullptr) {
-    return 0;
+    return kMatchError;
   }
   try {
     const char* base = (text != nullptr && text_len > 0) ? text : "";
@@ -187,13 +204,13 @@ uint8_t saluki_re2_is_match(
         re2::RE2::UNANCHORED,
         nullptr,
         0);
-    return matched ? 1 : 0;
+    return matched ? kMatchYes : kMatchNo;
   } catch (...) {
-    return 0;
+    return kMatchError;
   }
 }
 
-uint8_t saluki_re2_match_offsets(
+int32_t saluki_re2_match_offsets(
     const SalukiRe2* handle,
     const char* text,
     size_t text_len,
@@ -202,13 +219,13 @@ uint8_t saluki_re2_match_offsets(
     size_t* ends,
     size_t nsubmatch) noexcept {
   if (handle == nullptr || start_pos > text_len) {
-    return 0;
+    return kMatchError;
   }
   if (nsubmatch > static_cast<size_t>(INT_MAX)) {
-    return 0;
+    return kMatchError;
   }
   if (nsubmatch > 0 && (starts == nullptr || ends == nullptr)) {
-    return 0;
+    return kMatchError;
   }
 
   try {
@@ -219,7 +236,9 @@ uint8_t saluki_re2_match_offsets(
     const absl::string_view input(base, text_len);
 
     if (nsubmatch == 0) {
-      return handle->re.Match(input, start_pos, text_len, re2::RE2::UNANCHORED, nullptr, 0) ? 1 : 0;
+      return handle->re.Match(input, start_pos, text_len, re2::RE2::UNANCHORED, nullptr, 0)
+                 ? kMatchYes
+                 : kMatchNo;
     }
 
     constexpr size_t kStackSlots = 16;
@@ -239,7 +258,7 @@ uint8_t saluki_re2_match_offsets(
         slots,
         static_cast<int>(nsubmatch));
     if (!matched) {
-      return 0;
+      return kMatchNo;
     }
 
     for (size_t i = 0; i < nsubmatch; ++i) {
@@ -252,9 +271,9 @@ uint8_t saluki_re2_match_offsets(
         ends[i] = start + slots[i].size();
       }
     }
-    return 1;
+    return kMatchYes;
   } catch (...) {
-    return 0;
+    return kMatchError;
   }
 }
 

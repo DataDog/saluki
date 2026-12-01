@@ -5,13 +5,24 @@
 //!
 //! # Packaging and Comparison Notes
 //!
-//! - **Linkage**: `build.rs` compiles a thin C++17 shim (`csrc/re2_shim.cc`) and links against a system `re2`
-//!   installation via `pkg-config` (or explicit `RE2_INCLUDE_DIR` / `RE2_LIB_DIR` overrides).
+//! - **Linkage and CI provisioning**: `build.rs` compiles a thin C++17 shim (`csrc/re2_shim.cc`) and links against a
+//!   system `re2` installation via `pkg-config` (or explicit `RE2_INCLUDE_DIR` / `RE2_LIB_DIR` overrides). Saluki's
+//!   Docker and CI build images do not currently install `libre2-dev` or `abseil-cpp`; adopting this crate in
+//!   production requires provisioning C++17 RE2 and Abseil across Linux crosstool-NG (glibc 2.17/2.23 floor), musl,
+//!   macOS, Windows MSVC, and AIX toolchains.
+//! - **Measured macOS release footprint**: On macOS `arm64` (`cargo build --release -p agent-data-plane`), the
+//!   resulting binary is 39 MB unstripped (29,213,440 bytes / 27.86 MiB stripped; `__TEXT` 27,099,136 bytes,
+//!   `__DATA` 81,920 bytes), with `libsaluki_re2_shim.a` at 194 KB. `otool -L` links 71 shared libraries:
+//!   `libre2.11.dylib` (496,192 bytes / 484.6 KiB; static `libre2.a` is 650,184 bytes / 634.9 KiB), 65
+//!   `libabsl_*.2608.0.0.dylib` libraries totaling 4,041,664 bytes (3.85 MiB), `/usr/lib/libc++.1.dylib`, and 4
+//!   baseline macOS system libraries. A same-profile baseline or `lib/go-regex` release binary was not measured in
+//!   this worktree.
 //! - **Go parity**: C++ RE2 matches Go `regexp` across ASCII shorthands (`\d`, `\w`, `\s`, `\b`), flat
 //!   character classes (`[[]`, `[^[]`, `[\w-\.]`), literal `{`, `\Q...\E`, octal escapes, and `\<`/`\>`.
 //!   Known upstream differences remain unrewritten so comparisons reflect true C++ RE2 behavior: RE2 without ICU
 //!   looks up Unicode script names case-sensitively (rejecting `\p{greek}` while accepting `\p{Greek}`),
-//!   accepts `\C` (single byte), and treats overflowing repeat counts like `a{99999999999}` as literal text.
+//!   accepts `\C` (single byte, which returns [`MatchErrorKind::NonCharBoundary`] if a match splits a multibyte
+//!   UTF-8 scalar value), and treats overflowing repeat counts like `a{99999999999}` as literal text.
 //! - **Replacement expansion**: RE2's built-in `GlobalReplace` uses `\1` templates and does not support Go's
 //!   `$name` / `$1` / `${name}` / `$$` syntax, so `Regex::replace_all` implements Go's `Regexp.Expand`
 //!   directly in Rust over RE2 submatch byte offsets.
@@ -30,6 +41,9 @@ use crate::ffi::{Re2Handle, UNMATCHED_OFFSET};
 
 /// Default memory budget passed to `re2::RE2::Options::set_max_mem` (matches `RE2::Options::kDefaultMaxMem`).
 const DEFAULT_MAX_MEM: usize = 8 << 20;
+
+/// Number of capture slots stored inline on the stack before falling back to heap vectors.
+const INLINE_SLOTS: usize = 16;
 
 /// Resource limits enforced while compiling a regular expression with RE2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +107,45 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Category of an error returned while matching or replacing against UTF-8 text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchErrorKind {
+    /// RE2 returned match or capture offsets that split a multibyte UTF-8 scalar value (for example via `\C`).
+    NonCharBoundary,
+    /// The native C++ RE2 shim reported an internal error or exception during matching.
+    NativeError,
+}
+
+/// Error returned when matching or replacing fails at runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatchError {
+    kind: MatchErrorKind,
+}
+
+impl MatchError {
+    pub(crate) const fn new(kind: MatchErrorKind) -> Self {
+        Self { kind }
+    }
+
+    /// Returns the category of this match error.
+    pub const fn kind(&self) -> MatchErrorKind {
+        self.kind
+    }
+}
+
+impl fmt::Display for MatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            MatchErrorKind::NonCharBoundary => {
+                f.write_str("RE2 match offsets do not lie on UTF-8 character boundaries")
+            }
+            MatchErrorKind::NativeError => f.write_str("native C++ RE2 match call failed"),
+        }
+    }
+}
+
+impl std::error::Error for MatchError {}
 
 /// A single match within a haystack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +237,52 @@ impl<'h> Captures<'h> {
     }
 }
 
+/// Stack-backed buffer for RE2 submatch offsets when capture count is small, falling back to heap storage only for
+/// patterns with more than [`INLINE_SLOTS`] capture slots.
+#[allow(clippy::large_enum_variant)]
+enum OffsetBuf {
+    Inline {
+        starts: [usize; INLINE_SLOTS],
+        ends: [usize; INLINE_SLOTS],
+        len: usize,
+    },
+    Heap {
+        starts: Vec<usize>,
+        ends: Vec<usize>,
+    },
+}
+
+impl OffsetBuf {
+    fn new(len: usize) -> Self {
+        if len <= INLINE_SLOTS {
+            Self::Inline {
+                starts: [UNMATCHED_OFFSET; INLINE_SLOTS],
+                ends: [UNMATCHED_OFFSET; INLINE_SLOTS],
+                len,
+            }
+        } else {
+            Self::Heap {
+                starts: vec![UNMATCHED_OFFSET; len],
+                ends: vec![UNMATCHED_OFFSET; len],
+            }
+        }
+    }
+
+    fn slices(&self) -> (&[usize], &[usize]) {
+        match self {
+            Self::Inline { starts, ends, len } => (&starts[..*len], &ends[..*len]),
+            Self::Heap { starts, ends } => (starts.as_slice(), ends.as_slice()),
+        }
+    }
+
+    fn slices_mut(&mut self) -> (&mut [usize], &mut [usize]) {
+        match self {
+            Self::Inline { starts, ends, len } => (&mut starts[..*len], &mut ends[..*len]),
+            Self::Heap { starts, ends } => (starts.as_mut_slice(), ends.as_mut_slice()),
+        }
+    }
+}
+
 /// Compiled Go-compatible regular expression backed by C++ `re2::RE2`.
 #[derive(Clone)]
 pub struct Regex {
@@ -213,26 +312,34 @@ impl Regex {
         &self.pattern
     }
 
-    /// Returns `true` if `haystack` matches this regular expression.
-    pub fn is_match(&self, haystack: &str) -> bool {
+    /// Returns `Ok(true)` if `haystack` matches this regular expression.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`MatchError`] if the native RE2 match call fails.
+    pub fn is_match(&self, haystack: &str) -> Result<bool, MatchError> {
         self.inner.is_match(haystack)
     }
 
     /// Returns the leftmost-first match in `haystack`, if any.
-    pub fn find<'h>(&self, haystack: &'h str) -> Option<Match<'h>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`MatchError`] if RE2 reports a native error or returns non-UTF-8-boundary offsets.
+    pub fn find<'h>(&self, haystack: &'h str) -> Result<Option<Match<'h>>, MatchError> {
         let mut starts = [UNMATCHED_OFFSET; 1];
         let mut ends = [UNMATCHED_OFFSET; 1];
-        if !self.inner.match_offsets(haystack, 0, &mut starts, &mut ends) {
-            return None;
+        if !self.inner.match_offsets(haystack, 0, &mut starts, &mut ends)? {
+            return Ok(None);
         }
         if starts[0] == UNMATCHED_OFFSET || ends[0] == UNMATCHED_OFFSET {
-            return None;
+            return Ok(None);
         }
-        Some(Match {
+        Ok(Some(Match {
             haystack,
             start: starts[0],
             end: ends[0],
-        })
+        }))
     }
 
     /// Returns an iterator over all non-overlapping matches in `haystack` using Go's stepping rules.
@@ -246,26 +353,32 @@ impl Regex {
     }
 
     /// Returns the capture groups for the leftmost-first match in `haystack`, if any.
-    pub fn captures<'h>(&self, haystack: &'h str) -> Option<Captures<'h>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`MatchError`] if RE2 reports a native error or returns non-UTF-8-boundary offsets.
+    pub fn captures<'h>(&self, haystack: &'h str) -> Result<Option<Captures<'h>>, MatchError> {
         let nsubmatch = self.subexp_names.len();
-        let mut starts = vec![UNMATCHED_OFFSET; nsubmatch];
-        let mut ends = vec![UNMATCHED_OFFSET; nsubmatch];
-        if !self.inner.match_offsets(haystack, 0, &mut starts, &mut ends) {
-            return None;
+        if nsubmatch > INLINE_SLOTS && !self.inner.is_match(haystack)? {
+            return Ok(None);
         }
-        Some(self.build_captures(haystack, &starts, &ends))
+        let mut offsets = OffsetBuf::new(nsubmatch);
+        let (starts, ends) = offsets.slices_mut();
+        if !self.inner.match_offsets(haystack, 0, starts, ends)? {
+            return Ok(None);
+        }
+        let (starts, ends) = offsets.slices();
+        Ok(Some(self.build_captures(haystack, starts, ends)))
     }
 
     /// Returns an iterator over all non-overlapping capture matches in `haystack` using Go's stepping rules.
     pub fn captures_iter<'r, 'h>(&'r self, haystack: &'h str) -> CaptureMatches<'r, 'h> {
-        let nsubmatch = self.subexp_names.len();
         CaptureMatches {
             regex: self,
             haystack,
             pos: 0,
             prev_match_end: None,
-            starts: vec![UNMATCHED_OFFSET; nsubmatch],
-            ends: vec![UNMATCHED_OFFSET; nsubmatch],
+            offsets: None,
         }
     }
 
@@ -296,40 +409,61 @@ impl Regex {
 
     /// Replaces all non-overlapping matches in `haystack` using Go's `Regexp.Expand` replacement template rules.
     ///
-    /// Returns `Cow::Borrowed(haystack)` when `haystack` has no match.
-    pub fn replace_all<'h>(&self, haystack: &'h str, replacement: &str) -> Cow<'h, str> {
+    /// Returns `Ok(Cow::Borrowed(haystack))` without heap allocation when `haystack` has no match.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`MatchError`] if RE2 reports a native error or produces non-UTF-8-boundary offsets.
+    pub fn replace_all<'h>(&self, haystack: &'h str, replacement: &str) -> Result<Cow<'h, str>, MatchError> {
         if !replacement.contains('$') {
             return self.replace_all_literal(haystack, replacement);
         }
 
-        let mut iter = self.captures_iter(haystack);
-        let Some(first) = iter.next() else {
-            return Cow::Borrowed(haystack);
-        };
-
-        let mut out = String::with_capacity(haystack.len());
-        let mut last_end = 0;
-
-        let first_range = first.get(0).expect("group 0 always matches").range();
-        out.push_str(&haystack[last_end..first_range.start]);
-        replace::expand_into(replacement, &first, &mut out);
-        last_end = first_range.end;
-
-        for caps in iter {
-            let range = caps.get(0).expect("group 0 always matches").range();
-            out.push_str(&haystack[last_end..range.start]);
-            replace::expand_into(replacement, &caps, &mut out);
-            last_end = range.end;
+        let nsubmatch = self.subexp_names.len();
+        if nsubmatch > INLINE_SLOTS && !self.inner.is_match(haystack)? {
+            return Ok(Cow::Borrowed(haystack));
         }
 
-        out.push_str(&haystack[last_end..]);
-        Cow::Owned(out)
+        let mut offsets = OffsetBuf::new(nsubmatch);
+        let mut pos = 0usize;
+        let mut prev_match_end = None;
+        let mut out: Option<String> = None;
+        let mut last_end = 0usize;
+
+        while pos <= haystack.len() {
+            let matched = {
+                let (starts, ends) = offsets.slices_mut();
+                self.inner.match_offsets(haystack, pos, starts, ends)?
+            };
+            if !matched {
+                break;
+            }
+
+            let (starts, ends) = offsets.slices();
+            let start = starts[0];
+            let end = ends[0];
+            let accept = advance_go_match(haystack, &mut pos, &mut prev_match_end, start, end);
+            if accept {
+                let dst = out.get_or_insert_with(|| String::with_capacity(haystack.len()));
+                dst.push_str(&haystack[last_end..start]);
+                replace::expand_into(replacement, haystack, starts, ends, &self.subexp_names, dst);
+                last_end = end;
+            }
+        }
+
+        match out {
+            None => Ok(Cow::Borrowed(haystack)),
+            Some(mut dst) => {
+                dst.push_str(&haystack[last_end..]);
+                Ok(Cow::Owned(dst))
+            }
+        }
     }
 
-    fn replace_all_literal<'h>(&self, haystack: &'h str, replacement: &str) -> Cow<'h, str> {
+    fn replace_all_literal<'h>(&self, haystack: &'h str, replacement: &str) -> Result<Cow<'h, str>, MatchError> {
         let mut iter = self.find_iter(haystack);
-        let Some(first) = iter.next() else {
-            return Cow::Borrowed(haystack);
+        let Some(first) = iter.next().transpose()? else {
+            return Ok(Cow::Borrowed(haystack));
         };
 
         let mut out = String::with_capacity(haystack.len());
@@ -340,13 +474,14 @@ impl Regex {
         last_end = first.end();
 
         for matched in iter {
+            let matched = matched?;
             out.push_str(&haystack[last_end..matched.start()]);
             out.push_str(replacement);
             last_end = matched.end();
         }
 
         out.push_str(&haystack[last_end..]);
-        Cow::Owned(out)
+        Ok(Cow::Owned(out))
     }
 
     fn build_captures<'h>(&self, haystack: &'h str, starts: &[usize], ends: &[usize]) -> Captures<'h> {
@@ -378,31 +513,38 @@ pub struct Matches<'r, 'h> {
 }
 
 impl<'h> Iterator for Matches<'_, 'h> {
-    type Item = Match<'h>;
+    type Item = Result<Match<'h>, MatchError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let mut starts = [UNMATCHED_OFFSET; 1];
         let mut ends = [UNMATCHED_OFFSET; 1];
 
         while self.pos <= self.haystack.len() {
-            if !self
+            match self
                 .regex
                 .inner
                 .match_offsets(self.haystack, self.pos, &mut starts, &mut ends)
             {
-                self.pos = self.haystack.len() + 1;
-                return None;
+                Ok(false) => {
+                    self.pos = self.haystack.len() + 1;
+                    return None;
+                }
+                Err(err) => {
+                    self.pos = self.haystack.len() + 1;
+                    return Some(Err(err));
+                }
+                Ok(true) => {}
             }
 
             let start = starts[0];
             let end = ends[0];
             let accept = advance_go_match(self.haystack, &mut self.pos, &mut self.prev_match_end, start, end);
             if accept {
-                return Some(Match {
+                return Some(Ok(Match {
                     haystack: self.haystack,
                     start,
                     end,
-                });
+                }));
             }
         }
 
@@ -416,29 +558,49 @@ pub struct CaptureMatches<'r, 'h> {
     haystack: &'h str,
     pos: usize,
     prev_match_end: Option<usize>,
-    starts: Vec<usize>,
-    ends: Vec<usize>,
+    offsets: Option<OffsetBuf>,
 }
 
 impl<'h> Iterator for CaptureMatches<'_, 'h> {
-    type Item = Captures<'h>;
+    type Item = Result<Captures<'h>, MatchError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         while self.pos <= self.haystack.len() {
-            if !self
-                .regex
-                .inner
-                .match_offsets(self.haystack, self.pos, &mut self.starts, &mut self.ends)
-            {
-                self.pos = self.haystack.len() + 1;
-                return None;
+            let nsubmatch = self.regex.subexp_names.len();
+            if self.offsets.is_none() && nsubmatch > INLINE_SLOTS {
+                match self.regex.inner.is_match(self.haystack) {
+                    Ok(false) => {
+                        self.pos = self.haystack.len() + 1;
+                        return None;
+                    }
+                    Err(err) => {
+                        self.pos = self.haystack.len() + 1;
+                        return Some(Err(err));
+                    }
+                    Ok(true) => {}
+                }
             }
 
-            let start = self.starts[0];
-            let end = self.ends[0];
+            let offsets = self.offsets.get_or_insert_with(|| OffsetBuf::new(nsubmatch));
+            let (starts, ends) = offsets.slices_mut();
+            match self.regex.inner.match_offsets(self.haystack, self.pos, starts, ends) {
+                Ok(false) => {
+                    self.pos = self.haystack.len() + 1;
+                    return None;
+                }
+                Err(err) => {
+                    self.pos = self.haystack.len() + 1;
+                    return Some(Err(err));
+                }
+                Ok(true) => {}
+            }
+
+            let (starts, ends) = offsets.slices();
+            let start = starts[0];
+            let end = ends[0];
             let accept = advance_go_match(self.haystack, &mut self.pos, &mut self.prev_match_end, start, end);
             if accept {
-                return Some(self.regex.build_captures(self.haystack, &self.starts, &self.ends));
+                return Some(Ok(self.regex.build_captures(self.haystack, starts, ends)));
             }
         }
 
@@ -531,11 +693,22 @@ impl<'a> RegexBuilder<'a> {
 ///
 /// Returns an [`Error`] if either `pattern` or its anchored form fails to compile.
 pub fn validate_multiline_pattern(pattern: &str) -> Result<(), Error> {
-    Regex::new(pattern)?;
+    validate_multiline_pattern_with_limits(pattern, Limits::default())
+}
+
+/// Validates a `multi_line` processing-rule pattern using explicit [`Limits`].
+///
+/// Compiles both `pattern` and `^` followed by `pattern` with RE2 under `limits`.
+///
+/// # Errors
+///
+/// Returns an [`Error`] if either `pattern` or its anchored form fails to compile.
+pub fn validate_multiline_pattern_with_limits(pattern: &str, limits: Limits) -> Result<(), Error> {
+    RegexBuilder::new(pattern).limits(limits).build()?;
     let mut anchored = String::with_capacity(pattern.len() + 1);
     anchored.push('^');
     anchored.push_str(pattern);
-    Regex::new(&anchored)?;
+    RegexBuilder::new(&anchored).limits(limits).build()?;
     Ok(())
 }
 
@@ -576,7 +749,7 @@ mod tests {
         for (pattern, template, input, expected) in cases {
             let re = Regex::new(pattern).unwrap_or_else(|err| panic!("pattern {pattern:?} failed: {err}"));
             assert_eq!(
-                re.replace_all(input, template),
+                re.replace_all(input, template).expect("replace should succeed"),
                 expected,
                 "pattern={pattern:?} template={template:?} input={input:?}"
             );
@@ -587,28 +760,93 @@ mod tests {
     fn replace_all_borrows_when_no_match() {
         let re = Regex::new("secret").unwrap();
         let input = "no match here";
-        assert!(matches!(re.replace_all(input, "X"), Cow::Borrowed(s) if s.as_ptr() == input.as_ptr()));
-        assert!(matches!(re.replace_all(input, "$0"), Cow::Borrowed(s) if s.as_ptr() == input.as_ptr()));
+        assert!(matches!(
+            re.replace_all(input, "X").unwrap(),
+            Cow::Borrowed(s) if s.as_ptr() == input.as_ptr()
+        ));
+        assert!(matches!(
+            re.replace_all(input, "$0").unwrap(),
+            Cow::Borrowed(s) if s.as_ptr() == input.as_ptr()
+        ));
+
+        // Exercise the > INLINE_SLOTS capture path as well.
+        let many_groups = Regex::new("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)(m)(n)(o)(p)(q)(r)").unwrap();
+        assert!(matches!(
+            many_groups.replace_all(input, "$1").unwrap(),
+            Cow::Borrowed(s) if s.as_ptr() == input.as_ptr()
+        ));
+        assert_eq!(many_groups.replace_all("abcdefghijklmnopqr", "$1-$18").unwrap(), "a-r");
+    }
+
+    #[test]
+    fn byte_splitting_re2_match_returns_non_char_boundary_error_instead_of_panicking() {
+        // RE2 accepts \C (match single byte). Matching ^\C against "é" (0xC3 0xA9) yields [0, 1), which splits a
+        // multibyte UTF-8 scalar value and must return MatchErrorKind::NonCharBoundary instead of panicking.
+        let re = Regex::new(r"^\C").expect(r"RE2 compiles ^\C");
+        assert_eq!(
+            re.find("é").expect_err("must reject mid-codepoint match").kind(),
+            MatchErrorKind::NonCharBoundary
+        );
+        assert_eq!(
+            re.captures("é").expect_err("must reject mid-codepoint captures").kind(),
+            MatchErrorKind::NonCharBoundary
+        );
+        assert_eq!(
+            re.replace_all("é", "X")
+                .expect_err("must reject mid-codepoint literal replace")
+                .kind(),
+            MatchErrorKind::NonCharBoundary
+        );
+        assert_eq!(
+            re.replace_all("é", "[$0]")
+                .expect_err("must reject mid-codepoint template replace")
+                .kind(),
+            MatchErrorKind::NonCharBoundary
+        );
+        let first_match = re.find_iter("é").next().expect("iterator yields error");
+        assert_eq!(first_match.unwrap_err().kind(), MatchErrorKind::NonCharBoundary);
+        let first_caps = re.captures_iter("é").next().expect("iterator yields error");
+        assert_eq!(first_caps.unwrap_err().kind(), MatchErrorKind::NonCharBoundary);
+
+        // A capture group inside a full-codepoint match that splits UTF-8 must also fail safely.
+        let split_capture = Regex::new(r"^(\C)(\C)").expect(r"RE2 compiles ^(\C)(\C)");
+        assert_eq!(
+            split_capture
+                .captures("é")
+                .expect_err("must reject mid-codepoint capture")
+                .kind(),
+            MatchErrorKind::NonCharBoundary
+        );
+        assert_eq!(
+            split_capture
+                .replace_all("é", "$1")
+                .expect_err("must reject mid-codepoint capture replace")
+                .kind(),
+            MatchErrorKind::NonCharBoundary
+        );
+
+        // ASCII bytes lie on UTF-8 char boundaries and continue to work normally.
+        assert_eq!(re.replace_all("a", "X").unwrap(), "X");
     }
 
     #[test]
     fn zero_length_matches_step_by_utf8_scalar() {
         let re = Regex::new("b*").unwrap();
-        assert_eq!(re.replace_all("abc", "-"), "-a-c-");
-        assert_eq!(re.replace_all("é", "-"), "-é-");
-        assert_eq!(re.replace_all("", "-"), "-");
+        assert_eq!(re.replace_all("abc", "-").unwrap(), "-a-c-");
+        assert_eq!(re.replace_all("é", "-").unwrap(), "-é-");
+        assert_eq!(re.replace_all("", "-").unwrap(), "-");
 
         let empty = Regex::new("").unwrap();
-        assert_eq!(empty.replace_all("aé中", "-"), "-a-é-中-");
+        assert_eq!(empty.replace_all("aé中", "-").unwrap(), "-a-é-中-");
 
         let end_anchor = Regex::new("$").unwrap();
-        assert_eq!(end_anchor.replace_all("ab", "!"), "ab!");
+        assert_eq!(end_anchor.replace_all("ab", "!").unwrap(), "ab!");
     }
 
     #[test]
     fn empty_haystack_distinguishes_matched_empty_group_from_unmatched_group() {
         let re = Regex::new("(a*)(b)?").unwrap();
-        let caps = re.captures("").expect("pattern matches empty string");
+        let caps = re.captures("").unwrap().expect("pattern matches empty string");
         assert_eq!(caps.get(0).map(|m| m.as_str()), Some(""));
         assert_eq!(caps.get(1).map(|m| m.as_str()), Some(""));
         assert_eq!(caps.get(2), None);
@@ -625,11 +863,22 @@ mod tests {
     }
 
     #[test]
-    fn validate_multiline_pattern_checks_both_forms() {
+    fn validate_multiline_pattern_checks_both_bare_and_anchored_forms() {
         assert!(validate_multiline_pattern(r"\d{4}-\d{2}-\d{2}").is_ok());
         assert!(validate_multiline_pattern(r"[[]").is_ok());
         assert!(validate_multiline_pattern("(").is_err());
         assert!(validate_multiline_pattern("(?x)a").is_err());
+
+        // Pin the second ("^" + pattern) compile: "abc" (3 bytes) passes the bare compile with input_bytes = 3,
+        // while "^abc" (4 bytes) fails the anchored compile.
+        let limits = Limits {
+            input_bytes: 3,
+            ..Limits::default()
+        };
+        assert!(RegexBuilder::new("abc").limits(limits).build().is_ok());
+        let err = validate_multiline_pattern_with_limits("abc", limits)
+            .expect_err("anchored form exceeds input_bytes limit and must fail");
+        assert_eq!(err.kind(), ErrorKind::ResourceLimit);
     }
 
     #[test]
@@ -663,8 +912,8 @@ mod tests {
                 thread::spawn(move || {
                     for i in 0..200 {
                         let input = format!("user{id}={i} other=99");
-                        assert!(re.is_match(&input));
-                        let out = re.replace_all(&input, "${user}:[masked]");
+                        assert!(re.is_match(&input).unwrap());
+                        let out = re.replace_all(&input, "${user}:[masked]").unwrap();
                         assert_eq!(out, format!("user{id}:[masked] other:[masked]"));
                     }
                 })

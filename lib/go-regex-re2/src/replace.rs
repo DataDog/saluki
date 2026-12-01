@@ -5,12 +5,13 @@ use icu_properties::{
     CodePointMapData,
 };
 
-use crate::Captures;
+use crate::ffi::UNMATCHED_OFFSET;
 
 /// Maximum numeric group index prefix before Go treats the reference as a group name.
 const MAX_GROUP_INDEX_PREFIX: usize = 100_000_000;
 
-/// Expands `template` against `caps` using Go's `regexp.Regexp.Expand` rules and appends the result to `dst`.
+/// Expands `template` against RE2 submatch byte offsets using Go's `regexp.Regexp.Expand` rules and appends
+/// the result to `dst`.
 ///
 /// Expands `$$`, `$num`, `${num}`, `$name`, and `${name}` references:
 ///
@@ -18,7 +19,9 @@ const MAX_GROUP_INDEX_PREFIX: usize = 100_000_000;
 /// - Malformed braced references such as `${}`, `${ 1}`, `${a-b}`, and `${1` stay literal.
 /// - Unbraced names scan Unicode letters (`L`), decimal digits (`Nd`), and `_`.
 /// - Duplicate capture group names resolve to the first participating group with that name.
-pub(crate) fn expand_into(template: &str, caps: &Captures<'_>, dst: &mut String) {
+pub(crate) fn expand_into(
+    template: &str, haystack: &str, starts: &[usize], ends: &[usize], subexp_names: &[String], dst: &mut String,
+) {
     let mut rest = template;
 
     while let Some((before, after)) = rest.split_once('$') {
@@ -39,19 +42,35 @@ pub(crate) fn expand_into(template: &str, caps: &Captures<'_>, dst: &mut String)
 
         match num {
             Some(index) => {
-                if let Some(matched) = caps.get(index) {
-                    dst.push_str(matched.as_str());
+                if let Some(matched) = group_slice(haystack, starts, ends, index) {
+                    dst.push_str(matched);
                 }
             }
             None => {
-                if let Some(matched) = caps.name(name) {
-                    dst.push_str(matched.as_str());
+                if !name.is_empty() {
+                    for (idx, candidate) in subexp_names.iter().enumerate().skip(1) {
+                        if candidate == name {
+                            if let Some(matched) = group_slice(haystack, starts, ends, idx) {
+                                dst.push_str(matched);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
     dst.push_str(rest);
+}
+
+fn group_slice<'h>(haystack: &'h str, starts: &[usize], ends: &[usize], index: usize) -> Option<&'h str> {
+    let &start = starts.get(index)?;
+    let &end = ends.get(index)?;
+    if start == UNMATCHED_OFFSET || end == UNMATCHED_OFFSET {
+        return None;
+    }
+    Some(&haystack[start..end])
 }
 
 /// Parses a Go replacement reference immediately after `$`.

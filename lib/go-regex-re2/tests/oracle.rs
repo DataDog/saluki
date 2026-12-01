@@ -63,8 +63,8 @@ fn replay_go_recorded_oracle_fixtures() {
             assert_eq!(err.kind(), ErrorKind::InvalidSyntax);
 
             let canonical = Regex::new(r"\p{Greek}").expect(r"C++ RE2 accepts canonical \p{Greek}");
-            assert!(canonical.is_match("αβγ"));
-            assert!(!canonical.is_match("abc"));
+            assert!(canonical.is_match("αβγ").unwrap());
+            assert!(!canonical.is_match("abc").unwrap());
             continue;
         }
 
@@ -96,7 +96,7 @@ fn replay_go_recorded_oracle_fixtures() {
 
                 for (input, expected) in req.inputs.iter().zip(reference.results.iter()) {
                     assert_eq!(
-                        re.is_match(input),
+                        re.is_match(input).unwrap(),
                         expected.matched,
                         "{} ({:?}) input={input:?}: is_match mismatch",
                         req.id,
@@ -106,6 +106,7 @@ fn replay_go_recorded_oracle_fixtures() {
                     let actual_captures: Vec<Vec<isize>> = re
                         .captures_iter(input)
                         .map(|caps| {
+                            let caps = caps.expect("oracle fixture captures must lie on UTF-8 boundaries");
                             let mut flat = Vec::with_capacity(caps.len() * 2);
                             for idx in 0..caps.len() {
                                 match caps.get(idx) {
@@ -129,7 +130,9 @@ fn replay_go_recorded_oracle_fixtures() {
                         req.id, req.pattern
                     );
 
-                    let actual_output = re.replace_all(input, &req.replacement);
+                    let actual_output = re
+                        .replace_all(input, &req.replacement)
+                        .expect("oracle fixture replace_all must succeed");
                     assert_eq!(
                         actual_output.as_ref(),
                         expected.output.as_str(),
@@ -152,18 +155,18 @@ fn probe_known_upstream_re2_vs_go_deltas() {
     // Modern RE2 (2025-11-05) supports (?<name>...) in addition to (?P<name>...).
     let named_no_p = Regex::new("(?<n>a)").expect("RE2 supports (?<name>...)");
     assert_eq!(named_no_p.subexp_names(), &["", "n"]);
-    assert_eq!(named_no_p.replace_all("a", "[${n}|$n]"), "[a|a]");
+    assert_eq!(named_no_p.replace_all("a", "[${n}|$n]").unwrap(), "[a|a]");
 
     // C++ RE2 accepts \C (single byte) whereas Go rejects \C.
     assert!(Regex::new(r"\C").is_ok());
 
     // C++ RE2 accepts surrogate escapes like \x{D800} (matching Go).
     let surrogate = Regex::new(r"\x{D800}").expect("RE2 accepts surrogate escape");
-    assert!(!surrogate.is_match("plain text"));
+    assert!(!surrogate.is_match("plain text").unwrap());
 
     // C++ RE2 parses overflowing repeat counts as literal text, whereas Go rejects them.
     let overflow = Regex::new("a{99999999999}").expect("RE2 treats overflowing repeat count as literal");
-    assert!(overflow.is_match("a{99999999999}"));
+    assert!(overflow.is_match("a{99999999999}").unwrap());
 
     // C++ RE2 handles separated quantifiers and flags consistently with Go on valid cases.
     assert!(Regex::new(r"a\Q\E+").is_ok());

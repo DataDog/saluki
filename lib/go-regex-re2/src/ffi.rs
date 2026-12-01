@@ -4,11 +4,14 @@ use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use crate::{Error, ErrorKind};
+use crate::{Error, ErrorKind, MatchError, MatchErrorKind};
 
 const STATUS_OK: i32 = 0;
 const STATUS_INVALID_SYNTAX: i32 = 1;
 const STATUS_RESOURCE_LIMIT: i32 = 2;
+
+const MATCH_NO: i32 = 0;
+const MATCH_YES: i32 = 1;
 
 /// Sentinel offset returned by the C++ shim for unmatched optional capture groups.
 pub(crate) const UNMATCHED_OFFSET: usize = usize::MAX;
@@ -29,11 +32,11 @@ extern "C" {
     fn saluki_re2_string_free(ptr: *mut u8);
     fn saluki_re2_num_captures(handle: *const SalukiRe2) -> i32;
     fn saluki_re2_capture_names(handle: *const SalukiRe2, ctx: *mut c_void, callback: CaptureNameCallback);
-    fn saluki_re2_is_match(handle: *const SalukiRe2, text: *const u8, text_len: usize) -> u8;
+    fn saluki_re2_is_match(handle: *const SalukiRe2, text: *const u8, text_len: usize) -> i32;
     fn saluki_re2_match_offsets(
         handle: *const SalukiRe2, text: *const u8, text_len: usize, start_pos: usize, starts: *mut usize,
         ends: *mut usize, nsubmatch: usize,
-    ) -> u8;
+    ) -> i32;
 }
 
 /// Owned handle to a compiled `re2::RE2` instance.
@@ -156,23 +159,30 @@ impl Re2Handle {
         names
     }
 
-    /// Returns `true` if `haystack` matches anywhere.
-    pub(crate) fn is_match(&self, haystack: &str) -> bool {
+    /// Returns `Ok(true)` if `haystack` matches anywhere, `Ok(false)` on no match, or `Err` on a native FFI error.
+    pub(crate) fn is_match(&self, haystack: &str) -> Result<bool, MatchError> {
         // SAFETY: `self.ptr` is valid and `haystack` provides a valid pointer/length pair.
-        unsafe { saluki_re2_is_match(self.ptr.as_ptr(), haystack.as_ptr(), haystack.len()) != 0 }
+        match unsafe { saluki_re2_is_match(self.ptr.as_ptr(), haystack.as_ptr(), haystack.len()) } {
+            MATCH_YES => Ok(true),
+            MATCH_NO => Ok(false),
+            _ => Err(MatchError::new(MatchErrorKind::NativeError)),
+        }
     }
 
-    /// Finds the leftmost-first match starting at or after `start_pos`, writing byte offsets into `starts` and `ends`.
+    /// Finds the leftmost-first match starting at or after `start_pos`, writing UTF-8-validated byte offsets into
+    /// `starts` and `ends`.
     ///
-    /// Both slices must have the same length. Unmatched optional groups receive [`UNMATCHED_OFFSET`].
+    /// Both slices must have the same length. Unmatched optional groups receive [`UNMATCHED_OFFSET`]. Returns
+    /// `Err(`[`MatchErrorKind::NonCharBoundary`]`)` if RE2 (for example via `\C`) produces offsets that split a
+    /// multibyte UTF-8 scalar value.
     pub(crate) fn match_offsets(
         &self, haystack: &str, start_pos: usize, starts: &mut [usize], ends: &mut [usize],
-    ) -> bool {
+    ) -> Result<bool, MatchError> {
         debug_assert_eq!(starts.len(), ends.len());
         let nsubmatch = starts.len().min(ends.len());
         // SAFETY: `self.ptr` is valid, `haystack` is valid for `haystack.len()` bytes, and `starts`/`ends` each hold
         // at least `nsubmatch` writable elements.
-        unsafe {
+        let status = unsafe {
             saluki_re2_match_offsets(
                 self.ptr.as_ptr(),
                 haystack.as_ptr(),
@@ -181,7 +191,50 @@ impl Re2Handle {
                 starts.as_mut_ptr(),
                 ends.as_mut_ptr(),
                 nsubmatch,
-            ) != 0
+            )
+        };
+
+        match status {
+            MATCH_NO => Ok(false),
+            MATCH_YES => {
+                for (&start, &end) in starts[..nsubmatch].iter().zip(ends[..nsubmatch].iter()) {
+                    if start == UNMATCHED_OFFSET && end == UNMATCHED_OFFSET {
+                        continue;
+                    }
+                    if start > end
+                        || end > haystack.len()
+                        || !haystack.is_char_boundary(start)
+                        || !haystack.is_char_boundary(end)
+                    {
+                        return Err(MatchError::new(MatchErrorKind::NonCharBoundary));
+                    }
+                }
+                Ok(true)
+            }
+            _ => Err(MatchError::new(MatchErrorKind::NativeError)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_error_status_is_distinguished_from_no_match() {
+        let handle = Re2Handle::compile("a", 8 << 20).expect("pattern should compile");
+
+        // Passing start_pos past haystack.len() exercises the C++ shim's kMatchError (-1) return path.
+        let mut starts = [UNMATCHED_OFFSET; 1];
+        let mut ends = [UNMATCHED_OFFSET; 1];
+        let err = handle
+            .match_offsets("abc", 10, &mut starts, &mut ends)
+            .expect_err("out-of-bounds start_pos must return NativeError, not Ok(false)");
+        assert_eq!(err.kind(), MatchErrorKind::NativeError);
+
+        // Passing a null handle to saluki_re2_is_match returns kMatchError (-1).
+        // SAFETY: saluki_re2_is_match explicitly checks for null handles before dereferencing.
+        let status = unsafe { saluki_re2_is_match(ptr::null(), b"abc".as_ptr(), 3) };
+        assert_eq!(status, -1);
     }
 }

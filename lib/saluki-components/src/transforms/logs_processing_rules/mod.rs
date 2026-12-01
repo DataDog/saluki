@@ -151,25 +151,27 @@ struct LogsProcessingRules {
 }
 
 impl LogsProcessingRules {
-    /// Applies the rules to `log`, returning `false` if a rule drops it.
+    /// Applies the rules to `log`, returning `false` if a rule drops it or fails to match safely.
     fn process(&self, log: &mut Log) -> bool {
         let mut content = Cow::Borrowed(log.message());
         for rule in &self.rules {
             match rule {
-                CompiledRule::Exclude(regex) => {
-                    if regex.is_match(&content) {
-                        return false;
-                    }
-                }
-                CompiledRule::Include(regex) => {
-                    if !regex.is_match(&content) {
-                        return false;
-                    }
-                }
+                CompiledRule::Exclude(regex) => match regex.is_match(&content) {
+                    Ok(false) => {}
+                    // Fail closed: drop the log on match or native RE2 error.
+                    Ok(true) | Err(_) => return false,
+                },
+                CompiledRule::Include(regex) => match regex.is_match(&content) {
+                    Ok(true) => {}
+                    // Fail closed: drop the log on miss or native RE2 error.
+                    Ok(false) | Err(_) => return false,
+                },
                 CompiledRule::Mask { regex, placeholder } => {
                     let masked = match regex.replace_all(&content, placeholder.as_str()) {
-                        Cow::Borrowed(_) => None,
-                        Cow::Owned(masked) => Some(masked),
+                        Ok(Cow::Borrowed(_)) => None,
+                        Ok(Cow::Owned(masked)) => Some(masked),
+                        // Fail closed: drop the log rather than forwarding unredacted or partially masked content.
+                        Err(_) => return false,
                     };
                     if let Some(masked) = masked {
                         content = Cow::Owned(masked);

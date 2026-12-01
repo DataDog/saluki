@@ -12,8 +12,8 @@
 # - AIX is a tier 3 target with no prebuilt standard library, so we build it from source with `-Zbuild-std`. That needs a
 #   nightly toolchain with the `rust-src` component, and a newer one than `RUST_NIGHTLY_VERSION`: neither it nor our
 #   stable toolchain can build the AIX standard library from source.
-# - `aws-lc-sys`, `zstd-sys`, and `tikv-jemalloc-sys` compile C code in their build scripts, which needs an AIX C
-#   toolchain and sysroot. We override those build scripts for the AIX target instead, and provide what the Rust code
+# - `aws-lc-sys`, `zstd-sys`, `tikv-jemalloc-sys`, and `go-regex-re2` compile C/C++ code in their build scripts,
+#   which needs an AIX C/C++ toolchain and sysroot. We override those build scripts for the AIX target instead, and provide what the Rust code
 #   needs from them in their place. In this configuration `aws-lc-sys` and `zstd-sys` use their pregenerated bindings
 #   rather than running bindgen, so that's only the `cfg` that `aws-lc-sys` uses to select its bindings, the `include`
 #   metadata that `aws-lc-rs` expects, and the `cfg` that `tikv-jemalloc-sys` uses for prefixed symbols. The libraries
@@ -56,6 +56,10 @@ for links in $(links_values tikv-jemalloc-sys); do
         --config "target.${AIX_TARGET}.${links}.rustc-cfg=[\"prefixed\"]"
         --config "target.${AIX_TARGET}.${links}.rustc-link-lib=[\"static=jemalloc_pic\"]"
     )
+done
+
+for links in $(links_values go-regex-re2); do
+    config_args+=(--config "target.${AIX_TARGET}.${links}.rustc-link-lib=[\"re2\"]")
 done
 
 # The profile matches what `build-adp-aix.sh` builds with, so code gated on `debug_assertions` is checked the same way.
