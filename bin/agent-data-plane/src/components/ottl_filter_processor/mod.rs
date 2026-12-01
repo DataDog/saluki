@@ -510,6 +510,9 @@ mod tests {
     /// A condition reads the string attributes of a span only. An integer, a float or a boolean attribute has no value
     /// for it, so a condition that equals the value of that attribute is false, and the span stays. The same value as a
     /// string drops the span.
+    ///
+    /// This pins the gap in #3566: the collector compares the typed value, and drops the typed span. When ADP reads
+    /// typed attributes, this test fails on purpose: flip the typed assertion to 0.
     #[tokio::test]
     async fn a_condition_does_not_see_an_attribute_that_is_not_a_string() {
         struct Case {
@@ -541,6 +544,7 @@ mod tests {
         ];
 
         for case in cases {
+            // TODO(#3566): the collector drops this span.
             assert_eq!(
                 spans_left_by(case.condition, span_with_attribute(case.typed)).await,
                 1,
@@ -564,6 +568,10 @@ mod tests {
 
     /// A path other than `attributes` and `resource.attributes` has no resolver, so the condition fails to parse and the
     /// component does not build. No correctness case can use a span name, a kind or a status in a condition.
+    ///
+    /// This pins the gap in #3568. When the resolvers for these fields land, this test fails on purpose: test what each
+    /// condition matches instead.
+    // TODO(#3568): the collector reads these fields.
     #[tokio::test]
     async fn a_condition_on_a_span_field_other_than_the_attributes_fails_at_build() {
         for condition in [
@@ -579,7 +587,7 @@ mod tests {
     }
 
     /// The condition of the `adp-config-otlp` integration case has no space, because a list in the environment splits on
-    /// whitespace. It drops the span that it matches.
+    /// whitespace (#3600). It drops the span that it matches.
     #[tokio::test]
     async fn a_condition_with_no_space_builds_and_drops() {
         let condition = "attributes[\"probe\"]==\"drop\"";
@@ -590,6 +598,8 @@ mod tests {
 
     /// The conditions of `otlp-traces-ottl-filtering`, which the Agent's collector runs too: a string condition on a
     /// span attribute, a typed one, and one on a resource attribute.
+    ///
+    /// The typed probe pins the gap in #3566: the collector drops the integer probe of 5, and ADP keeps it.
     #[tokio::test]
     async fn the_conditions_of_the_correctness_case_build_and_drop_the_string_probes_only() {
         let conditions = [
@@ -616,6 +626,7 @@ mod tests {
             (string("container.name", "app_container_1"), 0),
             (string("container.name", "app_container_2"), 1),
             // The integer probes: the condition on the number is false for both, so neither drops.
+            // TODO(#3566): the collector drops this span. Flip it to 0 when ADP reads typed attributes.
             (typed("probe.n", AttributeValue::Int(5)), 1),
             (typed("probe.n", AttributeValue::Int(6)), 1),
         ];

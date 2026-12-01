@@ -793,7 +793,7 @@ mod tests {
     // ---- Group 9: The statements of the OTTL transform correctness case ----
 
     /// The statement of the `adp-config-otlp` integration case has no space, because a list in the environment splits on
-    /// whitespace. It sets the attribute.
+    /// whitespace (#3600). It sets the attribute.
     #[tokio::test]
     async fn a_statement_with_no_space_builds_and_sets() {
         let cfg_json = serde_json::json!({
@@ -809,11 +809,14 @@ mod tests {
         assert_eq!(get_span_attr(&buffer, 0, "probe").as_deref(), Some("set"));
     }
 
+    /// The statements of `otlp-traces-ottl-transform`, which the Agent's collector runs too. The collector writes the
+    /// number as a number, and sets the sampling priority and the operation name of the span. Here each value is a
+    /// string attribute, and the span keeps its name.
+    ///
+    /// This pins two gaps, and fails on purpose when one of them closes: #3566, the numbers written as strings, and
+    /// #3567, the statements that run after the conversion of the span, so that the priority and the name stay.
     #[tokio::test]
     async fn the_statements_of_the_correctness_case_write_strings_on_the_probe_they_name() {
-        // The statements are the ones of `otlp-traces-ottl-transform`, which the Agent's collector runs too. The
-        // collector writes the number as a number, and sets the sampling priority and the operation name of the span.
-        // Here each value is a string attribute, and the span keeps its name.
         let statements = [
             "set(attributes[\"test_attr\"], \"test-val\")",
             "set(attributes[\"probe.s\"], \"five\") where attributes[\"probe.id\"] == \"ottl.str\"",
@@ -824,8 +827,10 @@ mod tests {
         ];
         let written = [
             ("ottl.str", "probe.s", "five"),
+            // TODO(#3566): the collector writes these two numbers as metrics.
             ("ottl.int", "probe.n", "5"),
             ("ottl.double", "probe.x", "1.5"),
+            // TODO(#3567): the collector sets the priority and the name of the span from these two.
             ("ottl.priority", "sampling.priority", "2"),
             ("ottl.timing", "operation.name", "ottl.renamed"),
         ];

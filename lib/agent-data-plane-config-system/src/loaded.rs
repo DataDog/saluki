@@ -1055,6 +1055,7 @@ mod tests {
 
     #[test]
     fn a_saluki_only_sequence_still_splits_on_whitespace() {
+        // TODO(#3600): this grammar keeps an OTTL condition or statement with a space out of the environment.
         let loaded = load_with_environment(
             "saluki_sequence",
             "{}\n",
@@ -1103,6 +1104,7 @@ mod tests {
     #[test]
     fn the_ottl_environment_variables_reach_the_model_as_one_condition_and_one_statement() {
         // A list in the environment splits on whitespace, so a condition or a statement with no space is one item.
+        // TODO(#3600): a condition or a statement with a space can't be set from the environment.
         use agent_data_plane_config::domains::traces::OttlErrorMode;
 
         let loaded = load_with_environment(

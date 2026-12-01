@@ -43,7 +43,8 @@ participants:
       DD_OTLP_CACHED_TAGSETS_LIMIT: "234567"
       DD_OTLP_ALLOW_CONTEXT_HEAP_ALLOCS: "false"
 
-      # OTTL -- Saluki-only keys. A list in the environment splits on whitespace, so each item has none.
+      # OTTL -- Saluki-only keys. A list in the environment splits on whitespace, so each item has none. An item with a
+      # space, such as a string literal with one, can't be set this way: see #3600.
       DD_OTTL_FILTER_CONFIG_ERROR_MODE: "silent"
       DD_OTTL_FILTER_CONFIG_TRACES_SPAN: 'attributes["probe"]=="drop"'
       DD_OTTL_TRANSFORM_CONFIG_ERROR_MODE: "ignore"
