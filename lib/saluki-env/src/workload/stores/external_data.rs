@@ -216,6 +216,17 @@ impl ExternalDataStoreResolver {
         snapshot.forward_mappings.get(external_data).cloned()
     }
 
+    /// Resolves the given raw external data again, and returns the result only if it differs from `current`.
+    ///
+    /// The comparison borrows the latest snapshot, so an unchanged result is not cloned.
+    pub fn resolve_if_changed(
+        &self, external_data: &RawExternalData<'_>, current: Option<&ResolvedExternalData>,
+    ) -> Option<Option<ResolvedExternalData>> {
+        let snapshot = self.snapshot.load();
+        let latest = snapshot.forward_mappings.get(external_data);
+        (latest != current).then(|| latest.cloned())
+    }
+
     /// Executes the given function for each forward mapping in the latest snapshot.
     pub fn with_latest_snapshot<F>(&self, mut f: F)
     where
@@ -276,6 +287,25 @@ mod tests {
         store.process_operation(MetadataOperation::delete(container_eid));
 
         assert_eq!(resolver.resolve(&ed_ref), None);
+    }
+
+    #[test]
+    fn resolve_if_changed_returns_only_a_different_result() {
+        let mut store = ExternalDataStore::with_entity_limit(DEFAULT_ENTITY_LIMIT);
+        let resolver = store.resolver();
+
+        let container_eid = entity_id_container("abcdef");
+        let (raw_ed, ed, resolved_ed) = build_external_data("1234", "redis", &container_eid);
+        let ed_ref = RawExternalData::try_from_str(&raw_ed).unwrap();
+
+        assert_eq!(resolver.resolve_if_changed(&ed_ref, None), None);
+
+        store.process_operation(MetadataOperation::attach_external_data(container_eid, ed));
+        assert_eq!(
+            resolver.resolve_if_changed(&ed_ref, None),
+            Some(Some(resolved_ed.clone()))
+        );
+        assert_eq!(resolver.resolve_if_changed(&ed_ref, Some(&resolved_ed)), None);
     }
 
     #[test]
