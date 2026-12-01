@@ -145,7 +145,8 @@ impl DogStatsDOriginTagResolver {
         let maybe_local_container_id = origin.local_data().and_then(LocalData::container);
         let maybe_local_pod_uid = origin.pod_uid();
         let maybe_external_container_id = origin.resolved_external_data().map(|red| red.container_entity_id());
-        let maybe_external_pod_uid = origin.resolved_external_data().map(|red| red.pod_entity_id());
+        // As in the Agent, the pod that External Data names is an origin even when its container does not resolve.
+        let maybe_external_pod_uid = origin.external_data_pod_uid();
 
         let tag_cardinality = origin.cardinality().unwrap_or(self.config.tag_cardinality);
 
@@ -561,6 +562,16 @@ mod tests {
             (
                 origin(None, None, None, Some(&ext_data_invalid)),
                 tags_for_entity(&EID_EXTERNAL_POD),
+            ),
+            // External Data that names no container of its pod still names the pod.
+            (
+                origin(None, None, None, None).with_external_data_pod_uid(Some(EID_EXTERNAL_POD.clone())),
+                tags_for_entity(&EID_EXTERNAL_POD),
+            ),
+            (
+                origin(None, None, Some(&EID_LOCAL_POD), None)
+                    .with_external_data_pod_uid(Some(EID_EXTERNAL_POD.clone())),
+                tags_for_entity(&EID_LOCAL_POD),
             ),
         ];
 
