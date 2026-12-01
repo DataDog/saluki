@@ -184,11 +184,14 @@ procedure:
             reason: >-
               The Agent adds a tag with no value for an empty or non-string attribute that has the name of a Datadog
               tag, and none for an empty `os.type`. ADP does the opposite.
+      # Each of the 17 probes is one point. A side that sends a second series of a probe fails the count, even if the
+      # comparison matches the series to one of the other side.
       - step: intake_from
         on: intake-adp
         telemetry: metrics
         select: {name_prefix: "otlpprobe.mlabel."}
         sender: adp
+        count: 17
         timeout: 1m
       # The Agent sends the probes itself too. A sender that is not the expected one fails each step.
       - step: intake_from
@@ -196,11 +199,11 @@ procedure:
         telemetry: metrics
         select: {name_prefix: "otlpprobe.mlabel."}
         sender: agent
+        count: 17
         timeout: 1m
       # The Agent moves a `device` tag to a resource of the series, and ADP keeps it as a tag. The Agent adds
       # `eks_cluster_arn`, and ADP does not. The Agent adds a tag with no value for an empty `env` and for a
       # `kube_namespace` that is not a string, and ADP adds one for an empty `os.type`.
-      # TODO: confirm from the dump of the first run that both intakes keep a tag with no value.
       - step: intake_has_metric
         on: intake-adp
         name: otlpprobe.mlabel.gap.eks

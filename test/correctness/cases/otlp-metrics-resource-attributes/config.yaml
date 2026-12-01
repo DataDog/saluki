@@ -191,11 +191,14 @@ procedure:
             reason: >-
               The Agent reads a sum named `dd.internal.stats.payload` as a payload of APM stats, and sends no series.
               ADP sends it as a count.
+      # Each of the 17 probes is one point. A side that sends a second series of a probe fails the count, even if the
+      # comparison matches the series to one of the other side.
       - step: intake_from
         on: intake-adp
         telemetry: metrics
         select: {name_prefix: "otlpprobe.mlabel."}
         sender: adp
+        count: 17
         timeout: 1m
       # The Agent sends the probes itself too. A sender that is not the expected one fails each step.
       - step: intake_from
@@ -203,6 +206,7 @@ procedure:
         telemetry: metrics
         select: {name_prefix: "otlpprobe.mlabel."}
         sender: agent
+        count: 17
         timeout: 1m
       - step: intake_from
         on: intake-adp
