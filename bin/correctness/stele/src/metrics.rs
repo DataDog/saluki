@@ -115,6 +115,10 @@ impl Metric {
 /// the two values being compared must be within 99.999999% to 100% of the larger number, which is sufficiently precise
 /// for our concerns.
 ///
+/// A value that is not finite has no ratio to another value, so it is compared on its own terms: NaN equals NaN, and an
+/// infinity equals the infinity of the same sign. Neither equals a finite value. The same applies to the summary of a
+/// sketch.
+///
 /// # Serialization
 ///
 /// JSON has no number for NaN or an infinity, so the value of a count, a rate or a gauge serializes as the string
@@ -194,7 +198,7 @@ impl PartialEq for MetricValue {
 
         match (self, other) {
             (MetricValue::Count { value: value_a }, MetricValue::Count { value: value_b }) => {
-                value_a.approx_eq_ratio(value_b, RATIO_ERROR)
+                values_eq(*value_a, *value_b, RATIO_ERROR)
             }
             (
                 MetricValue::Rate {
@@ -205,9 +209,9 @@ impl PartialEq for MetricValue {
                     interval: interval_b,
                     value: value_b,
                 },
-            ) => interval_a == interval_b && value_a.approx_eq_ratio(value_b, RATIO_ERROR),
+            ) => interval_a == interval_b && values_eq(*value_a, *value_b, RATIO_ERROR),
             (MetricValue::Gauge { value: value_a }, MetricValue::Gauge { value: value_b }) => {
-                value_a.approx_eq_ratio(value_b, RATIO_ERROR)
+                values_eq(*value_a, *value_b, RATIO_ERROR)
             }
             (MetricValue::Sketch { sketch: sketch_a }, MetricValue::Sketch { sketch: sketch_b }) => {
                 approx_eq_ratio_optional(sketch_a.min(), sketch_b.min(), RATIO_ERROR)
@@ -865,9 +869,19 @@ fn read_value(
     }
 }
 
+/// Whether `a` and `b` are equal: within `ratio` of each other if both are finite, and the same value otherwise, where
+/// NaN equals NaN.
+fn values_eq(a: f64, b: f64, ratio: f64) -> bool {
+    if a.is_finite() && b.is_finite() {
+        a.approx_eq_ratio(&b, ratio)
+    } else {
+        a == b || (a.is_nan() && b.is_nan())
+    }
+}
+
 fn approx_eq_ratio_optional(a: Option<f64>, b: Option<f64>, ratio: f64) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) => a.approx_eq_ratio(&b, ratio),
+        (Some(a), Some(b)) => values_eq(a, b, ratio),
         (None, None) => true,
         _ => false,
     }
@@ -939,6 +953,49 @@ mod tests {
                 assert_eq!(decoded.is_ok(), value.is_finite(), "{:?}", metric_value);
             }
         }
+    }
+
+    #[test]
+    fn a_non_finite_value_equals_the_same_non_finite_value_only() {
+        let values = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, 0.0];
+        for (index_a, a) in values.iter().enumerate() {
+            for (index_b, b) in values.iter().enumerate() {
+                let same = index_a == index_b;
+                for (value_a, value_b) in [
+                    (MetricValue::Count { value: *a }, MetricValue::Count { value: *b }),
+                    (
+                        MetricValue::Rate {
+                            interval: 10,
+                            value: *a,
+                        },
+                        MetricValue::Rate {
+                            interval: 10,
+                            value: *b,
+                        },
+                    ),
+                    (MetricValue::Gauge { value: *a }, MetricValue::Gauge { value: *b }),
+                ] {
+                    assert_eq!(value_a == value_b, same, "{:?} and {:?}", value_a, value_b);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_non_finite_sketch_summary_equals_the_same_non_finite_summary_only() {
+        let with_avg = |avg: f64| {
+            let MetricValue::Sketch { mut sketch } = sketch_value(vec![42], vec![70_000]) else {
+                unreachable!("the fixture is a sketch");
+            };
+            sketch.set_avg(avg);
+            MetricValue::Sketch { sketch }
+        };
+
+        assert_eq!(with_avg(f64::NAN), with_avg(f64::NAN));
+        assert_eq!(with_avg(f64::INFINITY), with_avg(f64::INFINITY));
+        assert_ne!(with_avg(f64::INFINITY), with_avg(f64::NEG_INFINITY));
+        assert_ne!(with_avg(f64::NAN), with_avg(1.0));
+        assert_ne!(with_avg(f64::INFINITY), with_avg(f64::MAX));
     }
 
     #[test]
