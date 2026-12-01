@@ -1,0 +1,57 @@
+# C++ RE2 (`lib/go-regex-re2`) vs. Pure-Rust (`lib/go-regex`) Comparison Notes
+
+This document records the build, packaging, licensing, cross-platform, binary-size, and Go-parity findings from implementing `lib/go-regex-re2` and wiring it into `agent-data-plane`'s `logs_processing_rules` transform and config-time validation.
+
+## Packaging options
+
+Three options exist for linking C++ `google/re2` into Rust:
+
+1. **Crates.io `re2` (`0.0.11`) / `re2-sys` (`0.0.9`) — rejected.** `re2-sys` pulls `spack-rs`, `tokio 1.33`, and `bindgen 0.71` in `build.rs` to bootstrap Spack at build time. That breaks offline and hermetic builds and does not work with Saluki's Linux crosstool-NG, Windows, or AIX toolchains.
+2. **Vendoring `google/re2` and `abseil-cpp` in git — rejected for this comparison branch.** Modern RE2 (post-`2023-06-01`, currently `2025-11-05`) requires C++17 and Abseil (~25 MB across >1,000 source files) plus a CMake superbuild. Vendoring the last pre-Abseil release (`2023-03-01`) would test an unmaintained snapshot rather than current RE2.
+3. **Thin C++17 `extern "C"` shim (`cc::Build`) linked to system `re2` via `pkg-config` — selected.**
+   - Reuses `cc` and `pkg-config` already in `Cargo.lock` (zero new third-party crates added).
+   - Supports `RE2_INCLUDE_DIR`, `RE2_LIB_DIR`, `RE2_LIBS`, and `RE2_STATIC` overrides.
+   - Declares `links = "re2"` in `lib/go-regex-re2/Cargo.toml` so Cargo enforces single linkage and `ci/tooling/check-aix-cross.sh` overrides the build script for AIX `cargo check`.
+   - **CI/Docker gap**: Saluki's Docker and CI build images do not currently install `libre2-dev` or `abseil-cpp`. Adopting `lib/go-regex-re2` in production requires provisioning C++17 RE2 and Abseil across every build image and target.
+
+## Licensing
+
+- `google/re2`: BSD-3-Clause (allowed by `deny.toml`).
+- `abseil-cpp`: Apache-2.0 (allowed by `deny.toml`).
+- Go `regexp.Regexp.Expand` semantics in `src/replace.rs`: BSD-3-Clause.
+- `lib/go-regex-re2/NOTICE` carries full license attributions. Bundling or statically linking RE2 and Abseil in shipped release artifacts also requires updating root `NOTICE` and `LICENSE-3rdparty.csv`.
+
+## Cross-platform and static-build impact
+
+- **First C++17 dependency in `agent-data-plane`**: Adds a C++ standard library dependency (`libc++` on macOS, `libstdc++` on Linux/AIX, MSVC C++ runtime on Windows).
+- **Linux glibc floor**: `docker/scripts/agent-data-plane/build/20-check-glibc-floor.sh` enforces glibc `2.17` on `x86_64` and `2.23` on `aarch64`. Production Linux builds must compile RE2 and Abseil with the crosstool-NG `g++` toolchain and link `libstdc++` without introducing newer glibc symbols.
+- **Static musl, Windows MSVC, and AIX**: Every target requires per-target C++17 builds of both RE2 and Abseil. `ci/tooling/check-aix-cross.sh` overrides `links = "re2"` so host `cargo check --target powerpc64-ibm-aix` does not probe host `pkg-config`, but downstream native AIX builds still require AIX-built `libre2` and Abseil.
+- **macOS Homebrew**: Homebrew `abseil` installs shared libraries only (zero `.a` static archives; 192 `.dylib` files, 8.2 MB), so static linking on macOS requires building Abseil from source.
+
+## Measured macOS release footprint
+
+Measured on the latest `lib/go-regex-re2` build:
+
+- **Target**: `aarch64-apple-darwin`
+- **Profile**: `release` (`cargo build --release -p agent-data-plane`)
+- **System libraries**: Homebrew `re2` `2025-11-05_2` (`pkg-config` `11.0.0`) and `abseil` `20260817.0`
+- **Unstripped binary** (`stat -f '%z' target/release/agent-data-plane`): `41,351,184` bytes (39.44 MiB)
+- **Stripped binary** (`strip -o /tmp/adp-re2-stripped target/release/agent-data-plane`): `29,212,704` bytes (27.86 MiB)
+- **Mach-O sections** (`size target/release/agent-data-plane`): `__TEXT` `27,099,136` bytes (25.84 MiB), `__DATA` `81,920` bytes
+- **C++ shim archive** (`libsaluki_re2_shim.a`, release): `185,272` bytes (180.9 KiB)
+- **Dynamic linkage** (`otool -L target/release/agent-data-plane`): `71` shared libraries total:
+  - `libre2.11.0.0.dylib`: `496,192` bytes (484.6 KiB); static `libre2.a` is `650,184` bytes (634.9 KiB)
+  - `65` `libabsl_*.2608.0.0.dylib` libraries totaling `4,041,664` bytes (3.85 MiB)
+  - `/usr/lib/libc++.1.dylib` plus 4 baseline macOS system libraries (`Security`, `CoreFoundation`, `libiconv.2`, `libSystem.B`)
+
+**Caveat**: No same-profile baseline (`main`) or pure-Rust `lib/go-regex` release binary was built or measured in this worktree. These numbers measure the `go-regex-re2` release artifact and RE2/Abseil library footprint directly rather than a before/after size delta.
+
+## Empirical Go `regexp` parity
+
+- **25/26 Go-recorded oracle fixtures** (`fixture-0` through `fixture-24`) match Go bit-for-bit on `subexp_names`, `is_match`, `captures_iter`, and `replace_all`.
+- Modern RE2 (`2025-11-05`) matches Go across all 7 observed customer-corpus categories (ASCII `\d`/`\w`/`\s`/`\b`, literal `[` in classes, `[\w-\.]` ranges, literal `{`, `\Q...\E`, octal escapes, `\<`/`\>`), plus Go 1.22+ `(?<name>...)`, `\x{D800}`, duplicate/digit capture names, and separated quantifiers.
+- **Unrewritten upstream C++ RE2 vs. Go deltas**:
+  - `fixture-25` (`\p{greek}`): RE2 without ICU looks up Unicode script names case-sensitively (rejects `\p{greek}`, accepts `\p{Greek}`), whereas Go 1.24+ accepts case-insensitive names.
+  - `\C`: RE2 accepts `\C` (single byte), whereas Go rejects it. `lib/go-regex-re2` validates UTF-8 character boundaries on returned offsets and returns `MatchErrorKind::NonCharBoundary`; `logs_processing_rules` fails closed by dropping the affected log.
+  - `a{99999999999}`: RE2 parses overflowing repeat counts as literal text, whereas Go rejects them.
+  - `GlobalReplace`: RE2 uses `\1` backreferences rather than Go's `$name`/`$1`/`${name}`/`$$`, so `lib/go-regex-re2` implements Go's `Regexp.Expand` in `src/replace.rs` over RE2 submatch byte offsets.

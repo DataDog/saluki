@@ -3,29 +3,11 @@
 //! Compiles patterns directly with C++ `re2::RE2` configured for Go `regexp` Perl-mode semantics and expands
 //! replacement templates with Go's `regexp.Regexp.Expand` rules on top of RE2 match offsets.
 //!
-//! # Packaging and Comparison Notes
-//!
-//! - **Linkage and CI provisioning**: `build.rs` compiles a thin C++17 shim (`csrc/re2_shim.cc`) and links against a
-//!   system `re2` installation via `pkg-config` (or explicit `RE2_INCLUDE_DIR` / `RE2_LIB_DIR` overrides). Saluki's
-//!   Docker and CI build images do not currently install `libre2-dev` or `abseil-cpp`; adopting this crate in
-//!   production requires provisioning C++17 RE2 and Abseil across Linux crosstool-NG (glibc 2.17/2.23 floor), musl,
-//!   macOS, Windows MSVC, and AIX toolchains.
-//! - **Measured macOS release footprint**: On macOS `arm64` (`cargo build --release -p agent-data-plane`), the
-//!   resulting binary is 39 MB unstripped (29,213,440 bytes / 27.86 MiB stripped; `__TEXT` 27,099,136 bytes,
-//!   `__DATA` 81,920 bytes), with `libsaluki_re2_shim.a` at 194 KB. `otool -L` links 71 shared libraries:
-//!   `libre2.11.dylib` (496,192 bytes / 484.6 KiB; static `libre2.a` is 650,184 bytes / 634.9 KiB), 65
-//!   `libabsl_*.2608.0.0.dylib` libraries totaling 4,041,664 bytes (3.85 MiB), `/usr/lib/libc++.1.dylib`, and 4
-//!   baseline macOS system libraries. A same-profile baseline or `lib/go-regex` release binary was not measured in
-//!   this worktree.
-//! - **Go parity**: C++ RE2 matches Go `regexp` across ASCII shorthands (`\d`, `\w`, `\s`, `\b`), flat
-//!   character classes (`[[]`, `[^[]`, `[\w-\.]`), literal `{`, `\Q...\E`, octal escapes, and `\<`/`\>`.
-//!   Known upstream differences remain unrewritten so comparisons reflect true C++ RE2 behavior: RE2 without ICU
-//!   looks up Unicode script names case-sensitively (rejecting `\p{greek}` while accepting `\p{Greek}`),
-//!   accepts `\C` (single byte, which returns [`MatchErrorKind::NonCharBoundary`] if a match splits a multibyte
-//!   UTF-8 scalar value), and treats overflowing repeat counts like `a{99999999999}` as literal text.
-//! - **Replacement expansion**: RE2's built-in `GlobalReplace` uses `\1` templates and does not support Go's
-//!   `$name` / `$1` / `${name}` / `$$` syntax, so `Regex::replace_all` implements Go's `Regexp.Expand`
-//!   directly in Rust over RE2 submatch byte offsets.
+//! Known upstream C++ RE2 differences from Go remain unrewritten: RE2 without ICU looks up Unicode script names
+//! case-sensitively (rejecting `\p{greek}` while accepting `\p{Greek}`), accepts `\C` (which fails closed with
+//! [`MatchErrorKind::NonCharBoundary`] if a match splits a multibyte UTF-8 scalar value), and parses overflowing
+//! repeat counts such as `a{99999999999}` as literal text. See `docs/development/plans/go-regex-re2-comparison.md`
+//! for packaging, licensing, cross-platform, and binary-size comparison notes.
 #![deny(warnings)]
 #![deny(missing_docs)]
 
@@ -409,7 +391,8 @@ impl Regex {
 
     /// Replaces all non-overlapping matches in `haystack` using Go's `Regexp.Expand` replacement template rules.
     ///
-    /// Returns `Ok(Cow::Borrowed(haystack))` without heap allocation when `haystack` has no match.
+    /// Returns `Ok(Cow::Borrowed(haystack))` without Rust wrapper heap allocation when `haystack` has no match
+    /// (RE2 itself can still allocate native DFA cache state on a cold search).
     ///
     /// # Errors
     ///

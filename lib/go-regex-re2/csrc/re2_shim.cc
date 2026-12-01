@@ -134,21 +134,13 @@ int32_t saluki_re2_compile(
 
     *out_handle = handle.release();
     return kStatusOk;
-  } catch (const std::exception& ex) {
-    if (out_error != nullptr) {
-      const char* msg = ex.what();
-      if (msg == nullptr) {
-        static constexpr char kFallback[] = "C++ std::exception in RE2 compile";
-        *out_error = duplicate_cstr(kFallback, sizeof(kFallback) - 1, out_error_len);
-      } else {
-        *out_error = duplicate_cstr(msg, std::strlen(msg), out_error_len);
-      }
-    }
-    return kStatusInternal;
   } catch (...) {
+    // Keep exception handling allocation-free: leave *out_error as nullptr so Rust uses its fallback message.
     if (out_error != nullptr) {
-      static constexpr char kFallback[] = "unknown C++ exception in RE2 compile";
-      *out_error = duplicate_cstr(kFallback, sizeof(kFallback) - 1, out_error_len);
+      *out_error = nullptr;
+    }
+    if (out_error_len != nullptr) {
+      *out_error_len = 0;
     }
     return kStatusInternal;
   }
