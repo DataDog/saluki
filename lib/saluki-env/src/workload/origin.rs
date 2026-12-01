@@ -164,11 +164,10 @@ impl ResolvedOrigin {
             .or(self.inner.external_data_pod_uid.as_ref())
     }
 
-    /// Returns a copy of this origin with `resolved_external_data` in place of its resolved External Data.
-    fn with_resolved_external_data(&self, resolved_external_data: Option<ResolvedExternalData>) -> Self {
-        let mut inner = ResolvedOriginInner::clone(&self.inner);
-        inner.resolved_external_data = resolved_external_data;
-        Self { inner: Arc::new(inner) }
+    /// Replaces the resolved External Data of the origin.
+    fn with_resolved_external_data(mut self, resolved_external_data: Option<ResolvedExternalData>) -> Self {
+        Arc::make_mut(&mut self.inner).resolved_external_data = resolved_external_data;
+        self
     }
 }
 
@@ -214,8 +213,8 @@ impl OriginResolver {
     /// If the raw origin is "empty" -- no origin information is available -- then `None` is returned.
     ///
     /// The resolved origin may be cached for speeding up future lookups. Its External Data is resolved again on each
-    /// lookup, as the Agent resolves it again for each packet. The container that External Data names can appear after
-    /// the first lookup. It can also change when the container restarts.
+    /// lookup, because the container that External Data names can appear after the first lookup. It can also change
+    /// when the container restarts.
     pub fn get_resolved_origin(&self, origin: RawOrigin<'_>) -> Option<ResolvedOrigin> {
         // If there's no origin information at all, then there's nothing to key off of.
         if origin.is_empty() {
@@ -363,9 +362,8 @@ mod tests {
 
     #[tokio::test]
     async fn get_resolved_origin_resolves_external_data_attached_after_a_miss() {
-        // A sender can send External Data before the store has its container, for example while its pod starts. The
-        // Agent resolves External Data for each packet, so it resolves the container once it knows it. A miss must
-        // not stay cached while the sender keeps sending.
+        // A sender can send External Data before the store has its container, for example while its pod starts. A miss
+        // must not stay cached while the sender keeps sending.
         let mut store = ExternalDataStore::with_entity_limit(NonZeroUsize::new(usize::MAX).unwrap());
         let resolver = OriginResolver::new(store.resolver());
         let mut origin = RawOrigin::default();
@@ -428,7 +426,7 @@ mod tests {
     #[tokio::test]
     async fn get_resolved_origin_keeps_the_pod_while_a_container_restarts() {
         // A restarting container is deleted before its replacement exists. External Data then names no container, and
-        // still names its pod, as in the Agent.
+        // still names its pod.
         let mut store = ExternalDataStore::with_entity_limit(NonZeroUsize::new(usize::MAX).unwrap());
         let resolver = OriginResolver::new(store.resolver());
         let mut origin = RawOrigin::default();
