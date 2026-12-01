@@ -2,5 +2,5 @@
 fixes:
   - |
     With ``origin_detection_unified`` enabled, a DogStatsD metric, event or service check whose External Data names a
-    container that its pod does not have now gets the tags of that pod, as in the Datadog Agent. Before, it got no
-    origin tags.
+    container that its pod does not have now gets the tags of that pod when no other origin gives it tags, as in the
+    Datadog Agent. Before, it got no origin tags.
