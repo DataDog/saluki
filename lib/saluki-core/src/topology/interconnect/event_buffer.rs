@@ -457,7 +457,7 @@ mod tests {
         assert_eq!(buffer.take_events::<EventD>().count(), 0);
 
         let extracted: Vec<_> = buffer
-            .extract_events::<Metric, _>(|metric| matches!(metric.context().name().as_ref(), "a" | "c"))
+            .extract_events::<Metric, _>(|metric| matches!(metric.context().name(), "a" | "c"))
             .collect();
         assert_eq!(metric_names(extracted.iter()), ["a", "c"]);
         assert!(buffer.has_event_type(EventType::Metric));
