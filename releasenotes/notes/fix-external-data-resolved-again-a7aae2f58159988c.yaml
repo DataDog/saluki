@@ -2,5 +2,5 @@
 fixes:
   - |
     DogStatsD External Data now resolves to the container that it names when the container appears after the sender's
-    first packet, or when the container restarts. Before, a sender that kept sending kept the first result: no origin
-    tags, or the tags of a container that no longer existed.
+    first packet, or when the container restarts. Before, a sender that kept sending kept the first result: no
+    container, or the ID of a container that no longer existed. Either way, its metrics got no container tags.
