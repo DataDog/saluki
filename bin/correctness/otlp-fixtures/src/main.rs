@@ -265,6 +265,14 @@ fn main() -> ExitCode {
             traces::ets_fixture,
         ),
         (
+            "test/correctness/cases/otlp-traces-ottl-filtering/millstone-probes.yaml",
+            traces::ottl_filtering_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-traces-ottl-transform/millstone-probes.yaml",
+            traces::ottl_transform_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-traces-sampling/millstone.yaml",
             traces::sampling_fixture,
         ),

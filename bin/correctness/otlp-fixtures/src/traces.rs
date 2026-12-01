@@ -23,6 +23,7 @@ mod features;
 mod filters;
 mod hazards;
 mod obfuscation;
+mod ottl;
 mod sampling;
 mod toplevel;
 
@@ -31,6 +32,7 @@ pub use self::features::obfuscation_features_fixture;
 pub use self::filters::filters_replacement_fixture;
 pub use self::hazards::{control_fixture, sql_fixture};
 pub use self::obfuscation::obfuscation_fixture;
+pub use self::ottl::{ottl_filtering_fixture, ottl_transform_fixture};
 pub use self::sampling::{ets_fixture, sampling_fixture};
 pub use self::toplevel::toplevel_off_fixture;
 
