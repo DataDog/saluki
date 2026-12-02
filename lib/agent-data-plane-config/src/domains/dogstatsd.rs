@@ -176,7 +176,7 @@ impl Default for Listeners {
 /// Origin detection and tag cardinality.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct OriginDetection {
-    /// Whether origin detection tags metrics with their source workload.
+    /// Whether the sender's UDS socket credentials are an origin to tag metrics with.
     pub detection: bool,
 
     /// Whether client-supplied origin information is honored.
