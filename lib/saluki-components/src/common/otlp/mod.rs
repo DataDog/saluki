@@ -87,6 +87,7 @@ pub struct Metrics {
     spans_malformed_peer_service_invalid: Counter,
     spans_malformed_base_service_truncate: Counter,
     spans_malformed_base_service_invalid: Counter,
+    spans_malformed_http_status_code_invalid: Counter,
 }
 
 impl Metrics {
@@ -162,6 +163,11 @@ impl Metrics {
         &self.spans_malformed_base_service_invalid
     }
 
+    /// Counter for spans whose `http.status_code` tag was deleted because it is not a valid HTTP status code.
+    pub fn spans_malformed_http_status_code_invalid(&self) -> &Counter {
+        &self.spans_malformed_http_status_code_invalid
+    }
+
     /// Test-only helper to construct a `Metrics` instance.
     #[cfg(test)]
     pub fn for_tests() -> Self {
@@ -182,6 +188,7 @@ impl Metrics {
             spans_malformed_peer_service_invalid: Counter::noop(),
             spans_malformed_base_service_truncate: Counter::noop(),
             spans_malformed_base_service_invalid: Counter::noop(),
+            spans_malformed_http_status_code_invalid: Counter::noop(),
         }
     }
 }
@@ -240,6 +247,10 @@ pub fn build_metrics(component_context: &ComponentContext) -> Metrics {
         spans_malformed_base_service_invalid: builder.register_counter_with_tags(
             "component_spans_malformed_total",
             [("tag", "_dd.base_service"), ("reason", "invalid")],
+        ),
+        spans_malformed_http_status_code_invalid: builder.register_counter_with_tags(
+            "component_spans_malformed_total",
+            [("tag", "http.status_code"), ("reason", "invalid")],
         ),
     }
 }

@@ -91,6 +91,9 @@ const FAAS_INVOKED_NAME_KEY: &str = "faas.invoked_name";
 const FAAS_TRIGGER_KEY: &str = "faas.trigger";
 const NETWORK_PROTOCOL_NAME_KEY: &str = "network.protocol.name";
 const HTTP_STATUS_CODE_KEY: &str = "http.status_code";
+const MIN_HTTP_STATUS_CODE: u64 = 100;
+// Exclusive upper bound.
+const MAX_HTTP_STATUS_CODE: u64 = 600;
 const HTTP_RESPONSE_STATUS_CODE_KEY: &str = "http.response.status_code";
 const SPAN_KIND_META_KEY: &str = "span.kind";
 const GRPC_STATUS_CODE_META_KEY: &str = "rpc.grpc.status_code";
@@ -248,6 +251,28 @@ fn normalize_peer_service_tag(
         MetaString::from_static(concept.as_str()),
         AttributeValue::String(normalized),
     );
+}
+
+/// Deletes the `http.status_code` string tag of a converted span when it is not a valid HTTP status code.
+///
+/// A valid status code is an unsigned integer from 100 to 599. A numeric `http.status_code` is left as it is.
+pub fn normalize_http_status_code_tag(span: &mut DdSpan, metrics: &Metrics) {
+    let is_invalid = span
+        .attributes
+        .get(HTTP_STATUS_CODE_KEY)
+        .and_then(AttributeValue::as_string)
+        .is_some_and(|code| !is_valid_http_status_code(code));
+    if is_invalid {
+        span.attributes.remove(HTTP_STATUS_CODE_KEY);
+        metrics.spans_malformed_http_status_code_invalid().increment(1);
+    }
+}
+
+fn is_valid_http_status_code(code: &str) -> bool {
+    code.bytes().all(|byte| byte.is_ascii_digit())
+        && code
+            .parse::<u64>()
+            .is_ok_and(|code| (MIN_HTTP_STATUS_CODE..MAX_HTTP_STATUS_CODE).contains(&code))
 }
 
 // otel_span_to_dd_span converts an OTLP span to DD span and is based on the logic defined in the agent.
@@ -3438,6 +3463,105 @@ mod tests {
             ("reason", "invalid"),
         ];
         assert_eq!(recorder.counter(("component_spans_malformed_total", tags)), Some(1));
+    }
+
+    fn http_status_code_span(code: &str) -> DdSpan {
+        let mut span = peer_service_span(&[(HTTP_STATUS_CODE_KEY, code)]);
+        span.attributes.insert(
+            MetaString::from_static("other"),
+            AttributeValue::String(MetaString::from("kept")),
+        );
+        span
+    }
+
+    #[test]
+    fn invalid_http_status_code_tag_is_deleted_and_counted() {
+        use metrics::set_default_local_recorder;
+        use saluki_core::components::ComponentContext;
+        use saluki_metrics::test::TestRecorder;
+
+        use crate::common::otlp::build_metrics;
+
+        let recorder = TestRecorder::default();
+        let _local = set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+
+        let invalid = [
+            "abc",
+            "99",
+            "600",
+            "",
+            "+200",
+            "-1",
+            "1e2",
+            " 200",
+            "99999999999999999999",
+        ];
+        for code in invalid {
+            let mut span = http_status_code_span(code);
+            normalize_http_status_code_tag(&mut span, &metrics);
+            assert!(
+                !span.attributes.contains_key(HTTP_STATUS_CODE_KEY),
+                "{code:?} should be deleted"
+            );
+            assert_eq!(meta_str(&span, "other"), Some("kept"));
+        }
+
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("tag", "http.status_code"),
+            ("reason", "invalid"),
+        ];
+        assert_eq!(
+            recorder.counter(("component_spans_malformed_total", tags)),
+            Some(invalid.len() as u64)
+        );
+    }
+
+    #[test]
+    fn valid_http_status_code_tag_is_kept_and_not_counted() {
+        use metrics::set_default_local_recorder;
+        use saluki_core::components::ComponentContext;
+        use saluki_metrics::test::TestRecorder;
+
+        use crate::common::otlp::build_metrics;
+
+        let recorder = TestRecorder::default();
+        let _local = set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+
+        for code in ["100", "404", "599"] {
+            let mut span = http_status_code_span(code);
+            normalize_http_status_code_tag(&mut span, &metrics);
+            assert_eq!(meta_str(&span, HTTP_STATUS_CODE_KEY), Some(code));
+        }
+
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("tag", "http.status_code"),
+            ("reason", "invalid"),
+        ];
+        assert_eq!(recorder.counter(("component_spans_malformed_total", tags)), Some(0));
+    }
+
+    #[test]
+    fn numeric_http_status_code_is_left_alone() {
+        let mut span = peer_service_span(&[]);
+        span.attributes.insert(
+            MetaString::from_static(HTTP_STATUS_CODE_KEY),
+            AttributeValue::Float(99.0),
+        );
+
+        normalize_http_status_code_tag(&mut span, &Metrics::for_tests());
+
+        assert_eq!(
+            span.attributes
+                .get(HTTP_STATUS_CODE_KEY)
+                .and_then(AttributeValue::as_num),
+            Some(99.0)
+        );
     }
 
     #[test]
