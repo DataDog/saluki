@@ -915,7 +915,7 @@ An entry can also set `env`, the environment that a side sends the span under. T
 must have it: a side fills that env from its own configuration, such as `apm_config.env`, while the env of the tracer
 payload comes from the tracer and stays empty for a relayed OTLP payload. Two sides that leave out `apm_config.env`
 send the same spans, so only this check shows that a side read the key.
-`test/correctness/cases/otlp-traces-nondefault-a/config.yaml` checks it. An `absent` entry takes no `env`.
+`test/correctness/cases/otlp-traces-obfuscation-features/config.yaml` checks it. An `absent` entry takes no `env`.
 
 #### When only one side meets an expectation
 

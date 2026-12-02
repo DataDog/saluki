@@ -1,4 +1,4 @@
-//! The fixture of the `otlp-traces-nondefault-a` case: one probe for each setting that the case moves off its default,
+//! The fixture of the `otlp-traces-obfuscation-features` case: one probe for each setting that the case moves off its default,
 //! so that a side that ignores the setting sends another value.
 //!
 //! The probes belong to families, and each family has a service of its own, `probe-feat-<family>`, so that a case can
@@ -14,7 +14,7 @@ use otlp_protos::opentelemetry::proto::trace::v1::span::SpanKind;
 use super::{span_in, ProbeSpan, Probes};
 use crate::common::string;
 
-/// The first seed of the traces of `nondefault_a_fixture`. A trace has the seed of the first one that follows the seed
+/// The first seed of the traces of `obfuscation_features_fixture`. A trace has the seed of the first one that follows the seed
 /// of the trace before it, and that has the decision of the receiver that the probe needs.
 const FEATURES_SEED: u32 = 0x1100;
 
@@ -97,8 +97,8 @@ fn rare(name: &'static str) -> ProbeSpan {
     span_in(RARE_SERVICE, name, SpanKind::Server)
 }
 
-/// The probes of `nondefault_a_fixture`.
-fn nondefault_a_probes() -> Probes {
+/// The probes of `obfuscation_features_fixture`.
+fn obfuscation_features_probes() -> Probes {
     let mut probes = Probes::new(FEATURES_SEED);
 
     // The options of the SQL obfuscator. Each query comes from a test of the core agent in `pkg/obfuscate/sql_test.go`.
@@ -202,12 +202,12 @@ fn nondefault_a_probes() -> Probes {
 
 /// Spans of the services `probe-feat-sql`, `probe-feat-http`, `probe-feat-cache`, `probe-feat-json`, `probe-feat-card`,
 /// `probe-feat-stack`, `probe-feat-component`, `probe-feat-big` and `probe-feat-rare`, with one probe for each setting
-/// that the `otlp-traces-nondefault-a` case sets.
+/// that the `otlp-traces-obfuscation-features` case sets.
 ///
 /// There are 23 traces and 23 spans. Every trace is in the keep range, except for the three of the rare sampler that
 /// are in the drop range.
-pub fn nondefault_a_fixture() -> Vec<u8> {
-    nondefault_a_probes().request(&SERVICES)
+pub fn obfuscation_features_fixture() -> Vec<u8> {
+    obfuscation_features_probes().request(&SERVICES)
 }
 
 #[cfg(test)]
@@ -223,7 +223,7 @@ mod tests {
 
     /// Returns each span of the fixture with the `service.name` of the resource that holds it.
     fn spans() -> Vec<(String, Span)> {
-        let request = ExportTraceServiceRequest::decode(nondefault_a_fixture().as_slice()).unwrap();
+        let request = ExportTraceServiceRequest::decode(obfuscation_features_fixture().as_slice()).unwrap();
         request
             .resource_spans
             .iter()
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn the_counts_match_the_case() {
-        // The `otlp-traces-nondefault-a` case expects 23 spans in 23 traces from the core agent. ADP folds the two
+        // The `otlp-traces-obfuscation-features` case expects 23 spans in 23 traces from the core agent. ADP folds the two
         // spans of `feat.rare.status` into one, so the case allows one fewer of each.
         let spans = spans();
 
@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn every_seed_has_the_decision_that_its_probe_needs() {
-        let probes = nondefault_a_probes();
+        let probes = obfuscation_features_probes();
         assert_eq!(probes.seeds.len(), probes.traces.len());
         assert_eq!(probes.seeds.len(), probes.decisions.len());
         for (seed, (rate, keeps)) in probes.seeds.iter().zip(&probes.decisions) {
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn only_the_three_rare_probes_are_in_the_drop_range() {
-        let probes = nondefault_a_probes();
+        let probes = obfuscation_features_probes();
         let spans = spans();
         let dropped: Vec<String> = probes
             .seeds

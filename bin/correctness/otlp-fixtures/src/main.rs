@@ -253,6 +253,10 @@ fn main() -> ExitCode {
             traces::obfuscation_fixture,
         ),
         (
+            "test/correctness/cases/otlp-traces-obfuscation-features/millstone.yaml",
+            traces::obfuscation_features_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-traces-ets-decisions/millstone.yaml",
             traces::ets_fixture,
         ),
@@ -263,10 +267,6 @@ fn main() -> ExitCode {
         (
             "test/correctness/cases/otlp-traces-stats/millstone.yaml",
             traces::stats_fixture,
-        ),
-        (
-            "test/correctness/cases/otlp-traces-nondefault-a/millstone.yaml",
-            traces::nondefault_a_fixture,
         ),
         (
             "test/correctness/cases/otlp-traces-toplevel-off/millstone.yaml",
