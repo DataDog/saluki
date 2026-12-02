@@ -76,7 +76,7 @@ impl ConfigurationSystem {
     fn warn_on_deprecated_settings(&self) {
         if self.sources().value(IGNORE_MISSING_DATADOG_FIELDS_KEY) == Some(&Value::Bool(true)) {
             warn!(
-                config_key = IGNORE_MISSING_DATADOG_FIELDS_KEY,
+                key = IGNORE_MISSING_DATADOG_FIELDS_KEY,
                 "Configuration key is deprecated and has no effect. OTLP traces always use the OpenTelemetry semantic \
                 conventions for the service, name, resource, environment, version, and hostname fields."
             );
@@ -386,7 +386,7 @@ mod tests {
             events
                 .into_iter()
                 .filter(|event| {
-                    event.fields.get("config_key").map(String::as_str) == Some(super::IGNORE_MISSING_DATADOG_FIELDS_KEY)
+                    event.fields.get("key").map(String::as_str) == Some(super::IGNORE_MISSING_DATADOG_FIELDS_KEY)
                 })
                 .collect::<Vec<_>>()
         };
