@@ -38,10 +38,12 @@ Licensed under the Apache License, Version 2.0.
      Copyright 2010 The Go Authors. All rights reserved.
    - src/regexp/syntax/parse_test.go, src/regexp/syntax/simplify_test.go:
      Copyright 2011 The Go Authors. All rights reserved.
-   - src/regexp/example_test.go:
+   - src/regexp/example_test.go, src/regexp/exec2_test.go:
      Copyright 2013 The Go Authors. All rights reserved.
-   - src/regexp/testdata/re2-search.txt (copied to tests/fixtures/re2-search.txt; generated
-     from RE2 search tests, Copyright (c) 2009 The RE2 Authors, redistributed by Go).
+   - src/regexp/testdata/re2-search.txt (copied to tests/fixtures/re2-search.txt) and
+     src/regexp/testdata/re2-exhaustive.txt.bz2 (losslessly recompressed to
+     tests/fixtures/re2-exhaustive.txt.zst); generated from RE2 tests,
+     Copyright (c) 2009 The RE2 Authors, redistributed by Go.
 
 Copyright 2009 The Go Authors.
 

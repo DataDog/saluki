@@ -7,8 +7,9 @@
 //!
 //! - `basic.dat`, `nullsubexpr.dat`, `repetition.dat`: Glenn Fowler POSIX ERE suites that exercise `CompilePOSIX`
 //!   and leftmost-longest (`Regexp.Longest`) semantics, which are out of scope for `go-regex`.
-//! - `re2-exhaustive.txt.bz2`: 59 MB uncompressed corpus requiring a `bzip2` decompressor not present in
-//!   `Cargo.lock`.
+//!
+//! Go's `re2-exhaustive.txt.bz2` is recompressed losslessly to `fixtures/re2-exhaustive.txt.zst` and exercised by
+//! `go_re2_exhaustive.rs`.
 
 use go_regex_re2::{MatchErrorKind, Regex};
 
