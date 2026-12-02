@@ -256,8 +256,9 @@ fn normalize_peer_service_tag(
 /// Returns the gRPC status code of a span, written unchanged as a string.
 ///
 /// An integer attribute becomes its decimal text. A string attribute keeps its spelling, such as `"14"` or
-/// `"DeadlineExceeded"`. OTel semconv v1.39+ uses `rpc.response.status_code` instead of `rpc.grpc.status_code`, so the
-/// lookup falls back to that key when `rpc.system.name` or `rpc.system` identifies the span as gRPC.
+/// `"DeadlineExceeded"`. OTel semantic conventions v1.39+ use `rpc.response.status_code` instead of
+/// `rpc.grpc.status_code`, so the lookup falls back to that key when `rpc.system.name` or `rpc.system` identifies the
+/// span as gRPC.
 fn grpc_status_code_tag(
     registry: &Registry, span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
 ) -> Option<MetaString> {
