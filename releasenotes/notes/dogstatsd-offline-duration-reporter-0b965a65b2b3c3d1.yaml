@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    Set ``telemetry.offlinereporter.enabled`` to report how long DogStatsD was offline across an Agent Data
+    Plane restart. While it runs, ADP writes a heartbeat file, ``agent_data_plane_heartbeat``, under
+    ``run_path`` every ``telemetry.offlinereporter.heartbeat_interval``, which defaults to ``5s``. After a
+    restart, when the DogStatsD listeners accept traffic, ADP sends the time since the last heartbeat as the
+    gauge ``datadog.agent_data_plane.dogstatsd.offline_duration_seconds``, with ADP's hostname. The same
+    setting turns on the core Agent's ``datadog.agent.dogstatsd.offline_duration_seconds``.
