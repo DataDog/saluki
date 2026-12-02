@@ -19,11 +19,9 @@ use saluki_core::{
 };
 use saluki_error::{generic_error, GenericError};
 use saluki_metrics::MetricsBuilder;
+use saluki_transform_kernels::aggregate::AggregateCore;
 #[cfg(test)]
 use saluki_transform_kernels::aggregate::{align_to_bucket_start, is_bucket_closed};
-use saluki_transform_kernels::aggregate::{
-    expand_flushed_metric, extract_closed_values, AggregateCore, AggregatedMetric,
-};
 pub use saluki_transform_kernels::aggregate::{AggregateContextSnapshotEntry, AggregateMetricType};
 use tokio::{
     select,
@@ -365,7 +363,10 @@ impl MemoryBounds for AggregateConfiguration {
                 UsageExpr::sum(
                     "context map entry",
                     UsageExpr::struct_size::<Context>("context"),
-                    UsageExpr::struct_size::<AggregatedMetric<OriginContextId>>("aggregated metric"),
+                    UsageExpr::constant(
+                        "aggregated metric",
+                        AggregateCore::<OriginContextId>::entry_size_bytes(),
+                    ),
                 ),
                 UsageExpr::config("aggregate_context_limit", self.context_limit),
             ))
@@ -558,40 +559,33 @@ impl AggregationState {
     async fn flush(
         &mut self, current_time: u64, flush_open_buckets: bool, dispatcher: &mut BufferedDispatcher<'_, EventsBuffer>,
     ) -> Result<(), GenericError> {
-        let window = self.core.prepare_flush(current_time, flush_open_buckets);
-        let bucket_width_secs = self.core.bucket_width_secs();
-        let hist_config = self.core.hist_config().clone();
+        const FLUSH_CHUNK_SIZE: usize = 1024;
+
+        let mut cursor = self.core.begin_flush(current_time, flush_open_buckets);
         let mut flush_counts = FlushCounts::default();
-        let mut expanded = Vec::new();
+        let mut chunk_metrics = Vec::with_capacity(FLUSH_CHUNK_SIZE);
 
-        let (contexts, remove_buf) = self.core.contexts_and_remove_buf_mut();
-        for (context, am) in contexts {
-            let (closed_values, should_remove) = extract_closed_values(am, &window);
-            if let Some(closed_bucket_values) = closed_values {
-                self.telemetry
-                    .increment_flushed(&closed_bucket_values, &mut flush_counts);
+        loop {
+            chunk_metrics.clear();
+            let telemetry = &self.telemetry;
+            let has_more = self.core.flush_chunk(
+                &mut cursor,
+                FLUSH_CHUNK_SIZE,
+                |closed_values| telemetry.increment_flushed(closed_values, &mut flush_counts),
+                |metric| chunk_metrics.push(metric),
+            );
 
-                expanded.clear();
-                expand_flushed_metric(
-                    context.clone(),
-                    closed_bucket_values,
-                    am.metadata.clone(),
-                    bucket_width_secs,
-                    &hist_config,
-                    |metric| expanded.push(metric),
-                );
-                for metric in expanded.drain(..) {
-                    dispatcher.push(Event::Metric(metric)).await?;
-                }
+            for metric in chunk_metrics.drain(..) {
+                dispatcher.push(Event::Metric(metric)).await?;
             }
 
-            if should_remove {
-                remove_buf.push(context.clone());
+            if !has_more {
+                break;
             }
         }
 
         let telemetry = &self.telemetry;
-        self.core.finish_flush(current_time, |context, values, origin_id| {
+        self.core.finish_flush(cursor, |context, values, origin_id| {
             telemetry.decrement_contexts(context, values, origin_id);
         });
         self.telemetry.record_last_flush_counts(&flush_counts);
@@ -1006,7 +1000,7 @@ mod tests {
 
         let expected_minimum = size_of::<Aggregate>();
         let aggregation_state_bytes =
-            context_limit * (size_of::<Context>() + size_of::<AggregatedMetric<OriginContextId>>());
+            context_limit * (size_of::<Context>() + AggregateCore::<OriginContextId>::entry_size_bytes());
         let context_snapshot_bytes = context_limit * size_of::<AggregateContextSnapshotEntry>();
 
         assert_eq!(bounds.total_minimum_required_bytes(), expected_minimum);
@@ -1818,16 +1812,12 @@ mod tests {
         drop(receiver);
         let mut buffered = dispatcher.buffered().unwrap();
         assert!(state.flush(flush_ts(1), false, &mut buffered).await.is_err());
-        assert!(
-            !state.core.pending_removals().is_empty(),
-            "failure must follow a pending expiry"
-        );
         assert_eq!(state.core.len(), count);
         let metric = ("aggregate_active_contexts_by_origin", &[("container", "one")]);
         assert_eq!(recorder.gauge(metric), Some(count as f64));
 
         // A context marked for removal before the failure can receive new, still-open values.
-        let revived = state.core.pending_removals()[0].clone();
+        let revived = Context::from_parts("metric.0", TagSet::default()).with_origin_tags(origin);
         let future_ts = flush_ts(1) + 100;
         assert!(state.insert(future_ts, Metric::gauge(revived.clone(), (future_ts, 1.0))));
         let _ = get_flushed_metrics_with_open_windows(flush_ts(1), false, &mut state).await;
