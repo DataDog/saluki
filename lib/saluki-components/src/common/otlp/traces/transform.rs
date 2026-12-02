@@ -3547,6 +3547,39 @@ mod tests {
     }
 
     #[test]
+    fn invalid_http_response_status_code_string_is_deleted_and_counted() {
+        use metrics::set_default_local_recorder;
+        use saluki_core::components::ComponentContext;
+        use saluki_metrics::test::TestRecorder;
+
+        use crate::common::otlp::build_metrics;
+
+        let recorder = TestRecorder::default();
+        let _local = set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+
+        let mut span = build_dd_span(
+            SpanKind::Server,
+            vec![kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "abc")],
+            None,
+            vec![],
+        );
+        // The conversion maps `http.response.status_code` to `http.status_code` before the validation runs.
+        assert_eq!(meta_str(&span, HTTP_STATUS_CODE_KEY), Some("abc"));
+
+        normalize_http_status_code_tag(&mut span, &metrics);
+
+        assert!(!span.attributes.contains_key(HTTP_STATUS_CODE_KEY));
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("tag", "http.status_code"),
+            ("reason", "invalid"),
+        ];
+        assert_eq!(recorder.counter(("component_spans_malformed_total", tags)), Some(1));
+    }
+
+    #[test]
     fn numeric_http_status_code_is_left_alone() {
         let mut span = peer_service_span(&[]);
         span.attributes.insert(
