@@ -1,8 +1,9 @@
 //! Reports how long DogStatsD was offline across an Agent Data Plane restart.
 //!
-//! While the reporter runs, it writes the current Unix time, in seconds, to a heartbeat file every heartbeat interval.
-//! At startup, it first reads the value that the previous process wrote, and then writes a new one. When the DogStatsD
-//! listeners accept traffic, it sends the time since the previous value as a gauge, one time.
+//! At startup, the reporter reads the Unix time, in seconds, that the previous process last wrote to a heartbeat file.
+//! When the DogStatsD listeners accept traffic, it sends the time since that value as a gauge, one time. From then on,
+//! it writes the current time to the heartbeat file every heartbeat interval. Thus, the heartbeat records the last time
+//! that DogStatsD accepted traffic.
 //!
 //! This mirrors the core Agent's offline reporter (`comp/offlinereporter`). The reporter uses its own heartbeat file
 //! and metric name, because the core Agent and ADP can share `run_path`.
@@ -172,20 +173,16 @@ impl Source for OfflineReporter {
 
         let mut health = context.take_health_handle();
 
-        // Read the previous value before the first write replaces it.
+        // The heartbeat records the last time DogStatsD accepted traffic, so nothing is written until DogStatsD accepts
+        // traffic again. A process that stops before then, or that runs without listeners, leaves the previous value in
+        // place, and the next report covers the whole time that DogStatsD couldn't accept traffic.
         let path = Arc::clone(&self.heartbeat_path);
-        let mut pending_report = blocking(move || read_heartbeat_file(&path))
+        let previous = blocking(move || read_heartbeat_file(&path))
             .await
             .unwrap_or_else(|error| {
                 warn!(path = %self.heartbeat_path.display(), error = %error, "Failed to read the previous heartbeat.");
                 None
             });
-        let mut last_failure_log = None;
-        self.write_heartbeat(&mut last_failure_log).await;
-
-        // The first write is done, so the first tick comes one interval later.
-        let mut heartbeat_ticks = interval_at(Instant::now() + self.heartbeat_interval, self.heartbeat_interval);
-        heartbeat_ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         let listening = self.listening.wait();
         pin!(listening);
@@ -195,19 +192,33 @@ impl Source for OfflineReporter {
 
         loop {
             select! {
+                _ = &mut global_shutdown => {
+                    debug!("Offline reporter stopped before DogStatsD accepted traffic.");
+                    return Ok(());
+                },
+                _ = health.live() => continue,
+                _ = &mut listening => break,
+            }
+        }
+
+        let mut last_failure_log = None;
+        self.write_heartbeat(&mut last_failure_log).await;
+        if let Some(metric) = previous.and_then(|previous| self.offline_duration_metric(previous)) {
+            info!("DogStatsD accepts traffic. Reporting the offline duration.");
+            if let Err(error) = context.dispatcher().dispatch_one(metric).await {
+                warn!(error = %error, "Failed to dispatch the offline duration metric.");
+            }
+        }
+
+        // The first write is done, so the first tick comes one interval later.
+        let mut heartbeat_ticks = interval_at(Instant::now() + self.heartbeat_interval, self.heartbeat_interval);
+        heartbeat_ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+        loop {
+            select! {
                 _ = &mut global_shutdown => break,
                 _ = health.live() => continue,
                 _ = heartbeat_ticks.tick() => self.write_heartbeat(&mut last_failure_log).await,
-                _ = &mut listening, if pending_report.is_some() => {
-                    let Some(metric) = pending_report.take().and_then(|previous| self.offline_duration_metric(previous)) else {
-                        continue;
-                    };
-
-                    info!("DogStatsD accepts traffic. Reporting the offline duration.");
-                    if let Err(error) = context.dispatcher().dispatch_one(metric).await {
-                        warn!(error = %error, "Failed to dispatch the offline duration metric.");
-                    }
-                },
             }
         }
 
@@ -268,9 +279,14 @@ mod tests {
         topology::EventsBuffer,
     };
     use tempfile::TempDir;
-    use tokio::time::{sleep, timeout};
+    use tokio::time::{advance, sleep, timeout};
 
     use super::*;
+
+    // These tests run with paused Tokio time. Time moves only through `advance`, or when every task waits on a timer.
+    // A blocking file write holds time still until it finishes.
+
+    const INTERVAL: Duration = Duration::from_secs(5);
 
     /// Clock that returns a time the test sets, in milliseconds since the Unix epoch.
     struct ManualClock(AtomicU64);
@@ -291,9 +307,6 @@ mod tests {
         }
     }
 
-    /// Long enough that no interval write happens during a test that doesn't want one.
-    const LONG_INTERVAL: Duration = Duration::from_secs(3600);
-
     struct Fixture {
         run_path: TempDir,
         listening: DogStatsDListening,
@@ -311,14 +324,14 @@ mod tests {
             self.run_path.path().join(HEARTBEAT_FILE_NAME)
         }
 
-        fn heartbeat(&self) -> Option<String> {
-            fs::read_to_string(self.heartbeat_path()).ok()
+        fn write_previous_heartbeat(&self, contents: &str) {
+            fs::write(self.heartbeat_path(), contents).expect("previous heartbeat should be written");
         }
 
         async fn start(
-            &self, run_path: &Path, interval: Duration, clock: Arc<ManualClock>,
+            &self, run_path: &Path, clock: Arc<ManualClock>,
         ) -> (ComponentControl<NoInput>, Outputs<EventsBuffer>) {
-            let config = OfflineReporterConfiguration::new("host-a".into(), run_path, interval, self.listening.clone())
+            let config = OfflineReporterConfiguration::new("host-a".into(), run_path, INTERVAL, self.listening.clone())
                 .with_clock(clock);
             let (control, outputs) = TestComponentDriver::source(config)
                 .await
@@ -326,6 +339,21 @@ mod tests {
             control.wait_until_ready().await;
             (control, outputs)
         }
+    }
+
+    fn read(path: &Path) -> Option<String> {
+        fs::read_to_string(path).ok()
+    }
+
+    /// Waits until the file at `path` holds `expected`.
+    async fn wait_for_heartbeat(path: &Path, expected: &str) {
+        timeout(Duration::from_secs(60), async {
+            while read(path).as_deref() != Some(expected) {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the heartbeat should become {expected:?}, got {:?}", read(path)));
     }
 
     async fn shutdown_and_collect(
@@ -338,20 +366,18 @@ mod tests {
         outputs.default_output().collect_events().await
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn reports_the_gap_since_the_previous_heartbeat_once_dogstatsd_accepts_traffic() {
         let fixture = Fixture::new();
-        fs::write(fixture.heartbeat_path(), "1700000000").expect("previous heartbeat should be written");
+        fixture.write_previous_heartbeat("1700000000");
 
         let clock = ManualClock::at_millis(1_700_000_030_000);
-        let (control, mut outputs) = fixture
-            .start(fixture.run_path.path(), LONG_INTERVAL, Arc::clone(&clock))
-            .await;
+        let (control, mut outputs) = fixture.start(fixture.run_path.path(), Arc::clone(&clock)).await;
 
-        // Startup read the previous value before it wrote the new one, and doesn't report before DogStatsD listens.
-        assert_eq!(fixture.heartbeat().as_deref(), Some("1700000030"));
-        sleep(Duration::from_millis(100)).await;
+        // Before DogStatsD accepts traffic, many intervals pass without a report or a heartbeat write.
+        advance(INTERVAL * 10).await;
         assert!(outputs.default_output().try_next().is_none());
+        assert_eq!(read(&fixture.heartbeat_path()).as_deref(), Some("1700000000"));
 
         // The offline duration ends when DogStatsD accepts traffic, not when the reporter started.
         clock.set_millis(1_700_000_042_500);
@@ -371,62 +397,81 @@ mod tests {
         assert_eq!(metric.context().host(), Some("host-a"));
         assert!(metric.context().tags().is_empty());
         assert_eq!(metric.values(), &MetricValues::gauge((1_700_000_042, 42.5)));
+        assert_eq!(read(&fixture.heartbeat_path()).as_deref(), Some("1700000042"));
 
         // The report happens one time.
         assert!(shutdown_and_collect(control, outputs).await.is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn stopping_before_dogstatsd_accepts_traffic_keeps_the_previous_heartbeat() {
+        // A process that crash-loops before its listeners start must not shorten the next report.
+        let fixture = Fixture::new();
+        fixture.write_previous_heartbeat("1700000000");
+
+        let clock = ManualClock::at_millis(1_700_000_030_000);
+        let (control, outputs) = fixture.start(fixture.run_path.path(), clock).await;
+        advance(INTERVAL * 10).await;
+
+        assert!(shutdown_and_collect(control, outputs).await.is_empty());
+        assert_eq!(read(&fixture.heartbeat_path()).as_deref(), Some("1700000000"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn reports_nothing_without_a_usable_previous_heartbeat() {
         // A first run, an unreadable value, and a value later than now.
         for previous in [None, Some("not a timestamp"), Some("1700000100")] {
             let fixture = Fixture::new();
             if let Some(previous) = previous {
-                fs::write(fixture.heartbeat_path(), previous).expect("previous heartbeat should be written");
+                fixture.write_previous_heartbeat(previous);
             }
             fixture.listening.mark_listening_for_test();
 
             let clock = ManualClock::at_millis(1_700_000_000_000);
-            let (control, outputs) = fixture.start(fixture.run_path.path(), LONG_INTERVAL, clock).await;
+            let (control, outputs) = fixture.start(fixture.run_path.path(), clock).await;
 
-            assert_eq!(fixture.heartbeat().as_deref(), Some("1700000000"), "{previous:?}");
+            wait_for_heartbeat(&fixture.heartbeat_path(), "1700000000").await;
             assert!(shutdown_and_collect(control, outputs).await.is_empty(), "{previous:?}");
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn writes_a_heartbeat_every_interval() {
         let fixture = Fixture::new();
-        let clock = ManualClock::at_millis(1_700_000_000_000);
-        let (control, outputs) = fixture
-            .start(fixture.run_path.path(), Duration::from_millis(20), Arc::clone(&clock))
-            .await;
+        fixture.listening.mark_listening_for_test();
 
-        clock.set_millis(1_700_000_005_000);
-        timeout(Duration::from_secs(10), async {
-            while fixture.heartbeat().as_deref() != Some("1700000005") {
-                sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("an interval write should replace the heartbeat");
+        let clock = ManualClock::at_millis(1_700_000_000_000);
+        let (control, outputs) = fixture.start(fixture.run_path.path(), Arc::clone(&clock)).await;
+        wait_for_heartbeat(&fixture.heartbeat_path(), "1700000000").await;
+
+        for second in [5, 10] {
+            clock.set_millis(1_700_000_000_000 + second * 1000);
+            advance(INTERVAL).await;
+            wait_for_heartbeat(&fixture.heartbeat_path(), &format!("{}", 1_700_000_000 + second)).await;
+        }
 
         assert!(shutdown_and_collect(control, outputs).await.is_empty());
     }
 
-    #[tokio::test]
-    async fn missing_run_path_keeps_the_reporter_running() {
+    #[tokio::test(start_paused = true)]
+    async fn retries_the_heartbeat_at_each_interval_until_run_path_exists() {
         let fixture = Fixture::new();
         fixture.listening.mark_listening_for_test();
         let missing = fixture.run_path.path().join("missing");
 
         let clock = ManualClock::at_millis(1_700_000_000_000);
-        let (control, outputs) = fixture.start(&missing, Duration::from_millis(20), clock).await;
+        let (control, outputs) = fixture.start(&missing, Arc::clone(&clock)).await;
 
         // Failed writes don't stop the reporter, and don't create the directory.
-        sleep(Duration::from_millis(100)).await;
+        advance(INTERVAL * 10).await;
         assert!(!control.is_finished());
         assert!(!missing.exists());
+
+        // The next interval write succeeds once the directory exists.
+        fs::create_dir(&missing).expect("run path should be created");
+        clock.set_millis(1_700_000_060_000);
+        advance(INTERVAL).await;
+        wait_for_heartbeat(&missing.join(HEARTBEAT_FILE_NAME), "1700000060").await;
 
         assert!(shutdown_and_collect(control, outputs).await.is_empty());
     }

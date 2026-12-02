@@ -244,8 +244,8 @@ pub struct Telemetry {
 
 /// Report of how long DogStatsD was offline across a restart.
 ///
-/// While the reporter runs, ADP writes a heartbeat file under `run_path`. After a restart, ADP sends the time since
-/// the last heartbeat once its DogStatsD listeners accept traffic.
+/// While DogStatsD accepts traffic, ADP writes a heartbeat file under `run_path`. After a restart, ADP sends the time
+/// since the last heartbeat once its DogStatsD listeners accept traffic.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct OfflineReporter {
     /// Whether the offline reporter runs (`telemetry.offlinereporter.enabled`).
@@ -255,15 +255,6 @@ pub struct OfflineReporter {
     ///
     /// A value that can't be read is zero. A zero interval turns the reporter off.
     pub heartbeat_interval: Duration,
-}
-
-impl OfflineReporter {
-    /// Returns the heartbeat interval if the reporter runs.
-    ///
-    /// Returns `None` when the reporter is disabled, or when the interval is zero.
-    pub fn effective_heartbeat_interval(&self) -> Option<Duration> {
-        (self.enabled && !self.heartbeat_interval.is_zero()).then_some(self.heartbeat_interval)
-    }
 }
 
 /// Context cache sizing and sample-rate floor.
