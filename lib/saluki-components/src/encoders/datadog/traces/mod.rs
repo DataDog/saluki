@@ -6,6 +6,7 @@ use http::{uri::PathAndQuery, HeaderName, HeaderValue, Method, Uri};
 use piecemeal::{ScratchBuffer, ScratchWriter};
 use saluki_common::collections::{FastHashMap, FastIndexSet};
 use saluki_common::strings::StringBuilder;
+use saluki_core::data_model::event::trace::AttributeValueExt;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     components::{encoders::*, BuildContext},
@@ -695,8 +696,11 @@ impl TraceEndpointEncoder {
             if let Some(ct) = &container_tags {
                 let k_ref = self.string_table.intern(CONTAINER_TAGS_META_KEY);
                 let v_ref = self.string_table.intern(ct);
-                tp.attributes().write_entry(k_ref, |av: &mut _| {
-                    av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
+                tp.attributes(|attrs| {
+                    attrs.write_entry(k_ref, |av: &mut _| {
+                        av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
+                    })?;
+                    Ok(())
                 })?;
             }
 
@@ -709,7 +713,7 @@ impl TraceEndpointEncoder {
                 }
 
                 // Write 128-bit trace ID.
-                chunk.trace_id(&trace_id_bytes)?;
+                chunk.trace_id(trace_id_bytes)?;
 
                 // Sampling mechanism (only write when non-zero).
                 if trace.sampling_mechanism != 0 {
@@ -737,15 +741,15 @@ impl TraceEndpointEncoder {
                             .error(span.error() != 0)?;
 
                         // Unified attribute map (replaces separate meta/metrics/meta_struct).
-                        {
-                            let mut attrs = s.attributes();
+                        s.attributes(|attrs| {
                             for (k, v) in &span.attributes {
                                 let k_ref = self.string_table.intern(k);
                                 attrs.write_entry(k_ref, |av: &mut _| {
                                     encode_etp_attribute_value(av, v, &mut self.string_table)
                                 })?;
                             }
-                        }
+                            Ok(())
+                        })?;
 
                         s.type_ref(type_ref)?;
 
@@ -759,7 +763,7 @@ impl TraceEndpointEncoder {
                             s.component_ref(cr)?;
                         }
                         if span.kind != 0 {
-                            s.kind(SpanKind::from(span.kind as i32))?;
+                            s.kind(SpanKind::try_from(span.kind as i32).unwrap_or(SpanKind::SPAN_KIND_UNSPECIFIED))?;
                         }
 
                         // Span links.
@@ -770,16 +774,16 @@ impl TraceEndpointEncoder {
                             let tracestate_ref = self.string_table.intern(link.tracestate());
 
                             s.add_links(|sl| {
-                                sl.trace_id(&link_trace_id_bytes)?.span_id(link.span_id())?;
-                                {
-                                    let mut lattrs = sl.attributes();
+                                sl.trace_id(link_trace_id_bytes)?.span_id(link.span_id())?;
+                                sl.attributes(|lattrs| {
                                     for (k, v) in link.attributes() {
                                         let k_ref = self.string_table.intern(k);
                                         lattrs.write_entry(k_ref, |av: &mut _| {
                                             encode_etp_attribute_value(av, v, &mut self.string_table)
                                         })?;
                                     }
-                                }
+                                    Ok(())
+                                })?;
                                 sl.tracestate_ref(tracestate_ref)?.flags(link.flags())?;
                                 Ok(())
                             })?;
@@ -790,15 +794,15 @@ impl TraceEndpointEncoder {
                             let name_ref = self.string_table.intern(event.name());
                             s.add_events(|se| {
                                 se.time(event.time_unix_nano())?.name_ref(name_ref)?;
-                                {
-                                    let mut eattrs = se.attributes();
+                                se.attributes(|eattrs| {
                                     for (k, v) in event.attributes() {
                                         let k_ref = self.string_table.intern(k);
                                         eattrs.write_entry(k_ref, |av: &mut _| {
                                             encode_etp_attribute_value(av, v, &mut self.string_table)
                                         })?;
                                     }
-                                }
+                                    Ok(())
+                                })?;
                                 Ok(())
                             })?;
                         }
@@ -808,8 +812,7 @@ impl TraceEndpointEncoder {
                 }
 
                 // Chunk attributes: decision maker, ETS tag, OTLP sampling rate.
-                {
-                    let mut cattrs = chunk.attributes();
+                chunk.attributes(|cattrs| {
                     if let Some(dm) = decision_maker {
                         let k_ref = self.string_table.intern(TAG_DECISION_MAKER);
                         let v_ref = self.string_table.intern(dm);
@@ -841,7 +844,9 @@ impl TraceEndpointEncoder {
                             av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
                         })?;
                     }
-                }
+
+                    Ok(())
+                })?;
 
                 if dropped_trace {
                     chunk.dropped_trace(true)?;
@@ -1520,6 +1525,128 @@ mod tests {
             BTreeSet::from(["region:us", "image_tag:v1", "kube_namespace:payments"]),
             merged.split(',').collect::<BTreeSet<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn otlp_sql_and_promoted_tags_survive_obfuscation_replacement_and_encoding() {
+        use std::num::NonZeroUsize;
+
+        use datadog_agent_apm::semantics::EMBEDDED_REGISTRY;
+        use libdd_trace_obfuscation::obfuscation_config::ObfuscationConfig;
+        use otlp_protos::opentelemetry::proto::{
+            common::v1::{any_value::Value, AnyValue, KeyValue},
+            resource::v1::Resource,
+            trace::v1::{span::SpanKind, Span as OtlpSpan},
+        };
+        use saluki_common::strings::StringBuilder;
+        use saluki_core::{
+            components::{transforms::SynchronousTransformBuilder, BuildContext},
+            topology::EventsBuffer,
+        };
+        use stringtheory::interning::GenericMapInterner;
+
+        use crate::common::otlp::traces::transform::{otel_span_to_dd_span, SpanConversion, SpanNaming};
+        use crate::transforms::{ReplaceRule, TraceObfuscationConfiguration, TraceTagReplacerConfiguration};
+
+        let conversion = SpanConversion {
+            ignore_missing_fields: false,
+            compute_top_level_by_span_kind: true,
+            max_resource_len: 5000,
+            naming: SpanNaming::V2,
+            emit_otel_scope: true,
+        };
+        let interner = GenericMapInterner::new(NonZeroUsize::new(65536).unwrap());
+        let mut strings = StringBuilder::new().with_interner(interner.clone());
+        let mut obfuscator = TraceObfuscationConfiguration::new(ObfuscationConfig::default(), "mysql".into())
+            .build(BuildContext::test_transform("obfuscate"))
+            .await
+            .unwrap();
+        let rules = [
+            ("component", "private", "redacted"),
+            ("version", "private", "redacted"),
+            ("span.kind", "client", "server"),
+            ("*", "redacted", "redacted+"),
+        ]
+        .into_iter()
+        .map(|(name, pattern, repl)| ReplaceRule {
+            name: name.into(),
+            pattern: pattern.into(),
+            repl: repl.into(),
+        })
+        .collect();
+        let mut replacer = TraceTagReplacerConfiguration::new(rules, false)
+            .build(BuildContext::test_transform("replace"))
+            .await
+            .unwrap();
+        let kv = |key: &str, value: &str| KeyValue {
+            key: key.into(),
+            value: Some(AnyValue {
+                value: Some(Value::StringValue(value.into())),
+            }),
+        };
+
+        for (key, query, resource, expected) in [
+            ("db.statement", "SELECT 42", None, "SELECT ?"),
+            ("db.query.text", "SELECT 42", None, "SELECT ?"),
+            (
+                "db.statement",
+                "SELECT doc #>> '{a,b}' FROM t",
+                None,
+                "SELECT doc #>> ? FROM t",
+            ),
+            ("db.statement", "SELECT 42", Some("custom_resource"), "custom_resource"),
+        ] {
+            let mut attributes = vec![
+                kv("db.system", "postgresql"),
+                kv(key, query),
+                kv("component", "private"),
+                kv("service.version", "private"),
+            ];
+            if let Some(resource) = resource {
+                attributes.push(kv("datadog.resource", resource));
+            }
+            let otlp = OtlpSpan {
+                name: "query".into(),
+                kind: SpanKind::Client as i32,
+                attributes,
+                ..Default::default()
+            };
+            let span = otel_span_to_dd_span(
+                &otlp,
+                &Resource::default(),
+                None,
+                &conversion,
+                &EMBEDDED_REGISTRY,
+                &interner,
+                &mut strings,
+                None,
+            );
+            let mut events = EventsBuffer::default();
+            assert!(events
+                .try_push(Event::Trace(Trace::new(vec![span], TraceIngestInfo::Datadog)))
+                .is_none());
+            obfuscator.transform_buffer(&mut events);
+            replacer.transform_buffer(&mut events);
+            let trace = events.events::<Trace>().next().unwrap();
+            assert!(
+                !trace.spans()[0].attributes.contains_key("db.type"),
+                "temporary dialect hint must not leak"
+            );
+            let mut bytes = Vec::new();
+            make_encoder(false).encode(trace, &mut bytes).unwrap();
+            let payload = AgentPayload::parse_from_bytes(&bytes).unwrap();
+            let tracer = &payload.idxTracerPayloads[0];
+            let span = &tracer.chunks()[0].spans()[0];
+            assert_eq!(
+                resolve_ref(tracer.strings(), span.resourceRef()),
+                expected,
+                "{key}: {query}"
+            );
+            let attrs = string_attrs(span.attributes(), tracer.strings());
+            assert_eq!(attrs.get("component").map(String::as_str), Some("redacted+"));
+            assert_eq!(attrs.get("version").map(String::as_str), Some("redacted+"));
+            assert_eq!(attrs.get("span.kind").map(String::as_str), Some("server"));
+        }
     }
 
     /// Translates a single-span `ResourceSpans` with the given resource attributes, encodes the trace, and returns

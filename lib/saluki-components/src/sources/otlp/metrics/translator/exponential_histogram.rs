@@ -124,6 +124,20 @@ impl OtlpMetricsTranslator {
                 }
             };
 
+            // The bins hold observations that the exact count denies. No consumer can use such a sketch as a
+            // distribution, and its bins can shift the percentiles of valid points that it merges with.
+            //
+            // This differs from (improves upon) the Agent:
+            // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L320-L324
+            if hist_info.ok && hist_info.count == 0 && !agent_sketch.is_empty() {
+                debug!(
+                    metric_name = base_dims.name,
+                    "Dropping the distribution of an exponential histogram point with a count of zero and observations in its buckets."
+                );
+                self.translator_metrics.dropped_histogram_conversion().increment(1);
+                continue;
+            }
+
             if hist_info.ok {
                 agent_sketch.set_count(hist_info.count);
                 agent_sketch.set_sum(hist_info.sum);
@@ -167,7 +181,9 @@ mod tests {
     };
     use saluki_core::data_model::event::metric::MetricValues;
 
-    use super::super::tests::{distribution_sketch, nanos_from_seconds, resource_metrics_with_metric};
+    use super::super::tests::{
+        distribution_sketch, metric_by_name, nanos_from_seconds, resource_metrics_with_metric, scalar_value,
+    };
     use super::*;
     use crate::sources::otlp::Metrics;
 
@@ -280,6 +296,64 @@ mod tests {
     }
 
     #[test]
+    fn exponential_histogram_delta_with_count_zero_and_populated_buckets_emits_no_distribution() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator.config.with_send_histogram_aggregations(true);
+
+        let dp = OtlpExponentialHistogramDataPoint {
+            positive: Some(OtlpExponentialHistogramBuckets {
+                offset: 0,
+                bucket_counts: vec![2],
+            }),
+            ..exp_histogram_dp(0, 3.0, None, None)
+        };
+        let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp], true, &metrics);
+
+        assert_eq!(events.len(), 2, "expected the count and the sum, and no distribution");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.count")), 0.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.sum")), 3.0);
+    }
+
+    #[test]
+    fn exponential_histogram_delta_with_a_valid_sibling_drops_only_the_point_that_has_count_zero() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+
+        let contradictory = exp_histogram_dp(0, 3.0, None, None);
+        let valid = OtlpExponentialHistogramDataPoint {
+            time_unix_nano: nanos_from_seconds(2),
+            ..exp_histogram_dp(3, 6.0, None, None)
+        };
+        let events = run_exponential_histogram(
+            &mut translator,
+            "otlp.exphist",
+            vec![contradictory, valid],
+            true,
+            &metrics,
+        );
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(distribution_sketch(events[0].try_as_metric().unwrap()).count(), 3);
+    }
+
+    #[test]
+    fn exponential_histogram_delta_with_count_zero_and_no_buckets_emits_no_populated_sketch() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+
+        let dp = OtlpExponentialHistogramDataPoint {
+            positive: None,
+            ..exp_histogram_dp(0, 0.0, None, None)
+        };
+        let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp], true, &metrics);
+
+        assert_eq!(events.len(), 1, "a valid empty point keeps its empty sketch");
+        let sketch = distribution_sketch(events[0].try_as_metric().unwrap());
+        assert!(sketch.bins().is_empty());
+    }
+
+    #[test]
     fn exponential_histogram_aggregations_emit_count_sum_min_max_and_sketch() {
         let metrics = Metrics::for_tests();
         let mut translator = OtlpMetricsTranslator::for_tests();
@@ -346,5 +420,29 @@ mod tests {
             events.is_empty(),
             "cumulative exponential histogram must be dropped with no events emitted"
         );
+    }
+
+    // The translator mirrors the Agent's: it checks an exponential histogram point only for a recorded value and an
+    // observation limit, and not for a non-finite minimum, before it emits the minimum as the gauge `.min`. The encoder
+    // drops the non-finite gauge, so it does not reach the wire. This test pins the parity with the Agent. A
+    // translator-side fix is expected to change these assertions.
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L285-L298
+    #[test]
+    fn delta_exponential_histogram_emits_a_nan_minimum_next_to_finite_count_sum_and_maximum() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator
+            .config
+            .with_histogram_mode(HistogramMode::NoBuckets)
+            .with_send_histogram_aggregations(true);
+
+        let dp = exp_histogram_dp(2, 4.0, Some(f64::NAN), Some(3.0));
+        let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp], true, &metrics);
+
+        assert_eq!(events.len(), 4, "expected count, sum, min and max");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.count")), 2.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.sum")), 4.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.max")), 3.0);
+        assert!(scalar_value(metric_by_name(&events, "otlp.exphist.min")).is_nan());
     }
 }

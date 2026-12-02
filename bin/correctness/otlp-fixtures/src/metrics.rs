@@ -13,6 +13,12 @@ use prost::Message as _;
 
 use crate::common::{boolean, double, int, kv, string, LAMBDA_ARN};
 
+pub mod edge_cases;
+pub mod histograms;
+pub mod nonfinite;
+pub mod sums;
+pub mod zerobins;
+
 /// One second after the Unix epoch, in nanoseconds.
 const ONE_SECOND_NANOS: u64 = 1_000_000_000;
 
@@ -40,6 +46,50 @@ fn gauge(name: &str, data_points: Vec<NumberDataPoint>) -> Metric {
     metric(name, Data::Gauge(Gauge { data_points }))
 }
 
+/// The distance between two consecutive points of a probe series, in nanoseconds.
+const POINT_STEP_NANOS: u64 = 10 * ONE_SECOND_NANOS;
+
+/// The time of point `number`, counted from 1, of a probe series: `NOV_2023_NANOS` plus one step for each point up to
+/// and including it. A cumulative probe series starts at `NOV_2023_NANOS`, which is before any process that runs a case
+/// starts.
+fn point_time(number: u64) -> u64 {
+    NOV_2023_NANOS + number * POINT_STEP_NANOS
+}
+
+/// A cumulative monotonic sum of `values`, one point for each value, in the order of the values.
+fn cumulative_sum(name: &str, values: &[f64]) -> Metric {
+    let data_points = values
+        .iter()
+        .zip(1..)
+        .map(|(value, number)| NumberDataPoint {
+            start_time_unix_nano: NOV_2023_NANOS,
+            ..point(point_time(number), *value, vec![])
+        })
+        .collect();
+    monotonic_sum(name, AggregationTemporality::Cumulative, data_points)
+}
+
+fn histogram(name: &str, temporality: AggregationTemporality, data_points: Vec<HistogramDataPoint>) -> Metric {
+    metric(
+        name,
+        Data::Histogram(Histogram {
+            data_points,
+            aggregation_temporality: temporality as i32,
+        }),
+    )
+}
+
+/// A request with one gauge named `name`, with the value 1.
+///
+/// A probe case sends it to a receiver after its other requests, so a receiver that is dead or stuck cannot deliver it.
+fn control_request(name: &str) -> Vec<u8> {
+    request(vec![resource_metrics(
+        None,
+        None,
+        vec![gauge(name, vec![point(point_time(1), 1.0, vec![])])],
+    )])
+}
+
 /// A gauge with a single point of value 1, one second after the epoch.
 fn unit_gauge(name: &str) -> Metric {
     gauge(name, vec![point(ONE_SECOND_NANOS, 1.0, vec![])])
@@ -52,6 +102,18 @@ fn monotonic_sum(name: &str, temporality: AggregationTemporality, data_points: V
             data_points,
             aggregation_temporality: temporality as i32,
             is_monotonic: true,
+        }),
+    )
+}
+
+/// A cumulative or delta sum that is not monotonic.
+fn non_monotonic_sum(name: &str, temporality: AggregationTemporality, data_points: Vec<NumberDataPoint>) -> Metric {
+    metric(
+        name,
+        Data::Sum(Sum {
+            data_points,
+            aggregation_temporality: temporality as i32,
+            is_monotonic: false,
         }),
     )
 }
@@ -91,6 +153,17 @@ fn service_request(attributes: Vec<KeyValue>, scope: Option<InstrumentationScope
         scope,
         vec![metric],
     )])
+}
+
+/// Builds the request for one resource, whose `service.name` is `service`, with one unit gauge named `name`.
+pub fn unit_gauge_request(service: &str, name: &str) -> ExportMetricsServiceRequest {
+    ExportMetricsServiceRequest {
+        resource_metrics: vec![resource_metrics(
+            resource(vec![kv("service.name", string(service))]),
+            None,
+            vec![unit_gauge(name)],
+        )],
+    }
 }
 
 /// A `otlphost.metric` gauge whose value identifies which resource it came from.
@@ -145,6 +218,17 @@ pub fn host_fixture() -> Vec<u8> {
     request(resources)
 }
 
+/// The resource attributes of an AWS Lambda function. The function is the source of its metrics, so they have no host,
+/// although the resource has a `host.name`.
+fn aws_lambda_attributes() -> Vec<KeyValue> {
+    vec![
+        kv("cloud.provider", string("aws")),
+        kv("cloud.platform", string("aws_lambda")),
+        kv("faas.id", string(LAMBDA_ARN)),
+        kv("host.name", string("source-host")),
+    ]
+}
+
 /// Source cases for `host_fixture`, each named for its gauge.
 fn source_cases() -> Vec<(&'static str, Vec<KeyValue>)> {
     let azure = |platform: &str| {
@@ -195,14 +279,7 @@ fn source_cases() -> Vec<(&'static str, Vec<KeyValue>)> {
             "azure_container_apps_no_replica",
             with_host(azure("azure.container_apps")),
         ),
-        (
-            "aws_lambda",
-            with_host(vec![
-                kv("cloud.provider", string("aws")),
-                kv("cloud.platform", string("aws_lambda")),
-                kv("faas.id", string(LAMBDA_ARN)),
-            ]),
-        ),
+        ("aws_lambda", aws_lambda_attributes()),
         ("gcp_cloud_run", with_host(gcp("gcp_cloud_run"))),
         ("gcp_cloud_functions", with_host(gcp("gcp_cloud_functions"))),
         ("gcp_cloud_run_job", {
@@ -317,48 +394,13 @@ pub fn scope_metadata_fixture() -> Vec<u8> {
     )
 }
 
-/// A delta monotonic sum that `datadog.metric.as_type` turns into a rate.
-pub fn as_type_rate_fixture() -> Vec<u8> {
-    service_request(
-        vec![],
-        None,
-        monotonic_sum(
-            "otlp.rate.sum",
-            AggregationTemporality::Delta,
-            vec![point(
-                ONE_SECOND_NANOS,
-                5.0,
-                vec![kv("datadog.metric.as_type", string("rate"))],
-            )],
-        ),
-    )
-}
-
-/// Two points of a cumulative monotonic sum, ten seconds apart.
-pub fn cumulative_monotonic_fixture() -> Vec<u8> {
-    service_request(
-        vec![],
-        None,
-        monotonic_sum(
-            "otlp.cumulative.monotonic",
-            AggregationTemporality::Cumulative,
-            vec![
-                point(ONE_SECOND_NANOS, 10.0, vec![]),
-                point(11 * ONE_SECOND_NANOS, 25.0, vec![]),
-            ],
-        ),
-    )
-}
-
-/// One valid delta histogram with two explicit bounds and three bucket counts.
-///
-/// Shared by the `otlp-metrics-histogram-counters` and `otlp-metrics-histogram-nobuckets` cases, which differ only in
-/// histogram mode.
-pub fn histogram_fixture() -> Vec<u8> {
+/// A delta histogram with one point of count 6 and sum 23.5. The explicit bounds are 1 and 10, and the bucket counts are
+/// 1, 2 and 3. The point has no minimum or maximum.
+fn delta_histogram(name: &str, start_time_unix_nano: u64, time_unix_nano: u64) -> Metric {
     let histogram = Histogram {
         data_points: vec![HistogramDataPoint {
-            start_time_unix_nano: ONE_SECOND_NANOS,
-            time_unix_nano: 2 * ONE_SECOND_NANOS,
+            start_time_unix_nano,
+            time_unix_nano,
             count: 6,
             sum: Some(23.5),
             bucket_counts: vec![1, 2, 3],
@@ -367,32 +409,35 @@ pub fn histogram_fixture() -> Vec<u8> {
         }],
         aggregation_temporality: AggregationTemporality::Delta as i32,
     };
-    request(vec![resource_metrics(
-        None,
-        None,
-        vec![metric("otlp.histogram", Data::Histogram(histogram))],
-    )])
+    metric(name, Data::Histogram(histogram))
 }
 
-/// One summary point with two quantiles.
+/// Two cumulative points of a summary with two quantiles, ten seconds apart.
+///
+/// Summary counts and sums are cumulative. A receiver that sends them as deltas, as the Agent and ADP do, uses the
+/// first point as the start value only, and sends the count and sum deltas of the second.
 pub fn summary_fixture() -> Vec<u8> {
+    let summary_point = |time_unix_nano, count, sum| SummaryDataPoint {
+        time_unix_nano,
+        count,
+        sum,
+        quantile_values: vec![
+            ValueAtQuantile {
+                quantile: 0.5,
+                value: 12.5,
+            },
+            ValueAtQuantile {
+                quantile: 0.99,
+                value: 25.0,
+            },
+        ],
+        ..Default::default()
+    };
     let summary = Summary {
-        data_points: vec![SummaryDataPoint {
-            time_unix_nano: NOV_2023_NANOS,
-            count: 10,
-            sum: 100.0,
-            quantile_values: vec![
-                ValueAtQuantile {
-                    quantile: 0.5,
-                    value: 12.5,
-                },
-                ValueAtQuantile {
-                    quantile: 0.99,
-                    value: 25.0,
-                },
-            ],
-            ..Default::default()
-        }],
+        data_points: vec![
+            summary_point(NOV_2023_NANOS, 10, 100.0),
+            summary_point(NOV_2023_NANOS + 10 * ONE_SECOND_NANOS, 25, 260.0),
+        ],
     };
     request(vec![resource_metrics(
         None,
@@ -425,4 +470,114 @@ pub fn kafka_parity_fixture() -> Vec<u8> {
             gauge("kafka.consumer_group.offset", tagged("group", &["analytics"])),
         ],
     )])
+}
+
+/// Three gauges named `otlpprobe.ctl.{a,b,c}`, with the values 1, 2 and 3.
+///
+/// The `otlp-metrics` case sends them next to its random load, whose metric names are random, so that the case can
+/// check which software sent a known metric to the intake.
+pub fn control_fixture() -> Vec<u8> {
+    let gauges = ["a", "b", "c"]
+        .iter()
+        .zip(1..)
+        .map(|(item, value)| {
+            gauge(
+                &format!("otlpprobe.ctl.{item}"),
+                vec![point(NOV_2023_NANOS, f64::from(value), vec![])],
+            )
+        })
+        .collect();
+    request(vec![resource_metrics(None, None, gauges)])
+}
+
+/// Series and sketches that a case sends over the v3 series and v3 sketches paths of an intake.
+///
+/// The fixture holds 5 series points whose names start with `otlpprobe.v3.series.`, and 2 sketch points whose names
+/// start with `otlpprobe.v3.sketch.`. The prefix tells a case which intake path the points must arrive on. A resource
+/// with a host holds a gauge, a delta monotonic sum, a delta monotonic sum that asks for a rate, a non-monotonic
+/// cumulative sum, which is a gauge, and a histogram. A Lambda resource, which gives its metrics no host, holds a gauge
+/// and a histogram. So the series and the sketches each include a point with a host and a point without one. A new
+/// probe in the fixture takes one of the two prefixes, and changes the counts.
+pub fn v3_fixture() -> Vec<u8> {
+    request(vec![
+        resource_metrics(
+            resource(vec![
+                kv("service.name", string("otlp-test")),
+                kv("host.name", string("v3-host")),
+            ]),
+            None,
+            vec![
+                gauge("otlpprobe.v3.series.gauge", vec![point(NOV_2023_NANOS, 1.5, vec![])]),
+                monotonic_sum(
+                    "otlpprobe.v3.series.count",
+                    AggregationTemporality::Delta,
+                    vec![point(NOV_2023_NANOS, 5.0, vec![])],
+                ),
+                monotonic_sum(
+                    "otlpprobe.v3.series.rate",
+                    AggregationTemporality::Delta,
+                    vec![point(
+                        NOV_2023_NANOS,
+                        5.0,
+                        vec![kv("datadog.metric.as_type", string("rate"))],
+                    )],
+                ),
+                non_monotonic_sum(
+                    "otlpprobe.v3.series.nonmono",
+                    AggregationTemporality::Cumulative,
+                    vec![point(NOV_2023_NANOS, 4.5, vec![])],
+                ),
+                delta_histogram(
+                    "otlpprobe.v3.sketch.histogram",
+                    NOV_2023_NANOS,
+                    NOV_2023_NANOS + 10 * ONE_SECOND_NANOS,
+                ),
+            ],
+        ),
+        resource_metrics(
+            resource(aws_lambda_attributes()),
+            None,
+            vec![
+                gauge("otlpprobe.v3.series.hostless", vec![point(NOV_2023_NANOS, 2.0, vec![])]),
+                delta_histogram(
+                    "otlpprobe.v3.sketch.hostless",
+                    NOV_2023_NANOS,
+                    NOV_2023_NANOS + 10 * ONE_SECOND_NANOS,
+                ),
+            ],
+        ),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v3_fixture_sends_series_and_histograms_under_their_own_prefixes() {
+        let request = ExportMetricsServiceRequest::decode(v3_fixture().as_slice()).unwrap();
+        let (mut series, mut sketches) = (0, 0);
+        for metric in request
+            .resource_metrics
+            .iter()
+            .flat_map(|resource| &resource.scope_metrics)
+            .flat_map(|scope| &scope.metrics)
+        {
+            match (&metric.data, metric.name.as_str()) {
+                (Some(Data::Gauge(Gauge { data_points })), name) if name.starts_with("otlpprobe.v3.series.") => {
+                    series += data_points.len();
+                }
+                (Some(Data::Sum(Sum { data_points, .. })), name) if name.starts_with("otlpprobe.v3.series.") => {
+                    series += data_points.len();
+                }
+                (Some(Data::Histogram(Histogram { data_points, .. })), name)
+                    if name.starts_with("otlpprobe.v3.sketch.") =>
+                {
+                    sketches += data_points.len();
+                }
+                (_, name) => panic!("'{}' is not a probe of its prefix", name),
+            }
+        }
+        assert_eq!((series, sketches), (5, 2));
+    }
 }

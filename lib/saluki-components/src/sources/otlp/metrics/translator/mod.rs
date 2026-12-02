@@ -499,11 +499,13 @@ impl OtlpMetricsTranslator {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU64;
+
     use otlp_protos::opentelemetry::proto::metrics::v1::{
         number_data_point::Value as OtlpNumberDataPointValue, Gauge, HistogramDataPoint as OtlpHistogramDataPoint,
         NumberDataPoint as OtlpNumberDataPoint, ScopeMetrics, Sum,
     };
-    use saluki_core::data_model::tags::Tag;
+    use saluki_core::data_model::tags::BorrowedTag;
 
     use super::*;
     use crate::sources::otlp::metrics::config::HistogramMode;
@@ -534,6 +536,19 @@ mod tests {
                     .1
             }
             _ => panic!("expected a distribution metric"),
+        }
+    }
+
+    /// The value of the only point of the scalar metric `metric`.
+    pub(super) fn scalar_value(metric: &Metric) -> f64 {
+        match metric.values() {
+            MetricValues::Counter(points) | MetricValues::Gauge(points) => {
+                let mut points = points.into_iter();
+                let (_, value) = points.next().expect("scalar metric should carry one point");
+                assert!(points.next().is_none(), "scalar metric should carry one point");
+                value
+            }
+            other => panic!("expected a counter or a gauge, got {:?}", other),
         }
     }
 
@@ -631,6 +646,67 @@ mod tests {
 
         let metric = events[0].try_as_metric().expect("metric event");
         assert_eq!(metric.context().host(), Some("resource-host"));
+    }
+
+    #[test]
+    fn translate_metrics_truncates_nanosecond_timestamps_to_whole_seconds() {
+        // One nanosecond below the next second. Rounding would give 1_700_000_001.
+        const TIME_UNIX_NANO: u64 = 1_700_000_000_999_999_999;
+        const TIMESTAMP: u64 = 1_700_000_000;
+
+        let gauge = OtlpMetric {
+            name: "otlp.truncated.gauge".to_string(),
+            data: Some(OtlpMetricData::Gauge(Gauge {
+                data_points: vec![OtlpNumberDataPoint {
+                    value: Some(OtlpNumberDataPointValue::AsDouble(1.0)),
+                    time_unix_nano: TIME_UNIX_NANO,
+                    ..Default::default()
+                }],
+            })),
+            ..Default::default()
+        };
+        let histogram = OtlpMetric {
+            name: "otlp.truncated.histogram".to_string(),
+            data: Some(OtlpMetricData::Histogram(
+                otlp_protos::opentelemetry::proto::metrics::v1::Histogram {
+                    aggregation_temporality: AggregationTemporality::Delta as i32,
+                    data_points: vec![OtlpHistogramDataPoint {
+                        count: 6,
+                        sum: Some(23.5),
+                        bucket_counts: vec![1, 2, 3],
+                        explicit_bounds: vec![1.0, 10.0],
+                        time_unix_nano: TIME_UNIX_NANO,
+                        ..Default::default()
+                    }],
+                },
+            )),
+            ..Default::default()
+        };
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+
+        let resource_metrics = OtlpResourceMetrics {
+            resource: None,
+            scope_metrics: vec![ScopeMetrics {
+                metrics: vec![gauge, histogram],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (events_iter, _) = translator
+            .translate_metrics(resource_metrics, &metrics)
+            .expect("translation should succeed");
+        let events = events_iter.collect::<Vec<_>>();
+
+        assert_eq!(
+            metric_by_name(&events, "otlp.truncated.gauge").values(),
+            &MetricValues::gauge((TIMESTAMP, 1.0))
+        );
+        let MetricValues::Distribution(points) = metric_by_name(&events, "otlp.truncated.histogram").values() else {
+            panic!("a histogram should produce a distribution");
+        };
+        let timestamps: Vec<_> = points.into_iter().map(|(timestamp, _)| timestamp).collect();
+        assert_eq!(timestamps, [NonZeroU64::new(TIMESTAMP)]);
     }
 
     /// A named host resolution case: the resource attributes and the expected metric host.
@@ -745,12 +821,8 @@ mod tests {
         let metric = events[0].try_as_metric().expect("metric event");
         assert_eq!(metric.context().host(), None);
         assert_eq!(
-            metric
-                .context()
-                .tags()
-                .get_single_tag("task_arn")
-                .map(|tag| tag.value()),
-            Some(Some("arn:aws:ecs:region:account:task/task-id"))
+            metric.context().tags().get_single_tag("task_arn"),
+            Some("task_arn:arn:aws:ecs:region:account:task/task-id")
         );
     }
 
@@ -776,8 +848,7 @@ mod tests {
                 .context()
                 .tags()
                 .get_single_tag("task_arn")
-                .map(|tag| tag.value())
-                == Some(Some("arn:aws:ecs:region:account:task/resource-task"))
+                == Some("task_arn:arn:aws:ecs:region:account:task/resource-task")
         }));
     }
 
@@ -807,6 +878,7 @@ mod tests {
                 .context()
                 .tags()
                 .into_iter()
+                .map(BorrowedTag::from)
                 .filter(|tag| tag.name() == "task_arn")
                 .map(|tag| tag.value())
                 .collect::<Vec<_>>();
@@ -974,7 +1046,7 @@ mod tests {
         let tags = events[0].try_as_metric().expect("metric event").context().tags();
 
         // The semantic-convention mapping is always applied.
-        assert_eq!(tags.get_single_tag("service"), Some(&Tag::from("service:otlp-test")));
+        assert_eq!(tags.get_single_tag("service"), Some("service:otlp-test"));
 
         // The raw resource attributes are not added when the flag is disabled.
         assert_eq!(tags.get_single_tag("service.name"), None);
@@ -1007,21 +1079,23 @@ mod tests {
         let tags = events[0].try_as_metric().expect("metric event").context().tags();
 
         // The semantic-convention mapping remains intact.
-        assert_eq!(tags.get_single_tag("service"), Some(&Tag::from("service:otlp-test")));
+        assert_eq!(tags.get_single_tag("service"), Some("service:otlp-test"));
 
         // Every resource attribute is also emitted as a raw tag.
-        assert_eq!(
-            tags.get_single_tag("service.name"),
-            Some(&Tag::from("service.name:otlp-test"))
-        );
+        assert_eq!(tags.get_single_tag("service.name"), Some("service.name:otlp-test"));
         assert_eq!(
             tags.get_single_tag("custom.resource.attribute"),
-            Some(&Tag::from("custom.resource.attribute:present"))
+            Some("custom.resource.attribute:present")
         );
-        assert_eq!(tags.into_iter().filter(|tag| tag.name() == "service").count(), 1);
         assert_eq!(
             tags.into_iter()
-                .filter(|tag| tag.name() == "custom.resource.attribute")
+                .filter(|tag| BorrowedTag::from(*tag).name() == "service")
+                .count(),
+            1
+        );
+        assert_eq!(
+            tags.into_iter()
+                .filter(|tag| BorrowedTag::from(*tag).name() == "custom.resource.attribute")
                 .count(),
             1
         );
@@ -1042,10 +1116,7 @@ mod tests {
         let events = events_iter.collect::<Vec<_>>();
 
         let tags = events[0].try_as_metric().expect("metric event").context().tags();
-        assert_eq!(
-            tags.get_single_tag("correctness"),
-            Some(&Tag::from("correctness:configured"))
-        );
+        assert_eq!(tags.get_single_tag("correctness"), Some("correctness:configured"));
     }
 
     #[test]
@@ -1072,6 +1143,7 @@ mod tests {
         // Distinct values for the same tag name coexist; tags are not keyed by name alone.
         let service_values: Vec<&str> = tags
             .into_iter()
+            .map(BorrowedTag::from)
             .filter(|tag| tag.name() == "service")
             .map(|tag| tag.value().unwrap_or(""))
             .collect();
@@ -1079,10 +1151,7 @@ mod tests {
         assert!(service_values.contains(&"resource"), "got {service_values:?}");
 
         // The raw resource attribute is also present under its original key.
-        assert_eq!(
-            tags.get_single_tag("service.name"),
-            Some(&Tag::from("service.name:resource"))
-        );
+        assert_eq!(tags.get_single_tag("service.name"), Some("service.name:resource"));
     }
 
     #[test]
@@ -1128,6 +1197,7 @@ mod tests {
         // The resource value wins; the data-point value is dropped.
         let values: Vec<&str> = tags
             .into_iter()
+            .map(BorrowedTag::from)
             .filter(|tag| tag.name() == "custom.key")
             .map(|tag| tag.value().unwrap_or(""))
             .collect();
@@ -1139,9 +1209,22 @@ mod tests {
     use saluki_core::components::ComponentContext;
     use saluki_metrics::test::TestRecorder;
 
-    fn test_translator_metrics(recorder: &TestRecorder) -> OtlpMetricsTranslatorMetrics {
+    pub(super) fn test_translator_metrics(recorder: &TestRecorder) -> OtlpMetricsTranslatorMetrics {
         let _ = recorder; // recorder is already set as the default local recorder by the caller
         OtlpMetricsTranslatorMetrics::from_component_context(&ComponentContext::test_source("otlp_test"))
+    }
+
+    /// The number of points that the translator of `test_translator_metrics` dropped with the reason
+    /// `histogram_conversion`.
+    pub(super) fn histogram_conversion_drops(recorder: &TestRecorder) -> u64 {
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("reason", "histogram_conversion"),
+        ];
+        recorder
+            .counter(("component_events_dropped_total", tags))
+            .unwrap_or_default()
     }
 
     /// Default tags attached to every metric registered via `ComponentContext::test_source("otlp_test")`.
@@ -1276,6 +1359,64 @@ mod tests {
             ("reason", "histogram_conversion"),
         ];
         assert_eq!(recorder.counter(("component_events_dropped_total", tags)), Some(1));
+    }
+
+    #[test]
+    fn translate_metrics_counts_a_dropped_distribution_of_a_point_with_count_zero_and_populated_buckets() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+        let translator_metrics = test_translator_metrics(&recorder);
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests_with_translator_metrics(translator_metrics);
+        translator.config.hist_mode = HistogramMode::Distributions;
+
+        let explicit = OtlpMetric {
+            name: "contradictory.histogram".to_string(),
+            data: Some(OtlpMetricData::Histogram(
+                otlp_protos::opentelemetry::proto::metrics::v1::Histogram {
+                    aggregation_temporality: AggregationTemporality::Delta as i32,
+                    data_points: vec![OtlpHistogramDataPoint {
+                        count: 0,
+                        sum: Some(12.5),
+                        bucket_counts: vec![0, 10, 0],
+                        explicit_bounds: vec![10.0, 100.0],
+                        time_unix_nano: nanos_from_seconds(1),
+                        ..Default::default()
+                    }],
+                },
+            )),
+            ..Default::default()
+        };
+        let exponential = OtlpMetric {
+            name: "contradictory.exponential".to_string(),
+            data: Some(OtlpMetricData::ExponentialHistogram(
+                otlp_protos::opentelemetry::proto::metrics::v1::ExponentialHistogram {
+                    aggregation_temporality: AggregationTemporality::Delta as i32,
+                    data_points: vec![
+                        otlp_protos::opentelemetry::proto::metrics::v1::ExponentialHistogramDataPoint {
+                            count: 0,
+                            sum: Some(3.0),
+                            positive: Some(
+                                otlp_protos::opentelemetry::proto::metrics::v1::exponential_histogram_data_point::Buckets {
+                                    offset: 0,
+                                    bucket_counts: vec![2],
+                                },
+                            ),
+                            time_unix_nano: nanos_from_seconds(1),
+                            ..Default::default()
+                        },
+                    ],
+                },
+            )),
+            ..Default::default()
+        };
+
+        for metric in [explicit, exponential] {
+            let _ = translator.translate_metrics(resource_metrics_with_metric(metric), &metrics);
+        }
+
+        assert_eq!(histogram_conversion_drops(&recorder), 2);
     }
 
     #[test]

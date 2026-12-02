@@ -66,22 +66,22 @@ export CARGO_BINSTALL_STRATEGIES ?= crate-meta-data,compile
 ifeq ($(CI),true)
 	override CARGO_BINSTALL_STRATEGIES = compile
 endif
-export CARGO_TOOL_VERSION_cargo-binstall ?= 1.18.1
-export CARGO_TOOL_VERSION_dd-rust-license-tool ?= 1.0.6
-export CARGO_TOOL_VERSION_cargo-deny ?= 0.18.9
-export CARGO_TOOL_VERSION_cargo-hack ?= 0.6.30
+export CARGO_TOOL_VERSION_cargo-binstall ?= 1.28.0
+export CARGO_TOOL_VERSION_dd-rust-license-tool ?= 1.0.7
+export CARGO_TOOL_VERSION_cargo-deny ?= 0.22.0
+export CARGO_TOOL_VERSION_cargo-hack ?= 0.6.46
 export CARGO_TOOL_VERSION_cargo-nextest ?= 0.9.152
-export CARGO_TOOL_VERSION_cargo-xwin ?= 0.22.0
-export CARGO_TOOL_VERSION_cargo-autoinherit ?= 0.1.5
+export CARGO_TOOL_VERSION_cargo-xwin ?= 0.24.1
+export CARGO_TOOL_VERSION_cargo-autoinherit ?= 0.1.6
 export CARGO_TOOL_VERSION_cargo-sort ?= 1.0.9
-export CARGO_TOOL_VERSION_dummyhttp ?= 1.1.0
-export CARGO_TOOL_VERSION_cargo-machete ?= 0.9.1
-export CARGO_TOOL_VERSION_rustfilt ?= 0.2.1
-export CARGO_TOOL_VERSION_cargo-auditable ?= 0.7.4
+export CARGO_TOOL_VERSION_dummyhttp ?= 1.1.3
+export CARGO_TOOL_VERSION_cargo-machete ?= 0.9.2
+export CARGO_TOOL_VERSION_rustfilt ?= 0.2.2
+export CARGO_TOOL_VERSION_cargo-auditable ?= 0.7.7
 # renovate: datasource=github-releases depName=DataDog/ddprof
-export DDPROF_VERSION ?= 0.20.0
+export DDPROF_VERSION ?= 0.27.1
 # renovate: datasource=github-releases depName=DataDog/lading
-export LADING_VERSION ?= 0.33.0
+export LADING_VERSION ?= 0.34.0
 
 # Windows cross-compilation settings. These targets currently assume a local macOS host.
 export WINDOWS_CROSS_TARGET ?= x86_64-pc-windows-msvc
@@ -612,6 +612,16 @@ test-property: ## Runs all property tests
 	@echo "[*] Running property tests..."
 	cargo nextest run --lib --bins --no-fail-fast --release -E 'test(/property_test_*/)'
 
+# The crates that have FIPS-specific code, or that build TLS configurations and check them for FIPS compliance.
+FIPS_TEST_PACKAGES := saluki-tls saluki-io saluki-app saluki-components datadog-agent-commons
+
+.PHONY: test-fips
+test-fips: check-rust-build-tools cargo-install-cargo-nextest
+test-fips: ## Runs the unit tests of crates with FIPS-specific behavior in a FIPS build (needs Go and CMake)
+	@echo "[*] Running unit tests of FIPS-specific crates in a FIPS build..."
+	cargo nextest run --lib --no-fail-fast $(addprefix -p ,$(FIPS_TEST_PACKAGES)) \
+		--features saluki-tls/fips,saluki-components/fips -E 'not test(/property_test_*/)'
+
 .PHONY: test-docs
 test-docs: check-rust-build-tools
 test-docs: ## Runs all doctests
@@ -693,6 +703,12 @@ build-adp-host: ## Builds the agent-data-plane binary for the current host (Carg
 		APP_BUILD_TIME="$(APP_BUILD_TIME)" \
 		cargo $(ADP_CARGO_BUILD_SUBCMD) --profile $(BUILD_PROFILE) --bin agent-data-plane
 
+.PHONY: build-correctness-tools-host
+build-correctness-tools-host: check-rust-build-tools
+build-correctness-tools-host: ## Builds datadog-intake and millstone for the current host, where the macOS integration cases run them
+	@echo "[*] Building datadog-intake and millstone (release, host target)..."
+	@cargo build --profile release --bin datadog-intake --bin millstone
+
 .PHONY: build-adp-aix
 build-adp-aix: BUILD_PROFILE ?= aix-optimized-release
 build-adp-aix: ## Builds a release agent-data-plane binary natively on AIX (optimized settings without LTO)
@@ -720,7 +736,7 @@ package-adp-host: ## Packages agent-data-plane into a release tarball under targ
 # build-panoramic always builds with --profile release, same as linux's build-panoramic-binary.
 # Cases take the two binaries with --set.
 test-integration-macos-run: BUILD_PROFILE ?= release
-test-integration-macos-run: ## Runs the macOS host-process integration tests using already-built binaries (assumes target/$$BUILD_PROFILE/agent-data-plane and target/release/panoramic exist). Defaults to all macOS integration cases (host processes); narrow with CASE=<name>.
+test-integration-macos-run: ## Runs the macOS host-process integration tests using already-built binaries (assumes target/$$BUILD_PROFILE/agent-data-plane, target/release/datadog-intake, target/release/millstone and target/release/panoramic exist). Defaults to all macOS integration cases (host processes); narrow with CASE=<name>.
 	@echo "[*] Running macOS host-process integration tests..."
 	@target/release/panoramic run -d "$(CURDIR)/test/integration/cases" \
 		--set "target/release/agent-data-plane=$(CURDIR)/target/$(BUILD_PROFILE)/agent-data-plane" \
@@ -768,7 +784,7 @@ provision-macos-test-env: ## Installs the macOS Datadog Agent named in .datadog-
 	@echo "[*] Agent binary: $(MACOS_TEST_AGENT_INSTALL_DIR)/bin/agent/agent"
 
 .PHONY: test-integration-macos-ci
-test-integration-macos-ci: build-panoramic build-adp-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
+test-integration-macos-ci: build-panoramic build-adp-host build-correctness-tools-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
 
 .PHONY: ensure-rust-nightly
 ensure-rust-nightly:

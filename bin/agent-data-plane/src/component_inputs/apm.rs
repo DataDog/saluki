@@ -9,11 +9,10 @@ use datadog_agent_apm::semantics::SemanticRegistryProvider;
 use datadog_agent_commons::ipc::config::RemoteAgentClientConfiguration;
 use saluki_common::sync::live::Live;
 use saluki_components::config::AgentEnv;
-use saluki_components::relays::apm::{
-    ApmRelayConfiguration, InfoCacheObfuscation, InfoConfiguration, InfoJsonObfuscation, InfoObfuscation,
-    InfoReplaceRule, InfoTagFilter, InfoTagFilters, TracerFlareConfiguration,
+use saluki_components::sources::{
+    ApmConfiguration, InfoCacheObfuscation, InfoConfiguration, InfoJsonObfuscation, InfoObfuscation, InfoReplaceRule,
+    InfoTagFilter, InfoTagFilters, TracerFlareConfiguration,
 };
-use saluki_env::workload::CaptureEntityResolver;
 use saluki_env::WorkloadProvider;
 
 use super::{forwarder_configuration, trace_tag_replacer_configuration};
@@ -21,22 +20,20 @@ use super::{forwarder_configuration, trace_tag_replacer_configuration};
 /// The Datadog site when none is configured.
 const DEFAULT_SITE: &str = "datadoghq.com";
 
-/// Builds the relay inputs with the effective listen host, the tracer container resolver, the API key tracer flares
-/// are sent with, and what `/info` reports.
+/// Builds the relay inputs with the effective listen host, the workload provider that finds a tracer's container, the
+/// API key tracer flares are sent with, and what `/info` reports.
 pub(crate) fn apm_relay_configuration(
     config: &SalukiConfiguration, containerized: bool,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
     workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>, api_key: Live<String>,
     agent_client: Option<RemoteAgentClientConfiguration>, semantic_registry: SemanticRegistryProvider,
-) -> ApmRelayConfiguration {
+) -> ApmConfiguration {
     let apm = &config.domains.apm;
     let shared = &config.shared;
     let (bind_host, non_local_traffic) = apm.listen_host(&shared.bind_host, containerized);
 
-    ApmRelayConfiguration {
+    ApmConfiguration {
         receiver_socket: apm.receiver_socket.clone().unwrap_or_default(),
         proxy_destination: apm.proxy_destination.clone(),
-        capture_entity_resolver,
         workload_provider,
         bind_host,
         non_local_traffic,
@@ -182,23 +179,29 @@ mod tests {
 
     use agent_data_plane_config::domains::traces::{ApmFeature, ReplaceRule, SqlObfuscationMode, TagFilter};
     use agent_data_plane_config::ConfigValue;
+    use saluki_core::data_model::origin::{OriginTagCardinality, RawOrigin};
+    use saluki_core::data_model::tags::SharedTagSet;
+    use saluki_env::workload::origin::ResolvedOrigin;
     use saluki_env::workload::EntityId;
 
     use super::*;
 
-    struct NoContainerResolver;
+    struct NoWorkload;
 
-    impl CaptureEntityResolver for NoContainerResolver {
-        fn resolve_container_entity_for_live_pid(&self, _process_id: u32) -> Option<EntityId> {
+    impl WorkloadProvider for NoWorkload {
+        fn get_tags_for_entity(&self, _: &EntityId, _: OriginTagCardinality) -> Option<SharedTagSet> {
+            None
+        }
+
+        fn get_resolved_origin(&self, _: RawOrigin<'_>) -> Option<ResolvedOrigin> {
             None
         }
     }
 
-    fn relay_configuration(config: &SalukiConfiguration, containerized: bool) -> ApmRelayConfiguration {
+    fn relay_configuration(config: &SalukiConfiguration, containerized: bool) -> ApmConfiguration {
         apm_relay_configuration(
             config,
             containerized,
-            None,
             None,
             Live::new_fixed(String::new()),
             None,
@@ -215,12 +218,11 @@ mod tests {
         config.domains.apm.non_local_traffic = ConfigValue::explicit(true);
         config.shared.bind_host = ConfigValue::explicit(Some("192.0.2.1".to_string()));
         config.shared.endpoints.site = ConfigValue::explicit("datadoghq.eu".to_string());
-        let resolver: Arc<dyn CaptureEntityResolver + Send + Sync> = Arc::new(NoContainerResolver);
+        let workload_provider: Arc<dyn WorkloadProvider + Send + Sync> = Arc::new(NoWorkload);
         let relay = apm_relay_configuration(
             &config,
             false,
-            Some(resolver.clone()),
-            None,
+            Some(workload_provider.clone()),
             Live::new_fixed("api-key".to_string()),
             None,
             SemanticRegistryProvider::default(),
@@ -231,7 +233,10 @@ mod tests {
         assert_eq!(relay.proxy_destination, "unix:///tmp/destination.sock");
         assert_eq!(relay.bind_host.as_deref(), Some("192.0.2.1"));
         assert!(relay.non_local_traffic);
-        assert!(Arc::ptr_eq(relay.capture_entity_resolver.as_ref().unwrap(), &resolver));
+        assert!(Arc::ptr_eq(
+            relay.workload_provider.as_ref().unwrap(),
+            &workload_provider
+        ));
         assert_eq!(relay.tracer_flare.site, "datadoghq.eu");
         assert_eq!(relay.tracer_flare.api_key.as_str(), "api-key");
         assert!(relay.agent_client.is_none());
@@ -246,7 +251,7 @@ mod tests {
             assert_eq!(relay.non_local_traffic, containerized);
             assert_eq!(relay.bind_host, None);
             assert!(relay.receiver_socket.is_empty());
-            assert!(relay.capture_entity_resolver.is_none());
+            assert!(relay.workload_provider.is_none());
         }
     }
 
@@ -270,7 +275,7 @@ mod tests {
         traces.max_events_per_second = 16.0;
         traces.analyzed_spans_by_service =
             HashMap::from([("web".to_string(), HashMap::from([("request".to_string(), 0.5)]))]);
-        traces.features = vec![ApmFeature::Other("sqllexer".to_string())];
+        traces.features = vec![ApmFeature::Sqllexer];
         traces.probabilistic_sampler.enabled = true;
         traces.compute_stats_by_span_kind = true;
         traces.peer_tags_aggregation = true;

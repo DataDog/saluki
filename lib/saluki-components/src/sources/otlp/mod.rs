@@ -54,6 +54,7 @@ use datadog_agent_apm::semantics::SemanticRegistryProvider;
 use self::debug_output::OtlpDebugOutput;
 pub use self::debug_output::OtlpDebugVerbosity;
 use self::logs::render::{CONTENT_BUFFER_RETENTION_LIMIT_BYTES, CONTENT_FIELDS_RETENTION_LIMIT_BYTES};
+pub use self::logs::translator::OtlpLogsSettings;
 use self::logs::translator::OtlpLogsTranslator;
 pub use self::metrics::config::{
     CumulativeMonotonicMode, HistogramMode, InitialCumulativeMonotonicValue, OtlpMetricsSettings, SummaryMode,
@@ -108,6 +109,9 @@ pub struct OtlpConfiguration {
     /// The source checks them only when it translates metrics.
     pub metrics: OtlpMetricsSettings,
 
+    /// Logs translation settings.
+    pub logs: OtlpLogsSettings,
+
     /// Trace translation settings.
     pub traces: OtlpTracesSettings,
 
@@ -151,6 +155,11 @@ impl OtlpConfiguration {
         .with_default_hostname(self.default_hostname.clone())
     }
 
+    /// Builds the logs translator from the logs settings.
+    fn logs_translator(&self, origin_tag_resolver: OtlpOriginTagResolver) -> OtlpLogsTranslator {
+        OtlpLogsTranslator::new(self.logs.clone(), origin_tag_resolver)
+    }
+
     fn metrics_translator_config(&self) -> metrics::config::OtlpMetricsTranslatorConfig {
         metrics::config::OtlpMetricsTranslatorConfig::from_settings(&self.metrics)
     }
@@ -161,9 +170,7 @@ impl OtlpConfiguration {
     fn metrics_translator(
         &self, context: &ComponentContext, origin_tag_resolver: OtlpOriginTagResolver,
     ) -> Result<OtlpMetricsTranslator, GenericError> {
-        // Metrics resolve their full OTLP entity list at the resource boundary. Keep the context resolver free of an
-        // origin resolver so it cannot apply the legacy RawOrigin-only lookup a second time. Logs retain that resolver.
-        let context_resolver = build_context_resolver(&self.contexts, context, None)?;
+        let context_resolver = build_context_resolver(&self.contexts, context)?;
 
         OtlpMetricsTranslator::new(
             self.metrics_translator_config(),
@@ -222,7 +229,7 @@ impl SourceBuilder for OtlpConfiguration {
             None
         };
         let logs_translator =
-            (self.routes.logs == OtlpRoute::Internal).then(|| OtlpLogsTranslator::new(origin_tag_resolver.clone()));
+            (self.routes.logs == OtlpRoute::Internal).then(|| self.logs_translator(origin_tag_resolver.clone()));
         let traces_translator =
             (self.routes.traces == OtlpRoute::Internal).then(|| self.traces_translator(origin_tag_resolver.clone()));
 
@@ -630,6 +637,7 @@ mod tests {
         HistogramMode, InitialCumulativeMonotonicValue, OtlpConfiguration, OtlpContextSettings, OtlpDebugVerbosity,
         OtlpMetricsSettings, SummaryMode,
     };
+    use crate::common::datadog::test_util::init_crypto_provider;
     use crate::common::otlp::origin::OtlpOriginTagResolver;
     use crate::common::otlp::proxy::OtlpProxyDestinations;
     use crate::common::otlp::receiver::receiver;
@@ -663,6 +671,7 @@ mod tests {
             routes: OtlpRoutes::ALL_INTERNAL,
             proxy_destinations: None,
             metrics: metrics_settings(),
+            logs: super::OtlpLogsSettings::default(),
             traces: traces_settings(),
             contexts: OtlpContextSettings {
                 allow_context_heap_allocs: true,
@@ -704,6 +713,88 @@ mod tests {
 
         publisher.assign([("a", custom_status_code_registry())]);
         assert_eq!(translate_custom_status_code(&mut translator, &metrics), Some(418.0));
+    }
+
+    #[test]
+    fn logs_tags_as_ddtags_reaches_the_logs_translator() {
+        use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue};
+        use otlp_protos::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+        use saluki_env::workload::{providers::TestWorkloadProvider, EntityId};
+
+        for tags_as_ddtags in [false, true] {
+            let mut config = source_configuration();
+            config.logs = super::OtlpLogsSettings { tags_as_ddtags };
+            config.workload_provider = Arc::new(TestWorkloadProvider::with_entity(
+                EntityId::Global,
+                &["team:platform", "kube_namespace:ns"],
+            ));
+            let mut translator =
+                config.logs_translator(OtlpOriginTagResolver::new(Arc::clone(&config.workload_provider)));
+            let record = LogRecord {
+                attributes: vec![KeyValue {
+                    key: "ddtags".into(),
+                    value: Some(AnyValue {
+                        value: Some(Value::StringValue("user_set:tag".into())),
+                    }),
+                }],
+                ..Default::default()
+            };
+            let resource_logs = ResourceLogs {
+                scope_logs: vec![ScopeLogs {
+                    log_records: vec![record],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+
+            let metrics = Metrics::for_tests();
+            let logs = translator.translate_logs(resource_logs, &metrics).collect::<Vec<_>>();
+            assert_eq!(logs.len(), 1);
+            let content: serde_json::Value = serde_json::from_str(logs[0].message()).expect("content should be JSON");
+            let tags = logs[0].tags();
+
+            assert!(tags.has_tag("user_set:tag"), "tags_as_ddtags: {tags_as_ddtags}");
+            assert!(tags.has_tag("kube_namespace:ns"), "tags_as_ddtags: {tags_as_ddtags}");
+            assert_eq!(content["kube_namespace"], "ns", "tags_as_ddtags: {tags_as_ddtags}");
+            assert_eq!(tags.has_tag("team:platform"), tags_as_ddtags);
+            assert_eq!(content.get("team").is_some(), !tags_as_ddtags, "content: {content}");
+        }
+    }
+
+    /// The logs translator uses low-cardinality tags, as the Agent's logs pipeline does: it never sets the processor's
+    /// cardinality.
+    #[test]
+    fn logs_use_low_cardinality_tags() {
+        use otlp_protos::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+        use saluki_env::workload::{providers::TestWorkloadProvider, EntityId};
+
+        let provider = TestWorkloadProvider::with_entity_cardinalities(
+            EntityId::Global,
+            &["low:present"],
+            &["orchestrator:present"],
+            &["high:present"],
+        );
+        let mut translator = super::OtlpLogsTranslator::new(
+            super::OtlpLogsSettings::default(),
+            OtlpOriginTagResolver::new(Arc::new(provider)),
+        );
+        let resource_logs = ResourceLogs {
+            scope_logs: vec![ScopeLogs {
+                log_records: vec![LogRecord::default()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let metrics = Metrics::for_tests();
+        let logs = translator.translate_logs(resource_logs, &metrics).collect::<Vec<_>>();
+        assert_eq!(logs.len(), 1);
+        let content: serde_json::Value = serde_json::from_str(logs[0].message()).expect("content should be JSON");
+        assert_eq!(content["low"], "present");
+        assert!(
+            content.get("orchestrator").is_none() && content.get("high").is_none(),
+            "content: {content}"
+        );
     }
 
     #[test]
@@ -1218,6 +1309,7 @@ mod tests {
     async fn a_source_without_internal_signals_keeps_its_outputs_open() {
         // With no internal signal, the topology connects the source to a destination that drops everything. That
         // destination stops once its input closes, which would stop the topology.
+        init_crypto_provider();
         let mut config = source_configuration();
         config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
         config.receiver.http.endpoint = "127.0.0.1:0".to_string();
@@ -1252,6 +1344,7 @@ mod tests {
     async fn settings_of_disabled_metrics_do_not_stop_the_traces_proxy() {
         // `nobuckets` without aggregation metrics is invalid, but only for the metrics translator. The source doesn't
         // translate disabled metrics, so these settings don't matter.
+        init_crypto_provider();
         let mut config = source_configuration();
         config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
         config.receiver.http.endpoint = "127.0.0.1:0".to_string();
@@ -1313,6 +1406,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_proxied_signal_needs_proxy_destinations() {
+        init_crypto_provider();
         let mut config = source_configuration();
         config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
         config.receiver.http.endpoint = "127.0.0.1:0".to_string();

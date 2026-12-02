@@ -1789,10 +1789,7 @@ mod tests {
             }
 
             flushed.sort_by(|a, b| a.context().name().cmp(b.context().name()));
-            let names = flushed
-                .iter()
-                .map(|metric| metric.context().name().as_ref())
-                .collect::<Vec<_>>();
+            let names = flushed.iter().map(|metric| metric.context().name()).collect::<Vec<_>>();
             assert_eq!(names, ["counter", "distribution", "gauge"]);
             assert_flushed_scalar_metric!(&counter, &flushed[0], [1_000 => 2.0]);
             assert_flushed_distribution_metric!(&distribution, &flushed[1], [1_000 => &[3.0][..]]);

@@ -43,7 +43,7 @@ use saluki_core::{
             },
             EventType,
         },
-        tags::Tag,
+        tags::{BorrowedTag, Tag},
     },
     observability::ComponentMetricsExt,
     topology::OutputDefinition,
@@ -565,10 +565,10 @@ impl Transform for TagFilterlist {
 
 #[inline]
 fn filter_tag(
-    tag: &Tag, key_filter: Option<&CompiledKeyFilter>, value_filter: Option<&CompiledValuePrefixFilter>,
+    tag: &str, key_filter: Option<&CompiledKeyFilter>, value_filter: Option<&CompiledValuePrefixFilter>,
     key_buf: &mut TagBuf, replacements: &mut Vec<Tag>,
 ) -> bool {
-    let key = tag_key(tag.as_str(), key_buf);
+    let key = tag_key(tag, key_buf);
 
     if let Some(key_filter) = key_filter {
         if key_filter.is_exclude == key_filter.tag_names.contains(key.key) {
@@ -584,8 +584,7 @@ fn filter_tag(
         return true;
     };
 
-    let tag = tag.as_borrowed();
-    let Some(value) = tag.value() else {
+    let Some(value) = BorrowedTag::from(tag).value() else {
         return true;
     };
     if allowlist.allowed_values.contains(value) {
@@ -594,7 +593,7 @@ fn filter_tag(
 
     match &allowlist.on_miss {
         CompiledMismatchAction::Remove => false,
-        CompiledMismatchAction::Replace(replacement) if replacement.as_str() == tag.as_ref() => true,
+        CompiledMismatchAction::Replace(replacement) if replacement.as_str() == tag => true,
         CompiledMismatchAction::Replace(replacement) => {
             replacements.push(replacement.clone());
             false
@@ -618,9 +617,9 @@ fn filter_tag(
 pub fn filter_metric_tags(
     metric: &mut Metric, state: &mut TagSetMutViewState, filters: &CompiledFilters,
 ) -> FilterMetricTagsOutcome {
-    let metric_name = metric.context().name().clone();
-    let key_filter = filters.key_filter(metric_name.as_ref());
-    let value_filter = filters.value_prefix_filters.get(metric_name.as_ref());
+    let metric_name = metric.context().name();
+    let key_filter = filters.key_filter(metric_name);
+    let value_filter = filters.value_prefix_filters.get(metric_name);
     if key_filter.is_none() && value_filter.is_none() {
         return FilterMetricTagsOutcome::RuleMiss;
     }
@@ -700,12 +699,7 @@ mod tests {
     }
 
     fn tag_names(metric: &Metric) -> Vec<String> {
-        let mut names: Vec<_> = metric
-            .context()
-            .tags()
-            .into_iter()
-            .map(|t| t.as_str().to_owned())
-            .collect();
+        let mut names: Vec<_> = metric.context().tags().into_iter().map(str::to_owned).collect();
         names.sort();
         names
     }
@@ -1422,9 +1416,9 @@ mod tests {
         let context = Context::from_static_parts("my.dist", &["env:prod", "host:h1"]);
         let tag_set: TagSet = [Tag::from("service:web")].into_iter().collect();
         let new_context = context.with_tags(tag_set.into_shared());
-        assert_eq!(new_context.name().as_ref(), "my.dist");
+        assert_eq!(new_context.name(), "my.dist");
         assert!(new_context.origin_tags().is_empty());
-        let names: Vec<_> = new_context.tags().into_iter().map(|t| t.as_str().to_owned()).collect();
+        let names: Vec<_> = new_context.tags().into_iter().collect();
         assert_eq!(names, vec!["service:web"]);
     }
 
@@ -1787,34 +1781,23 @@ mod tests {
         // Nothing is dropped by the transform; order is preserved.
         assert_eq!(dispatched.len(), 4, "all four metrics should be dispatched");
 
-        let sorted_tags = |metric: &Metric| {
-            let mut names: Vec<String> = metric
-                .context()
-                .tags()
-                .into_iter()
-                .map(|t| t.as_str().to_owned())
-                .collect();
-            names.sort();
-            names
-        };
-
         // Distribution (sketch) -> filtered on the cache-miss path.
         assert!(dispatched[0].values().is_sketch());
-        assert_eq!(sorted_tags(&dispatched[0]), vec!["customer_id:other", "env:prod"]);
+        assert_eq!(tag_names(&dispatched[0]), vec!["customer_id:other", "env:prod"]);
         // Counter (count metric) -> filtered via the cache-hit branch (shares the distribution's context entry).
         assert!(matches!(dispatched[1].values(), MetricValues::Counter(_)));
-        assert_eq!(sorted_tags(&dispatched[1]), vec!["customer_id:other", "env:prod"]);
+        assert_eq!(tag_names(&dispatched[1]), vec!["customer_id:other", "env:prod"]);
         // Gauge -> NOT a sketch and NOT a counter, so the type guard skips it and it passes through untouched.
         assert!(!dispatched[2].values().is_sketch());
         assert!(!matches!(dispatched[2].values(), MetricValues::Counter(_)));
         assert_eq!(
-            sorted_tags(&dispatched[2]),
+            tag_names(&dispatched[2]),
             vec!["customer_id:long-tail", "env:prod", "host:h1"],
             "gauge metrics must not be filtered by the type guard"
         );
         // Repeated distribution -> filtered via the cache-hit branch, identical to the first distribution.
         assert!(dispatched[3].values().is_sketch());
-        assert_eq!(sorted_tags(&dispatched[3]), vec!["customer_id:other", "env:prod"]);
+        assert_eq!(tag_names(&dispatched[3]), vec!["customer_id:other", "env:prod"]);
     }
 
     mod pipeline_integration {
@@ -1997,34 +1980,19 @@ mod tests {
                 assert_eq!(snapshot[0].metric_type(), AggregateMetricType::Counter);
                 assert_eq!(snapshot[0].context().tags().len(), 3);
                 assert_eq!(
-                    snapshot[0]
-                        .context()
-                        .tags()
-                        .get_single_tag("customer_id")
-                        .and_then(|tag| tag.value()),
-                    Some("top-1")
+                    snapshot[0].context().tags().get_single_tag("customer_id"),
+                    Some("customer_id:top-1")
                 );
+                assert_eq!(snapshot[0].context().tags().get_single_tag("keep"), Some("keep:client"));
                 assert_eq!(
-                    snapshot[0]
-                        .context()
-                        .tags()
-                        .get_single_tag("keep")
-                        .and_then(|tag| tag.value()),
-                    Some("client")
-                );
-                assert_eq!(
-                    snapshot[0]
-                        .context()
-                        .tags()
-                        .get_single_tag("route")
-                        .and_then(|tag| tag.value()),
-                    Some("checkout")
+                    snapshot[0].context().tags().get_single_tag("route"),
+                    Some("route:checkout")
                 );
                 assert!(snapshot[0].context().tags().get_single_tag("remove").is_none());
                 assert!(snapshot.iter().all(|entry| entry.context() != &input_context));
                 assert!(snapshot
                     .iter()
-                    .all(|entry| !matches!(entry.context().name().as_ref(), "raw.blocked" | "tenant.raw.blocked")));
+                    .all(|entry| !matches!(entry.context().name(), "raw.blocked" | "tenant.raw.blocked")));
 
                 drop(events_tx);
                 drop(snapshot_handle);
@@ -2129,12 +2097,8 @@ mod tests {
                     .await
                     .expect("passthrough destination should receive the timestamped metric");
                 assert_eq!(
-                    passthrough_metric
-                        .context()
-                        .tags()
-                        .get_single_tag("remove")
-                        .and_then(|tag| tag.value()),
-                    Some("secret"),
+                    passthrough_metric.context().tags().get_single_tag("remove"),
+                    Some("remove:secret"),
                     "timestamped metrics must not be filtered by the tag filterlist"
                 );
 

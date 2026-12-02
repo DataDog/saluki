@@ -1,6 +1,7 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive OTLP histograms in nobuckets mode over gRPC, and their intakes must
-  hold the same metrics.
+  hold the same metrics. The histograms cover the points that a receiver skips, a histogram with no buckets, and
+  cumulative histograms that rise and fall.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -11,7 +12,7 @@ participants:
     env:
       DD_API_KEY: correctness-test
       DD_DATA_PLANE_ENABLED: "true"
-      DD_DATA_PLANE_STANDALONE_MODE: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
       DD_AGGREGATE_CONTEXT_LIMIT: "500000"
@@ -39,4 +40,60 @@ procedure:
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
+  - parallel:
+      - step: compare
+        telemetry: metrics
+        comparison: intake-adp
+        baseline: intake-agent
+        # The series are the `.count` and `.sum` of each of the 8 histograms, and the gauges `.min` and `.max` of
+        # `delta_minmax`: 8 * 2 + 2 = 18.
+        metrics:
+          min_series: 18
+          series:
+            # A receiver sends the count and the sum of each histogram, and no buckets.
+            - {name: otlp.histogram.count, metric_type: count, value: 6}
+            - {name: otlp.histogram.sum, metric_type: count, value: 23.5}
+            # A delta histogram with a minimum and a maximum also sends them, as gauges.
+            - {name: otlpprobe.mdist.delta_minmax.count, metric_type: count, value: 7}
+            - {name: otlpprobe.mdist.delta_minmax.sum, metric_type: count, value: 30}
+            - {name: otlpprobe.mdist.delta_minmax.min, metric_type: gauge, value: 0.5}
+            - {name: otlpprobe.mdist.delta_minmax.max, metric_type: gauge, value: 12}
+            # A cumulative histogram reports the differences of its points, with no minimum and no maximum. Its first
+            # point reports nothing.
+            - {name: otlpprobe.mdist.cumulative.rise.count, metric_type: count, value: 27}
+            - {name: otlpprobe.mdist.cumulative.rise.sum, metric_type: count, value: 70}
+            # The count falls at point 2, which is a reset, so point 2 reports nothing. Point 3 continues from point 2:
+            # 47 - 7 and 260 - 20.
+            - {name: otlpprobe.mdist.cumulative.fall.count, metric_type: count, value: 40}
+            - {name: otlpprobe.mdist.cumulative.fall.sum, metric_type: count, value: 240}
+            - {name: otlpprobe.mdist.bounds_format.count, metric_type: count, value: 127}
+            - {name: otlpprobe.mdist.bounds_format.sum, metric_type: count, value: 3000000}
+            # A histogram with no buckets still has a count and a sum.
+            - {name: otlpprobe.mdist.bucketless.count, metric_type: count, value: 5}
+            - {name: otlpprobe.mdist.bucketless.sum, metric_type: count, value: 10}
+            # A receiver skips the flagged point of `no_recorded`, and takes the sum of a point without one as 0.
+            - {name: otlpprobe.mdist.no_recorded.count, metric_type: count, value: 1}
+            - {name: otlpprobe.mdist.no_recorded.sum, metric_type: count, value: 0.5}
+            - {name: otlpprobe.mdist.no_sum.count, metric_type: count, value: 3}
+            - {name: otlpprobe.mdist.no_sum.sum, metric_type: count, value: 0}
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlp.histogram"}
+        sender: adp
+        timeout: 1m
+      # Each side sends the probes itself. The steps have no count, because a receiver can split or merge the points of
+      # a series into requests as it likes.
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mdist."}
+        sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mdist."}
+        sender: agent
+        timeout: 1m
