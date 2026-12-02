@@ -1249,12 +1249,15 @@ per-origin processed-counter limit.
 
 ### `telemetry.offlinereporter.enabled`
 
-When `telemetry.offlinereporter.enabled` is `true`, ADP writes the current Unix time to
-`<run_path>/agent_data_plane_heartbeat` at startup and then every
-`telemetry.offlinereporter.heartbeat_interval`. At startup, ADP reads the previous value first. When its
-DogStatsD listeners accept traffic, ADP sends the time since that value, in seconds, as the gauge
-`datadog.agent_data_plane.dogstatsd.offline_duration_seconds` with ADP's hostname. On the first run, when
-no previous value exists, ADP sends nothing.
+When `telemetry.offlinereporter.enabled` is `true`, ADP reads the Unix time in
+`<run_path>/agent_data_plane_heartbeat` at startup. When its DogStatsD listeners accept traffic, ADP sends
+the time since that value, in seconds, as the gauge
+`datadog.agent_data_plane.dogstatsd.offline_duration_seconds` with ADP's hostname. ADP then writes the
+current time to the file, and again every `telemetry.offlinereporter.heartbeat_interval`. On the first run,
+when no previous value exists, ADP sends nothing.
+
+The core Agent writes its heartbeat from startup. ADP writes it only while DogStatsD accepts traffic, so a
+restart that fails before the listeners start doesn't shorten the next report.
 
 The core Agent does the same with `<run_path>/agent_heartbeat` and the gauge
 `datadog.agent.dogstatsd.offline_duration_seconds`. ADP uses its own file and metric name, so the two

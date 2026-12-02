@@ -28,7 +28,8 @@ impl DogStatsDListening {
     }
 
     /// Returns `true` if the DogStatsD source accepts traffic.
-    pub fn is_listening(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_listening(&self) -> bool {
         *self.state.borrow()
     }
 
