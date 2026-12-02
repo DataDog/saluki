@@ -1843,17 +1843,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_span_must_have_the_env_on_both_of_its_payloads() {
+    async fn a_span_must_have_the_env_of_its_agent_payload() {
         let fields = direct("spans: [{service: db, name: db.query, env: staging}]");
 
-        let staging = tracing(spans_in_env(11, "staging", "staging"), &[]);
-        let report = compare(&fields, &staging, &staging).await;
+        // A side that relays an OTLP payload holds no env of the tracer. The check reads the env of the Agent payload,
+        // which the side fills from its own configuration.
+        let otlp = tracing(spans_in_env(11, "", "staging"), &[]);
+        let report = compare(&fields, &otlp, &otlp).await;
         assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
 
         // Both sides leave the Agent payload without the env: the equality of the sides does not excuse it, and the
         // failure names the payload.
-        let tracer_only = tracing(spans_in_env(11, "staging", "none"), &[]);
-        let report = compare(&fields, &tracer_only, &tracer_only).await;
+        let other_env = tracing(spans_in_env(11, "staging", "none"), &[]);
+        let report = compare(&fields, &other_env, &other_env).await;
         assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
         for side in ["baseline", "comparison"] {
             assert!(
@@ -1869,11 +1871,10 @@ mod tests {
         assert!(
             report
                 .message
-                .contains("span 11 has the `env` of the agent payload is `none`, not `staging`"),
+                .contains("span 11 has the `env` of the Agent payload is `none`, not `staging`"),
             "{}",
             report.message
         );
-        assert!(!report.message.contains("of the tracer payload"), "{}", report.message);
     }
 
     #[tokio::test]

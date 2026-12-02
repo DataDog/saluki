@@ -134,7 +134,8 @@ pub struct TracesOptions {
     /// the value that it must equal or must not contain, or `{absent: true}` for a tag that the span must not have. An
     /// entry can also set `metrics`, each a number that the metric must equal or `{absent: true}`, and the `priority`,
     /// the `dropped_trace` mark and the `chunk_tags` of the trace chunk that holds each selected span, and the `env` of
-    /// the payloads that hold it. An entry applies to both sides, unless it sets `side` to `baseline` or `comparison`.
+    /// the Agent payload that holds it. An entry applies to both sides, unless it sets `side` to `baseline` or
+    /// `comparison`.
     #[serde(default)]
     pub spans: Vec<ExpectedSpan>,
 

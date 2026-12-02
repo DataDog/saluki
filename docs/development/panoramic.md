@@ -911,10 +911,11 @@ spans:
 As for `meta`, every span that the entry selects must meet these fields. `side` applies to them too. An `absent` entry
 takes none of them.
 
-An entry can also set `env`, the environment that a side sends the span under. The tracer payload and the Agent payload
-that hold the span must both have it. Two sides that leave out `apm_config.env` send the same spans, so only this check
-shows that a side read the key. `test/correctness/cases/otlp-traces-nondefault-a/config.yaml` checks it. An `absent`
-entry takes no `env`.
+An entry can also set `env`, the environment that a side sends the span under. The Agent payload that holds the span
+must have it: a side fills that env from its own configuration, such as `apm_config.env`, while the env of the tracer
+payload comes from the tracer and stays empty for a relayed OTLP payload. Two sides that leave out `apm_config.env`
+send the same spans, so only this check shows that a side read the key.
+`test/correctness/cases/otlp-traces-nondefault-a/config.yaml` checks it. An `absent` entry takes no `env`.
 
 #### When only one side meets an expectation
 

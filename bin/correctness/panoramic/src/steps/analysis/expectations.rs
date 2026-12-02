@@ -233,13 +233,13 @@ impl TracesExpectations {
     }
 }
 
-/// A span that a side must hold, by its service, its operation name, its resource, its `meta` tags, its `metrics`, its
-/// chunk and its payloads.
+/// A span that a side must hold, by its service, its operation name, its resource, its `meta` tags, its `metrics` and
+/// its chunk and payload.
 ///
 /// The service, the name and the resource select the spans of a side, and the other fields say what every selected
 /// span must hold: the `meta` tags and the `metrics` of the span, the `priority`, the `dropped_trace` mark and the
-/// `chunk_tags` of the trace chunk that holds it, and the `env` of the tracer payload and of the Agent payload that hold
-/// it. A side meets the entry when it selects at least one span and every
+/// `chunk_tags` of the trace chunk that holds it, and the `env` of the Agent payload that holds it. A side meets the
+/// entry when it selects at least one span and every
 /// selected span meets every one of them, so a second span that leaks what the first one scrubbed fails it. A failure
 /// names the fields that a selected span holds wrong, so a field that a side should have scrubbed shows its value.
 ///
@@ -355,7 +355,7 @@ struct ExpectedSpanFields {
 }
 
 impl ExpectedSpanFields {
-    /// Returns whether the entry checks the trace chunk or the payloads of the span.
+    /// Returns whether the entry checks the trace chunk or the Agent payload of the span.
     fn has_chunk_checks(&self) -> bool {
         self.priority.is_some() || self.dropped_trace.is_some() || !self.chunk_tags.is_empty() || self.env.is_some()
     }
@@ -452,13 +452,12 @@ impl ExpectedSpan {
             span.chunk_tag(key)
         }));
         if let Some(expected) = &self.env {
-            for (payload, env) in [("tracer", span.tracer_env()), ("agent", span.agent_env())] {
-                if env != expected {
-                    mismatches.push(format!(
-                        "the `env` of the {} payload is `{}`, not `{}`",
-                        payload, env, expected
-                    ));
-                }
+            let env = span.agent_env();
+            if env != expected {
+                mismatches.push(format!(
+                    "the `env` of the Agent payload is `{}`, not `{}`",
+                    env, expected
+                ));
             }
         }
         mismatches

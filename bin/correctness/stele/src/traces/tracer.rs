@@ -216,11 +216,6 @@ impl Span {
         &self.agent_metadata.env
     }
 
-    /// Returns the environment of the tracer payload that holds this span.
-    pub fn tracer_env(&self) -> &str {
-        &self.tracer_metadata.env
-    }
-
     /// Gets all spans from the classic and indexed tracer payloads in the given `AgentPayload`.
     pub fn get_spans_from_agent_payload(payload: &proto::AgentPayload) -> Vec<Self> {
         let agent_metadata = AgentMetadata::from(payload);
