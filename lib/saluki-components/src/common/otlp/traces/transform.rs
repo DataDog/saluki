@@ -4927,11 +4927,13 @@ mod tests {
 
     #[test]
     fn error_message_uses_the_standard_reason_phrase_and_ignores_http_status_text() {
-        let message = error_message_for_http_status(vec![
+        for code in [
             kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 503),
-            kv_str("http.status_text", "Custom Text"),
-        ]);
-        assert_eq!(message.as_deref(), Some("503 Service Unavailable"));
+            kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "503"),
+        ] {
+            let message = error_message_for_http_status(vec![code, kv_str("http.status_text", "Custom Text")]);
+            assert_eq!(message.as_deref(), Some("503 Service Unavailable"));
+        }
     }
 
     #[test]

@@ -46,10 +46,10 @@ procedure:
         baseline: intake-agent
         otlp_direct_analysis_mode: true
         traces:
-          # The fixture holds 91 spans. The Agent drops four of them, and ADP drops four more. At least 83 spans in 77
+          # The fixture holds 92 spans. The Agent drops four of them, and ADP drops four more. At least 84 spans in 78
           # traces reach each side.
-          min_traces: 77
-          min_spans: 83
+          min_traces: 78
+          min_spans: 84
           # The spans that both sides send with the same service, name and resource. A span whose service, name or
           # resource differs between the sides is in `known_differences`.
           spans:
@@ -68,6 +68,7 @@ procedure:
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.exception_event}
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status}
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status_string}
+            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status_text}
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.message}
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.no_message}
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.ok_with_message}
@@ -201,7 +202,7 @@ procedure:
               issue: 3433
               paths: [span.meta.http.status_code]
               kinds: [missing]
-              when: {service: [probe-conv], resource: [GET /conv/status/string, GET /conv/status/legacy_string, otlpprobe.conv.error.http_status_string]}
+              when: {service: [probe-conv], resource: [GET /conv/status/string, GET /conv/status/legacy_string, otlpprobe.conv.error.http_status_string, otlpprobe.conv.error.http_status_text]}
               reason: The Agent sends a string HTTP status code in `meta` next to the number. ADP sends the number only.
             - gap: gap/otlp-status-tags
               issue: 3444
