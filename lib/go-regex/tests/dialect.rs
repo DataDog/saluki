@@ -388,8 +388,8 @@ fn enforces_resource_limits() {
     let err = Regex::new(&pathological_chain).expect_err("long separated repetition chain must fail fast");
     assert_eq!(err.kind(), ErrorKind::ResourceLimit);
 
-    // Grouped separated repetition chain surrounding a large literal body (~600 KiB) must run in O(N) without
-    // quadratic buffer shifting and reject cleanly under default nesting limits.
+    // Grouped separated repetition chain surrounding a large literal body (~600 KiB) must run in O(N + W log W)
+    // via deferred wrapper materialization (no quadratic buffer shifting) and reject cleanly under default nesting limits.
     let grouped_pathological = format!("{}{}{}", "(".repeat(400), "a".repeat(600_000), ")+(?i)?".repeat(400));
     let err = Regex::new(&grouped_pathological).expect_err("deep grouped separated repetition chain must fail fast");
     assert_eq!(err.kind(), ErrorKind::ResourceLimit);
