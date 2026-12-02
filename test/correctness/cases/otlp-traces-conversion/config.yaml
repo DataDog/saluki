@@ -140,13 +140,6 @@ procedure:
           # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference of a span, so
           # that each side's part of a difference goes stale on its own.
           known_differences:
-            # The names and the resources of four conventions.
-            - gap: gap/otlp-span-naming
-              issue: 3442
-              paths: [span.name, span.resource, span.type_]
-              kinds: [value]
-              when: {service: [probe-conv], resource: [SELECT id FROM conv_modern]}
-              reason: The Agent names a span with `db.system.name` and `db.query.text` after its database and gives it the type `sql` and the query as its resource. ADP reads `db.system` only.
             # Attributes that are not scalars.
             - gap: gap/otlp-typed-attributes
               issue: 3443

@@ -81,6 +81,9 @@ const RPC_SYSTEM_KEY: &str = "rpc.system";
 const RPC_SERVICE_KEY: &str = "rpc.service";
 const RPC_METHOD_KEY: &str = "rpc.method";
 const DB_SYSTEM_KEY: &str = "db.system";
+const DB_SYSTEM_NAME_KEY: &str = "db.system.name";
+// The registry resolves the database system in this order.
+const DB_SYSTEM_KEYS: &[&str] = &[DB_SYSTEM_NAME_KEY, DB_SYSTEM_KEY];
 const DB_STATEMENT_KEY: &str = "db.statement";
 const DB_QUERY_TEXT_KEY: &str = "db.query.text";
 const DB_NAMESPACE_KEY: &str = "db.namespace";
@@ -1279,11 +1282,11 @@ fn get_otel_operation_name_v2(
 
     // database
     if is_client {
-        if let Some(db_system) = use_both_maps(
+        if let Some(db_system) = use_both_maps_key_list(
             span_attributes,
             resource_attributes,
             true,
-            DB_SYSTEM_KEY,
+            DB_SYSTEM_KEYS,
             interner,
             string_builder,
         ) {
@@ -1586,7 +1589,7 @@ fn get_otel_resource_v2(
         return string_builder.to_meta_string();
     }
 
-    if get_both_string_attribute(span_attributes, resource_attributes, DB_SYSTEM_KEY).is_some() {
+    if has_db_system(span_attributes, resource_attributes) {
         if let Some(statement) = get_both_string_attribute(span_attributes, resource_attributes, DB_STATEMENT_KEY) {
             return MetaString::from(statement);
         }
@@ -1599,6 +1602,13 @@ fn get_otel_resource_v2(
         return MetaString::from(otel_span.name.as_str());
     }
     MetaString::empty()
+}
+
+/// Returns whether the span or its resource names a database system, with `db.system.name` or `db.system`.
+fn has_db_system(span_attributes: &[KeyValue], resource_attributes: &[KeyValue]) -> bool {
+    DB_SYSTEM_KEYS
+        .iter()
+        .any(|key| get_both_string_attribute(span_attributes, resource_attributes, key).is_some())
 }
 
 /// Returns the `url.template` of a span, as the semantic registry resolves it. The span attributes win over the
@@ -1716,11 +1726,11 @@ fn get_otel_span_type(
     let span_type = match span_kind {
         SpanKind::Server => "web",
         SpanKind::Client => {
-            if let Some(db_system) = use_both_maps(
+            if let Some(db_system) = use_both_maps_key_list(
                 span_attributes,
                 resource_attributes,
                 true,
-                DB_SYSTEM_KEY,
+                DB_SYSTEM_KEYS,
                 interner,
                 string_builder,
             ) {
@@ -3629,6 +3639,24 @@ mod tests {
                 expected: "postgresql.query",
             },
             Case {
+                name: "database client with db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "postgresql")],
+                expected: "postgresql.query",
+            },
+            Case {
+                name: "database client prefers db.system.name over db.system",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "postgresql"), kv_str("db.system", "mysql")],
+                expected: "postgresql.query",
+            },
+            Case {
+                name: "database server is not named after its database",
+                kind: SpanKind::Server,
+                attrs: vec![kv_str("db.system.name", "postgresql")],
+                expected: "server.request",
+            },
+            Case {
                 name: "messaging producer",
                 kind: SpanKind::Producer,
                 attrs: vec![
@@ -3877,6 +3905,44 @@ mod tests {
                 expected: "Query",
             },
             Case {
+                name: "database query text with db.system.name",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("db.system.name", "postgresql"),
+                    kv_str("db.query.text", "SELECT id FROM conv_modern"),
+                ],
+                expected: "SELECT id FROM conv_modern",
+            },
+            Case {
+                name: "database query text with db.system",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("db.system", "postgresql"),
+                    kv_str("db.query.text", "SELECT id FROM conv_legacy"),
+                ],
+                expected: "SELECT id FROM conv_legacy",
+            },
+            Case {
+                name: "database statement wins over query text with db.system.name",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("db.system.name", "postgresql"),
+                    kv_str("db.statement", "SELECT 1"),
+                    kv_str("db.query.text", "SELECT 2"),
+                ],
+                expected: "SELECT 1",
+            },
+            Case {
+                name: "database query text without a database system is ignored",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![kv_str("db.query.text", "SELECT 1")],
+                expected: "span-name",
+            },
+            Case {
                 name: "falls back to span name",
                 kind: SpanKind::Internal,
                 span_name: "my-span",
@@ -3950,6 +4016,24 @@ mod tests {
                 kind: SpanKind::Client,
                 attrs: vec![kv_str("db.system", "postgresql")],
                 expected: "sql",
+            },
+            Case {
+                name: "client sql-family db with db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "postgresql")],
+                expected: "sql",
+            },
+            Case {
+                name: "client redis with db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "redis")],
+                expected: "redis",
+            },
+            Case {
+                name: "client prefers db.system.name over db.system",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "redis"), kv_str("db.system", "postgresql")],
+                expected: "redis",
             },
             Case {
                 name: "client unknown db defaults to db",
