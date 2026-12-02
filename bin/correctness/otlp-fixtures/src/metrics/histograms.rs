@@ -7,19 +7,19 @@
 //! `nobuckets` mode sends the aggregations of the histogram, its count, sum, minimum and maximum, and no buckets.
 //!
 //! A probe name starts with `otlpprobe.mdist.`, except the original histogram `otlp.histogram`. No probe name is a
-//! prefix of another. The fixture of the `counters` case also holds an exponential histogram. Only in that mode do
-//! both receivers send its sketch.
+//! prefix of another. Both fixtures also hold an exponential histogram. Only in the `counters` mode do both receivers
+//! send its sketch.
 //!
-//! No probe has a point on which the receivers differ. The TODO comments below name each such point and its issue.
+//! The fixture of the `nobuckets` case also holds the probes on which the receivers differ, and the case records each
+//! difference as a known difference: bucket counts and bounds of mismatched length, and empty bucket counts with bounds
+//! (DataDog/saluki#3561), the sketch of an exponential histogram (DataDog/saluki#3562), and an exponential histogram
+//! point flagged with no recorded value (DataDog/saluki#3563). The `counters` case leaves them out: a point with
+//! bounds and no bucket counts has no output on either side in that mode, and the TODO comments above
+//! `counters_fixture` name the others.
 //!
 //! The bounds of a probe are 1 and 10, which make the buckets `(-inf, 1]`, `(1, 10]` and `(10, inf)`, unless the
 //! description of the probe says otherwise. A cumulative probe has the start time `NOV_2023_NANOS`, which is before any
 //! receiver starts. Every minimum and maximum is finite.
-
-// TODO(#3561): send a point whose bucket counts and bounds have mismatched lengths, and a point with bounds and no
-// bucket counts, and record a known difference for each series that only one side sends.
-// TODO(#3563): send an exponential histogram point flagged with no recorded value, and record a known difference for
-// each series that only one side sends.
 
 use otlp_protos::opentelemetry::proto::metrics::v1::{
     exponential_histogram_data_point::Buckets, metric::Data, AggregationTemporality, DataPointFlags,
@@ -71,8 +71,13 @@ fn exponential_probe() -> Metric {
         }),
         ..Default::default()
     };
+    exponential_histogram(&name("exp"), point)
+}
+
+/// A delta exponential histogram of one point.
+fn exponential_histogram(name: &str, point: ExponentialHistogramDataPoint) -> Metric {
     metric(
-        &name("exp"),
+        name,
         Data::ExponentialHistogram(ExponentialHistogram {
             data_points: vec![point],
             aggregation_temporality: AggregationTemporality::Delta as i32,
@@ -180,6 +185,62 @@ fn shared_probes() -> Vec<Metric> {
     ]
 }
 
+// TODO(#3561, #3563): move each probe below to `shared_probes` once its issue is fixed, and drop its known differences
+// from the `otlp-metrics-histogram-nobuckets` case.
+/// The probes on which the receivers differ in `nobuckets` mode, with the aggregations. Each one is a delta histogram
+/// of one point, of a resource without attributes. The baseline is the Agent, and the comparison is ADP.
+///
+/// - `malformed.length`, a histogram with the bounds `BOUNDS` and the buckets 1 and 2, one bucket short, count 3, and
+///   sum 12. The Agent sends the series `.count` 3 and `.sum` 12, because this mode does not read the buckets. ADP
+///   drops the point (DataDog/saluki#3561).
+///
+/// - `malformed.empty_counts`, a histogram with the bounds `BOUNDS` and no buckets, count 4, and sum 9. The Agent sends
+///   the series `.count` 4 and `.sum` 9. ADP drops the point (DataDog/saluki#3561).
+///
+/// - `flagged_exp`, an exponential histogram at scale 0 with the positive buckets `(1, 2]` and `(2, 4]`, with one
+///   observation each, count 2, sum 3, and the flag that says it records no value. The Agent drops the point. ADP sends
+///   the series `.count` 2 and `.sum` 3 (DataDog/saluki#3563).
+fn known_difference_probes() -> Vec<Metric> {
+    let malformed_length = HistogramDataPoint {
+        bucket_counts: vec![1, 2],
+        ..explicit_point(1, [0; 3], 3, 12.0)
+    };
+    let malformed_empty_counts = HistogramDataPoint {
+        bucket_counts: vec![],
+        ..explicit_point(1, [0; 3], 4, 9.0)
+    };
+    let flagged_exp = ExponentialHistogramDataPoint {
+        start_time_unix_nano: NOV_2023_NANOS,
+        time_unix_nano: point_time(1),
+        count: 2,
+        sum: Some(3.0),
+        scale: 0,
+        positive: Some(Buckets {
+            offset: 0,
+            bucket_counts: vec![1, 1],
+        }),
+        flags: DataPointFlags::NoRecordedValueMask as u32,
+        ..Default::default()
+    };
+
+    vec![
+        histogram(
+            &name("malformed.length"),
+            AggregationTemporality::Delta,
+            vec![malformed_length],
+        ),
+        histogram(
+            &name("malformed.empty_counts"),
+            AggregationTemporality::Delta,
+            vec![malformed_empty_counts],
+        ),
+        exponential_histogram(&name("flagged_exp"), flagged_exp),
+    ]
+}
+
+// TODO(#3561): check `malformed.length` in the `counters` case. In that mode the Agent drops the whole request when the
+// bucket counts and bounds of a point have mismatched lengths, so the probe can't share a request with the others.
+// TODO(#3563): check `flagged_exp` in the `counters` case, and find out whether ADP sends a sketch for it.
 /// One request that holds the shared probes and the exponential histogram `exp`, for the `counters` case.
 ///
 /// The exponential histogram has the buckets `(1, 2]` and `(2, 4]` with 1 and 2 observations, one zero observation,
@@ -191,13 +252,16 @@ pub fn counters_fixture() -> Vec<u8> {
     request(vec![resource_metrics(None, None, metrics)])
 }
 
-// TODO(#3562): send the exponential histogram `exp` in the `nobuckets` case too, and record a known difference for its
-// sketch, which only the Agent sends in this mode.
-/// One request that holds the shared probes, for the `nobuckets` case.
+/// One request that holds the shared probes, the exponential histogram `exp` and the probes on which the receivers
+/// differ, for the `nobuckets` case.
 ///
-/// The request has no exponential histogram: the receivers do not send the same metrics for one in this mode.
+/// Both receivers send the series `.count` 4 and `.sum` 7.5 of the exponential histogram. The Agent also sends its
+/// sketch, with the 4 observations, and ADP does not (DataDog/saluki#3562).
 pub fn nobuckets_fixture() -> Vec<u8> {
-    request(vec![resource_metrics(None, None, shared_probes())])
+    let mut metrics = shared_probes();
+    metrics.push(exponential_probe());
+    metrics.extend(known_difference_probes());
+    request(vec![resource_metrics(None, None, metrics)])
 }
 
 #[cfg(test)]
@@ -233,25 +297,28 @@ mod tests {
     }
 
     #[test]
-    fn the_case_fixtures_differ_in_the_exponential_histogram_only() {
+    fn the_case_fixtures_differ_in_the_probes_of_known_differences_only() {
         let counters = metrics(counters_fixture());
         let nobuckets = metrics(nobuckets_fixture());
 
-        assert_eq!(counters.len(), nobuckets.len() + 1);
-        assert_eq!(counters[..nobuckets.len()], nobuckets[..]);
+        let shared = shared_probes();
+        assert_eq!(counters[..shared.len()], shared[..]);
+        assert!(shared
+            .iter()
+            .all(|metric| matches!(metric.data, Some(Data::Histogram(_)))));
+        assert_eq!(counters.len(), shared.len() + 1);
         assert_eq!(counters.last().unwrap().name, name("exp"));
         assert!(matches!(
             counters.last().unwrap().data,
             Some(Data::ExponentialHistogram(_))
         ));
-        assert!(nobuckets
-            .iter()
-            .all(|metric| matches!(metric.data, Some(Data::Histogram(_)))));
+        assert_eq!(nobuckets[..counters.len()], counters[..]);
+        assert_eq!(nobuckets[counters.len()..], known_difference_probes()[..]);
     }
 
     #[test]
     fn the_first_probe_is_the_original_histogram_and_the_other_names_are_probes_of_the_prefix() {
-        let metrics = metrics(counters_fixture());
+        let metrics = metrics(nobuckets_fixture());
         assert_eq!(
             metrics[0],
             delta_histogram("otlp.histogram", ONE_SECOND_NANOS, 2 * ONE_SECOND_NANOS)
@@ -269,9 +336,8 @@ mod tests {
     }
 
     #[test]
-    fn each_point_obeys_the_count_rule_and_the_bounds_rule_except_the_bucketless_point() {
-        let metrics = metrics(nobuckets_fixture());
-        for metric in &metrics {
+    fn each_shared_point_obeys_the_count_rule_and_the_bounds_rule_except_the_bucketless_point() {
+        for metric in &shared_probes() {
             let Some(Data::Histogram(histogram)) = &metric.data else {
                 panic!("{} is not an explicit histogram", metric.name);
             };
@@ -354,6 +420,45 @@ mod tests {
             .any(|bound| bound.abs() < 1e-4 && *bound != 0.0));
         assert!(point.explicit_bounds.iter().any(|bound| *bound >= 1e6));
         assert_eq!(point.bucket_counts, vec![1, 2, 4, 8, 16, 32, 64]);
+    }
+
+    #[test]
+    fn each_probe_of_a_known_difference_breaks_one_rule_in_a_single_delta_point() {
+        let metrics = metrics(nobuckets_fixture());
+
+        for (probe, buckets) in [("malformed.length", 2), ("malformed.empty_counts", 0)] {
+            let (temporality, points) = explicit(&metrics, probe);
+            assert_eq!(temporality, AggregationTemporality::Delta as i32);
+            let [point] = points.as_slice() else {
+                panic!("expected one point for {probe}");
+            };
+            assert_eq!(point.explicit_bounds, BOUNDS.to_vec(), "{probe}");
+            assert_eq!(point.bucket_counts.len(), buckets, "{probe}");
+            assert_ne!(point.bucket_counts.len(), point.explicit_bounds.len() + 1, "{probe}");
+            assert_eq!(point.flags, 0, "{probe}");
+            assert!(point.min.is_none() && point.max.is_none(), "{probe}");
+        }
+
+        let flagged = metrics
+            .iter()
+            .find(|metric| metric.name == name("flagged_exp"))
+            .unwrap();
+        let Some(Data::ExponentialHistogram(exponential)) = &flagged.data else {
+            panic!("flagged_exp is not an exponential histogram");
+        };
+        assert_eq!(
+            exponential.aggregation_temporality,
+            AggregationTemporality::Delta as i32
+        );
+        let [point] = exponential.data_points.as_slice() else {
+            panic!("expected one point");
+        };
+        assert_eq!(point.flags, DataPointFlags::NoRecordedValueMask as u32);
+        assert_eq!(
+            point.positive.as_ref().unwrap().bucket_counts.iter().sum::<u64>() + point.zero_count,
+            point.count
+        );
+        assert!(point.min.is_none() && point.max.is_none());
     }
 
     #[test]

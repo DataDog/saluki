@@ -1,7 +1,8 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive OTLP histograms in nobuckets mode over gRPC, and their intakes must
-  hold the same metrics. The histograms cover the points that a receiver skips, a histogram with no buckets, and
-  cumulative histograms that rise and fall.
+  hold the same metrics. The histograms cover the points that a receiver skips, a histogram with no buckets, cumulative
+  histograms that rise and fall, and an exponential histogram. The known differences cover the malformed points and the
+  exponential histograms on which the receivers differ.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -46,10 +47,11 @@ procedure:
         telemetry: metrics
         comparison: intake-adp
         baseline: intake-agent
-        # The series are the `.count` and `.sum` of each of the 8 histograms, and the gauges `.min` and `.max` of
-        # `delta_minmax`: 8 * 2 + 2 = 18.
+        # Each side sends the `.count` and `.sum` of each of the 8 histograms and of `exp`, and the gauges `.min` and
+        # `.max` of `delta_minmax`: 9 * 2 + 2 = 20. The Agent also sends the `.count` and `.sum` of the 2 `malformed`
+        # probes and the sketch of `exp`, 25 in all. ADP also sends the `.count` and `.sum` of `flagged_exp`, 22 in all.
         metrics:
-          min_series: 18
+          min_series: 22
           series:
             # A receiver sends the count and the sum of each histogram, and no buckets.
             - {name: otlp.histogram.count, metric_type: count, value: 6}
@@ -77,6 +79,50 @@ procedure:
             - {name: otlpprobe.mdist.no_recorded.sum, metric_type: count, value: 0.5}
             - {name: otlpprobe.mdist.no_sum.count, metric_type: count, value: 3}
             - {name: otlpprobe.mdist.no_sum.sum, metric_type: count, value: 0}
+            # An exponential histogram has a count and a sum too.
+            - {name: otlpprobe.mdist.exp.count, metric_type: count, value: 4}
+            - {name: otlpprobe.mdist.exp.sum, metric_type: count, value: 7.5}
+          # The baseline is the Agent, and the comparison is ADP. One entry for each series, so that each one goes stale
+          # on its own.
+          known_differences:
+            # This mode reads no bucket, so the Agent does not check the buckets of a point, and sends its count and
+            # its sum.
+            - gap: gap/otlp-histogram-malformed-buckets
+              issue: 3561
+              names: [otlpprobe.mdist.malformed.length.count]
+              difference: {missing: {baseline: 3}}
+              reason: ADP drops a point whose bucket counts and bounds have mismatched lengths, with its aggregations
+            - gap: gap/otlp-histogram-malformed-buckets
+              issue: 3561
+              names: [otlpprobe.mdist.malformed.length.sum]
+              difference: {missing: {baseline: 12}}
+              reason: ADP drops a point whose bucket counts and bounds have mismatched lengths, with its aggregations
+            - gap: gap/otlp-histogram-malformed-buckets
+              issue: 3561
+              names: [otlpprobe.mdist.malformed.empty_counts.count]
+              difference: {missing: {baseline: 4}}
+              reason: ADP drops a point that has bounds and no bucket counts, with its aggregations
+            - gap: gap/otlp-histogram-malformed-buckets
+              issue: 3561
+              names: [otlpprobe.mdist.malformed.empty_counts.sum]
+              difference: {missing: {baseline: 9}}
+              reason: ADP drops a point that has bounds and no bucket counts, with its aggregations
+            # The value of a sketch is its count.
+            - gap: gap/otlp-exponential-sketch-in-nobuckets
+              issue: 3562
+              names: [otlpprobe.mdist.exp]
+              difference: {missing: {baseline: 4}}
+              reason: The Agent sends the sketch of an exponential histogram in every mode, and ADP not in this one
+            - gap: gap/otlp-exponential-no-recorded-value
+              issue: 3563
+              names: [otlpprobe.mdist.flagged_exp.count]
+              difference: {extra: {comparison: 2}}
+              reason: ADP translates an exponential point flagged with no recorded value, and the Agent drops it
+            - gap: gap/otlp-exponential-no-recorded-value
+              issue: 3563
+              names: [otlpprobe.mdist.flagged_exp.sum]
+              difference: {extra: {comparison: 3}}
+              reason: ADP translates an exponential point flagged with no recorded value, and the Agent drops it
       - step: intake_from
         on: intake-adp
         telemetry: metrics

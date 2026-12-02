@@ -147,8 +147,8 @@ struct Fields {
     traces: Option<TracesOptions>,
     /// Logs only: how logs are paired and counted, and the differences expected.
     logs: Option<LogsAnalysisOptions>,
-    /// Metrics only: what each side must hold, checked before the sides are compared, and the series whose type is
-    /// expected to differ, each with the gap and the issue that explain it.
+    /// Metrics only: what each side must hold, checked before the sides are compared, and the differences expected,
+    /// each with the gap and the issue that explain it.
     metrics: Option<MetricsOptions>,
 }
 
@@ -681,7 +681,9 @@ mod tests {
         );
         assert!(report.message.contains("`series[1]`"), "{}", report.message);
         assert!(
-            report.message.contains("  - fixture.latency[env:test] (type: gauge)"),
+            report
+                .message
+                .contains("  - fixture.latency[env:test] (type: gauge, value: 3)"),
             "{}",
             report.message
         );
