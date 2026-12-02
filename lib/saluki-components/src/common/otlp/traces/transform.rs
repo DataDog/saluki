@@ -2136,7 +2136,9 @@ fn status_code_to_string(code: StatusCode) -> &'static str {
 
 /// Applies an error status to the span attributes and returns the span's error flag.
 ///
-/// Span events do not contribute: an `exception` event stays a span event and sets no error tag.
+/// The error message is the status message. Without one, it is the HTTP status code followed by its standard reason
+/// phrase. The deprecated `http.status_text` attribute does not contribute. Span events do not contribute either: an
+/// `exception` event stays a span event and sets no error tag.
 fn status_to_error(status: Option<&OtlpStatus>, attrs: &mut FastHashMap<MetaString, AttributeValue>) -> i32 {
     let Some(status) = status else {
         return 0;
@@ -2155,10 +2157,7 @@ fn status_to_error(status: Option<&OtlpStatus>, attrs: &mut FastHashMap<MetaStri
             get_first_from_attrs(attrs, &[HTTP_RESPONSE_STATUS_CODE_KEY, HTTP_STATUS_CODE_KEY])
         {
             let mut message = http_code.as_ref().to_string();
-            if let Some(http_text) = attrs.get("http.status_text").and_then(AttributeValue::as_string) {
-                message.push(' ');
-                message.push_str(http_text.as_ref());
-            } else if let Ok(status_code) = http_code.as_ref().parse::<u16>() {
+            if let Ok(status_code) = http_code.as_ref().parse::<u16>() {
                 if let Ok(status) = http::StatusCode::from_u16(status_code) {
                     if let Some(reason) = status.canonical_reason() {
                         message.push(' ');
@@ -4787,6 +4786,39 @@ mod tests {
             dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
             Some(0.5)
         );
+    }
+
+    fn error_message_for_http_status(status_attrs: Vec<KeyValue>) -> Option<String> {
+        let dd_span = build_dd_span(
+            SpanKind::Server,
+            status_attrs,
+            Some(OtlpStatus {
+                code: StatusCode::Error as i32,
+                message: String::new(),
+            }),
+            vec![],
+        );
+        meta_str(&dd_span, "error.msg").map(str::to_string)
+    }
+
+    #[test]
+    fn error_message_uses_the_standard_reason_phrase_and_ignores_http_status_text() {
+        let message = error_message_for_http_status(vec![
+            kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 503),
+            kv_str("http.status_text", "Custom Text"),
+        ]);
+        assert_eq!(message.as_deref(), Some("503 Service Unavailable"));
+    }
+
+    #[test]
+    fn error_message_derives_from_an_integer_or_a_string_status_code() {
+        for attribute in [
+            kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 503),
+            kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "503"),
+        ] {
+            let message = error_message_for_http_status(vec![attribute]);
+            assert_eq!(message.as_deref(), Some("503 Service Unavailable"));
+        }
     }
 
     /// The error-message fallback in `status_to_error` still derives `error.msg` from the HTTP
