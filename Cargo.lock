@@ -61,9 +61,9 @@ dependencies = [
  "saluki-metadata",
  "saluki-metrics",
  "saluki-tls",
+ "saluki-transform-kernels",
  "serde",
  "serde_json",
- "simdutf8",
  "stringtheory",
  "tempfile",
  "tikv-jemallocator",
@@ -5950,6 +5950,7 @@ dependencies = [
  "saluki-metadata",
  "saluki-metrics",
  "saluki-tls",
+ "saluki-transform-kernels",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6181,6 +6182,18 @@ dependencies = [
  "saluki-error",
  "saluki-tls",
  "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "saluki-transform-kernels"
+version = "0.1.0"
+dependencies = [
+ "saluki-antithesis",
+ "saluki-core",
+ "serde",
+ "simdutf8",
+ "stringtheory",
  "tracing",
 ]
 

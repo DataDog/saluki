@@ -49,9 +49,9 @@ saluki-error = { workspace = true }
 saluki-io = { workspace = true }
 saluki-metadata = { workspace = true }
 saluki-metrics = { workspace = true }
+saluki-transform-kernels = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-simdutf8 = { workspace = true }
 stringtheory = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = [
