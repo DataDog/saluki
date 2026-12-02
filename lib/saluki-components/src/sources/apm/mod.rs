@@ -35,9 +35,9 @@ use saluki_core::components::sources::{Source, SourceBuilder, SourceContext};
 use saluki_core::components::BuildContext;
 use saluki_core::data_model::event::trace::Trace;
 use saluki_core::data_model::event::{Event, EventType};
+use saluki_core::data_model::origin::RawOrigin;
 use saluki_core::runtime;
 use saluki_core::topology::OutputDefinition;
-use saluki_env::workload::{CaptureEntityResolver, EntityId};
 use saluki_env::WorkloadProvider;
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::net::dns::resolve_host;
@@ -114,13 +114,6 @@ pub struct ApmConfiguration {
     /// `unix:///path/to/socket`.
     pub proxy_destination: String,
 
-    /// Resolver for mapping the process ID of a tracer connected over the Unix domain socket to its container.
-    ///
-    /// The trace-agent finds the container of a tracer that sends no container headers from the peer credentials of
-    /// its Unix domain socket connection, but behind the relay those credentials are ADP's. With a resolver, the relay
-    /// resolves the container from the tracer's credentials itself, and passes it on as `Datadog-Container-ID`.
-    pub capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
-
     /// The host address to bind the APM relay TCP listeners to.
     ///
     /// Accepts either an IP literal (for example, `192.168.1.50`, `::1`) or a hostname that resolves via DNS (for example, `agent.internal`).
@@ -143,9 +136,15 @@ pub struct ApmConfiguration {
     /// The trace-agent settings the relay reports on `/info`.
     pub info: InfoConfiguration,
 
-    /// Workload provider the tags of a tracer's container come from, for the `Datadog-Container-Tags-Hash` of `/info`.
+    /// Workload provider that finds the container of a tracer, and the tags of that container.
     ///
-    /// `None` when ADP runs without the core Agent: every tracer then gets the hash of no tags.
+    /// The tags are hashed into the `Datadog-Container-Tags-Hash` of `/info`. The trace-agent also finds the container
+    /// of a tracer that sends no container headers from the peer credentials of its Unix domain socket connection, but
+    /// behind the relay those credentials are ADP's. So the relay resolves the container from the tracer's
+    /// credentials itself, and passes it on as `Datadog-Container-ID`.
+    ///
+    /// `None` when ADP runs without the core Agent: every tracer then gets the hash of no tags, and requests are
+    /// forwarded without a container ID.
     pub workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
 
     /// Client configuration for the core Agent's IPC API, which reports the Agent version on `/info`.
@@ -308,11 +307,8 @@ impl SourceBuilder for ApmConfiguration {
             semantic_registry_updates,
             agent_client: self.agent_client.clone(),
             org_prop_marker,
-            container_tags: ContainerTagsHasher::new(
-                self.capture_entity_resolver.clone(),
-                self.workload_provider.clone(),
-            ),
-            capture_entity_resolver: self.capture_entity_resolver.clone(),
+            container_tags: ContainerTagsHasher::new(self.workload_provider.clone()),
+            workload_provider: self.workload_provider.clone(),
             metrics: Metrics::new(context.component_id(), context.component_type().as_category_str()),
         }))
     }
@@ -334,7 +330,7 @@ pub struct Apm {
     agent_client: Option<RemoteAgentClientConfiguration>,
     org_prop_marker: OrgPropagationMarkerFetcher,
     container_tags: ContainerTagsHasher,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
+    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     metrics: Metrics,
 }
 
@@ -354,7 +350,7 @@ impl Source for Apm {
             agent_client,
             org_prop_marker,
             container_tags,
-            capture_entity_resolver,
+            workload_provider,
             metrics,
         } = *self;
 
@@ -370,7 +366,7 @@ impl Source for Apm {
             tracer_flare: tracer_flare.clone(),
             info: info.clone(),
             container_tags,
-            capture_entity_resolver,
+            workload_provider,
         });
         let router = api_handler
             .generate_routes()
@@ -540,7 +536,7 @@ struct ApmState {
     tracer_flare: TracerFlareProxy,
     info: Info,
     container_tags: ContainerTagsHasher,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
+    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     metrics: Metrics,
 }
 
@@ -557,14 +553,14 @@ impl ApmAPIHandler {
         State(ApmState {
             proxy,
             info,
-            capture_entity_resolver,
+            workload_provider,
             metrics,
             ..
         }): State<ApmState>,
         mut request: AxumRequest,
     ) -> Response {
-        if let Some(resolver) = capture_entity_resolver.as_deref() {
-            add_peer_container_id(&mut request, resolver);
+        if let Some(workload_provider) = workload_provider.as_deref() {
+            add_peer_container_id(&mut request, workload_provider);
         }
         match proxy.forward(request).await {
             Ok(mut response) => {
@@ -657,31 +653,34 @@ impl ApmAPIHandler {
 ///
 /// This stands in for the trace-agent's own lookup from the connection's peer credentials, which behind the relay
 /// would find ADP rather than the tracer.
-fn add_peer_container_id(request: &mut AxumRequest, resolver: &(dyn CaptureEntityResolver + Send + Sync)) {
+fn add_peer_container_id(request: &mut AxumRequest, workload_provider: &(dyn WorkloadProvider + Send + Sync)) {
     let headers = request.headers();
     if headers.contains_key(CONTAINER_ID_HEADER) || headers.contains_key(ENTITY_ID_HEADER) {
         return;
     }
 
-    let Some(process_id) = request
-        .extensions()
-        .get::<ConnectInfo<ConnectionAddress>>()
-        .and_then(|ConnectInfo(addr)| addr.process_credentials())
-        .and_then(|creds| u32::try_from(creds.pid).ok())
-    else {
+    let Some(process_id) = peer_process_id(request.extensions().get::<ConnectInfo<ConnectionAddress>>()) else {
         return;
     };
 
-    match resolver.resolve_container_entity_for_live_pid(process_id) {
-        Some(EntityId::Container(container_id)) => match HeaderValue::from_str(&container_id) {
+    let mut origin = RawOrigin::default();
+    origin.set_process_id(process_id);
+    match workload_provider.get_container_id_for_origin(&origin) {
+        Some(container_id) => match HeaderValue::from_str(&container_id) {
             Ok(value) => {
                 request.headers_mut().insert(CONTAINER_ID_HEADER, value);
             }
             Err(_) => debug!(process_id, %container_id, "Resolved container ID is not a valid header value."),
         },
-        Some(entity_id) => debug!(process_id, %entity_id, "Tracer process resolved to a non-container entity."),
         None => debug!(process_id, "Could not resolve the container of the tracer process."),
     }
+}
+
+/// Returns the process ID of the peer of a Unix domain socket connection.
+fn peer_process_id(connection: Option<&ConnectInfo<ConnectionAddress>>) -> Option<u32> {
+    connection
+        .and_then(|ConnectInfo(address)| address.process_credentials())
+        .and_then(|credentials| u32::try_from(credentials.pid).ok())
 }
 
 impl APIHandler for ApmAPIHandler {
@@ -739,9 +738,12 @@ mod tests {
     use bytes::Bytes;
     use http::{Request, StatusCode};
     use saluki_core::components::test_util::TestComponentDriver;
+    use saluki_core::data_model::{origin::OriginTagCardinality, tags::SharedTagSet};
     use saluki_core::runtime::state::{DataspaceUpdate, IdentifierFilter};
     use saluki_core::runtime::test_util::TestSupervisor;
+    use saluki_env::workload::{origin::ResolvedOrigin, EntityId};
     use saluki_io::net::{BoundListenAddress, ProcessCredentials};
+    use stringtheory::MetaString;
     #[cfg(unix)]
     use tempfile::tempdir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -784,7 +786,7 @@ mod tests {
             tracer_flare: unreachable_tracer_flare(),
             info: test_info(),
             container_tags: ContainerTagsHasher::default(),
-            capture_entity_resolver: None,
+            workload_provider: None,
             metrics: Metrics::new("dd_traces_in", "sources"),
         })
     }
@@ -809,7 +811,7 @@ mod tests {
             tracer_flare: unreachable_tracer_flare(),
             info,
             container_tags: ContainerTagsHasher::default(),
-            capture_entity_resolver: None,
+            workload_provider: None,
             metrics: Metrics::new("dd_traces_in", "sources"),
         });
         (router, traces_rx)
@@ -965,12 +967,21 @@ mod tests {
         }
     }
 
-    /// Resolves every process to the same container.
-    struct FixedContainerResolver;
+    /// Resolves every origin made only of a process ID to the same container.
+    struct FixedContainerProvider;
 
-    impl CaptureEntityResolver for FixedContainerResolver {
-        fn resolve_container_entity_for_live_pid(&self, _process_id: u32) -> Option<EntityId> {
-            Some(EntityId::Container("tracer-container".into()))
+    impl WorkloadProvider for FixedContainerProvider {
+        fn get_tags_for_entity(&self, _: &EntityId, _: OriginTagCardinality) -> Option<SharedTagSet> {
+            None
+        }
+
+        fn get_resolved_origin(&self, _: RawOrigin<'_>) -> Option<ResolvedOrigin> {
+            None
+        }
+
+        fn get_container_id_for_origin(&self, origin: &RawOrigin<'_>) -> Option<MetaString> {
+            let process_only = origin.local_data().is_empty() && origin.external_data().is_none();
+            (process_only && origin.process_id().is_some()).then(|| MetaString::from_static("tracer-container"))
         }
     }
 
@@ -998,7 +1009,7 @@ mod tests {
     fn sets_the_container_id_of_a_unix_socket_peer() {
         let mut request = request_from(unix_peer(), &[]);
 
-        add_peer_container_id(&mut request, &FixedContainerResolver);
+        add_peer_container_id(&mut request, &FixedContainerProvider);
 
         assert_eq!(request.headers()[CONTAINER_ID_HEADER], "tracer-container");
     }
@@ -1006,11 +1017,11 @@ mod tests {
     #[test]
     fn keeps_the_container_headers_a_tracer_sent() {
         let mut request = request_from(unix_peer(), &[("Datadog-Container-ID", "from-tracer")]);
-        add_peer_container_id(&mut request, &FixedContainerResolver);
+        add_peer_container_id(&mut request, &FixedContainerProvider);
         assert_eq!(request.headers()[CONTAINER_ID_HEADER], "from-tracer");
 
         let mut request = request_from(unix_peer(), &[("Datadog-Entity-ID", "in-42")]);
-        add_peer_container_id(&mut request, &FixedContainerResolver);
+        add_peer_container_id(&mut request, &FixedContainerProvider);
         assert!(!request.headers().contains_key(CONTAINER_ID_HEADER));
     }
 
@@ -1018,7 +1029,7 @@ mod tests {
     fn leaves_tcp_requests_alone() {
         let mut request = request_from(ConnectionAddress::from(SocketAddr::from(([127, 0, 0, 1], 4242))), &[]);
 
-        add_peer_container_id(&mut request, &FixedContainerResolver);
+        add_peer_container_id(&mut request, &FixedContainerProvider);
 
         assert!(!request.headers().contains_key(CONTAINER_ID_HEADER));
     }
@@ -1175,7 +1186,7 @@ mod tests {
             tracer_flare: unreachable_tracer_flare(),
             info: info.clone(),
             container_tags: ContainerTagsHasher::default(),
-            capture_entity_resolver: None,
+            workload_provider: None,
             metrics: Metrics::new("dd_traces_in", "sources"),
         });
 
@@ -1394,7 +1405,7 @@ mod tests {
                 tracer_flare: unreachable_tracer_flare(),
                 info: test_info(),
                 container_tags: ContainerTagsHasher::default(),
-                capture_entity_resolver: None,
+                workload_provider: None,
                 metrics: Metrics::new("dd_traces_in", "sources"),
             }))
             .expect("the relay router should be set only once");
@@ -1489,7 +1500,6 @@ mod tests {
             trace_intake: None,
             receiver_socket: String::new(),
             proxy_destination: "http://127.0.0.1:8127".to_string(),
-            capture_entity_resolver: None,
             bind_host: bind_host.map(str::to_string),
             non_local_traffic,
             receiver_port,

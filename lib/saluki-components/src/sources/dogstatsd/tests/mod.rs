@@ -25,10 +25,17 @@ use saluki_core::{
         test_util::{ContextParts, Outputs, TestComponentDriver},
         ComponentContext,
     },
+    data_model::{
+        origin::{OriginTagCardinality, RawOrigin},
+        tags::SharedTagSet,
+    },
     pooling::helpers::get_pooled_object_via_builder,
     topology::EventsBuffer,
 };
-use saluki_env::workload::{CaptureEntityResolver, EntityId};
+use saluki_env::{
+    workload::{origin::ResolvedOrigin, EntityId},
+    WorkloadProvider,
+};
 use saluki_io::{
     buf::{BytesBuffer, FixedSizeVec},
     deser::codec::dogstatsd::{DogStatsDCodec, DogStatsDCodecConfiguration, MetricPacket, ParsedPacket},
@@ -47,20 +54,21 @@ const TEST_WINDOWS_PIPE_SECURITY_DESCRIPTOR: &str = "D:AI(A;;GA;;;WD)";
 
 const TEST_BUFFER_SIZE: usize = 8192;
 
-/// PID that [`pid_container_resolver`] maps to [`pid_container_entity`].
+/// PID that [`pid_container_provider`] maps to [`pid_container_entity`].
 const TEST_PID: i32 = 42;
 
 fn test_component_context() -> ComponentContext {
     ComponentContext::test_source("dogstatsd_test")
 }
 
+/// A workload provider that maps PIDs to containers, and counts the lookups.
 #[derive(Default)]
-struct CaptureTestEntityResolver {
+struct PidTestWorkloadProvider {
     pid_map: StdMutex<HashMap<u32, EntityId>>,
     resolution_count: AtomicUsize,
 }
 
-impl CaptureTestEntityResolver {
+impl PidTestWorkloadProvider {
     fn with_pid_mapping(process_id: u32, entity_id: EntityId) -> Self {
         let mut pid_map = HashMap::new();
         pid_map.insert(process_id, entity_id);
@@ -83,24 +91,33 @@ impl CaptureTestEntityResolver {
     }
 }
 
-impl CaptureEntityResolver for CaptureTestEntityResolver {
-    fn resolve_container_entity_for_live_pid(&self, process_id: u32) -> Option<EntityId> {
+impl WorkloadProvider for PidTestWorkloadProvider {
+    fn get_tags_for_entity(&self, _: &EntityId, _: OriginTagCardinality) -> Option<SharedTagSet> {
+        None
+    }
+
+    fn get_resolved_origin(&self, _: RawOrigin<'_>) -> Option<ResolvedOrigin> {
+        None
+    }
+
+    fn get_container_id_for_origin(&self, origin: &RawOrigin<'_>) -> Option<MetaString> {
         self.resolution_count.fetch_add(1, Ordering::Relaxed);
         self.pid_map
             .lock()
             .expect("PID map lock should not be poisoned")
-            .get(&process_id)
-            .cloned()
+            .get(&origin.process_id()?)
+            .cloned()?
+            .try_into_container()
     }
 }
 
 fn pid_container_entity() -> EntityId {
-    EntityId::from_local_data("ci-pid-container").expect("container entity")
+    EntityId::Container("pid-container".into())
 }
 
-/// A resolver that maps [`TEST_PID`] to [`pid_container_entity`].
-fn pid_container_resolver() -> CaptureTestEntityResolver {
-    CaptureTestEntityResolver::with_pid_mapping(TEST_PID as u32, pid_container_entity())
+/// A workload provider that maps [`TEST_PID`] to [`pid_container_entity`].
+fn pid_container_provider() -> PidTestWorkloadProvider {
+    PidTestWorkloadProvider::with_pid_mapping(TEST_PID as u32, pid_container_entity())
 }
 
 /// The address of a Unix socket peer whose credentials carry `pid`.
