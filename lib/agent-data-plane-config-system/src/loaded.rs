@@ -411,9 +411,9 @@ mod tests {
     #[tokio::test]
     async fn load_reads_a_file_that_starts_with_a_utf8_bom() {
         // Regression: Windows tools such as PowerShell 5.1 `Out-File -Encoding UTF8` write a UTF-8 BOM
-        // (EF BB BF) at the start of the file. With the BOM directly before a key, the earlier YAML
-        // parser reported a second document, so the load failed and ADP exited at startup. The BOM must
-        // not fail the load or become part of the first key.
+        // (EF BB BF) at the start of the file. A YAML parser can read a BOM directly before a key as the
+        // start of a second document. That fails the load, and ADP exits at startup. The BOM must not
+        // fail the load or become part of the first key.
         for (name, line_ending) in [("bom_lf", "\n"), ("bom_crlf", "\r\n")] {
             let contents = [
                 "\u{feff}api_key: test-api-key",
