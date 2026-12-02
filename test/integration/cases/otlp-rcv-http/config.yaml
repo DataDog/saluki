@@ -692,7 +692,7 @@ procedure:
         timeout: 2m
   # Both receivers refuse the requests with an identifier of the wrong length, so no span reaches either intake. The
   # valid trace in each request would show that a receiver accepted a part of it. The deliveries above show that the
-  # intakes receive spans, and the settle covers the flush of the trace-agent.
+  # intakes receive spans, and the settle covers the flush of the senders.
   - parallel:
       - step: intake_from
         on: intake-agent
