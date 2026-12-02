@@ -592,9 +592,10 @@ procedure:
     timeout: 10s
   # Each request that a receiver accepts reaches the intake from its own sender, and a request that it refuses does not.
   # The metric of each metrics body has the name of the body, so each step selects one request. The exact totals show
-  # that no other request delivered. The spans of each body with an identifier of the wrong length have a service of
-  # their own, so that each count shows what ADP kept of that body. The counts follow from the known differences of ADP:
-  # when one goes stale, its count changes first.
+  # that no other request delivered. Both receivers refuse the three traces requests with an identifier of the wrong
+  # length, and each holds a valid trace with the service of the case. The exact count of spans of that service shows
+  # that no span of those requests reached an intake. The counts follow from the known differences of ADP: when one
+  # goes stale, its count changes first.
   - parallel:
       # The Agent delivers the four metrics requests that it accepts, and both traces requests.
       - step: intake_from
@@ -690,52 +691,6 @@ procedure:
         sender: adp
         count: 1
         timeout: 2m
-  # Both receivers refuse the requests with an identifier of the wrong length, so no span reaches either intake. The
-  # valid trace in each request would show that a receiver accepted a part of it. The deliveries above show that the
-  # intakes receive spans, and the settle covers the flush of the senders.
-  - parallel:
-      - step: intake_from
-        on: intake-agent
-        telemetry: spans
-        select: {service: otlp-rcv-http-traces-short-trace-id}
-        count: 0
-        settle: 20s
-        timeout: 1m
-      - step: intake_from
-        on: intake-agent
-        telemetry: spans
-        select: {service: otlp-rcv-http-traces-short-span-id}
-        count: 0
-        settle: 20s
-        timeout: 1m
-      - step: intake_from
-        on: intake-agent
-        telemetry: spans
-        select: {service: otlp-rcv-http-traces-short-parent-id}
-        count: 0
-        settle: 20s
-        timeout: 1m
-      - step: intake_from
-        on: intake-adp
-        telemetry: spans
-        select: {service: otlp-rcv-http-traces-short-trace-id}
-        count: 0
-        settle: 20s
-        timeout: 1m
-      - step: intake_from
-        on: intake-adp
-        telemetry: spans
-        select: {service: otlp-rcv-http-traces-short-span-id}
-        count: 0
-        settle: 20s
-        timeout: 1m
-      - step: intake_from
-        on: intake-adp
-        telemetry: spans
-        select: {service: otlp-rcv-http-traces-short-parent-id}
-        count: 0
-        settle: 20s
-        timeout: 1m
   - parallel:
       - {step: process_stable_for, on: adp, duration: 10s}
       - {step: process_stable_for, on: agent, duration: 10s}
