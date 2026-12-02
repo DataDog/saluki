@@ -14,6 +14,7 @@ use prost::Message as _;
 use crate::common::{boolean, double, int, kv, string, LAMBDA_ARN};
 
 pub mod edge_cases;
+pub mod histograms;
 pub mod nonfinite;
 pub mod sums;
 pub mod zerobins;
@@ -391,22 +392,6 @@ pub fn scope_metadata_fixture() -> Vec<u8> {
         }),
         unit_gauge("otlp.scope.metric"),
     )
-}
-
-/// One valid delta histogram with two explicit bounds and three bucket counts.
-///
-/// Shared by the `otlp-metrics-histogram-counters` and `otlp-metrics-histogram-nobuckets` cases, which differ only in
-/// histogram mode.
-pub fn histogram_fixture() -> Vec<u8> {
-    request(vec![resource_metrics(
-        None,
-        None,
-        vec![delta_histogram(
-            "otlp.histogram",
-            ONE_SECOND_NANOS,
-            2 * ONE_SECOND_NANOS,
-        )],
-    )])
 }
 
 /// A delta histogram with one point of count 6 and sum 23.5. The explicit bounds are 1 and 10, and the bucket counts are
