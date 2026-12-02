@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"struct":["ApmRelay","ApmRelayConfiguration","InfoCacheObfuscation","InfoConfiguration","InfoJsonObfuscation","InfoObfuscation","InfoReplaceRule","InfoTagFilter","InfoTagFilters","TracerFlareConfiguration"]};
