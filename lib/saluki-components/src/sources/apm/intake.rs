@@ -1230,7 +1230,7 @@ mod tests {
     // container ID, doesn't look up the request's container, and is answered with the rates.
     #[tokio::test]
     async fn a_v07_payload_is_decoded_whatever_its_media_type_and_keeps_its_own_fields() {
-        let container_tags = ContainerTagsHasher::new(None, Some(Arc::new(TaggingProvider)));
+        let container_tags = ContainerTagsHasher::new(Some(Arc::new(TaggingProvider)));
         for (content_type, container_id) in [
             (Some("application/msgpack"), Some("from-body")),
             (Some("application/json"), None),
