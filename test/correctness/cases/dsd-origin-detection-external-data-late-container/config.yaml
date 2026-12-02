@@ -44,31 +44,42 @@ participants:
     type: millstone
     files:
       millstone.yaml: {from: millstone.yaml, template: true}
+      /etc/millstone/primer-comparison.yaml: {from: millstone-primer-comparison.yaml, template: true}
+      /etc/millstone/primer-baseline.yaml: {from: millstone-primer-baseline.yaml, template: true}
       /etc/millstone/probe-comparison.yaml: {from: millstone-probe-comparison.yaml, template: true}
       /etc/millstone/probe-baseline.yaml: {from: millstone-probe-baseline.yaml, template: true}
     connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
 procedure:
-  - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
-  - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  # The keepalive starts once the pod has the files below, which hold the pod's UID and are copied in after it starts.
+  - {step: log_contains, on: load, process: comparison, pattern: millstone starting, timeout: 1m}
+  # The primer goes out while the pod has no `debug-late` container. Once each intake holds it, both sides have looked
+  # up its origin without the container, and ADP has cached that miss. The keepalive service checks keep the cache
+  # entry in use from then on, however long the steps below take.
+  - step: exec
+    on: load
+    command: [sh, -c, "/usr/local/bin/millstone /etc/millstone/primer-comparison.yaml & a=$!; /usr/local/bin/millstone /etc/millstone/primer-baseline.yaml & b=$!; wait $a && wait $b"]
+    timeout: 2m
+  - {step: intake_has_metric, on: intake-adp, name: external_data.primer, timeout: 2m}
+  - {step: intake_has_metric, on: intake-agent, name: external_data.primer, timeout: 1m}
   - step: add_ephemeral_container
     on: load
     name: debug-late
     command: [sleep, "3600"]
     timeout: 1m
-  # Each side must know the container before the probe, so the probe tests ADP's cache and not its timing.
+  # Each side must have the tags of the new container before the probe, so that the probe tests ADP's cache only. ADP
+  # gets External Data and tags from the Agent separately, so it waits for the tags.
   - step: exec
     on: agent
-    command: [sh, -c, "until agent workload-list 2>/dev/null | grep -q debug-late; do sleep 1; done"]
-    timeout: 1m
+    command: [sh, -c, "until agent tagger-list 2>/dev/null | grep -q kube_container_name:debug-late; do sleep 1; done"]
+    timeout: 2m
   - step: exec
     on: adp
-    command: [sh, -c, "until curl -sk --cert /etc/datadog-agent/ipc_cert.pem https://localhost:45101/workload/remote_agent/external_data/dump | grep -q debug-late; do sleep 1; done"]
-    timeout: 1m
-  # The probe has the same origin as the primer, so ADP looks it up in the cache entry of the primer. That entry expires
-  # 30 seconds after its last use, and the steps above take a few seconds.
+    command: [sh, -c, "until curl -sk --cert /etc/datadog-agent/ipc_cert.pem https://localhost:45101/workload/remote_agent/tags/dump | grep -q kube_container_name:debug-late; do sleep 1; done"]
+    timeout: 2m
+  # The Agent keeps a failed lookup of External Data for up to one second after it stores it.
   - step: exec
     on: load
-    command: [sh, -c, "/usr/local/bin/millstone /etc/millstone/probe-comparison.yaml & /usr/local/bin/millstone /etc/millstone/probe-baseline.yaml & wait"]
+    command: [sh, -c, "sleep 2; /usr/local/bin/millstone /etc/millstone/probe-comparison.yaml & a=$!; /usr/local/bin/millstone /etc/millstone/probe-baseline.yaml & b=$!; wait $a && wait $b"]
     timeout: 2m
   - {step: process_stable_for, on: load, duration: 32s}
   - step: compare
