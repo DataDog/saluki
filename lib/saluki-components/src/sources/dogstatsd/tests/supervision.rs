@@ -133,7 +133,7 @@ async fn build_source() -> (Box<DogStatsD>, SocketAddr) {
         },
         origin_telemetry_enabled: false,
         eol_required: EolRequired::default(),
-        capture_entity_resolver: None,
+        workload_provider: None,
         packet_forwarder_target: None,
     });
 
