@@ -114,7 +114,7 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-as-type-rate/millstone.yaml",
-            metrics::as_type_rate_fixture,
+            metrics::sums::as_type_rate_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-configured-tags/millstone.yaml",
@@ -126,7 +126,7 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-cumulative-monotonic/millstone.yaml",
-            metrics::cumulative_monotonic_fixture,
+            metrics::sums::cumulative_monotonic_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-ec2-host/millstone.yaml",
