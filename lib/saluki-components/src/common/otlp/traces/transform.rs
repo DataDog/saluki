@@ -93,6 +93,7 @@ const NETWORK_PROTOCOL_NAME_KEY: &str = "network.protocol.name";
 const HTTP_STATUS_CODE_KEY: &str = "http.status_code";
 const HTTP_RESPONSE_STATUS_CODE_KEY: &str = "http.response.status_code";
 const SPAN_KIND_META_KEY: &str = "span.kind";
+const UNNAMED_OPERATION_NAME: &str = "unnamed_operation";
 const GRPC_STATUS_CODE_META_KEY: &str = "rpc.grpc.status_code";
 const W3C_TRACESTATE_META_KEY: &str = "w3c.tracestate";
 const SAMPLE_RATE_KEY: &str = "_sample_rate";
@@ -1438,6 +1439,11 @@ fn get_otel_operation_name_v2(
             return string_builder.to_meta_string();
         }
         return MetaString::from_static("client.request");
+    }
+
+    // A span kind that OTLP does not define has no name to fall back to.
+    if SpanKind::try_from(otel_span.kind).is_err() {
+        return MetaString::from_static(UNNAMED_OPERATION_NAME);
     }
 
     let fallback_kind = if span_kind == SpanKind::Unspecified {
@@ -3521,9 +3527,13 @@ mod tests {
     }
 
     fn operation_name_for(kind: SpanKind, span_attrs: &[KeyValue]) -> String {
+        operation_name_for_raw_kind(kind as i32, span_attrs)
+    }
+
+    fn operation_name_for_raw_kind(kind: i32, span_attrs: &[KeyValue]) -> String {
         let (interner, mut sb) = extraction_env();
         let span = OtlpSpan {
-            kind: kind as i32,
+            kind,
             ..Default::default()
         };
         get_otel_operation_name_v2(&span, span_attrs, &[], &interner, &mut sb)
@@ -3692,6 +3702,28 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    #[test]
+    fn get_otel_operation_name_v2_names_an_unknown_span_kind_unnamed_operation() {
+        // A kind that OTLP does not define gets no kind-based name.
+        assert_eq!(operation_name_for_raw_kind(99, &[]), "unnamed_operation");
+        assert_eq!(operation_name_for_raw_kind(-1, &[]), "unnamed_operation");
+
+        // The kinds that OTLP defines keep their names.
+        assert_eq!(
+            operation_name_for_raw_kind(SpanKind::Unspecified as i32, &[]),
+            "Internal"
+        );
+        assert_eq!(operation_name_for_raw_kind(SpanKind::Internal as i32, &[]), "Internal");
+        assert_eq!(operation_name_for_raw_kind(SpanKind::Producer as i32, &[]), "Producer");
+        assert_eq!(operation_name_for_raw_kind(SpanKind::Consumer as i32, &[]), "Consumer");
+
+        // An attribute-based name still wins over the unknown kind.
+        assert_eq!(
+            operation_name_for_raw_kind(99, &[kv_str("operation.name", "custom.op")]),
+            "custom.op"
+        );
     }
 
     #[test]

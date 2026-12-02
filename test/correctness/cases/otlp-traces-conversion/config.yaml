@@ -153,12 +153,6 @@ procedure:
               kinds: [value]
               when: {service: [probe-conv], resource: [SELECT id FROM conv_modern]}
               reason: The Agent names a span with `db.system.name` and `db.query.text` after its database and gives it the type `sql` and the query as its resource. ADP reads `db.system` only.
-            - gap: gap/otlp-span-naming
-              issue: 3442
-              paths: [span.name]
-              kinds: [value]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.naming.kind_unknown]}
-              reason: The Agent names a span of an unknown kind `unnamed_operation`. ADP names it `Internal`.
             # Attributes that are not scalars.
             - gap: gap/otlp-typed-attributes
               issue: 3443
