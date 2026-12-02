@@ -1,8 +1,8 @@
 //! Errors for OTLP requests that the client sent wrong.
 //!
 //! A handler returns a [`BadRequestError`] inside its `GenericError` when the request itself is at fault. The traces
-//! HTTP route answers such a request with `400`, instead of the `500` that every other error gets. The gRPC route
-//! answers it with `Internal`, like every other error, and puts the reason in the status message.
+//! routes answer such a request with HTTP `400` and gRPC `InvalidArgument`, instead of the `500` and `Internal` that
+//! every other error gets.
 
 use snafu::Snafu;
 

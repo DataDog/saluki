@@ -844,13 +844,15 @@ fn http_traces_failure(error: &GenericError) -> (StatusCode, &'static str) {
 
 /// Returns the gRPC status for a traces request that failed.
 ///
-/// Every failure gets `Internal`. A malformed request gets the same code as any other request body that the gRPC layer
-/// cannot decode. Only HTTP tells a bad request (`400`) from other failures. A bad request keeps its reason in the
-/// status message, so that the client sees why the request failed.
+/// A request that is at fault gets `InvalidArgument`, with the reason. This is the code that the gRPC specification
+/// gives to a request that the client got wrong. It keeps client mistakes apart from server faults, so that the status
+/// alone tells an operator whether to look at the client or at the data plane. A body that the gRPC layer itself cannot
+/// decode is answered by that layer with `Internal`; a malformed identifier is more specific, and is reported as such.
+/// Every other failure gets `Internal`.
 fn grpc_traces_failure(error: &GenericError) -> Status {
     if let Some(bad_request) = error.downcast_ref::<BadRequestError>() {
         warn!(error = %error, "Rejected invalid OTLP traces request.");
-        Status::internal(bad_request.to_string())
+        Status::invalid_argument(bad_request.to_string())
     } else {
         error!(error = %error, "Failed to handle OTLP traces.");
         Status::internal("Internal processing error")
@@ -1031,12 +1033,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn grpc_traces_export_fails_a_bad_request_with_internal_and_the_reason() {
+    async fn grpc_traces_export_rejects_a_bad_request_with_invalid_argument() {
         let status = TraceService::export(&failing_service(true), TonicRequest::new(Default::default()))
             .await
             .unwrap_err();
 
-        assert_eq!(status.code(), tonic::Code::Internal);
+        assert_eq!(status.code(), tonic::Code::InvalidArgument);
         assert_eq!(
             status.message(),
             "The trace ID has 8 bytes. It must be empty or have 16 bytes."
