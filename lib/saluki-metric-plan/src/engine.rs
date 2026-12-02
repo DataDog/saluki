@@ -11,7 +11,7 @@ use std::{
 
 use saluki_core::data_model::event::metric::{Metric, MetricValues};
 use saluki_error::GenericError;
-use saluki_metric_kernels::{
+use saluki_transform_kernels::{
     aggregate::{AggregateContextSnapshotEntry, AggregateContextStats, AggregateCore},
     filterlist::{PostAggregateFilterKernel, PrefixFilterKernel},
     host_tags::HostTagsKernel,
@@ -852,7 +852,7 @@ mod tests {
         event::metric::context::Context,
         tags::{SharedTagSet, Tag},
     };
-    use saluki_metric_kernels::{
+    use saluki_transform_kernels::{
         filterlist::MetricNameFilter,
         histogram::HistogramConfiguration,
         routing_filter::MetricMirroring,
@@ -1033,7 +1033,7 @@ mod tests {
     mod proptest_sim {
         use proptest::prelude::*;
         use saluki_core::data_model::event::metric::MetricValues;
-        use saluki_metric_kernels::tag_filter::{MetricTagValueAllowlistEntry, TagValueMismatchAction};
+        use saluki_transform_kernels::tag_filter::{MetricTagValueAllowlistEntry, TagValueMismatchAction};
 
         use super::*;
         use crate::lowering::TARGET_PRIMARY;

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use saluki_metric_kernels::routing_filter::MetricAllowlistKernel;
+use saluki_transform_kernels::routing_filter::MetricAllowlistKernel;
 
 use crate::{
     ir::{Edge, NodeId, Op, RouteFilterKind},
@@ -166,7 +166,7 @@ fn is_passthrough_noop(op: &Op) -> bool {
 #[cfg(test)]
 mod tests {
     use saluki_core::data_model::event::metric::Metric;
-    use saluki_metric_kernels::routing_filter::MetricMirroring;
+    use saluki_transform_kernels::routing_filter::MetricMirroring;
 
     use super::*;
     use crate::{

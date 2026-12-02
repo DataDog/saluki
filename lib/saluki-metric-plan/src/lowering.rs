@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU64;
 
-use saluki_metric_kernels::{
+use saluki_transform_kernels::{
     filterlist::MetricNameFilter,
     histogram::HistogramConfiguration,
     mapper::DogStatsDMapperProfile,

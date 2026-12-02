@@ -23,14 +23,14 @@ use saluki_core::{
     topology::{EventsBuffer, EventsDispatcher, OutputDefinition, OutputName},
 };
 use saluki_error::{generic_error, GenericError};
-use saluki_metric_kernels::{
-    aggregate::{AggregateContextSnapshotEntry, AggregatedMetric},
-    routing_filter::MetricMirroring,
-    tag_filter::DEFAULT_CONTEXT_CACHE_CAPACITY as TAG_FILTER_CONTEXT_CACHE_CAPACITY,
-};
 use saluki_metric_plan::{
     lowering::TARGET_PRIMARY, validate_plan, GenerationManager, InstallOutcome, MetricPlan, Op, RuntimeBindings,
     ValidatedPlan,
+};
+use saluki_transform_kernels::{
+    aggregate::{AggregateContextSnapshotEntry, AggregatedMetric},
+    routing_filter::MetricMirroring,
+    tag_filter::DEFAULT_CONTEXT_CACHE_CAPACITY as TAG_FILTER_CONTEXT_CACHE_CAPACITY,
 };
 use tokio::{
     select,
@@ -524,17 +524,17 @@ mod tests {
         },
         topology::EventsBuffer,
     };
-    use saluki_metric_kernels::{
-        filterlist::MetricNameFilter,
-        histogram::HistogramConfiguration,
-        routing_filter::MetricMirroring,
-        tag_filter::{FilterAction, MetricTagFilterEntry},
-    };
     use saluki_metric_plan::{
         lowering::{
             lower_native_pipeline, NativePipelineConfig, RoutingPolicySpec, MRF_SIGNAL_BINDING, STREAM_DOGSTATSD,
         },
         validate_plan, MetricPlan, Op,
+    };
+    use saluki_transform_kernels::{
+        filterlist::MetricNameFilter,
+        histogram::HistogramConfiguration,
+        routing_filter::MetricMirroring,
+        tag_filter::{FilterAction, MetricTagFilterEntry},
     };
 
     use super::*;
@@ -855,11 +855,11 @@ mod tests {
 
     #[test]
     fn region_telemetry_captures_rar_compatible_filter_tag_and_aggregate_deltas() {
-        use saluki_metric_kernels::{
+        use saluki_metric_plan::OperatorTelemetry;
+        use saluki_transform_kernels::{
             filterlist::MetricNameFilter,
             tag_filter::{FilterAction, MetricTagFilterEntry},
         };
-        use saluki_metric_plan::OperatorTelemetry;
 
         let config = NativePipelineConfig {
             dogstatsd_enabled: true,

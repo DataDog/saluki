@@ -5,7 +5,7 @@
 //! decoupled from any metrics backend (such as `saluki-metrics`) while allowing the outer transform host to publish
 //! RAR-compatible metrics once per batch or flush tick.
 
-use saluki_metric_kernels::aggregate::AggregateContextStats;
+use saluki_transform_kernels::aggregate::AggregateContextStats;
 
 use crate::ir::NodeId;
 

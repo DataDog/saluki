@@ -1,14 +1,14 @@
 //! Deterministic single-threaded reference interpreter for [`MetricPlan`].
 //!
 //! This interpreter defines the exact executable semantics of every operator in the IR by directly invoking the pure
-//! kernels in `saluki-metric-kernels`. Compiled execution engines and native pipeline lowering are tested
+//! kernels in `saluki-transform-kernels`. Compiled execution engines and native pipeline lowering are tested
 //! differentially against this interpreter.
 
 use std::{collections::BTreeMap, time::Duration};
 
 use saluki_core::data_model::{event::metric::Metric, tags::SharedTagSet};
 use saluki_error::{generic_error, GenericError};
-use saluki_metric_kernels::{
+use saluki_transform_kernels::{
     aggregate::AggregateCore,
     filterlist::{PostAggregateFilterKernel, PrefixFilterKernel},
     host_tags::HostTagsKernel,
@@ -397,7 +397,7 @@ mod tests {
         event::metric::{context::Context, MetricValues},
         tags::{SharedTagSet, Tag},
     };
-    use saluki_metric_kernels::{
+    use saluki_transform_kernels::{
         filterlist::MetricNameFilter,
         histogram::HistogramConfiguration,
         routing_filter::MetricMirroring,

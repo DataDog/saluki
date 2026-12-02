@@ -57,13 +57,13 @@ use saluki_core::{
 use saluki_env::{features, EnvironmentProvider as _, HostProvider as _};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::net::ListenAddress;
-use saluki_metric_kernels::host_tags::filter_metric_host_tags;
 use saluki_metric_plan::{
     lowering::{
         HOST_TAGS_BINDING, MRF_SIGNAL_BINDING, TARGET_AUTOSCALING_FAILOVER, TARGET_CLIENT_TELEMETRY, TARGET_MRF,
     },
     RuntimeBindings,
 };
+use saluki_transform_kernels::host_tags::filter_metric_host_tags;
 use stringtheory::MetaString;
 use tracing::{debug, error, info, warn};
 

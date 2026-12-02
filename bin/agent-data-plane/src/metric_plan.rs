@@ -9,7 +9,6 @@ use saluki_components::{
 };
 use saluki_core::data_model::event::metric::{Metric, MetricOrigin};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
-use saluki_metric_kernels::mapper::MapperKernel;
 use saluki_metric_plan::{
     explain_plan,
     lowering::{
@@ -18,6 +17,7 @@ use saluki_metric_plan::{
     },
     validate_plan, MetricPlan, RuntimeBindings, TelemetryContract,
 };
+use saluki_transform_kernels::mapper::MapperKernel;
 use tracing::warn;
 
 use crate::{

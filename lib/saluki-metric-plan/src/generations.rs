@@ -5,7 +5,7 @@
 //!
 //! When a new plan is installed:
 //! - **Stateless-only changes** (for example, metric or tag filterlist updates) switch atomically in place and
-//!   transfer every unchanged stateful [`AggregateCore`][saluki_metric_kernels::aggregate::AggregateCore] directly to
+//!   transfer every unchanged stateful [`AggregateCore`][saluki_transform_kernels::aggregate::AggregateCore] directly to
 //!   the new generation.
 //! - **Stateful changes** (for example, changing an aggregation window from 10s to 15s) schedule an exact cut at the
 //!   next shared bucket boundary (`t_cut`, a multiple of the LCM of affected old and new window durations). Metrics
@@ -228,7 +228,7 @@ impl GenerationManager {
 
     /// Snapshots retained contexts across all stateful aggregate operators in the active generation (and any staged
     /// generation if it has already admitted metrics).
-    pub fn snapshot_contexts(&self) -> Vec<saluki_metric_kernels::aggregate::AggregateContextSnapshotEntry> {
+    pub fn snapshot_contexts(&self) -> Vec<saluki_transform_kernels::aggregate::AggregateContextSnapshotEntry> {
         let mut out = self.active.engine.snapshot_contexts();
         if let Some(pending) = &self.pending_cut {
             out.extend(pending.next.engine.snapshot_contexts());
@@ -472,7 +472,7 @@ mod tests {
     use std::num::NonZeroU64;
 
     use saluki_core::data_model::event::metric::{Metric, MetricValues};
-    use saluki_metric_kernels::filterlist::MetricNameFilter;
+    use saluki_transform_kernels::filterlist::MetricNameFilter;
 
     use super::*;
     use crate::{
@@ -663,7 +663,7 @@ mod tests {
 
     #[test]
     fn chained_two_aggregate_cut_preserves_every_sample_when_upstream_window_changes() {
-        use saluki_metric_kernels::histogram::HistogramConfiguration;
+        use saluki_transform_kernels::histogram::HistogramConfiguration;
 
         use crate::ir::MetricPlan;
 

@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use metrics::{Counter, Gauge};
-use saluki_metric_kernels::aggregate::AGGREGATE_METRIC_TYPE_LABELS;
 use saluki_metric_plan::{NodeId, OperatorTelemetry, RegionTelemetryDelta};
 use saluki_metrics::MetricsBuilder;
+use saluki_transform_kernels::aggregate::AGGREGATE_METRIC_TYPE_LABELS;
 
 fn node_builder(node_id: &NodeId) -> MetricsBuilder {
     MetricsBuilder::default()
