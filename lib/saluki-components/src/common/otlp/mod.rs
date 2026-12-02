@@ -3,6 +3,7 @@
 //! Provides shared server setup code for both OTLP receiver (proxy mode) and OTLP source (translation mode).
 
 pub mod attributes;
+pub mod bad_request;
 pub mod client_spans;
 pub mod infra_attributes;
 pub mod origin;
@@ -82,6 +83,7 @@ pub struct Metrics {
     metrics_errors_channel: Counter,
     metrics_errors_dispatch: Counter,
     metrics_errors_flush: Counter,
+    traces_errors_bad_request: Counter,
     spans_dropped_foreign_trace: Counter,
     spans_malformed_peer_service_truncate: Counter,
     spans_malformed_peer_service_invalid: Counter,
@@ -140,6 +142,11 @@ impl Metrics {
         &self.metrics_errors_flush
     }
 
+    /// Counter for traces requests rejected because the request itself is invalid.
+    pub fn traces_errors_bad_request(&self) -> &Counter {
+        &self.traces_errors_bad_request
+    }
+
     /// Spans dropped because their trace group mixed spans from different full trace IDs (two
     /// traces sharing a low 64-bit half).
     pub fn spans_dropped_foreign_trace(&self) -> &Counter {
@@ -177,6 +184,7 @@ impl Metrics {
             metrics_errors_channel: Counter::noop(),
             metrics_errors_dispatch: Counter::noop(),
             metrics_errors_flush: Counter::noop(),
+            traces_errors_bad_request: Counter::noop(),
             spans_dropped_foreign_trace: Counter::noop(),
             spans_malformed_peer_service_truncate: Counter::noop(),
             spans_malformed_peer_service_invalid: Counter::noop(),
@@ -221,6 +229,8 @@ pub fn build_metrics(component_context: &ComponentContext) -> Metrics {
         metrics_errors_channel: builder.register_counter_with_tags("component_errors_total", [("reason", "channel")]),
         metrics_errors_dispatch: builder.register_counter_with_tags("component_errors_total", [("reason", "dispatch")]),
         metrics_errors_flush: builder.register_counter_with_tags("component_errors_total", [("reason", "flush")]),
+        traces_errors_bad_request: builder
+            .register_counter_with_tags("component_errors_total", [("reason", "bad_request")]),
         spans_dropped_foreign_trace: builder.register_counter_with_tags(
             "component_events_dropped_total",
             [("message_type", "otlp_spans"), ("reason", "foreign_span")],
