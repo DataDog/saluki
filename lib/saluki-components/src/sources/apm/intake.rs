@@ -515,8 +515,9 @@ mod tests {
     use rmp::encode;
     use saluki_core::data_model::event::metric::MetricValues;
     use saluki_core::data_model::origin::OriginTagCardinality;
+    use saluki_core::data_model::origin::RawOrigin;
     use saluki_core::data_model::tags::{SharedTagSet, Tag, TagSet};
-    use saluki_env::workload::origin::{ResolvedExternalData, ResolvedOrigin};
+    use saluki_env::workload::origin::ResolvedOrigin;
     use saluki_env::workload::{EntityId, WorkloadProvider};
     use saluki_io::net::ProcessCredentials;
 
@@ -1071,16 +1072,14 @@ mod tests {
         assert_eq!(truncate_utf8(&odd).len(), MAX_META_VALUE_LEN - 1);
     }
 
-    /// Tags every container with its own ID, tags cgroup inode 42 as the tagger tags its container `from-inode`, and
-    /// resolves any External Data to the container `from-external-data`.
+    /// Tags every container with its own ID, resolves cgroup inode 42 to the container `from-inode`, and resolves any
+    /// External Data to the container `from-external-data`.
     struct TaggingProvider;
 
     impl WorkloadProvider for TaggingProvider {
         fn get_tags_for_entity(&self, entity_id: &EntityId, _: OriginTagCardinality) -> Option<SharedTagSet> {
-            let container_id = match entity_id {
-                EntityId::Container(container_id) => container_id.to_string(),
-                EntityId::ContainerInode(42) => "from-inode".to_string(),
-                _ => return None,
+            let EntityId::Container(container_id) = entity_id else {
+                return None;
             };
             let mut tags = TagSet::default();
             tags.insert_tag(Tag::from(format!("container_id:{container_id}")));
@@ -1088,23 +1087,24 @@ mod tests {
             Some(tags.into_shared())
         }
 
-        fn get_resolved_origin(&self, _: saluki_core::data_model::origin::RawOrigin<'_>) -> Option<ResolvedOrigin> {
-            Some(ResolvedOrigin::from_parts(
-                None,
-                None,
-                None,
-                None,
-                Some(ResolvedExternalData::new(
-                    EntityId::PodUid("pod".into()),
-                    EntityId::Container("from-external-data".into()),
-                )),
-            ))
+        fn get_resolved_origin(&self, _: RawOrigin<'_>) -> Option<ResolvedOrigin> {
+            None
+        }
+
+        fn get_container_id_for_origin(&self, origin: &RawOrigin<'_>) -> Option<MetaString> {
+            if origin.local_data().inode() == Some(42) {
+                Some(MetaString::from_static("from-inode"))
+            } else if origin.external_data().is_some() {
+                Some(MetaString::from_static("from-external-data"))
+            } else {
+                None
+            }
         }
     }
 
     #[tokio::test]
     async fn the_request_container_is_found_from_its_inode_or_external_data() {
-        let container_tags = ContainerTagsHasher::new(None, Some(Arc::new(TaggingProvider)));
+        let container_tags = ContainerTagsHasher::new(Some(Arc::new(TaggingProvider)));
         let (intake, mut traces) = intake(config());
 
         let cases = [
@@ -1129,7 +1129,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_payload_container_id_wins_over_the_request_container_id() {
-        let container_tags = ContainerTagsHasher::new(None, Some(Arc::new(TaggingProvider)));
+        let container_tags = ContainerTagsHasher::new(Some(Arc::new(TaggingProvider)));
         let (intake, mut traces) = intake(config());
         let header = [("Datadog-Container-ID", "from-header")];
 

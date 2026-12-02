@@ -211,3 +211,15 @@ default:
   tags: ["macos:tart"]
   image: 486234852809.dkr.ecr.us-east-1.amazonaws.com/ci/ci-platform-machine-images/tart-vm:saluki-sonoma-latest
   interruptible: true
+
+# Skips a macOS job on pushes to development branches, which include merge queue branches. Use it for a
+# macOS job whose coverage Linux or other macOS jobs mostly repeat. Pushes to `main` and release branches,
+# tags, schedules, and pipelines from the web UI or the API still run the job.
+.macos-skip-on-development-push:
+  rules:
+    # A job without `rules` never runs in a merge request pipeline. Keep that behavior.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "external_pull_request_event") && $CI_COMMIT_TAG == null && $CI_COMMIT_BRANCH != "main" && $CI_COMMIT_BRANCH !~ /^releases\//
+      when: never
+    - when: on_success
