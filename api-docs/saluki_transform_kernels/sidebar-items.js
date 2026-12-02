@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"mod":["aggregate","filterlist","histogram","host_tags","mapper","metric_name","routing_filter","tag_filter","timestamp_split"]};

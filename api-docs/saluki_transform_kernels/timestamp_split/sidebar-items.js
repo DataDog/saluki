@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["PASSTHROUGH_COUNTER_NORMALIZATION_INTERVAL"],"fn":["counter_values_to_rate","is_supported_passthrough_type","split_for_no_aggregation","try_split_timestamped_values"],"struct":["TimestampSplitOutcome"]};

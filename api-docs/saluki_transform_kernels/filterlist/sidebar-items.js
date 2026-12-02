@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["compile_metric_filter"],"struct":["Blocklist","CompilationReport","HistogramSuffixes","MetricNameFilter","MetricPrefixRule","PostAggregateFilterKernel","PrefixFilterKernel"]};

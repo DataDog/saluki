@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_LENGTH"],"fn":["is_normalized","normalize_into","normalize_prefix_into"],"struct":["NameBuf"]};

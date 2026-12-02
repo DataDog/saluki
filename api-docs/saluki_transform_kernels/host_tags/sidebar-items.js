@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["filter_metric_host_tags"],"struct":["HostTagsKernel"]};
