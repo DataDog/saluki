@@ -278,6 +278,7 @@ dtoa = { version = "1", default-features = false }
 itoa = { version = "1", default-features = false }
 vergen-gix = { version = "10", default-features = false }
 ryu = { version = "1", default-features = false }
+ryu-js = { version = "1.0.4", default-features = false }
 colored = { version = "3", default-features = false }
 tracing-appender = { version = "0.2", default-features = false }
 base64 = { version = "0.23.0", default-features = false, features = ["std"] }

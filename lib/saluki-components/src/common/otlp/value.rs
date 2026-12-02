@@ -6,12 +6,9 @@ use base64::{engine::general_purpose, Engine as _};
 use otlp_protos::opentelemetry::proto::common::v1::any_value::Value as OtlpValue;
 use serde::Serialize;
 use serde_json::{
-    ser::{CompactFormatter, Formatter, Serializer},
+    ser::{Formatter, Serializer},
     Map as JsonMap, Value as JsonValue,
 };
-
-/// Enough zeros to pad any double in the decimal range of ES6.
-const ZEROS: &[u8; 20] = b"00000000000000000000";
 
 /// Renders an OTLP value as a string, as the Datadog Agent does wherever it needs a string.
 ///
@@ -97,75 +94,28 @@ pub(crate) fn otlp_scalar_as_string(value: Option<&OtlpValue>) -> Cow<'_, str> {
     }
 }
 
-/// Renders a double like `pcommon`'s `float64AsString` in `pdata` v1.70.0, the version the Agent pins: ES6
-/// number-to-string, which is decimal from 1e-6 up to 1e21 and exponent form outside that range, with `NaN`,
-/// `Infinity`, and `-Infinity` spelled out.
+/// Renders a double as `pcommon`'s `float64AsString` does: in the ES6 number format, as [`write_es6_double`]
+/// describes, with `NaN`, `Infinity`, and `-Infinity` spelled out.
 fn float64_as_string(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
+    if value == 0.0 && value.is_sign_negative() {
+        // ES6 writes `-0.0` as `0`.
+        return "-0".to_string();
     }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    let mut out = Vec::new();
-    write_es6_double(&mut out, value).expect("writing to a vector doesn't fail");
-    String::from_utf8(out).expect("a number is ASCII")
+    ryu_js::Buffer::new().format(value).to_string()
 }
 
-/// Writes a finite double in the ES6 number format. `float64AsString` and Go's `encoding/json` both use this format.
-/// It has the shortest digits that read back as the same value. Magnitudes from 1e-6 up to 1e21 are in decimal. Other
-/// magnitudes are in exponent form with a sign, as in `1e+21` and `1e-7`. Whole numbers have no fraction, as in `3` and
-/// `-0`.
+/// Writes a finite double as Go's `encoding/json` and `pcommon`'s `float64AsString` do: in the ES6 number format,
+/// which `ryu-js` writes, except that Go keeps the sign of negative zero.
 ///
-/// The digits come from `serde_json`. Like Go, it breaks a tie between two equally close digit strings to the even
-/// digit. Rust's own formatting doesn't. Only the notation changes: `serde_json` writes `3.0`, `1e+20`, and `1.5e-6`,
-/// where ES6 writes `3`, `100000000000000000000`, and `0.0000015`.
+/// The format has the shortest digits that read back as the same value. Magnitudes from 1e-6 up to 1e21 are in decimal,
+/// and other magnitudes in exponent form with a sign, as in `1e+21` and `1e-7`. Whole numbers have no fraction, as in
+/// `3`.
 fn write_es6_double<W: ?Sized + io::Write>(writer: &mut W, value: f64) -> io::Result<()> {
-    // The longest output of `serde_json` is 24 bytes, as in `-2.2250738585072014e-308`.
-    let mut buffer = [0; 32];
-    let mut cursor = io::Cursor::new(&mut buffer[..]);
-    CompactFormatter.write_f64(&mut cursor, value)?;
-    let len = cursor.position() as usize;
-    let formatted = &buffer[..len];
-
-    let Some(e) = formatted.iter().position(|&byte| byte == b'e') else {
-        return writer.write_all(formatted.strip_suffix(b".0").unwrap_or(formatted));
-    };
-    let (sign, mantissa) = match &formatted[..e] {
-        [b'-', rest @ ..] => (&b"-"[..], rest),
-        mantissa => (&b""[..], mantissa),
-    };
-    let (exponent_negative, exponent_digits) = match &formatted[e + 1..] {
-        [b'-', rest @ ..] => (true, rest),
-        [b'+', rest @ ..] => (false, rest),
-        rest => (false, rest),
-    };
-    if !(1e-6..1e21).contains(&value.abs()) {
-        writer.write_all(sign)?;
-        writer.write_all(mantissa)?;
-        writer.write_all(if exponent_negative { b"e-" } else { b"e+" })?;
-        return writer.write_all(exponent_digits);
+    if value == 0.0 && value.is_sign_negative() {
+        // ES6 writes `-0.0` as `0`.
+        return writer.write_all(b"-0");
     }
-
-    // In [1e-6, 1e-5) or [1e16, 1e21), ES6 writes decimal notation where `serde_json` writes an exponent.
-    let exponent = exponent_digits
-        .iter()
-        .fold(0_usize, |exponent, digit| exponent * 10 + usize::from(digit - b'0'));
-    writer.write_all(sign)?;
-    if exponent_negative {
-        writer.write_all(b"0.")?;
-        writer.write_all(&ZEROS[..exponent - 1])?;
-    }
-    for &byte in mantissa {
-        if byte != b'.' {
-            writer.write_all(&[byte])?;
-        }
-    }
-    if !exponent_negative {
-        let digits = mantissa.iter().filter(|&&byte| byte != b'.').count();
-        writer.write_all(&ZEROS[..exponent + 1 - digits])?;
-    }
-    Ok(())
+    writer.write_all(ryu_js::Buffer::new().format_finite(value).as_bytes())
 }
 
 /// A `serde_json` formatter that writes doubles in the ES6 number format, as Go's `encoding/json` does. `serde_json`
