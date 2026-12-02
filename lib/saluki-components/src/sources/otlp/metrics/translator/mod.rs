@@ -78,6 +78,9 @@ pub struct OtlpMetricsTranslator {
     attribute_translator: AttributeTranslator,
     // One-shot warnings emitted for each metric and type-override error kind.
     metric_type_override_warnings: FastHashSet<(String, MetricTypeOverrideWarningKind)>,
+    // One-shot warnings emitted for each metric that loses exponential histogram points over the
+    // observation limit.
+    exphist_observation_limit_warnings: FastHashSet<String>,
     // Configured tags (`otlp_config.metrics.tags`) added to every emitted metric.
     metric_tags: SharedTagSet,
     // Self-telemetry for translation errors, dropped points, and processing latency.
@@ -127,6 +130,7 @@ impl OtlpMetricsTranslator {
             process_start_time_ns,
             attribute_translator: AttributeTranslator::new(),
             metric_type_override_warnings: FastHashSet::default(),
+            exphist_observation_limit_warnings: FastHashSet::default(),
             metric_tags,
             translator_metrics,
         })
@@ -315,6 +319,7 @@ impl OtlpMetricsTranslator {
             process_start_time_ns,
             attribute_translator: AttributeTranslator::new(),
             metric_type_override_warnings: FastHashSet::default(),
+            exphist_observation_limit_warnings: FastHashSet::default(),
             metric_tags: SharedTagSet::default(),
             translator_metrics,
         }

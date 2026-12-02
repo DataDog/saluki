@@ -15,9 +15,9 @@ use otlp_protos::opentelemetry::proto::metrics::v1::{
 };
 use saluki_error::{generic_error, GenericError};
 
-// The Agent indexes buckets with 64-bit integers, and `DenseStore` with `i32`. So a bucket index past `i32::MAX` is an
-// error here, and so is a bucket at `i32::MAX`, whose upper bound has the next index. The Agent converts such a bucket
-// when its bounds are finite: at a scale of 22 or more.
+// The Agent indexes buckets with 64-bit integers, and `DenseStore` with `i32`. `to_store` rejects a bucket index
+// past `i32::MAX`, and `check_bucket_boundaries` rejects a bucket at `i32::MAX`, whose upper bound has the next
+// index. The Agent converts such a bucket when its bounds are finite: at a scale of 22 or more.
 fn to_store(b: Option<&OtlpExponentialHistogramBuckets>) -> Result<DenseStore, GenericError> {
     let mut store = DenseStore::new();
     if let Some(buckets) = b {
@@ -64,7 +64,7 @@ pub(super) fn exponential_histogram_to_ddsketch(
 ///
 /// The remapping reads the bounds of each populated bucket. The bound of an index grows with the index, so only the
 /// lowest index and the index after the highest one need a check. This mirrors the Agent:
-/// https://github.com/DataDog/datadog-agent/blob/6ad3575253faae54649a5373a36a80ab57d1ff1b/pkg/util/quantile/ddsketch.go#L24-L81
+/// https://github.com/DataDog/datadog-agent/blob/6ad3575/pkg/util/quantile/ddsketch.go#L24-L81
 fn check_bucket_boundaries(mapping: &LogarithmicMapping, store: &DenseStore) -> Result<(), GenericError> {
     let (Some(lowest), Some(highest)) = (store.min_index(), store.max_index()) else {
         return Ok(());
@@ -102,12 +102,17 @@ fn remap_store_bins_to_agent_space(
         let input_lower_bound = source_mapping.lower_bound(index);
         // The lower bound rounds to zero, which has no index. The Agent skips this bucket and loses its
         // observations: its index of zero wraps to the largest index, so its remapping loop does not run.
-        // https://github.com/DataDog/datadog-agent/blob/6ad3575253faae54649a5373a36a80ab57d1ff1b/pkg/util/quantile/ddsketch.go#L44-L48
+        // https://github.com/DataDog/datadog-agent/blob/6ad3575/pkg/util/quantile/ddsketch.go#L44-L48
         if input_lower_bound == 0.0 {
             continue;
         }
 
-        let input_upper_bound = source_mapping.lower_bound(index + 1);
+        // A bucket at `i32::MAX` has no next index. `check_bucket_boundaries` rejects it, but a plain `index + 1`
+        // wraps to `i32::MIN` in `optimized-release`, so the upper index is checked here too.
+        let input_upper_index = index
+            .checked_add(1)
+            .ok_or_else(|| generic_error!("bucket index {} has no upper bound", index))?;
+        let input_upper_bound = source_mapping.lower_bound(input_upper_index);
         let input_size = input_upper_bound - input_lower_bound;
         let mut output_index = target_mapping.index(input_lower_bound);
 

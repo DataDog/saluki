@@ -6,8 +6,11 @@
 //!
 //! - `offset_max`: at scale 0, two buckets from the offset `i32::MAX`, so the second bucket index is past `i32::MAX`.
 //! - `offset_top`: at scale 0, one bucket at the offset `i32::MAX`.
+//! - `pos_inf`: at scale 0, one bucket at the offset 1024, whose lower bound is +Inf.
 //! - `scale_min`: the scale `i32::MIN`.
 //! - `underflow`: at scale 0, one bucket at the offset -1100, whose bounds underflow to zero.
+//! - `straddle`: at scale -1, one bucket at the offset -538, whose lower bound underflows to zero and whose upper
+//!   bound does not. Remapping it from the index of zero would take about 2^31 iterations.
 //! - `too_many`: a zero count of 300,000,000, more observations than a sketch holds. The translators drop this point
 //!   with its aggregation metrics.
 //!
@@ -83,9 +86,9 @@ fn request(metrics: Vec<Metric>) -> Vec<u8> {
 /// The request with every hazard and the histogram `valid`, in one resource.
 ///
 /// The translators report `.count` and `.sum` for each hazard except `too_many`, which they drop with its aggregation
-/// metrics: `offset_max` 2 and 4, `offset_top` 1 and 2, `scale_min` 3 and 3, and `underflow` 2 and 0. `valid` holds
-/// one observation in the bucket [1, 2) and two in [2, 4) at scale 0, with a sum of 4.5, so they report a sketch, a
-/// `.count` of 3 and a `.sum` of 4.5.
+/// metrics: `offset_max` 2 and 4, `offset_top` 1 and 2, `pos_inf` 1 and 1, `scale_min` 3 and 3, `underflow` 2 and 0,
+/// and `straddle` 1 and 0. `valid` holds one observation in the bucket [1, 2) and two in [2, 4) at scale 0, with a sum
+/// of 4.5, so they report a sketch, a `.count` of 3 and a `.sum` of 4.5.
 pub fn hazards_fixture() -> Vec<u8> {
     request(vec![
         exponential_histogram(
@@ -107,6 +110,15 @@ pub fn hazards_fixture() -> Vec<u8> {
             },
         ),
         exponential_histogram(
+            "pos_inf",
+            1,
+            1.0,
+            ExponentialHistogramDataPoint {
+                positive: buckets(1024, &[1]),
+                ..Default::default()
+            },
+        ),
+        exponential_histogram(
             "scale_min",
             3,
             3.0,
@@ -122,6 +134,16 @@ pub fn hazards_fixture() -> Vec<u8> {
             0.0,
             ExponentialHistogramDataPoint {
                 positive: buckets(-1100, &[2]),
+                ..Default::default()
+            },
+        ),
+        exponential_histogram(
+            "straddle",
+            1,
+            0.0,
+            ExponentialHistogramDataPoint {
+                scale: -1,
+                positive: buckets(-538, &[1]),
                 ..Default::default()
             },
         ),
@@ -189,8 +211,10 @@ mod tests {
         let probes = [
             "offset_max",
             "offset_top",
+            "pos_inf",
             "scale_min",
             "underflow",
+            "straddle",
             "too_many",
             "valid",
         ];

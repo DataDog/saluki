@@ -3,7 +3,7 @@
 use ddsketch::DDSketch;
 use otlp_protos::opentelemetry::proto::metrics::v1::ExponentialHistogramDataPoint as OtlpExponentialHistogramDataPoint;
 use saluki_core::data_model::event::Event;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::histogram::HistogramInfo;
 use super::sketch::{convert_ddsketch_into_sketch, exponential_histogram_to_ddsketch};
@@ -18,19 +18,25 @@ impl OtlpMetricsTranslator {
         let mut events = Vec::new();
         for dp in data_points.iter() {
             // One sketch holds every observation of the point, so the limit is on their total. Like the Agent, this
-            // drops the whole point, with its aggregations. A sum of `f64` does not overflow, and is exact at the limit.
-            // https://github.com/DataDog/datadog-agent/blob/6ad3575253faae54649a5373a36a80ab57d1ff1b/pkg/opentelemetry-mapping-go/otlp/metrics/validation.go#L35-L52
+            // drops the whole point, with its aggregations. An `f64` sum does not overflow, and is exact at the limit.
+            // https://github.com/DataDog/datadog-agent/blob/6ad3575/pkg/opentelemetry-mapping-go/otlp/metrics/validation.go#L35-L52
             let observations = [dp.positive.as_ref(), dp.negative.as_ref()]
                 .into_iter()
                 .flatten()
                 .flat_map(|buckets| buckets.bucket_counts.iter())
                 .fold(dp.zero_count as f64, |total, &count| total + count as f64);
             if observations > DDSketch::max_observation_count() as f64 {
-                debug!(
-                    metric_name = base_dims.name,
-                    observations,
-                    "Dropping an exponential histogram point with more observations than a sketch can hold."
-                );
+                // The Agent warns once per metric name for this drop (`warnDroppedDataPoint` in
+                // `otlp/metrics/validation.go`): the whole point disappears, with its aggregations, not only its
+                // sketch.
+                if self.exphist_observation_limit_warnings.insert(base_dims.name.clone()) {
+                    warn!(
+                        metric_name = base_dims.name,
+                        observations,
+                        "Dropping exponential histogram points with more observations than a sketch can hold, with \
+                         their aggregation metrics. This warning is emitted once per metric."
+                    );
+                }
                 self.translator_metrics.dropped_histogram_conversion().increment(1);
                 continue;
             }
@@ -445,9 +451,9 @@ mod tests {
     }
 
     // Like the Agent's, the translator does not check the minimum of an exponential histogram point for a non-finite
-    // value before it emits the minimum as the gauge `.min`. The encoder drops the non-finite gauge, so it does not reach the wire. This test pins the parity with the Agent. A
-    // translator-side fix is expected to change these assertions.
-    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L285-L298
+    // value before it emits the minimum as the gauge `.min`. The encoder drops the non-finite gauge, so it does not
+    // reach the wire. This test pins the parity with the Agent. A fix in the translator changes these assertions.
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L285-L298
     #[test]
     fn delta_exponential_histogram_emits_a_nan_minimum_next_to_finite_count_sum_and_maximum() {
         let metrics = Metrics::for_tests();
