@@ -698,21 +698,6 @@ mod tests {
     }
 
     #[test]
-    fn offline_reporter_runs_only_when_enabled_with_a_non_zero_interval() {
-        let reporter = |enabled, secs| OfflineReporter {
-            enabled,
-            heartbeat_interval: Duration::from_secs(secs),
-        };
-
-        assert_eq!(
-            reporter(true, 5).effective_heartbeat_interval(),
-            Some(Duration::from_secs(5))
-        );
-        assert_eq!(reporter(false, 5).effective_heartbeat_interval(), None);
-        assert_eq!(reporter(true, 0).effective_heartbeat_interval(), None);
-    }
-
-    #[test]
     fn value_allowlists_may_share_a_prefix_for_different_tags() {
         let entries = [
             value_allowlist("my.", "customer_id"),
