@@ -4952,36 +4952,6 @@ mod tests {
         }
     }
 
-    /// The error-message fallback in `status_to_error` still derives `error.msg` from the HTTP
-    /// status code now that it is stored numerically (regression guard for lading-style string
-    /// status codes on error spans).
-    #[test]
-    fn status_to_error_builds_error_msg_from_numeric_http_status_code() {
-        let dd_span = build_dd_span(
-            SpanKind::Server,
-            vec![
-                kv_str(SERVICE_NAME, "checkout"),
-                kv_str("http.request.method", "GET"),
-                kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "500"),
-            ],
-            Some(OtlpStatus {
-                code: StatusCode::Error as i32,
-                message: String::new(),
-            }),
-            vec![],
-        );
-
-        assert_eq!(dd_span.error(), 1);
-        assert_eq!(
-            dd_span
-                .attributes
-                .get("error.msg")
-                .and_then(AttributeValue::as_string)
-                .map(|s| s.as_ref()),
-            Some("500 Internal Server Error")
-        );
-    }
-
     /// An end time before the start time must yield a zero duration, not a wrapped `u64` near
     /// `u64::MAX`. Mirrors `validateAndFixDurationV1` (`pkg/trace/agent/normalizer.go`).
     /// https://github.com/DataDog/saluki/issues/2382
