@@ -1046,13 +1046,12 @@ metrics:
 `compare` leaves the pair out of the value comparison only while the baseline holds 15 and the comparison holds 16.
 Copy each value from the failure, which shows `count(15)` and `count(16)`. Set both `baseline` and `comparison`, as
 numbers that differ. A value is read as the type of the series, and a rate at its own interval, as `series` reads it in
-[What each side must hold](#what-each-side-must-hold). The value of a sketch is its count, `cnt=` in the failure. The
-values must be exactly equal. If either value changes, the entry goes stale, and `compare` reports the pair with its
+[What each side must hold](#what-each-side-must-hold). The values must be exactly equal. If either value changes, the entry goes stale, and `compare` reports the pair with its
 new values. Update the values if the new difference is still the gap, or remove the entry when the gap is fixed. The
 entry pins both values, so the case doesn't need `intake_has_metric` to check the pair that it covers.
 
-An entry can't cover a rate whose interval differs between the intakes, or a sketch whose count is the same on both
-intakes.
+An entry can't cover a rate whose interval differs between the intakes, or a sketch that both intakes hold. A sketch
+holds more than its count, and a pin on the count would hide a change in its bins, sum, minimum or maximum.
 
 ### When only one intake receives a series
 
@@ -1070,7 +1069,7 @@ must hold no series with the same name and tags, of any type. Pin the value on t
 
 A series that only the baseline holds takes `difference: {missing: {baseline: 2}}`. The failure lists each series on
 one side only with its type and value, such as `extra.series (type: count, value: 2)`, or with its count for a sketch,
-such as `exp (type: sketch, count: 4)`. If the value changes, the entry goes stale, and `compare` reports the series.
+such as `exp (type: sketch, count: 4)`. The pin of a sketch that only one intake holds is its count. If the value changes, the entry goes stale, and `compare` reports the series.
 If both intakes hold the series, the entry goes stale, and `compare` compares the values of the pair. A series with
 the same name and tags but another type on the other intake isn't on one side only.
 

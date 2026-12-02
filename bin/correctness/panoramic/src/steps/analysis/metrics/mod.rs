@@ -100,14 +100,16 @@ pub struct MetricsKnownDifference {
 /// How a series differs between the sides.
 ///
 /// A value is a number: the value of a count or a gauge, the value of a rate at its own interval, or the count of a
-/// sketch. An entry pins the value on each side that holds the series, so the entry goes stale once a value changes.
+/// sketch that only one side holds. An entry pins the value on each side that holds the series, so the entry goes stale
+/// once a value changes.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SeriesDifference {
     /// Each side holds the series with exactly one type, and the types differ.
     Type,
 
-    /// Both sides hold the series with the same type, and the values differ.
+    /// Both sides hold the series with the same type, and the values differ. A sketch is never covered, because its
+    /// count does not describe its bins, sum, minimum and maximum.
     Value { baseline: f64, comparison: f64 },
 
     /// Only the baseline holds the series: the comparison holds no series of its name and tags, of any type.
@@ -391,8 +393,8 @@ fn known_one_sided_series(
 /// Removes from both sides each series whose value differs between them, when a known difference covers it.
 ///
 /// A series has a value difference when both sides hold its context with the same type, and the values differ. A rate
-/// whose interval differs, or a sketch whose count is the same on both sides, has no value difference that an entry can
-/// cover.
+/// whose interval differs, or a sketch, has no value difference that an entry can cover. A sketch is more than its
+/// count, so pinning the count would hide a change in its bins, sum, minimum or maximum.
 fn remove_known_value_differences(
     baseline_metrics: &mut NormalizedMetrics, comparison_metrics: &mut NormalizedMetrics, coverage: &mut Coverage<'_>,
 ) {
@@ -413,12 +415,10 @@ fn remove_known_value_differences(
         if baseline_value == comparison_value {
             continue;
         }
-        if let (MetricValue::Rate { interval: a, .. }, MetricValue::Rate { interval: b, .. }) =
-            (baseline_value, comparison_value)
-        {
-            if a != b {
-                continue;
-            }
+        match (baseline_value, comparison_value) {
+            (MetricValue::Rate { interval: a, .. }, MetricValue::Rate { interval: b, .. }) if a != b => continue,
+            (MetricValue::Sketch { .. }, _) | (_, MetricValue::Sketch { .. }) => continue,
+            _ => {}
         }
         let difference = SeriesDifference::Value {
             baseline: pinned_value(baseline_value),
@@ -1087,6 +1087,31 @@ mod tests {
         );
         assert!(
             !details.iter().any(|line| line.contains("sketch.series")),
+            "{:?}",
+            details
+        );
+    }
+
+    #[test]
+    fn a_value_difference_does_not_cover_a_sketch_that_both_sides_hold() {
+        let sketch = |count: u64, max: f64| {
+            json!({"mtype": "Sketch", "sketch": {
+                "bins": [{"k": 3, "n": count}], "count": count, "min": 1.0, "max": max, "sum": 3.0, "avg": 1.5,
+            }})
+        };
+        let options = "{min_series: 1, known_differences: [{gap: gap/sketch, issue: 5, names: [sketch.series], \
+            difference: {value: {baseline: 2, comparison: 3}}, reason: r}]}";
+
+        let (error, details) = analyze(
+            pointed(&[("sketch.series", &[], sketch(2, 2.0))]),
+            pointed(&[("sketch.series", &[], sketch(3, 2.0))]),
+            options,
+        )
+        .unwrap_err();
+
+        assert!(error.ends_with("\n1 known difference(s) no longer occur."), "{}", error);
+        assert!(
+            details.iter().any(|line| line.contains("sketch.series")),
             "{:?}",
             details
         );
