@@ -7,7 +7,9 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use base64::{engine::general_purpose, Engine as _};
-use datadog_agent_apm::semantics::{lookup_int64, lookup_string, Accessor, Concept, Registry};
+use datadog_agent_apm::semantics::{
+    lookup_int64, lookup_string, lookup_value, Accessor, Concept, LookupValue, Registry,
+};
 use opentelemetry_semantic_conventions::resource::{
     CONTAINER_ID, DEPLOYMENT_ENVIRONMENT_NAME, K8S_POD_UID, SERVICE_NAME, SERVICE_VERSION,
 };
@@ -253,19 +255,31 @@ fn normalize_peer_service_tag(
     );
 }
 
+/// Decimal text of the 17 valid gRPC status codes, indexed by code.
+const GRPC_STATUS_CODE_TEXT: [&str; 17] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+];
+
 /// Returns the gRPC status code of a span, written unchanged as a string.
 ///
 /// An integer attribute becomes its decimal text. A string attribute keeps its spelling, such as `"14"` or
 /// `"DeadlineExceeded"`. OTel semantic conventions v1.39+ use `rpc.response.status_code` instead of
 /// `rpc.grpc.status_code`; the registry entries for the concept already consult that key when `rpc.system.name` or
 /// `rpc.system` identifies the span as gRPC.
+///
+/// Strings are interned from the attribute and valid integer codes use static text, so neither allocates. Any other
+/// value is stringified.
 fn grpc_status_code_tag(
     registry: &Registry, span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
 ) -> Option<MetaString> {
     let combined = OtelSpanAccessor::new(span_attributes, resource_attributes);
-    lookup_string(registry, &combined, Concept::RpcGrpcStatusCode)
-        .filter(|s| !s.is_empty())
-        .map(|code| MetaString::from_interner(code.as_str(), interner))
+    match lookup_value(registry, &combined, Concept::RpcGrpcStatusCode)? {
+        LookupValue::Str(code) => Some(MetaString::from_interner(code, interner)),
+        LookupValue::Int(code @ 0..=16) => Some(MetaString::from_static(GRPC_STATUS_CODE_TEXT[code as usize])),
+        LookupValue::Int(_) | LookupValue::Float(_) => lookup_string(registry, &combined, Concept::RpcGrpcStatusCode)
+            .filter(|s| !s.is_empty())
+            .map(|code| MetaString::from_interner(code.as_str(), interner)),
+    }
 }
 
 // otel_span_to_dd_span converts an OTLP span to DD span and is based on the logic defined in the agent.
@@ -3096,6 +3110,36 @@ mod tests {
                 name: "integer code",
                 span_attrs: vec![kv_int("rpc.grpc.status_code", 14)],
                 expected: Some("14"),
+            },
+            TestCase {
+                name: "lowest integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", 0)],
+                expected: Some("0"),
+            },
+            TestCase {
+                name: "highest in-range integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", 16)],
+                expected: Some("16"),
+            },
+            TestCase {
+                name: "out-of-range integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", 17)],
+                expected: Some("17"),
+            },
+            TestCase {
+                name: "negative integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", -1)],
+                expected: Some("-1"),
+            },
+            TestCase {
+                name: "float-looking string code is unchanged",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "14.0")],
+                expected: Some("14.0"),
+            },
+            TestCase {
+                name: "earlier string tag wins over later integer tag",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "UNAVAILABLE"), kv_int("grpc.code", 14)],
+                expected: Some("UNAVAILABLE"),
             },
             TestCase {
                 name: "decimal string code",
