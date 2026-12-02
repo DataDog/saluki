@@ -19,7 +19,9 @@ check-release-agent-version:
 # We deliberately take a union of all relevant jobs for a given platform -- different architectures, FIPS vs non-FIPS, etc --
 # as we don't want to allow partially publishing release artifacts for a given platform: it should be all or nothing.
 #
-# `check-release-agent-version` only exists in tag pipelines, hence `optional`.
+# `check-release-agent-version` only exists in tag pipelines, hence `optional`. Jobs that extend
+# `.macos-skip-on-development-push` don't exist in development push pipelines, so they are `optional`
+# too. Tag pipelines always run them, so a tag still gates on them.
 .release-gating-linux:
   needs:
     - job: check-release-agent-version
@@ -45,12 +47,15 @@ check-release-agent-version:
     - job: build-release-tarball-darwin-arm64
       artifacts: true
     - unit-tests-macos-amd64
-    - unit-tests-miri-macos-amd64
+    - job: unit-tests-miri-macos-amd64
+      optional: true
     - unit-tests-macos-arm64
-    - unit-tests-miri-macos-arm64
+    - job: unit-tests-miri-macos-arm64
+      optional: true
     - check-deny
     - check-licenses
-    - test-integration-macos-amd64
+    - job: test-integration-macos-amd64
+      optional: true
     - test-integration-macos-arm64
     - run-correctness-tests
 

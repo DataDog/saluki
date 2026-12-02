@@ -724,17 +724,14 @@ impl TraceEndpointEncoder {
             // The tracer's own payload attributes come first. The receiver-resolved metadata is written last, as
             // the trace-agent sets it: a resolved value replaces a same-named attribute
             // rather than duplicating it, and an unresolved one leaves the tracer's attribute in place.
+            let receiver = trace.payload.receiver();
             let resolved = [
                 (CONTAINER_TAGS_META_KEY, container_tags),
-                (TAG_PROCESS_TAGS, non_empty(&trace.payload.receiver().process_tags)),
-                (
-                    TAG_SDK_OTLP_EXPORT,
-                    non_empty(&trace.payload.receiver().sdk_otlp_export),
-                ),
+                (TAG_PROCESS_TAGS, non_empty(&receiver.process_tags)),
+                (TAG_SDK_OTLP_EXPORT, non_empty(&receiver.sdk_otlp_export)),
             ];
-            {
-                let mut attrs = tp.attributes();
-                for (k, v) in &trace.payload.receiver().payload_attributes {
+            tp.attributes(|attrs| {
+                for (k, v) in &receiver.payload_attributes {
                     if resolved
                         .iter()
                         .any(|(key, value)| value.is_some() && *key == k.as_ref())
@@ -746,16 +743,17 @@ impl TraceEndpointEncoder {
                         encode_etp_attribute_value(av, v, &mut self.string_table)
                     })?;
                 }
-            }
-            for (key, value) in resolved {
-                if let Some(value) = value {
-                    let k_ref = self.string_table.intern(key);
-                    let v_ref = self.string_table.intern(value);
-                    tp.attributes().write_entry(k_ref, |av: &mut _| {
-                        av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
-                    })?;
+                for (key, value) in resolved {
+                    if let Some(value) = value {
+                        let k_ref = self.string_table.intern(key);
+                        let v_ref = self.string_table.intern(value);
+                        attrs.write_entry(k_ref, |av: &mut _| {
+                            av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
+                        })?;
+                    }
                 }
-            }
+                Ok(())
+            })?;
 
             // Single TraceChunk containing all spans.
             tp.add_chunks(|chunk| {
@@ -766,7 +764,7 @@ impl TraceEndpointEncoder {
                 }
 
                 // Write 128-bit trace ID.
-                chunk.trace_id(&trace_id_bytes)?;
+                chunk.trace_id(trace_id_bytes)?;
 
                 // Sampling mechanism (only write when non-zero).
                 if trace.sampling_mechanism != 0 {
@@ -794,15 +792,15 @@ impl TraceEndpointEncoder {
                             .error(span.error() != 0)?;
 
                         // Unified attribute map (replaces separate meta/metrics/meta_struct).
-                        {
-                            let mut attrs = s.attributes();
+                        s.attributes(|attrs| {
                             for (k, v) in &span.attributes {
                                 let k_ref = self.string_table.intern(k);
                                 attrs.write_entry(k_ref, |av: &mut _| {
                                     encode_etp_attribute_value(av, v, &mut self.string_table)
                                 })?;
                             }
-                        }
+                            Ok(())
+                        })?;
 
                         s.type_ref(type_ref)?;
 
@@ -816,7 +814,7 @@ impl TraceEndpointEncoder {
                             s.component_ref(cr)?;
                         }
                         if span.kind != 0 {
-                            s.kind(SpanKind::from(span.kind as i32))?;
+                            s.kind(SpanKind::try_from(span.kind as i32).unwrap_or(SpanKind::SPAN_KIND_UNSPECIFIED))?;
                         }
 
                         // Span links.
@@ -827,16 +825,16 @@ impl TraceEndpointEncoder {
                             let tracestate_ref = self.string_table.intern(link.tracestate());
 
                             s.add_links(|sl| {
-                                sl.trace_id(&link_trace_id_bytes)?.span_id(link.span_id())?;
-                                {
-                                    let mut lattrs = sl.attributes();
+                                sl.trace_id(link_trace_id_bytes)?.span_id(link.span_id())?;
+                                sl.attributes(|lattrs| {
                                     for (k, v) in link.attributes() {
                                         let k_ref = self.string_table.intern(k);
                                         lattrs.write_entry(k_ref, |av: &mut _| {
                                             encode_etp_attribute_value(av, v, &mut self.string_table)
                                         })?;
                                     }
-                                }
+                                    Ok(())
+                                })?;
                                 sl.tracestate_ref(tracestate_ref)?.flags(link.flags())?;
                                 Ok(())
                             })?;
@@ -847,15 +845,15 @@ impl TraceEndpointEncoder {
                             let name_ref = self.string_table.intern(event.name());
                             s.add_events(|se| {
                                 se.time(event.time_unix_nano())?.name_ref(name_ref)?;
-                                {
-                                    let mut eattrs = se.attributes();
+                                se.attributes(|eattrs| {
                                     for (k, v) in event.attributes() {
                                         let k_ref = self.string_table.intern(k);
                                         eattrs.write_entry(k_ref, |av: &mut _| {
                                             encode_etp_attribute_value(av, v, &mut self.string_table)
                                         })?;
                                     }
-                                }
+                                    Ok(())
+                                })?;
                                 Ok(())
                             })?;
                         }
@@ -867,17 +865,16 @@ impl TraceEndpointEncoder {
                 // Chunk attributes: the tracer's own, then decision maker, ETS tag, OTLP sampling rate. An OTLP
                 // trace's attributes describe its resource, not its chunk, so they aren't written here. The
                 // encoder's own keys replace a same-named tracer attribute, as in the trace-agent.
-                {
-                    let ets_error = self.error_tracking_standalone
-                        && trace.spans().iter().any(|span| {
-                            span.error() != 0
-                                || span
-                                    .attributes
-                                    .get("_dd.span_events.has_exception")
-                                    .and_then(AttributeValue::as_string)
-                                    .is_some_and(|v| v == "true")
-                        });
-                    let mut cattrs = chunk.attributes();
+                let ets_error = self.error_tracking_standalone
+                    && trace.spans().iter().any(|span| {
+                        span.error() != 0
+                            || span
+                                .attributes
+                                .get("_dd.span_events.has_exception")
+                                .and_then(AttributeValue::as_string)
+                                .is_some_and(|v| v == "true")
+                    });
+                chunk.attributes(|cattrs| {
                     if !is_otlp {
                         for (k, v) in trace.attributes.iter() {
                             let overwritten = (decision_maker.is_some() && k == TAG_DECISION_MAKER)
@@ -912,7 +909,9 @@ impl TraceEndpointEncoder {
                             av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
                         })?;
                     }
-                }
+
+                    Ok(())
+                })?;
 
                 if dropped_trace {
                     chunk.dropped_trace(true)?;

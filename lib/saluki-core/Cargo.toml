@@ -22,6 +22,7 @@ bytesize = { workspace = true }
 crossbeam-queue = { workspace = true }
 ddsketch = { workspace = true }
 futures = { workspace = true }
+hashbrown = { workspace = true }
 http = { workspace = true }
 indexmap = { workspace = true, features = ["std"] }
 libdd-trace-model = { workspace = true }
@@ -67,7 +68,7 @@ saluki-metrics = { workspace = true, features = ["test"] }
 tokio-test = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true, features = ["ansi", "fmt"] }
+tracing-subscriber = { workspace = true, features = ["ansi", "fmt", "registry"] }
 
 [[bench]]
 name = "tagset"
