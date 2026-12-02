@@ -24,7 +24,7 @@ use crate::common::{boolean, double, int, kv, string};
 /// The task ARN of an ECS Fargate resource.
 const TASK_ARN: &str = "arn:aws:ecs:us-east-1:123456789012:task/test-cluster/test-task-id";
 
-/// The resource attributes with the given string values.
+/// Attributes with the given string values.
 fn strings(pairs: &[(&str, &str)]) -> Vec<KeyValue> {
     pairs.iter().map(|(key, value)| kv(key, string(value))).collect()
 }
