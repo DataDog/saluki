@@ -1,0 +1,23 @@
+# OTLP correctness test configuration for Agent Data Plane and the Core Agent.
+# Using a fixed hostname is both required to avoid errors, and also ensures consistent tags.
+hostname: "correctness-testing"
+
+# Dummy API key.
+api_key: dummy-api-key-correctness-testing
+
+# We have to specifically configure the health port to use.
+health_port: 5555
+
+otlp_config:
+  metrics:
+    histograms:
+      # A sketch of an explicit histogram would add nothing to the case, and the Agent needs the aggregation metrics
+      # when it sends no buckets.
+      mode: nobuckets
+      send_aggregation_metrics: true
+
+# Send series with the V2 metrics encoding. The intake is not a Datadog URL, so the default `datadog_only` also sends
+# series with V2. The case sets V2 explicitly so that it does not depend on that default.
+use_v3_api:
+  series:
+    enabled: "false"
