@@ -24,21 +24,133 @@ use std::{
 use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 
-/// The number of ID and hash bits that select a shard.
+/// The primary design inputs that determine [`SymbolTable`]'s bit layout and sizing.
 ///
-/// Four bits give 16 shards. This spreads lock contention and leaves 28 bits of each ID for the chunk-local address.
-const SHARD_BITS: u32 = 4;
+/// [`TableLayout::derive`] computes every bit width, mask, capacity bound, and filter dimension from these inputs,
+/// [`Record`], and the 32-bit public ID width at compile time.
+struct TableParams {
+    /// Number of independent lock and storage partitions. Must be a power of two.
+    shards: usize,
 
-/// The number of shards in each table.
-const SHARD_COUNT: usize = 1 << SHARD_BITS;
+    /// Size of one lazily allocated record chunk, in bytes. Must be a power-of-two multiple of `RECORD_ALIGN`.
+    chunk_bytes: usize,
 
-/// Rotates the hash left by 28 bits, moving shard-selection bits 60 to 63 into bits 24 to 27.
+    /// Maximum length of an admitted string, in bytes.
+    max_symbol_bytes: usize,
+
+    /// Per-thread memory budget for the two-hit admission witness table, in bytes.
+    witness_bytes_per_thread: usize,
+
+    /// Per-shard inline memory budget for the `resident` bloom filter, in bytes.
+    filter_bytes_per_shard: usize,
+
+    /// Minimum removals between two rebuilds of a shard's `resident` filter.
+    min_filter_refresh_removals: usize,
+}
+
+/// The chosen parameters for [`SymbolTable`].
 ///
-/// The rotation keeps the bucket-index bits and top seven control-tag bits free of constant shard bits below 2^24
-/// buckets.
-#[inline]
-fn table_hash(hash: u64) -> u64 {
-    hash.rotate_left(28)
+/// Sixteen shards spread write-lock contention while keeping the inline bloom filter budget to 8 KiB total. A 16 KiB
+/// chunk keeps cold-start memory low while leaving 16 chunk-index bits (1 GiB per shard, 16 GiB total) inside a
+/// 32-bit ID.
+const PARAMS: TableParams = TableParams {
+    shards: 16,
+    chunk_bytes: 16 * 1024,
+    max_symbol_bytes: 256,
+    witness_bytes_per_thread: 64 * 1024,
+    filter_bytes_per_shard: 512,
+    min_filter_refresh_removals: 64,
+};
+
+/// Compile-time layout derived from [`PARAMS`], [`Record`], and the 32-bit public ID width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TableLayout {
+    shard_bits: u32,
+    shard_count: usize,
+    chunk_unit_bits: u32,
+    chunk_units: usize,
+    chunk_bytes: usize,
+    chunk_index_bits: u32,
+    max_shard_bytes: usize,
+    max_table_units: u64,
+    max_symbol_bytes: usize,
+    witness_count: usize,
+    filter_words: usize,
+    min_filter_refresh_removals: usize,
+    table_hash_rotate: u32,
+}
+
+impl TableLayout {
+    /// Computes all derived layout constants from `params` and checks every layout invariant at compile time.
+    const fn derive(params: TableParams) -> Self {
+        const H2_TAG_BITS: u32 = 7;
+        const MIN_FREE_BUCKET_BITS: u32 = 24;
+
+        const {
+            assert!(RECORD_ALIGN == 4);
+            assert!(HEADER_BYTES == 8);
+            // Keep the allocator types compact; `BumpCursor` adds no space over a `usize` bump offset on 64-bit
+            // targets.
+            assert!(mem::size_of::<Addr>() == 4);
+            assert!(mem::size_of::<FreeSpan>() == 6);
+            assert!(mem::size_of::<BumpCursor>() == 8);
+        }
+
+        assert!(params.shards.is_power_of_two());
+        let shard_bits = params.shards.trailing_zeros();
+        assert!(shard_bits < u32::BITS);
+
+        assert!(params.chunk_bytes.is_multiple_of(RECORD_ALIGN));
+        let chunk_units = params.chunk_bytes / RECORD_ALIGN;
+        assert!(chunk_units.is_power_of_two());
+        assert!(chunk_units <= u16::MAX as usize);
+        let chunk_unit_bits = chunk_units.trailing_zeros();
+
+        let local_bits = u32::BITS - shard_bits;
+        assert!(chunk_unit_bits < local_bits);
+        let chunk_index_bits = local_bits - chunk_unit_bits;
+        assert!(chunk_index_bits <= u16::BITS);
+
+        let max_chunks_per_shard = 1usize << chunk_index_bits;
+        let max_shard_bytes = max_chunks_per_shard * params.chunk_bytes;
+        let max_table_units = ((max_shard_bytes / RECORD_ALIGN) as u64) * (params.shards as u64);
+
+        let max_record_bytes = (HEADER_BYTES + params.max_symbol_bytes).next_multiple_of(RECORD_ALIGN);
+        assert!(max_record_bytes <= params.chunk_bytes);
+
+        let witness_slot_bytes = mem::size_of::<Witness>();
+        assert!(params.witness_bytes_per_thread.is_multiple_of(witness_slot_bytes));
+        let witness_count = params.witness_bytes_per_thread / witness_slot_bytes;
+        assert!(witness_count.is_power_of_two());
+        assert!(witness_count.trailing_zeros() <= u64::BITS - shard_bits);
+
+        let filter_word_bytes = mem::size_of::<AtomicU64>();
+        assert!(params.filter_bytes_per_shard.is_multiple_of(filter_word_bytes));
+        let filter_words = params.filter_bytes_per_shard / filter_word_bytes;
+        assert!(filter_words.is_power_of_two());
+        assert!(32 + filter_words.trailing_zeros() <= u64::BITS - shard_bits);
+        assert!(params.min_filter_refresh_removals > 0);
+
+        // Rotate shard bits into `[MIN_FREE_BUCKET_BITS .. MIN_FREE_BUCKET_BITS + shard_bits)` so both low
+        // bucket-index bits and the top seven control-tag bits stay free of constant shard bits.
+        let table_hash_rotate = MIN_FREE_BUCKET_BITS + shard_bits;
+        assert!(table_hash_rotate <= u64::BITS - H2_TAG_BITS);
+        Self {
+            shard_bits,
+            shard_count: params.shards,
+            chunk_unit_bits,
+            chunk_units,
+            chunk_bytes: params.chunk_bytes,
+            chunk_index_bits,
+            max_shard_bytes,
+            max_table_units,
+            max_symbol_bytes: params.max_symbol_bytes,
+            witness_count,
+            filter_words,
+            min_filter_refresh_removals: params.min_filter_refresh_removals,
+            table_hash_rotate,
+        }
+    }
 }
 
 /// The alignment of every record, in bytes.
@@ -51,65 +163,55 @@ const RECORD_ALIGN: usize = mem::align_of::<Record>();
 /// This is 8: a 4-byte reference count and a 4-byte length.
 const HEADER_BYTES: usize = mem::size_of::<Record>();
 
-/// The number of address bits that hold a record's 4-byte unit offset inside its chunk.
-///
-/// Twelve bits address 4,096 units of 4 bytes, which is one 16 KiB chunk.
-const CHUNK_UNIT_BITS: u32 = 12;
+/// The compile-time layout derived from [`PARAMS`].
+const LAYOUT: TableLayout = TableLayout::derive(PARAMS);
 
-/// The number of 4-byte units in one full chunk.
-const CHUNK_UNITS: usize = 1 << CHUNK_UNIT_BITS;
+/// The number of ID and hash bits that select a shard (4 bits for 16 shards).
+const SHARD_BITS: u32 = LAYOUT.shard_bits;
+
+/// The number of shards in each table (16).
+const SHARD_COUNT: usize = LAYOUT.shard_count;
+
+/// The number of address bits for a record's 4-byte unit offset inside its chunk (12 bits).
+const CHUNK_UNIT_BITS: u32 = LAYOUT.chunk_unit_bits;
+
+/// The number of 4-byte units in one full chunk (4,096).
+const CHUNK_UNITS: usize = LAYOUT.chunk_units;
 
 /// The number of usable record bytes in one full chunk (16 KiB).
 ///
 /// A shard allocates each chunk on first use. A chunk never exceeds the shard capacity.
-const CHUNK_BYTES: usize = CHUNK_UNITS * RECORD_ALIGN;
+const CHUNK_BYTES: usize = LAYOUT.chunk_bytes;
 
-/// The number of address bits that select a chunk within one shard.
-///
-/// Sixteen bits address up to 65,536 chunks of 16 KiB, or 1 GiB per shard.
-const CHUNK_INDEX_BITS: u32 = 32 - SHARD_BITS - CHUNK_UNIT_BITS;
+/// The number of address bits that select a chunk within one shard (16 bits).
+const CHUNK_INDEX_BITS: u32 = LAYOUT.chunk_index_bits;
 
-/// The maximum record capacity of one shard, in bytes (1 GiB).
-///
-/// The table clamps its total capacity to 16 shards of 1 GiB, or 16 GiB.
-const MAX_SHARD_BYTES: usize = (1usize << CHUNK_INDEX_BITS) * CHUNK_BYTES;
+/// The maximum total capacity across all shards, in 4-byte units (16 GiB).
+const MAX_TABLE_UNITS: u64 = LAYOUT.max_table_units;
 
-// Compile-time checks for bit-packed ID layout, filter masks, and allocator type sizes.
-// `BumpCursor` is 8 bytes so it adds no space over a `usize` bump offset on 64-bit targets.
-const _: () = {
-    assert!(RECORD_ALIGN == 4);
-    assert!(HEADER_BYTES == 8);
-    assert!(CHUNK_UNITS <= u16::MAX as usize);
-    assert!(CHUNK_INDEX_BITS <= u16::BITS);
-    assert!(MAX_SHARD_BYTES / CHUNK_BYTES <= 1 << CHUNK_INDEX_BITS);
-    assert!(WITNESS_COUNT.is_power_of_two());
-    assert!(FILTER_WORDS == 1 << 6);
-    assert!(mem::size_of::<Addr>() == 4);
-    assert!(mem::size_of::<FreeSpan>() == 6);
-    assert!(mem::size_of::<BumpCursor>() == 8);
-};
+/// The number of witness slots in each thread (8,192 slots, 64 KiB per interning thread).
+const WITNESS_COUNT: usize = LAYOUT.witness_count;
 
-/// The number of witness slots in each thread.
-///
-/// Each slot stores one 64-bit fingerprint combining the string's per-table hash and the table ID. With 8-byte slots,
-/// the array of 8,192 slots uses 65,536 bytes (64 KiB) in each thread that interns.
-const WITNESS_COUNT: usize = 8192;
+/// The maximum length of a string that the table admits, in bytes (256).
+const MAX_SYMBOL_BYTES: usize = LAYOUT.max_symbol_bytes;
 
-/// The maximum length of a string that the table admits, in bytes.
-///
-/// `try_intern` returns `None` for longer strings so large values stay outside shared dictionary chunks.
-const MAX_SYMBOL_BYTES: usize = 256;
+/// The number of 64-bit words in the `resident` filter of each shard (64 words, 512 bytes).
+const FILTER_WORDS: usize = LAYOUT.filter_words;
 
-/// The number of 64-bit words in the `resident` filter of each shard.
-///
-/// 64 words use 512 bytes in each shard, and 8 KiB across the 16 shards.
-const FILTER_WORDS: usize = 64;
-
-/// The minimum number of removals between two rebuilds of a shard's `resident` filter.
+/// The minimum number of removals between two rebuilds of a shard's `resident` filter (64).
 ///
 /// A shard rebuilds its filter after the larger of half its live entries and 64 removals. This amortizes rebuild cost
 /// when a shard holds few entries.
-const MIN_FILTER_REFRESH_REMOVALS: usize = 64;
+const MIN_FILTER_REFRESH_REMOVALS: usize = LAYOUT.min_filter_refresh_removals;
+
+/// Rotates the hash left by `LAYOUT.table_hash_rotate` bits, moving shard bits into unused middle bits.
+///
+/// The rotation keeps the bucket-index bits and top seven control-tag bits free of constant shard bits below 2^24
+/// buckets.
+#[inline]
+fn table_hash(hash: u64) -> u64 {
+    hash.rotate_left(LAYOUT.table_hash_rotate)
+}
 
 /// The source of unique table IDs for witness slots.
 ///
@@ -345,6 +447,25 @@ impl FreeSpans {
         }
         Some(Addr::new(found.chunk, found.unit))
     }
+
+    /// Removes and returns the free span in `chunk` that ends at `end_unit` if it holds at least `min_units`.
+    fn take_ending_at(&mut self, chunk: u16, end_unit: u16, min_units: u16) -> Option<FreeSpan> {
+        debug_assert!(min_units > 0);
+        // Disjoint nonzero spans ending at `end_unit` start strictly before `end_unit`, so any match is the immediate
+        // predecessor of `(chunk, end_unit, 0)`.
+        let probe = FreeSpan {
+            chunk,
+            unit: end_unit,
+            units: 0,
+        };
+        let &prev = self.spans.range(..probe).next_back()?;
+        if prev.chunk == chunk && prev.unit + prev.units == end_unit && prev.units >= min_units {
+            self.spans.remove(&prev);
+            Some(prev)
+        } else {
+            None
+        }
+    }
 }
 
 /// The state of bump allocation within a shard.
@@ -415,9 +536,9 @@ struct ShardState {
 impl Shard {
     /// Creates an empty shard with `capacity` record bytes and no allocated chunks.
     fn new(capacity: usize) -> Self {
-        debug_assert_eq!(capacity % RECORD_ALIGN, 0);
+        debug_assert!(capacity.is_multiple_of(RECORD_ALIGN));
+        debug_assert!(capacity <= LAYOUT.max_shard_bytes);
         let chunk_count = capacity.div_ceil(CHUNK_BYTES);
-        debug_assert!(chunk_count <= 1 << CHUNK_INDEX_BITS);
         let bump = if chunk_count == 0 {
             BumpCursor::Exhausted
         } else {
@@ -505,10 +626,11 @@ impl Shard {
     /// First, this method searches `state.free` for a span large enough and returns any excess to `state.free`.
     /// Otherwise, it bump-allocates from `state.bump`.
     ///
-    /// A record never crosses a chunk boundary. If the active chunk's tail is too small and the next chunk can hold
-    /// `units`, the tail moves to `state.free`. Allocation then starts at the next chunk. If the next chunk is missing
-    /// or too small, this method returns `None` and leaves the cursor unchanged. Smaller future strings can still use
-    /// the remaining space.
+    /// A record never crosses a chunk boundary. When the active tail is too small, this method first checks for a free
+    /// span immediately before the active tail that combines with it to hold `units`. If none exists and the next
+    /// chunk can hold `units`, the tail moves to `state.free` and allocation starts at the next chunk. If the next
+    /// chunk is missing or too small, this method returns `None` and leaves the cursor unchanged. Smaller future
+    /// strings can still use the remaining space.
     ///
     /// The caller must hold the shard write lock, which `state` proves.
     fn reserve(&self, state: &mut ShardState, units: u16) -> Option<Addr> {
@@ -523,6 +645,11 @@ impl Shard {
                 if units <= remaining {
                     state.bump = self.advance_bump(chunk, unit + units);
                     return Some(Addr::new(chunk as u16, unit));
+                }
+                // Reuse a released span immediately before the active tail when they fit `units` together.
+                if let Some(prev) = state.free.take_ending_at(chunk as u16, unit, units - remaining) {
+                    state.bump = self.advance_bump(chunk, prev.unit + units);
+                    return Some(Addr::new(chunk as u16, prev.unit));
                 }
                 // Check first. Spilling and then failing would place the tail in `state.free` while `Active` still
                 // points at it.
@@ -545,7 +672,7 @@ impl Shard {
     ///
     /// Hash bits 32 to 37 select the word. Hash bits 0 to 5 and 16 to 21 select one or two bits in that word.
     fn filter_location(hash: u64) -> (usize, u64) {
-        let index = (hash >> 32) as usize % FILTER_WORDS;
+        let index = ((hash >> 32) as usize) & (FILTER_WORDS - 1);
         let bits = (1 << (hash & 63)) | (1 << ((hash >> 16) & 63));
         (index, bits)
     }
@@ -691,8 +818,7 @@ impl SymbolTable {
     /// shard stores its 512-byte `resident` filter inline. The table allocates record chunks on demand. Index and
     /// filter storage do not count toward `capacity`.
     pub fn new(capacity: usize) -> Self {
-        let max_units = ((MAX_SHARD_BYTES / RECORD_ALIGN) as u64) * (SHARD_COUNT as u64);
-        let units = ((capacity / RECORD_ALIGN) as u64).min(max_units) as usize;
+        let units = ((capacity / RECORD_ALIGN) as u64).min(MAX_TABLE_UNITS) as usize;
         Self {
             table_id: NEXT_TABLE.fetch_add(1, Ordering::Relaxed),
             hasher: RandomState::default(),
@@ -1268,6 +1394,59 @@ mod tests {
         let merged_sym = table.try_intern(&merged).unwrap();
         assert_eq!(merged_sym.id(), expected_id);
         assert_eq!(&*merged_sym, merged);
+    }
+
+    #[test]
+    fn table_layout_derives_consistent_values_from_params() {
+        assert_eq!(LAYOUT.shard_bits, 4);
+        assert_eq!(LAYOUT.chunk_unit_bits, 12);
+        assert_eq!(LAYOUT.chunk_index_bits, 16);
+        assert_eq!(LAYOUT.max_shard_bytes, 1024 * 1024 * 1024);
+        assert_eq!(LAYOUT.max_table_units, (16u64 * 1024 * 1024 * 1024) / 4);
+        assert_eq!(LAYOUT.witness_count, 8192);
+        assert_eq!(LAYOUT.filter_words, 64);
+        assert_eq!(LAYOUT.table_hash_rotate, 28);
+
+        let alt = TableLayout::derive(TableParams {
+            shards: 32,
+            chunk_bytes: 8 * 1024,
+            max_symbol_bytes: 128,
+            witness_bytes_per_thread: 32 * 1024,
+            filter_bytes_per_shard: 1024,
+            min_filter_refresh_removals: 32,
+        });
+        assert_eq!(alt.shard_bits, 5);
+        assert_eq!(alt.chunk_unit_bits, 11);
+        assert_eq!(alt.chunk_index_bits, 16);
+        assert_eq!(alt.max_shard_bytes, 512 * 1024 * 1024);
+        assert_eq!(alt.witness_count, 4096);
+        assert_eq!(alt.filter_words, 128);
+        assert_eq!(alt.table_hash_rotate, 29);
+    }
+
+    #[test]
+    fn reclaimed_space_before_active_tail_coalesces_for_larger_symbol() {
+        // Regression test: dropping a small record in an otherwise empty 128-byte shard splits it into a 12-byte free
+        // span and a 116-byte active tail. A subsequent 112-byte string (120-byte record) must combine both and admit.
+        let table = SymbolTable::new(2048);
+        let small = "a";
+        let target_shard = table.hasher.hash_one(small) >> (64 - SHARD_BITS);
+        assert!(table.try_intern(small).is_none());
+        let live_small = table.try_intern(small).unwrap();
+        drop(live_small);
+        assert!(table.is_empty());
+
+        let large = (0..)
+            .map(|n| format!("l{n:04}:{}", "z".repeat(106)))
+            .find(|s| table.hasher.hash_one(s.as_str()) >> (64 - SHARD_BITS) == target_shard)
+            .unwrap();
+        assert_eq!(large.len(), 112);
+        assert_eq!(Record::allocation_size(large.len()), 120);
+        assert!(table.try_intern(&large).is_none());
+        let live_large = table.try_intern(&large).unwrap();
+        assert_eq!(&*live_large, large);
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.len_bytes(), 120);
     }
 
     #[test]
