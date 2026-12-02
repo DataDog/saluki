@@ -23,6 +23,19 @@ shared fixtures, and assertion density, see [Testing patterns](./testing-pattern
 
 CI: `.gitlab/test.yml`—runs on both Linux (amd64/arm64) and macOS (amd64/arm64).
 
+### Property tests
+
+Property tests are gated behind their own Make target: `make test-property`. We build property tests using the
+`release` profile so that we can run more test cases without a superlinear increase in test time, which requires
+its own Make target.
+
+In both cases, we either include or exclude property tests based on their name, so name them as 
+[Property-based tests](./testing-patterns.md#property-based-tests) describes. We use a helper script
+(`ci/tooling/property-test-targets.sh`) to figure out precisely _which_ packages have property tests to avoid
+building any crates that would be excluded once they're filtered at the point of calling `cargo nextest run ...`.
+
+CI runs `make test-property` on Linux (amd64/arm64).
+
 ### FIPS unit tests
 
 `make test-fips` runs the unit tests of the crates with FIPS-specific behavior in a FIPS build, which links the AWS-LC
