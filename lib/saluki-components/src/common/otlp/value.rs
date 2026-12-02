@@ -34,7 +34,8 @@ pub(crate) fn otlp_value_as_string(value: Option<&OtlpValue>) -> Cow<'_, str> {
             let Some(json) = otlp_value_as_raw(value) else {
                 return Cow::Borrowed("");
             };
-            let mut out = Vec::new();
+            // As `serde_json::to_string` does, start with room for a short value.
+            let mut out = Vec::with_capacity(128);
             write_json_with_go_doubles(&mut out, &json).expect("writing JSON to a vector doesn't fail");
             Cow::Owned(String::from_utf8(out).expect("JSON written from strings is UTF-8"))
         }
@@ -87,45 +88,31 @@ pub(crate) fn otlp_scalar_as_string(value: Option<&OtlpValue>) -> Cow<'_, str> {
         Some(OtlpValue::StringValue(value)) => Cow::Borrowed(value.as_str()),
         Some(OtlpValue::BoolValue(value)) => Cow::Borrowed(if *value { "true" } else { "false" }),
         Some(OtlpValue::IntValue(value)) => Cow::Owned(value.to_string()),
-        Some(OtlpValue::DoubleValue(value)) => Cow::Owned(float64_as_string(*value)),
+        Some(OtlpValue::DoubleValue(value)) => {
+            Cow::Owned(format_double(&mut ryu_js::Buffer::new(), *value).to_string())
+        }
         Some(OtlpValue::BytesValue(value)) => Cow::Owned(general_purpose::STANDARD.encode(value)),
         // Callers flatten arrays and maps, so they never reach this point.
         Some(OtlpValue::ArrayValue(_) | OtlpValue::KvlistValue(_)) | None => Cow::Borrowed(""),
     }
 }
 
-/// Renders a double as `pcommon`'s `float64AsString` does: in the ES6 number format, as [`write_es6_double`]
-/// describes, with `NaN`, `Infinity`, and `-Infinity` spelled out.
-fn float64_as_string(value: f64) -> String {
+/// Formats a double as `pcommon`'s `float64AsString` and Go's `encoding/json` do: as `ryu-js` formats it, in the ES6
+/// number format, except that Go keeps the sign of negative zero.
+fn format_double(buffer: &mut ryu_js::Buffer, value: f64) -> &str {
     if value == 0.0 && value.is_sign_negative() {
         // ES6 writes `-0.0` as `0`.
-        return "-0".to_string();
+        return "-0";
     }
-    ryu_js::Buffer::new().format(value).to_string()
+    buffer.format(value)
 }
 
-/// Writes a finite double as Go's `encoding/json` and `pcommon`'s `float64AsString` do: in the ES6 number format,
-/// which `ryu-js` writes, except that Go keeps the sign of negative zero.
-///
-/// The format has the shortest digits that read back as the same value. Magnitudes from 1e-6 up to 1e21 are in decimal,
-/// and other magnitudes in exponent form with a sign, as in `1e+21` and `1e-7`. Whole numbers have no fraction, as in
-/// `3`.
-fn write_es6_double<W: ?Sized + io::Write>(writer: &mut W, value: f64) -> io::Result<()> {
-    if value == 0.0 && value.is_sign_negative() {
-        // ES6 writes `-0.0` as `0`.
-        return writer.write_all(b"-0");
-    }
-    writer.write_all(ryu_js::Buffer::new().format_finite(value).as_bytes())
-}
-
-/// A `serde_json` formatter that writes doubles in the ES6 number format, as Go's `encoding/json` does. `serde_json`
-/// writes `1.0` and `1e20` where Go writes `1` and `100000000000000000000`.
+/// A `serde_json` formatter that writes doubles as [`format_double`] does.
 struct GoDoubleFormatter;
 
 impl Formatter for GoDoubleFormatter {
     fn write_f64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
-        // `serde_json` writes `null` for a NaN or an infinity without calling the formatter, so `value` is finite.
-        write_es6_double(writer, value)
+        writer.write_all(format_double(&mut ryu_js::Buffer::new(), value).as_bytes())
     }
 }
 
@@ -292,7 +279,8 @@ mod tests {
         fn property_test_es6_doubles_read_back_and_use_es6_notation(bits: u64) {
             let value = f64::from_bits(bits);
             proptest::prop_assume!(value.is_finite());
-            let written = float64_as_string(value);
+            let mut buffer = ryu_js::Buffer::new();
+            let written = format_double(&mut buffer, value);
             let read_back: f64 = written.parse().expect("the double reads back");
             proptest::prop_assert_eq!(read_back.to_bits(), value.to_bits(), "{}", written);
             let in_decimal_range = value == 0.0 || (1e-6..1e21).contains(&value.abs());
@@ -302,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn float64_as_string_matches_pcommon() {
+    fn format_double_matches_pcommon() {
         for (value, expected) in [
             (0.0, "0"),
             (-0.0, "-0"),
@@ -333,7 +321,7 @@ mod tests {
             (f64::INFINITY, "Infinity"),
             (f64::NEG_INFINITY, "-Infinity"),
         ] {
-            assert_eq!(float64_as_string(value), expected, "{value:?}");
+            assert_eq!(format_double(&mut ryu_js::Buffer::new(), value), expected, "{value:?}");
             // JSON has no NaN or infinities, so only finite doubles go through the formatter.
             if let Some(number) = serde_json::Number::from_f64(value) {
                 let mut json = Vec::new();
