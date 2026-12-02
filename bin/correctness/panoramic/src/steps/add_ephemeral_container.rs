@@ -27,8 +27,8 @@ impl StepFactory for AddEphemeralContainerFactory {
 
     fn build(&self, fields: &StepFields) -> Result<Box<dyn Step>, String> {
         let step = fields.decode::<AddEphemeralContainer>()?;
-        if step.name.is_empty() || step.image.is_empty() {
-            return Err("name and image must not be empty".to_string());
+        if step.name.is_empty() {
+            return Err("name must not be empty".to_string());
         }
         if step.command.is_empty() {
             return Err("command is a non-empty list: the program, then its arguments".to_string());
@@ -37,14 +37,13 @@ impl StepFactory for AddEphemeralContainerFactory {
     }
 }
 
-/// Passes once the pod of participant `on` runs a container named `name`, which runs `command` from `image`, within
-/// `timeout`.
+/// Passes once the pod of participant `on` runs a container named `name`, which runs `command` from the participant's
+/// own image, within `timeout`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AddEphemeralContainer {
     on: String,
     name: String,
-    image: String,
     command: Vec<String>,
     timeout: Timeout,
 }
@@ -67,11 +66,11 @@ impl Step for AddEphemeralContainer {
         let ran = async {
             let handle = cx.handle(&self.on)?;
             handle
-                .add_container(&self.name, &self.image, self.command.clone(), self.timeout.duration)
+                .add_container(&self.name, self.command.clone(), self.timeout.duration)
                 .await?;
             Ok::<_, HandleError>(StepReport {
                 status: StepStatus::Passed,
-                message: format!("'{}' runs container '{}' from {}.", self.on, self.name, self.image),
+                message: format!("'{}' runs container '{}'.", self.on, self.name),
             })
         };
         ran.await.unwrap_or_else(stopped)

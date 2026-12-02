@@ -53,7 +53,6 @@ procedure:
   - step: add_ephemeral_container
     on: load
     name: debug-late
-    image: saluki-images/correctness-tools:latest
     command: [sleep, "3600"]
     timeout: 1m
   # Each side must know the container before the probe, so the probe tests ADP's cache and not its timing.

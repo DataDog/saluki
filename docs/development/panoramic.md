@@ -395,8 +395,9 @@ When it plans the case, panoramic checks those fields and needs for every OS in 
 the procedure above if `adp` has no `dogstatsd_udp` endpoint or `intake` offers no `dump` operation.
 
 `add_ephemeral_container` changes the workload while a case runs. It adds a container to the running pod of a
-participant, as `kubectl debug` does, and waits until the container runs. It is for pods only, and a pod's ephemeral
-containers stay until the pod ends. The Agent lists ephemeral containers only with `include_ephemeral_containers` on,
+participant, as `kubectl debug` does, and waits until the container runs. The container runs a command from the
+participant's own image, so the cluster already has that image. It is for pods only, and a pod's ephemeral containers
+stay until the pod ends. The Agent lists ephemeral containers only with `include_ephemeral_containers` on,
 so a case that needs the Agent to see one sets `DD_INCLUDE_EPHEMERAL_CONTAINERS`. For an example, see
 `test/correctness/cases/dsd-origin-detection-external-data-late-container`.
 

@@ -312,7 +312,7 @@ participants:
     image: registry.k8s.io/pause:3.10
     realization: {enclosure: kubernetes-pod}
 procedure:
-  - {step: add_ephemeral_container, on: app, name: debugger, image: "registry.k8s.io/pause:3.10", command: [/pause], timeout: 1m}
+  - {step: add_ephemeral_container, on: app, name: debugger, command: [/pause], timeout: 1m}
 "#;
     let ran = run_case(config, |client, labels| async move {
         let namespace = labels

@@ -1193,6 +1193,16 @@ impl Realized for PodRunning {
             if state.is_some_and(|state| state.running.is_some()) {
                 return Ok(());
             }
+            if let Some(reason) = state
+                .and_then(|state| state.waiting.as_ref())
+                .and_then(|waiting| waiting.reason.as_deref())
+                .filter(|reason| FATAL_WAITING.contains(reason))
+            {
+                return Err(HandleError::Harness(format!(
+                    "container '{}' of pod '{}' cannot start: {}",
+                    name, self.name, reason
+                )));
+            }
             if let Some(terminated) = state.and_then(|state| state.terminated.as_ref()) {
                 return Err(HandleError::Harness(format!(
                     "container '{}' of pod '{}' exited with {} before the step saw it run",
