@@ -1472,7 +1472,7 @@ mod tests {
                 json!({"log_level": "info"}),
                 json!({"log_level": "info"}),
             ),
-            // Two spellings of one key and no canonical key: the later one wins.
+            // Two respellings and no canonical key: the later one wins.
             (
                 "Log_Level: debug\nLOG_LEVEL: warn\n",
                 "LOG_LEVEL: warn\nLog_Level: debug\n",
