@@ -10,9 +10,11 @@ workspace = true
 
 [dependencies]
 datadog-agent-tag-normalization = { workspace = true }
+regex = { workspace = true, features = ["std", "unicode-perl"] }
 saluki-antithesis = { workspace = true }
 saluki-common = { workspace = true }
 saluki-core = { workspace = true }
+saluki-error = { workspace = true }
 serde = { workspace = true }
 simdutf8 = { workspace = true }
 stringtheory = { workspace = true }
