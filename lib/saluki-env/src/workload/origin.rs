@@ -5,7 +5,7 @@ use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 use saluki_common::hash::hash_single_fast;
 use saluki_core::{
     cache::{Cache, CacheBuilder},
-    data_model::origin::{OriginTagCardinality, RawOrigin},
+    data_model::origin::{OriginTagCardinality, RawLocalData, RawOrigin},
 };
 use tracing::trace;
 
@@ -43,11 +43,51 @@ impl ResolvedExternalData {
     }
 }
 
+/// The Local Data of an origin, as entity IDs.
+///
+/// This is the owned form of [`RawLocalData`].
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct LocalData {
+    container_id: Option<EntityId>,
+    container_inode: Option<EntityId>,
+}
+
+impl LocalData {
+    /// Creates a `LocalData` from the given raw Local Data.
+    ///
+    /// If the raw Local Data is empty, `None` is returned.
+    pub fn from_raw(raw: RawLocalData<'_>) -> Option<Self> {
+        (!raw.is_empty()).then(|| Self {
+            container_id: raw
+                .container_id()
+                .map(|container_id| EntityId::Container(container_id.into())),
+            container_inode: raw.inode().map(EntityId::ContainerInode),
+        })
+    }
+
+    /// Returns the container entity ID.
+    pub fn container_id(&self) -> Option<&EntityId> {
+        self.container_id.as_ref()
+    }
+
+    /// Returns the container inode entity ID.
+    pub fn container_inode(&self) -> Option<&EntityId> {
+        self.container_inode.as_ref()
+    }
+
+    /// Returns the entity ID that identifies the container.
+    ///
+    /// This is the container entity ID if there is one, and otherwise the container inode entity ID.
+    pub fn container(&self) -> Option<&EntityId> {
+        self.container_id().or_else(|| self.container_inode())
+    }
+}
+
 #[derive(Debug, Hash, Eq, PartialEq)]
 struct ResolvedOriginInner {
     cardinality: Option<OriginTagCardinality>,
     process_id: Option<EntityId>,
-    local_data: Option<EntityId>,
+    local_data: Option<LocalData>,
     pod_uid: Option<EntityId>,
     resolved_external_data: Option<ResolvedExternalData>,
 }
@@ -66,7 +106,7 @@ pub struct ResolvedOrigin {
 impl ResolvedOrigin {
     /// Creates a new `ResolvedOrigin` from the given parts.
     pub fn from_parts(
-        cardinality: Option<OriginTagCardinality>, process_id: Option<EntityId>, local_data: Option<EntityId>,
+        cardinality: Option<OriginTagCardinality>, process_id: Option<EntityId>, local_data: Option<LocalData>,
         pod_uid: Option<EntityId>, resolved_external_data: Option<ResolvedExternalData>,
     ) -> Self {
         Self {
@@ -90,8 +130,8 @@ impl ResolvedOrigin {
         self.inner.process_id.as_ref()
     }
 
-    /// Returns the Local Data-based entity ID of the origin.
-    pub fn local_data(&self) -> Option<&EntityId> {
+    /// Returns the Local Data of the origin.
+    pub fn local_data(&self) -> Option<&LocalData> {
         self.inner.local_data.as_ref()
     }
 
@@ -130,7 +170,7 @@ impl OriginResolver {
         ResolvedOrigin::from_parts(
             origin.cardinality(),
             origin.process_id().map(EntityId::ContainerPid),
-            origin.local_data().and_then(EntityId::from_local_data),
+            LocalData::from_raw(origin.local_data()),
             origin.pod_uid().and_then(EntityId::from_pod_uid),
             origin
                 .external_data()
@@ -216,8 +256,24 @@ mod tests {
             .expect("non-empty origin should resolve");
 
         assert_eq!(resolved.process_id(), Some(&EntityId::ContainerPid(1234)));
-        assert_eq!(resolved.local_data(), Some(&EntityId::Container("container-a".into())));
+        assert_eq!(
+            resolved.local_data().and_then(LocalData::container),
+            Some(&EntityId::Container("container-a".into()))
+        );
         assert_eq!(resolved.pod_uid(), None);
+    }
+
+    #[test]
+    fn local_data_container_prefers_the_container_id() {
+        let both = LocalData::from_raw(RawLocalData::parse("ci-abc,in-42")).unwrap();
+        assert_eq!(both.container_id(), Some(&EntityId::Container("abc".into())));
+        assert_eq!(both.container_inode(), Some(&EntityId::ContainerInode(42)));
+        assert_eq!(both.container(), Some(&EntityId::Container("abc".into())));
+
+        let inode = LocalData::from_raw(RawLocalData::parse("in-42")).unwrap();
+        assert_eq!(inode.container(), Some(&EntityId::ContainerInode(42)));
+
+        assert_eq!(LocalData::from_raw(RawLocalData::parse("ci-")), None);
     }
 
     #[tokio::test]
@@ -250,11 +306,11 @@ mod tests {
 
         assert_ne!(resolved_a, resolved_b);
         assert_eq!(
-            resolved_a.local_data(),
+            resolved_a.local_data().and_then(LocalData::container),
             Some(&EntityId::Container("container-a".into()))
         );
         assert_eq!(
-            resolved_b.local_data(),
+            resolved_b.local_data().and_then(LocalData::container),
             Some(&EntityId::Container("container-b".into()))
         );
     }

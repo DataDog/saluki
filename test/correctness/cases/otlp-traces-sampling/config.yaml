@@ -54,15 +54,14 @@ procedure:
         baseline: intake-agent
         # The fixture holds 27 traces and 38 spans. The Agent drops 8 traces and 13 spans: the traces of 002.drop (2),
         # 035.drop, 013.not_rescued, 021.exception, 037.string, 040.client, and the drop-range trace of 045.mixed, and
-        # the roots of 035.sss, 037.int and 038.metric. It holds 19 traces and 25 spans. ADP drops 7 traces and 12
-        # spans: the same, except that it keeps the children of 037.string and 040.client, and drops 006.none. It
-        # holds 20 traces and 26 spans. The limits are the counts of each side, so a sampler that keeps every trace
-        # fails, even when the other side does the same.
+        # the roots of 035.sss, 037.int and 038.metric. Both sides drop the same ones and hold the other 19 traces and
+        # 25 spans. The limits are the counts of each side, so a sampler that keeps every trace fails, even when the
+        # other side does the same.
         traces:
           min_traces: 19
-          max_traces: 20
+          max_traces: 19
           min_spans: 25
-          max_spans: 26
+          max_spans: 25
           spans:
             # The receiver keeps the traces in its keep range, with its decision maker and rate.
             - service: probe-sampling
@@ -75,55 +74,25 @@ procedure:
             - {service: probe-sampling, name: otlpprobe.tsamp.004.last, priority: 2, dropped_trace: false}
             - {service: probe-sampling, name: otlpprobe.tsamp.004.last_child, priority: 2, dropped_trace: false}
             - {service: probe-sampling, name: otlpprobe.tsamp.005.user, priority: 1, dropped_trace: false}
-            # The Agent keeps a trace with the priority -128 as a trace without a priority, and ADP drops it.
-            - service: probe-sampling
-              name: otlpprobe.tsamp.006.none
-              side: baseline
-              priority: -128
-              dropped_trace: false
-            # The error sampler keeps an error trace that another sampler dropped. The Agent leaves the priority 0 and
-            # ADP sets 1 (gap/otlp-error-rescue-priority), so each side has its own entry.
-            - {service: probe-sampling, name: otlpprobe.tsamp.011.rescue, side: baseline, priority: 0,
-               dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.011.rescue, side: comparison, priority: 1,
-               dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.011.rescue_child_root, side: baseline, priority: 0,
-               dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.011.rescue_child_root, side: comparison, priority: 1,
-               dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.011.rescue_child, side: baseline, priority: 0,
-               dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.011.rescue_child, side: comparison, priority: 1,
-               dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.012.user_zero, side: baseline, priority: 0,
-               dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.012.user_zero, side: comparison, priority: 1,
-               dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.013.rescued, side: baseline, priority: 0,
-               dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.013.rescued, side: comparison, priority: 1,
-               dropped_trace: false}
+            # Both sides keep a trace with the priority -128 as a trace without a priority, and leave the priority on it.
+            - {service: probe-sampling, name: otlpprobe.tsamp.006.none, priority: -128, dropped_trace: false}
+            # The error sampler keeps an error trace that another sampler dropped, and leaves its priority 0.
+            - {service: probe-sampling, name: otlpprobe.tsamp.011.rescue, priority: 0, dropped_trace: false}
+            - {service: probe-sampling, name: otlpprobe.tsamp.011.rescue_child_root, priority: 0, dropped_trace: false}
+            - {service: probe-sampling, name: otlpprobe.tsamp.011.rescue_child, priority: 0, dropped_trace: false}
+            - {service: probe-sampling, name: otlpprobe.tsamp.012.user_zero, priority: 0, dropped_trace: false}
+            - {service: probe-sampling, name: otlpprobe.tsamp.013.rescued, priority: 0, dropped_trace: false}
             - {service: probe-sampling, name: otlpprobe.tsamp.028.prob_sr, priority: 1, dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.028.prob_sr_rescue, side: baseline, priority: 0,
-               dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.028.prob_sr_rescue, side: comparison, priority: 1,
-               dropped_trace: false}
+            - {service: probe-sampling, name: otlpprobe.tsamp.028.prob_sr_rescue, priority: 0, dropped_trace: false}
             # Single span sampling keeps the span that asks for it, with the priority 2.
             - {service: probe-sampling, name: otlpprobe.tsamp.035.sss, priority: 2, dropped_trace: false}
             - {service: probe-sampling, name: otlpprobe.tsamp.037.int, priority: 2, dropped_trace: false}
-            - {service: probe-sampling, name: otlpprobe.tsamp.037.string, side: comparison, priority: 2,
-               dropped_trace: false}
             # A dropped trace sends its events alone, marked as dropped, and a kept trace sends them with the other
             # spans.
             - {service: probe-sampling, name: otlpprobe.tsamp.038.metric, priority: 0, dropped_trace: true}
             - {service: probe-analytics, name: otlpprobe.tsamp.038.fixed, priority: 0, dropped_trace: true}
             - {service: probe-sampling, name: otlpprobe.tsamp.039.kept_root, priority: 1, dropped_trace: false}
             - {service: probe-sampling, name: otlpprobe.tsamp.039.kept_event, priority: 1, dropped_trace: false}
-            - service: probe-sampling
-              name: otlpprobe.tsamp.040.client
-              side: comparison
-              priority: 0
-              dropped_trace: true
             # The kept traces of the probes of the decision maker, of the stats of one name, and of a trace with two
             # roots.
             - {service: probe-sampling, name: otlpprobe.tsamp.003.child_first, priority: 1, dropped_trace: false}
@@ -139,15 +108,19 @@ procedure:
             - {service: probe-sampling, name: otlpprobe.tsamp.035.sss_root}
             - {service: probe-sampling, name: otlpprobe.tsamp.037.root}
             - {service: probe-sampling, name: otlpprobe.tsamp.037.string_root}
+            # A span with a string mechanism does not ask for single span sampling.
+            - {service: probe-sampling, name: otlpprobe.tsamp.037.string}
             - {service: probe-sampling, name: otlpprobe.tsamp.038.metric_root}
             - {service: probe-sampling, name: otlpprobe.tsamp.040.client_root}
+            # A client that marks a span with `_dd.analyzed` does not make it an event of a dropped trace.
+            - {service: probe-sampling, name: otlpprobe.tsamp.040.client}
           # The Agent tags the root of the first trace that it keeps for a service with the install metadata. It handles
           # the traces in a random order, and a trace of single span sampling keeps a child without its root, so a run
           # can leave a side with no tagged span.
           require_ssi: false
           # The Agent computes stats before it samples, so it holds 25 groups. ADP computes them from the traces that
-          # it keeps, so it holds 15.
-          min_stats_groups: 15
+          # it keeps, so it holds 16.
+          min_stats_groups: 16
           # The baseline is the Agent, and the comparison is ADP.
           known_differences:
             - gap: gap/otlp-sampling-span-tags
@@ -180,49 +153,6 @@ procedure:
               kinds: [missing]
               when: {name: [otlpprobe.tsamp.004.last, otlpprobe.tsamp.004.last_child, otlpprobe.tsamp.005.user]}
               reason: The Agent writes the decision maker `-4` of a user priority as a chunk tag. ADP writes none.
-            - gap: gap/otlp-sampling-priority-none
-              issue: 3462
-              paths: [spans]
-              kinds: [missing]
-              when: {name: [otlpprobe.tsamp.006.none]}
-              reason: >-
-                The Agent treats the priority -128 as no priority, and its sampler for traces without a priority keeps
-                the trace. ADP treats it as a manual drop.
-            - gap: gap/otlp-error-rescue-priority
-              issue: 3463
-              paths: [span.trace_chunk_metadata.priority]
-              kinds: [value]
-              when:
-                name:
-                  - otlpprobe.tsamp.011.rescue
-                  - otlpprobe.tsamp.011.rescue_child_root
-                  - otlpprobe.tsamp.011.rescue_child
-                  - otlpprobe.tsamp.012.user_zero
-                  - otlpprobe.tsamp.013.rescued
-                  - otlpprobe.tsamp.028.prob_sr_rescue
-              reason: The Agent leaves the priority 0 on a trace that the error sampler keeps. ADP sets it to 1.
-            - gap: gap/otlp-prob-sr-removed
-              issue: 3464
-              paths: [span.metrics._dd.prob_sr]
-              kinds: [missing]
-              when: {name: [otlpprobe.tsamp.028.prob_sr]}
-              reason: ADP removes `_dd.prob_sr` from the root of a trace that the receiver keeps. The Agent keeps it.
-            - gap: gap/otlp-string-span-sampling-mechanism
-              issue: 3465
-              paths: [spans]
-              kinds: [extra]
-              when: {name: [otlpprobe.tsamp.037.string]}
-              reason: >-
-                The Agent keeps a span for single span sampling only if its mechanism is a number. ADP also keeps a
-                span with a string.
-            - gap: gap/otlp-client-analyzed-span
-              issue: 3466
-              paths: [spans]
-              kinds: [extra]
-              when: {name: [otlpprobe.tsamp.040.client]}
-              reason: >-
-                ADP sends a span that the client marked `_dd.analyzed` as an event of a dropped trace. The Agent
-                drops it.
             - gap: gap/otlp-stats-after-sampling
               issue: 2592
               paths: [stats.groups]
@@ -230,7 +160,6 @@ procedure:
               when:
                 name:
                   - otlpprobe.tsamp.002.drop
-                  - otlpprobe.tsamp.006.none
                   - otlpprobe.tsamp.013.not_rescued
                   - otlpprobe.tsamp.021.exception
                   - otlpprobe.tsamp.035.drop
@@ -261,7 +190,7 @@ procedure:
         telemetry: spans
         select: {service: probe-sampling}
         sender: adp
-        count: 24
+        count: 23
         timeout: 1m
       - step: intake_from
         on: intake-adp

@@ -9,7 +9,7 @@ use std::{
         Once, OnceLock,
     },
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use jiff::{
@@ -21,8 +21,28 @@ use saluki_error::{generic_error, GenericError};
 
 static COARSE_TIME_INITIALIZED: Once = Once::new();
 static COARSE_TIME: AtomicU64 = AtomicU64::new(0);
+static COARSE_MONOTONIC_TIME: AtomicU64 = AtomicU64::new(0);
 const COARSE_TIME_UPDATE_INTERVAL: Duration = Duration::from_millis(250);
 
+fn ensure_coarse_time_initialized() {
+    // Initialize a background thread to update the coarse clocks if it hasn't been initialized yet.
+    COARSE_TIME_INITIALIZED.call_once(|| {
+        let monotonic_start = Instant::now();
+
+        // Initialize both coarse clocks before any caller reads them.
+        COARSE_TIME.store(get_unix_timestamp(), Relaxed);
+        COARSE_MONOTONIC_TIME.store(0, Relaxed);
+
+        thread::spawn(move || loop {
+            // Sleep for 250 milliseconds.
+            thread::sleep(COARSE_TIME_UPDATE_INTERVAL);
+
+            // Update the coarse clocks.
+            COARSE_TIME.store(get_unix_timestamp(), Relaxed);
+            COARSE_MONOTONIC_TIME.store(monotonic_start.elapsed().as_secs(), Relaxed);
+        });
+    });
+}
 /// Get the current Unix timestamp, in seconds.
 ///
 /// This function is accurate, as it always retrieves the current time for each call. In scenarios where this function
@@ -59,25 +79,23 @@ pub fn get_unix_timestamp_nanos() -> u64 {
 /// seconds), the value returned may be `t-1` _or_ `t`, but will never be behind by more than 250 milliseconds, and
 /// never _ahead_ of `t`.
 pub fn get_coarse_unix_timestamp() -> u64 {
-    // Initialize a background thread to update the coarse time if it hasn't been initialized yet.
-    COARSE_TIME_INITIALIZED.call_once(|| {
-        // Initialize the coarse time with the current Unix timestamp.
-        COARSE_TIME.store(get_unix_timestamp(), Relaxed);
-
-        thread::spawn(|| {
-            loop {
-                // Sleep for 250 milliseconds.
-                thread::sleep(COARSE_TIME_UPDATE_INTERVAL);
-
-                // Update the coarse time with the current Unix timestamp.
-                COARSE_TIME.store(get_unix_timestamp(), Relaxed);
-            }
-        });
-    });
-
+    ensure_coarse_time_initialized();
     COARSE_TIME.load(Relaxed)
 }
 
+/// Get the current coarse monotonic time, in whole seconds since the coarse clock started.
+///
+/// Like [`get_coarse_unix_timestamp`], this function reads a cached value updated roughly every 250 milliseconds.
+/// Because it tracks an [`Instant`], it never steps backward or jumps forward across wall-clock adjustments.
+///
+/// # Accuracy
+///
+/// The underlying coarse clock updates roughly every 250 milliseconds, so the returned value can lag true elapsed
+/// monotonic time by up to 250 milliseconds plus truncation to whole seconds, and is never ahead of it.
+pub fn get_coarse_monotonic_seconds() -> u64 {
+    ensure_coarse_time_initialized();
+    COARSE_MONOTONIC_TIME.load(Relaxed)
+}
 /// A point in time, with nanosecond precision.
 ///
 /// Write it with [`Timestamp::format`], or parse it from RFC 3339 with [`str::parse`]. It can represent any time from
@@ -793,5 +811,36 @@ mod tests {
             within_bound,
             "coarse timestamp never came within one second of the accurate timestamp"
         );
+    }
+
+    #[test]
+    fn coarse_monotonic_seconds_advances_monotonically() {
+        let start = get_coarse_monotonic_seconds();
+        let mut previous = start;
+        for _ in 0..1_000 {
+            let current = get_coarse_monotonic_seconds();
+            assert!(
+                current >= previous,
+                "coarse monotonic time went backwards: {previous} -> {current}"
+            );
+            previous = current;
+        }
+
+        let mut advanced = false;
+        for _ in 0..20 {
+            sleep(Duration::from_millis(100));
+            let current = get_coarse_monotonic_seconds();
+            assert!(
+                current >= previous,
+                "coarse monotonic time regressed: {previous} -> {current}"
+            );
+            previous = current;
+            if current > start {
+                advanced = true;
+                break;
+            }
+        }
+
+        assert!(advanced, "coarse monotonic time did not advance within two seconds");
     }
 }

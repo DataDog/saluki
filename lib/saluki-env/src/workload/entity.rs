@@ -3,7 +3,6 @@
 use std::{cmp::Ordering, fmt};
 
 use stringtheory::MetaString;
-use tracing::warn;
 
 const ENTITY_PREFIX_CONTAINER_ID: &str = "container_id://";
 const ENTITY_PREFIX_CONTAINER_IMAGE_METADATA: &str = "container_image_metadata://";
@@ -15,10 +14,6 @@ const ENTITY_PREFIX_POD_UID: &str = "kubernetes_pod_uid://";
 const ENTITY_PREFIX_PROCESS: &str = "process://";
 const ENTITY_PREFIX_CONTAINER_INODE: &str = "container_inode://";
 const ENTITY_PREFIX_CONTAINER_PID: &str = "container_pid://";
-
-const LOCAL_DATA_PREFIX_INODE: &str = "in-";
-const LOCAL_DATA_PREFIX_CID: &str = "ci-";
-const LOCAL_DATA_PREFIX_LEGACY_CID: &str = "cid-";
 
 /// An entity identifier.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -70,67 +65,6 @@ pub enum EntityId {
 }
 
 impl EntityId {
-    /// Creates an `EntityId` from Local Data.
-    ///
-    /// This method follows the same logic/behavior as the Datadog Agent's origin detection logic:
-    /// - If the input starts with `ci-`, we treat it as a container ID.
-    /// - If the input starts with `in-`, we treat it as a container cgroup controller inode.
-    /// - If the input contains a comma, we split the input and search for either a prefixed container ID or prefixed
-    ///   inode. If both are present, we use the container ID.
-    /// - If the input starts with `cid-`, we treat it as a container ID.
-    /// - If none of the above conditions are met, we assume the entire input is a container ID.
-    ///
-    /// If the input fails to be parsed in a valid fashion (for example, `in-` prefix but the remainder isn't a valid
-    /// integer), or is empty, `None` is returned.
-    pub fn from_local_data<S>(raw_local_data: S) -> Option<Self>
-    where
-        S: AsRef<str> + Into<MetaString>,
-    {
-        let local_data_value = raw_local_data.as_ref();
-        if local_data_value.is_empty() {
-            return None;
-        }
-
-        if local_data_value.contains(',') {
-            let mut maybe_container_inode = None;
-            for local_data_subvalue in local_data_value.split(',') {
-                match parse_local_data_value(local_data_subvalue) {
-                    // We always prefer the container ID if we get it.
-                    Ok(Some(Self::Container(cid))) => return Some(Self::Container(cid)),
-                    Ok(Some(Self::ContainerInode(inode))) => maybe_container_inode = Some(inode),
-                    Err(()) => {
-                        warn!(
-                            local_data = local_data_value,
-                            local_data_subvalue,
-                            "Failed parsing Local Data subvalue. Metric may be missing origin detection-based tags."
-                        );
-                    }
-                    _ => {}
-                }
-            }
-
-            // Return the container inode if we found one.
-            if let Some(inode) = maybe_container_inode {
-                return Some(Self::ContainerInode(inode));
-            }
-        }
-
-        // Try to parse the local data value as a single entity ID value, falling back to treating the entire value as a
-        // container ID otherwise.
-        match parse_local_data_value(local_data_value) {
-            // We always prefer the container ID if we get it.
-            Ok(Some(eid)) => Some(eid),
-            Ok(None) => Some(Self::Container(raw_local_data.into())),
-            Err(()) => {
-                warn!(
-                    local_data = local_data_value,
-                    "Failed parsing Local Data value. Metric may be missing origin detection-based tags."
-                );
-                None
-            }
-        }
-    }
-
     /// Creates an `EntityId` from a Kubernetes pod UID.
     ///
     /// If the pod UID value is `"none"`, this will return `None`.
@@ -273,65 +207,9 @@ impl Ord for HighestPrecedenceEntityIdRef<'_> {
     }
 }
 
-fn parse_local_data_value(raw_local_data_value: &str) -> Result<Option<EntityId>, ()> {
-    if raw_local_data_value.starts_with(LOCAL_DATA_PREFIX_CID) {
-        let cid = raw_local_data_value.trim_start_matches(LOCAL_DATA_PREFIX_CID);
-        Ok(Some(EntityId::Container(cid.into())))
-    } else if raw_local_data_value.starts_with(LOCAL_DATA_PREFIX_INODE) {
-        let inode = raw_local_data_value
-            .trim_start_matches(LOCAL_DATA_PREFIX_INODE)
-            .parse()
-            .map_err(|_| ())?;
-        Ok(Some(EntityId::ContainerInode(inode)))
-    } else if raw_local_data_value.starts_with(LOCAL_DATA_PREFIX_LEGACY_CID) {
-        let cid = raw_local_data_value.trim_start_matches(LOCAL_DATA_PREFIX_LEGACY_CID);
-        Ok(Some(EntityId::Container(cid.into())))
-    } else {
-        Ok(None)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn local_data() {
-        const PREFIX_CID: &str = "ci-singlecontainerid";
-        const PREFIX_LEGACY_CID: &str = "cid-singlecontainerid";
-        const CID: EntityId = EntityId::Container(MetaString::from_static("singlecontainerid"));
-        const PREFIX_INODE: &str = "in-12345";
-        const INODE: EntityId = EntityId::ContainerInode(12345);
-
-        let cases = [
-            // Empty inputs aren't valid.
-            ("".into(), None),
-            // Invalid container inode values.
-            ("in-notanumber".into(), None),
-            // Fallback to treat any unparsed value as container ID.
-            ("random".into(), Some(EntityId::Container("random".into()))),
-            // Single prefixed values.
-            (PREFIX_CID.into(), Some(CID.clone())),
-            (PREFIX_INODE.into(), Some(INODE.clone())),
-            (PREFIX_LEGACY_CID.into(), Some(CID.clone())),
-            // Multiple prefixed values, comma separated.
-            //
-            // We should always prefer container ID over inode. We also test invalid values here since we should
-            // ignore them as we iterate over the split values.
-            (format!("{},{}", PREFIX_CID, PREFIX_INODE), Some(CID.clone())),
-            (format!("{},{}", PREFIX_INODE, PREFIX_CID), Some(CID.clone())),
-            (format!("{},{}", PREFIX_LEGACY_CID, PREFIX_INODE), Some(CID.clone())),
-            (format!("{},{}", PREFIX_INODE, PREFIX_LEGACY_CID), Some(CID.clone())),
-            (format!("{},invalid", PREFIX_CID), Some(CID.clone())),
-            (format!("{},invalid", PREFIX_LEGACY_CID), Some(CID.clone())),
-            (format!("{},invalid", PREFIX_INODE), Some(INODE.clone())),
-        ];
-
-        for (input, expected) in cases {
-            let actual = EntityId::from_local_data(input);
-            assert_eq!(actual, expected);
-        }
-    }
 
     #[test]
     fn pod_uid_valid() {

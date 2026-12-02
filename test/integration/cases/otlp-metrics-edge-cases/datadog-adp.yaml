@@ -1,0 +1,15 @@
+# ADP and the Agent read this file.
+
+# Send series with the V2 metrics encoding. The intake is not a Datadog URL, so the default `datadog_only` would send
+# series with V2 as well, and the case says so to not depend on that default.
+use_v3_api:
+  series:
+    enabled: "false"
+
+otlp_config:
+  metrics:
+    sums:
+      cumulative_monotonic_mode: to_delta
+    histograms:
+      mode: distributions
+      send_aggregation_metrics: true
