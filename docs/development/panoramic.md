@@ -580,13 +580,28 @@ cannot pass because the fixture produced none. A delivery of `nan` points satisf
 but a delivery of `non_finite` points does not satisfy an absence of `nan` points. An absence without `points` counts
 every point. A delivery of any class satisfies it.
 
-`compare` reads non-finite values too: NaN matches NaN, and an infinity matches the infinity of the same sign. Neither
-matches a finite value. A case that pins a non-finite value that the Agent sends and ADP drops differs by design, so it
-has no `compare` step. Each side is asserted against the numbers that the fixture produces instead. Only the steps on
-the Agent set `points`. The steps on ADP don't, except the absences of a series that also has finite points. For a
-series `app.overflow` that has a point that overflows to infinity and a finite point of 5e307, these steps pin the
-Agent's point of positive infinity, the finite point of the same series on both sides, and the absence of any non-finite
-point at ADP:
+Without `allow_non_finite`, `compare` also reads finite values only. A non-finite point in any metric of either dump makes the step error, and
+the message names the metric and the side. A case whose sides both send non-finite values, and must send the same ones,
+sets `allow_non_finite: true`:
+
+```yaml
+- step: compare
+  telemetry: metrics
+  comparison: intake-adp
+  baseline: intake-agent
+  allow_non_finite: true
+  metrics:
+    min_series: 4
+```
+
+Then NaN matches NaN, and an infinity matches the infinity of the same sign. Neither matches a finite value or the
+other non-finite values.
+
+A case that pins a non-finite value that the Agent sends and ADP drops differs by design, so it has no `compare` step. Each side is asserted against the numbers that the fixture produces instead.
+`test/correctness/cases/otlp-metrics-nonfinite` is an example. Only the steps on the Agent set `points`. The steps on
+ADP don't, except the absences of a series that also has finite points. For a series `app.overflow` that has a point
+that overflows to infinity and a finite point of 5e307, these steps pin the Agent's point of positive infinity, the
+finite point of the same series on both sides, and the absence of any non-finite point at ADP:
 
 ```yaml
 - step: intake_from

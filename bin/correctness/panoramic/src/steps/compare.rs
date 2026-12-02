@@ -6,6 +6,11 @@
 //!
 //! Two intakes that hold nothing, or the same unrelated records, are equal. A case sets the `metrics` or `traces`
 //! section to say what each intake must hold, and the step checks each side against it before it compares the sides.
+//!
+//! The step reads metrics with finite values only: a NaN or an infinite point value in any metric of either dump makes
+//! it error, and the message names the metric. A case that expects non-finite values on both sides sets
+//! `allow_non_finite: true`. Then NaN matches NaN, an infinity matches the infinity of the same sign, and neither
+//! matches another value.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -19,6 +24,7 @@ use super::analysis::{
     AnalysisMode, AnalysisRunner, LogsAnalysisOptions, MetricsOptions, TracesAnalysisOptions, TracesOptions,
     TRACE_ID_FIELD,
 };
+use super::intake::points::first_non_finite;
 use super::intake::CollectedData;
 use super::stopped;
 use crate::core::handle::HandleError;
@@ -51,6 +57,7 @@ impl StepFactory for CompareFactory {
             comparison,
             baseline,
             require_dogstatsd_forwarded_packets,
+            allow_non_finite,
             otlp_direct_analysis_mode,
             additional_span_ignore_fields,
             traces,
@@ -72,6 +79,7 @@ impl StepFactory for CompareFactory {
                 Ok(())
             }
         };
+        only_for(allow_non_finite, "allow_non_finite", Telemetry::Metrics)?;
         only_for(
             otlp_direct_analysis_mode.is_some(),
             "otlp_direct_analysis_mode",
@@ -106,6 +114,7 @@ impl StepFactory for CompareFactory {
             comparison,
             baseline,
             require_dogstatsd_forwarded_packets,
+            allow_non_finite,
             otlp_direct_analysis_mode,
             additional_span_ignore_fields: additional_span_ignore_fields.unwrap_or_default(),
             traces,
@@ -125,6 +134,10 @@ struct Fields {
     /// Fails unless the baseline and the comparison each forwarded at least one DogStatsD packet.
     #[serde(default)]
     require_dogstatsd_forwarded_packets: bool,
+    /// Metrics only: reads the metrics of both sides with NaN and infinite point values. Without it, a non-finite point
+    /// value in either dump makes the step error.
+    #[serde(default)]
+    allow_non_finite: bool,
     /// Traces only: the baseline is OpenTelemetry-based, so trace stats are not compared.
     otlp_direct_analysis_mode: Option<bool>,
     /// Traces only: more span fields to leave out of the comparison.
@@ -190,6 +203,7 @@ struct Compare {
     comparison: String,
     baseline: String,
     require_dogstatsd_forwarded_packets: bool,
+    allow_non_finite: bool,
     otlp_direct_analysis_mode: bool,
     additional_span_ignore_fields: Vec<String>,
     traces: TracesOptions,
@@ -274,6 +288,11 @@ impl Step for Compare {
 
 impl Compare {
     /// What `on` holds, as its `dump` answers it. The answer is kept in case the case fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the dump does not decode, or, without `allow_non_finite`, if any metric of it has a point
+    /// whose value is not finite.
     async fn dump(&self, cx: &StepContext<'_>, on: &str) -> Result<CollectedData, HandleError> {
         let limit = cx.deadline.saturating_duration_since(Instant::now());
         let mut keys = self.telemetry.keys().to_vec();
@@ -283,8 +302,19 @@ impl Compare {
         let dump: Value = cx.handle(on)?.op(DUMP, json!(keys), limit).await?;
         cx.keep(on, DUMP_FILE, dump.to_string().as_bytes(), Keep::OnFailure)
             .await;
-        serde_json::from_value(dump)
-            .map_err(|e| HandleError::Harness(format!("the dump of '{}' does not decode: {}", on, e)))
+        let collected: CollectedData = serde_json::from_value(dump)
+            .map_err(|e| HandleError::Harness(format!("the dump of '{}' does not decode: {}", on, e)))?;
+        if !self.allow_non_finite {
+            if let Some(non_finite) = first_non_finite(collected.metrics()) {
+                return Err(HandleError::Harness(format!(
+                    "the step cannot compare the metrics of '{}': {}. Set `allow_non_finite: true` on a `compare` \
+                     step whose sides are known to hold non-finite values",
+                    on,
+                    non_finite.point()
+                )));
+            }
+        }
+        Ok(collected)
     }
 }
 
@@ -314,17 +344,60 @@ mod tests {
         }]}))
     }
 
+    const ALLOWING_NON_FINITE: &str = "{telemetry: metrics, comparison: app, baseline: peer, allow_non_finite: true}";
+
     #[tokio::test]
-    async fn a_non_finite_value_matches_the_same_non_finite_value_only() {
+    async fn a_non_finite_value_on_either_side_errors_without_allow_non_finite() {
+        for (value, text) in [
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "positive infinity"),
+            (f64::NEG_INFINITY, "negative infinity"),
+        ] {
+            // With a non-finite value on both sides, the step names the side whose dump it reads first.
+            for (comparison, baseline, sides) in [
+                (value, 2.0, &["app"][..]),
+                (2.0, value, &["peer"][..]),
+                (value, value, &["app", "peer"][..]),
+            ] {
+                let report = run_with_peer(
+                    &CompareFactory,
+                    FIELDS,
+                    &holding(comparison),
+                    &holding(baseline),
+                    &observation(),
+                )
+                .await;
+                assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
+                assert!(
+                    sides.iter().any(|side| report.message.contains(&format!(
+                        "the step cannot compare the metrics of '{}': the metric 'app.count' has a point whose value \
+                         is {}.",
+                        side, text
+                    ))),
+                    "{}",
+                    report.message
+                );
+                assert!(report.message.contains("allow_non_finite: true"), "{}", report.message);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn with_allow_non_finite_a_non_finite_value_matches_the_same_non_finite_value_only() {
         for (comparison, baseline, status) in [
             (f64::NAN, f64::NAN, StepStatus::Passed),
             (f64::INFINITY, f64::INFINITY, StepStatus::Passed),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY, StepStatus::Passed),
+            (2.0, 2.0, StepStatus::Passed),
             (f64::INFINITY, f64::NEG_INFINITY, StepStatus::Failed),
+            (f64::NAN, f64::INFINITY, StepStatus::Failed),
+            (f64::NEG_INFINITY, f64::NAN, StepStatus::Failed),
             (f64::NAN, 2.0, StepStatus::Failed),
+            (2.0, f64::INFINITY, StepStatus::Failed),
         ] {
             let report = run_with_peer(
                 &CompareFactory,
-                FIELDS,
+                ALLOWING_NON_FINITE,
                 &holding(comparison),
                 &holding(baseline),
                 &observation(),
@@ -364,6 +437,12 @@ mod tests {
             .build(&StepFields::of(serde_saphyr::from_str(fields).unwrap()))
             .unwrap_err();
         assert_eq!(error, "'logs' is an option for logs, not metrics");
+
+        let fields = "{telemetry: traces, comparison: app, baseline: peer, allow_non_finite: true}";
+        let error = CompareFactory
+            .build(&StepFields::of(serde_saphyr::from_str(fields).unwrap()))
+            .unwrap_err();
+        assert_eq!(error, "'allow_non_finite' is an option for metrics, not traces");
     }
 
     #[test]

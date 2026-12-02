@@ -157,6 +157,22 @@ fn main() -> ExitCode {
             metrics::kafka_parity_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-nonfinite/millstone-paired-adp.yaml",
+            metrics::nonfinite::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nonfinite/millstone-paired-agent.yaml",
+            metrics::nonfinite::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nonfinite/millstone-control-adp.yaml",
+            metrics::nonfinite::control_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nonfinite/millstone-control-agent.yaml",
+            metrics::nonfinite::control_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-resource-attributes/millstone.yaml",
             metrics::resource_attributes_fixture,
         ),

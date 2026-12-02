@@ -148,18 +148,26 @@ pub(crate) struct NonFinite {
     kind: Kind,
 }
 
+impl NonFinite {
+    /// Names the metric and the value of the point, such as `the metric 'app.count' has a point whose value is NaN`.
+    pub(crate) fn point(&self) -> String {
+        format!("the metric '{}' has a point whose value is {}", self.name, self.kind)
+    }
+}
+
 impl fmt::Display for NonFinite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "the metric '{}' has a point whose value is {}, and a step without `points` reads finite values only. Set \
-             `points` on a step that reads an intake that is known to hold one",
-            self.name, self.kind
+            "{}, and a step without `points` reads finite values only. Set `points` on a step that reads an intake \
+             that is known to hold one",
+            self.point()
         )
     }
 }
 
-/// Finds the first point of `metrics` whose value is not finite. A step without `points` errors on it.
+/// Finds the first point of `metrics` whose value is not finite. A step without `points`, or a `compare` step without
+/// `allow_non_finite`, errors on it.
 pub(crate) fn first_non_finite<'a>(metrics: impl IntoIterator<Item = &'a Metric>) -> Option<NonFinite> {
     metrics.into_iter().find_map(|metric| {
         let kind = metric
