@@ -160,7 +160,7 @@ procedure:
               issue: 3388
               paths: [span.meta.sql.query]
               kinds: [extra]
-              when: {service: [probe-obf-sql-simple, probe-obf-sql-in-list, probe-obf-sql-comment, probe-obf-sql-dollar, probe-obf-sql-insert, probe-obf-sql-unterminated, probe-obf-sql-mysql, probe-obf-sql-mixed-legacy-system, probe-obf-sql-both-attributes]}
+              when: {service: [probe-obf-sql-simple, probe-obf-sql-in-list, probe-obf-sql-comment, probe-obf-sql-dollar, probe-obf-sql-insert, probe-obf-sql-unterminated, probe-obf-sql-mysql, probe-obf-sql-mixed-legacy-system, probe-obf-sql-both-attributes, probe-obf-sql-current-simple, probe-obf-sql-current-in-list, probe-obf-sql-mixed-current-system]}
               reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
             - gap: gap/otlp-sql-query-attributes
               issue: 3388
