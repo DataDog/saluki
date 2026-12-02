@@ -13,18 +13,13 @@
 
 use std::borrow::Cow;
 
+use opentelemetry_semantic_conventions::resource::{CONTAINER_ID, K8S_CONTAINER_NAME, K8S_POD_UID, PROCESS_PID};
 use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, KeyValue};
 use saluki_core::data_model::origin::{RawExternalData, RawLocalData, RawOrigin};
 
 use super::origin::OtlpOriginTagResolver;
-use super::util::{first_attribute, put_str_attribute};
+use super::util::{first_attribute, put_str_attribute, KEY_DATADOG_CONTAINER_CGROUP_INODE};
 use super::value::otlp_value_as_string;
-
-const CONTAINER_ID: &str = "container.id";
-const PROCESS_PID: &str = "process.pid";
-const K8S_POD_UID: &str = "k8s.pod.uid";
-const K8S_CONTAINER_NAME: &str = "k8s.container.name";
-const CGROUP_INODE: &str = "datadog.container.cgroup_inode";
 
 /// Adds `container.id` to OTLP resource attributes, if the key is absent and the workload provider finds the container.
 ///
@@ -68,7 +63,7 @@ impl<'a> OriginAttributes<'a> {
         for attribute in attributes {
             let slot = match attribute.key.as_str() {
                 PROCESS_PID => &mut process_id,
-                CGROUP_INODE => &mut cgroup_inode,
+                KEY_DATADOG_CONTAINER_CGROUP_INODE => &mut cgroup_inode,
                 K8S_POD_UID => &mut pod_uid,
                 K8S_CONTAINER_NAME => &mut container_name,
                 _ => continue,
@@ -162,7 +157,7 @@ mod tests {
         use Value::{BoolValue, BytesValue, DoubleValue, IntValue};
 
         let pid = |value| attribute(PROCESS_PID, value);
-        let inode = |value| attribute(CGROUP_INODE, value);
+        let inode = |value| attribute(KEY_DATADOG_CONTAINER_CGROUP_INODE, value);
         let pod_uid = |value| attribute(K8S_POD_UID, value);
         let container_name = |value| attribute(K8S_CONTAINER_NAME, value);
         let external_data = || vec![pod_uid(string("pod-uid")), container_name(string("app"))];
@@ -311,7 +306,7 @@ mod tests {
     fn raw_origin_leaves_zero_and_incomplete_values_unset() {
         let attributes = [
             attribute(PROCESS_PID, Value::IntValue(0)),
-            attribute(CGROUP_INODE, Value::IntValue(0)),
+            attribute(KEY_DATADOG_CONTAINER_CGROUP_INODE, Value::IntValue(0)),
             attribute(K8S_POD_UID, string("pod-uid")),
         ];
         let origin_attributes = OriginAttributes::from_attributes(&attributes);

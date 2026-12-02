@@ -14,6 +14,10 @@
 //!
 //! Each signal's translator then turns the resource attributes into tags, as it does for any resource attribute.
 
+use opentelemetry_semantic_conventions::resource::{
+    AWS_ECS_TASK_ARN, CONTAINER_ID, K8S_DEPLOYMENT_NAME, K8S_NAMESPACE_NAME, K8S_NODE_NAME, K8S_POD_UID,
+    OCI_MANIFEST_DIGEST, PROCESS_PID,
+};
 use otlp_protos::opentelemetry::proto::common::v1::KeyValue;
 use saluki_core::data_model::{origin::OriginTagCardinality, tags::Tag};
 use saluki_env::workload::EntityId;
@@ -26,15 +30,6 @@ use super::util::{
     CUSTOM_CONTAINER_TAG_PREFIX,
 };
 use super::value::otlp_value_as_string;
-
-const CONTAINER_ID: &str = "container.id";
-const OCI_MANIFEST_DIGEST: &str = "oci.manifest.digest";
-const ECS_TASK_ARN: &str = "aws.ecs.task.arn";
-const K8S_DEPLOYMENT_NAME: &str = "k8s.deployment.name";
-const K8S_NAMESPACE_NAME: &str = "k8s.namespace.name";
-const K8S_NODE_NAME: &str = "k8s.node.name";
-const K8S_POD_UID: &str = "k8s.pod.uid";
-const PROCESS_PID: &str = "process.pid";
 
 /// The OpenTelemetry attributes of each unified service tag (`unifiedServiceTagMap`).
 ///
@@ -158,7 +153,7 @@ fn entity_ids_from_attributes(attributes: &[KeyValue]) -> impl Iterator<Item = E
             let (_, digest) = digest.split_once("@sha256:")?;
             Some(EntityId::ContainerImageMetadata(format!("sha256:{digest}").into()))
         }),
-        value(ECS_TASK_ARN).map(|ecs_task_arn| EntityId::EcsTask(ecs_task_arn.as_ref().into())),
+        value(AWS_ECS_TASK_ARN).map(|ecs_task_arn| EntityId::EcsTask(ecs_task_arn.as_ref().into())),
         deployment,
         namespace.map(|namespace| EntityId::KubernetesMetadata(format!("/namespaces//{namespace}").into())),
         value(K8S_NODE_NAME).map(|node_name| EntityId::KubernetesNode(node_name.as_ref().into())),
