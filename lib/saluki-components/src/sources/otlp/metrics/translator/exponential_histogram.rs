@@ -28,13 +28,14 @@ impl OtlpMetricsTranslator {
             if observations > DDSketch::max_observation_count() as f64 {
                 // The Agent warns once per metric name for this drop (`warnDroppedDataPoint` in
                 // `otlp/metrics/validation.go`): the whole point disappears, with its aggregations, not only its
-                // sketch.
-                if self.exphist_observation_limit_warnings.insert(base_dims.name.clone()) {
+                // sketch. The names come from the sender, so the warning is rate-limited, and the counter below
+                // counts every drop.
+                if self.exphist_observation_limit_warns.allow() {
                     warn!(
                         metric_name = base_dims.name,
                         observations,
                         "Dropping exponential histogram points with more observations than a sketch can hold, with \
-                         their aggregation metrics. This warning is emitted once per metric."
+                         their aggregation metrics. This warning is rate-limited."
                     );
                 }
                 self.translator_metrics.dropped_histogram_conversion().increment(1);

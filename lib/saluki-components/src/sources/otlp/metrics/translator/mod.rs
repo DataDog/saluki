@@ -10,6 +10,7 @@ use otlp_protos::opentelemetry::proto::metrics::v1::{
     ResourceMetrics as OtlpResourceMetrics,
 };
 use saluki_common::collections::FastHashSet;
+use saluki_common::rate::TokenBucket;
 use saluki_core::data_model::{
     event::{
         metric::{context::ContextResolver, Metric, MetricMetadata, MetricValues},
@@ -54,6 +55,11 @@ mod usage_beacons;
 /// Whether OpenTelemetry runtime metrics are remapped to their Datadog-conventional names.
 const RUNTIME_REMAPPING_ENABLED: bool = false;
 
+// The exponential histogram observation-limit warning fires for sender-chosen metric names, so it is rate-limited
+// to at most one per 10 seconds instead of tracked per name.
+const EXPHIST_OBSERVATION_LIMIT_WARN_RATE: f64 = 0.1;
+const EXPHIST_OBSERVATION_LIMIT_WARN_BURST: usize = 1;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DataType {
     Gauge,
@@ -78,9 +84,9 @@ pub struct OtlpMetricsTranslator {
     attribute_translator: AttributeTranslator,
     // One-shot warnings emitted for each metric and type-override error kind.
     metric_type_override_warnings: FastHashSet<(String, MetricTypeOverrideWarningKind)>,
-    // One-shot warnings emitted for each metric that loses exponential histogram points over the
-    // observation limit.
-    exphist_observation_limit_warnings: FastHashSet<String>,
+    // Rate limiter for the exponential histogram observation-limit warning, which fires for sender-chosen
+    // metric names.
+    exphist_observation_limit_warns: TokenBucket,
     // Configured tags (`otlp_config.metrics.tags`) added to every emitted metric.
     metric_tags: SharedTagSet,
     // Self-telemetry for translation errors, dropped points, and processing latency.
@@ -130,7 +136,10 @@ impl OtlpMetricsTranslator {
             process_start_time_ns,
             attribute_translator: AttributeTranslator::new(),
             metric_type_override_warnings: FastHashSet::default(),
-            exphist_observation_limit_warnings: FastHashSet::default(),
+            exphist_observation_limit_warns: TokenBucket::new(
+                EXPHIST_OBSERVATION_LIMIT_WARN_RATE,
+                EXPHIST_OBSERVATION_LIMIT_WARN_BURST,
+            ),
             metric_tags,
             translator_metrics,
         })
@@ -319,7 +328,10 @@ impl OtlpMetricsTranslator {
             process_start_time_ns,
             attribute_translator: AttributeTranslator::new(),
             metric_type_override_warnings: FastHashSet::default(),
-            exphist_observation_limit_warnings: FastHashSet::default(),
+            exphist_observation_limit_warns: TokenBucket::new(
+                EXPHIST_OBSERVATION_LIMIT_WARN_RATE,
+                EXPHIST_OBSERVATION_LIMIT_WARN_BURST,
+            ),
             metric_tags: SharedTagSet::default(),
             translator_metrics,
         }
