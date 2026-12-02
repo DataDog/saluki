@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::Duration};
 
 use async_stream::stream;
 use async_trait::async_trait;
-use containerd_protos::services::namespaces::v1::Namespace;
+use containerd_protos::{services::namespaces::v1::Namespace, v1::types::Process};
 use futures::{stream::select_all, Stream, StreamExt as _};
 use saluki_core::accounting::{MemoryBounds, MemoryBoundsBuilder};
 use saluki_core::health::Health;
@@ -146,62 +146,21 @@ impl NamespaceWatcher {
     }
 
     async fn build_initial_metadata_operations(&self) -> Option<Vec<MetadataOperation>> {
-        let mut operations = Vec::new();
-
-        // Get a list of all containers in the namespace.
-        let containers = match self.client.list_containers(&self.namespace).await {
-            Ok(containers) => containers,
+        let tasks = match self.client.list_tasks(&self.namespace).await {
+            Ok(tasks) => tasks,
             Err(e) => {
                 self.telemetry.rpc_errors_total().increment(1);
-                error!(namespace = self.namespace.name, error = %e, "Error listing containers.");
+                error!(namespace = self.namespace.name, error = %e, "Error listing tasks.");
                 return None;
             }
         };
 
-        for container in containers {
-            let pids = match self
-                .client
-                .list_pids_for_container(&self.namespace, container.id.clone())
-                .await
-            {
-                Ok(pids) => pids,
-                Err(e) => {
-                    if let Some(status) = e.as_response_error() {
-                        if status.code() == tonic::Code::NotFound {
-                            // The container may have been deleted before we could get the PIDs for it, so we'll just
-                            // skip it without making a fuss.
-                            continue;
-                        }
-                    }
-
-                    self.telemetry.rpc_errors_total().increment(1);
-                    error!(namespace = self.namespace.name, container_id = container.id, error = %e, "Error getting PIDs for container.");
-                    continue;
-                }
-            };
-
-            for pid in pids {
-                let pid_entity_id = EntityId::ContainerPid(pid);
-
-                match self.tag_interner.try_intern(container.id.as_str()) {
-                    Some(container_id) => {
-                        let container_entity_id = EntityId::Container(container_id.into());
-                        operations.push(MetadataOperation::add_alias(pid_entity_id, container_entity_id));
-                    }
-                    None => {
-                        self.telemetry.intern_failed_total().increment(1);
-                        warn!(
-                            namespace = self.namespace.name,
-                            container_id = container.id,
-                            container_task_pid = pid,
-                            "Failed to intern container ID. Container ID/task PID link will not be created."
-                        );
-                    }
-                }
-            }
-        }
-
-        Some(operations)
+        Some(task_alias_operations(
+            tasks,
+            &self.namespace.name,
+            &self.tag_interner,
+            &self.telemetry,
+        ))
     }
 
     fn watch(self) -> impl Stream<Item = MetadataOperation> + Unpin {
@@ -213,8 +172,7 @@ impl NamespaceWatcher {
         // We watch the given namespace for all of the relevant events, and convert those into metadata operations that
         // we pass back to be collected by the parent watcher task, which then forwards them to the metadata aggregator.
         Box::pin(stream! {
-            // Do an initial scan of the namespace to get all of the existing containers, their tasks and images, and
-            // so on, and generate metadata operations from that as a way to prime the store.
+            // Scan the existing tasks of the namespace first, to prime the store.
             if let Some(initial_operations) = self.build_initial_metadata_operations().await {
                 for operation in initial_operations {
                     yield operation;
@@ -251,5 +209,92 @@ impl NamespaceWatcher {
                 }
             }
         })
+    }
+}
+
+/// Builds an alias from the main PID of each task to its container.
+///
+/// Only main PIDs get an alias, because `TaskDeleted` names the main PID and so removes every alias made here. A
+/// stopped task keeps its alias until `TaskDeleted`, the same as a task that starts after the scan. The Datadog Agent's
+/// containerd collector also takes only the main PID of each task, whatever its status:
+/// <https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/comp/core/workloadmeta/collectors/internal/containerd/container_builder.go#L62-L70>
+fn task_alias_operations(
+    tasks: Vec<Process>, namespace: &str, tag_interner: &GenericMapInterner, telemetry: &Telemetry,
+) -> Vec<MetadataOperation> {
+    let mut operations = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        if task.pid == 0 {
+            continue;
+        }
+
+        match tag_interner.try_intern(task.id.as_str()) {
+            Some(container_id) => {
+                let pid_entity_id = EntityId::ContainerPid(task.pid);
+                let container_entity_id = EntityId::Container(container_id.into());
+                operations.push(MetadataOperation::add_alias(pid_entity_id, container_entity_id));
+            }
+            None => {
+                telemetry.intern_failed_total().increment(1);
+                warn!(
+                    namespace,
+                    container_id = task.id,
+                    container_task_pid = task.pid,
+                    "Failed to intern container ID. Container ID/task PID link will not be created."
+                );
+            }
+        }
+    }
+
+    operations
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use containerd_protos::v1::types::Status;
+
+    use super::*;
+    use crate::workload::{helpers::OneOrMany, MetadataAction};
+
+    fn task(id: &str, pid: u32, status: Status) -> Process {
+        Process {
+            id: id.to_string(),
+            pid,
+            status: status as i32,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn task_alias_operations_alias_the_main_pid_of_each_task() {
+        let interner = GenericMapInterner::new(NonZeroUsize::new(4096).unwrap());
+        let tasks = vec![
+            task("running", 100, Status::Running),
+            task("created", 101, Status::Created),
+            task("paused", 102, Status::Paused),
+            task("stopped", 103, Status::Stopped),
+            task("no-pid", 0, Status::Unknown),
+        ];
+
+        let aliases: Vec<_> = task_alias_operations(tasks, "test", &interner, &Telemetry::new("test"))
+            .into_iter()
+            .map(|operation| match operation.actions {
+                OneOrMany::One(MetadataAction::AddAlias { target_entity_id }) => {
+                    (operation.entity_id, target_entity_id)
+                }
+                actions => panic!("expected one alias action, got {actions:?}"),
+            })
+            .collect();
+
+        assert_eq!(
+            aliases,
+            vec![
+                (EntityId::ContainerPid(100), EntityId::Container("running".into())),
+                (EntityId::ContainerPid(101), EntityId::Container("created".into())),
+                (EntityId::ContainerPid(102), EntityId::Container("paused".into())),
+                (EntityId::ContainerPid(103), EntityId::Container("stopped".into())),
+            ]
+        );
     }
 }

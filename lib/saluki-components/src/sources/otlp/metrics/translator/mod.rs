@@ -539,6 +539,19 @@ mod tests {
         }
     }
 
+    /// The value of the only point of the scalar metric `metric`.
+    pub(super) fn scalar_value(metric: &Metric) -> f64 {
+        match metric.values() {
+            MetricValues::Counter(points) | MetricValues::Gauge(points) => {
+                let mut points = points.into_iter();
+                let (_, value) = points.next().expect("scalar metric should carry one point");
+                assert!(points.next().is_none(), "scalar metric should carry one point");
+                value
+            }
+            other => panic!("expected a counter or a gauge, got {:?}", other),
+        }
+    }
+
     pub(super) fn resource_metrics_with_metric(metric: OtlpMetric) -> OtlpResourceMetrics {
         OtlpResourceMetrics {
             resource: None,

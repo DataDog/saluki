@@ -766,7 +766,7 @@ mod tests {
         let set = Metric::set("set", "foo");
         let non_finite_gauge = Metric::from_parts(
             Context::from_static_parts("non_finite_gauge", &[]),
-            MetricValues::gauge([(1, f64::NAN), (2, f64::INFINITY)]),
+            MetricValues::gauge([(1, f64::NAN), (2, f64::INFINITY), (3, f64::NEG_INFINITY)]),
             MetricMetadata::default(),
         );
         let histogram = Metric::histogram("histogram", [1.0, 2.0, 3.0]);
@@ -799,7 +799,13 @@ mod tests {
         let context = Context::from_static_parts("my.gauge", &[]);
         let gauge = Metric::from_parts(
             context,
-            MetricValues::gauge([(1, 1.0_f64), (2, f64::NAN), (3, f64::INFINITY), (4, 2.0)]),
+            MetricValues::gauge([
+                (1, 1.0_f64),
+                (2, f64::NAN),
+                (3, f64::INFINITY),
+                (4, f64::NEG_INFINITY),
+                (5, 2.0),
+            ]),
             MetricMetadata::default(),
         );
 
@@ -824,6 +830,39 @@ mod tests {
         let series = datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
         let values: Vec<f64> = series.points.iter().map(|point| point.value).collect();
         assert_eq!(values, vec![1.0, 2.0]);
+    }
+
+    // The Agent writes the value of each point as it is:
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/serializer/internal/metrics/iterable_series.go#L373-L390
+    // ADP leaves out non-finite points. A metric with no finite point is not valid input, so the encoder is not
+    // handed it. If it were, it would write no point.
+    #[test]
+    fn encodes_no_points_for_a_metric_of_only_non_finite_values() {
+        let non_finite = Metric::from_parts(
+            Context::from_static_parts("overflow.series", &[]),
+            MetricValues::counter([(1, f64::NAN), (2, f64::INFINITY), (3, f64::NEG_INFINITY)]),
+            MetricMetadata::default(),
+        );
+
+        let host_tags = SharedTagSet::default();
+        let mut scratch_buf = Vec::new();
+        let mut tags_deduplicator = ReusableDeduplicator::new();
+        let mut payload = Vec::new();
+        {
+            let mut writer = CodedOutputStream::vec(&mut payload);
+            encode_series_metric(
+                &non_finite,
+                &host_tags,
+                &mut writer,
+                &mut scratch_buf,
+                &mut tags_deduplicator,
+            )
+            .expect("series metric should encode");
+            writer.flush().expect("payload should flush");
+        }
+
+        let series = datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
+        assert!(series.points.is_empty());
     }
 
     #[test]
