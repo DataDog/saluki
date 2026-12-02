@@ -1,5 +1,5 @@
-//! The fixtures of the cases that run both OTLP receivers with a non-default `initial_cumulative_monotonic_value` or
-//! `delta_ttl` setting.
+//! The fixtures of the cases that run both OTLP receivers with the settings `keep` and `drop` of
+//! `initial_cumulative_monotonic_value`, and with a short `delta_ttl`.
 //!
 //! A cumulative monotonic series has a first point when it is new, when it has reset, and when a receiver forgot it. A
 //! receiver reports the value of a first point only if the point is the first of the data points of its metric, and
