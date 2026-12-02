@@ -645,6 +645,22 @@ mod tests {
     }
 
     #[test]
+    fn grpc_status_decimal_with_fraction_is_not_grouped() {
+        // A fractional spelling such as "14.0" is neither an integer nor a status name, so it carries no gRPC status
+        // dimension. A numeric attribute with the same value does.
+        let mut attrs: FastHashMap<MetaString, AV> = FastHashMap::default();
+        attrs.insert(
+            MetaString::from("rpc.grpc.status_code"),
+            AV::String(MetaString::from("14.0")),
+        );
+        assert_eq!(get_grpc_status_code(&attrs), GrpcStatusCode::Unset);
+
+        let mut attrs: FastHashMap<MetaString, AV> = FastHashMap::default();
+        attrs.insert(MetaString::from("rpc.grpc.status_code"), AV::Float(14.0));
+        assert_eq!(get_grpc_status_code(&attrs), GrpcStatusCode::Unavailable);
+    }
+
+    #[test]
     fn new_aggregation() {
         // Helper to create a span with given service, meta, and metrics
         let make_span = |service: &str,
