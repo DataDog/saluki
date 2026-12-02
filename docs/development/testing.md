@@ -26,8 +26,9 @@ CI: `.gitlab/test.yml`—runs on both Linux (amd64/arm64) and macOS (amd64/arm64
 ### Property tests
 
 Property tests are gated behind their own Make target: `make test-property`. We build property tests using the
-`release` profile so that we can run more test cases without a superlinear increase in test time, which requires
-its own Make target.
+`release` profile so that we can run more test cases in the same amount of time, otherwise the execution time
+would grow in a nearly exponential way. Doing this requires an isolated Make target so that we don't build unit
+tests in release mode as well.
 
 In both cases, we either include or exclude property tests based on their name, so name them as 
 [Property-based tests](./testing-patterns.md#property-based-tests) describes. We use a helper script
