@@ -6189,11 +6189,17 @@ name = "saluki-transform-kernels"
 version = "0.1.0"
 dependencies = [
  "datadog-agent-tag-normalization",
+ "ddsketch",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.2",
+ "regex",
  "saluki-antithesis",
  "saluki-common",
  "saluki-core",
+ "saluki-error",
  "serde",
  "simdutf8",
+ "smallvec",
  "stringtheory",
  "tracing",
 ]

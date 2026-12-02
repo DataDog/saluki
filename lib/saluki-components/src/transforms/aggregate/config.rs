@@ -1,1 +1,1 @@
-pub use saluki_transform_kernels::histogram::{HistogramConfiguration, HistogramStatistic};
+pub use saluki_transform_kernels::histogram::HistogramConfiguration;
