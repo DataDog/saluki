@@ -10,6 +10,7 @@
 
 use std::{
     cell::{RefCell, UnsafeCell},
+    collections::BTreeSet,
     hash::BuildHasher,
     mem,
     ops::Deref,
@@ -23,38 +24,26 @@ use std::{
 use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 
-use super::helpers::{ReclaimedEntries, ReclaimedEntry};
-
 /// The number of ID and hash bits that select a shard.
 ///
-/// Four bits give 16 shards. This spreads lock contention and leaves 28 bits of each ID for the record offset.
+/// Four bits give 16 shards. This spreads lock contention and leaves 28 bits of each ID for the chunk-local address.
 const SHARD_BITS: u32 = 4;
 
 /// The number of shards in each table.
 const SHARD_COUNT: usize = 1 << SHARD_BITS;
 
-/// Rotates the top shard-selection bits into unused middle bits (`24..27`), keeping both the low bucket-index bits and
-/// the top seven control-tag bits free of constant shard bits.
+/// Rotates the hash left by 28 bits, moving shard-selection bits 60 to 63 into bits 24 to 27.
+///
+/// The rotation keeps the bucket-index bits and top seven control-tag bits free of constant shard bits below 2^24
+/// buckets.
 #[inline]
 fn table_hash(hash: u64) -> u64 {
     hash.rotate_left(28)
 }
 
-/// The number of usable record bytes in one chunk.
-///
-/// A shard allocates its storage one 16 KiB chunk at a time, on demand. A table with few symbols allocates few chunks.
-const CHUNK_BYTES: usize = 16 * 1024;
-
-/// The distance in the virtual offset space between the starts of two adjacent chunks.
-///
-/// The stride is 32 KiB, twice the chunk size. The unused 16 KiB after each chunk keeps the free ranges of adjacent
-/// chunks apart. `ReclaimedEntries` merges adjacent free ranges, and without the gap a merged range could span two
-/// separate allocations.
-const CHUNK_STRIDE: usize = CHUNK_BYTES * 2;
-
 /// The alignment of every record, in bytes.
 ///
-/// This is 4, the alignment of [`Record`]. IDs store offsets divided by this value.
+/// This is 4, the alignment of [`Record`]. Addresses measure offsets inside a chunk in 4-byte units.
 const RECORD_ALIGN: usize = mem::align_of::<Record>();
 
 /// The size of a record header, in bytes.
@@ -62,16 +51,43 @@ const RECORD_ALIGN: usize = mem::align_of::<Record>();
 /// This is 8: a 4-byte reference count and a 4-byte length.
 const HEADER_BYTES: usize = mem::size_of::<Record>();
 
-/// The size of the virtual offset space that the 28 offset bits of an ID can address in one shard.
+/// The number of address bits that hold a record's 4-byte unit offset inside its chunk.
 ///
-/// This is 2^28 units of 4 bytes, that is 1 GiB.
-const SHARD_ADDRESS_BYTES: usize = (1usize << (32 - SHARD_BITS)) * RECORD_ALIGN;
+/// Twelve bits address 4,096 units of 4 bytes, which is one 16 KiB chunk.
+const CHUNK_UNIT_BITS: u32 = 12;
 
-/// The maximum record capacity of one shard, in bytes.
+/// The number of 4-byte units in one full chunk.
+const CHUNK_UNITS: usize = 1 << CHUNK_UNIT_BITS;
+
+/// The number of usable record bytes in one full chunk (16 KiB).
 ///
-/// This is 512 MiB, half the address space, because the chunk stride doubles each chunk's virtual size. The table
-/// clamps its total capacity to 16 shards of 512 MiB, that is 8 GiB.
-const MAX_SHARD_BYTES: usize = SHARD_ADDRESS_BYTES / 2;
+/// A shard allocates each chunk on first use. A chunk never exceeds the shard capacity.
+const CHUNK_BYTES: usize = CHUNK_UNITS * RECORD_ALIGN;
+
+/// The number of address bits that select a chunk within one shard.
+///
+/// Sixteen bits address up to 65,536 chunks of 16 KiB, or 1 GiB per shard.
+const CHUNK_INDEX_BITS: u32 = 32 - SHARD_BITS - CHUNK_UNIT_BITS;
+
+/// The maximum record capacity of one shard, in bytes (1 GiB).
+///
+/// The table clamps its total capacity to 16 shards of 1 GiB, or 16 GiB.
+const MAX_SHARD_BYTES: usize = (1usize << CHUNK_INDEX_BITS) * CHUNK_BYTES;
+
+// Compile-time checks for bit-packed ID layout, filter masks, and allocator type sizes.
+// `BumpCursor` is 8 bytes so it adds no space over a `usize` bump offset on 64-bit targets.
+const _: () = {
+    assert!(RECORD_ALIGN == 4);
+    assert!(HEADER_BYTES == 8);
+    assert!(CHUNK_UNITS <= u16::MAX as usize);
+    assert!(CHUNK_INDEX_BITS <= u16::BITS);
+    assert!(MAX_SHARD_BYTES / CHUNK_BYTES <= 1 << CHUNK_INDEX_BITS);
+    assert!(WITNESS_COUNT.is_power_of_two());
+    assert!(FILTER_WORDS == 1 << 6);
+    assert!(mem::size_of::<Addr>() == 4);
+    assert!(mem::size_of::<FreeSpan>() == 6);
+    assert!(mem::size_of::<BumpCursor>() == 8);
+};
 
 /// The number of witness slots in each thread.
 ///
@@ -81,7 +97,7 @@ const WITNESS_COUNT: usize = 8192;
 
 /// The maximum length of a string that the table admits, in bytes.
 ///
-/// Longer strings always get `None` from `try_intern` so oversized values do not fragment shard chunks.
+/// `try_intern` returns `None` for longer strings so large values stay outside shared dictionary chunks.
 const MAX_SYMBOL_BYTES: usize = 256;
 
 /// The number of 64-bit words in the `resident` filter of each shard.
@@ -91,13 +107,14 @@ const FILTER_WORDS: usize = 64;
 
 /// The minimum number of removals between two rebuilds of a shard's `resident` filter.
 ///
-/// A shard rebuilds its filter after removals equal to half its live entries, or after this many removals if that
-/// number is larger. This keeps the rebuild cost amortized when a shard holds few entries.
+/// A shard rebuilds its filter after the larger of half its live entries and 64 removals. This amortizes rebuild cost
+/// when a shard holds few entries.
 const MIN_FILTER_REFRESH_REMOVALS: usize = 64;
 
 /// The source of unique table IDs for witness slots.
 ///
-/// IDs start at 1, so the zero ID of an empty witness slot never matches a table. A process never reuses an ID.
+/// A process never reuses a table ID. [`Witness::seen`] sets bit 0 of every fingerprint, so `0` always marks an empty
+/// witness slot.
 static NEXT_TABLE: AtomicUsize = AtomicUsize::new(1);
 
 thread_local! {
@@ -107,8 +124,8 @@ thread_local! {
 
 /// A 64-bit fingerprint of one first sighting in the current thread.
 ///
-/// Bit 0 is always 1 for a populated slot, so `0` unambiguously marks an empty slot. Mixing the per-table random hash
-/// with the unique `table` ID isolates tables that share a thread while keeping each slot to 8 bytes.
+/// Bit 0 is always 1 for a populated slot, so `0` unambiguously marks an empty slot. Mixing the string hash with the
+/// unique `table` ID keeps tables that share a thread from matching each other. Each slot stays 8 bytes.
 #[derive(Clone, Copy)]
 struct Witness(u64);
 
@@ -144,15 +161,14 @@ impl Witness {
 /// ┃  ref cnt  │  str len  │ str data  │   padding   ┃
 /// ┃ (4 bytes) │ (4 bytes) │ (N bytes) │ (0-3 bytes) ┃
 /// ┗━━━━━━━━━━━┷━━━━━━━━━━━┷━━━━━━━━━━━┷━━━━━━━━━━━━━┛
-/// ▲                       ▲
 /// └─────── `Record` ──────┘
-///    (4 byte alignment)
+///    (4-byte alignment)
 /// ```
 #[repr(C)]
 struct Record {
     /// The number of owned references to this record.
     ///
-    /// The count stays above zero while the record is in its shard's index.
+    /// The count reaches zero only on the final release, which then removes the record under the shard write lock.
     refs: AtomicU32,
 
     /// The length of the string data, in bytes.
@@ -172,32 +188,204 @@ impl Record {
     /// `record` must point to an initialized record with valid UTF-8 data. The record must stay live for `'a`. A caller
     /// meets this rule if it owns a reference to the record, or holds the shard lock while the record is in the index.
     unsafe fn value<'a>(record: *const Self) -> &'a str {
-        // SAFETY: The caller guarantees that the header and `len` data bytes after it are initialized and live. The
-        // table writes only bytes from a `&str` into records.
-        let bytes = slice::from_raw_parts(record.add(1).cast::<u8>(), (*record).len as usize);
-        str::from_utf8_unchecked(bytes)
+        // SAFETY: The caller guarantees the header and `len` trailing bytes are initialized and live. The table writes
+        // only bytes from a `&str`, so the slice is valid UTF-8.
+        unsafe {
+            let bytes = slice::from_raw_parts(record.add(1).cast::<u8>(), (*record).len as usize);
+            str::from_utf8_unchecked(bytes)
+        }
     }
+}
+
+/// The shard-local address of a 4-byte-aligned record.
+///
+/// An `Addr` packs a 16-bit chunk index and a 12-bit 4-byte unit offset inside that chunk into the low 28 bits of a
+/// `u32`:
+///
+/// ```text
+/// 31      28 27            12 11         0
+/// ┏━━━━━━━━━┯━━━━━━━━━━━━━━━━┯━━━━━━━━━━━┓
+/// ┃    0    │  chunk index   │ unit off  ┃
+/// ┃ (4 bits)│   (16 bits)    │ (12 bits) ┃
+/// ┗━━━━━━━━━┷━━━━━━━━━━━━━━━━┷━━━━━━━━━━━┛
+/// ```
+///
+/// The top 4 bits are always zero. [`Addr::into_id`] places the shard index in those top 4 bits to form a public ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+struct Addr(u32);
+
+impl Addr {
+    /// Mask for the low 12 unit-offset bits within one chunk.
+    const UNIT_MASK: u32 = (1 << CHUNK_UNIT_BITS) - 1;
+
+    /// Mask for the low 28 shard-local address bits inside a public ID.
+    const LOCAL_MASK: u32 = (1 << (32 - SHARD_BITS)) - 1;
+
+    /// Packs a chunk index and an in-chunk unit offset into a shard-local address.
+    #[inline]
+    fn new(chunk: u16, unit: u16) -> Self {
+        debug_assert!((unit as usize) < CHUNK_UNITS);
+        Self(((chunk as u32) << CHUNK_UNIT_BITS) | (unit as u32))
+    }
+
+    /// Extracts the shard-local address from a public symbol ID.
+    #[inline]
+    fn from_id(id: u32) -> Self {
+        Self(id & Self::LOCAL_MASK)
+    }
+
+    /// Combines this shard-local address with a shard index to form a public symbol ID.
+    #[inline]
+    fn into_id(self, shard: usize) -> u32 {
+        debug_assert!(shard < SHARD_COUNT);
+        ((shard as u32) << (32 - SHARD_BITS)) | self.0
+    }
+
+    /// Returns the index of the owning chunk in `Shard::chunks`.
+    #[inline]
+    fn chunk(self) -> usize {
+        (self.0 >> CHUNK_UNIT_BITS) as usize
+    }
+
+    /// Returns the chunk index in the `u16` form that [`FreeSpan`] stores.
+    #[inline]
+    fn chunk_u16(self) -> u16 {
+        (self.0 >> CHUNK_UNIT_BITS) as u16
+    }
+
+    /// Returns the 4-byte unit offset of the record within its chunk.
+    #[inline]
+    fn unit(self) -> usize {
+        (self.0 & Self::UNIT_MASK) as usize
+    }
+
+    /// Returns the in-chunk unit offset in the `u16` form that [`FreeSpan`] stores.
+    #[inline]
+    fn unit_u16(self) -> u16 {
+        (self.0 & Self::UNIT_MASK) as u16
+    }
+}
+
+/// A non-empty free run of 4-byte units inside one allocated chunk.
+///
+/// Each span belongs to one chunk allocation. Two spans from different chunks never coalesce.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct FreeSpan {
+    /// Index of the owning chunk in `Shard::chunks`.
+    chunk: u16,
+
+    /// Start offset within the chunk, in 4-byte units.
+    unit: u16,
+
+    /// Length of the free run, in 4-byte units. Always nonzero, and `unit + units <= CHUNK_UNITS`.
+    units: u16,
+}
+
+impl FreeSpan {
+    /// Creates a span of `units` 4-byte units that starts at `unit` in `chunk`.
+    #[inline]
+    fn new(chunk: u16, unit: u16, units: u16) -> Self {
+        debug_assert!(units > 0);
+        debug_assert!((unit as usize) + (units as usize) <= CHUNK_UNITS);
+        Self { chunk, unit, units }
+    }
+}
+
+/// The per-shard set of reclaimed record ranges and spilled chunk tails.
+///
+/// Spans are pairwise disjoint and maximal within each chunk. Ordering by `(chunk, unit, units)` gives `O(log F)`
+/// neighbor lookup and coalescing on [`insert`](Self::insert) while keeping spans in different chunks separate.
+/// [`take`](Self::take) scans linearly in `O(F)` time so the set avoids a second index and keeps memory flat.
+///
+/// [`insert`](Self::insert) keeps spans maximal, and [`take`](Self::take) trims only from a span's start. Any split
+/// remainder keeps its original right edge and has no adjacent free neighbor.
+#[derive(Default)]
+struct FreeSpans {
+    spans: BTreeSet<FreeSpan>,
+}
+
+impl FreeSpans {
+    /// Inserts a free span and merges it with any adjacent free spans in the same chunk.
+    fn insert(&mut self, mut span: FreeSpan) {
+        debug_assert!(
+            !self
+                .spans
+                .iter()
+                .any(|s| s.chunk == span.chunk && s.unit < span.unit + span.units && span.unit < s.unit + s.units),
+            "overlapping free span"
+        );
+        if let Some(&prev) = self.spans.range(..span).next_back() {
+            if prev.chunk == span.chunk && prev.unit + prev.units == span.unit {
+                self.spans.remove(&prev);
+                span.unit = prev.unit;
+                span.units += prev.units;
+            }
+        }
+        if let Some(&next) = self.spans.range(span..).next() {
+            if span.chunk == next.chunk && span.unit + span.units == next.unit {
+                self.spans.remove(&next);
+                span.units += next.units;
+            }
+        }
+        self.spans.insert(span);
+    }
+
+    /// Takes the lowest-addressed free span that holds at least `units` and returns any excess to the set.
+    ///
+    /// This scan is linear in the number of free spans, so heavy fragmentation slows admission.
+    fn take(&mut self, units: u16) -> Option<Addr> {
+        debug_assert!(units > 0);
+        let &found = self.spans.iter().find(|span| span.units >= units)?;
+        self.spans.remove(&found);
+        if found.units > units {
+            // `found` is maximal and trimmed from its start, so the remainder has no adjacent free neighbors.
+            self.spans
+                .insert(FreeSpan::new(found.chunk, found.unit + units, found.units - units));
+        }
+        Some(Addr::new(found.chunk, found.unit))
+    }
+}
+
+/// The state of bump allocation within a shard.
+///
+/// Every chunk before the cursor has backing storage. Only [`Active`](Self::Active) points to an allocated chunk with
+/// a spillable tail. [`Unallocated`](Self::Unallocated) still holds a null pointer in `Shard::chunks`, so its space
+/// never enters [`FreeSpans`].
+///
+/// `chunk` uses `u32` so `chunk + 1` can equal `chunks.len()` (up to 65,536) without wrapping in release builds.
+/// [`Addr`] packs a 16-bit chunk into 4 bytes, and [`FreeSpan`] stores a `u16` chunk in 6 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BumpCursor {
+    /// `chunks[chunk]` is null and waits for its first allocation. Invariant: `(chunk as usize) < chunks.len()`.
+    Unallocated { chunk: u32 },
+
+    /// `chunks[chunk]` is allocated, with `0 < unit < chunk_units(chunk)` so at least one unit remains.
+    Active { chunk: u32, unit: u16 },
+
+    /// No bump space remains in this shard.
+    Exhausted,
 }
 
 /// One of the 16 independent partitions of a table.
 ///
-/// A shard owns its record storage, its index, and its free list. The chunk pointers and the `resident` filter are
+/// A shard owns its record storage, its index, and its free set. The chunk pointers and the `resident` filter are
 /// atomics, so readers use them without the lock.
 struct Shard {
-    /// The pointers to the record chunks of this shard, or null for chunks that the shard did not allocate yet.
+    /// The pointers to the record chunks of this shard, or null for chunks that the shard has not allocated yet.
     ///
-    /// Chunk `i` covers virtual offsets `i * CHUNK_STRIDE` up to `i * CHUNK_STRIDE + chunk_len(i)`. Chunks never
-    /// move or deallocate while the table is live. Records inside a chunk have independent lifetimes.
+    /// Chunk `i` holds `chunk_units(i)` 4-byte units. Chunks never move or deallocate while the table is live. Records
+    /// inside a chunk have independent lifetimes.
     chunks: Box<[AtomicPtr<UnsafeCell<u32>>]>,
 
-    /// The maximum number of record bytes in this shard.
+    /// The maximum number of record bytes in this shard. Always a multiple of `RECORD_ALIGN`.
     capacity: usize,
 
     /// A bloom filter of the strings that are resident in this shard.
     ///
-    /// Each string sets two bits in one word. A first sighting with a clear bit skips the shard lock. False positives
-    /// take a read lock but cannot admit a first sighting. Removals do not clear bits, so `refresh_filter` rebuilds the
-    /// filter from time to time. The filter uses 512 bytes.
+    /// Each string sets one or two bits in one word. A first sighting with a clear bit skips the shard lock. False
+    /// positives take a read lock but cannot admit a first sighting. Removals do not clear bits, so `refresh_filter`
+    /// rebuilds the filter after enough removals. The filter uses 512 bytes.
     resident: [AtomicU64; FILTER_WORDS],
 
     /// The mutable state of this shard.
@@ -208,14 +396,14 @@ struct Shard {
 
 /// The lock-protected state of a shard.
 struct ShardState {
-    /// The index of live records, keyed by the full string hash, with the record offset as the value.
-    entries: HashTable<u32>,
+    /// The index of live records, keyed by the rotated string hash, with the shard-local address as the value.
+    entries: HashTable<Addr>,
 
-    /// The free ranges of released records and of skipped chunk tails.
-    reclaimed: ReclaimedEntries,
+    /// The free spans of released records and of spilled chunk tails.
+    free: FreeSpans,
 
-    /// The virtual offset where the next bump allocation starts.
-    next: usize,
+    /// Where the next bump allocation comes from when `free` has no span large enough.
+    bump: BumpCursor,
 
     /// The number of bytes in live records, including headers and padding.
     used: usize,
@@ -227,92 +415,135 @@ struct ShardState {
 impl Shard {
     /// Creates an empty shard with `capacity` record bytes and no allocated chunks.
     fn new(capacity: usize) -> Self {
+        debug_assert_eq!(capacity % RECORD_ALIGN, 0);
+        let chunk_count = capacity.div_ceil(CHUNK_BYTES);
+        debug_assert!(chunk_count <= 1 << CHUNK_INDEX_BITS);
+        let bump = if chunk_count == 0 {
+            BumpCursor::Exhausted
+        } else {
+            BumpCursor::Unallocated { chunk: 0 }
+        };
         Self {
-            chunks: (0..capacity.div_ceil(CHUNK_BYTES))
-                .map(|_| AtomicPtr::new(ptr::null_mut()))
-                .collect(),
+            chunks: (0..chunk_count).map(|_| AtomicPtr::new(ptr::null_mut())).collect(),
             capacity,
             resident: [const { AtomicU64::new(0) }; FILTER_WORDS],
             state: RwLock::new(ShardState {
                 entries: HashTable::new(),
-                reclaimed: ReclaimedEntries::new(),
-                next: 0,
+                free: FreeSpans::default(),
+                bump,
                 used: 0,
                 removed_since_refresh: 0,
             }),
         }
     }
 
-    /// Returns the usable length of chunk `index`, in bytes.
+    /// Returns the usable length of chunk `index`, in 4-byte units.
     ///
-    /// Every chunk has `CHUNK_BYTES` bytes, except that the last chunk ends at the shard capacity.
-    fn chunk_len(&self, index: usize) -> usize {
-        (self.capacity - index * CHUNK_BYTES).min(CHUNK_BYTES)
+    /// Every chunk has `CHUNK_UNITS` units, except that the last chunk ends at the shard capacity.
+    #[inline]
+    fn chunk_units(&self, index: usize) -> u16 {
+        ((self.capacity - index * CHUNK_BYTES).min(CHUNK_BYTES) / RECORD_ALIGN) as u16
     }
 
-    /// Converts a virtual offset into a pointer to its record.
+    /// Converts a shard-local address into a pointer to its record.
     ///
-    /// The chunk index is `offset / CHUNK_STRIDE`, and the position in the chunk is `offset % CHUNK_STRIDE`. The
-    /// `Acquire` load pairs with the `Release` store in `reserve`, so a reader sees the chunk allocation.
-    fn record(&self, offset: usize) -> *mut Record {
-        let chunk = self.chunks[offset / CHUNK_STRIDE].load(Ordering::Acquire);
-        // SAFETY: Live and reserved offsets refer to an allocated range in this chunk.
-        unsafe { chunk.cast::<u8>().add(offset % CHUNK_STRIDE).cast() }
+    /// The `Acquire` load pairs with the `Release` store in `allocate_chunk`, so a reader sees the chunk allocation.
+    ///
+    /// # Safety
+    ///
+    /// `addr` must name an allocated unit within this shard.
+    #[inline]
+    unsafe fn record(&self, addr: Addr) -> *mut Record {
+        let chunk = self.chunks[addr.chunk()].load(Ordering::Acquire);
+        debug_assert!(!chunk.is_null());
+        // SAFETY: The caller guarantees `addr` refers to an allocated unit in this chunk.
+        unsafe { chunk.add(addr.unit()).cast() }
     }
 
-    /// Reserves `size` bytes for a new record and returns their virtual offset.
+    /// Increments the reference count of a live record in this shard.
     ///
-    /// The method uses the first free range that is large enough, and returns any excess to the free list. If no free
-    /// range fits, it bump-allocates from `next`. A record never crosses a chunk boundary: if the current chunk tail is
-    /// too small, the tail goes to the free list and allocation moves to the next chunk. The method allocates a chunk
-    /// the first time it uses it. Returns `None` if the shard has no space.
+    /// # Safety
+    ///
+    /// `addr` must name a live record in this shard for the duration of the call.
+    #[inline]
+    unsafe fn retain(&self, addr: Addr) {
+        // SAFETY: The caller guarantees `addr` points to a live, initialized record header.
+        let prev = unsafe { (*self.record(addr)).refs.fetch_add(1, Ordering::Relaxed) };
+        if prev >= i32::MAX as u32 {
+            std::process::abort();
+        }
+    }
+
+    /// Computes the next bump cursor state after advancing `chunk` to `next_unit`.
+    fn advance_bump(&self, chunk: u32, next_unit: u16) -> BumpCursor {
+        if next_unit < self.chunk_units(chunk as usize) {
+            BumpCursor::Active { chunk, unit: next_unit }
+        } else if (chunk as usize) + 1 < self.chunks.len() {
+            BumpCursor::Unallocated { chunk: chunk + 1 }
+        } else {
+            BumpCursor::Exhausted
+        }
+    }
+
+    /// Allocates an unallocated chunk, reserves its first `units`, and advances the bump cursor.
+    fn allocate_chunk(&self, state: &mut ShardState, chunk: u32, units: u16) -> Addr {
+        let chunk_index = chunk as usize;
+        let chunk_units = self.chunk_units(chunk_index);
+        debug_assert!(chunk_index < (1 << CHUNK_INDEX_BITS));
+        debug_assert!(units > 0 && units <= chunk_units);
+        debug_assert!(self.chunks[chunk_index].load(Ordering::Relaxed).is_null());
+
+        let storage: Box<[UnsafeCell<u32>]> = (0..chunk_units as usize).map(|_| UnsafeCell::new(0)).collect();
+        // The `Release` store pairs with the `Acquire` load in `record`.
+        self.chunks[chunk_index].store(Box::into_raw(storage).cast::<UnsafeCell<u32>>(), Ordering::Release);
+        state.bump = self.advance_bump(chunk, units);
+        Addr::new(chunk as u16, 0)
+    }
+
+    /// Reserves `units` 4-byte units for a new record and returns its shard-local address.
+    ///
+    /// First, this method searches `state.free` for a span large enough and returns any excess to `state.free`.
+    /// Otherwise, it bump-allocates from `state.bump`.
+    ///
+    /// A record never crosses a chunk boundary. If the active chunk's tail is too small and the next chunk can hold
+    /// `units`, the tail moves to `state.free`. Allocation then starts at the next chunk. If the next chunk is missing
+    /// or too small, this method returns `None` and leaves the cursor unchanged. Smaller future strings can still use
+    /// the remaining space.
     ///
     /// The caller must hold the shard write lock, which `state` proves.
-    fn reserve(&self, state: &mut ShardState, size: usize) -> Option<usize> {
-        if let Some(mut free) = state.reclaimed.take_if(|free| free.capacity() >= size) {
-            if free.capacity() > size {
-                state.reclaimed.insert(free.split_off(size));
-            }
-            return Some(free.offset());
+    fn reserve(&self, state: &mut ShardState, units: u16) -> Option<Addr> {
+        debug_assert!(units > 0);
+        if let Some(addr) = state.free.take(units) {
+            return Some(addr);
         }
 
-        let mut chunk = state.next / CHUNK_STRIDE;
-        if chunk >= self.chunks.len() {
-            return None;
-        }
-        let mut position = state.next % CHUNK_STRIDE;
-        let remaining = self.chunk_len(chunk) - position;
-        if size > remaining {
-            if position == 0 {
-                return None;
+        match state.bump {
+            BumpCursor::Active { chunk, unit } => {
+                let remaining = self.chunk_units(chunk as usize) - unit;
+                if units <= remaining {
+                    state.bump = self.advance_bump(chunk, unit + units);
+                    return Some(Addr::new(chunk as u16, unit));
+                }
+                // Check first. Spilling and then failing would place the tail in `state.free` while `Active` still
+                // points at it.
+                let next_chunk = chunk + 1;
+                if (next_chunk as usize) >= self.chunks.len() || units > self.chunk_units(next_chunk as usize) {
+                    return None;
+                }
+                // `Active` guarantees `chunks[chunk]` is already allocated and `remaining > 0`.
+                state.free.insert(FreeSpan::new(chunk as u16, unit, remaining));
+                Some(self.allocate_chunk(state, next_chunk, units))
             }
-            if remaining > 0 {
-                state.reclaimed.insert(ReclaimedEntry::new(state.next, remaining));
+            BumpCursor::Unallocated { chunk } if units <= self.chunk_units(chunk as usize) => {
+                Some(self.allocate_chunk(state, chunk, units))
             }
-            chunk += 1;
-            position = 0;
-            state.next = chunk * CHUNK_STRIDE;
-            if chunk >= self.chunks.len() || size > self.chunk_len(chunk) {
-                return None;
-            }
+            BumpCursor::Unallocated { .. } | BumpCursor::Exhausted => None,
         }
-
-        let slot = &self.chunks[chunk];
-        // The write lock serializes chunk allocation, so a `Relaxed` load sees every earlier store to this slot.
-        if slot.load(Ordering::Relaxed).is_null() {
-            let storage: Box<[_]> = (0..self.chunk_len(chunk) / RECORD_ALIGN)
-                .map(|_| UnsafeCell::new(0))
-                .collect();
-            slot.store(Box::into_raw(storage).cast::<UnsafeCell<u32>>(), Ordering::Release);
-        }
-        let offset = chunk * CHUNK_STRIDE + position;
-        state.next = offset + size;
-        Some(offset)
     }
 
-    /// Returns the `resident` word index and the two-bit mask for a string hash.
+    /// Returns the `resident` word index and the bit mask for a string hash.
     ///
-    /// Hash bits 32 to 37 select the word. Hash bits 0 to 5 and 16 to 21 select the two bits in that word.
+    /// Hash bits 32 to 37 select the word. Hash bits 0 to 5 and 16 to 21 select one or two bits in that word.
     fn filter_location(hash: u64) -> (usize, u64) {
         let index = (hash >> 32) as usize % FILTER_WORDS;
         let bits = (1 << (hash & 63)) | (1 << ((hash >> 16) & 63));
@@ -327,11 +558,11 @@ impl Shard {
         if state.removed_since_refresh < (state.entries.len() / 2).max(MIN_FILTER_REFRESH_REMOVALS) {
             return;
         }
-        // Publish complete words so no live entry temporarily loses its bits.
+        // Store each word once after building all words, so no live entry loses its bits.
         let mut words = [0; FILTER_WORDS];
-        for &offset in &state.entries {
-            // SAFETY: The shard write lock keeps indexed records live.
-            let text = unsafe { Record::value(self.record(offset as usize)) };
+        for &addr in &state.entries {
+            // SAFETY: The shard write lock keeps indexed records live and allocated.
+            let text = unsafe { Record::value(self.record(addr)) };
             let (index, bits) = Self::filter_location(hasher.hash_one(text));
             words[index] |= bits;
         }
@@ -350,11 +581,12 @@ impl Drop for Shard {
         for (index, slot) in self.chunks.iter().enumerate() {
             let chunk = slot.load(Ordering::Relaxed);
             if !chunk.is_null() {
-                // SAFETY: This is the original chunk allocation. No symbol can outlive the table.
+                // SAFETY: This is the original allocation from `allocate_chunk` with matching length, and `&mut self`
+                // ensures no reader remains.
                 unsafe {
                     drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
                         chunk,
-                        self.chunk_len(index) / RECORD_ALIGN,
+                        self.chunk_units(index) as usize,
                     )))
                 };
             }
@@ -365,77 +597,78 @@ impl Drop for Shard {
 /// A bounded string dictionary with two-hit admission and lock-free ID reads.
 ///
 /// IDs stay stable while a reference is live. Their storage is available for reuse when the last reference drops.
-/// Admission requires two observations in the same thread-local window. Strings longer than 256 bytes stay out of the
-/// dictionary.
+/// Admission requires a second sighting in the same thread before another string overwrites the witness slot. Strings
+/// longer than 256 bytes stay out of the dictionary.
 ///
 /// # Design
 ///
-/// `SymbolTable` serves packed contexts, which store many strings in one allocation with a 4-byte handle for each.
+/// `SymbolTable` serves packed contexts, which pack a metric name and its tags into one allocation with 4-byte handles.
 /// [`GenericMapInterner`](super::GenericMapInterner) serves callers that need a self-contained handle and admission on
 /// the first lookup. The two types have different contracts, so they stay separate.
 ///
-/// ## Shards and IDs
+/// ## Shards, chunks, and IDs
 ///
-/// The table has 16 shards. Each shard has its own lock, index, free list, and record storage. An ID holds the shard
-/// index in its top 4 bits. The low 28 bits hold the record's virtual offset divided by 4:
-///
-/// ```text
-/// 31      28 27                                                    0
-/// ┏━━━━━━━━━┯━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-/// ┃  shard  │                  virtual offset / 4                  ┃
-/// ┃ (4 bits)│                      (28 bits)                       ┃
-/// ┗━━━━━━━━━┷━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
-/// ```
-///
-/// The virtual offset space of a shard is 1 GiB. Chunks sit in it at a 32 KiB stride, with 16 KiB of record space
-/// and a 16 KiB gap that has no memory:
+/// The table has 16 shards. Each shard owns its lock, index, free set, bump cursor, and record storage. An ID holds
+/// three fields. The shard index uses the top 4 bits, the chunk index the next 16 bits, and the 4-byte unit offset the
+/// low 12 bits:
 ///
 /// ```text
-/// 0          16 KiB      32 KiB     48 KiB      64 KiB
-/// ┏━━━━━━━━━━━┓┄┄┄┄┄┄┄┄┄┄┄┏━━━━━━━━━━━┓┄┄┄┄┄┄┄┄┄┄┄┏━━━━━━━
-/// ┃  chunk 0  ┃    gap    ┃  chunk 1  ┃    gap    ┃  ...
-/// ┗━━━━━━━━━━━┛┄┄┄┄┄┄┄┄┄┄┄┗━━━━━━━━━━━┛┄┄┄┄┄┄┄┄┄┄┄┗━━━━━━━
+/// 31      28 27            12 11         0
+/// ┏━━━━━━━━━┯━━━━━━━━━━━━━━━━┯━━━━━━━━━━━┓
+/// ┃  shard  │  chunk index   │ unit off  ┃
+/// ┃ (4 bits)│   (16 bits)    │ (12 bits) ┃
+/// ┗━━━━━━━━━┷━━━━━━━━━━━━━━━━┷━━━━━━━━━━━┛
 /// ```
 ///
-/// The gap keeps free ranges in adjacent chunks from merging. Because of the gap, a shard holds at most 512 MiB of
-/// records. [`SymbolTable::new`] clamps the total capacity to 8 GiB.
+/// Each shard allocates storage on demand in 16 KiB chunks (`4,096` 4-byte units). Each chunk is an independent heap
+/// allocation that never moves or frees while the table is live. A shard addresses up to 65,536 chunks (1 GiB), so
+/// [`SymbolTable::new`] clamps total capacity to 16 GiB across 16 shards.
+///
+/// Each shard fills its chunks in order through a bump cursor with three states. `Unallocated` names the next chunk
+/// whose storage is still null. `Active` names the chunk being filled, whose unused end is its tail. `Exhausted` means
+/// no bump space remains.
+///
+/// A record never crosses a chunk boundary. If the next chunk can hold a record that does not fit in the active tail,
+/// the tail moves to the shard's free set. Smaller future strings can then reuse the tail. Released records return to
+/// the same free set and coalesce only with adjacent free spans in the same chunk.
 ///
 /// ## Hash bits
 ///
-/// One 64-bit hash of each string drives every decision:
+/// One 64-bit hash of each string drives every lookup:
 ///
 /// - Bits 60 to 63 select the shard.
-/// - Bits 0 to 12 select the witness slot.
-/// - Bits 32 to 37 select the `resident` filter word, and bits 0 to 5 and 16 to 21 select its two bits.
-/// - The shard's hash table uses the full hash rotated left by 28 bits. That moves shard-selection bits 60 to 63 into
-///   bits 24 to 27, so on 64-bit targets both the low bucket-index bits and the top seven-bit control tag (original
-///   bits 29 to 35) stay free of constant shard bits.
+/// - Bits 0 to 12 select the thread-local witness slot.
+/// - Bits 32 to 37 select the word in the shard's `resident` bloom filter, and bits 0 to 5 and 16 to 21 select its
+///   one or two bits.
+/// - The shard's hash table rotates the hash left by 28 bits, moving shard bits 60 to 63 into bits 24 to 27. The top
+///   seven control-tag bits then read original bits 29 to 35. Both the bucket index and control tags stay free of
+///   constant shard bits below 2^24 buckets per shard.
 ///
 /// ## Lock-free reads
 ///
-/// An owner of an ID reads its string with [`SymbolTable::get_unchecked`], which takes no lock. The record cannot
-/// move or change while a reference is live, and its chunk stays allocated until the table drops.
+/// An owner of an ID reads its string with the unsafe [`SymbolTable::get_unchecked`], which takes no lock. The record
+/// cannot move or change while a reference is live, and its chunk stays allocated until the table drops.
 ///
 /// ## Two-hit admission
 ///
-/// A string enters the table only on its second sighting in the same thread. The first sighting goes into a
-/// thread-local witness slot and returns `None`. This keeps one-off strings, such as unique IDs in tags, from filling
-/// the capacity. The cost is that the first sighting of a recurring string is not interned, and the caller must store
-/// it another way. A string that alternates between threads, or that shares a slot with another string, can need
-/// more sightings.
+/// A string enters the table only on its second sighting in the same thread. Each thread keeps a witness table of
+/// 8,192 8-byte fingerprints (64 KiB), allocated on first use and freed on thread exit. The first sighting records a
+/// fingerprint in its witness slot and returns `None`. This keeps one-off strings, such as unique IDs in tags, from
+/// filling the table.
 ///
-/// A thread allocates its 8,192 witness slots on first use and frees them on exit. The slots use 64 KiB per thread.
-/// A first sighting checks the `resident` filter and the witness without a shard lock.
+/// The trade-off is that callers must store the first sighting of a recurring string inline. A string that alternates
+/// between threads, or collides in a witness slot, can need extra sightings. A first sighting checks the shard's
+/// 512-byte `resident` bloom filter and the witness without a lock. A possible filter match takes the shard read lock.
 ///
 /// ## Memory
 ///
-/// Released records return their space to the shard's free list for reuse. Chunks never return to the allocator until
+/// Released records return their space to the shard's free set for reuse. Chunks never return to the allocator until
 /// the table drops, so the table keeps its peak chunk usage.
 ///
 /// ## Thread safety
 ///
-/// `SymbolTable` is `Send` and `Sync` through its fields, with no `unsafe impl`. The shard locks guard all index and
-/// free-list changes. Record headers use atomic reference counts, and chunk pointers are atomics.
+/// `SymbolTable` is `Send` and `Sync` through its fields. The shard locks guard all index, cursor, and free-set
+/// changes. Record headers use atomic reference counts, and chunk pointers are atomics.
 pub struct SymbolTable {
     /// The unique ID of this table in witness slots.
     table_id: usize,
@@ -450,11 +683,16 @@ pub struct SymbolTable {
 impl SymbolTable {
     /// Creates a table with at most `capacity` bytes of string records, distributed across 16 shards.
     ///
-    /// The table rounds `capacity` down to a multiple of 4 and clamps it to 8 GiB. Each shard gets an equal part, and
-    /// the first shards get the remainder. Index and admission-filter storage are separate. Record chunks are
-    /// allocated on demand.
+    /// The table rounds `capacity` down to a multiple of 4 and clamps it to 16 GiB. Each shard gets an equal part, and
+    /// the first shards get the remainder. Because a record needs at least 8 bytes, any `capacity` below 68 bytes
+    /// gives every shard at most 4 bytes and rejects every string.
+    ///
+    /// Construction allocates each shard's chunk-pointer array (8 bytes per 16 KiB chunk on 64-bit targets). Each
+    /// shard stores its 512-byte `resident` filter inline. The table allocates record chunks on demand. Index and
+    /// filter storage do not count toward `capacity`.
     pub fn new(capacity: usize) -> Self {
-        let units = (capacity / RECORD_ALIGN).min(MAX_SHARD_BYTES / RECORD_ALIGN * SHARD_COUNT);
+        let max_units = ((MAX_SHARD_BYTES / RECORD_ALIGN) as u64) * (SHARD_COUNT as u64);
+        let units = ((capacity / RECORD_ALIGN) as u64).min(max_units) as usize;
         Self {
             table_id: NEXT_TABLE.fetch_add(1, Ordering::Relaxed),
             hasher: RandomState::default(),
@@ -465,6 +703,10 @@ impl SymbolTable {
     }
 
     /// Returns the number of active symbols.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a shard lock is poisoned.
     pub fn len(&self) -> usize {
         self.shards
             .iter()
@@ -472,7 +714,11 @@ impl SymbolTable {
             .sum()
     }
 
-    /// Returns whether the dictionary has any active symbols.
+    /// Returns `true` if the dictionary has no active symbols.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a shard lock is poisoned.
     pub fn is_empty(&self) -> bool {
         self.shards
             .iter()
@@ -480,6 +726,10 @@ impl SymbolTable {
     }
 
     /// Returns the number of bytes occupied by active records, including their headers and padding.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a shard lock is poisoned.
     pub fn len_bytes(&self) -> usize {
         self.shards.iter().map(|shard| shard.state.read().unwrap().used).sum()
     }
@@ -489,20 +739,11 @@ impl SymbolTable {
         self.shards.iter().map(|shard| shard.capacity).sum()
     }
 
-    /// Splits an ID into its shard and the virtual offset of its record.
+    /// Splits an ID into its shard and the shard-local address of its record.
     #[inline]
-    fn split_id(&self, id: u32) -> (&Shard, usize) {
+    fn split_id(&self, id: u32) -> (&Shard, Addr) {
         let shard = &self.shards[(id >> (32 - SHARD_BITS)) as usize];
-        let offset = id as usize % (SHARD_ADDRESS_BYTES / RECORD_ALIGN) * RECORD_ALIGN;
-        (shard, offset)
-    }
-
-    /// Builds an ID from a shard index and a virtual offset.
-    ///
-    /// The offset must be a multiple of `RECORD_ALIGN` and below `SHARD_ADDRESS_BYTES`.
-    #[inline]
-    fn make_id(shard: usize, offset: usize) -> u32 {
-        ((shard << (32 - SHARD_BITS)) | (offset / RECORD_ALIGN)) as u32
+        (shard, Addr::from_id(id))
     }
 
     /// Returns the existing symbol, or admits a repeat if there is space.
@@ -513,8 +754,12 @@ impl SymbolTable {
     /// - The table has no symbol for `value`, and this is not a repeat sighting in the current thread.
     /// - The shard has no space for a new record.
     ///
-    /// A first observation never takes a dictionary write lock. It takes a read lock only if the `resident` filter
-    /// reports a possible match.
+    /// A first observation never takes a shard write lock. It takes a read lock only if the `resident` filter reports
+    /// a possible match.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shard lock is poisoned.
     pub fn try_intern(&self, value: &str) -> Option<Symbol<'_>> {
         if value.len() > MAX_SYMBOL_BYTES {
             return None;
@@ -529,17 +774,19 @@ impl SymbolTable {
         let (index, bits) = Shard::filter_location(hash);
         let filter = &shard.resident[index];
         let index_hash = table_hash(hash);
-        let matches = |offset: &u32| {
+        let matches = |addr: &Addr| {
             // SAFETY: The shard lock keeps all indexed records live during lookup.
-            unsafe { Record::value(shard.record(*offset as usize)) == value }
+            unsafe { Record::value(shard.record(*addr)) == value }
         };
         if filter.load(Ordering::Acquire) & bits == bits {
             let state = shard.state.read().unwrap();
-            if let Some(&offset) = state.entries.find(index_hash, matches) {
-                let id = Self::make_id(shard_index, offset as usize);
+            if let Some(&addr) = state.entries.find(index_hash, matches) {
                 // SAFETY: The shard read lock prevents the record's last reference from dropping.
-                unsafe { self.retain(id) };
-                return Some(Symbol { table: self, id });
+                unsafe { shard.retain(addr) };
+                return Some(Symbol {
+                    table: self,
+                    id: addr.into_id(shard_index),
+                });
             }
         }
         if !Witness::seen(self.table_id, hash) {
@@ -547,14 +794,18 @@ impl SymbolTable {
         }
 
         let mut state = shard.state.write().unwrap();
-        if let Some(&offset) = state.entries.find(index_hash, matches) {
-            let id = Self::make_id(shard_index, offset as usize);
+        if let Some(&addr) = state.entries.find(index_hash, matches) {
             // SAFETY: The shard write lock prevents the record's last reference from dropping.
-            unsafe { self.retain(id) };
-            return Some(Symbol { table: self, id });
+            unsafe { shard.retain(addr) };
+            return Some(Symbol {
+                table: self,
+                id: addr.into_id(shard_index),
+            });
         }
-        let offset = shard.reserve(&mut state, size)?;
-        let record = shard.record(offset);
+        let units = (size / RECORD_ALIGN) as u16;
+        let addr = shard.reserve(&mut state, units)?;
+        // SAFETY: `reserve` allocated the chunk and reserved `units` aligned units under the write lock.
+        let record = unsafe { shard.record(addr) };
         // SAFETY: This range is reserved under the write lock, aligned, and large enough for the value.
         unsafe {
             record.write(Record {
@@ -566,18 +817,15 @@ impl SymbolTable {
                 .cast::<u8>()
                 .copy_from_nonoverlapping(value.as_ptr(), value.len());
         }
-        state.entries.insert_unique(index_hash, offset as u32, |&offset| {
+        state.entries.insert_unique(index_hash, addr, |&addr| {
             // SAFETY: Only live records are in the index.
-            table_hash(
-                self.hasher
-                    .hash_one(unsafe { Record::value(shard.record(offset as usize)) }),
-            )
+            table_hash(self.hasher.hash_one(unsafe { Record::value(shard.record(addr)) }))
         });
         state.used += size;
         filter.fetch_or(bits, Ordering::Release);
         Some(Symbol {
             table: self,
-            id: Self::make_id(shard_index, offset),
+            id: addr.into_id(shard_index),
         })
     }
 
@@ -588,54 +836,59 @@ impl SymbolTable {
     /// `id` must belong to this table, and an owned reference must remain live for the entire returned borrow.
     #[inline]
     pub unsafe fn get_unchecked(&self, id: u32) -> &str {
-        let (shard, offset) = self.split_id(id);
+        let (shard, addr) = self.split_id(id);
         // SAFETY: The caller's live reference keeps the record initialized and in place for the borrow.
-        Record::value(shard.record(offset))
+        unsafe { Record::value(shard.record(addr)) }
     }
 
     /// Adds one owned reference to a live ID.
     ///
     /// The count uses a `Relaxed` increment, because the caller already holds a live reference. The process aborts if
-    /// the count reaches `i32::MAX`.
+    /// the count would exceed `i32::MAX`.
     ///
     /// # Safety
     ///
     /// `id` must have a live reference in this table for the duration of the call. Release the new reference once.
     #[inline]
     pub unsafe fn retain(&self, id: u32) {
-        let (shard, offset) = self.split_id(id);
+        let (shard, addr) = self.split_id(id);
         // SAFETY: The caller's live reference keeps the record header initialized.
-        if (*shard.record(offset)).refs.fetch_add(1, Ordering::Relaxed) >= i32::MAX as u32 {
-            std::process::abort();
-        }
+        unsafe { shard.retain(addr) };
     }
 
     /// Releases one owned reference to an ID.
     ///
     /// The release follows this protocol:
     ///
-    /// 1. If the count is above 1, a `Release` compare-and-swap loop decrements it, and the method returns. This fast
-    ///    path takes no lock. The `Release` ordering orders the caller's earlier reads before any later reuse.
-    /// 2. If the count is 1, the method takes the shard write lock first, and the count stays 1 while it waits.
-    /// 3. Under the lock, an `AcqRel` decrement runs. If the old count is not 1, a concurrent `try_intern` retained the
-    ///    record during the wait, and the method returns.
+    /// 1. If the count is greater than 1, a `Release` compare-and-swap loop decrements it and returns. This fast path
+    ///    takes no lock. The `Release` ordering orders the caller's earlier reads before any later reuse.
+    /// 2. If the count is 1, the method takes the shard write lock. A concurrent `try_intern` can still raise the
+    ///    count while this thread waits, because lookups retain under the read lock.
+    /// 3. Under the lock, an `AcqRel` decrement runs. If the old count is not 1, another reference arrived or left
+    ///    during the wait, and the method returns.
     /// 4. If the count reaches zero, this thread frees the record. It removes the record from the index, subtracts its
-    ///    size from `used`, and puts its range on the free list.
+    ///    size from `used`, and puts its span in the free set.
     /// 5. The removal counts toward the next rebuild of the `resident` filter.
     ///
     /// A lookup or admission finds and retains records only under the shard lock. So a lookup cannot retain a record
-    /// after its count reaches zero. A freed range returns to the free list and never to the allocator. Later
-    /// admissions can overwrite it.
+    /// after its count reaches zero. A freed span returns to the free set and never to the allocator. Later admissions
+    /// can overwrite it.
     ///
     /// # Safety
     ///
     /// The caller must own a reference to `id` in this table, and must not use borrows that depend on it afterwards.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shard lock is poisoned.
     pub unsafe fn release(&self, id: u32) {
-        let (shard, offset) = self.split_id(id);
-        let record = shard.record(offset);
+        let (shard, addr) = self.split_id(id);
+        // SAFETY: The caller's reference keeps the chunk allocated and the record header initialized until the count
+        // reaches zero.
+        let record = unsafe { shard.record(addr) };
         // SAFETY: The caller's reference keeps the record header initialized until the count reaches zero.
-        let refs = &(*record).refs;
-        // Only the last reference needs the shard lock. The count remains nonzero until that lock is held.
+        let refs = unsafe { &(*record).refs };
+        // Only a count of 1 needs the shard lock. Only the write-locked decrement can reach zero.
         if refs
             .fetch_update(Ordering::Release, Ordering::Relaxed, |n| (n > 1).then(|| n - 1))
             .is_ok()
@@ -647,16 +900,20 @@ impl SymbolTable {
             return;
         }
         // SAFETY: The write lock is held and the record is still in the index, so its bytes are live.
-        let value = Record::value(record);
+        let value = unsafe { Record::value(record) };
         let hash = self.hasher.hash_one(value);
         let size = Record::allocation_size(value.len());
+        let units = (size / RECORD_ALIGN) as u16;
         state
             .entries
-            .find_entry(table_hash(hash), |entry| *entry as usize == offset)
-            .unwrap()
+            .find_entry(table_hash(hash), |entry| *entry == addr)
+            .expect("live record is in the shard index under its own hash")
             .remove();
+        debug_assert!(state.used >= size);
         state.used -= size;
-        state.reclaimed.insert(ReclaimedEntry::new(offset, size));
+        state
+            .free
+            .insert(FreeSpan::new(addr.chunk_u16(), addr.unit_u16(), units));
         shard.refresh_filter(&mut state, &self.hasher);
     }
 }
@@ -682,8 +939,11 @@ impl Symbol<'_> {
     /// Transfers this reference to an ID.
     ///
     /// The symbol does not release its reference, so the caller owns one reference to the ID. Call
-    /// [`SymbolTable::release`] exactly once for it, on the same table. Until then, [`SymbolTable::get_unchecked`] can
-    /// borrow the string. A leaked ID keeps its record in the table until the table drops.
+    /// [`SymbolTable::release`] exactly once for it, on the same table. Until then, the unsafe
+    /// [`SymbolTable::get_unchecked`] can borrow the string. A leaked ID keeps its record in the table until the table
+    /// drops.
+    ///
+    /// ID `0` is valid (`shard 0, chunk 0, unit 0`). Do not use `0` as a sentinel value for an absent ID.
     pub fn into_id(self) -> u32 {
         let id = self.id;
         mem::forget(self);
@@ -846,13 +1106,168 @@ mod tests {
     fn reserve_reuses_and_splits_chunk_tail_before_reporting_full() {
         let shard = Shard::new(CHUNK_BYTES + 32);
         let mut state = shard.state.write().unwrap();
-        let tail = CHUNK_BYTES - 16;
+        let tail_unit = (CHUNK_UNITS - 4) as u16;
 
-        assert_eq!(shard.reserve(&mut state, tail), Some(0));
-        assert_eq!(shard.reserve(&mut state, 32), Some(CHUNK_STRIDE));
-        assert_eq!(shard.reserve(&mut state, 8), Some(tail));
-        assert_eq!(shard.reserve(&mut state, 8), Some(tail + 8));
+        assert_eq!(shard.reserve(&mut state, tail_unit), Some(Addr::new(0, 0)));
+        assert_eq!(shard.reserve(&mut state, 8), Some(Addr::new(1, 0)));
+        assert_eq!(shard.reserve(&mut state, 2), Some(Addr::new(0, tail_unit)));
+        assert_eq!(shard.reserve(&mut state, 2), Some(Addr::new(0, tail_unit + 2)));
+        assert_eq!(shard.reserve(&mut state, 2), None);
+    }
+
+    #[test]
+    fn free_spans_coalesce_within_chunk_but_never_across_chunks() {
+        let mut free = FreeSpans::default();
+        let tail_unit = (CHUNK_UNITS - 4) as u16;
+
+        // Left-only, right-only, and three-way merges within chunk 0.
+        free.insert(FreeSpan::new(0, 0, 4));
+        free.insert(FreeSpan::new(0, 4, 4));
+        assert_eq!(free.spans.len(), 1);
+        free.insert(FreeSpan::new(0, 12, 4));
+        free.insert(FreeSpan::new(0, 8, 4));
+        assert_eq!(free.spans.len(), 1);
+        assert_eq!(free.take(16), Some(Addr::new(0, 0)));
+        assert!(free.spans.is_empty());
+
+        // Adjacent spans at the end of chunk 0 and start of chunk 1 stay separate in both insertion orders.
+        free.insert(FreeSpan::new(0, tail_unit, 4));
+        free.insert(FreeSpan::new(1, 0, 8));
+        assert_eq!(free.spans.len(), 2);
+        assert_eq!(free.take(10), None);
+        assert_eq!(free.take(4), Some(Addr::new(0, tail_unit)));
+        assert_eq!(free.take(8), Some(Addr::new(1, 0)));
+        assert!(free.spans.is_empty());
+
+        free.insert(FreeSpan::new(1, 0, 8));
+        free.insert(FreeSpan::new(0, tail_unit, 4));
+        assert_eq!(free.spans.len(), 2);
+        assert_eq!(free.take(10), None);
+
+        // A span before chunk 0's tail coalesces with it, still without crossing into chunk 1.
+        free.insert(FreeSpan::new(0, tail_unit - 4, 4));
+        assert_eq!(free.spans.len(), 2);
+        assert_eq!(free.take(8), Some(Addr::new(0, tail_unit - 4)));
+        assert_eq!(free.take(8), Some(Addr::new(1, 0)));
+        assert!(free.spans.is_empty());
+    }
+
+    #[test]
+    fn oversized_request_preserves_unallocated_partial_chunk_and_active_tail() {
+        let shard = Shard::new(CHUNK_BYTES + 16);
+        let mut state = shard.state.write().unwrap();
+        let tail_unit = (CHUNK_UNITS - 4) as u16;
+
+        assert_eq!(shard.reserve(&mut state, tail_unit), Some(Addr::new(0, 0)));
+        // Chunk 0 has 4 units left and chunk 1 holds only 4 units, so an 8-unit request fails without spilling or
+        // allocating chunk 1.
         assert_eq!(shard.reserve(&mut state, 8), None);
+        assert!(shard.chunks[1].load(Ordering::Relaxed).is_null());
+        assert!(state.free.spans.is_empty());
+
+        // A 4-unit request fills chunk 0 exactly and leaves chunk 1 unallocated.
+        assert_eq!(shard.reserve(&mut state, 4), Some(Addr::new(0, tail_unit)));
+        assert_eq!(state.bump, BumpCursor::Unallocated { chunk: 1 });
+        assert!(shard.chunks[1].load(Ordering::Relaxed).is_null());
+
+        // An oversized request against unallocated chunk 1 fails without allocating or exhausting it.
+        assert_eq!(shard.reserve(&mut state, 8), None);
+        assert_eq!(state.bump, BumpCursor::Unallocated { chunk: 1 });
+        assert!(shard.chunks[1].load(Ordering::Relaxed).is_null());
+
+        // A fitting request allocates chunk 1 and exhausts the shard.
+        assert_eq!(shard.reserve(&mut state, 4), Some(Addr::new(1, 0)));
+        assert_eq!(state.bump, BumpCursor::Exhausted);
+        assert_eq!(shard.reserve(&mut state, 2), None);
+    }
+
+    #[test]
+    fn zero_and_tiny_capacities_round_and_refuse_interns_without_allocating() {
+        let empty = SymbolTable::new(0);
+        assert_eq!(empty.capacity_bytes(), 0);
+        assert!(empty.try_intern("env:prod").is_none());
+        assert!(empty.try_intern("env:prod").is_none());
+        assert!(empty.is_empty());
+        assert_eq!(empty.len_bytes(), 0);
+
+        assert_eq!(SymbolTable::new(7).capacity_bytes(), 4);
+        let tiny = SymbolTable::new(67);
+        assert!(tiny.try_intern("").is_none());
+        assert!(tiny.try_intern("").is_none());
+        assert!(tiny.is_empty());
+    }
+
+    #[test]
+    fn empty_and_max_length_symbols_respect_bounds() {
+        let table = SymbolTable::new(64 * 1024);
+        assert!(table.try_intern("").is_none());
+        let empty = table.try_intern("").unwrap();
+        assert_eq!(&*empty, "");
+        assert_eq!(table.len_bytes(), HEADER_BYTES);
+
+        let max = "a".repeat(MAX_SYMBOL_BYTES);
+        assert!(table.try_intern(&max).is_none());
+        let admitted = table.try_intern(&max).unwrap();
+        assert_eq!(&*admitted, max);
+
+        let over = "b".repeat(MAX_SYMBOL_BYTES + 1);
+        assert!(table.try_intern(&over).is_none());
+        assert!(table.try_intern(&over).is_none());
+    }
+
+    #[test]
+    fn addr_round_trips_extreme_id_bounds() {
+        let min = Addr::new(0, 0);
+        assert_eq!(min.into_id(0), 0);
+        assert_eq!(Addr::from_id(0), min);
+
+        let max = Addr::new(u16::MAX, (CHUNK_UNITS - 1) as u16);
+        let max_id = max.into_id(SHARD_COUNT - 1);
+        assert_eq!(max_id, u32::MAX);
+        assert_eq!(Addr::from_id(max_id), max);
+        assert_eq!(max.chunk(), u16::MAX as usize);
+        assert_eq!(max.unit(), CHUNK_UNITS - 1);
+    }
+
+    #[test]
+    fn released_record_coalesces_with_spilled_chunk_tail() {
+        // Each shard gets `CHUNK_BYTES + 64` bytes so a record can spill chunk 0's tail into chunk 1, and dropping the
+        // preceding record must coalesce with that spilled tail to fit a larger combined record.
+        let shard_cap = CHUNK_BYTES + 64;
+        let table = SymbolTable::new(shard_cap * SHARD_COUNT);
+        let target_shard = 0u64;
+        let mut names = (0..)
+            .map(|n| format!("k{n:04}:{}", "x".repeat(25)))
+            .filter(|s| table.hasher.hash_one(s.as_str()) >> (64 - SHARD_BITS) == target_shard);
+
+        // Fill chunk 0 with 40-byte (10-unit) records: 409 * 40 = 16,360 bytes, leaving a 24-byte (6-unit) tail.
+        let mut held = Vec::new();
+        for _ in 0..(CHUNK_BYTES / 40) {
+            let s = names.next().unwrap();
+            assert_eq!(Record::allocation_size(s.len()), 40);
+            assert!(table.try_intern(&s).is_none());
+            held.push(table.try_intern(&s).unwrap());
+        }
+        // Next 40-byte record cannot fit in the 24-byte tail, so it spills the tail to `free` and allocates chunk 1.
+        let spill = names.next().unwrap();
+        assert!(table.try_intern(&spill).is_none());
+        let _spill_sym = table.try_intern(&spill).unwrap();
+
+        // Drop the last record in chunk 0 (40 B) so it merges with the 24 B tail into a 64 B span.
+        let last_in_chunk0 = held.pop().unwrap();
+        let expected_id = last_in_chunk0.id();
+        drop(last_in_chunk0);
+
+        // A 64-byte record (56-byte string) must land directly at the merged chunk 0 span.
+        let merged = (0..)
+            .map(|n| format!("m{n:04}:{}", "y".repeat(50)))
+            .find(|s| table.hasher.hash_one(s.as_str()) >> (64 - SHARD_BITS) == target_shard)
+            .unwrap();
+        assert_eq!(Record::allocation_size(merged.len()), 64);
+        assert!(table.try_intern(&merged).is_none());
+        let merged_sym = table.try_intern(&merged).unwrap();
+        assert_eq!(merged_sym.id(), expected_id);
+        assert_eq!(&*merged_sym, merged);
     }
 
     #[test]
