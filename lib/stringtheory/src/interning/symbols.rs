@@ -407,8 +407,9 @@ impl Drop for Shard {
 /// - Bits 60 to 63 select the shard.
 /// - Bits 0 to 12 select the witness slot.
 /// - Bits 32 to 37 select the `resident` filter word, and bits 0 to 5 and 16 to 21 select its two bits.
-/// - The shard's hash table uses the full hash rotated left by 4 bits. On 64-bit targets, its seven-bit control tag
-///   uses original bits 53 to 59, not the bits that select the shard.
+/// - The shard's hash table uses the full hash rotated left by 28 bits. That moves shard-selection bits 60 to 63 into
+///   bits 24 to 27, so on 64-bit targets both the low bucket-index bits and the top seven-bit control tag (original
+///   bits 29 to 35) stay free of constant shard bits.
 ///
 /// ## Lock-free reads
 ///
