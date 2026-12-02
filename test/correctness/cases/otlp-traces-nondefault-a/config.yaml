@@ -54,8 +54,14 @@ procedure:
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.enable_rare_sampler, value: true, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.apm_env, value: staging, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.obfuscation.http.remove_query_string, value: true, timeout: 60s}
+      - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.obfuscation.http.remove_paths_with_digits, value: true, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.obfuscation.memcached.keep_command, value: true, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.obfuscation.redis.remove_all_args, value: true, timeout: 60s}
+      - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.obfuscation.valkey.remove_all_args, value: true, timeout: 60s}
+      - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.obfuscation.mongodb.keep_values, value: ["n"], timeout: 60s}
+      - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.obfuscation.mongodb.obfuscate_sql_values, value: ["q"], timeout: 60s}
+      - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.obfuscation.elasticsearch.keep_values, value: ["n"], timeout: 60s}
+      - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.obfuscation.elasticsearch.obfuscate_sql_values, value: ["q"], timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.obfuscation.credit_cards.luhn, value: true, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.obfuscation.remove_stack_traces, value: true, timeout: 60s}
   # ADP reads the `table_names` feature and says that it ignores it, which shows that it read the list.
@@ -111,9 +117,13 @@ procedure:
             - {service: probe-feat-cache, name: feat.cache.valkey, meta: {valkey.raw_command: "SET ?"}}
             - {service: probe-feat-cache, name: feat.cache.memcached, meta: {memcached.command: "set mykey 0 60 5"}}
 
-            # JSON bodies, with `n` kept and the value of `q` obfuscated as SQL.
-            - {service: probe-feat-json, name: feat.json.mongodb, meta: {mongodb.query: '{"q":"select * from table where id = ?","n":"world","hi":"?"}'}}
-            - {service: probe-feat-json, name: feat.json.elasticsearch, meta: {elasticsearch.body: '{"q":"select * from table where id = ?","n":"world","hi":"?"}'}}
+            # JSON bodies, with `n` kept and the value of `q` obfuscated as SQL. ADP's JSON obfuscation runs no SQL
+            # transform, so it writes `?` for the value of `q`; the known difference covers that, and each side holds
+            # its own output.
+            - {side: baseline, service: probe-feat-json, name: feat.json.mongodb, meta: {mongodb.query: '{"q":"select * from table where id = ?","n":"world","hi":"?"}'}}
+            - {side: comparison, service: probe-feat-json, name: feat.json.mongodb, meta: {mongodb.query: '{"q":"?","n":"world","hi":"?"}'}}
+            - {side: baseline, service: probe-feat-json, name: feat.json.elasticsearch, meta: {elasticsearch.body: '{"q":"select * from table where id = ?","n":"world","hi":"?"}'}}
+            - {side: comparison, service: probe-feat-json, name: feat.json.elasticsearch, meta: {elasticsearch.body: '{"q":"?","n":"world","hi":"?"}'}}
 
             # Values that look like a card number, with the Luhn sum checked and `payment.kept` kept.
             - {service: probe-feat-card, name: feat.card.valid, meta: {payment.card: "?"}}
@@ -127,8 +137,9 @@ procedure:
             - {side: baseline, service: probe-feat-component, name: probe_http_lib}
             - {side: comparison, service: probe-feat-component, name: feat.component}
 
-            # With `big_resource`, the Agent keeps a resource of 6000 bytes, and ADP cuts it at the 5000 of the default.
-            # The known difference proves that the two resources differ.
+            # The Agent cuts the resource of the probe at the 5000 bytes of the default: its OTLP path does not read
+            # the `big_resource` feature, which raises the cap only on its classic path. ADP cuts at 5000 too, so the two
+            # resources match.
             - {service: probe-feat-big, name: feat.big}
 
             # The rare sampler marks the first top-level span of a trace with a new signature, whatever the decision of
@@ -140,8 +151,8 @@ procedure:
             - {service: probe-feat-rare, name: feat.rare.status, metrics: {_dd.rare: 1}, priority: 0, dropped_trace: false}
             # The tagger holds `provider_kind`, and the infra attributes copy it to the span.
             - {service: probe-feat-rare, name: feat.rare.keep, meta: {provider_kind: gke-autopilot}}
-            # The spans hold no environment, so both payloads take `apm_config.env`. Two sides that ignore the key would
-            # send the same spans under another env.
+            # The spans hold no environment, so the Agent payload takes `apm_config.env`. Two sides that ignore the
+            # key would send the same spans under another env.
             - {service: probe-feat-rare, name: feat.rare.keep, env: staging}
           # The baseline is the Agent, and the comparison is ADP.
           known_differences:
@@ -164,6 +175,13 @@ procedure:
               kinds: [missing]
               when: {service: [probe-feat-sql]}
               reason: With the `table_names` feature, the Agent sends the tables of a query in `sql.tables`. ADP ignores the feature.
+            # The JSON query bodies.
+            - gap: gap/otlp-json-query-sql-values
+              issue: 3624
+              paths: [span.meta.mongodb.query, span.meta.elasticsearch.body]
+              kinds: [value]
+              when: {service: [probe-feat-json]}
+              reason: With `obfuscate_sql_values`, the Agent obfuscates the value of each listed key of a JSON query as SQL. ADP's JSON obfuscation runs no SQL transform, and writes `?`.
             # The features of `apm_config.features` that ADP does not read.
             - gap: gap/otlp-component-to-name
               issue: 2427
@@ -171,12 +189,6 @@ procedure:
               kinds: [value]
               when: {service: [probe-feat-component]}
               reason: With the `component2name` feature, the Agent names a span after its `component`. ADP does not read the feature, and keeps the operation name.
-            - gap: gap/otlp-big-resource
-              issue: 2427
-              paths: [span.resource]
-              kinds: [value]
-              when: {service: [probe-feat-big]}
-              reason: With the `big_resource` feature, the Agent cuts a resource at 15000 bytes. ADP does not read the feature, and cuts it at 5000.
             # The percent-escape of a letter in a URL path.
             - gap: gap/otlp-http-url-percent-escape
               issue: 3580
@@ -184,6 +196,13 @@ procedure:
               kinds: [value]
               when: {name: [feat.http.escaped]}
               reason: The Agent leaves the percent-escape of a letter in a URL path as it was sent. ADP writes the letter.
+            # The string HTTP status code of an OTLP span.
+            - gap: gap/otlp-http-status-code-tag
+              issue: 3433
+              paths: [span.meta.http.status_code]
+              kinds: [missing]
+              when: {name: [feat.rare.status]}
+              reason: For an OTLP span with an HTTP status code, the Agent writes the code as a number and as the string tag `http.status_code`. ADP holds the number only, so the tag is missing.
             # The rare sampler.
             - gap: gap/otlp-rare-signature-status-code
               issue: 3578

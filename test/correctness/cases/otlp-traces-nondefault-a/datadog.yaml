@@ -46,11 +46,11 @@ apm_config:
     valkey:
       remove_all_args: true
     mongodb:
-      keep_values: [n]
-      obfuscate_sql_values: [q]
+      keep_values: ["n"]
+      obfuscate_sql_values: ["q"]
     elasticsearch:
-      keep_values: [n]
-      obfuscate_sql_values: [q]
+      keep_values: ["n"]
+      obfuscate_sql_values: ["q"]
     credit_cards:
       luhn: true
       keep_values: [payment.kept]

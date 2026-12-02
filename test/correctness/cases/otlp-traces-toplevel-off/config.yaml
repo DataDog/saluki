@@ -88,8 +88,8 @@ procedure:
                 otel.scope.version: {absent: true}
             # The infra attributes are off, so the tagger's `provider_kind` does not reach the span.
             - {service: probe-tlo-a, name: tlo.root, meta: {provider_kind: {absent: true}}}
-            # The Agent marks top-level spans before its rare sampler runs, and so the sampler keeps the first one as a
-            # rare trace. ADP marks them after its samplers, so it sees none.
+            # The Agent marks top-level spans before its rare sampler runs, and so the sampler keeps each trace with a
+            # new signature as a rare trace. ADP marks them after its samplers, so it sees none.
             - {service: probe-tlo-a, name: tlo.root, side: baseline, metrics: {_dd.rare: 1}}
           # The baseline is the Agent, and the comparison is ADP.
           known_differences:
@@ -97,7 +97,7 @@ procedure:
               issue: 3569
               paths: [span.metrics._dd.rare]
               kinds: [missing]
-              when: {name: [tlo.root, tlo.orphan, tlo.peer, tlo.scope, ssi.root]}
+              when: {name: [tlo.root, tlo.b.entry, tlo.orphan, tlo.peer, tlo.scope, ssi.root]}
               reason: >-
                 With the marking by span kind off, ADP marks the top-level spans after its samplers run. Its rare
                 sampler sees no top-level span, and does not mark a trace as rare. The Agent marks them first.
