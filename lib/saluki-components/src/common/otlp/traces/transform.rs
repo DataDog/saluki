@@ -257,25 +257,15 @@ fn normalize_peer_service_tag(
 ///
 /// An integer attribute becomes its decimal text. A string attribute keeps its spelling, such as `"14"` or
 /// `"DeadlineExceeded"`. OTel semantic conventions v1.39+ use `rpc.response.status_code` instead of
-/// `rpc.grpc.status_code`, so the lookup falls back to that key when `rpc.system.name` or `rpc.system` identifies the
-/// span as gRPC.
+/// `rpc.grpc.status_code`; the registry entries for the concept already consult that key when `rpc.system.name` or
+/// `rpc.system` identifies the span as gRPC.
 fn grpc_status_code_tag(
     registry: &Registry, span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
 ) -> Option<MetaString> {
     let combined = OtelSpanAccessor::new(span_attributes, resource_attributes);
-    if let Some(code) = lookup_string(registry, &combined, Concept::RpcGrpcStatusCode).filter(|s| !s.is_empty()) {
-        return Some(MetaString::from_interner(code.as_str(), interner));
-    }
-
-    let system_name = get_both_string_attribute(span_attributes, resource_attributes, "rpc.system.name");
-    let rpc_system = get_both_string_attribute(span_attributes, resource_attributes, "rpc.system");
-    let is_grpc = system_name == Some("grpc") || (system_name.is_none() && rpc_system == Some("grpc"));
-    if !is_grpc {
-        return None;
-    }
-    get_both_string_attribute(span_attributes, resource_attributes, "rpc.response.status_code")
+    lookup_string(registry, &combined, Concept::RpcGrpcStatusCode)
         .filter(|s| !s.is_empty())
-        .map(|code| MetaString::from_interner(code, interner))
+        .map(|code| MetaString::from_interner(code.as_str(), interner))
 }
 
 // otel_span_to_dd_span converts an OTLP span to DD span and is based on the logic defined in the agent.
@@ -3142,6 +3132,14 @@ mod tests {
                     kv_str("rpc.response.status_code", "UNAVAILABLE"),
                 ],
                 expected: None,
+            },
+            TestCase {
+                name: "fallback integer on rpc.system.name grpc span",
+                span_attrs: vec![
+                    kv_str("rpc.system.name", "grpc"),
+                    kv_int("rpc.response.status_code", 14),
+                ],
+                expected: Some("14"),
             },
             TestCase {
                 name: "fallback ignored without rpc system",
