@@ -164,9 +164,13 @@ fn probe_known_upstream_re2_vs_go_deltas() {
     let surrogate = Regex::new(r"\x{D800}").expect("RE2 accepts surrogate escape");
     assert!(!surrogate.is_match("plain text").unwrap());
 
-    // C++ RE2 parses overflowing repeat counts as literal text, whereas Go rejects them.
+    // C++ RE2's ParseInteger overflows at >= 1_000_000_000 and parses the brace clause literally, whereas Go rejects it.
     let overflow = Regex::new("a{99999999999}").expect("RE2 treats overflowing repeat count as literal");
-    assert!(overflow.is_match("a{99999999999}").unwrap());
+    assert_eq!(
+        overflow.find("a{99999999999}").unwrap().map(|m| (m.start(), m.end())),
+        Some((0, "a{99999999999}".len()))
+    );
+    assert!(!overflow.is_match("a").unwrap());
 
     // C++ RE2 handles separated quantifiers and flags consistently with Go on valid cases.
     assert!(Regex::new(r"a\Q\E+").is_ok());

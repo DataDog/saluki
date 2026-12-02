@@ -533,14 +533,20 @@ fn go_invalid_regexps_and_only_posix_are_rejected() {
         "((((((((((x{2}){2}){2}){2}){2}){2}){2}){2}){2}){2})",
     ];
 
-    // Upstream delta vs Go: C++ RE2's ParseRepeat treats overflowing decimal repeat counts (> INT_MAX) as literal
-    // text rather than InvalidSyntax, whereas Go rejects them.
+    // Upstream delta vs Go: C++ RE2's ParseInteger stops at 1_000_000_000 (9 digits max, so counts >= 1_000_000_000
+    // overflow and ParseRepeat falls back to literal text), whereas Go rejects overflowing repeat counts as
+    // InvalidSyntax.
     const RE2_OVERFLOW_LITERAL_REPEATS: &[&str] = &["x{9876543210}", "x{1,9876543210}"];
 
     for pat in static_invalid {
         if RE2_OVERFLOW_LITERAL_REPEATS.contains(&pat) {
             let re = Regex::new(pat).expect("upstream C++ RE2 parses overflowing repeat count as literal");
-            assert!(re.is_match(pat).unwrap(), "{pat:?} should match literally in RE2");
+            assert_eq!(
+                re.find(pat).unwrap().map(|m| (m.start(), m.end())),
+                Some((0, pat.len())),
+                "{pat:?} should match its full literal text in RE2"
+            );
+            assert!(!re.is_match("x").unwrap(), "{pat:?} must not match bare 'x'");
         } else {
             let err = Regex::new(pat).expect_err(&format!("invalid Go pattern {pat:?} must fail"));
             assert_eq!(
@@ -577,6 +583,18 @@ fn go_invalid_regexps_and_only_posix_are_rejected() {
             pat.len()
         );
     }
+
+    // Pin RE2's exact ParseInteger cutoff: 999_999_999 parses as an integer and fails RE2's repeat bound (<= 1000)
+    // with InvalidSyntax, while 1_000_000_000 overflows ParseInteger and is parsed as literal text.
+    let err = Regex::new("a{999999999}").expect_err("a{999999999} must fail RE2 repeat limit");
+    assert_eq!(err.kind(), ErrorKind::InvalidSyntax);
+
+    let re = Regex::new("a{1000000000}").expect("a{1000000000} overflows RE2 ParseInteger and parses literally");
+    assert_eq!(
+        re.find("a{1000000000}").unwrap().map(|m| (m.start(), m.end())),
+        Some((0, "a{1000000000}".len()))
+    );
+    assert!(!re.is_match("a").unwrap());
 
     // POSIX-only repetition stacking must fail as InvalidSyntax in Perl mode.
     for pat in ONLY_POSIX_PATTERNS {

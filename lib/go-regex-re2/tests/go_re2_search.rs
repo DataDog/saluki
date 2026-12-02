@@ -10,7 +10,7 @@
 //! - `re2-exhaustive.txt.bz2`: 59 MB uncompressed corpus requiring a `bzip2` decompressor not present in
 //!   `Cargo.lock`.
 
-use go_regex_re2::Regex;
+use go_regex_re2::{MatchErrorKind, Regex};
 
 const RE2_SEARCH_TXT: &str = include_str!("fixtures/re2-search.txt");
 
@@ -115,6 +115,8 @@ fn go_re2_search_perl_leftmost_first_matches() {
     let mut current_re: Option<Regex> = None;
     let mut current_full: Option<Regex> = None;
     let mut skipped_c_escape = false;
+    let mut skipped_c_rows = 0usize;
+    let mut tested_rows = 0usize;
     let mut tested_cases = 0usize;
     let mut failures: Vec<String> = Vec::new();
 
@@ -179,6 +181,9 @@ fn go_re2_search_perl_leftmost_first_matches() {
 
         if first == b'-' || first.is_ascii_digit() {
             let (Some(re), Some(refull), Some(pat)) = (&current_re, &current_full, &current_pat) else {
+                if skipped_c_escape {
+                    skipped_c_rows += 1;
+                }
                 continue;
             };
             assert!(
@@ -187,12 +192,7 @@ fn go_re2_search_perl_leftmost_first_matches() {
             );
             let text = &strings[input_idx];
             input_idx += 1;
-
-            // Matches Go's exec_test.go skip: RE2's \B considers intra-UTF-8 byte offsets,
-            // whereas Go and Rust operate on Unicode scalar boundaries.
-            if !text.is_ascii() && pat.contains(r"\B") {
-                continue;
-            }
+            tested_rows += 1;
 
             let columns: Vec<&str> = line.split(';').collect();
             assert_eq!(
@@ -233,8 +233,42 @@ fn go_re2_search_perl_leftmost_first_matches() {
         failures.len(),
         failures.iter().take(20).cloned().collect::<Vec<_>>().join("\n")
     );
-    assert!(
-        tested_cases >= 1800,
-        "expected at least 1800 Perl-mode checks from re2-search.txt, ran {tested_cases}"
+    assert_eq!(
+        tested_rows, 1808,
+        "expected all 1808 non-\\C rows from re2-search.txt (including the 4 non-ASCII \\B rows)"
     );
+    assert_eq!(
+        skipped_c_rows, 80,
+        "expected 80 \\C rows skipped to match Go's exec_test.go harness"
+    );
+    assert_eq!(
+        tested_cases, 3616,
+        "expected 3616 Perl-mode checks (full + partial for all 1808 rows)"
+    );
+}
+
+#[test]
+fn non_ascii_word_non_boundary_splits_utf8_in_re2() {
+    // Upstream delta vs Go: C++ RE2 evaluates \B at byte offsets inside UTF-8 multibyte sequences, so on "aé"
+    // (bytes: 'a' at 0, 0xC3 at 1, 0xA9 at 2) native RE2 matches [2, 2) mid-character, whereas Go evaluates \B on
+    // Unicode scalar boundaries and returns [3, 3).
+    // go-regex-re2 rejects mid-UTF-8 offsets with MatchErrorKind::NonCharBoundary on offset-returning APIs while
+    // boolean is_match still reports native RE2's true result.
+    let re = Regex::new(r"\B").unwrap();
+    assert!(re.is_match("aé").unwrap());
+
+    let find_err = re
+        .find("aé")
+        .expect_err("RE2 \\B match at byte 2 of 'aé' must return NonCharBoundary");
+    assert_eq!(find_err.kind(), MatchErrorKind::NonCharBoundary);
+
+    let caps_err = re
+        .captures("aé")
+        .expect_err("RE2 \\B captures at byte 2 of 'aé' must return NonCharBoundary");
+    assert_eq!(caps_err.kind(), MatchErrorKind::NonCharBoundary);
+
+    let replace_err = re
+        .replace_all("aé", "X")
+        .expect_err("RE2 \\B replace_all on 'aé' must return NonCharBoundary");
+    assert_eq!(replace_err.kind(), MatchErrorKind::NonCharBoundary);
 }

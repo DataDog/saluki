@@ -322,7 +322,9 @@ fn supports_advanced_go_dialect_constructs() {
 
 #[test]
 fn enforces_resource_limits() {
-    // RE2 exposes input_bytes and max_mem rather than go-regex's parser-internal emitted_bytes/ast_nodes/nesting.
+    // Wrapper-API granularity difference (not a Go/RE2 regex-engine delta): go-regex-re2 enforces a pre-parse
+    // input_bytes cap and passes RE2::Options::max_mem to RE2's post-parse program compiler / DFA, rather than
+    // exposing go-regex's parser-internal emitted_bytes, ast_nodes, nesting, or compiled_bytes fields.
     for (pattern, limits) in [
         (
             "aaaa",
@@ -350,13 +352,44 @@ fn enforces_resource_limits() {
         );
     }
 
+    // The 5 inputs used by go-regex to test its wrapper-only emitted_bytes, ast_nodes, nesting, and compiled_bytes
+    // knobs are ordinary valid patterns in both Go and RE2; verify RE2 compiles all 5 under default limits.
+    for (wrapper_knob, pattern) in [
+        ("emitted_bytes", r"\Q[[[[[[[[\E"),
+        ("ast_nodes (alt)", "a|b|c|d"),
+        ("ast_nodes (class)", "[abcd]"),
+        ("nesting", "((((a))))"),
+        ("compiled_bytes", "a{100}"),
+    ] {
+        Regex::new(pattern)
+            .unwrap_or_else(|err| panic!("wrapper-API {wrapper_knob} input {pattern:?} must compile in RE2: {err}"));
+    }
+
+    // All 4 separated-repeat chains from dialect.rs compile and match identically in both Go and C++ RE2 (go-regex's
+    // small_limits.nesting = 4 and default nesting = 250 caps are wrapper-API limits, not Go engine rejections).
+    let ok_chain = "a*(?)*(?)*";
+    let re = Regex::new(ok_chain).expect("3 separated repetitions must succeed in RE2");
+    assert_eq!(re.find("aaa").unwrap().map(|m| m.as_str()), Some("aaa"));
+
+    let too_deep_chain = "a*(?)*(?)*(?)*";
+    let re = Regex::new(too_deep_chain).expect("4 separated repetitions must succeed in RE2");
+    assert_eq!(re.find("aaa").unwrap().map(|m| m.as_str()), Some("aaa"));
+
     let moderate_chain = format!("a*{}", "(?)*".repeat(50));
     let re = Regex::new(&moderate_chain).expect("51 separated repetitions must succeed in RE2");
     assert_eq!(re.find("aa").unwrap().map(|m| m.as_str()), Some("aa"));
 
+    let default_ok_chain = format!("a*{}", "(?)*".repeat(248));
+    let re = Regex::new(&default_ok_chain).expect("249 separated repetitions must succeed in RE2");
+    assert_eq!(re.find("aa").unwrap().map(|m| m.as_str()), Some("aa"));
+
+    let default_too_deep = format!("a*{}", "(?)*".repeat(249));
+    let re = Regex::new(&default_too_deep).expect("250 separated repetitions must succeed in RE2");
+    assert_eq!(re.find("aa").unwrap().map(|m| m.as_str()), Some("aa"));
+
     // Upstream delta vs Go/go-regex: C++ RE2 simplifies separated repetition chains iteratively on the heap without a
-    // fixed nesting depth limit, so both chains compile cleanly within the default 1 MiB input_bytes and 8 MiB max_mem
-    // limits (exceeding input_bytes still fails fast with ResourceLimit).
+    // fixed nesting depth cap (Go enforces maxHeight = 1000). Both patterns fit within go-regex-re2's pre-parse 1 MiB
+    // input_bytes limit and RE2's post-parse 8 MiB max_mem limit, so RE2 compiles and matches both cleanly.
     let pathological_chain = "a".to_owned() + &"*(?)".repeat(262_143);
     let re = Regex::new(&pathological_chain).expect("RE2 simplifies long separated repetition chain iteratively");
     assert_eq!(re.find("aa").unwrap().map(|m| m.as_str()), Some("aa"));

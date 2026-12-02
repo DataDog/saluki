@@ -31,9 +31,18 @@ POSSIBILITY OF SUCH DAMAGE.
 Copyright The Abseil Authors.
 Licensed under the Apache License, Version 2.0.
 
-3. Go regexp.Regexp.Expand semantics (src/regexp/regexp.go) and test vectors under tests/
-   (derived from Go's src/regexp/ and src/regexp/syntax/ test suites, including
-   tests/fixtures/re2-search.txt) — BSD-3-Clause
+3. Go regexp.Regexp.Expand semantics and ported Go test vectors under tests/ — BSD-3-Clause
+   - src/regexp/regexp.go, src/regexp/all_test.go:
+     Copyright 2009 The Go Authors. All rights reserved.
+   - src/regexp/find_test.go, src/regexp/exec_test.go:
+     Copyright 2010 The Go Authors. All rights reserved.
+   - src/regexp/syntax/parse_test.go, src/regexp/syntax/simplify_test.go:
+     Copyright 2011 The Go Authors. All rights reserved.
+   - src/regexp/example_test.go:
+     Copyright 2013 The Go Authors. All rights reserved.
+   - src/regexp/testdata/re2-search.txt (copied to tests/fixtures/re2-search.txt; generated
+     from RE2 search tests, Copyright (c) 2009 The RE2 Authors, redistributed by Go).
+
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without

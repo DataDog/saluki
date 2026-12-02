@@ -904,6 +904,28 @@ mod tests {
     }
 
     #[test]
+    fn captures_expand_handles_unset_optional_and_more_than_16_groups() {
+        // Unset optional capture groups expand to empty strings by both number and name.
+        let opt = Regex::new("(?P<head>a)(?P<opt>b)?(?P<tail>c)").unwrap();
+        let caps = opt.captures("ac").unwrap().unwrap();
+        assert_eq!(caps.get(2), None);
+        let mut out = String::new();
+        caps.expand("[$head|$opt|$2|$tail|$0]", &mut out);
+        assert_eq!(out, "[a|||c|ac]");
+
+        // More than INLINE_CAPTURE_SLOTS (16) total capture slots exercises the heap-backed OffsetBuf path in
+        // Captures::expand (18 capture groups + group 0 = 19 slots).
+        let many = Regex::new("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)(m)(n)(o)(p)(q)?(?P<eighteenth>r)").unwrap();
+        let caps = many.captures("abcdefghijklmnopr").unwrap().unwrap();
+        assert_eq!(caps.len(), 19);
+        assert_eq!(caps.get(17), None);
+        assert_eq!(caps.get(18).map(|m| m.as_str()), Some("r"));
+        let mut expanded = String::new();
+        caps.expand("1=$1 16=$16 17=$17 18=${18} named=$eighteenth", &mut expanded);
+        assert_eq!(expanded, "1=a 16=p 17= 18=r named=r");
+    }
+
+    #[test]
     fn concurrent_matching_across_threads() {
         let re = Regex::new(r"(?P<user>\w+)=(?P<val>\d+)").unwrap();
         let handles: Vec<_> = (0..4)
