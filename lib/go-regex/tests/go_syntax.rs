@@ -438,10 +438,17 @@ fn go_parse_and_simplify_patterns_compile_and_match() {
     assert!(re.is_match("c"));
     assert!(!re.is_match("d"));
 
-    assert!(Regex::new(r"(?m)^b").unwrap().is_match("a\nb"));
-    assert!(!Regex::new(r"(?-m)^b").unwrap().is_match("a\nb"));
-    assert!(Regex::new(r"(?m)a$").unwrap().is_match("a\nb"));
-    assert!(!Regex::new(r"(?-m)a$").unwrap().is_match("a\nb"));
+    let match_offsets = |pat: &str, text: &str| -> Vec<(usize, usize)> {
+        Regex::new(pat)
+            .unwrap()
+            .find_iter(text)
+            .map(|m| (m.start(), m.end()))
+            .collect()
+    };
+    assert_eq!(match_offsets(r"(?m)^", "a\nb"), vec![(0, 0), (2, 2)]);
+    assert_eq!(match_offsets(r"(?-m)^", "a\nb"), vec![(0, 0)]);
+    assert_eq!(match_offsets(r"(?m)$", "a\nb"), vec![(1, 1), (3, 3)]);
+    assert_eq!(match_offsets(r"(?-m)$", "a\nb"), vec![(3, 3)]);
     assert!(Regex::new(r"(?s).").unwrap().is_match("\n"));
     assert!(!Regex::new(r"(?-s).").unwrap().is_match("\n"));
 

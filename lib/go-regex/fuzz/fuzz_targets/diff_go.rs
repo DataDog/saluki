@@ -5,14 +5,16 @@
 //! Run from `lib/go-regex/fuzz/`:
 //!   GO_BIN=/opt/homebrew/bin/go RUSTFLAGS="-C passes=sancov-module -C llvm-args=-sanitizer-coverage-level=4 \
 //!     -C llvm-args=-sanitizer-coverage-inline-8bit-counters -C llvm-args=-sanitizer-coverage-pc-table" \
-//!     cargo +nightly-2026-04-11 run --release --features go-oracle --bin diff_go -- -runs=500000
+//!     cargo +nightly-2026-04-11 run --release --target aarch64-apple-darwin --features go-oracle --bin diff_go -- -runs=500000
 
 #![no_main]
 
 use std::ffi::c_char;
 use std::slice;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Once;
 
-use go_regex::{ErrorKind, Regex};
+use go_regex::{Error, ErrorKind, Regex};
 use go_regex_fuzz::FuzzCase;
 use libfuzzer_sys::fuzz_target;
 
@@ -22,6 +24,38 @@ extern "C" {
         repl_len: i32, out_len: *mut i32,
     ) -> *mut c_char;
     fn go_regex_free(ptr: *mut c_char);
+    fn atexit(cb: extern "C" fn()) -> i32;
+}
+
+static COMPARED: AtomicU64 = AtomicU64::new(0);
+static SKIPPED_UNICODE17_PROP: AtomicU64 = AtomicU64::new(0);
+static SKIPPED_RESOURCE_LIMIT: AtomicU64 = AtomicU64::new(0);
+static REGISTER_STATS: Once = Once::new();
+
+extern "C" fn print_final_stats() {
+    print_stats("final");
+}
+
+fn print_stats(label: &str) {
+    let compared = COMPARED.load(Ordering::Relaxed);
+    let skipped_u17 = SKIPPED_UNICODE17_PROP.load(Ordering::Relaxed);
+    let skipped_limit = SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
+    eprintln!(
+        "diff_go [{label}]: compared={compared} skipped_unicode17_prop={skipped_u17} skipped_resource_limit={skipped_limit}"
+    );
+}
+
+fn record_and_maybe_report(counter: &AtomicU64) {
+    REGISTER_STATS.call_once(|| unsafe {
+        atexit(print_final_stats);
+    });
+    counter.fetch_add(1, Ordering::Relaxed);
+    let total = COMPARED.load(Ordering::Relaxed)
+        + SKIPPED_UNICODE17_PROP.load(Ordering::Relaxed)
+        + SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
+    if total.is_multiple_of(100_000) {
+        print_stats("progress");
+    }
 }
 
 enum GoEval {
@@ -101,17 +135,63 @@ fn parse_go_eval(bytes: &[u8]) -> GoEval {
     }
 }
 
-/// Filters only documented Unicode 16 (Rust regex-syntax 0.8.12) vs Unicode 17 (Go 1.26+) script names.
-fn is_unicode_17_script(pattern: &str) -> bool {
-    let lower = pattern.to_ascii_lowercase();
-    lower.contains("beria") || lower.contains("sidetic") || lower.contains("tai_yo") || lower.contains("tolong")
+/// Returns true only when `go_regex` rejected an exact `\p{...}` / `\P{...}` token naming one of the four
+/// Unicode 17.0 scripts present in Go 1.26+ but absent from `regex-syntax 0.8.12` (Unicode 16.0).
+fn is_unicode_17_property_error(pattern: &str, err: &Error) -> bool {
+    if err.kind() != ErrorKind::InvalidSyntax || err.message() != "invalid Go Unicode property" {
+        return false;
+    }
+    let Some(span) = err.span() else {
+        return false;
+    };
+    let Some(token) = pattern.get(span) else {
+        return false;
+    };
+    let inner = token
+        .strip_prefix(r"\p{")
+        .or_else(|| token.strip_prefix(r"\P{"))
+        .and_then(|rest| rest.strip_suffix('}'));
+    let Some(raw) = inner else {
+        return false;
+    };
+    let raw = raw.strip_prefix('^').unwrap_or(raw);
+    let mut canonical = [0u8; 32];
+    let mut len = 0usize;
+    for byte in raw.bytes() {
+        match byte {
+            b'_' | b'-' | b' ' => continue,
+            b if b.is_ascii_alphanumeric() => {
+                if len == canonical.len() {
+                    return false;
+                }
+                canonical[len] = b.to_ascii_lowercase();
+                len += 1;
+            }
+            _ => return false,
+        }
+    }
+    matches!(&canonical[..len], b"beriaerfe" | b"sidetic" | b"taiyo" | b"tolongsiki")
+}
+
+/// Returns true only when `err` corresponds to a documented `Limits` boundary.
+fn is_documented_resource_limit(err: &Error) -> bool {
+    if err.kind() != ErrorKind::ResourceLimit {
+        return false;
+    }
+    let msg = err.message();
+    matches!(
+        msg,
+        "input pattern exceeds byte limit"
+            | "emitted pattern exceeds byte limit"
+            | "normalized pattern exceeds byte limit"
+            | "AST node count exceeds limit"
+            | "expression nesting depth exceeds limit"
+            | "pattern nesting depth exceeds limit"
+    ) || msg.contains("maximum nest limit")
+        || msg.contains("Compiled regex exceeds size limit")
 }
 
 fuzz_target!(|case: FuzzCase| {
-    if is_unicode_17_script(&case.pattern) {
-        return;
-    }
-
     let rust_res = Regex::new(&case.pattern);
     let go_res = eval_go(&case.pattern, &case.input, &case.replacement);
 
@@ -121,9 +201,15 @@ fuzz_target!(|case: FuzzCase| {
                 assert!(span.start <= span.end && span.end <= case.pattern.len());
                 assert!(case.pattern.is_char_boundary(span.start) && case.pattern.is_char_boundary(span.end));
             }
+            record_and_maybe_report(&COMPARED);
         }
         (Err(err), GoEval::Ok { .. }) => {
-            if err.kind() == ErrorKind::ResourceLimit {
+            if is_unicode_17_property_error(&case.pattern, &err) {
+                record_and_maybe_report(&SKIPPED_UNICODE17_PROP);
+                return;
+            }
+            if is_documented_resource_limit(&err) {
+                record_and_maybe_report(&SKIPPED_RESOURCE_LIMIT);
                 return;
             }
             panic!(
@@ -194,6 +280,8 @@ fuzz_target!(|case: FuzzCase| {
                 case.input,
                 case.replacement
             );
+
+            record_and_maybe_report(&COMPARED);
         }
     }
 });

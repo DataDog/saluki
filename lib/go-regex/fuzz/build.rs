@@ -5,6 +5,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=go_oracle/oracle.go");
     println!("cargo:rerun-if-changed=go_oracle/go.mod");
+    println!("cargo:rerun-if-env-changed=GO_BIN");
 
     if env::var_os("CARGO_FEATURE_GO_ORACLE").is_none() {
         return;

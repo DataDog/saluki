@@ -258,4 +258,10 @@ fn adversarial_go_parity_edge_cases() {
             "{bad:?} must fail as InvalidSyntax"
         );
     }
+
+    // Multiline flag combined with anchored literals.
+    assert!(Regex::new(r"(?m)^b").unwrap().is_match("a\nb"));
+    assert!(!Regex::new(r"(?-m)^b").unwrap().is_match("a\nb"));
+    assert!(Regex::new(r"(?m)a$").unwrap().is_match("a\nb"));
+    assert!(!Regex::new(r"(?-m)a$").unwrap().is_match("a\nb"));
 }

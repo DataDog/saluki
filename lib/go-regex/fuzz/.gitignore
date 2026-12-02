@@ -1,6 +1,7 @@
-# Fuzz artifacts and corpus
+# Fuzz artifacts, corpus, and coverage
 artifacts/
 corpus/
+coverage/
 
 # Build outputs
 target/
