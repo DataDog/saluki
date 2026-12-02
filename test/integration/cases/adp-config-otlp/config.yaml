@@ -188,12 +188,6 @@ procedure:
   - step: config_key_equals
     on: adp
     view: runtime
-    key: domains.otlp.traces.ignore_missing_datadog_fields
-    value: true
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
     key: domains.otlp.receiver.http.transport
     value: "unix"
     timeout: 60s

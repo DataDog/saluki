@@ -561,10 +561,6 @@ pub struct Traces {
     /// config schema)
     pub enable_compute_top_level_by_span_kind: bool,
 
-    /// Deprecated: this setting has no effect. Spans always fall back to the standard OpenTelemetry
-    /// semantic conventions.
-    pub ignore_missing_datadog_fields: bool,
-
     /// Whether entity and global tags from the workload metadata store are enriched onto OTLP traces.
     ///
     /// Defaults to `true`. When `false`, traces carry only the resource attributes the sender provided.
@@ -596,7 +592,6 @@ impl Default for Traces {
             probabilistic_sampler_sampling_percentage: 0.0,
             string_interner_size: DEFAULT_STRING_INTERNER_SIZE_BYTES,
             enable_compute_top_level_by_span_kind: true,
-            ignore_missing_datadog_fields: false,
             infra_attributes_enabled: true,
             container_tag_promotion: ContainerTagPromotion::default(),
             // Witnessed; overwritten during drive.

@@ -614,9 +614,6 @@ impl SalukiOnly {
         if let Some(v) = self.otlp_config.traces.enable_otlp_compute_top_level_by_span_kind {
             otlp.traces.enable_compute_top_level_by_span_kind = v;
         }
-        if let Some(v) = self.otlp_config.traces.ignore_missing_datadog_fields {
-            otlp.traces.ignore_missing_datadog_fields = v;
-        }
 
         // domains.traces
         let traces = &mut config.domains.traces;
@@ -830,7 +827,6 @@ mod tests {
         assert_eq!(otlp.receiver.http.transport, "tcp");
         assert_eq!(otlp.traces.string_interner_size.get(), 777);
         assert!(otlp.traces.enable_compute_top_level_by_span_kind);
-        assert!(otlp.traces.ignore_missing_datadog_fields);
 
         // domains.traces
         let traces = &config.domains.traces;

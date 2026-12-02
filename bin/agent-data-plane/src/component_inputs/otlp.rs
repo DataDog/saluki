@@ -422,7 +422,6 @@ mod tests {
             probabilistic_sampler_sampling_percentage: 25.0,
             string_interner_size: NonZeroUsize::new(4096).unwrap(),
             enable_compute_top_level_by_span_kind: false,
-            ignore_missing_datadog_fields: true,
             infra_attributes_enabled: false,
             container_tag_promotion: otlp::ContainerTagPromotion::Duplicate,
             span_name_as_resource_name: true,
