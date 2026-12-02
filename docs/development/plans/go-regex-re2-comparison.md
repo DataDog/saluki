@@ -48,10 +48,20 @@ Measured on commit `2dab64c5f4` (`lib/go-regex-re2`):
 
 ## Empirical Go `regexp` parity
 
-- **25/26 Go-recorded oracle fixtures** (`fixture-0` through `fixture-24`) match Go bit-for-bit on `subexp_names`, `is_match`, `captures_iter`, and `replace_all`.
-- Modern RE2 (`2025-11-05`) matches Go across all 7 observed customer-corpus categories (ASCII `\d`/`\w`/`\s`/`\b`, literal `[` in classes, `[\w-\.]` ranges, literal `{`, `\Q...\E`, octal escapes, `\<`/`\>`), plus Go 1.22+ `(?<name>...)`, `\x{D800}`, duplicate/digit capture names, and separated quantifiers.
-- **Unrewritten upstream C++ RE2 vs. Go deltas**:
-  - `fixture-25` (`\p{greek}`): RE2 without ICU looks up Unicode script names case-sensitively (rejects `\p{greek}`, accepts `\p{Greek}`), whereas Go 1.25+ accepts case-insensitive names.
-  - `\C`: RE2 accepts `\C` (single byte), whereas Go rejects it. `lib/go-regex-re2` validates UTF-8 character boundaries on returned offsets and returns `MatchErrorKind::NonCharBoundary`; `logs_processing_rules` fails closed by dropping the affected log.
-  - `a{99999999999}`: RE2 parses overflowing repeat counts as literal text, whereas Go rejects them.
-  - `GlobalReplace`: RE2 uses `\1` backreferences rather than Go's `$name`/`$1`/`${name}`/`$$`, so `lib/go-regex-re2` implements Go's `Regexp.Expand` in `src/replace.rs` over RE2 submatch byte offsets.
+Running all four Go test suites ported from `lib/go-regex` alongside the 26 Go-recorded oracle fixtures (`cargo test -p go-regex-re2`: **26 tests total** — 10 unit tests, 7 `dialect`, 1 `go_re2_search`, 4 `go_regexp`, 2 `go_syntax`, 2 `oracle`) produced **zero wrapper bugs** and surfaced the exact upstream C++ RE2 (`2025-11-05` without ICU) vs. Go `regexp` divergences below:
+
+- **100% parity suites (zero divergences)**:
+  - `tests/go_re2_search.rs` (`fixtures/re2-search.txt`): all 1,800+ Perl leftmost-first full and partial `is_match` / `captures` checks pass identically to Go.
+  - `tests/go_regexp.rs`: all 4 tests pass identically to Go (`goodRe`/`badRe`, `findTests`, `replaceTests`, `example_test.go`, `subexpCases`, `TestParseAndCompile`, `TestProgramTooLongForBacktrack`).
+  - `tests/dialect.rs`: all 7 customer-corpus categories, all 30 rejected Rust-only/invalid patterns, all 28 Go replacement-template cases, advanced dialect constructs (zero-count capture slots, digit/duplicate names, surrogate escapes, separated quantifiers), malformed inputs, and `validate_multiline_pattern` pass (except the 2 upstream deltas noted below).
+  - `tests/oracle.rs`: **25/26** Go-recorded oracle fixtures (`fixture-0` through `fixture-24`) match Go bit-for-bit on `subexp_names`, `is_match`, `captures_iter`, and `replace_all`.
+- **Unrewritten upstream C++ RE2 (without ICU) vs. Go `regexp` deltas**:
+  - **Unicode property names & synthetic Go properties** (`oracle.rs`, `dialect.rs`, `go_syntax.rs`): RE2 without ICU does exact case-sensitive lookup over short category codes and TitleCase script names only. It rejects:
+    - Go 1.25+ lowercase/loose Unicode property names: `\p{greek}` (`fixture-25`, `dialect.rs`), `\p{upper case-let ter}`, `\p{__upper case-let ter}`, `(?i)\p{ascii}` (RE2 accepts `\p{Greek}`, `\p{Lu}`, and POSIX `[[:ascii:]]`).
+    - Long Unicode category aliases: `\p{Uppercase_Letter}` (RE2 accepts `\p{Lu}`).
+    - Go's synthetic `\p{ASCII}` and `\p{Assigned}` / `\p{^Assigned}` properties (RE2 accepts POSIX `[[:ascii:]]` and `\p{Any}` / `\p{^Any}`, and also omits `\p{Cn}`).
+  - **Overflowing repetition bounds** (`oracle.rs`, `go_syntax.rs`): RE2's `ParseRepeat` treats overflowing decimal repeat counts (`> INT_MAX`, such as `a{99999999999}`, `x{9876543210}`, `x{1,9876543210}`) as literal text, whereas Go rejects them with `InvalidSyntax`. Valid in-range counts `> 1000` (`x{1001}`, `a{100000}`, `a{100000,}`, nested `((...x{2}...){2})`) are rejected by RE2 with `InvalidSyntax`, matching Go.
+  - **No fixed AST nesting depth cap** (`go_syntax.rs`, `dialect.rs`): Go enforces `maxHeight = 1000` (`ErrNestingDepth`), whereas C++ RE2 uses an explicit heap stack bounded by `max_mem` (default 8 MiB) and `input_bytes` (default 1 MiB). RE2 compiles `1000` nested `(...)`, `1000` nested `(?:...)*`, `1000` nested `(...(?i)a...)`, and long separated repetition chains cleanly without rejecting on nesting depth, while still rejecting memory-heavy patterns (`((xx?){1000}){1000}`, `(xx?){1000}` x 1000, `\pL` x 27000) with `ResourceLimit`.
+  - **`\C` single-byte escape** (`oracle.rs`, `src/lib.rs`): RE2 accepts `\C` whereas Go rejects it. `lib/go-regex-re2` validates UTF-8 character boundaries on returned offsets and returns `MatchErrorKind::NonCharBoundary` on offset-returning APIs; `logs_processing_rules` fails closed by dropping the affected log.
+  - **Error spans and `Limits` granularity** (`dialect.rs`): RE2 returns string error messages without byte spans and exposes `max_mem` rather than parser-internal `emitted_bytes` / `ast_nodes` / `nesting` / `compiled_bytes` caps.
+  - **`GlobalReplace` templates**: RE2 uses `\1` backreferences rather than Go's `$name`/`$1`/`${name}`/`$$`, so `lib/go-regex-re2` implements Go's `Regexp.Expand` in `src/replace.rs` over RE2 submatch byte offsets.

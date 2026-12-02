@@ -219,6 +219,21 @@ impl<'h> Captures<'h> {
     pub fn iter(&self) -> impl Iterator<Item = Option<Match<'h>>> + '_ {
         (0..self.slots.len()).map(|idx| self.get(idx))
     }
+
+    /// Expands `template` against these captures using Go's `regexp.Regexp.Expand` rules and appends the result to
+    /// `dst`.
+    pub fn expand(&self, template: &str, dst: &mut String) {
+        let mut offsets = OffsetBuf::new(self.slots.len());
+        let (starts, ends) = offsets.slices_mut();
+        for (idx, slot) in self.slots.iter().enumerate() {
+            if let Some(range) = slot {
+                starts[idx] = range.start;
+                ends[idx] = range.end;
+            }
+        }
+        let (starts, ends) = offsets.slices();
+        replace::expand_into(template, self.haystack, starts, ends, &self.subexp_names, dst);
+    }
 }
 
 /// Stack-backed buffer for RE2 submatch offsets when capture count is small, falling back to heap storage only for

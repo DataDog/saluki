@@ -31,7 +31,9 @@ POSSIBILITY OF SUCH DAMAGE.
 Copyright The Abseil Authors.
 Licensed under the Apache License, Version 2.0.
 
-3. Go regexp.Regexp.Expand semantics (src/regexp/regexp.go) — BSD-3-Clause
+3. Go regexp.Regexp.Expand semantics (src/regexp/regexp.go) and test vectors under tests/
+   (derived from Go's src/regexp/ and src/regexp/syntax/ test suites, including
+   tests/fixtures/re2-search.txt) — BSD-3-Clause
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without
