@@ -2339,8 +2339,7 @@ pub(crate) fn get_otel_container_id(
 }
 // GetOTelStatusCode returns the HTTP status code based on OTel span and resource attributes, with span taking precedence.
 //
-// The status code comes from the semantic registry, mirroring upstream's
-// `semantics.LookupInt64(_, _, ConceptHTTPStatusCode)`.
+// The status code comes from the semantic registry, as an integer value of the HTTP status code concept.
 fn get_otel_status_code(
     registry: &Registry, span_attributes: &[KeyValue], resource_attributes: &[KeyValue],
 ) -> Option<i64> {
@@ -2439,7 +2438,8 @@ mod tests {
     ///
     /// `get_otel_env`, `get_otel_version`, and `get_otel_container_id` share an identical signature and precedence
     /// contract (span attributes win over resource attributes, and Datadog-namespaced keys are ignored), so their
-    /// tests share this case shape and the `run_attribute_extraction_cases` runner rather than each redefining an identical harness.
+    /// tests share this case shape and the `run_attribute_extraction_cases` runner rather than each redefining an
+    /// identical harness.
     struct AttributeExtractionCase {
         name: &'static str,
         span_attrs: Vec<KeyValue>,
