@@ -179,7 +179,7 @@ async fn origin_telemetry_records_resolved_origin_only_when_origin_detection_is_
         let listen_addr = ListenAddress::Unixgram("/tmp/dsd.sock".into());
         let metrics = build_metrics(&listen_addr, &test_component_context(), true);
         let mut fixture = DecoderFixture::new(test_decoder_context(origin_detection_enabled));
-        let process_origin = resolve_process_origin(Some(&pid_container_resolver()), &creds_peer(TEST_PID));
+        let process_origin = resolve_process_origin(Some(&pid_container_provider()), &creds_peer(TEST_PID));
 
         let event = fixture
             .decoder
@@ -223,43 +223,33 @@ fn origin_detection_telemetry_errors_require_origin_detection_and_received_bytes
 #[test]
 fn resolve_process_origin_pins_live_entity() {
     assert_eq!(
-        resolve_process_origin(Some(&pid_container_resolver()), &creds_peer(TEST_PID)),
+        resolve_process_origin(Some(&pid_container_provider()), &creds_peer(TEST_PID)),
         Some(ProcessOrigin::Pinned(Some(pid_container_entity())))
     );
 }
 
 #[test]
 fn resolve_process_origin_skips_live_lookup_when_unused() {
-    let capture_entity_resolver = pid_container_resolver();
+    let workload_provider = pid_container_provider();
     let traffic_capture = TrafficCapture::new(PathBuf::new(), 1);
 
     assert_eq!(
-        resolve_process_origin_if_needed(
-            false,
-            &traffic_capture,
-            Some(&capture_entity_resolver),
-            &creds_peer(TEST_PID)
-        ),
+        resolve_process_origin_if_needed(false, &traffic_capture, Some(&workload_provider), &creds_peer(TEST_PID)),
         None
     );
-    assert_eq!(capture_entity_resolver.resolution_count(), 0);
+    assert_eq!(workload_provider.resolution_count(), 0);
 }
 
 #[tokio::test]
 async fn resolve_process_origin_pins_live_entity_during_capture() {
-    let capture_entity_resolver = pid_container_resolver();
+    let workload_provider = pid_container_provider();
     let (_capture_directory, traffic_capture, _) = start_capture();
 
     assert_eq!(
-        resolve_process_origin_if_needed(
-            false,
-            &traffic_capture,
-            Some(&capture_entity_resolver),
-            &creds_peer(TEST_PID)
-        ),
+        resolve_process_origin_if_needed(false, &traffic_capture, Some(&workload_provider), &creds_peer(TEST_PID)),
         Some(ProcessOrigin::Pinned(Some(pid_container_entity())))
     );
-    assert_eq!(capture_entity_resolver.resolution_count(), 1);
+    assert_eq!(workload_provider.resolution_count(), 1);
 
     stop_capture(&traffic_capture);
 }
@@ -272,7 +262,7 @@ fn build_capture_record_ignores_payload_local_data() {
 }
 
 #[test]
-fn resolve_process_origin_preserves_live_pid_without_entity_resolver() {
+fn resolve_process_origin_pins_nothing_without_workload_provider() {
     let peer_addr = ConnectionAddress::ProcessLike(ProcessIdentity::Credentials(ProcessCredentials {
         pid: 12345,
         uid: 1000,
@@ -281,7 +271,7 @@ fn resolve_process_origin_preserves_live_pid_without_entity_resolver() {
 
     assert_eq!(
         resolve_process_origin(None, &peer_addr),
-        Some(ProcessOrigin::Unpinned(12345))
+        Some(ProcessOrigin::Pinned(None))
     );
 }
 

@@ -11,5 +11,7 @@ pub(crate) mod fixtures;
 
 pub mod metrics;
 
+pub(crate) mod points;
+
 mod sender;
 pub(crate) use self::sender::IntakeFromFactory;
