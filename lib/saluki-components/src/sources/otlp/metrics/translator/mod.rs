@@ -1422,12 +1422,7 @@ mod tests {
             let _ = translator.translate_metrics(resource_metrics_with_metric(metric), &metrics);
         }
 
-        let tags: &[(&str, &str)] = &[
-            ("component_id", "otlp_test"),
-            ("component_type", "source"),
-            ("reason", "histogram_conversion"),
-        ];
-        assert_eq!(recorder.counter(("component_events_dropped_total", tags)), Some(2));
+        assert_eq!(histogram_conversion_drops(&recorder), 2);
     }
 
     #[test]
