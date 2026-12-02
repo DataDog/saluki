@@ -429,7 +429,6 @@ impl OtlpTracesTranslator {
                         &resource,
                         scope_ref,
                         conversion,
-                        registry,
                         interner,
                         string_builder,
                         entry.trace_id_hex.as_ref(),
