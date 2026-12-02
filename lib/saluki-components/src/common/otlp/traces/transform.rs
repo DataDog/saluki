@@ -32,9 +32,9 @@ use crate::common::otlp::attributes::{get_int_attribute, HTTP_MAPPINGS};
 use crate::common::otlp::semantics::{DdSpanAccessor, OtelSpanAccessor, OtlpAttributesAccessor};
 use crate::common::otlp::traces::normalize::{
     is_normalized_tag_value, is_structured_meta_key, needs_name_normalization, normalize_name,
-    normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_append_unchecked,
-    normalize_tag_value_into_unchecked, truncate_utf8, truncate_with_ellipses, validate_and_fix_duration,
-    validate_and_fix_start_time, PeerServiceChange, MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
+    normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_into_unchecked,
+    truncate_utf8, truncate_with_ellipses, validate_and_fix_duration, validate_and_fix_start_time, PeerServiceChange,
+    MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
 };
 use crate::common::otlp::traces::sampling::sample_rate_from_tracestate;
 use crate::common::otlp::traces::translator::{convert_span_id, convert_trace_id, convert_trace_id_high};
@@ -1559,25 +1559,17 @@ fn get_otel_resource_v2(
         return string_builder.to_meta_string();
     }
 
-    // Enrich GraphQL query resource names.
+    // Enrich GraphQL query resource names. The operation type and name keep their case.
     // See https://github.com/open-telemetry/semantic-conventions/blob/v1.29.0/docs/graphql/graphql-spans.md
     if let Some(op_type) = get_both_string_attribute(span_attributes, resource_attributes, GRAPHQL_OPERATION_TYPE_KEY) {
         string_builder.clear();
-        if is_normalized_tag_value(op_type) {
-            let _ = string_builder.push_str(op_type);
-        } else {
-            normalize_tag_value_append_unchecked(op_type, string_builder);
-        }
+        let _ = string_builder.push_str(op_type);
 
         if let Some(op_name) =
             get_both_string_attribute(span_attributes, resource_attributes, GRAPHQL_OPERATION_NAME_KEY)
         {
             let _ = string_builder.push(' ');
-            if is_normalized_tag_value(op_name) {
-                let _ = string_builder.push_str(op_name);
-            } else {
-                normalize_tag_value_append_unchecked(op_name, string_builder);
-            }
+            let _ = string_builder.push_str(op_name);
         }
         return string_builder.to_meta_string();
     }
@@ -3764,6 +3756,33 @@ mod tests {
                 span_name: "span-name",
                 attrs: vec![kv_str("db.system", "postgresql"), kv_str("db.statement", "SELECT 1")],
                 expected: "SELECT 1",
+            },
+            Case {
+                name: "graphql keeps the case of the operation type and name",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("graphql.operation.type", "query"),
+                    kv_str("graphql.operation.name", "GetConv"),
+                ],
+                expected: "query GetConv",
+            },
+            Case {
+                name: "graphql keeps a lowercase operation name",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("graphql.operation.type", "query"),
+                    kv_str("graphql.operation.name", "getconv"),
+                ],
+                expected: "query getconv",
+            },
+            Case {
+                name: "graphql keeps an uppercase operation type without a name",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![kv_str("graphql.operation.type", "Query")],
+                expected: "Query",
             },
             Case {
                 name: "falls back to span name",

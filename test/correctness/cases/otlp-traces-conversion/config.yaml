@@ -155,12 +155,6 @@ procedure:
               reason: The Agent names a span with `db.system.name` and `db.query.text` after its database and gives it the type `sql` and the query as its resource. ADP reads `db.system` only.
             - gap: gap/otlp-span-naming
               issue: 3442
-              paths: [span.resource]
-              kinds: [value]
-              when: {service: [probe-conv], resource: [query GetConv]}
-              reason: ADP lowercases the resource of a GraphQL span. The Agent does not.
-            - gap: gap/otlp-span-naming
-              issue: 3442
               paths: [span.name]
               kinds: [value]
               when: {service: [probe-conv], resource: [otlpprobe.conv.naming.kind_unknown]}
