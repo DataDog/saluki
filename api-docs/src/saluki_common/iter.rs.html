@@ -18,12 +18,12 @@
 <a href=#18 id=18 data-nosnippet>18</a>/// collision detected. Consistent with other code in this repository that deals with things like metric tags, we use a
 <a href=#19 id=19 data-nosnippet>19</a>/// high-quality hash function and make a calculated bet that collisions are _extremely_ unlikely.
 <a href=#20 id=20 data-nosnippet>20</a></span><span class="attr">#[derive(Debug)]
-<a href=#21 id=21 data-nosnippet>21</a></span><span class="kw">pub struct </span>ReusableDeduplicator&lt;T&gt; {
+<a href=#21 id=21 data-nosnippet>21</a></span><span class="kw">pub struct </span>ReusableDeduplicator&lt;T: <span class="question-mark">?</span>Sized&gt; {
 <a href=#22 id=22 data-nosnippet>22</a>    seen: PrehashedHashSet&lt;u64&gt;,
 <a href=#23 id=23 data-nosnippet>23</a>    _item: PhantomData&lt;T&gt;,
 <a href=#24 id=24 data-nosnippet>24</a>}
 <a href=#25 id=25 data-nosnippet>25</a>
-<a href=#26 id=26 data-nosnippet>26</a><span class="kw">impl</span>&lt;T: Eq + std::hash::Hash&gt; ReusableDeduplicator&lt;T&gt; {
+<a href=#26 id=26 data-nosnippet>26</a><span class="kw">impl</span>&lt;T: Eq + std::hash::Hash + <span class="question-mark">?</span>Sized&gt; ReusableDeduplicator&lt;T&gt; {
 <a href=#27 id=27 data-nosnippet>27</a>    <span class="doccomment">/// Create a new `ReusableDeduplicator`.
 <a href=#28 id=28 data-nosnippet>28</a>    </span><span class="kw">pub fn </span>new() -&gt; <span class="self">Self </span>{
 <a href=#29 id=29 data-nosnippet>29</a>        <span class="self">Self </span>{
@@ -50,7 +50,7 @@
 <a href=#50 id=50 data-nosnippet>50</a></span><span class="kw">pub struct </span>Deduplicated&lt;<span class="lifetime">'seen</span>, <span class="lifetime">'item</span>, I, T&gt;
 <a href=#51 id=51 data-nosnippet>51</a><span class="kw">where
 <a href=#52 id=52 data-nosnippet>52</a>    </span>I: Iterator&lt;Item = <span class="kw-2">&amp;</span><span class="lifetime">'item </span>T&gt;,
-<a href=#53 id=53 data-nosnippet>53</a>    T: Eq + std::hash::Hash + <span class="lifetime">'item</span>,
+<a href=#53 id=53 data-nosnippet>53</a>    T: Eq + std::hash::Hash + <span class="question-mark">?</span>Sized + <span class="lifetime">'item</span>,
 <a href=#54 id=54 data-nosnippet>54</a>{
 <a href=#55 id=55 data-nosnippet>55</a>    iter: I,
 <a href=#56 id=56 data-nosnippet>56</a>    seen: <span class="kw-2">&amp;</span><span class="lifetime">'seen </span><span class="kw-2">mut </span>PrehashedHashSet&lt;u64&gt;,
@@ -59,7 +59,7 @@
 <a href=#59 id=59 data-nosnippet>59</a><span class="kw">impl</span>&lt;<span class="lifetime">'seen</span>, <span class="lifetime">'item</span>, I, T&gt; Iterator <span class="kw">for </span>Deduplicated&lt;<span class="lifetime">'seen</span>, <span class="lifetime">'item</span>, I, T&gt;
 <a href=#60 id=60 data-nosnippet>60</a><span class="kw">where
 <a href=#61 id=61 data-nosnippet>61</a>    </span>I: Iterator&lt;Item = <span class="kw-2">&amp;</span><span class="lifetime">'item </span>T&gt;,
-<a href=#62 id=62 data-nosnippet>62</a>    T: Eq + std::hash::Hash + <span class="lifetime">'item</span>,
+<a href=#62 id=62 data-nosnippet>62</a>    T: Eq + std::hash::Hash + <span class="question-mark">?</span>Sized + <span class="lifetime">'item</span>,
 <a href=#63 id=63 data-nosnippet>63</a>{
 <a href=#64 id=64 data-nosnippet>64</a>    <span class="kw">type </span>Item = <span class="kw-2">&amp;</span><span class="lifetime">'item </span>T;
 <a href=#65 id=65 data-nosnippet>65</a>

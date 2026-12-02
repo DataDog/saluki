@@ -83,7 +83,7 @@
 <a href=#83 id=83 data-nosnippet>83</a><span class="attr">#[cfg(test)]
 <a href=#84 id=84 data-nosnippet>84</a></span><span class="kw">mod </span>tests {
 <a href=#85 id=85 data-nosnippet>85</a>    <span class="kw">use </span>otlp_protos::opentelemetry::proto::metrics::v1::summary_data_point::ValueAtQuantile;
-<a href=#86 id=86 data-nosnippet>86</a>    <span class="kw">use </span>saluki_core::data_model::{event::metric::MetricValues, tags::Tag};
+<a href=#86 id=86 data-nosnippet>86</a>    <span class="kw">use </span>saluki_core::data_model::event::metric::MetricValues;
 <a href=#87 id=87 data-nosnippet>87</a>
 <a href=#88 id=88 data-nosnippet>88</a>    <span class="kw">use </span><span class="kw">super</span>::<span class="kw">super</span>::tests::nanos_from_seconds;
 <a href=#89 id=89 data-nosnippet>89</a>    <span class="kw">use </span>super::<span class="kw-2">*</span>;
@@ -149,40 +149,34 @@
 <a href=#149 id=149 data-nosnippet>149</a>        <span class="macro">assert_eq!</span>(events.len(), <span class="number">2</span>);
 <a href=#150 id=150 data-nosnippet>150</a>        <span class="kw">let </span>q50 = events[<span class="number">0</span>].try_as_metric().unwrap();
 <a href=#151 id=151 data-nosnippet>151</a>        <span class="macro">assert_eq!</span>(q50.context().name(), <span class="string">"otlp.summary.quantile"</span>);
-<a href=#152 id=152 data-nosnippet>152</a>        <span class="macro">assert_eq!</span>(
-<a href=#153 id=153 data-nosnippet>153</a>            q50.context().tags().get_single_tag(<span class="string">"quantile"</span>),
-<a href=#154 id=154 data-nosnippet>154</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Tag::from(<span class="string">"quantile:0.5"</span>))
-<a href=#155 id=155 data-nosnippet>155</a>        );
-<a href=#156 id=156 data-nosnippet>156</a>        <span class="macro">assert_eq!</span>(q50.values(), <span class="kw-2">&amp;</span>MetricValues::gauge((<span class="number">1</span>, <span class="number">1.0</span>)));
-<a href=#157 id=157 data-nosnippet>157</a>
-<a href=#158 id=158 data-nosnippet>158</a>        <span class="kw">let </span>q99 = events[<span class="number">1</span>].try_as_metric().unwrap();
-<a href=#159 id=159 data-nosnippet>159</a>        <span class="macro">assert_eq!</span>(
-<a href=#160 id=160 data-nosnippet>160</a>            q99.context().tags().get_single_tag(<span class="string">"quantile"</span>),
-<a href=#161 id=161 data-nosnippet>161</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Tag::from(<span class="string">"quantile:0.99"</span>))
-<a href=#162 id=162 data-nosnippet>162</a>        );
-<a href=#163 id=163 data-nosnippet>163</a>        <span class="macro">assert_eq!</span>(q99.values(), <span class="kw-2">&amp;</span>MetricValues::gauge((<span class="number">1</span>, <span class="number">9.0</span>)));
-<a href=#164 id=164 data-nosnippet>164</a>    }
+<a href=#152 id=152 data-nosnippet>152</a>        <span class="macro">assert_eq!</span>(q50.context().tags().get_single_tag(<span class="string">"quantile"</span>), <span class="prelude-val">Some</span>(<span class="string">"quantile:0.5"</span>));
+<a href=#153 id=153 data-nosnippet>153</a>        <span class="macro">assert_eq!</span>(q50.values(), <span class="kw-2">&amp;</span>MetricValues::gauge((<span class="number">1</span>, <span class="number">1.0</span>)));
+<a href=#154 id=154 data-nosnippet>154</a>
+<a href=#155 id=155 data-nosnippet>155</a>        <span class="kw">let </span>q99 = events[<span class="number">1</span>].try_as_metric().unwrap();
+<a href=#156 id=156 data-nosnippet>156</a>        <span class="macro">assert_eq!</span>(q99.context().tags().get_single_tag(<span class="string">"quantile"</span>), <span class="prelude-val">Some</span>(<span class="string">"quantile:0.99"</span>));
+<a href=#157 id=157 data-nosnippet>157</a>        <span class="macro">assert_eq!</span>(q99.values(), <span class="kw-2">&amp;</span>MetricValues::gauge((<span class="number">1</span>, <span class="number">9.0</span>)));
+<a href=#158 id=158 data-nosnippet>158</a>    }
+<a href=#159 id=159 data-nosnippet>159</a>
+<a href=#160 id=160 data-nosnippet>160</a>    <span class="attr">#[test]
+<a href=#161 id=161 data-nosnippet>161</a>    </span><span class="kw">fn </span>summary_skips_no_recorded_value_points() {
+<a href=#162 id=162 data-nosnippet>162</a>        <span class="kw">let </span>metrics = Metrics::for_tests();
+<a href=#163 id=163 data-nosnippet>163</a>        <span class="kw">let </span><span class="kw-2">mut </span>translator = OtlpMetricsTranslator::for_tests();
+<a href=#164 id=164 data-nosnippet>164</a>        translator.config.quantiles = <span class="bool-val">true</span>;
 <a href=#165 id=165 data-nosnippet>165</a>
-<a href=#166 id=166 data-nosnippet>166</a>    <span class="attr">#[test]
-<a href=#167 id=167 data-nosnippet>167</a>    </span><span class="kw">fn </span>summary_skips_no_recorded_value_points() {
-<a href=#168 id=168 data-nosnippet>168</a>        <span class="kw">let </span>metrics = Metrics::for_tests();
-<a href=#169 id=169 data-nosnippet>169</a>        <span class="kw">let </span><span class="kw-2">mut </span>translator = OtlpMetricsTranslator::for_tests();
-<a href=#170 id=170 data-nosnippet>170</a>        translator.config.quantiles = <span class="bool-val">true</span>;
-<a href=#171 id=171 data-nosnippet>171</a>
-<a href=#172 id=172 data-nosnippet>172</a>        <span class="kw">let </span>dp = OtlpSummaryDataPoint {
-<a href=#173 id=173 data-nosnippet>173</a>            count: <span class="number">5</span>,
-<a href=#174 id=174 data-nosnippet>174</a>            sum: <span class="number">100.0</span>,
-<a href=#175 id=175 data-nosnippet>175</a>            flags: DataPointFlags::NoRecordedValueMask <span class="kw">as </span>u32,
-<a href=#176 id=176 data-nosnippet>176</a>            time_unix_nano: nanos_from_seconds(<span class="number">1</span>),
-<a href=#177 id=177 data-nosnippet>177</a>            quantile_values: <span class="macro">vec!</span>[ValueAtQuantile {
-<a href=#178 id=178 data-nosnippet>178</a>                quantile: <span class="number">0.5</span>,
-<a href=#179 id=179 data-nosnippet>179</a>                value: <span class="number">1.0</span>,
-<a href=#180 id=180 data-nosnippet>180</a>            }],
-<a href=#181 id=181 data-nosnippet>181</a>            ..Default::default()
-<a href=#182 id=182 data-nosnippet>182</a>        };
-<a href=#183 id=183 data-nosnippet>183</a>
-<a href=#184 id=184 data-nosnippet>184</a>        <span class="kw">let </span>events = run_summary(<span class="kw-2">&amp;mut </span>translator, <span class="string">"otlp.summary"</span>, <span class="macro">vec!</span>[dp], <span class="kw-2">&amp;</span>metrics);
-<a href=#185 id=185 data-nosnippet>185</a>        <span class="macro">assert!</span>(events.is_empty());
-<a href=#186 id=186 data-nosnippet>186</a>    }
-<a href=#187 id=187 data-nosnippet>187</a>}
+<a href=#166 id=166 data-nosnippet>166</a>        <span class="kw">let </span>dp = OtlpSummaryDataPoint {
+<a href=#167 id=167 data-nosnippet>167</a>            count: <span class="number">5</span>,
+<a href=#168 id=168 data-nosnippet>168</a>            sum: <span class="number">100.0</span>,
+<a href=#169 id=169 data-nosnippet>169</a>            flags: DataPointFlags::NoRecordedValueMask <span class="kw">as </span>u32,
+<a href=#170 id=170 data-nosnippet>170</a>            time_unix_nano: nanos_from_seconds(<span class="number">1</span>),
+<a href=#171 id=171 data-nosnippet>171</a>            quantile_values: <span class="macro">vec!</span>[ValueAtQuantile {
+<a href=#172 id=172 data-nosnippet>172</a>                quantile: <span class="number">0.5</span>,
+<a href=#173 id=173 data-nosnippet>173</a>                value: <span class="number">1.0</span>,
+<a href=#174 id=174 data-nosnippet>174</a>            }],
+<a href=#175 id=175 data-nosnippet>175</a>            ..Default::default()
+<a href=#176 id=176 data-nosnippet>176</a>        };
+<a href=#177 id=177 data-nosnippet>177</a>
+<a href=#178 id=178 data-nosnippet>178</a>        <span class="kw">let </span>events = run_summary(<span class="kw-2">&amp;mut </span>translator, <span class="string">"otlp.summary"</span>, <span class="macro">vec!</span>[dp], <span class="kw-2">&amp;</span>metrics);
+<a href=#179 id=179 data-nosnippet>179</a>        <span class="macro">assert!</span>(events.is_empty());
+<a href=#180 id=180 data-nosnippet>180</a>    }
+<a href=#181 id=181 data-nosnippet>181</a>}
 </code></pre></div></section></main></body></html>

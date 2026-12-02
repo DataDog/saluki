@@ -1789,548 +1789,545 @@
 <a href=#1789 id=1789 data-nosnippet>1789</a>            }
 <a href=#1790 id=1790 data-nosnippet>1790</a>
 <a href=#1791 id=1791 data-nosnippet>1791</a>            flushed.sort_by(|a, b| a.context().name().cmp(b.context().name()));
-<a href=#1792 id=1792 data-nosnippet>1792</a>            <span class="kw">let </span>names = flushed
-<a href=#1793 id=1793 data-nosnippet>1793</a>                .iter()
-<a href=#1794 id=1794 data-nosnippet>1794</a>                .map(|metric| metric.context().name().as_ref())
-<a href=#1795 id=1795 data-nosnippet>1795</a>                .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#1796 id=1796 data-nosnippet>1796</a>            <span class="macro">assert_eq!</span>(names, [<span class="string">"counter"</span>, <span class="string">"distribution"</span>, <span class="string">"gauge"</span>]);
-<a href=#1797 id=1797 data-nosnippet>1797</a>            <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>counter, <span class="kw-2">&amp;</span>flushed[<span class="number">0</span>], [<span class="number">1_000 </span>=&gt; <span class="number">2.0</span>]);
-<a href=#1798 id=1798 data-nosnippet>1798</a>            <span class="macro">assert_flushed_distribution_metric!</span>(<span class="kw-2">&amp;</span>distribution, <span class="kw-2">&amp;</span>flushed[<span class="number">1</span>], [<span class="number">1_000 </span>=&gt; <span class="kw-2">&amp;</span>[<span class="number">3.0</span>][..]]);
-<a href=#1799 id=1799 data-nosnippet>1799</a>            <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>gauge, <span class="kw-2">&amp;</span>flushed[<span class="number">2</span>], [<span class="number">1_000 </span>=&gt; <span class="number">1.0</span>]);
-<a href=#1800 id=1800 data-nosnippet>1800</a>        }
-<a href=#1801 id=1801 data-nosnippet>1801</a>    }
-<a href=#1802 id=1802 data-nosnippet>1802</a>
-<a href=#1803 id=1803 data-nosnippet>1803</a>    <span class="attr">#[tokio::test]
-<a href=#1804 id=1804 data-nosnippet>1804</a>    </span><span class="kw">async fn </span>zero_value_counters() {
-<a href=#1805 id=1805 data-nosnippet>1805</a>        <span class="comment">// We're testing that we properly emit and expire zero-value counters in all relevant scenarios.
-<a href=#1806 id=1806 data-nosnippet>1806</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
-<a href=#1807 id=1807 data-nosnippet>1807</a>            BUCKET_WIDTH_SECS,
-<a href=#1808 id=1808 data-nosnippet>1808</a>            <span class="number">10</span>,
-<a href=#1809 id=1809 data-nosnippet>1809</a>            COUNTER_EXPIRE,
-<a href=#1810 id=1810 data-nosnippet>1810</a>            HistogramConfiguration::default(),
-<a href=#1811 id=1811 data-nosnippet>1811</a>            Telemetry::noop(),
-<a href=#1812 id=1812 data-nosnippet>1812</a>        );
+<a href=#1792 id=1792 data-nosnippet>1792</a>            <span class="kw">let </span>names = flushed.iter().map(|metric| metric.context().name()).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#1793 id=1793 data-nosnippet>1793</a>            <span class="macro">assert_eq!</span>(names, [<span class="string">"counter"</span>, <span class="string">"distribution"</span>, <span class="string">"gauge"</span>]);
+<a href=#1794 id=1794 data-nosnippet>1794</a>            <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>counter, <span class="kw-2">&amp;</span>flushed[<span class="number">0</span>], [<span class="number">1_000 </span>=&gt; <span class="number">2.0</span>]);
+<a href=#1795 id=1795 data-nosnippet>1795</a>            <span class="macro">assert_flushed_distribution_metric!</span>(<span class="kw-2">&amp;</span>distribution, <span class="kw-2">&amp;</span>flushed[<span class="number">1</span>], [<span class="number">1_000 </span>=&gt; <span class="kw-2">&amp;</span>[<span class="number">3.0</span>][..]]);
+<a href=#1796 id=1796 data-nosnippet>1796</a>            <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>gauge, <span class="kw-2">&amp;</span>flushed[<span class="number">2</span>], [<span class="number">1_000 </span>=&gt; <span class="number">1.0</span>]);
+<a href=#1797 id=1797 data-nosnippet>1797</a>        }
+<a href=#1798 id=1798 data-nosnippet>1798</a>    }
+<a href=#1799 id=1799 data-nosnippet>1799</a>
+<a href=#1800 id=1800 data-nosnippet>1800</a>    <span class="attr">#[tokio::test]
+<a href=#1801 id=1801 data-nosnippet>1801</a>    </span><span class="kw">async fn </span>zero_value_counters() {
+<a href=#1802 id=1802 data-nosnippet>1802</a>        <span class="comment">// We're testing that we properly emit and expire zero-value counters in all relevant scenarios.
+<a href=#1803 id=1803 data-nosnippet>1803</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
+<a href=#1804 id=1804 data-nosnippet>1804</a>            BUCKET_WIDTH_SECS,
+<a href=#1805 id=1805 data-nosnippet>1805</a>            <span class="number">10</span>,
+<a href=#1806 id=1806 data-nosnippet>1806</a>            COUNTER_EXPIRE,
+<a href=#1807 id=1807 data-nosnippet>1807</a>            HistogramConfiguration::default(),
+<a href=#1808 id=1808 data-nosnippet>1808</a>            Telemetry::noop(),
+<a href=#1809 id=1809 data-nosnippet>1809</a>        );
+<a href=#1810 id=1810 data-nosnippet>1810</a>
+<a href=#1811 id=1811 data-nosnippet>1811</a>        <span class="comment">// Create two unique counters, and insert both of them.
+<a href=#1812 id=1812 data-nosnippet>1812</a>        </span><span class="kw">let </span>input_metrics = [Metric::counter(<span class="string">"metric1"</span>, <span class="number">1.0</span>), Metric::counter(<span class="string">"metric2"</span>, <span class="number">2.0</span>)];
 <a href=#1813 id=1813 data-nosnippet>1813</a>
-<a href=#1814 id=1814 data-nosnippet>1814</a>        <span class="comment">// Create two unique counters, and insert both of them.
-<a href=#1815 id=1815 data-nosnippet>1815</a>        </span><span class="kw">let </span>input_metrics = [Metric::counter(<span class="string">"metric1"</span>, <span class="number">1.0</span>), Metric::counter(<span class="string">"metric2"</span>, <span class="number">2.0</span>)];
+<a href=#1814 id=1814 data-nosnippet>1814</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metrics[<span class="number">0</span>].clone()));
+<a href=#1815 id=1815 data-nosnippet>1815</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metrics[<span class="number">1</span>].clone()));
 <a href=#1816 id=1816 data-nosnippet>1816</a>
-<a href=#1817 id=1817 data-nosnippet>1817</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metrics[<span class="number">0</span>].clone()));
-<a href=#1818 id=1818 data-nosnippet>1818</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metrics[<span class="number">1</span>].clone()));
-<a href=#1819 id=1819 data-nosnippet>1819</a>
-<a href=#1820 id=1820 data-nosnippet>1820</a>        <span class="comment">// Flush the aggregation state, and observe they're both present.
-<a href=#1821 id=1821 data-nosnippet>1821</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#1822 id=1822 data-nosnippet>1822</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">2</span>);
-<a href=#1823 id=1823 data-nosnippet>1823</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">0</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">1.0</span>]);
-<a href=#1824 id=1824 data-nosnippet>1824</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">1</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">2.0</span>]);
-<a href=#1825 id=1825 data-nosnippet>1825</a>
-<a href=#1826 id=1826 data-nosnippet>1826</a>        <span class="comment">// Perform our second flush, which should have them as zero-value counters.
-<a href=#1827 id=1827 data-nosnippet>1827</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">2</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#1828 id=1828 data-nosnippet>1828</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">2</span>);
-<a href=#1829 id=1829 data-nosnippet>1829</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">0</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">2</span>) =&gt; <span class="number">0.0</span>]);
-<a href=#1830 id=1830 data-nosnippet>1830</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">1</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">2</span>) =&gt; <span class="number">0.0</span>]);
-<a href=#1831 id=1831 data-nosnippet>1831</a>
-<a href=#1832 id=1832 data-nosnippet>1832</a>        <span class="comment">// Now, we'll pretend to skip a flush period and add updates to them again after that.
-<a href=#1833 id=1833 data-nosnippet>1833</a>        </span><span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">4</span>), input_metrics[<span class="number">0</span>].clone()));
-<a href=#1834 id=1834 data-nosnippet>1834</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">4</span>), input_metrics[<span class="number">1</span>].clone()));
-<a href=#1835 id=1835 data-nosnippet>1835</a>
-<a href=#1836 id=1836 data-nosnippet>1836</a>        <span class="comment">// Flush the aggregation state, and observe that we have two zero-value counters for the flush period we
-<a href=#1837 id=1837 data-nosnippet>1837</a>        // skipped, but that we see them appear again in the fourth flush period.
-<a href=#1838 id=1838 data-nosnippet>1838</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">4</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#1839 id=1839 data-nosnippet>1839</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">2</span>);
-<a href=#1840 id=1840 data-nosnippet>1840</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">0</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">3</span>) =&gt; <span class="number">0.0</span>, bucket_ts(<span class="number">4</span>) =&gt; <span class="number">1.0</span>]);
-<a href=#1841 id=1841 data-nosnippet>1841</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">1</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">3</span>) =&gt; <span class="number">0.0</span>, bucket_ts(<span class="number">4</span>) =&gt; <span class="number">2.0</span>]);
-<a href=#1842 id=1842 data-nosnippet>1842</a>
-<a href=#1843 id=1843 data-nosnippet>1843</a>        <span class="comment">// Now we'll skip multiple flush periods and ensure that we emit zero-value counters up until the point they
-<a href=#1844 id=1844 data-nosnippet>1844</a>        // expire. As our zero-value counter expiration is 20 seconds, this is two flush periods, so we skip by three
-<a href=#1845 id=1845 data-nosnippet>1845</a>        // flush periods, and we should only see the counters emitted for the first two.
-<a href=#1846 id=1846 data-nosnippet>1846</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">7</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#1847 id=1847 data-nosnippet>1847</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">2</span>);
-<a href=#1848 id=1848 data-nosnippet>1848</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">0</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">5</span>) =&gt; <span class="number">0.0</span>, bucket_ts(<span class="number">6</span>) =&gt; <span class="number">0.0</span>]);
-<a href=#1849 id=1849 data-nosnippet>1849</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">1</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">5</span>) =&gt; <span class="number">0.0</span>, bucket_ts(<span class="number">6</span>) =&gt; <span class="number">0.0</span>]);
-<a href=#1850 id=1850 data-nosnippet>1850</a>    }
-<a href=#1851 id=1851 data-nosnippet>1851</a>
-<a href=#1852 id=1852 data-nosnippet>1852</a>    <span class="attr">#[tokio::test]
-<a href=#1853 id=1853 data-nosnippet>1853</a>    </span><span class="kw">async fn </span>merge_identical_timestamped_values_on_flush() {
-<a href=#1854 id=1854 data-nosnippet>1854</a>        <span class="comment">// We're testing that we properly emit and expire zero-value counters in all relevant scenarios.
-<a href=#1855 id=1855 data-nosnippet>1855</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
-<a href=#1856 id=1856 data-nosnippet>1856</a>            BUCKET_WIDTH_SECS,
-<a href=#1857 id=1857 data-nosnippet>1857</a>            <span class="number">10</span>,
-<a href=#1858 id=1858 data-nosnippet>1858</a>            COUNTER_EXPIRE,
-<a href=#1859 id=1859 data-nosnippet>1859</a>            HistogramConfiguration::default(),
-<a href=#1860 id=1860 data-nosnippet>1860</a>            Telemetry::noop(),
-<a href=#1861 id=1861 data-nosnippet>1861</a>        );
+<a href=#1817 id=1817 data-nosnippet>1817</a>        <span class="comment">// Flush the aggregation state, and observe they're both present.
+<a href=#1818 id=1818 data-nosnippet>1818</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#1819 id=1819 data-nosnippet>1819</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">2</span>);
+<a href=#1820 id=1820 data-nosnippet>1820</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">0</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">1.0</span>]);
+<a href=#1821 id=1821 data-nosnippet>1821</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">1</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">2.0</span>]);
+<a href=#1822 id=1822 data-nosnippet>1822</a>
+<a href=#1823 id=1823 data-nosnippet>1823</a>        <span class="comment">// Perform our second flush, which should have them as zero-value counters.
+<a href=#1824 id=1824 data-nosnippet>1824</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">2</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#1825 id=1825 data-nosnippet>1825</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">2</span>);
+<a href=#1826 id=1826 data-nosnippet>1826</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">0</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">2</span>) =&gt; <span class="number">0.0</span>]);
+<a href=#1827 id=1827 data-nosnippet>1827</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">1</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">2</span>) =&gt; <span class="number">0.0</span>]);
+<a href=#1828 id=1828 data-nosnippet>1828</a>
+<a href=#1829 id=1829 data-nosnippet>1829</a>        <span class="comment">// Now, we'll pretend to skip a flush period and add updates to them again after that.
+<a href=#1830 id=1830 data-nosnippet>1830</a>        </span><span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">4</span>), input_metrics[<span class="number">0</span>].clone()));
+<a href=#1831 id=1831 data-nosnippet>1831</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">4</span>), input_metrics[<span class="number">1</span>].clone()));
+<a href=#1832 id=1832 data-nosnippet>1832</a>
+<a href=#1833 id=1833 data-nosnippet>1833</a>        <span class="comment">// Flush the aggregation state, and observe that we have two zero-value counters for the flush period we
+<a href=#1834 id=1834 data-nosnippet>1834</a>        // skipped, but that we see them appear again in the fourth flush period.
+<a href=#1835 id=1835 data-nosnippet>1835</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">4</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#1836 id=1836 data-nosnippet>1836</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">2</span>);
+<a href=#1837 id=1837 data-nosnippet>1837</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">0</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">3</span>) =&gt; <span class="number">0.0</span>, bucket_ts(<span class="number">4</span>) =&gt; <span class="number">1.0</span>]);
+<a href=#1838 id=1838 data-nosnippet>1838</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">1</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">3</span>) =&gt; <span class="number">0.0</span>, bucket_ts(<span class="number">4</span>) =&gt; <span class="number">2.0</span>]);
+<a href=#1839 id=1839 data-nosnippet>1839</a>
+<a href=#1840 id=1840 data-nosnippet>1840</a>        <span class="comment">// Now we'll skip multiple flush periods and ensure that we emit zero-value counters up until the point they
+<a href=#1841 id=1841 data-nosnippet>1841</a>        // expire. As our zero-value counter expiration is 20 seconds, this is two flush periods, so we skip by three
+<a href=#1842 id=1842 data-nosnippet>1842</a>        // flush periods, and we should only see the counters emitted for the first two.
+<a href=#1843 id=1843 data-nosnippet>1843</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">7</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#1844 id=1844 data-nosnippet>1844</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">2</span>);
+<a href=#1845 id=1845 data-nosnippet>1845</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">0</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">5</span>) =&gt; <span class="number">0.0</span>, bucket_ts(<span class="number">6</span>) =&gt; <span class="number">0.0</span>]);
+<a href=#1846 id=1846 data-nosnippet>1846</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metrics[<span class="number">1</span>], <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">5</span>) =&gt; <span class="number">0.0</span>, bucket_ts(<span class="number">6</span>) =&gt; <span class="number">0.0</span>]);
+<a href=#1847 id=1847 data-nosnippet>1847</a>    }
+<a href=#1848 id=1848 data-nosnippet>1848</a>
+<a href=#1849 id=1849 data-nosnippet>1849</a>    <span class="attr">#[tokio::test]
+<a href=#1850 id=1850 data-nosnippet>1850</a>    </span><span class="kw">async fn </span>merge_identical_timestamped_values_on_flush() {
+<a href=#1851 id=1851 data-nosnippet>1851</a>        <span class="comment">// We're testing that we properly emit and expire zero-value counters in all relevant scenarios.
+<a href=#1852 id=1852 data-nosnippet>1852</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
+<a href=#1853 id=1853 data-nosnippet>1853</a>            BUCKET_WIDTH_SECS,
+<a href=#1854 id=1854 data-nosnippet>1854</a>            <span class="number">10</span>,
+<a href=#1855 id=1855 data-nosnippet>1855</a>            COUNTER_EXPIRE,
+<a href=#1856 id=1856 data-nosnippet>1856</a>            HistogramConfiguration::default(),
+<a href=#1857 id=1857 data-nosnippet>1857</a>            Telemetry::noop(),
+<a href=#1858 id=1858 data-nosnippet>1858</a>        );
+<a href=#1859 id=1859 data-nosnippet>1859</a>
+<a href=#1860 id=1860 data-nosnippet>1860</a>        <span class="comment">// Create one multi-value counter, and insert it.
+<a href=#1861 id=1861 data-nosnippet>1861</a>        </span><span class="kw">let </span>input_metric = Metric::counter(<span class="string">"metric1"</span>, [<span class="number">1.0</span>, <span class="number">2.0</span>, <span class="number">3.0</span>, <span class="number">4.0</span>, <span class="number">5.0</span>]);
 <a href=#1862 id=1862 data-nosnippet>1862</a>
-<a href=#1863 id=1863 data-nosnippet>1863</a>        <span class="comment">// Create one multi-value counter, and insert it.
-<a href=#1864 id=1864 data-nosnippet>1864</a>        </span><span class="kw">let </span>input_metric = Metric::counter(<span class="string">"metric1"</span>, [<span class="number">1.0</span>, <span class="number">2.0</span>, <span class="number">3.0</span>, <span class="number">4.0</span>, <span class="number">5.0</span>]);
-<a href=#1865 id=1865 data-nosnippet>1865</a>
-<a href=#1866 id=1866 data-nosnippet>1866</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric.clone()));
-<a href=#1867 id=1867 data-nosnippet>1867</a>
-<a href=#1868 id=1868 data-nosnippet>1868</a>        <span class="comment">// Flush the aggregation state, and observe the metric is present _and_ that we've properly merged all of the
-<a href=#1869 id=1869 data-nosnippet>1869</a>        // values within the same timestamp.
-<a href=#1870 id=1870 data-nosnippet>1870</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#1871 id=1871 data-nosnippet>1871</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>);
-<a href=#1872 id=1872 data-nosnippet>1872</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">15.0</span>]);
-<a href=#1873 id=1873 data-nosnippet>1873</a>    }
-<a href=#1874 id=1874 data-nosnippet>1874</a>
-<a href=#1875 id=1875 data-nosnippet>1875</a>    <span class="attr">#[tokio::test]
-<a href=#1876 id=1876 data-nosnippet>1876</a>    </span><span class="kw">async fn </span>histogram_statistics() {
-<a href=#1877 id=1877 data-nosnippet>1877</a>        <span class="comment">// We're testing that we properly emit individual metrics (min, max, sum, etc) for a histogram.
-<a href=#1878 id=1878 data-nosnippet>1878</a>        </span><span class="kw">let </span>hist_config = HistogramConfiguration::from_statistics(
-<a href=#1879 id=1879 data-nosnippet>1879</a>            <span class="kw-2">&amp;</span>[
-<a href=#1880 id=1880 data-nosnippet>1880</a>                HistogramStatistic::Count,
-<a href=#1881 id=1881 data-nosnippet>1881</a>                HistogramStatistic::Sum,
-<a href=#1882 id=1882 data-nosnippet>1882</a>                HistogramStatistic::Percentile {
-<a href=#1883 id=1883 data-nosnippet>1883</a>                    q: <span class="number">0.5</span>,
-<a href=#1884 id=1884 data-nosnippet>1884</a>                    suffix: <span class="string">"p50"</span>.into(),
-<a href=#1885 id=1885 data-nosnippet>1885</a>                },
-<a href=#1886 id=1886 data-nosnippet>1886</a>            ],
-<a href=#1887 id=1887 data-nosnippet>1887</a>            <span class="bool-val">false</span>,
-<a href=#1888 id=1888 data-nosnippet>1888</a>            <span class="string">""</span>.into(),
-<a href=#1889 id=1889 data-nosnippet>1889</a>        );
-<a href=#1890 id=1890 data-nosnippet>1890</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(BUCKET_WIDTH_SECS, <span class="number">10</span>, COUNTER_EXPIRE, hist_config, Telemetry::noop());
-<a href=#1891 id=1891 data-nosnippet>1891</a>
-<a href=#1892 id=1892 data-nosnippet>1892</a>        <span class="comment">// Create one multi-value histogram and insert it.
-<a href=#1893 id=1893 data-nosnippet>1893</a>        </span><span class="kw">let </span>input_metric = Metric::histogram(<span class="string">"metric1"</span>, [<span class="number">1.0</span>, <span class="number">2.0</span>, <span class="number">3.0</span>, <span class="number">4.0</span>, <span class="number">5.0</span>]);
-<a href=#1894 id=1894 data-nosnippet>1894</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric.clone()));
-<a href=#1895 id=1895 data-nosnippet>1895</a>
-<a href=#1896 id=1896 data-nosnippet>1896</a>        <span class="comment">// Flush the aggregation state, and observe that we've emitted all of the configured distribution statistics in
-<a href=#1897 id=1897 data-nosnippet>1897</a>        // the form of three metrics: count, sum, and p50.
-<a href=#1898 id=1898 data-nosnippet>1898</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#1899 id=1899 data-nosnippet>1899</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">3</span>);
-<a href=#1900 id=1900 data-nosnippet>1900</a>
-<a href=#1901 id=1901 data-nosnippet>1901</a>        <span class="comment">// Create versions of the metric for each of the statistics we're expecting to emit. The values themselves don't
-<a href=#1902 id=1902 data-nosnippet>1902</a>        // matter here, but we do need a `Metric` for it to compare the context to.
-<a href=#1903 id=1903 data-nosnippet>1903</a>        </span><span class="kw">let </span>count_metric = Metric::rate(<span class="string">"metric1.count"</span>, <span class="number">0.0</span>, Duration::from_secs(BUCKET_WIDTH_SECS.get()));
-<a href=#1904 id=1904 data-nosnippet>1904</a>        <span class="kw">let </span>sum_metric = Metric::gauge(<span class="string">"metric1.sum"</span>, <span class="number">0.0</span>);
-<a href=#1905 id=1905 data-nosnippet>1905</a>        <span class="kw">let </span>p50_metric = Metric::gauge(<span class="string">"metric1.p50"</span>, <span class="number">0.0</span>);
-<a href=#1906 id=1906 data-nosnippet>1906</a>
-<a href=#1907 id=1907 data-nosnippet>1907</a>        <span class="comment">// We use a less strict error ratio (how much the expected vs actual) for the percentile check, as we generally
-<a href=#1908 id=1908 data-nosnippet>1908</a>        // expect the value to be somewhat off the exact value due to the lossy nature of `DDSketch`.
-<a href=#1909 id=1909 data-nosnippet>1909</a>        </span><span class="macro">assert_flushed_scalar_metric!</span>(count_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">5.0</span>]);
-<a href=#1910 id=1910 data-nosnippet>1910</a>        <span class="macro">assert_flushed_scalar_metric!</span>(p50_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">3.0</span>], error_ratio =&gt; <span class="number">0.0025</span>);
-<a href=#1911 id=1911 data-nosnippet>1911</a>        <span class="macro">assert_flushed_scalar_metric!</span>(sum_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">2</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">15.0</span>]);
-<a href=#1912 id=1912 data-nosnippet>1912</a>    }
-<a href=#1913 id=1913 data-nosnippet>1913</a>
-<a href=#1914 id=1914 data-nosnippet>1914</a>    <span class="attr">#[tokio::test]
-<a href=#1915 id=1915 data-nosnippet>1915</a>    </span><span class="kw">async fn </span>histogram_statistics_unit_propagation() {
-<a href=#1916 id=1916 data-nosnippet>1916</a>        <span class="comment">// We're testing that the unit from the input histogram metadata propagates to all flushed output metrics.
-<a href=#1917 id=1917 data-nosnippet>1917</a>        </span><span class="kw">let </span>hist_config = HistogramConfiguration::from_statistics(
-<a href=#1918 id=1918 data-nosnippet>1918</a>            <span class="kw-2">&amp;</span>[
-<a href=#1919 id=1919 data-nosnippet>1919</a>                HistogramStatistic::Count,
-<a href=#1920 id=1920 data-nosnippet>1920</a>                HistogramStatistic::Sum,
-<a href=#1921 id=1921 data-nosnippet>1921</a>                HistogramStatistic::Percentile {
-<a href=#1922 id=1922 data-nosnippet>1922</a>                    q: <span class="number">0.5</span>,
-<a href=#1923 id=1923 data-nosnippet>1923</a>                    suffix: <span class="string">"p50"</span>.into(),
-<a href=#1924 id=1924 data-nosnippet>1924</a>                },
-<a href=#1925 id=1925 data-nosnippet>1925</a>            ],
-<a href=#1926 id=1926 data-nosnippet>1926</a>            <span class="bool-val">false</span>,
-<a href=#1927 id=1927 data-nosnippet>1927</a>            <span class="string">""</span>.into(),
-<a href=#1928 id=1928 data-nosnippet>1928</a>        );
-<a href=#1929 id=1929 data-nosnippet>1929</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(BUCKET_WIDTH_SECS, <span class="number">10</span>, COUNTER_EXPIRE, hist_config, Telemetry::noop());
-<a href=#1930 id=1930 data-nosnippet>1930</a>
-<a href=#1931 id=1931 data-nosnippet>1931</a>        <span class="comment">// Build a histogram with unit = "millisecond", simulating what arrives from a DogStatsD `ms` metric.
-<a href=#1932 id=1932 data-nosnippet>1932</a>        </span><span class="kw">let </span>context = Context::from_static_parts(<span class="string">"metric1"</span>, <span class="kw-2">&amp;</span>[]);
-<a href=#1933 id=1933 data-nosnippet>1933</a>        <span class="kw">let </span>metadata = MetricMetadata::default().with_unit(MetaString::from_static(<span class="string">"millisecond"</span>));
-<a href=#1934 id=1934 data-nosnippet>1934</a>        <span class="kw">let </span>input_metric = Metric::from_parts(
-<a href=#1935 id=1935 data-nosnippet>1935</a>            context,
-<a href=#1936 id=1936 data-nosnippet>1936</a>            MetricValues::histogram([<span class="number">1.0_f64</span>, <span class="number">2.0</span>, <span class="number">3.0</span>, <span class="number">4.0</span>, <span class="number">5.0</span>]),
-<a href=#1937 id=1937 data-nosnippet>1937</a>            metadata,
-<a href=#1938 id=1938 data-nosnippet>1938</a>        );
-<a href=#1939 id=1939 data-nosnippet>1939</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric));
+<a href=#1863 id=1863 data-nosnippet>1863</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric.clone()));
+<a href=#1864 id=1864 data-nosnippet>1864</a>
+<a href=#1865 id=1865 data-nosnippet>1865</a>        <span class="comment">// Flush the aggregation state, and observe the metric is present _and_ that we've properly merged all of the
+<a href=#1866 id=1866 data-nosnippet>1866</a>        // values within the same timestamp.
+<a href=#1867 id=1867 data-nosnippet>1867</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#1868 id=1868 data-nosnippet>1868</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>);
+<a href=#1869 id=1869 data-nosnippet>1869</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">15.0</span>]);
+<a href=#1870 id=1870 data-nosnippet>1870</a>    }
+<a href=#1871 id=1871 data-nosnippet>1871</a>
+<a href=#1872 id=1872 data-nosnippet>1872</a>    <span class="attr">#[tokio::test]
+<a href=#1873 id=1873 data-nosnippet>1873</a>    </span><span class="kw">async fn </span>histogram_statistics() {
+<a href=#1874 id=1874 data-nosnippet>1874</a>        <span class="comment">// We're testing that we properly emit individual metrics (min, max, sum, etc) for a histogram.
+<a href=#1875 id=1875 data-nosnippet>1875</a>        </span><span class="kw">let </span>hist_config = HistogramConfiguration::from_statistics(
+<a href=#1876 id=1876 data-nosnippet>1876</a>            <span class="kw-2">&amp;</span>[
+<a href=#1877 id=1877 data-nosnippet>1877</a>                HistogramStatistic::Count,
+<a href=#1878 id=1878 data-nosnippet>1878</a>                HistogramStatistic::Sum,
+<a href=#1879 id=1879 data-nosnippet>1879</a>                HistogramStatistic::Percentile {
+<a href=#1880 id=1880 data-nosnippet>1880</a>                    q: <span class="number">0.5</span>,
+<a href=#1881 id=1881 data-nosnippet>1881</a>                    suffix: <span class="string">"p50"</span>.into(),
+<a href=#1882 id=1882 data-nosnippet>1882</a>                },
+<a href=#1883 id=1883 data-nosnippet>1883</a>            ],
+<a href=#1884 id=1884 data-nosnippet>1884</a>            <span class="bool-val">false</span>,
+<a href=#1885 id=1885 data-nosnippet>1885</a>            <span class="string">""</span>.into(),
+<a href=#1886 id=1886 data-nosnippet>1886</a>        );
+<a href=#1887 id=1887 data-nosnippet>1887</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(BUCKET_WIDTH_SECS, <span class="number">10</span>, COUNTER_EXPIRE, hist_config, Telemetry::noop());
+<a href=#1888 id=1888 data-nosnippet>1888</a>
+<a href=#1889 id=1889 data-nosnippet>1889</a>        <span class="comment">// Create one multi-value histogram and insert it.
+<a href=#1890 id=1890 data-nosnippet>1890</a>        </span><span class="kw">let </span>input_metric = Metric::histogram(<span class="string">"metric1"</span>, [<span class="number">1.0</span>, <span class="number">2.0</span>, <span class="number">3.0</span>, <span class="number">4.0</span>, <span class="number">5.0</span>]);
+<a href=#1891 id=1891 data-nosnippet>1891</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric.clone()));
+<a href=#1892 id=1892 data-nosnippet>1892</a>
+<a href=#1893 id=1893 data-nosnippet>1893</a>        <span class="comment">// Flush the aggregation state, and observe that we've emitted all of the configured distribution statistics in
+<a href=#1894 id=1894 data-nosnippet>1894</a>        // the form of three metrics: count, sum, and p50.
+<a href=#1895 id=1895 data-nosnippet>1895</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#1896 id=1896 data-nosnippet>1896</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">3</span>);
+<a href=#1897 id=1897 data-nosnippet>1897</a>
+<a href=#1898 id=1898 data-nosnippet>1898</a>        <span class="comment">// Create versions of the metric for each of the statistics we're expecting to emit. The values themselves don't
+<a href=#1899 id=1899 data-nosnippet>1899</a>        // matter here, but we do need a `Metric` for it to compare the context to.
+<a href=#1900 id=1900 data-nosnippet>1900</a>        </span><span class="kw">let </span>count_metric = Metric::rate(<span class="string">"metric1.count"</span>, <span class="number">0.0</span>, Duration::from_secs(BUCKET_WIDTH_SECS.get()));
+<a href=#1901 id=1901 data-nosnippet>1901</a>        <span class="kw">let </span>sum_metric = Metric::gauge(<span class="string">"metric1.sum"</span>, <span class="number">0.0</span>);
+<a href=#1902 id=1902 data-nosnippet>1902</a>        <span class="kw">let </span>p50_metric = Metric::gauge(<span class="string">"metric1.p50"</span>, <span class="number">0.0</span>);
+<a href=#1903 id=1903 data-nosnippet>1903</a>
+<a href=#1904 id=1904 data-nosnippet>1904</a>        <span class="comment">// We use a less strict error ratio (how much the expected vs actual) for the percentile check, as we generally
+<a href=#1905 id=1905 data-nosnippet>1905</a>        // expect the value to be somewhat off the exact value due to the lossy nature of `DDSketch`.
+<a href=#1906 id=1906 data-nosnippet>1906</a>        </span><span class="macro">assert_flushed_scalar_metric!</span>(count_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">5.0</span>]);
+<a href=#1907 id=1907 data-nosnippet>1907</a>        <span class="macro">assert_flushed_scalar_metric!</span>(p50_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">3.0</span>], error_ratio =&gt; <span class="number">0.0025</span>);
+<a href=#1908 id=1908 data-nosnippet>1908</a>        <span class="macro">assert_flushed_scalar_metric!</span>(sum_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">2</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">15.0</span>]);
+<a href=#1909 id=1909 data-nosnippet>1909</a>    }
+<a href=#1910 id=1910 data-nosnippet>1910</a>
+<a href=#1911 id=1911 data-nosnippet>1911</a>    <span class="attr">#[tokio::test]
+<a href=#1912 id=1912 data-nosnippet>1912</a>    </span><span class="kw">async fn </span>histogram_statistics_unit_propagation() {
+<a href=#1913 id=1913 data-nosnippet>1913</a>        <span class="comment">// We're testing that the unit from the input histogram metadata propagates to all flushed output metrics.
+<a href=#1914 id=1914 data-nosnippet>1914</a>        </span><span class="kw">let </span>hist_config = HistogramConfiguration::from_statistics(
+<a href=#1915 id=1915 data-nosnippet>1915</a>            <span class="kw-2">&amp;</span>[
+<a href=#1916 id=1916 data-nosnippet>1916</a>                HistogramStatistic::Count,
+<a href=#1917 id=1917 data-nosnippet>1917</a>                HistogramStatistic::Sum,
+<a href=#1918 id=1918 data-nosnippet>1918</a>                HistogramStatistic::Percentile {
+<a href=#1919 id=1919 data-nosnippet>1919</a>                    q: <span class="number">0.5</span>,
+<a href=#1920 id=1920 data-nosnippet>1920</a>                    suffix: <span class="string">"p50"</span>.into(),
+<a href=#1921 id=1921 data-nosnippet>1921</a>                },
+<a href=#1922 id=1922 data-nosnippet>1922</a>            ],
+<a href=#1923 id=1923 data-nosnippet>1923</a>            <span class="bool-val">false</span>,
+<a href=#1924 id=1924 data-nosnippet>1924</a>            <span class="string">""</span>.into(),
+<a href=#1925 id=1925 data-nosnippet>1925</a>        );
+<a href=#1926 id=1926 data-nosnippet>1926</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(BUCKET_WIDTH_SECS, <span class="number">10</span>, COUNTER_EXPIRE, hist_config, Telemetry::noop());
+<a href=#1927 id=1927 data-nosnippet>1927</a>
+<a href=#1928 id=1928 data-nosnippet>1928</a>        <span class="comment">// Build a histogram with unit = "millisecond", simulating what arrives from a DogStatsD `ms` metric.
+<a href=#1929 id=1929 data-nosnippet>1929</a>        </span><span class="kw">let </span>context = Context::from_static_parts(<span class="string">"metric1"</span>, <span class="kw-2">&amp;</span>[]);
+<a href=#1930 id=1930 data-nosnippet>1930</a>        <span class="kw">let </span>metadata = MetricMetadata::default().with_unit(MetaString::from_static(<span class="string">"millisecond"</span>));
+<a href=#1931 id=1931 data-nosnippet>1931</a>        <span class="kw">let </span>input_metric = Metric::from_parts(
+<a href=#1932 id=1932 data-nosnippet>1932</a>            context,
+<a href=#1933 id=1933 data-nosnippet>1933</a>            MetricValues::histogram([<span class="number">1.0_f64</span>, <span class="number">2.0</span>, <span class="number">3.0</span>, <span class="number">4.0</span>, <span class="number">5.0</span>]),
+<a href=#1934 id=1934 data-nosnippet>1934</a>            metadata,
+<a href=#1935 id=1935 data-nosnippet>1935</a>        );
+<a href=#1936 id=1936 data-nosnippet>1936</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric));
+<a href=#1937 id=1937 data-nosnippet>1937</a>
+<a href=#1938 id=1938 data-nosnippet>1938</a>        <span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#1939 id=1939 data-nosnippet>1939</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">3</span>);
 <a href=#1940 id=1940 data-nosnippet>1940</a>
-<a href=#1941 id=1941 data-nosnippet>1941</a>        <span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#1942 id=1942 data-nosnippet>1942</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">3</span>);
-<a href=#1943 id=1943 data-nosnippet>1943</a>
-<a href=#1944 id=1944 data-nosnippet>1944</a>        <span class="comment">// Counts are dimensionless: the `.count` series must drop the unit while all other
-<a href=#1945 id=1945 data-nosnippet>1945</a>        // aggregate series carry the unit from the input histogram.
-<a href=#1946 id=1946 data-nosnippet>1946</a>        </span><span class="kw">for </span>metric <span class="kw">in </span><span class="kw-2">&amp;</span>flushed_metrics {
-<a href=#1947 id=1947 data-nosnippet>1947</a>            <span class="kw">let </span>name = metric.context().name();
-<a href=#1948 id=1948 data-nosnippet>1948</a>            <span class="kw">if </span>name.ends_with(<span class="string">".count"</span>) {
-<a href=#1949 id=1949 data-nosnippet>1949</a>                <span class="macro">assert_eq!</span>(
-<a href=#1950 id=1950 data-nosnippet>1950</a>                    metric.metadata().unit(),
-<a href=#1951 id=1951 data-nosnippet>1951</a>                    <span class="prelude-val">None</span>,
-<a href=#1952 id=1952 data-nosnippet>1952</a>                    <span class="string">"flushed metric '{}' should be dimensionless"</span>,
-<a href=#1953 id=1953 data-nosnippet>1953</a>                    name
-<a href=#1954 id=1954 data-nosnippet>1954</a>                );
-<a href=#1955 id=1955 data-nosnippet>1955</a>            } <span class="kw">else </span>{
-<a href=#1956 id=1956 data-nosnippet>1956</a>                <span class="macro">assert_eq!</span>(
-<a href=#1957 id=1957 data-nosnippet>1957</a>                    metric.metadata().unit(),
-<a href=#1958 id=1958 data-nosnippet>1958</a>                    <span class="prelude-val">Some</span>(<span class="string">"millisecond"</span>),
-<a href=#1959 id=1959 data-nosnippet>1959</a>                    <span class="string">"flushed metric '{}' should carry unit='millisecond'"</span>,
-<a href=#1960 id=1960 data-nosnippet>1960</a>                    name
-<a href=#1961 id=1961 data-nosnippet>1961</a>                );
-<a href=#1962 id=1962 data-nosnippet>1962</a>            }
-<a href=#1963 id=1963 data-nosnippet>1963</a>        }
-<a href=#1964 id=1964 data-nosnippet>1964</a>    }
-<a href=#1965 id=1965 data-nosnippet>1965</a>
-<a href=#1966 id=1966 data-nosnippet>1966</a>    <span class="kw">fn </span>histogram_with_unit(context: <span class="kw-2">&amp;</span>Context, value: f64, unit: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str) -&gt; Metric {
-<a href=#1967 id=1967 data-nosnippet>1967</a>        Metric::from_parts(
-<a href=#1968 id=1968 data-nosnippet>1968</a>            context.clone(),
-<a href=#1969 id=1969 data-nosnippet>1969</a>            MetricValues::histogram([value]),
-<a href=#1970 id=1970 data-nosnippet>1970</a>            MetricMetadata::default().with_unit(MetaString::from_static(unit)),
-<a href=#1971 id=1971 data-nosnippet>1971</a>        )
-<a href=#1972 id=1972 data-nosnippet>1972</a>    }
-<a href=#1973 id=1973 data-nosnippet>1973</a>
-<a href=#1974 id=1974 data-nosnippet>1974</a>    <span class="kw">fn </span>max_only_histogram_config() -&gt; HistogramConfiguration {
-<a href=#1975 id=1975 data-nosnippet>1975</a>        HistogramConfiguration::from_statistics(<span class="kw-2">&amp;</span>[HistogramStatistic::Maximum], <span class="bool-val">false</span>, <span class="string">""</span>.into())
-<a href=#1976 id=1976 data-nosnippet>1976</a>    }
-<a href=#1977 id=1977 data-nosnippet>1977</a>
-<a href=#1978 id=1978 data-nosnippet>1978</a>    <span class="attr">#[tokio::test]
-<a href=#1979 id=1979 data-nosnippet>1979</a>    </span><span class="kw">async fn </span>histogram_unit_first_non_empty_wins() {
-<a href=#1980 id=1980 data-nosnippet>1980</a>        <span class="comment">// DogStatsD `h` and `ms` samples for one context land in one histogram, which carries a unit if any sample did.
-<a href=#1981 id=1981 data-nosnippet>1981</a>        </span><span class="kw">for </span>units <span class="kw">in </span>[[<span class="string">""</span>, <span class="string">"millisecond"</span>], [<span class="string">"millisecond"</span>, <span class="string">""</span>]] {
-<a href=#1982 id=1982 data-nosnippet>1982</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
-<a href=#1983 id=1983 data-nosnippet>1983</a>                BUCKET_WIDTH_SECS,
-<a href=#1984 id=1984 data-nosnippet>1984</a>                <span class="number">10</span>,
-<a href=#1985 id=1985 data-nosnippet>1985</a>                COUNTER_EXPIRE,
-<a href=#1986 id=1986 data-nosnippet>1986</a>                max_only_histogram_config(),
-<a href=#1987 id=1987 data-nosnippet>1987</a>                Telemetry::noop(),
-<a href=#1988 id=1988 data-nosnippet>1988</a>            );
-<a href=#1989 id=1989 data-nosnippet>1989</a>            <span class="kw">let </span>context = Context::from_static_name(<span class="string">"mixed.timer"</span>);
-<a href=#1990 id=1990 data-nosnippet>1990</a>            <span class="kw">for </span>(value, unit) <span class="kw">in </span>units.into_iter().enumerate() {
-<a href=#1991 id=1991 data-nosnippet>1991</a>                <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), histogram_with_unit(<span class="kw-2">&amp;</span>context, value <span class="kw">as </span>f64, unit)));
-<a href=#1992 id=1992 data-nosnippet>1992</a>            }
-<a href=#1993 id=1993 data-nosnippet>1993</a>
-<a href=#1994 id=1994 data-nosnippet>1994</a>            <span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#1995 id=1995 data-nosnippet>1995</a>            <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>);
-<a href=#1996 id=1996 data-nosnippet>1996</a>            <span class="macro">assert_eq!</span>(
-<a href=#1997 id=1997 data-nosnippet>1997</a>                flushed_metrics[<span class="number">0</span>].metadata().unit(),
-<a href=#1998 id=1998 data-nosnippet>1998</a>                <span class="prelude-val">Some</span>(<span class="string">"millisecond"</span>),
-<a href=#1999 id=1999 data-nosnippet>1999</a>                <span class="string">"units {units:?}"
-<a href=#2000 id=2000 data-nosnippet>2000</a>            </span>);
-<a href=#2001 id=2001 data-nosnippet>2001</a>        }
-<a href=#2002 id=2002 data-nosnippet>2002</a>    }
-<a href=#2003 id=2003 data-nosnippet>2003</a>
-<a href=#2004 id=2004 data-nosnippet>2004</a>    <span class="attr">#[tokio::test]
-<a href=#2005 id=2005 data-nosnippet>2005</a>    </span><span class="kw">async fn </span>histogram_unit_lasts_until_the_context_is_removed() {
-<a href=#2006 id=2006 data-nosnippet>2006</a>        <span class="comment">// The unit isn't tracked per bucket: every unflushed value of the context shares it until the context is removed.
-<a href=#2007 id=2007 data-nosnippet>2007</a>        </span><span class="kw">for </span>(units, expected) <span class="kw">in </span>[
-<a href=#2008 id=2008 data-nosnippet>2008</a>            ([<span class="string">"millisecond"</span>, <span class="string">"millisecond"</span>], [<span class="string">"millisecond"</span>, <span class="string">"millisecond"</span>]),
-<a href=#2009 id=2009 data-nosnippet>2009</a>            ([<span class="string">"millisecond"</span>, <span class="string">""</span>], [<span class="string">"millisecond"</span>, <span class="string">"millisecond"</span>]),
-<a href=#2010 id=2010 data-nosnippet>2010</a>            ([<span class="string">""</span>, <span class="string">"millisecond"</span>], [<span class="string">"millisecond"</span>, <span class="string">"millisecond"</span>]),
-<a href=#2011 id=2011 data-nosnippet>2011</a>            ([<span class="string">""</span>, <span class="string">""</span>], [<span class="string">""</span>, <span class="string">""</span>]),
-<a href=#2012 id=2012 data-nosnippet>2012</a>        ] {
-<a href=#2013 id=2013 data-nosnippet>2013</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
-<a href=#2014 id=2014 data-nosnippet>2014</a>                BUCKET_WIDTH_SECS,
-<a href=#2015 id=2015 data-nosnippet>2015</a>                <span class="number">10</span>,
-<a href=#2016 id=2016 data-nosnippet>2016</a>                COUNTER_EXPIRE,
-<a href=#2017 id=2017 data-nosnippet>2017</a>                max_only_histogram_config(),
-<a href=#2018 id=2018 data-nosnippet>2018</a>                Telemetry::noop(),
-<a href=#2019 id=2019 data-nosnippet>2019</a>            );
-<a href=#2020 id=2020 data-nosnippet>2020</a>            <span class="kw">let </span>context = Context::from_static_name(<span class="string">"timer"</span>);
-<a href=#2021 id=2021 data-nosnippet>2021</a>            <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), histogram_with_unit(<span class="kw-2">&amp;</span>context, <span class="number">1.0</span>, units[<span class="number">0</span>])));
-<a href=#2022 id=2022 data-nosnippet>2022</a>            <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">2</span>), histogram_with_unit(<span class="kw-2">&amp;</span>context, <span class="number">2.0</span>, units[<span class="number">1</span>])));
-<a href=#2023 id=2023 data-nosnippet>2023</a>
-<a href=#2024 id=2024 data-nosnippet>2024</a>            <span class="kw">for </span>(step, unit) <span class="kw">in </span>[<span class="number">1</span>, <span class="number">2</span>].into_iter().zip(expected) {
-<a href=#2025 id=2025 data-nosnippet>2025</a>                <span class="kw">let </span>flushed_metrics = get_flushed_metrics_with_open_windows(flush_ts(step), <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#2026 id=2026 data-nosnippet>2026</a>                <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>, <span class="string">"units {units:?}, step {step}"</span>);
-<a href=#2027 id=2027 data-nosnippet>2027</a>                <span class="kw">let </span>max_metric = Metric::gauge(Context::from_static_name(<span class="string">"timer.max"</span>), <span class="number">0.0</span>);
-<a href=#2028 id=2028 data-nosnippet>2028</a>                <span class="macro">assert_flushed_scalar_metric!</span>(max_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(step) =&gt; step <span class="kw">as </span>f64]);
-<a href=#2029 id=2029 data-nosnippet>2029</a>                <span class="macro">assert_eq!</span>(
-<a href=#2030 id=2030 data-nosnippet>2030</a>                    flushed_metrics[<span class="number">0</span>].metadata().unit(),
-<a href=#2031 id=2031 data-nosnippet>2031</a>                    (!unit.is_empty()).then_some(unit),
-<a href=#2032 id=2032 data-nosnippet>2032</a>                    <span class="string">"units {units:?}, step {step}"
-<a href=#2033 id=2033 data-nosnippet>2033</a>                </span>);
-<a href=#2034 id=2034 data-nosnippet>2034</a>            }
-<a href=#2035 id=2035 data-nosnippet>2035</a>            <span class="macro">assert!</span>(state.is_empty());
-<a href=#2036 id=2036 data-nosnippet>2036</a>
-<a href=#2037 id=2037 data-nosnippet>2037</a>            <span class="comment">// A context recreated after removal doesn't inherit the old unit.
-<a href=#2038 id=2038 data-nosnippet>2038</a>            </span><span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">3</span>), histogram_with_unit(<span class="kw-2">&amp;</span>context, <span class="number">3.0</span>, <span class="string">""</span>)));
-<a href=#2039 id=2039 data-nosnippet>2039</a>            <span class="kw">let </span>flushed_metrics = get_flushed_metrics_with_open_windows(flush_ts(<span class="number">3</span>), <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#2040 id=2040 data-nosnippet>2040</a>            <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>, <span class="string">"units {units:?}, step 3"</span>);
-<a href=#2041 id=2041 data-nosnippet>2041</a>            <span class="macro">assert_eq!</span>(flushed_metrics[<span class="number">0</span>].metadata().unit(), <span class="prelude-val">None</span>, <span class="string">"units {units:?}, step 3"</span>);
-<a href=#2042 id=2042 data-nosnippet>2042</a>        }
-<a href=#2043 id=2043 data-nosnippet>2043</a>    }
-<a href=#2044 id=2044 data-nosnippet>2044</a>
-<a href=#2045 id=2045 data-nosnippet>2045</a>    <span class="attr">#[tokio::test]
-<a href=#2046 id=2046 data-nosnippet>2046</a>    </span><span class="kw">async fn </span>distributions() {
-<a href=#2047 id=2047 data-nosnippet>2047</a>        <span class="comment">// We're testing that we pass through distributions untouched.
-<a href=#2048 id=2048 data-nosnippet>2048</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
-<a href=#2049 id=2049 data-nosnippet>2049</a>            BUCKET_WIDTH_SECS,
-<a href=#2050 id=2050 data-nosnippet>2050</a>            <span class="number">10</span>,
-<a href=#2051 id=2051 data-nosnippet>2051</a>            COUNTER_EXPIRE,
-<a href=#2052 id=2052 data-nosnippet>2052</a>            HistogramConfiguration::default(),
-<a href=#2053 id=2053 data-nosnippet>2053</a>            Telemetry::noop(),
-<a href=#2054 id=2054 data-nosnippet>2054</a>        );
-<a href=#2055 id=2055 data-nosnippet>2055</a>
-<a href=#2056 id=2056 data-nosnippet>2056</a>        <span class="comment">// Create one multi-value distribution, with server-side aggregation, and insert it.
-<a href=#2057 id=2057 data-nosnippet>2057</a>        </span><span class="kw">let </span>values = [<span class="number">1.0</span>, <span class="number">2.0</span>, <span class="number">3.0</span>, <span class="number">4.0</span>, <span class="number">5.0</span>];
-<a href=#2058 id=2058 data-nosnippet>2058</a>        <span class="kw">let </span>input_metric = Metric::distribution(<span class="string">"metric1"</span>, <span class="kw-2">&amp;</span>values[..]);
-<a href=#2059 id=2059 data-nosnippet>2059</a>
-<a href=#2060 id=2060 data-nosnippet>2060</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric.clone()));
-<a href=#2061 id=2061 data-nosnippet>2061</a>
-<a href=#2062 id=2062 data-nosnippet>2062</a>        <span class="comment">// Flush the aggregation state, and observe that we've emitted the original distribution.
-<a href=#2063 id=2063 data-nosnippet>2063</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#2064 id=2064 data-nosnippet>2064</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>);
+<a href=#1941 id=1941 data-nosnippet>1941</a>        <span class="comment">// Counts are dimensionless: the `.count` series must drop the unit while all other
+<a href=#1942 id=1942 data-nosnippet>1942</a>        // aggregate series carry the unit from the input histogram.
+<a href=#1943 id=1943 data-nosnippet>1943</a>        </span><span class="kw">for </span>metric <span class="kw">in </span><span class="kw-2">&amp;</span>flushed_metrics {
+<a href=#1944 id=1944 data-nosnippet>1944</a>            <span class="kw">let </span>name = metric.context().name();
+<a href=#1945 id=1945 data-nosnippet>1945</a>            <span class="kw">if </span>name.ends_with(<span class="string">".count"</span>) {
+<a href=#1946 id=1946 data-nosnippet>1946</a>                <span class="macro">assert_eq!</span>(
+<a href=#1947 id=1947 data-nosnippet>1947</a>                    metric.metadata().unit(),
+<a href=#1948 id=1948 data-nosnippet>1948</a>                    <span class="prelude-val">None</span>,
+<a href=#1949 id=1949 data-nosnippet>1949</a>                    <span class="string">"flushed metric '{}' should be dimensionless"</span>,
+<a href=#1950 id=1950 data-nosnippet>1950</a>                    name
+<a href=#1951 id=1951 data-nosnippet>1951</a>                );
+<a href=#1952 id=1952 data-nosnippet>1952</a>            } <span class="kw">else </span>{
+<a href=#1953 id=1953 data-nosnippet>1953</a>                <span class="macro">assert_eq!</span>(
+<a href=#1954 id=1954 data-nosnippet>1954</a>                    metric.metadata().unit(),
+<a href=#1955 id=1955 data-nosnippet>1955</a>                    <span class="prelude-val">Some</span>(<span class="string">"millisecond"</span>),
+<a href=#1956 id=1956 data-nosnippet>1956</a>                    <span class="string">"flushed metric '{}' should carry unit='millisecond'"</span>,
+<a href=#1957 id=1957 data-nosnippet>1957</a>                    name
+<a href=#1958 id=1958 data-nosnippet>1958</a>                );
+<a href=#1959 id=1959 data-nosnippet>1959</a>            }
+<a href=#1960 id=1960 data-nosnippet>1960</a>        }
+<a href=#1961 id=1961 data-nosnippet>1961</a>    }
+<a href=#1962 id=1962 data-nosnippet>1962</a>
+<a href=#1963 id=1963 data-nosnippet>1963</a>    <span class="kw">fn </span>histogram_with_unit(context: <span class="kw-2">&amp;</span>Context, value: f64, unit: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str) -&gt; Metric {
+<a href=#1964 id=1964 data-nosnippet>1964</a>        Metric::from_parts(
+<a href=#1965 id=1965 data-nosnippet>1965</a>            context.clone(),
+<a href=#1966 id=1966 data-nosnippet>1966</a>            MetricValues::histogram([value]),
+<a href=#1967 id=1967 data-nosnippet>1967</a>            MetricMetadata::default().with_unit(MetaString::from_static(unit)),
+<a href=#1968 id=1968 data-nosnippet>1968</a>        )
+<a href=#1969 id=1969 data-nosnippet>1969</a>    }
+<a href=#1970 id=1970 data-nosnippet>1970</a>
+<a href=#1971 id=1971 data-nosnippet>1971</a>    <span class="kw">fn </span>max_only_histogram_config() -&gt; HistogramConfiguration {
+<a href=#1972 id=1972 data-nosnippet>1972</a>        HistogramConfiguration::from_statistics(<span class="kw-2">&amp;</span>[HistogramStatistic::Maximum], <span class="bool-val">false</span>, <span class="string">""</span>.into())
+<a href=#1973 id=1973 data-nosnippet>1973</a>    }
+<a href=#1974 id=1974 data-nosnippet>1974</a>
+<a href=#1975 id=1975 data-nosnippet>1975</a>    <span class="attr">#[tokio::test]
+<a href=#1976 id=1976 data-nosnippet>1976</a>    </span><span class="kw">async fn </span>histogram_unit_first_non_empty_wins() {
+<a href=#1977 id=1977 data-nosnippet>1977</a>        <span class="comment">// DogStatsD `h` and `ms` samples for one context land in one histogram, which carries a unit if any sample did.
+<a href=#1978 id=1978 data-nosnippet>1978</a>        </span><span class="kw">for </span>units <span class="kw">in </span>[[<span class="string">""</span>, <span class="string">"millisecond"</span>], [<span class="string">"millisecond"</span>, <span class="string">""</span>]] {
+<a href=#1979 id=1979 data-nosnippet>1979</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
+<a href=#1980 id=1980 data-nosnippet>1980</a>                BUCKET_WIDTH_SECS,
+<a href=#1981 id=1981 data-nosnippet>1981</a>                <span class="number">10</span>,
+<a href=#1982 id=1982 data-nosnippet>1982</a>                COUNTER_EXPIRE,
+<a href=#1983 id=1983 data-nosnippet>1983</a>                max_only_histogram_config(),
+<a href=#1984 id=1984 data-nosnippet>1984</a>                Telemetry::noop(),
+<a href=#1985 id=1985 data-nosnippet>1985</a>            );
+<a href=#1986 id=1986 data-nosnippet>1986</a>            <span class="kw">let </span>context = Context::from_static_name(<span class="string">"mixed.timer"</span>);
+<a href=#1987 id=1987 data-nosnippet>1987</a>            <span class="kw">for </span>(value, unit) <span class="kw">in </span>units.into_iter().enumerate() {
+<a href=#1988 id=1988 data-nosnippet>1988</a>                <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), histogram_with_unit(<span class="kw-2">&amp;</span>context, value <span class="kw">as </span>f64, unit)));
+<a href=#1989 id=1989 data-nosnippet>1989</a>            }
+<a href=#1990 id=1990 data-nosnippet>1990</a>
+<a href=#1991 id=1991 data-nosnippet>1991</a>            <span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#1992 id=1992 data-nosnippet>1992</a>            <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>);
+<a href=#1993 id=1993 data-nosnippet>1993</a>            <span class="macro">assert_eq!</span>(
+<a href=#1994 id=1994 data-nosnippet>1994</a>                flushed_metrics[<span class="number">0</span>].metadata().unit(),
+<a href=#1995 id=1995 data-nosnippet>1995</a>                <span class="prelude-val">Some</span>(<span class="string">"millisecond"</span>),
+<a href=#1996 id=1996 data-nosnippet>1996</a>                <span class="string">"units {units:?}"
+<a href=#1997 id=1997 data-nosnippet>1997</a>            </span>);
+<a href=#1998 id=1998 data-nosnippet>1998</a>        }
+<a href=#1999 id=1999 data-nosnippet>1999</a>    }
+<a href=#2000 id=2000 data-nosnippet>2000</a>
+<a href=#2001 id=2001 data-nosnippet>2001</a>    <span class="attr">#[tokio::test]
+<a href=#2002 id=2002 data-nosnippet>2002</a>    </span><span class="kw">async fn </span>histogram_unit_lasts_until_the_context_is_removed() {
+<a href=#2003 id=2003 data-nosnippet>2003</a>        <span class="comment">// The unit isn't tracked per bucket: every unflushed value of the context shares it until the context is removed.
+<a href=#2004 id=2004 data-nosnippet>2004</a>        </span><span class="kw">for </span>(units, expected) <span class="kw">in </span>[
+<a href=#2005 id=2005 data-nosnippet>2005</a>            ([<span class="string">"millisecond"</span>, <span class="string">"millisecond"</span>], [<span class="string">"millisecond"</span>, <span class="string">"millisecond"</span>]),
+<a href=#2006 id=2006 data-nosnippet>2006</a>            ([<span class="string">"millisecond"</span>, <span class="string">""</span>], [<span class="string">"millisecond"</span>, <span class="string">"millisecond"</span>]),
+<a href=#2007 id=2007 data-nosnippet>2007</a>            ([<span class="string">""</span>, <span class="string">"millisecond"</span>], [<span class="string">"millisecond"</span>, <span class="string">"millisecond"</span>]),
+<a href=#2008 id=2008 data-nosnippet>2008</a>            ([<span class="string">""</span>, <span class="string">""</span>], [<span class="string">""</span>, <span class="string">""</span>]),
+<a href=#2009 id=2009 data-nosnippet>2009</a>        ] {
+<a href=#2010 id=2010 data-nosnippet>2010</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
+<a href=#2011 id=2011 data-nosnippet>2011</a>                BUCKET_WIDTH_SECS,
+<a href=#2012 id=2012 data-nosnippet>2012</a>                <span class="number">10</span>,
+<a href=#2013 id=2013 data-nosnippet>2013</a>                COUNTER_EXPIRE,
+<a href=#2014 id=2014 data-nosnippet>2014</a>                max_only_histogram_config(),
+<a href=#2015 id=2015 data-nosnippet>2015</a>                Telemetry::noop(),
+<a href=#2016 id=2016 data-nosnippet>2016</a>            );
+<a href=#2017 id=2017 data-nosnippet>2017</a>            <span class="kw">let </span>context = Context::from_static_name(<span class="string">"timer"</span>);
+<a href=#2018 id=2018 data-nosnippet>2018</a>            <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), histogram_with_unit(<span class="kw-2">&amp;</span>context, <span class="number">1.0</span>, units[<span class="number">0</span>])));
+<a href=#2019 id=2019 data-nosnippet>2019</a>            <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">2</span>), histogram_with_unit(<span class="kw-2">&amp;</span>context, <span class="number">2.0</span>, units[<span class="number">1</span>])));
+<a href=#2020 id=2020 data-nosnippet>2020</a>
+<a href=#2021 id=2021 data-nosnippet>2021</a>            <span class="kw">for </span>(step, unit) <span class="kw">in </span>[<span class="number">1</span>, <span class="number">2</span>].into_iter().zip(expected) {
+<a href=#2022 id=2022 data-nosnippet>2022</a>                <span class="kw">let </span>flushed_metrics = get_flushed_metrics_with_open_windows(flush_ts(step), <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#2023 id=2023 data-nosnippet>2023</a>                <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>, <span class="string">"units {units:?}, step {step}"</span>);
+<a href=#2024 id=2024 data-nosnippet>2024</a>                <span class="kw">let </span>max_metric = Metric::gauge(Context::from_static_name(<span class="string">"timer.max"</span>), <span class="number">0.0</span>);
+<a href=#2025 id=2025 data-nosnippet>2025</a>                <span class="macro">assert_flushed_scalar_metric!</span>(max_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(step) =&gt; step <span class="kw">as </span>f64]);
+<a href=#2026 id=2026 data-nosnippet>2026</a>                <span class="macro">assert_eq!</span>(
+<a href=#2027 id=2027 data-nosnippet>2027</a>                    flushed_metrics[<span class="number">0</span>].metadata().unit(),
+<a href=#2028 id=2028 data-nosnippet>2028</a>                    (!unit.is_empty()).then_some(unit),
+<a href=#2029 id=2029 data-nosnippet>2029</a>                    <span class="string">"units {units:?}, step {step}"
+<a href=#2030 id=2030 data-nosnippet>2030</a>                </span>);
+<a href=#2031 id=2031 data-nosnippet>2031</a>            }
+<a href=#2032 id=2032 data-nosnippet>2032</a>            <span class="macro">assert!</span>(state.is_empty());
+<a href=#2033 id=2033 data-nosnippet>2033</a>
+<a href=#2034 id=2034 data-nosnippet>2034</a>            <span class="comment">// A context recreated after removal doesn't inherit the old unit.
+<a href=#2035 id=2035 data-nosnippet>2035</a>            </span><span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">3</span>), histogram_with_unit(<span class="kw-2">&amp;</span>context, <span class="number">3.0</span>, <span class="string">""</span>)));
+<a href=#2036 id=2036 data-nosnippet>2036</a>            <span class="kw">let </span>flushed_metrics = get_flushed_metrics_with_open_windows(flush_ts(<span class="number">3</span>), <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#2037 id=2037 data-nosnippet>2037</a>            <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>, <span class="string">"units {units:?}, step 3"</span>);
+<a href=#2038 id=2038 data-nosnippet>2038</a>            <span class="macro">assert_eq!</span>(flushed_metrics[<span class="number">0</span>].metadata().unit(), <span class="prelude-val">None</span>, <span class="string">"units {units:?}, step 3"</span>);
+<a href=#2039 id=2039 data-nosnippet>2039</a>        }
+<a href=#2040 id=2040 data-nosnippet>2040</a>    }
+<a href=#2041 id=2041 data-nosnippet>2041</a>
+<a href=#2042 id=2042 data-nosnippet>2042</a>    <span class="attr">#[tokio::test]
+<a href=#2043 id=2043 data-nosnippet>2043</a>    </span><span class="kw">async fn </span>distributions() {
+<a href=#2044 id=2044 data-nosnippet>2044</a>        <span class="comment">// We're testing that we pass through distributions untouched.
+<a href=#2045 id=2045 data-nosnippet>2045</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
+<a href=#2046 id=2046 data-nosnippet>2046</a>            BUCKET_WIDTH_SECS,
+<a href=#2047 id=2047 data-nosnippet>2047</a>            <span class="number">10</span>,
+<a href=#2048 id=2048 data-nosnippet>2048</a>            COUNTER_EXPIRE,
+<a href=#2049 id=2049 data-nosnippet>2049</a>            HistogramConfiguration::default(),
+<a href=#2050 id=2050 data-nosnippet>2050</a>            Telemetry::noop(),
+<a href=#2051 id=2051 data-nosnippet>2051</a>        );
+<a href=#2052 id=2052 data-nosnippet>2052</a>
+<a href=#2053 id=2053 data-nosnippet>2053</a>        <span class="comment">// Create one multi-value distribution, with server-side aggregation, and insert it.
+<a href=#2054 id=2054 data-nosnippet>2054</a>        </span><span class="kw">let </span>values = [<span class="number">1.0</span>, <span class="number">2.0</span>, <span class="number">3.0</span>, <span class="number">4.0</span>, <span class="number">5.0</span>];
+<a href=#2055 id=2055 data-nosnippet>2055</a>        <span class="kw">let </span>input_metric = Metric::distribution(<span class="string">"metric1"</span>, <span class="kw-2">&amp;</span>values[..]);
+<a href=#2056 id=2056 data-nosnippet>2056</a>
+<a href=#2057 id=2057 data-nosnippet>2057</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric.clone()));
+<a href=#2058 id=2058 data-nosnippet>2058</a>
+<a href=#2059 id=2059 data-nosnippet>2059</a>        <span class="comment">// Flush the aggregation state, and observe that we've emitted the original distribution.
+<a href=#2060 id=2060 data-nosnippet>2060</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#2061 id=2061 data-nosnippet>2061</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>);
+<a href=#2062 id=2062 data-nosnippet>2062</a>
+<a href=#2063 id=2063 data-nosnippet>2063</a>        <span class="macro">assert_flushed_distribution_metric!</span>(<span class="kw-2">&amp;</span>input_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="kw-2">&amp;</span>values[..]]);
+<a href=#2064 id=2064 data-nosnippet>2064</a>    }
 <a href=#2065 id=2065 data-nosnippet>2065</a>
-<a href=#2066 id=2066 data-nosnippet>2066</a>        <span class="macro">assert_flushed_distribution_metric!</span>(<span class="kw-2">&amp;</span>input_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="kw-2">&amp;</span>values[..]]);
-<a href=#2067 id=2067 data-nosnippet>2067</a>    }
-<a href=#2068 id=2068 data-nosnippet>2068</a>
-<a href=#2069 id=2069 data-nosnippet>2069</a>    <span class="attr">#[tokio::test]
-<a href=#2070 id=2070 data-nosnippet>2070</a>    </span><span class="kw">async fn </span>histogram_copy_to_distribution() {
-<a href=#2071 id=2071 data-nosnippet>2071</a>        <span class="kw">let </span>hist_config = HistogramConfiguration::from_statistics(
-<a href=#2072 id=2072 data-nosnippet>2072</a>            <span class="kw-2">&amp;</span>[
-<a href=#2073 id=2073 data-nosnippet>2073</a>                HistogramStatistic::Count,
-<a href=#2074 id=2074 data-nosnippet>2074</a>                HistogramStatistic::Sum,
-<a href=#2075 id=2075 data-nosnippet>2075</a>                HistogramStatistic::Percentile {
-<a href=#2076 id=2076 data-nosnippet>2076</a>                    q: <span class="number">0.5</span>,
-<a href=#2077 id=2077 data-nosnippet>2077</a>                    suffix: <span class="string">"p50"</span>.into(),
-<a href=#2078 id=2078 data-nosnippet>2078</a>                },
-<a href=#2079 id=2079 data-nosnippet>2079</a>            ],
-<a href=#2080 id=2080 data-nosnippet>2080</a>            <span class="bool-val">true</span>,
-<a href=#2081 id=2081 data-nosnippet>2081</a>            <span class="string">"dist_prefix."</span>.into(),
-<a href=#2082 id=2082 data-nosnippet>2082</a>        );
-<a href=#2083 id=2083 data-nosnippet>2083</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(BUCKET_WIDTH_SECS, <span class="number">10</span>, COUNTER_EXPIRE, hist_config, Telemetry::noop());
-<a href=#2084 id=2084 data-nosnippet>2084</a>
-<a href=#2085 id=2085 data-nosnippet>2085</a>        <span class="comment">// Create one multi-value histogram and insert it.
-<a href=#2086 id=2086 data-nosnippet>2086</a>        </span><span class="kw">let </span>values = [<span class="number">1.0</span>, <span class="number">2.0</span>, <span class="number">3.0</span>, <span class="number">4.0</span>, <span class="number">5.0</span>];
-<a href=#2087 id=2087 data-nosnippet>2087</a>        <span class="kw">let </span>input_metric = Metric::histogram(<span class="string">"metric1"</span>, values);
-<a href=#2088 id=2088 data-nosnippet>2088</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric.clone()));
-<a href=#2089 id=2089 data-nosnippet>2089</a>
-<a href=#2090 id=2090 data-nosnippet>2090</a>        <span class="comment">// Flush the aggregation state, and observe that we've emitted all of the configured distribution statistics in
-<a href=#2091 id=2091 data-nosnippet>2091</a>        // the form of three metrics: count, sum, and p50 as well as the additional metric from copying the histogram.
-<a href=#2092 id=2092 data-nosnippet>2092</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#2093 id=2093 data-nosnippet>2093</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">4</span>);
-<a href=#2094 id=2094 data-nosnippet>2094</a>
-<a href=#2095 id=2095 data-nosnippet>2095</a>        <span class="comment">// Create versions of the metric for each of the statistics we're expecting to emit. The values themselves don't
-<a href=#2096 id=2096 data-nosnippet>2096</a>        // matter here, but we do need a `Metric` for it to compare the context to.
-<a href=#2097 id=2097 data-nosnippet>2097</a>        </span><span class="kw">let </span>count_metric = Metric::rate(<span class="string">"metric1.count"</span>, <span class="number">0.0</span>, BUCKET_WIDTH);
-<a href=#2098 id=2098 data-nosnippet>2098</a>        <span class="kw">let </span>sum_metric = Metric::gauge(<span class="string">"metric1.sum"</span>, <span class="number">0.0</span>);
-<a href=#2099 id=2099 data-nosnippet>2099</a>        <span class="kw">let </span>p50_metric = Metric::gauge(<span class="string">"metric1.p50"</span>, <span class="number">0.0</span>);
-<a href=#2100 id=2100 data-nosnippet>2100</a>        <span class="kw">let </span>expected_distribution = Metric::distribution(<span class="string">"dist_prefix.metric1"</span>, <span class="kw-2">&amp;</span>values[..]);
-<a href=#2101 id=2101 data-nosnippet>2101</a>
-<a href=#2102 id=2102 data-nosnippet>2102</a>        <span class="comment">// We use a less strict error ratio (how much the expected vs actual) for the percentile check, as we generally
-<a href=#2103 id=2103 data-nosnippet>2103</a>        // expect the value to be somewhat off the exact value due to the lossy nature of `DDSketch`.
-<a href=#2104 id=2104 data-nosnippet>2104</a>        </span><span class="macro">assert_flushed_distribution_metric!</span>(expected_distribution, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="kw-2">&amp;</span>values[..]]);
-<a href=#2105 id=2105 data-nosnippet>2105</a>        <span class="macro">assert_flushed_scalar_metric!</span>(count_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">5.0</span>]);
-<a href=#2106 id=2106 data-nosnippet>2106</a>        <span class="macro">assert_flushed_scalar_metric!</span>(p50_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">2</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">3.0</span>], error_ratio =&gt; <span class="number">0.0025</span>);
-<a href=#2107 id=2107 data-nosnippet>2107</a>        <span class="macro">assert_flushed_scalar_metric!</span>(sum_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">3</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">15.0</span>]);
-<a href=#2108 id=2108 data-nosnippet>2108</a>    }
-<a href=#2109 id=2109 data-nosnippet>2109</a>
-<a href=#2110 id=2110 data-nosnippet>2110</a>    <span class="attr">#[tokio::test]
-<a href=#2111 id=2111 data-nosnippet>2111</a>    </span><span class="kw">async fn </span>nonaggregated_counters_to_rate() {
-<a href=#2112 id=2112 data-nosnippet>2112</a>        <span class="kw">let </span>counter_value = <span class="number">42.0</span>;
-<a href=#2113 id=2113 data-nosnippet>2113</a>
-<a href=#2114 id=2114 data-nosnippet>2114</a>        <span class="comment">// Create a basic aggregation state.
-<a href=#2115 id=2115 data-nosnippet>2115</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
-<a href=#2116 id=2116 data-nosnippet>2116</a>            BUCKET_WIDTH_SECS,
-<a href=#2117 id=2117 data-nosnippet>2117</a>            <span class="number">10</span>,
-<a href=#2118 id=2118 data-nosnippet>2118</a>            COUNTER_EXPIRE,
-<a href=#2119 id=2119 data-nosnippet>2119</a>            HistogramConfiguration::default(),
-<a href=#2120 id=2120 data-nosnippet>2120</a>            Telemetry::noop(),
-<a href=#2121 id=2121 data-nosnippet>2121</a>        );
-<a href=#2122 id=2122 data-nosnippet>2122</a>
-<a href=#2123 id=2123 data-nosnippet>2123</a>        <span class="comment">// Create a simple non-aggregated counter, and insert it.
-<a href=#2124 id=2124 data-nosnippet>2124</a>        </span><span class="kw">let </span>input_metric = Metric::counter(<span class="string">"metric1"</span>, counter_value);
-<a href=#2125 id=2125 data-nosnippet>2125</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric.clone()));
-<a href=#2126 id=2126 data-nosnippet>2126</a>
-<a href=#2127 id=2127 data-nosnippet>2127</a>        <span class="comment">// Flush the aggregation state, and observe that we've emitted the expected counter and that it has the right
-<a href=#2128 id=2128 data-nosnippet>2128</a>        // value, but specifically that it's a rate with an interval that matches our configured bucket width:
-<a href=#2129 id=2129 data-nosnippet>2129</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#2130 id=2130 data-nosnippet>2130</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>);
-<a href=#2131 id=2131 data-nosnippet>2131</a>        <span class="kw">let </span>flushed_metric = <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>];
-<a href=#2132 id=2132 data-nosnippet>2132</a>
-<a href=#2133 id=2133 data-nosnippet>2133</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metric, flushed_metric, [bucket_ts(<span class="number">1</span>) =&gt; counter_value]);
-<a href=#2134 id=2134 data-nosnippet>2134</a>        <span class="macro">assert_eq!</span>(flushed_metric.values().as_str(), <span class="string">"rate"</span>);
-<a href=#2135 id=2135 data-nosnippet>2135</a>    }
-<a href=#2136 id=2136 data-nosnippet>2136</a>
-<a href=#2137 id=2137 data-nosnippet>2137</a>    <span class="attr">#[test]
-<a href=#2138 id=2138 data-nosnippet>2138</a>    </span><span class="kw">fn </span>origin_context_telemetry_groups_tag_order_and_skips_unresolved_origins() {
-<a href=#2139 id=2139 data-nosnippet>2139</a>        <span class="kw">let </span>recorder = TestRecorder::default();
-<a href=#2140 id=2140 data-nosnippet>2140</a>        <span class="kw">let </span>_local = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
-<a href=#2141 id=2141 data-nosnippet>2141</a>        <span class="kw">let </span>telemetry = Telemetry::new(<span class="kw-2">&amp;</span>MetricsBuilder::default(), <span class="bool-val">true</span>);
-<a href=#2142 id=2142 data-nosnippet>2142</a>        <span class="kw">let </span>values = MetricValues::counter((insert_ts(<span class="number">1</span>), <span class="number">1.0</span>));
-<a href=#2143 id=2143 data-nosnippet>2143</a>
-<a href=#2144 id=2144 data-nosnippet>2144</a>        <span class="kw">let </span><span class="kw-2">mut </span>first_origin = TagSet::default();
-<a href=#2145 id=2145 data-nosnippet>2145</a>        first_origin.insert_tag(<span class="string">"container:one"</span>);
-<a href=#2146 id=2146 data-nosnippet>2146</a>        first_origin.insert_tag(<span class="string">"namespace:default"</span>);
-<a href=#2147 id=2147 data-nosnippet>2147</a>        <span class="kw">let </span>first_context = Context::from_static_parts(<span class="string">"metric.one"</span>, <span class="kw-2">&amp;</span>[]).with_origin_tags(first_origin);
-<a href=#2148 id=2148 data-nosnippet>2148</a>        <span class="kw">let </span><span class="kw-2">mut </span>same_origin_different_order = TagSet::default();
-<a href=#2149 id=2149 data-nosnippet>2149</a>        same_origin_different_order.insert_tag(<span class="string">"namespace:default"</span>);
-<a href=#2150 id=2150 data-nosnippet>2150</a>        same_origin_different_order.insert_tag(<span class="string">"container:one"</span>);
-<a href=#2151 id=2151 data-nosnippet>2151</a>        <span class="kw">let </span>second_context =
-<a href=#2152 id=2152 data-nosnippet>2152</a>            Context::from_static_parts(<span class="string">"metric.two"</span>, <span class="kw-2">&amp;</span>[]).with_origin_tags(same_origin_different_order);
-<a href=#2153 id=2153 data-nosnippet>2153</a>
-<a href=#2154 id=2154 data-nosnippet>2154</a>        <span class="kw">let </span>first_id = telemetry.increment_contexts(<span class="kw-2">&amp;</span>first_context, <span class="kw-2">&amp;</span>values);
-<a href=#2155 id=2155 data-nosnippet>2155</a>        <span class="kw">let </span>second_id = telemetry.increment_contexts(<span class="kw-2">&amp;</span>second_context, <span class="kw-2">&amp;</span>values);
-<a href=#2156 id=2156 data-nosnippet>2156</a>        <span class="macro">assert_eq!</span>(
-<a href=#2157 id=2157 data-nosnippet>2157</a>            recorder.gauge((
-<a href=#2158 id=2158 data-nosnippet>2158</a>                <span class="string">"aggregate_active_contexts_by_origin"</span>,
-<a href=#2159 id=2159 data-nosnippet>2159</a>                <span class="kw-2">&amp;</span>[(<span class="string">"container"</span>, <span class="string">"one"</span>), (<span class="string">"namespace"</span>, <span class="string">"default"</span>)]
-<a href=#2160 id=2160 data-nosnippet>2160</a>            )),
-<a href=#2161 id=2161 data-nosnippet>2161</a>            <span class="prelude-val">Some</span>(<span class="number">2.0</span>)
-<a href=#2162 id=2162 data-nosnippet>2162</a>        );
-<a href=#2163 id=2163 data-nosnippet>2163</a>
-<a href=#2164 id=2164 data-nosnippet>2164</a>        telemetry.decrement_contexts(<span class="kw-2">&amp;</span>first_context, <span class="kw-2">&amp;</span>values, first_id);
-<a href=#2165 id=2165 data-nosnippet>2165</a>        <span class="macro">assert_eq!</span>(
-<a href=#2166 id=2166 data-nosnippet>2166</a>            recorder.gauge((
-<a href=#2167 id=2167 data-nosnippet>2167</a>                <span class="string">"aggregate_active_contexts_by_origin"</span>,
-<a href=#2168 id=2168 data-nosnippet>2168</a>                <span class="kw-2">&amp;</span>[(<span class="string">"container"</span>, <span class="string">"one"</span>), (<span class="string">"namespace"</span>, <span class="string">"default"</span>)]
-<a href=#2169 id=2169 data-nosnippet>2169</a>            )),
-<a href=#2170 id=2170 data-nosnippet>2170</a>            <span class="prelude-val">Some</span>(<span class="number">1.0</span>)
-<a href=#2171 id=2171 data-nosnippet>2171</a>        );
-<a href=#2172 id=2172 data-nosnippet>2172</a>        telemetry.decrement_contexts(<span class="kw-2">&amp;</span>second_context, <span class="kw-2">&amp;</span>values, second_id);
-<a href=#2173 id=2173 data-nosnippet>2173</a>        <span class="macro">assert_eq!</span>(
-<a href=#2174 id=2174 data-nosnippet>2174</a>            recorder.gauge((
-<a href=#2175 id=2175 data-nosnippet>2175</a>                <span class="string">"aggregate_active_contexts_by_origin"</span>,
-<a href=#2176 id=2176 data-nosnippet>2176</a>                <span class="kw-2">&amp;</span>[(<span class="string">"container"</span>, <span class="string">"one"</span>), (<span class="string">"namespace"</span>, <span class="string">"default"</span>)]
-<a href=#2177 id=2177 data-nosnippet>2177</a>            )),
-<a href=#2178 id=2178 data-nosnippet>2178</a>            <span class="prelude-val">Some</span>(<span class="number">0.0</span>)
-<a href=#2179 id=2179 data-nosnippet>2179</a>        );
-<a href=#2180 id=2180 data-nosnippet>2180</a>
-<a href=#2181 id=2181 data-nosnippet>2181</a>        <span class="kw">let </span>unresolved_context = Context::from_static_parts(<span class="string">"metric.unresolved"</span>, <span class="kw-2">&amp;</span>[]);
-<a href=#2182 id=2182 data-nosnippet>2182</a>        telemetry.increment_contexts(<span class="kw-2">&amp;</span>unresolved_context, <span class="kw-2">&amp;</span>values);
-<a href=#2183 id=2183 data-nosnippet>2183</a>        <span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts_by_origin"</span>), <span class="prelude-val">None</span>);
-<a href=#2184 id=2184 data-nosnippet>2184</a>    }
-<a href=#2185 id=2185 data-nosnippet>2185</a>
-<a href=#2186 id=2186 data-nosnippet>2186</a>    <span class="attr">#[tokio::test]
-<a href=#2187 id=2187 data-nosnippet>2187</a>    </span><span class="kw">async fn </span>origin_admission_survives_failed_flush_and_new_values_before_retry() {
-<a href=#2188 id=2188 data-nosnippet>2188</a>        <span class="kw">let </span>recorder = TestRecorder::default();
-<a href=#2189 id=2189 data-nosnippet>2189</a>        <span class="kw">let </span>_local = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
-<a href=#2190 id=2190 data-nosnippet>2190</a>        <span class="kw">let </span>telemetry = Telemetry::new(<span class="kw-2">&amp;</span>MetricsBuilder::default(), <span class="bool-val">true</span>);
-<a href=#2191 id=2191 data-nosnippet>2191</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
-<a href=#2192 id=2192 data-nosnippet>2192</a>            BUCKET_WIDTH_SECS,
-<a href=#2193 id=2193 data-nosnippet>2193</a>            <span class="number">2048</span>,
-<a href=#2194 id=2194 data-nosnippet>2194</a>            COUNTER_EXPIRE,
-<a href=#2195 id=2195 data-nosnippet>2195</a>            HistogramConfiguration::default(),
-<a href=#2196 id=2196 data-nosnippet>2196</a>            telemetry,
-<a href=#2197 id=2197 data-nosnippet>2197</a>        );
-<a href=#2198 id=2198 data-nosnippet>2198</a>        <span class="kw">let </span><span class="kw-2">mut </span>origin = TagSet::default();
-<a href=#2199 id=2199 data-nosnippet>2199</a>        origin.insert_tag(<span class="string">"container:one"</span>);
-<a href=#2200 id=2200 data-nosnippet>2200</a>        <span class="kw">let </span>count = <span class="number">1026</span>;
-<a href=#2201 id=2201 data-nosnippet>2201</a>        <span class="kw">for </span>i <span class="kw">in </span><span class="number">0</span>..count {
-<a href=#2202 id=2202 data-nosnippet>2202</a>            <span class="kw">let </span>context =
-<a href=#2203 id=2203 data-nosnippet>2203</a>                Context::from_parts(<span class="macro">format!</span>(<span class="string">"metric.{i}"</span>), TagSet::default()).with_origin_tags(origin.clone());
-<a href=#2204 id=2204 data-nosnippet>2204</a>            <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), Metric::gauge(context, (insert_ts(<span class="number">1</span>), <span class="number">1.0</span>))));
-<a href=#2205 id=2205 data-nosnippet>2205</a>        }
-<a href=#2206 id=2206 data-nosnippet>2206</a>        <span class="kw">let </span>(dispatcher, receiver) = build_basic_dispatcher();
-<a href=#2207 id=2207 data-nosnippet>2207</a>        drop(receiver);
-<a href=#2208 id=2208 data-nosnippet>2208</a>        <span class="kw">let </span><span class="kw-2">mut </span>buffered = dispatcher.buffered().unwrap();
-<a href=#2209 id=2209 data-nosnippet>2209</a>        <span class="macro">assert!</span>(state.flush(flush_ts(<span class="number">1</span>), <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>buffered).<span class="kw">await</span>.is_err());
-<a href=#2210 id=2210 data-nosnippet>2210</a>        <span class="macro">assert!</span>(
-<a href=#2211 id=2211 data-nosnippet>2211</a>            !state.contexts_remove_buf.is_empty(),
-<a href=#2212 id=2212 data-nosnippet>2212</a>            <span class="string">"failure must follow a pending expiry"
-<a href=#2213 id=2213 data-nosnippet>2213</a>        </span>);
-<a href=#2214 id=2214 data-nosnippet>2214</a>        <span class="macro">assert_eq!</span>(state.contexts.len(), count);
-<a href=#2215 id=2215 data-nosnippet>2215</a>        <span class="kw">let </span>metric = (<span class="string">"aggregate_active_contexts_by_origin"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"container"</span>, <span class="string">"one"</span>)]);
-<a href=#2216 id=2216 data-nosnippet>2216</a>        <span class="macro">assert_eq!</span>(recorder.gauge(metric), <span class="prelude-val">Some</span>(count <span class="kw">as </span>f64));
-<a href=#2217 id=2217 data-nosnippet>2217</a>
-<a href=#2218 id=2218 data-nosnippet>2218</a>        <span class="comment">// A context marked for removal before the failure can receive new, still-open values.
-<a href=#2219 id=2219 data-nosnippet>2219</a>        </span><span class="kw">let </span>revived = state.contexts_remove_buf[<span class="number">0</span>].clone();
-<a href=#2220 id=2220 data-nosnippet>2220</a>        <span class="kw">let </span>future_ts = flush_ts(<span class="number">1</span>) + <span class="number">100</span>;
-<a href=#2221 id=2221 data-nosnippet>2221</a>        <span class="macro">assert!</span>(state.insert(future_ts, Metric::gauge(revived.clone(), (future_ts, <span class="number">1.0</span>))));
-<a href=#2222 id=2222 data-nosnippet>2222</a>        <span class="kw">let _ </span>= get_flushed_metrics_with_open_windows(flush_ts(<span class="number">1</span>), <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#2223 id=2223 data-nosnippet>2223</a>        <span class="macro">assert_eq!</span>(state.contexts.len(), <span class="number">1</span>);
-<a href=#2224 id=2224 data-nosnippet>2224</a>        <span class="macro">assert!</span>(state.contexts.contains_key(<span class="kw-2">&amp;</span>revived));
-<a href=#2225 id=2225 data-nosnippet>2225</a>        <span class="macro">assert_eq!</span>(recorder.gauge(metric), <span class="prelude-val">Some</span>(<span class="number">1.0</span>));
-<a href=#2226 id=2226 data-nosnippet>2226</a>        <span class="kw">let _ </span>= get_flushed_metrics_with_open_windows(future_ts + <span class="number">100</span>, <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#2227 id=2227 data-nosnippet>2227</a>        <span class="macro">assert!</span>(state.contexts.is_empty());
-<a href=#2228 id=2228 data-nosnippet>2228</a>        <span class="macro">assert_eq!</span>(recorder.gauge(metric), <span class="prelude-val">Some</span>(<span class="number">0.0</span>));
-<a href=#2229 id=2229 data-nosnippet>2229</a>    }
-<a href=#2230 id=2230 data-nosnippet>2230</a>
-<a href=#2231 id=2231 data-nosnippet>2231</a>    <span class="attr">#[tokio::test]
-<a href=#2232 id=2232 data-nosnippet>2232</a>    </span><span class="kw">async fn </span>origin_context_telemetry_tracks_aggregation_insertions_and_expirations() {
-<a href=#2233 id=2233 data-nosnippet>2233</a>        <span class="kw">let </span>recorder = TestRecorder::default();
-<a href=#2234 id=2234 data-nosnippet>2234</a>        <span class="kw">let </span>_local = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
-<a href=#2235 id=2235 data-nosnippet>2235</a>        <span class="kw">let </span>telemetry = Telemetry::new(<span class="kw-2">&amp;</span>MetricsBuilder::default(), <span class="bool-val">true</span>);
-<a href=#2236 id=2236 data-nosnippet>2236</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
-<a href=#2237 id=2237 data-nosnippet>2237</a>            BUCKET_WIDTH_SECS,
-<a href=#2238 id=2238 data-nosnippet>2238</a>            <span class="number">10</span>,
-<a href=#2239 id=2239 data-nosnippet>2239</a>            COUNTER_EXPIRE,
-<a href=#2240 id=2240 data-nosnippet>2240</a>            HistogramConfiguration::default(),
-<a href=#2241 id=2241 data-nosnippet>2241</a>            telemetry,
-<a href=#2242 id=2242 data-nosnippet>2242</a>        );
-<a href=#2243 id=2243 data-nosnippet>2243</a>
-<a href=#2244 id=2244 data-nosnippet>2244</a>        <span class="kw">let </span><span class="kw-2">mut </span>origin_tags = TagSet::default();
-<a href=#2245 id=2245 data-nosnippet>2245</a>        origin_tags.insert_tag(<span class="string">"container_id:container-1"</span>);
-<a href=#2246 id=2246 data-nosnippet>2246</a>        origin_tags.insert_tag(<span class="string">"kube_namespace:default"</span>);
-<a href=#2247 id=2247 data-nosnippet>2247</a>        <span class="kw">let </span>first_context = Context::from_static_parts(<span class="string">"metric.one"</span>, <span class="kw-2">&amp;</span>[]).with_origin_tags(origin_tags.clone());
-<a href=#2248 id=2248 data-nosnippet>2248</a>        <span class="kw">let </span>second_context = Context::from_static_parts(<span class="string">"metric.two"</span>, <span class="kw-2">&amp;</span>[]).with_origin_tags(origin_tags);
-<a href=#2249 id=2249 data-nosnippet>2249</a>
-<a href=#2250 id=2250 data-nosnippet>2250</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), Metric::gauge(first_context, (insert_ts(<span class="number">1</span>), <span class="number">1.0</span>))));
-<a href=#2251 id=2251 data-nosnippet>2251</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), Metric::gauge(second_context, (insert_ts(<span class="number">1</span>), <span class="number">1.0</span>))));
-<a href=#2252 id=2252 data-nosnippet>2252</a>        <span class="kw">let </span>origin_metric = (
-<a href=#2253 id=2253 data-nosnippet>2253</a>            <span class="string">"aggregate_active_contexts_by_origin"</span>,
-<a href=#2254 id=2254 data-nosnippet>2254</a>            <span class="kw-2">&amp;</span>[(<span class="string">"container_id"</span>, <span class="string">"container-1"</span>), (<span class="string">"kube_namespace"</span>, <span class="string">"default"</span>)],
-<a href=#2255 id=2255 data-nosnippet>2255</a>        );
-<a href=#2256 id=2256 data-nosnippet>2256</a>        <span class="macro">assert_eq!</span>(recorder.gauge(origin_metric), <span class="prelude-val">Some</span>(<span class="number">2.0</span>));
-<a href=#2257 id=2257 data-nosnippet>2257</a>
-<a href=#2258 id=2258 data-nosnippet>2258</a>        <span class="kw">let _ </span>= get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#2259 id=2259 data-nosnippet>2259</a>        <span class="macro">assert!</span>(state.is_empty());
-<a href=#2260 id=2260 data-nosnippet>2260</a>        <span class="macro">assert_eq!</span>(recorder.gauge(origin_metric), <span class="prelude-val">Some</span>(<span class="number">0.0</span>));
-<a href=#2261 id=2261 data-nosnippet>2261</a>    }
-<a href=#2262 id=2262 data-nosnippet>2262</a>
-<a href=#2263 id=2263 data-nosnippet>2263</a>    <span class="attr">#[tokio::test]
-<a href=#2264 id=2264 data-nosnippet>2264</a>    </span><span class="kw">async fn </span>telemetry() {
-<a href=#2265 id=2265 data-nosnippet>2265</a>        <span class="comment">// TODO: We don't check that `component_events_dropped_total` increments when a context limit is hit,
-<a href=#2266 id=2266 data-nosnippet>2266</a>        // since that increment happens in the aggregate component future rather than `AggregationState`,
-<a href=#2267 id=2267 data-nosnippet>2267</a>        // which is harder to drive overall and would have required even more boilerplate.
-<a href=#2268 id=2268 data-nosnippet>2268</a>        //
-<a href=#2269 id=2269 data-nosnippet>2269</a>        // Leaving that as a future improvement.
+<a href=#2066 id=2066 data-nosnippet>2066</a>    <span class="attr">#[tokio::test]
+<a href=#2067 id=2067 data-nosnippet>2067</a>    </span><span class="kw">async fn </span>histogram_copy_to_distribution() {
+<a href=#2068 id=2068 data-nosnippet>2068</a>        <span class="kw">let </span>hist_config = HistogramConfiguration::from_statistics(
+<a href=#2069 id=2069 data-nosnippet>2069</a>            <span class="kw-2">&amp;</span>[
+<a href=#2070 id=2070 data-nosnippet>2070</a>                HistogramStatistic::Count,
+<a href=#2071 id=2071 data-nosnippet>2071</a>                HistogramStatistic::Sum,
+<a href=#2072 id=2072 data-nosnippet>2072</a>                HistogramStatistic::Percentile {
+<a href=#2073 id=2073 data-nosnippet>2073</a>                    q: <span class="number">0.5</span>,
+<a href=#2074 id=2074 data-nosnippet>2074</a>                    suffix: <span class="string">"p50"</span>.into(),
+<a href=#2075 id=2075 data-nosnippet>2075</a>                },
+<a href=#2076 id=2076 data-nosnippet>2076</a>            ],
+<a href=#2077 id=2077 data-nosnippet>2077</a>            <span class="bool-val">true</span>,
+<a href=#2078 id=2078 data-nosnippet>2078</a>            <span class="string">"dist_prefix."</span>.into(),
+<a href=#2079 id=2079 data-nosnippet>2079</a>        );
+<a href=#2080 id=2080 data-nosnippet>2080</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(BUCKET_WIDTH_SECS, <span class="number">10</span>, COUNTER_EXPIRE, hist_config, Telemetry::noop());
+<a href=#2081 id=2081 data-nosnippet>2081</a>
+<a href=#2082 id=2082 data-nosnippet>2082</a>        <span class="comment">// Create one multi-value histogram and insert it.
+<a href=#2083 id=2083 data-nosnippet>2083</a>        </span><span class="kw">let </span>values = [<span class="number">1.0</span>, <span class="number">2.0</span>, <span class="number">3.0</span>, <span class="number">4.0</span>, <span class="number">5.0</span>];
+<a href=#2084 id=2084 data-nosnippet>2084</a>        <span class="kw">let </span>input_metric = Metric::histogram(<span class="string">"metric1"</span>, values);
+<a href=#2085 id=2085 data-nosnippet>2085</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric.clone()));
+<a href=#2086 id=2086 data-nosnippet>2086</a>
+<a href=#2087 id=2087 data-nosnippet>2087</a>        <span class="comment">// Flush the aggregation state, and observe that we've emitted all of the configured distribution statistics in
+<a href=#2088 id=2088 data-nosnippet>2088</a>        // the form of three metrics: count, sum, and p50 as well as the additional metric from copying the histogram.
+<a href=#2089 id=2089 data-nosnippet>2089</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#2090 id=2090 data-nosnippet>2090</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">4</span>);
+<a href=#2091 id=2091 data-nosnippet>2091</a>
+<a href=#2092 id=2092 data-nosnippet>2092</a>        <span class="comment">// Create versions of the metric for each of the statistics we're expecting to emit. The values themselves don't
+<a href=#2093 id=2093 data-nosnippet>2093</a>        // matter here, but we do need a `Metric` for it to compare the context to.
+<a href=#2094 id=2094 data-nosnippet>2094</a>        </span><span class="kw">let </span>count_metric = Metric::rate(<span class="string">"metric1.count"</span>, <span class="number">0.0</span>, BUCKET_WIDTH);
+<a href=#2095 id=2095 data-nosnippet>2095</a>        <span class="kw">let </span>sum_metric = Metric::gauge(<span class="string">"metric1.sum"</span>, <span class="number">0.0</span>);
+<a href=#2096 id=2096 data-nosnippet>2096</a>        <span class="kw">let </span>p50_metric = Metric::gauge(<span class="string">"metric1.p50"</span>, <span class="number">0.0</span>);
+<a href=#2097 id=2097 data-nosnippet>2097</a>        <span class="kw">let </span>expected_distribution = Metric::distribution(<span class="string">"dist_prefix.metric1"</span>, <span class="kw-2">&amp;</span>values[..]);
+<a href=#2098 id=2098 data-nosnippet>2098</a>
+<a href=#2099 id=2099 data-nosnippet>2099</a>        <span class="comment">// We use a less strict error ratio (how much the expected vs actual) for the percentile check, as we generally
+<a href=#2100 id=2100 data-nosnippet>2100</a>        // expect the value to be somewhat off the exact value due to the lossy nature of `DDSketch`.
+<a href=#2101 id=2101 data-nosnippet>2101</a>        </span><span class="macro">assert_flushed_distribution_metric!</span>(expected_distribution, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="kw-2">&amp;</span>values[..]]);
+<a href=#2102 id=2102 data-nosnippet>2102</a>        <span class="macro">assert_flushed_scalar_metric!</span>(count_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">1</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">5.0</span>]);
+<a href=#2103 id=2103 data-nosnippet>2103</a>        <span class="macro">assert_flushed_scalar_metric!</span>(p50_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">2</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">3.0</span>], error_ratio =&gt; <span class="number">0.0025</span>);
+<a href=#2104 id=2104 data-nosnippet>2104</a>        <span class="macro">assert_flushed_scalar_metric!</span>(sum_metric, <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">3</span>], [bucket_ts(<span class="number">1</span>) =&gt; <span class="number">15.0</span>]);
+<a href=#2105 id=2105 data-nosnippet>2105</a>    }
+<a href=#2106 id=2106 data-nosnippet>2106</a>
+<a href=#2107 id=2107 data-nosnippet>2107</a>    <span class="attr">#[tokio::test]
+<a href=#2108 id=2108 data-nosnippet>2108</a>    </span><span class="kw">async fn </span>nonaggregated_counters_to_rate() {
+<a href=#2109 id=2109 data-nosnippet>2109</a>        <span class="kw">let </span>counter_value = <span class="number">42.0</span>;
+<a href=#2110 id=2110 data-nosnippet>2110</a>
+<a href=#2111 id=2111 data-nosnippet>2111</a>        <span class="comment">// Create a basic aggregation state.
+<a href=#2112 id=2112 data-nosnippet>2112</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
+<a href=#2113 id=2113 data-nosnippet>2113</a>            BUCKET_WIDTH_SECS,
+<a href=#2114 id=2114 data-nosnippet>2114</a>            <span class="number">10</span>,
+<a href=#2115 id=2115 data-nosnippet>2115</a>            COUNTER_EXPIRE,
+<a href=#2116 id=2116 data-nosnippet>2116</a>            HistogramConfiguration::default(),
+<a href=#2117 id=2117 data-nosnippet>2117</a>            Telemetry::noop(),
+<a href=#2118 id=2118 data-nosnippet>2118</a>        );
+<a href=#2119 id=2119 data-nosnippet>2119</a>
+<a href=#2120 id=2120 data-nosnippet>2120</a>        <span class="comment">// Create a simple non-aggregated counter, and insert it.
+<a href=#2121 id=2121 data-nosnippet>2121</a>        </span><span class="kw">let </span>input_metric = Metric::counter(<span class="string">"metric1"</span>, counter_value);
+<a href=#2122 id=2122 data-nosnippet>2122</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), input_metric.clone()));
+<a href=#2123 id=2123 data-nosnippet>2123</a>
+<a href=#2124 id=2124 data-nosnippet>2124</a>        <span class="comment">// Flush the aggregation state, and observe that we've emitted the expected counter and that it has the right
+<a href=#2125 id=2125 data-nosnippet>2125</a>        // value, but specifically that it's a rate with an interval that matches our configured bucket width:
+<a href=#2126 id=2126 data-nosnippet>2126</a>        </span><span class="kw">let </span>flushed_metrics = get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#2127 id=2127 data-nosnippet>2127</a>        <span class="macro">assert_eq!</span>(flushed_metrics.len(), <span class="number">1</span>);
+<a href=#2128 id=2128 data-nosnippet>2128</a>        <span class="kw">let </span>flushed_metric = <span class="kw-2">&amp;</span>flushed_metrics[<span class="number">0</span>];
+<a href=#2129 id=2129 data-nosnippet>2129</a>
+<a href=#2130 id=2130 data-nosnippet>2130</a>        <span class="macro">assert_flushed_scalar_metric!</span>(<span class="kw-2">&amp;</span>input_metric, flushed_metric, [bucket_ts(<span class="number">1</span>) =&gt; counter_value]);
+<a href=#2131 id=2131 data-nosnippet>2131</a>        <span class="macro">assert_eq!</span>(flushed_metric.values().as_str(), <span class="string">"rate"</span>);
+<a href=#2132 id=2132 data-nosnippet>2132</a>    }
+<a href=#2133 id=2133 data-nosnippet>2133</a>
+<a href=#2134 id=2134 data-nosnippet>2134</a>    <span class="attr">#[test]
+<a href=#2135 id=2135 data-nosnippet>2135</a>    </span><span class="kw">fn </span>origin_context_telemetry_groups_tag_order_and_skips_unresolved_origins() {
+<a href=#2136 id=2136 data-nosnippet>2136</a>        <span class="kw">let </span>recorder = TestRecorder::default();
+<a href=#2137 id=2137 data-nosnippet>2137</a>        <span class="kw">let </span>_local = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
+<a href=#2138 id=2138 data-nosnippet>2138</a>        <span class="kw">let </span>telemetry = Telemetry::new(<span class="kw-2">&amp;</span>MetricsBuilder::default(), <span class="bool-val">true</span>);
+<a href=#2139 id=2139 data-nosnippet>2139</a>        <span class="kw">let </span>values = MetricValues::counter((insert_ts(<span class="number">1</span>), <span class="number">1.0</span>));
+<a href=#2140 id=2140 data-nosnippet>2140</a>
+<a href=#2141 id=2141 data-nosnippet>2141</a>        <span class="kw">let </span><span class="kw-2">mut </span>first_origin = TagSet::default();
+<a href=#2142 id=2142 data-nosnippet>2142</a>        first_origin.insert_tag(<span class="string">"container:one"</span>);
+<a href=#2143 id=2143 data-nosnippet>2143</a>        first_origin.insert_tag(<span class="string">"namespace:default"</span>);
+<a href=#2144 id=2144 data-nosnippet>2144</a>        <span class="kw">let </span>first_context = Context::from_static_parts(<span class="string">"metric.one"</span>, <span class="kw-2">&amp;</span>[]).with_origin_tags(first_origin);
+<a href=#2145 id=2145 data-nosnippet>2145</a>        <span class="kw">let </span><span class="kw-2">mut </span>same_origin_different_order = TagSet::default();
+<a href=#2146 id=2146 data-nosnippet>2146</a>        same_origin_different_order.insert_tag(<span class="string">"namespace:default"</span>);
+<a href=#2147 id=2147 data-nosnippet>2147</a>        same_origin_different_order.insert_tag(<span class="string">"container:one"</span>);
+<a href=#2148 id=2148 data-nosnippet>2148</a>        <span class="kw">let </span>second_context =
+<a href=#2149 id=2149 data-nosnippet>2149</a>            Context::from_static_parts(<span class="string">"metric.two"</span>, <span class="kw-2">&amp;</span>[]).with_origin_tags(same_origin_different_order);
+<a href=#2150 id=2150 data-nosnippet>2150</a>
+<a href=#2151 id=2151 data-nosnippet>2151</a>        <span class="kw">let </span>first_id = telemetry.increment_contexts(<span class="kw-2">&amp;</span>first_context, <span class="kw-2">&amp;</span>values);
+<a href=#2152 id=2152 data-nosnippet>2152</a>        <span class="kw">let </span>second_id = telemetry.increment_contexts(<span class="kw-2">&amp;</span>second_context, <span class="kw-2">&amp;</span>values);
+<a href=#2153 id=2153 data-nosnippet>2153</a>        <span class="macro">assert_eq!</span>(
+<a href=#2154 id=2154 data-nosnippet>2154</a>            recorder.gauge((
+<a href=#2155 id=2155 data-nosnippet>2155</a>                <span class="string">"aggregate_active_contexts_by_origin"</span>,
+<a href=#2156 id=2156 data-nosnippet>2156</a>                <span class="kw-2">&amp;</span>[(<span class="string">"container"</span>, <span class="string">"one"</span>), (<span class="string">"namespace"</span>, <span class="string">"default"</span>)]
+<a href=#2157 id=2157 data-nosnippet>2157</a>            )),
+<a href=#2158 id=2158 data-nosnippet>2158</a>            <span class="prelude-val">Some</span>(<span class="number">2.0</span>)
+<a href=#2159 id=2159 data-nosnippet>2159</a>        );
+<a href=#2160 id=2160 data-nosnippet>2160</a>
+<a href=#2161 id=2161 data-nosnippet>2161</a>        telemetry.decrement_contexts(<span class="kw-2">&amp;</span>first_context, <span class="kw-2">&amp;</span>values, first_id);
+<a href=#2162 id=2162 data-nosnippet>2162</a>        <span class="macro">assert_eq!</span>(
+<a href=#2163 id=2163 data-nosnippet>2163</a>            recorder.gauge((
+<a href=#2164 id=2164 data-nosnippet>2164</a>                <span class="string">"aggregate_active_contexts_by_origin"</span>,
+<a href=#2165 id=2165 data-nosnippet>2165</a>                <span class="kw-2">&amp;</span>[(<span class="string">"container"</span>, <span class="string">"one"</span>), (<span class="string">"namespace"</span>, <span class="string">"default"</span>)]
+<a href=#2166 id=2166 data-nosnippet>2166</a>            )),
+<a href=#2167 id=2167 data-nosnippet>2167</a>            <span class="prelude-val">Some</span>(<span class="number">1.0</span>)
+<a href=#2168 id=2168 data-nosnippet>2168</a>        );
+<a href=#2169 id=2169 data-nosnippet>2169</a>        telemetry.decrement_contexts(<span class="kw-2">&amp;</span>second_context, <span class="kw-2">&amp;</span>values, second_id);
+<a href=#2170 id=2170 data-nosnippet>2170</a>        <span class="macro">assert_eq!</span>(
+<a href=#2171 id=2171 data-nosnippet>2171</a>            recorder.gauge((
+<a href=#2172 id=2172 data-nosnippet>2172</a>                <span class="string">"aggregate_active_contexts_by_origin"</span>,
+<a href=#2173 id=2173 data-nosnippet>2173</a>                <span class="kw-2">&amp;</span>[(<span class="string">"container"</span>, <span class="string">"one"</span>), (<span class="string">"namespace"</span>, <span class="string">"default"</span>)]
+<a href=#2174 id=2174 data-nosnippet>2174</a>            )),
+<a href=#2175 id=2175 data-nosnippet>2175</a>            <span class="prelude-val">Some</span>(<span class="number">0.0</span>)
+<a href=#2176 id=2176 data-nosnippet>2176</a>        );
+<a href=#2177 id=2177 data-nosnippet>2177</a>
+<a href=#2178 id=2178 data-nosnippet>2178</a>        <span class="kw">let </span>unresolved_context = Context::from_static_parts(<span class="string">"metric.unresolved"</span>, <span class="kw-2">&amp;</span>[]);
+<a href=#2179 id=2179 data-nosnippet>2179</a>        telemetry.increment_contexts(<span class="kw-2">&amp;</span>unresolved_context, <span class="kw-2">&amp;</span>values);
+<a href=#2180 id=2180 data-nosnippet>2180</a>        <span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts_by_origin"</span>), <span class="prelude-val">None</span>);
+<a href=#2181 id=2181 data-nosnippet>2181</a>    }
+<a href=#2182 id=2182 data-nosnippet>2182</a>
+<a href=#2183 id=2183 data-nosnippet>2183</a>    <span class="attr">#[tokio::test]
+<a href=#2184 id=2184 data-nosnippet>2184</a>    </span><span class="kw">async fn </span>origin_admission_survives_failed_flush_and_new_values_before_retry() {
+<a href=#2185 id=2185 data-nosnippet>2185</a>        <span class="kw">let </span>recorder = TestRecorder::default();
+<a href=#2186 id=2186 data-nosnippet>2186</a>        <span class="kw">let </span>_local = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
+<a href=#2187 id=2187 data-nosnippet>2187</a>        <span class="kw">let </span>telemetry = Telemetry::new(<span class="kw-2">&amp;</span>MetricsBuilder::default(), <span class="bool-val">true</span>);
+<a href=#2188 id=2188 data-nosnippet>2188</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
+<a href=#2189 id=2189 data-nosnippet>2189</a>            BUCKET_WIDTH_SECS,
+<a href=#2190 id=2190 data-nosnippet>2190</a>            <span class="number">2048</span>,
+<a href=#2191 id=2191 data-nosnippet>2191</a>            COUNTER_EXPIRE,
+<a href=#2192 id=2192 data-nosnippet>2192</a>            HistogramConfiguration::default(),
+<a href=#2193 id=2193 data-nosnippet>2193</a>            telemetry,
+<a href=#2194 id=2194 data-nosnippet>2194</a>        );
+<a href=#2195 id=2195 data-nosnippet>2195</a>        <span class="kw">let </span><span class="kw-2">mut </span>origin = TagSet::default();
+<a href=#2196 id=2196 data-nosnippet>2196</a>        origin.insert_tag(<span class="string">"container:one"</span>);
+<a href=#2197 id=2197 data-nosnippet>2197</a>        <span class="kw">let </span>count = <span class="number">1026</span>;
+<a href=#2198 id=2198 data-nosnippet>2198</a>        <span class="kw">for </span>i <span class="kw">in </span><span class="number">0</span>..count {
+<a href=#2199 id=2199 data-nosnippet>2199</a>            <span class="kw">let </span>context =
+<a href=#2200 id=2200 data-nosnippet>2200</a>                Context::from_parts(<span class="macro">format!</span>(<span class="string">"metric.{i}"</span>), TagSet::default()).with_origin_tags(origin.clone());
+<a href=#2201 id=2201 data-nosnippet>2201</a>            <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), Metric::gauge(context, (insert_ts(<span class="number">1</span>), <span class="number">1.0</span>))));
+<a href=#2202 id=2202 data-nosnippet>2202</a>        }
+<a href=#2203 id=2203 data-nosnippet>2203</a>        <span class="kw">let </span>(dispatcher, receiver) = build_basic_dispatcher();
+<a href=#2204 id=2204 data-nosnippet>2204</a>        drop(receiver);
+<a href=#2205 id=2205 data-nosnippet>2205</a>        <span class="kw">let </span><span class="kw-2">mut </span>buffered = dispatcher.buffered().unwrap();
+<a href=#2206 id=2206 data-nosnippet>2206</a>        <span class="macro">assert!</span>(state.flush(flush_ts(<span class="number">1</span>), <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>buffered).<span class="kw">await</span>.is_err());
+<a href=#2207 id=2207 data-nosnippet>2207</a>        <span class="macro">assert!</span>(
+<a href=#2208 id=2208 data-nosnippet>2208</a>            !state.contexts_remove_buf.is_empty(),
+<a href=#2209 id=2209 data-nosnippet>2209</a>            <span class="string">"failure must follow a pending expiry"
+<a href=#2210 id=2210 data-nosnippet>2210</a>        </span>);
+<a href=#2211 id=2211 data-nosnippet>2211</a>        <span class="macro">assert_eq!</span>(state.contexts.len(), count);
+<a href=#2212 id=2212 data-nosnippet>2212</a>        <span class="kw">let </span>metric = (<span class="string">"aggregate_active_contexts_by_origin"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"container"</span>, <span class="string">"one"</span>)]);
+<a href=#2213 id=2213 data-nosnippet>2213</a>        <span class="macro">assert_eq!</span>(recorder.gauge(metric), <span class="prelude-val">Some</span>(count <span class="kw">as </span>f64));
+<a href=#2214 id=2214 data-nosnippet>2214</a>
+<a href=#2215 id=2215 data-nosnippet>2215</a>        <span class="comment">// A context marked for removal before the failure can receive new, still-open values.
+<a href=#2216 id=2216 data-nosnippet>2216</a>        </span><span class="kw">let </span>revived = state.contexts_remove_buf[<span class="number">0</span>].clone();
+<a href=#2217 id=2217 data-nosnippet>2217</a>        <span class="kw">let </span>future_ts = flush_ts(<span class="number">1</span>) + <span class="number">100</span>;
+<a href=#2218 id=2218 data-nosnippet>2218</a>        <span class="macro">assert!</span>(state.insert(future_ts, Metric::gauge(revived.clone(), (future_ts, <span class="number">1.0</span>))));
+<a href=#2219 id=2219 data-nosnippet>2219</a>        <span class="kw">let _ </span>= get_flushed_metrics_with_open_windows(flush_ts(<span class="number">1</span>), <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#2220 id=2220 data-nosnippet>2220</a>        <span class="macro">assert_eq!</span>(state.contexts.len(), <span class="number">1</span>);
+<a href=#2221 id=2221 data-nosnippet>2221</a>        <span class="macro">assert!</span>(state.contexts.contains_key(<span class="kw-2">&amp;</span>revived));
+<a href=#2222 id=2222 data-nosnippet>2222</a>        <span class="macro">assert_eq!</span>(recorder.gauge(metric), <span class="prelude-val">Some</span>(<span class="number">1.0</span>));
+<a href=#2223 id=2223 data-nosnippet>2223</a>        <span class="kw">let _ </span>= get_flushed_metrics_with_open_windows(future_ts + <span class="number">100</span>, <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#2224 id=2224 data-nosnippet>2224</a>        <span class="macro">assert!</span>(state.contexts.is_empty());
+<a href=#2225 id=2225 data-nosnippet>2225</a>        <span class="macro">assert_eq!</span>(recorder.gauge(metric), <span class="prelude-val">Some</span>(<span class="number">0.0</span>));
+<a href=#2226 id=2226 data-nosnippet>2226</a>    }
+<a href=#2227 id=2227 data-nosnippet>2227</a>
+<a href=#2228 id=2228 data-nosnippet>2228</a>    <span class="attr">#[tokio::test]
+<a href=#2229 id=2229 data-nosnippet>2229</a>    </span><span class="kw">async fn </span>origin_context_telemetry_tracks_aggregation_insertions_and_expirations() {
+<a href=#2230 id=2230 data-nosnippet>2230</a>        <span class="kw">let </span>recorder = TestRecorder::default();
+<a href=#2231 id=2231 data-nosnippet>2231</a>        <span class="kw">let </span>_local = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
+<a href=#2232 id=2232 data-nosnippet>2232</a>        <span class="kw">let </span>telemetry = Telemetry::new(<span class="kw-2">&amp;</span>MetricsBuilder::default(), <span class="bool-val">true</span>);
+<a href=#2233 id=2233 data-nosnippet>2233</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
+<a href=#2234 id=2234 data-nosnippet>2234</a>            BUCKET_WIDTH_SECS,
+<a href=#2235 id=2235 data-nosnippet>2235</a>            <span class="number">10</span>,
+<a href=#2236 id=2236 data-nosnippet>2236</a>            COUNTER_EXPIRE,
+<a href=#2237 id=2237 data-nosnippet>2237</a>            HistogramConfiguration::default(),
+<a href=#2238 id=2238 data-nosnippet>2238</a>            telemetry,
+<a href=#2239 id=2239 data-nosnippet>2239</a>        );
+<a href=#2240 id=2240 data-nosnippet>2240</a>
+<a href=#2241 id=2241 data-nosnippet>2241</a>        <span class="kw">let </span><span class="kw-2">mut </span>origin_tags = TagSet::default();
+<a href=#2242 id=2242 data-nosnippet>2242</a>        origin_tags.insert_tag(<span class="string">"container_id:container-1"</span>);
+<a href=#2243 id=2243 data-nosnippet>2243</a>        origin_tags.insert_tag(<span class="string">"kube_namespace:default"</span>);
+<a href=#2244 id=2244 data-nosnippet>2244</a>        <span class="kw">let </span>first_context = Context::from_static_parts(<span class="string">"metric.one"</span>, <span class="kw-2">&amp;</span>[]).with_origin_tags(origin_tags.clone());
+<a href=#2245 id=2245 data-nosnippet>2245</a>        <span class="kw">let </span>second_context = Context::from_static_parts(<span class="string">"metric.two"</span>, <span class="kw-2">&amp;</span>[]).with_origin_tags(origin_tags);
+<a href=#2246 id=2246 data-nosnippet>2246</a>
+<a href=#2247 id=2247 data-nosnippet>2247</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), Metric::gauge(first_context, (insert_ts(<span class="number">1</span>), <span class="number">1.0</span>))));
+<a href=#2248 id=2248 data-nosnippet>2248</a>        <span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), Metric::gauge(second_context, (insert_ts(<span class="number">1</span>), <span class="number">1.0</span>))));
+<a href=#2249 id=2249 data-nosnippet>2249</a>        <span class="kw">let </span>origin_metric = (
+<a href=#2250 id=2250 data-nosnippet>2250</a>            <span class="string">"aggregate_active_contexts_by_origin"</span>,
+<a href=#2251 id=2251 data-nosnippet>2251</a>            <span class="kw-2">&amp;</span>[(<span class="string">"container_id"</span>, <span class="string">"container-1"</span>), (<span class="string">"kube_namespace"</span>, <span class="string">"default"</span>)],
+<a href=#2252 id=2252 data-nosnippet>2252</a>        );
+<a href=#2253 id=2253 data-nosnippet>2253</a>        <span class="macro">assert_eq!</span>(recorder.gauge(origin_metric), <span class="prelude-val">Some</span>(<span class="number">2.0</span>));
+<a href=#2254 id=2254 data-nosnippet>2254</a>
+<a href=#2255 id=2255 data-nosnippet>2255</a>        <span class="kw">let _ </span>= get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#2256 id=2256 data-nosnippet>2256</a>        <span class="macro">assert!</span>(state.is_empty());
+<a href=#2257 id=2257 data-nosnippet>2257</a>        <span class="macro">assert_eq!</span>(recorder.gauge(origin_metric), <span class="prelude-val">Some</span>(<span class="number">0.0</span>));
+<a href=#2258 id=2258 data-nosnippet>2258</a>    }
+<a href=#2259 id=2259 data-nosnippet>2259</a>
+<a href=#2260 id=2260 data-nosnippet>2260</a>    <span class="attr">#[tokio::test]
+<a href=#2261 id=2261 data-nosnippet>2261</a>    </span><span class="kw">async fn </span>telemetry() {
+<a href=#2262 id=2262 data-nosnippet>2262</a>        <span class="comment">// TODO: We don't check that `component_events_dropped_total` increments when a context limit is hit,
+<a href=#2263 id=2263 data-nosnippet>2263</a>        // since that increment happens in the aggregate component future rather than `AggregationState`,
+<a href=#2264 id=2264 data-nosnippet>2264</a>        // which is harder to drive overall and would have required even more boilerplate.
+<a href=#2265 id=2265 data-nosnippet>2265</a>        //
+<a href=#2266 id=2266 data-nosnippet>2266</a>        // Leaving that as a future improvement.
+<a href=#2267 id=2267 data-nosnippet>2267</a>
+<a href=#2268 id=2268 data-nosnippet>2268</a>        </span><span class="kw">let </span>recorder = TestRecorder::default();
+<a href=#2269 id=2269 data-nosnippet>2269</a>        <span class="kw">let </span>_local = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
 <a href=#2270 id=2270 data-nosnippet>2270</a>
-<a href=#2271 id=2271 data-nosnippet>2271</a>        </span><span class="kw">let </span>recorder = TestRecorder::default();
-<a href=#2272 id=2272 data-nosnippet>2272</a>        <span class="kw">let </span>_local = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
+<a href=#2271 id=2271 data-nosnippet>2271</a>        <span class="kw">let </span>builder = MetricsBuilder::default();
+<a href=#2272 id=2272 data-nosnippet>2272</a>        <span class="kw">let </span>telemetry = Telemetry::new(<span class="kw-2">&amp;</span>builder, <span class="bool-val">false</span>);
 <a href=#2273 id=2273 data-nosnippet>2273</a>
-<a href=#2274 id=2274 data-nosnippet>2274</a>        <span class="kw">let </span>builder = MetricsBuilder::default();
-<a href=#2275 id=2275 data-nosnippet>2275</a>        <span class="kw">let </span>telemetry = Telemetry::new(<span class="kw-2">&amp;</span>builder, <span class="bool-val">false</span>);
-<a href=#2276 id=2276 data-nosnippet>2276</a>
-<a href=#2277 id=2277 data-nosnippet>2277</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
-<a href=#2278 id=2278 data-nosnippet>2278</a>            BUCKET_WIDTH_SECS,
-<a href=#2279 id=2279 data-nosnippet>2279</a>            <span class="number">2</span>,
-<a href=#2280 id=2280 data-nosnippet>2280</a>            COUNTER_EXPIRE,
-<a href=#2281 id=2281 data-nosnippet>2281</a>            HistogramConfiguration::default(),
-<a href=#2282 id=2282 data-nosnippet>2282</a>            telemetry,
-<a href=#2283 id=2283 data-nosnippet>2283</a>        );
-<a href=#2284 id=2284 data-nosnippet>2284</a>
-<a href=#2285 id=2285 data-nosnippet>2285</a>        <span class="comment">// Make sure our telemetry is registered at default values.
-<a href=#2286 id=2286 data-nosnippet>2286</a>        </span><span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts"</span>), <span class="prelude-val">Some</span>(<span class="number">0.0</span>));
-<a href=#2287 id=2287 data-nosnippet>2287</a>        <span class="macro">assert_eq!</span>(
-<a href=#2288 id=2288 data-nosnippet>2288</a>            recorder.counter((<span class="string">"component_events_dropped_total"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"intentional"</span>, <span class="string">"true"</span>)])),
-<a href=#2289 id=2289 data-nosnippet>2289</a>            <span class="prelude-val">Some</span>(<span class="number">0</span>)
-<a href=#2290 id=2290 data-nosnippet>2290</a>        );
-<a href=#2291 id=2291 data-nosnippet>2291</a>        <span class="kw">for </span>metric_type <span class="kw">in </span><span class="kw-2">&amp;</span>[<span class="string">"counter"</span>, <span class="string">"gauge"</span>, <span class="string">"rate"</span>, <span class="string">"set"</span>, <span class="string">"histogram"</span>, <span class="string">"distribution"</span>] {
-<a href=#2292 id=2292 data-nosnippet>2292</a>            <span class="macro">assert_eq!</span>(
-<a href=#2293 id=2293 data-nosnippet>2293</a>                recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="kw-2">*</span>metric_type)])),
-<a href=#2294 id=2294 data-nosnippet>2294</a>                <span class="prelude-val">Some</span>(<span class="number">0.0</span>)
-<a href=#2295 id=2295 data-nosnippet>2295</a>            );
-<a href=#2296 id=2296 data-nosnippet>2296</a>        }
-<a href=#2297 id=2297 data-nosnippet>2297</a>
-<a href=#2298 id=2298 data-nosnippet>2298</a>        <span class="comment">// Insert a counter with a non-timestamped value.
-<a href=#2299 id=2299 data-nosnippet>2299</a>        </span><span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), Metric::counter(<span class="string">"metric1"</span>, <span class="number">42.0</span>)));
-<a href=#2300 id=2300 data-nosnippet>2300</a>        <span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts"</span>), <span class="prelude-val">Some</span>(<span class="number">1.0</span>));
-<a href=#2301 id=2301 data-nosnippet>2301</a>        <span class="macro">assert_eq!</span>(
-<a href=#2302 id=2302 data-nosnippet>2302</a>            recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="string">"counter"</span>)])),
-<a href=#2303 id=2303 data-nosnippet>2303</a>            <span class="prelude-val">Some</span>(<span class="number">1.0</span>)
-<a href=#2304 id=2304 data-nosnippet>2304</a>        );
-<a href=#2305 id=2305 data-nosnippet>2305</a>
-<a href=#2306 id=2306 data-nosnippet>2306</a>        <span class="comment">// Insert a gauge with a timestamped value.
-<a href=#2307 id=2307 data-nosnippet>2307</a>        </span><span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), Metric::gauge(<span class="string">"metric2"</span>, (insert_ts(<span class="number">1</span>), <span class="number">42.0</span>))));
-<a href=#2308 id=2308 data-nosnippet>2308</a>        <span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts"</span>), <span class="prelude-val">Some</span>(<span class="number">2.0</span>));
-<a href=#2309 id=2309 data-nosnippet>2309</a>        <span class="macro">assert_eq!</span>(
-<a href=#2310 id=2310 data-nosnippet>2310</a>            recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="string">"gauge"</span>)])),
-<a href=#2311 id=2311 data-nosnippet>2311</a>            <span class="prelude-val">Some</span>(<span class="number">1.0</span>)
-<a href=#2312 id=2312 data-nosnippet>2312</a>        );
-<a href=#2313 id=2313 data-nosnippet>2313</a>
-<a href=#2314 id=2314 data-nosnippet>2314</a>        <span class="comment">// We've reached our context limit at this point, so the next metric should not be inserted.
-<a href=#2315 id=2315 data-nosnippet>2315</a>        </span><span class="macro">assert!</span>(!state.insert(insert_ts(<span class="number">1</span>), Metric::counter(<span class="string">"metric3"</span>, <span class="number">42.0</span>)));
-<a href=#2316 id=2316 data-nosnippet>2316</a>        <span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts"</span>), <span class="prelude-val">Some</span>(<span class="number">2.0</span>));
-<a href=#2317 id=2317 data-nosnippet>2317</a>        <span class="macro">assert_eq!</span>(
-<a href=#2318 id=2318 data-nosnippet>2318</a>            recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="string">"counter"</span>)])),
-<a href=#2319 id=2319 data-nosnippet>2319</a>            <span class="prelude-val">Some</span>(<span class="number">1.0</span>)
-<a href=#2320 id=2320 data-nosnippet>2320</a>        );
-<a href=#2321 id=2321 data-nosnippet>2321</a>
-<a href=#2322 id=2322 data-nosnippet>2322</a>        <span class="comment">// Now let's flush the state which should flush the gauge entirely, reducing the context count, but not flush
-<a href=#2323 id=2323 data-nosnippet>2323</a>        // the counter, since it'll be in zero-value mode.
-<a href=#2324 id=2324 data-nosnippet>2324</a>        </span><span class="kw">let _ </span>= get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
-<a href=#2325 id=2325 data-nosnippet>2325</a>        <span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts"</span>), <span class="prelude-val">Some</span>(<span class="number">1.0</span>));
-<a href=#2326 id=2326 data-nosnippet>2326</a>        <span class="macro">assert_eq!</span>(
-<a href=#2327 id=2327 data-nosnippet>2327</a>            recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="string">"counter"</span>)])),
-<a href=#2328 id=2328 data-nosnippet>2328</a>            <span class="prelude-val">Some</span>(<span class="number">1.0</span>)
-<a href=#2329 id=2329 data-nosnippet>2329</a>        );
-<a href=#2330 id=2330 data-nosnippet>2330</a>        <span class="macro">assert_eq!</span>(
-<a href=#2331 id=2331 data-nosnippet>2331</a>            recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="string">"gauge"</span>)])),
-<a href=#2332 id=2332 data-nosnippet>2332</a>            <span class="prelude-val">Some</span>(<span class="number">0.0</span>)
-<a href=#2333 id=2333 data-nosnippet>2333</a>        );
-<a href=#2334 id=2334 data-nosnippet>2334</a>    }
-<a href=#2335 id=2335 data-nosnippet>2335</a>}
+<a href=#2274 id=2274 data-nosnippet>2274</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = AggregationState::new(
+<a href=#2275 id=2275 data-nosnippet>2275</a>            BUCKET_WIDTH_SECS,
+<a href=#2276 id=2276 data-nosnippet>2276</a>            <span class="number">2</span>,
+<a href=#2277 id=2277 data-nosnippet>2277</a>            COUNTER_EXPIRE,
+<a href=#2278 id=2278 data-nosnippet>2278</a>            HistogramConfiguration::default(),
+<a href=#2279 id=2279 data-nosnippet>2279</a>            telemetry,
+<a href=#2280 id=2280 data-nosnippet>2280</a>        );
+<a href=#2281 id=2281 data-nosnippet>2281</a>
+<a href=#2282 id=2282 data-nosnippet>2282</a>        <span class="comment">// Make sure our telemetry is registered at default values.
+<a href=#2283 id=2283 data-nosnippet>2283</a>        </span><span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts"</span>), <span class="prelude-val">Some</span>(<span class="number">0.0</span>));
+<a href=#2284 id=2284 data-nosnippet>2284</a>        <span class="macro">assert_eq!</span>(
+<a href=#2285 id=2285 data-nosnippet>2285</a>            recorder.counter((<span class="string">"component_events_dropped_total"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"intentional"</span>, <span class="string">"true"</span>)])),
+<a href=#2286 id=2286 data-nosnippet>2286</a>            <span class="prelude-val">Some</span>(<span class="number">0</span>)
+<a href=#2287 id=2287 data-nosnippet>2287</a>        );
+<a href=#2288 id=2288 data-nosnippet>2288</a>        <span class="kw">for </span>metric_type <span class="kw">in </span><span class="kw-2">&amp;</span>[<span class="string">"counter"</span>, <span class="string">"gauge"</span>, <span class="string">"rate"</span>, <span class="string">"set"</span>, <span class="string">"histogram"</span>, <span class="string">"distribution"</span>] {
+<a href=#2289 id=2289 data-nosnippet>2289</a>            <span class="macro">assert_eq!</span>(
+<a href=#2290 id=2290 data-nosnippet>2290</a>                recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="kw-2">*</span>metric_type)])),
+<a href=#2291 id=2291 data-nosnippet>2291</a>                <span class="prelude-val">Some</span>(<span class="number">0.0</span>)
+<a href=#2292 id=2292 data-nosnippet>2292</a>            );
+<a href=#2293 id=2293 data-nosnippet>2293</a>        }
+<a href=#2294 id=2294 data-nosnippet>2294</a>
+<a href=#2295 id=2295 data-nosnippet>2295</a>        <span class="comment">// Insert a counter with a non-timestamped value.
+<a href=#2296 id=2296 data-nosnippet>2296</a>        </span><span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), Metric::counter(<span class="string">"metric1"</span>, <span class="number">42.0</span>)));
+<a href=#2297 id=2297 data-nosnippet>2297</a>        <span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts"</span>), <span class="prelude-val">Some</span>(<span class="number">1.0</span>));
+<a href=#2298 id=2298 data-nosnippet>2298</a>        <span class="macro">assert_eq!</span>(
+<a href=#2299 id=2299 data-nosnippet>2299</a>            recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="string">"counter"</span>)])),
+<a href=#2300 id=2300 data-nosnippet>2300</a>            <span class="prelude-val">Some</span>(<span class="number">1.0</span>)
+<a href=#2301 id=2301 data-nosnippet>2301</a>        );
+<a href=#2302 id=2302 data-nosnippet>2302</a>
+<a href=#2303 id=2303 data-nosnippet>2303</a>        <span class="comment">// Insert a gauge with a timestamped value.
+<a href=#2304 id=2304 data-nosnippet>2304</a>        </span><span class="macro">assert!</span>(state.insert(insert_ts(<span class="number">1</span>), Metric::gauge(<span class="string">"metric2"</span>, (insert_ts(<span class="number">1</span>), <span class="number">42.0</span>))));
+<a href=#2305 id=2305 data-nosnippet>2305</a>        <span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts"</span>), <span class="prelude-val">Some</span>(<span class="number">2.0</span>));
+<a href=#2306 id=2306 data-nosnippet>2306</a>        <span class="macro">assert_eq!</span>(
+<a href=#2307 id=2307 data-nosnippet>2307</a>            recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="string">"gauge"</span>)])),
+<a href=#2308 id=2308 data-nosnippet>2308</a>            <span class="prelude-val">Some</span>(<span class="number">1.0</span>)
+<a href=#2309 id=2309 data-nosnippet>2309</a>        );
+<a href=#2310 id=2310 data-nosnippet>2310</a>
+<a href=#2311 id=2311 data-nosnippet>2311</a>        <span class="comment">// We've reached our context limit at this point, so the next metric should not be inserted.
+<a href=#2312 id=2312 data-nosnippet>2312</a>        </span><span class="macro">assert!</span>(!state.insert(insert_ts(<span class="number">1</span>), Metric::counter(<span class="string">"metric3"</span>, <span class="number">42.0</span>)));
+<a href=#2313 id=2313 data-nosnippet>2313</a>        <span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts"</span>), <span class="prelude-val">Some</span>(<span class="number">2.0</span>));
+<a href=#2314 id=2314 data-nosnippet>2314</a>        <span class="macro">assert_eq!</span>(
+<a href=#2315 id=2315 data-nosnippet>2315</a>            recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="string">"counter"</span>)])),
+<a href=#2316 id=2316 data-nosnippet>2316</a>            <span class="prelude-val">Some</span>(<span class="number">1.0</span>)
+<a href=#2317 id=2317 data-nosnippet>2317</a>        );
+<a href=#2318 id=2318 data-nosnippet>2318</a>
+<a href=#2319 id=2319 data-nosnippet>2319</a>        <span class="comment">// Now let's flush the state which should flush the gauge entirely, reducing the context count, but not flush
+<a href=#2320 id=2320 data-nosnippet>2320</a>        // the counter, since it'll be in zero-value mode.
+<a href=#2321 id=2321 data-nosnippet>2321</a>        </span><span class="kw">let _ </span>= get_flushed_metrics(flush_ts(<span class="number">1</span>), <span class="kw-2">&amp;mut </span>state).<span class="kw">await</span>;
+<a href=#2322 id=2322 data-nosnippet>2322</a>        <span class="macro">assert_eq!</span>(recorder.gauge(<span class="string">"aggregate_active_contexts"</span>), <span class="prelude-val">Some</span>(<span class="number">1.0</span>));
+<a href=#2323 id=2323 data-nosnippet>2323</a>        <span class="macro">assert_eq!</span>(
+<a href=#2324 id=2324 data-nosnippet>2324</a>            recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="string">"counter"</span>)])),
+<a href=#2325 id=2325 data-nosnippet>2325</a>            <span class="prelude-val">Some</span>(<span class="number">1.0</span>)
+<a href=#2326 id=2326 data-nosnippet>2326</a>        );
+<a href=#2327 id=2327 data-nosnippet>2327</a>        <span class="macro">assert_eq!</span>(
+<a href=#2328 id=2328 data-nosnippet>2328</a>            recorder.gauge((<span class="string">"aggregate_active_contexts_by_type"</span>, <span class="kw-2">&amp;</span>[(<span class="string">"metric_type"</span>, <span class="string">"gauge"</span>)])),
+<a href=#2329 id=2329 data-nosnippet>2329</a>            <span class="prelude-val">Some</span>(<span class="number">0.0</span>)
+<a href=#2330 id=2330 data-nosnippet>2330</a>        );
+<a href=#2331 id=2331 data-nosnippet>2331</a>    }
+<a href=#2332 id=2332 data-nosnippet>2332</a>}
 </code></pre></div></section></main></body></html>

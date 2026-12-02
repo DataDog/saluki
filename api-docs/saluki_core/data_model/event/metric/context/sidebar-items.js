@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["hash_context_with_host"],"struct":["Context","ContextKey","ContextResolver","ContextResolverBuilder","TagSetMutView","TagSetMutViewState","TagsResolver","TagsResolverBuilder"]};
+window.SIDEBAR_ITEMS = {"fn":["hash_context_with_host"],"struct":["Context","ContextKey","ContextResolver","ContextResolverBuilder","ContextTags","ContextTagsIter","TagSetMutView","TagSetMutViewState","TagsResolver","TagsResolverBuilder"]};

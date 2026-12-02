@@ -99,8 +99,8 @@
 <a href=#99 id=99 data-nosnippet>99</a>
 <a href=#100 id=100 data-nosnippet>100</a>        <span class="kw">let </span>context = metric.context();
 <a href=#101 id=101 data-nosnippet>101</a>        <span class="kw">let </span>metric_context = ContextNoOrigin {
-<a href=#102 id=102 data-nosnippet>102</a>            name: context.name().clone(),
-<a href=#103 id=103 data-nosnippet>103</a>            tags: context.tags().clone(),
+<a href=#102 id=102 data-nosnippet>102</a>            name: context.name().into(),
+<a href=#103 id=103 data-nosnippet>103</a>            tags: context.tags().to_mutable(),
 <a href=#104 id=104 data-nosnippet>104</a>        };
 <a href=#105 id=105 data-nosnippet>105</a>
 <a href=#106 id=106 data-nosnippet>106</a>        <span class="kw">let </span>timestamp = saluki_common::time::get_coarse_unix_timestamp();
@@ -197,14 +197,14 @@
 <a href=#197 id=197 data-nosnippet>197</a>    }
 <a href=#198 id=198 data-nosnippet>198</a>}
 <a href=#199 id=199 data-nosnippet>199</a>
-<a href=#200 id=200 data-nosnippet>200</a><span class="kw">fn </span>format_tags(tags: <span class="kw-2">&amp;</span>TagSet) -&gt; String {
+<a href=#200 id=200 data-nosnippet>200</a><span class="kw">fn </span>format_tags&lt;<span class="lifetime">'a</span>&gt;(tags: <span class="kw">impl </span>IntoIterator&lt;Item = <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str&gt;) -&gt; String {
 <a href=#201 id=201 data-nosnippet>201</a>    <span class="kw">let </span><span class="kw-2">mut </span>formatted = String::new();
 <a href=#202 id=202 data-nosnippet>202</a>
 <a href=#203 id=203 data-nosnippet>203</a>    <span class="kw">for </span>tag <span class="kw">in </span>tags {
 <a href=#204 id=204 data-nosnippet>204</a>        <span class="kw">if </span>!formatted.is_empty() {
 <a href=#205 id=205 data-nosnippet>205</a>            formatted.push(<span class="string">' '</span>);
 <a href=#206 id=206 data-nosnippet>206</a>        }
-<a href=#207 id=207 data-nosnippet>207</a>        formatted.push_str(tag.as_str());
+<a href=#207 id=207 data-nosnippet>207</a>        formatted.push_str(tag);
 <a href=#208 id=208 data-nosnippet>208</a>    }
 <a href=#209 id=209 data-nosnippet>209</a>
 <a href=#210 id=210 data-nosnippet>210</a>    formatted

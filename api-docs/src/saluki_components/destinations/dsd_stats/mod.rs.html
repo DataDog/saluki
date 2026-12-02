@@ -164,8 +164,8 @@
 <a href=#164 id=164 data-nosnippet>164</a>                            </span><span class="kw">for </span>metric <span class="kw">in </span>events.into_events::&lt;Metric&gt;() {
 <a href=#165 id=165 data-nosnippet>165</a>                                <span class="kw">let </span>context = metric.context();
 <a href=#166 id=166 data-nosnippet>166</a>                                <span class="kw">let </span>new_context = ContextNoOrigin {
-<a href=#167 id=167 data-nosnippet>167</a>                                    name: context.name().clone(),
-<a href=#168 id=168 data-nosnippet>168</a>                                    tags: context.tags().clone(),
+<a href=#167 id=167 data-nosnippet>167</a>                                    name: context.name().into(),
+<a href=#168 id=168 data-nosnippet>168</a>                                    tags: context.tags().to_mutable(),
 <a href=#169 id=169 data-nosnippet>169</a>                                };
 <a href=#170 id=170 data-nosnippet>170</a>
 <a href=#171 id=171 data-nosnippet>171</a>                                <span class="kw">let </span>timestamp = get_coarse_unix_timestamp();
