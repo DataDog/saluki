@@ -153,7 +153,7 @@ fn extract_resource_meta(
     // span's stats buckets, and no setting raises the tier yet.
     let mut span_attributes = Vec::new();
     if let Some((resolver, promotion)) = infra_attributes {
-        let infra_tags = resolver.resolve_resource_tags(attributes, OriginTagCardinality::Low);
+        let infra_tags = resolver.resolve_trace_resource_tags(attributes, OriginTagCardinality::Low);
         span_attributes = write_infra_tag_attributes(infra_tags, promotion, interner, &mut attr_map);
     }
 
@@ -1365,6 +1365,40 @@ mod tests {
             !tags.iter().any(|tag| tag.starts_with("region:sender-r")),
             "got {tags:?}"
         );
+    }
+
+    #[test]
+    fn translate_spans_enriches_from_the_container_id_and_ignores_the_datadog_alias() {
+        let provider = || {
+            let mut provider = TestWorkloadProvider::new();
+            provider
+                .add_entity(EntityId::Container("container-a".into()), &["cloud.region:region-a"])
+                .add_entity(EntityId::Container("container-b".into()), &["cloud.region:region-b"]);
+            provider
+        };
+
+        // The payload and the enrichment both identify `container-a`.
+        let rs = build_resource_spans(
+            vec![
+                string_kv("container.id", "container-a"),
+                string_kv("datadog.container_id", "container-b"),
+            ],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate_with_enrichment(provider(), ContainerTagPromotion::Off, true, rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].payload.container_id.as_ref(), "container-a");
+        assert_eq!(attr(&traces[0], "cloud.region").as_deref(), Some("region-a"));
+
+        // The alias alone identifies no container.
+        let rs = build_resource_spans(
+            vec![string_kv("datadog.container_id", "container-b")],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate_with_enrichment(provider(), ContainerTagPromotion::Off, true, rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].payload.container_id.as_ref(), "");
+        assert_eq!(attr(&traces[0], "cloud.region"), None);
     }
 
     #[test]
