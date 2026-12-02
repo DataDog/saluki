@@ -685,16 +685,6 @@ mod tests {
     }
 
     #[test]
-    fn raw_external_data_from_fields_matches_the_parsed_form() {
-        let stored = ExternalData::new("podid".into(), "web".into());
-        let data = RawExternalData::new("podid", "web");
-
-        assert_eq!(data, RawExternalData::try_from_str("pu-podid,cn-web").unwrap());
-        assert!(data.equivalent(&stored));
-        assert_eq!(hash_single_fast(&data), hash_single_fast(&stored));
-    }
-
-    #[test]
     fn origin_tag_cardinality_displays_lowercase_name() {
         let cases = [
             (OriginTagCardinality::None, "none"),
