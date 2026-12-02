@@ -202,12 +202,13 @@ func driveSplit(t *testing.T, dir string, runner Runner) (map[string][]string, s
 		t.Fatal(err)
 	}
 	got := map[string][]string{}
+	var c string // a key line belongs to the case line before it (record.md §5)
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
 		switch {
 		case strings.Contains(line, `"type":"case"`):
-			got[between(line, `"case":"`, `"`)] = []string{}
+			c = between(line, `"case":"`, `"`)
+			got[c] = []string{}
 		case strings.Contains(line, `"type":"key"`):
-			c := between(line, `"case":"`, `"`)
 			got[c] = append(got[c], between(line, `"key":"`, `"`))
 		}
 	}

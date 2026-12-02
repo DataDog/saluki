@@ -117,14 +117,16 @@ func TestDriveOrdersCasesAndKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []string
+	var current string // a key line belongs to the case line before it (record.md §5)
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
 		switch {
 		case strings.Contains(line, `"type":"header"`):
 			got = append(got, "header")
 		case strings.Contains(line, `"type":"case"`):
-			got = append(got, "case "+between(line, `"case":"`, `"`))
+			current = between(line, `"case":"`, `"`)
+			got = append(got, "case "+current)
 		default:
-			got = append(got, "key "+between(line, `"case":"`, `"`)+" "+between(line, `"key":"`, `"`))
+			got = append(got, "key "+current+" "+between(line, `"key":"`, `"`))
 		}
 	}
 	want := []string{"header", "case alpha", "key alpha m", "case mid", "case zeta", "key zeta a", "key zeta b",

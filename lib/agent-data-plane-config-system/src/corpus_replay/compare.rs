@@ -65,6 +65,7 @@ pub(crate) enum LeafKind {
     F64,
     F64Map,
     I64,
+    Json,
     JsonList,
     JsonMap,
     JsonMapList,
@@ -86,6 +87,7 @@ impl LeafKind {
         LeafKind::F64,
         LeafKind::F64Map,
         LeafKind::I64,
+        LeafKind::Json,
         LeafKind::JsonList,
         LeafKind::JsonMap,
         LeafKind::JsonMapList,
@@ -106,6 +108,7 @@ impl LeafKind {
             LeafValue::F64(_) => LeafKind::F64,
             LeafValue::F64Map(_) => LeafKind::F64Map,
             LeafValue::I64(_) => LeafKind::I64,
+            LeafValue::Json(_) => LeafKind::Json,
             LeafValue::JsonList(_) => LeafKind::JsonList,
             LeafValue::JsonMap(_) => LeafKind::JsonMap,
             LeafValue::JsonMapList(_) => LeafKind::JsonMapList,
@@ -129,7 +132,7 @@ impl LeafKind {
             LeafKind::F64 => &[Getter::GetFloat64],
             LeafKind::F64Map | LeafKind::JsonMap => &[Getter::GetStringMap],
             LeafKind::I64 => &[Getter::GetInt, Getter::GetInt64],
-            LeafKind::JsonList | LeafKind::JsonMapList => &[Getter::Get],
+            LeafKind::Json | LeafKind::JsonList | LeafKind::JsonMapList => &[Getter::Get],
             LeafKind::OptionI64 => &[Getter::GetInt],
             LeafKind::OptionStr => &[Getter::GetString],
             LeafKind::Str => &[Getter::GetString],
@@ -175,6 +178,7 @@ fn rule(leaf: LeafValue<'_>, result: &GetterResult) -> Option<Verdict> {
         (LeafValue::F64(a), GetterResult::Float64(b)) => f64_get_float64(a, b),
         (LeafValue::F64Map(a), GetterResult::StringMap(b)) => f64_map_get_string_map(a, b.as_ref()),
         (LeafValue::I64(a), GetterResult::Int(b)) => i64_get_int(a, b.value),
+        (LeafValue::Json(a), GetterResult::Get(b)) => verdict(json_eq(a, b), || a.to_string(), || render_go(b)),
         (LeafValue::JsonList(a), GetterResult::Get(b)) => json_list_get(a, b),
         (LeafValue::JsonMap(a), GetterResult::StringMap(b)) => json_map_get_string_map(a, b.as_ref()),
         (LeafValue::JsonMapList(a), GetterResult::Get(b)) => json_map_list_get(a, b),
@@ -642,6 +646,7 @@ mod tests {
             LeafKind::F64 => LeafValue::F64(0.0),
             LeafKind::F64Map => LeafValue::F64Map(EMPTY_F64_MAP.get_or_init(HashMap::new)),
             LeafKind::I64 => LeafValue::I64(0),
+            LeafKind::Json => LeafValue::Json(&Value::Null),
             LeafKind::JsonList => LeafValue::JsonList(&[]),
             LeafKind::JsonMap => LeafValue::JsonMap(EMPTY_JSON_MAP.get_or_init(serde_json::Map::new)),
             LeafKind::JsonMapList => LeafValue::JsonMapList(&[]),
@@ -1186,6 +1191,19 @@ mod tests {
             .map(|leaf| leaf.key)
             .collect();
         assert_eq!(keys, ["metric_filterlist_prefix"]);
+    }
+
+    #[test]
+    fn raw_json_compares_the_recorded_get_without_decoding_strings() {
+        let list = serde_json::json!(["rule"]);
+        let text = Value::String(list.to_string());
+        let recorded_list = GetterResult::Get(go_strings(&["rule"]));
+        let recorded_text = GetterResult::Get(GoValue::String(list.to_string()));
+        let compare = |value, result| compare_result(LeafValue::Json(value), Getter::Get, result);
+        assert_eq!(compare(&list, &recorded_list), Verdict::Match);
+        assert_eq!(compare(&text, &recorded_text), Verdict::Match);
+        assert!(differs(&compare(&list, &recorded_text)));
+        assert!(differs(&compare(&text, &recorded_list)));
     }
 
     #[test]
