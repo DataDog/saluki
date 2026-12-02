@@ -34,7 +34,6 @@ dependencies = [
  "datadog-agent-config",
  "datadog-agent-config-docs",
  "datadog-agent-runtime",
- "datadog-agent-tag-normalization",
  "datadog-protos",
  "derive-where",
  "futures",
@@ -6189,7 +6188,9 @@ dependencies = [
 name = "saluki-transform-kernels"
 version = "0.1.0"
 dependencies = [
+ "datadog-agent-tag-normalization",
  "saluki-antithesis",
+ "saluki-common",
  "saluki-core",
  "serde",
  "simdutf8",

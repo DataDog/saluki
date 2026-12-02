@@ -9,7 +9,9 @@ repository = { workspace = true }
 workspace = true
 
 [dependencies]
+datadog-agent-tag-normalization = { workspace = true }
 saluki-antithesis = { workspace = true }
+saluki-common = { workspace = true }
 saluki-core = { workspace = true }
 serde = { workspace = true }
 simdutf8 = { workspace = true }
