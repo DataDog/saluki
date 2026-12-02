@@ -143,12 +143,6 @@ procedure:
             # The names and the resources of four conventions.
             - gap: gap/otlp-span-naming
               issue: 3442
-              paths: [span.resource]
-              kinds: [value]
-              when: {service: [probe-conv], resource: ["POST /conv/{id}/client"]}
-              reason: The Agent appends the `url.template` of a client HTTP span to its resource. ADP does not.
-            - gap: gap/otlp-span-naming
-              issue: 3442
               paths: [span.name, span.resource, span.type_]
               kinds: [value]
               when: {service: [probe-conv], resource: [SELECT id FROM conv_modern]}

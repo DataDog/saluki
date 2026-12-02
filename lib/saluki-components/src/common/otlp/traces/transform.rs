@@ -510,14 +510,15 @@ pub fn otel_span_to_dd_span(
 /// `ignore_missing_fields` doesn't apply. The span is normalized as on the V2 path.
 pub fn otel_span_to_dd_span_v1(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
-    conversion: &SpanConversion, interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
-    trace_id_hex: Option<&MetaString>,
+    conversion: &SpanConversion, registry: &Registry, interner: &GenericMapInterner,
+    string_builder: &mut StringBuilder<GenericMapInterner>, trace_id_hex: Option<&MetaString>,
 ) -> DdSpan {
     let mut span = SpanV1::new(
         otel_span,
         &otel_resource.attributes,
         instrumentation_scope,
         conversion,
+        registry,
         interner,
         string_builder,
     );
@@ -537,6 +538,7 @@ struct SpanV1<'a> {
     resource_attributes: &'a [KeyValue],
     instrumentation_scope: Option<&'a OtlpInstrumentationScope>,
     conversion: &'a SpanConversion,
+    registry: &'a Registry,
     interner: &'a GenericMapInterner,
     string_builder: &'a mut StringBuilder<GenericMapInterner>,
     kind: SpanKind,
@@ -559,7 +561,8 @@ impl<'a> SpanV1<'a> {
     fn new(
         otel_span: &'a OtlpSpan, resource_attributes: &'a [KeyValue],
         instrumentation_scope: Option<&'a OtlpInstrumentationScope>, conversion: &'a SpanConversion,
-        interner: &'a GenericMapInterner, string_builder: &'a mut StringBuilder<GenericMapInterner>,
+        registry: &'a Registry, interner: &'a GenericMapInterner,
+        string_builder: &'a mut StringBuilder<GenericMapInterner>,
     ) -> Self {
         let mut attrs = FastHashMap::default();
         attrs.reserve(otel_span.attributes.len() + resource_attributes.len());
@@ -568,6 +571,7 @@ impl<'a> SpanV1<'a> {
             resource_attributes,
             instrumentation_scope,
             conversion,
+            registry,
             interner,
             string_builder,
             kind: SpanKind::try_from(otel_span.kind).unwrap_or(SpanKind::Unspecified),
@@ -762,6 +766,7 @@ impl<'a> SpanV1<'a> {
                     otel_span,
                     &otel_span.attributes,
                     self.resource_attributes,
+                    self.registry,
                     self.interner,
                     self.string_builder,
                 ),
@@ -1122,6 +1127,7 @@ pub fn otel_to_dd_span_minimal(
                         otel_span,
                         span_attributes,
                         resource_attributes,
+                        registry,
                         interner,
                         string_builder,
                     );
@@ -1458,7 +1464,7 @@ fn get_otel_operation_name_v2(
 // GetOTelResourceV2 returns the DD resource name based on OTel span and resource attributes.
 // based on this code https://github.com/DataDog/datadog-agent/blob/instrument-otlp-traffic/pkg/trace/traceutil/otel_util.go#L348
 fn get_otel_resource_v2(
-    otel_span: &OtlpSpan, span_attributes: &[KeyValue], resource_attributes: &[KeyValue],
+    otel_span: &OtlpSpan, span_attributes: &[KeyValue], resource_attributes: &[KeyValue], registry: &Registry,
     interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> MetaString {
     let span_kind = SpanKind::try_from(otel_span.kind).unwrap_or(SpanKind::Unspecified);
@@ -1485,17 +1491,17 @@ fn get_otel_resource_v2(
         interner,
         string_builder,
     ) {
-        let route = if span_kind == SpanKind::Server {
-            use_both_maps(
+        let route = match span_kind {
+            SpanKind::Server => use_both_maps(
                 span_attributes,
                 resource_attributes,
                 false,
                 HTTP_ROUTE_KEY,
                 interner,
                 string_builder,
-            )
-        } else {
-            None
+            ),
+            SpanKind::Client => get_url_template(registry, span_attributes, resource_attributes),
+            _ => None,
         };
 
         string_builder.clear();
@@ -1593,6 +1599,15 @@ fn get_otel_resource_v2(
         return MetaString::from(otel_span.name.as_str());
     }
     MetaString::empty()
+}
+
+/// Returns the `url.template` of a span, as the semantic registry resolves it. The span attributes win over the
+/// resource attributes.
+fn get_url_template(
+    registry: &Registry, span_attributes: &[KeyValue], resource_attributes: &[KeyValue],
+) -> Option<MetaString> {
+    let accessor = OtelSpanAccessor::new(span_attributes, resource_attributes);
+    lookup_string(registry, &accessor, Concept::UrlTemplate).map(MetaString::from)
 }
 
 /// Returns the operation name of V1 naming: `operation.name`, or else the span name or `<library>.<kind>`.
@@ -3548,7 +3563,7 @@ mod tests {
             kind: kind as i32,
             ..Default::default()
         };
-        get_otel_resource_v2(&span, span_attrs, &[], &interner, &mut sb)
+        get_otel_resource_v2(&span, span_attrs, &[], &EMBEDDED_REGISTRY, &interner, &mut sb)
             .as_ref()
             .to_string()
     }
@@ -3759,6 +3774,51 @@ mod tests {
                 expected: "POST",
             },
             Case {
+                name: "http client with url template",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("http.request.method", "POST"),
+                    kv_str("url.template", "/conv/{id}/client"),
+                ],
+                expected: "POST /conv/{id}/client",
+            },
+            Case {
+                name: "http client with an empty url template",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![kv_str("http.request.method", "POST"), kv_str("url.template", "")],
+                expected: "POST",
+            },
+            Case {
+                name: "http client ignores the route",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![kv_str("http.request.method", "GET"), kv_str("http.route", "/users/:id")],
+                expected: "GET",
+            },
+            Case {
+                name: "http server ignores the url template",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("http.request.method", "GET"),
+                    kv_str("url.template", "/conv/{id}/client"),
+                ],
+                expected: "GET",
+            },
+            Case {
+                name: "http server prefers the route over the url template",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("http.request.method", "GET"),
+                    kv_str("http.route", "/users/:id"),
+                    kv_str("url.template", "/conv/{id}/client"),
+                ],
+                expected: "GET /users/:id",
+            },
+            Case {
                 name: "http _OTHER method",
                 kind: SpanKind::Server,
                 span_name: "span-name",
@@ -3833,6 +3893,22 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    #[test]
+    fn get_url_template_reads_the_span_then_the_resource() {
+        let span = [kv_str("url.template", "/span/{id}")];
+        let resource = [kv_str("url.template", "/resource/{id}")];
+
+        assert_eq!(
+            get_url_template(&EMBEDDED_REGISTRY, &span, &resource).as_deref(),
+            Some("/span/{id}")
+        );
+        assert_eq!(
+            get_url_template(&EMBEDDED_REGISTRY, &[], &resource).as_deref(),
+            Some("/resource/{id}")
+        );
+        assert_eq!(get_url_template(&EMBEDDED_REGISTRY, &[], &[]), None);
     }
 
     #[test]
@@ -5350,7 +5426,16 @@ mod tests {
         span: &OtlpSpan, resource: &Resource, scope: Option<&OtlpInstrumentationScope>, conversion: &SpanConversion,
     ) -> DdSpan {
         let (interner, mut sb) = extraction_env();
-        otel_span_to_dd_span_v1(span, resource, scope, conversion, &interner, &mut sb, None)
+        otel_span_to_dd_span_v1(
+            span,
+            resource,
+            scope,
+            conversion,
+            &EMBEDDED_REGISTRY,
+            &interner,
+            &mut sb,
+            None,
+        )
     }
 
     fn convert_v2(
