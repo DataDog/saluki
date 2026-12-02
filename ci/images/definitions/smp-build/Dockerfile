@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.28
+# syntax=docker/dockerfile:1.29
 #
 # A slim build base for the SMP baseline and comparison image builds (see `.gitlab/benchmark.yml`).
 #
