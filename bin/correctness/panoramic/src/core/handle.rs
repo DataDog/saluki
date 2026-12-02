@@ -274,6 +274,20 @@ impl<'a> Handle<'a> {
         self.realized.read_file(path, Instant::now() + limit).await
     }
 
+    /// Adds a container named `name` to the participant, which runs `command` from `image`, and waits until it runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a harness error if the participant cannot have a container added, or the container does not run within
+    /// `limit`.
+    pub(crate) async fn add_container(
+        &self, name: &str, image: &str, command: Vec<String>, limit: Duration,
+    ) -> Result<(), HandleError> {
+        self.realized
+            .add_container(name, image, command, Instant::now() + limit)
+            .await
+    }
+
     /// Runs `argv` in the participant with `env` added. A nonzero exit code is a result.
     ///
     /// # Errors

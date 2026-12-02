@@ -11,6 +11,7 @@ use crate::core::record::StepStatus;
 use crate::core::registry::Registry;
 use crate::core::step::StepReport;
 
+mod add_ephemeral_container;
 pub(crate) mod analysis;
 mod compare;
 mod config_key_equals;
@@ -40,6 +41,7 @@ const EXEC_SLACK: Duration = Duration::from_secs(5);
 
 /// Registers every step.
 pub(crate) fn register(registry: &mut Registry) {
+    registry.add_step(Box::new(add_ephemeral_container::AddEphemeralContainerFactory));
     registry.add_step(Box::new(compare::CompareFactory));
     registry.add_step(Box::new(config_key_equals::ConfigKeyEqualsFactory));
     registry.add_step(Box::new(config_set::ConfigSetFactory));

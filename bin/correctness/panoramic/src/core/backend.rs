@@ -251,6 +251,21 @@ pub(crate) trait Realized: fmt::Debug + Send + Sync {
     /// The runner host's port for the participant's published `endpoint`, or `None` if it has none. A participant that
     /// exited before its ports were read back has none.
     fn host_port(&self, endpoint: &str) -> Option<u16>;
+
+    /// Adds a container named `name` to the running participant, which runs `command` from `image`, and waits until
+    /// it runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a harness error if the realization cannot add a container, the container does not run before
+    /// `deadline`, or the request fails.
+    async fn add_container(
+        &self, _name: &str, _image: &str, _command: Vec<String>, _deadline: Instant,
+    ) -> Result<(), HandleError> {
+        Err(HandleError::Harness(
+            "only a pod can have a container added while it runs".to_string(),
+        ))
+    }
 }
 
 /// The runtime identities a backend learns of a participant: some when it creates the participant, the rest when it
