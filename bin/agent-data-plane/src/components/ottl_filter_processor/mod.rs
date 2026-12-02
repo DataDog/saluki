@@ -569,20 +569,34 @@ mod tests {
     /// A path other than `attributes` and `resource.attributes` has no resolver, so the condition fails to parse and the
     /// component does not build. No correctness case can use a span name, a kind or a status in a condition.
     ///
+    /// Each condition compares with a number or a string, not an enum name, because the component has no enums. An enum
+    /// name fails to parse for that reason, and the test would pass without the resolver. The test checks that the error
+    /// names the missing resolver.
+    ///
     /// This pins the gap in #3568. When the resolvers for these fields land, this test fails on purpose: test what each
     /// condition matches instead.
     // TODO(#3568): the collector reads these fields.
     #[tokio::test]
     async fn a_condition_on_a_span_field_other_than_the_attributes_fails_at_build() {
-        for condition in [
-            "name == \"x\"",
-            "kind == SPAN_KIND_SERVER",
-            "status.code == STATUS_CODE_ERROR",
-            "resource.dropped_attributes_count == 0",
+        for (condition, path) in [
+            ("name == \"x\"", "name"),
+            ("kind == 2", "kind"),
+            ("status.code == 2", "status.code"),
+            (
+                "resource.dropped_attributes_count == 0",
+                "resource.dropped_attributes_count",
+            ),
         ] {
             let cfg_json = serde_json::json!({ "ottl_filter_config": { "traces": { "span": [condition] } } });
-            let result = test_config(cfg_json).build(test_component_context()).await;
-            assert!(result.is_err(), "{condition} must make build fail");
+            let error = match test_config(cfg_json).build(test_component_context()).await {
+                Ok(_) => panic!("{condition} must make build fail"),
+                Err(error) => format!("{error:#}"),
+            };
+            let missing_resolver = format!("No PathResolver provided for path \"{path}\"");
+            assert!(
+                error.contains(&missing_resolver),
+                "{condition} must fail on the missing resolver, got: {error}"
+            );
         }
     }
 
