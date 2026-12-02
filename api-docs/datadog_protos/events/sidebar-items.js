@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["Event","EventsPayload"]};
+window.SIDEBAR_ITEMS = {"mod":["builders"],"struct":["Event","EventsPayload"]};
