@@ -55,7 +55,7 @@ fn attributed_histogram(name: &str, attributes: Vec<KeyValue>) -> Metric {
     )
 }
 
-/// A delta monotonic sum with the one point `value`, at the time of point 1.
+/// A delta monotonic sum with the one point `value`, at `NOV_2023_NANOS`.
 fn delta_sum(name: &str, value: f64) -> Metric {
     monotonic_sum(
         name,

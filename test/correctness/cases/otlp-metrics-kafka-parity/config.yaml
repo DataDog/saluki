@@ -58,8 +58,8 @@ procedure:
             - {name: kafka.producer.request-rate}
             - {name: kafka.producer.byte-rate}
             - {name: kafka.purgatory.size}
-            # The seven names of the collision list that the case had not sent. A remapping receiver renames the
-            # collision names with the prefix `otel.`.
+            # The other seven names of the collision list. A remapping receiver renames the collision names with the
+            # prefix `otel.`.
             - {name: kafka.producer.response-rate, metric_type: gauge, tags: ["client-id:producer-1"]}
             - {name: kafka.producer.request-latency-avg, metric_type: gauge, tags: ["client-id:producer-1"]}
             - {name: kafka.producer.compression-rate, metric_type: gauge, tags: ["client-id:producer-1"]}
