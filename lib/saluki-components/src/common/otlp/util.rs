@@ -19,8 +19,6 @@ use crate::common::otlp::value::{otlp_value_as_string, otlp_value_to_string};
 // Datadog attribute key constants shared across the encoder and translator
 // ============================================================================
 
-pub const KEY_DATADOG_VERSION: &str = "datadog.version";
-pub const KEY_DATADOG_ENVIRONMENT: &str = "datadog.env";
 pub const KEY_DATADOG_CONTAINER_ID: &str = "datadog.container_id";
 pub const KEY_DATADOG_CONTAINER_TAGS: &str = "datadog.container_tags";
 pub const KEY_DATADOG_CONTAINER_CGROUP_INODE: &str = "datadog.container.cgroup_inode";

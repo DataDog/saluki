@@ -7,9 +7,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use base64::{engine::general_purpose, Engine as _};
-use datadog_agent_apm::semantics::{
-    lookup_int64, lookup_string, lookup_value, Accessor, Concept, LookupValue, Registry,
-};
+use datadog_agent_apm::semantics::{lookup_int64, lookup_string, lookup_value, Concept, LookupValue, Registry};
 use opentelemetry_semantic_conventions::resource::{
     CONTAINER_ID, DEPLOYMENT_ENVIRONMENT_NAME, K8S_POD_UID, SERVICE_NAME, SERVICE_VERSION,
 };
@@ -30,13 +28,12 @@ use stringtheory::MetaString;
 use tracing::error;
 
 use crate::common::datadog::{OTEL_TRACE_ID_META_KEY, SAMPLING_PRIORITY_METRIC_KEY};
-use crate::common::otlp::attributes::{get_int_attribute, HTTP_MAPPINGS};
-use crate::common::otlp::semantics::{DdSpanAccessor, OtelSpanAccessor, OtlpAttributesAccessor};
+use crate::common::otlp::attributes::HTTP_MAPPINGS;
+use crate::common::otlp::semantics::{DdSpanAccessor, OtelSpanAccessor};
 use crate::common::otlp::traces::sampling::sample_rate_from_tracestate;
 use crate::common::otlp::traces::translator::{convert_span_id, convert_trace_id, convert_trace_id_high};
-use crate::common::otlp::util::get_string_attribute;
 use crate::common::otlp::util::{
-    DEPLOYMENT_ENVIRONMENT_KEY, KEY_DATADOG_CONTAINER_ID, KEY_DATADOG_ENVIRONMENT, KEY_DATADOG_VERSION,
+    get_string_attribute, is_custom_container_tag_key, DEPLOYMENT_ENVIRONMENT_KEY, KEY_DATADOG_CONTAINER_TAGS,
 };
 use crate::common::otlp::value::{
     otlp_scalar_as_string, otlp_value_as_string, otlp_value_to_json_value, otlp_value_to_string,
@@ -53,18 +50,6 @@ const EVENT_EXTRACTION_METRIC_KEY: &str = "_dd1.sr.eausr";
 const ANALYTICS_EVENT_KEY: &str = "analytics.event";
 const HTTP_REQUEST_HEADER_PREFIX: &str = "http.request.header.";
 const HTTP_REQUEST_HEADERS_PREFIX: &str = "http.request.headers.";
-
-// Datadog-specific attribute keys used only within this translator.
-const KEY_DATADOG_SERVICE: &str = "datadog.service";
-const KEY_DATADOG_NAME: &str = "datadog.name";
-const KEY_DATADOG_RESOURCE: &str = "datadog.resource";
-const KEY_DATADOG_SPAN_KIND: &str = "datadog.span.kind";
-const KEY_DATADOG_TYPE: &str = "datadog.type";
-const KEY_DATADOG_ERROR: &str = "datadog.error";
-const KEY_DATADOG_ERROR_MSG: &str = "datadog.error.msg";
-const KEY_DATADOG_ERROR_TYPE: &str = "datadog.error.type";
-const KEY_DATADOG_ERROR_STACK: &str = "datadog.error.stack";
-const KEY_DATADOG_HTTP_STATUS_CODE: &str = "datadog.http_status_code";
 
 const DEFAULT_SERVICE_NAME: &str = "otlpresourcenoservicename";
 const LINK_NAME_KEY: &str = "link.name";
@@ -115,15 +100,6 @@ const OTEL_STATUS_DESCRIPTION_META_KEY: &str = "otel.status_description";
 const INTERNAL_DD_HOSTNAME_KEY: &str = "_dd.hostname";
 const DATADOG_HOSTNAME_ATTR: &str = "datadog.host.name";
 
-const DD_NAMESPACED_TO_APM_CONVENTIONS: &[(&str, &str)] = &[
-    (KEY_DATADOG_ENVIRONMENT, "env"),
-    (KEY_DATADOG_VERSION, "version"),
-    (KEY_DATADOG_ERROR_MSG, "error.msg"),
-    (KEY_DATADOG_ERROR_TYPE, "error.type"),
-    (KEY_DATADOG_ERROR_STACK, "error.stack"),
-    (KEY_DATADOG_HTTP_STATUS_CODE, HTTP_STATUS_CODE_KEY),
-];
-
 // Behavior gated on the Datadog Agent version ADP was built against. The Agent version is baked in at build time (see
 // `datadog_agent_commons::agent_version`), so each gate resolves to a compile-time constant and the unused branch is
 // eliminated. Add further version-gated toggles here as the Agent's output evolves.
@@ -137,9 +113,6 @@ const LEGACY_TAG_LINKS_AND_EVENTS: bool = !datadog_agent_commons::agent_version:
 /// How OTLP spans are converted, fixed for the life of a translator.
 #[derive(Clone, Debug)]
 pub struct SpanConversion {
-    /// Whether only `datadog.*` attributes are trusted, without falling back to OTel semantic conventions.
-    pub ignore_missing_fields: bool,
-
     /// Whether spans are marked top-level and measured by their span kind.
     pub compute_top_level_by_span_kind: bool,
 
@@ -319,7 +292,6 @@ pub fn otel_span_to_dd_span(
 ) -> DdSpan {
     let span_attributes = &otel_span.attributes;
     let resource_attributes = &otel_resource.attributes;
-    let ignore_missing_fields = conversion.ignore_missing_fields;
     let (mut dd_span, mut attrs) = otel_to_dd_span_minimal(
         otel_span,
         otel_resource,
@@ -330,23 +302,8 @@ pub fn otel_span_to_dd_span(
         string_builder,
     );
 
-    for (dd_key, apm_key) in DD_NAMESPACED_TO_APM_CONVENTIONS {
-        if let Some(value) = use_both_maps(
-            span_attributes,
-            resource_attributes,
-            true,
-            dd_key,
-            interner,
-            string_builder,
-        ) {
-            attrs
-                .entry(MetaString::from_static(apm_key))
-                .or_insert(AttributeValue::String(value));
-        }
-    }
-
     for attribute in span_attributes {
-        map_attribute_generic(attribute, &mut attrs, ignore_missing_fields, interner, string_builder);
+        map_attribute_generic(attribute, &mut attrs, interner, string_builder);
     }
 
     if let Some(trace_id_hex) = trace_id_hex {
@@ -364,13 +321,7 @@ pub fn otel_span_to_dd_span(
     }
 
     if !attrs.contains_key("version") {
-        let version = get_otel_version(
-            span_attributes,
-            resource_attributes,
-            ignore_missing_fields,
-            interner,
-            string_builder,
-        );
+        let version = get_otel_version(span_attributes, resource_attributes, interner, string_builder);
         if !version.is_empty() {
             attrs.insert(MetaString::from_static("version"), AttributeValue::String(version));
         }
@@ -433,25 +384,17 @@ pub fn otel_span_to_dd_span(
         }
     }
 
-    if !ignore_missing_fields {
-        if !attrs.contains_key("error.msg") || !attrs.contains_key("error.type") || !attrs.contains_key("error.stack") {
-            let error = status_to_error(status, &mut attrs);
-            if error != 0 {
-                dd_span = dd_span.with_error(error);
-            }
+    if !attrs.contains_key("error.msg") || !attrs.contains_key("error.type") || !attrs.contains_key("error.stack") {
+        let error = status_to_error(status, &mut attrs);
+        if error != 0 {
+            dd_span = dd_span.with_error(error);
         }
+    }
 
-        if !attrs.contains_key("env") {
-            let env = get_otel_env(
-                span_attributes,
-                resource_attributes,
-                ignore_missing_fields,
-                interner,
-                string_builder,
-            );
-            if !env.is_empty() {
-                attrs.insert(MetaString::from_static("env"), AttributeValue::String(env));
-            }
+    if !attrs.contains_key("env") {
+        let env = get_otel_env(span_attributes, resource_attributes, interner, string_builder);
+        if !env.is_empty() {
+            attrs.insert(MetaString::from_static("env"), AttributeValue::String(env));
         }
     }
 
@@ -464,7 +407,6 @@ pub fn otel_span_to_dd_span(
                 attribute.key.as_str(),
                 AttributeValue::String(MetaString::from_interner(&serialized, interner)),
                 &mut attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
@@ -512,7 +454,7 @@ pub fn otel_span_to_dd_span(
 ///   fields fall back to V1 defaults. V2 naming still overrides the operation name.
 /// - Only the deprecated `otel.library.*` scope tags are emitted, and instrumentation scope attributes are dropped.
 ///
-/// `ignore_missing_fields` doesn't apply. The span is normalized as on the V2 path.
+/// The span is normalized as on the V2 path.
 pub fn otel_span_to_dd_span_v1(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
@@ -990,7 +932,6 @@ pub fn otel_to_dd_span_minimal(
     string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> (DdSpan, FastHashMap<MetaString, AttributeValue>) {
     let SpanConversion {
-        ignore_missing_fields,
         compute_top_level_by_span_kind,
         max_resource_len,
         ..
@@ -1023,11 +964,7 @@ pub fn otel_to_dd_span_minimal(
             || otel_span.kind() == SpanKind::Server
             || otel_span.kind() == SpanKind::Consumer);
 
-    if let Some(value) = get_int_attribute(span_attributes, KEY_DATADOG_ERROR) {
-        dd_span = dd_span.with_error(*value as i32);
-    } else if let Some(value) = get_string_attribute(span_attributes, KEY_DATADOG_ERROR) {
-        dd_span = dd_span.with_error(value.parse::<i32>().unwrap_or(0));
-    } else if let Some(status) = &otel_span.status {
+    if let Some(status) = &otel_span.status {
         if status.code() == StatusCode::Error {
             dd_span = dd_span.with_error(1);
         }
@@ -1052,115 +989,53 @@ pub fn otel_to_dd_span_minimal(
         attrs.insert(MetaString::from_static("_dd.measured"), AttributeValue::Float(1.0));
     }
 
-    let span_kind = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_SPAN_KIND,
-        interner,
-        string_builder,
-    )
-    .unwrap_or_else(|| {
-        let kind = SpanKind::try_from(otel_span.kind).unwrap_or(SpanKind::Unspecified);
-        MetaString::from_static(span_kind_name(kind))
-    });
+    let span_kind = SpanKind::try_from(otel_span.kind).unwrap_or(SpanKind::Unspecified);
     attrs.insert(
         MetaString::from_static(SPAN_KIND_META_KEY),
-        AttributeValue::String(span_kind),
+        AttributeValue::String(MetaString::from_static(span_kind_name(span_kind))),
     );
 
-    let mut service = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_SERVICE,
-        interner,
-        string_builder,
-    )
-    .unwrap_or_default();
-    let mut name = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_NAME,
-        interner,
-        string_builder,
-    )
-    .unwrap_or_default();
-    let mut resource = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_RESOURCE,
-        interner,
-        string_builder,
-    )
-    .unwrap_or_default();
-    let mut span_type = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_TYPE,
-        interner,
-        string_builder,
-    )
-    .unwrap_or_default();
-
-    if !ignore_missing_fields {
-        if service.is_empty() {
-            service = get_otel_service(span_attributes, resource_attributes, true, interner, string_builder);
-        }
-        match &conversion.naming {
-            SpanNaming::V2 => {
-                if name.is_empty() {
-                    name = get_otel_operation_name_v2(
-                        otel_span,
-                        span_attributes,
-                        resource_attributes,
-                        interner,
-                        string_builder,
-                    );
-                }
-                if resource.is_empty() {
-                    resource = get_otel_resource_v2(
-                        otel_span,
-                        span_attributes,
-                        resource_attributes,
-                        interner,
-                        string_builder,
-                    );
-                }
-            }
-            SpanNaming::V1 {
-                span_name_as_resource_name,
-                span_name_remappings,
-            } => {
-                if name.is_empty() {
-                    name = get_otel_operation_name_v1(
-                        otel_span,
-                        resource_attributes,
-                        instrumentation_scope,
-                        *span_name_as_resource_name,
-                        span_name_remappings,
-                        interner,
-                        string_builder,
-                    );
-                }
-                if resource.is_empty() {
-                    resource = get_otel_resource_v1(otel_span, resource_attributes, interner, string_builder);
-                }
-            }
-        }
-        if span_type.is_empty() {
-            span_type = get_otel_span_type(
+    let service = get_otel_service(span_attributes, resource_attributes, true, interner, string_builder);
+    let (mut name, mut resource) = match &conversion.naming {
+        SpanNaming::V2 => (
+            get_otel_operation_name_v2(
                 otel_span,
                 span_attributes,
                 resource_attributes,
                 interner,
                 string_builder,
-            );
-        }
-    }
+            ),
+            get_otel_resource_v2(
+                otel_span,
+                span_attributes,
+                resource_attributes,
+                interner,
+                string_builder,
+            ),
+        ),
+        SpanNaming::V1 {
+            span_name_as_resource_name,
+            span_name_remappings,
+        } => (
+            get_otel_operation_name_v1(
+                otel_span,
+                resource_attributes,
+                instrumentation_scope,
+                *span_name_as_resource_name,
+                span_name_remappings,
+                interner,
+                string_builder,
+            ),
+            get_otel_resource_v1(otel_span, resource_attributes, interner, string_builder),
+        ),
+    };
+    let mut span_type = get_otel_span_type(
+        otel_span,
+        span_attributes,
+        resource_attributes,
+        interner,
+        string_builder,
+    );
 
     // Mirrors `validateAndFixType` (`pkg/trace/agent/normalizer.go`): truncate `span.type` at
     // `MaxTypeLen` bytes, cutting back to a valid UTF-8 boundary.
@@ -1171,7 +1046,7 @@ pub fn otel_to_dd_span_minimal(
     name = normalize_name(name);
 
     // An empty resource falls back to the span name.
-    if !ignore_missing_fields && resource.is_empty() {
+    if resource.is_empty() {
         resource = name.clone();
     }
 
@@ -1189,9 +1064,7 @@ pub fn otel_to_dd_span_minimal(
         .with_start(start)
         .with_duration(duration);
 
-    if let Some(status_code) =
-        get_otel_status_code(registry, span_attributes, resource_attributes, ignore_missing_fields)
-    {
+    if let Some(status_code) = get_otel_status_code(registry, span_attributes, resource_attributes) {
         if status_code >= 0 {
             attrs.insert(
                 MetaString::from_static(HTTP_STATUS_CODE_KEY),
@@ -1798,8 +1671,8 @@ const SQL_DB_SYSTEMS: &[&str] = &[
 ];
 
 fn map_attribute_generic(
-    attribute: &KeyValue, attrs: &mut FastHashMap<MetaString, AttributeValue>, ignore_missing_fields: bool,
-    interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    attribute: &KeyValue, attrs: &mut FastHashMap<MetaString, AttributeValue>, interner: &GenericMapInterner,
+    string_builder: &mut StringBuilder<GenericMapInterner>,
 ) {
     if attribute.key.is_empty() {
         return;
@@ -1815,7 +1688,6 @@ fn map_attribute_generic(
                 attribute.key.as_str(),
                 AttributeValue::String(MetaString::from_interner(s.as_str(), interner)),
                 attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
@@ -1825,7 +1697,6 @@ fn map_attribute_generic(
                 attribute.key.as_str(),
                 AttributeValue::Bool(*b),
                 attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
@@ -1835,7 +1706,6 @@ fn map_attribute_generic(
                 attribute.key.as_str(),
                 AttributeValue::Bytes(bytes.clone()),
                 attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
@@ -1845,7 +1715,6 @@ fn map_attribute_generic(
                 attribute.key.as_str(),
                 AttributeValue::Int(*i),
                 attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
@@ -1855,7 +1724,6 @@ fn map_attribute_generic(
                 attribute.key.as_str(),
                 AttributeValue::Float(*d),
                 attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
@@ -2246,16 +2114,13 @@ fn key_values_to_json_object(attributes: &[KeyValue]) -> Option<JsonMap<String, 
 // Datadog convention key, then inserts `value` into `attrs` if not already
 // present, with key-specific special-case handling.
 fn conditionally_map_otlp_attribute(
-    key: &str, value: AttributeValue, attrs: &mut FastHashMap<MetaString, AttributeValue>, ignore_missing_fields: bool,
+    key: &str, value: AttributeValue, attrs: &mut FastHashMap<MetaString, AttributeValue>,
     interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
 ) {
     let Some(mapped_key) = get_dd_key_for_otlp_attribute(key, interner, string_builder) else {
         return;
     };
     if attrs.contains_key(&mapped_key) {
-        return;
-    }
-    if ignore_missing_fields && has_dd_namespaced_equivalent(mapped_key.as_ref()) {
         return;
     }
     match mapped_key.as_ref() {
@@ -2309,15 +2174,11 @@ fn get_dd_key_for_otlp_attribute(
     None
 }
 
+// The span fields and the container tags are handled elsewhere. Every other `datadog.*` attribute is an ordinary tag.
 fn is_datadog_apm_convention_key(key: &str) -> bool {
-    matches!(key, "service.name" | "operation.name" | "resource.name" | "span.type") || key.starts_with("datadog.")
-}
-
-fn has_dd_namespaced_equivalent(key: &str) -> bool {
-    matches!(
-        key,
-        "env" | "version" | HTTP_STATUS_CODE_KEY | "error.msg" | "error.type" | "error.stack"
-    )
+    matches!(key, "service.name" | "operation.name" | "resource.name" | "span.type")
+        || key == KEY_DATADOG_CONTAINER_TAGS
+        || is_custom_container_tag_key(key)
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -2412,24 +2273,9 @@ fn use_both_maps_key_list(
 }
 
 pub(crate) fn get_otel_env(
-    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], ignore_missing_fields: bool,
-    interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
+    string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> MetaString {
-    if let Some(value) = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_ENVIRONMENT,
-        interner,
-        string_builder,
-    ) {
-        return value;
-    }
-
-    if ignore_missing_fields {
-        return MetaString::empty();
-    }
-
     if let Some(value) = use_both_maps_key_list(
         span_attributes,
         resource_attributes,
@@ -2446,24 +2292,9 @@ pub(crate) fn get_otel_env(
 
 // GetOTelVersion returns the version based on OTel span and resource attributes, with span taking precedence.
 pub(crate) fn get_otel_version(
-    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], ignore_missing_fields: bool,
-    interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
+    string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> MetaString {
-    if let Some(value) = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_VERSION,
-        interner,
-        string_builder,
-    ) {
-        return value;
-    }
-
-    if ignore_missing_fields {
-        return MetaString::empty();
-    }
-
     if let Some(value) = use_both_maps(
         span_attributes,
         resource_attributes,
@@ -2479,24 +2310,9 @@ pub(crate) fn get_otel_version(
 }
 
 pub(crate) fn get_otel_container_id(
-    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], ignore_missing_fields: bool,
-    interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
+    string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> MetaString {
-    if let Some(value) = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_CONTAINER_ID,
-        interner,
-        string_builder,
-    ) {
-        return value;
-    }
-
-    if ignore_missing_fields {
-        return MetaString::empty();
-    }
-
     if let Some(value) = use_both_maps(
         span_attributes,
         resource_attributes,
@@ -2523,39 +2339,13 @@ pub(crate) fn get_otel_container_id(
 }
 // GetOTelStatusCode returns the HTTP status code based on OTel span and resource attributes, with span taking precedence.
 //
-// The ADP-specific `datadog.http_status_code` override is checked first; it is
-// not part of upstream's semantic registry but is load-bearing for the
-// `DD_NAMESPACED_TO_APM_CONVENTIONS` meta-copy path. Everything else flows
-// through the semantic registry, mirroring upstream's
+// The status code comes from the semantic registry, mirroring upstream's
 // `semantics.LookupInt64(_, _, ConceptHTTPStatusCode)`.
 fn get_otel_status_code(
-    registry: &Registry, span_attributes: &[KeyValue], resource_attributes: &[KeyValue], ignore_missing_fields: bool,
+    registry: &Registry, span_attributes: &[KeyValue], resource_attributes: &[KeyValue],
 ) -> Option<i64> {
-    let span = OtlpAttributesAccessor::new(span_attributes);
-    let resource = OtlpAttributesAccessor::new(resource_attributes);
-
-    if let Some(value) = parse_int_like(&span, KEY_DATADOG_HTTP_STATUS_CODE)
-        .or_else(|| parse_int_like(&resource, KEY_DATADOG_HTTP_STATUS_CODE))
-    {
-        return Some(value);
-    }
-
-    if ignore_missing_fields {
-        return None;
-    }
-
     let combined = OtelSpanAccessor::new(span_attributes, resource_attributes);
     lookup_int64(registry, &combined, Concept::HttpStatusCode)
-}
-
-// Returns an i64 from either an IntValue attribute or a StringValue attribute
-// parsed via `i64::from_str`. Used for ADP-local `datadog.*`-namespaced
-// overrides that are not represented in the upstream semantic registry.
-fn parse_int_like<A: Accessor>(accessor: &A, key: &str) -> Option<i64> {
-    if let Some(v) = accessor.get_int64(key) {
-        return Some(v);
-    }
-    accessor.get_string(key).and_then(|s| s.parse::<i64>().ok())
 }
 
 pub(crate) fn bytes_to_hex_lowercase(bytes: &[u8]) -> String {
@@ -2608,7 +2398,6 @@ mod tests {
     /// The conversion of a translator built from the configuration defaults.
     fn conversion() -> SpanConversion {
         SpanConversion {
-            ignore_missing_fields: false,
             compute_top_level_by_span_kind: true,
             max_resource_len: 5000,
             naming: SpanNaming::V2,
@@ -2649,21 +2438,19 @@ mod tests {
     /// A single attribute-precedence case for the `get_otel_*` string extractors.
     ///
     /// `get_otel_env`, `get_otel_version`, and `get_otel_container_id` share an identical signature and precedence
-    /// contract (span attributes win over resource attributes, Datadog-namespaced keys are honored, and
-    /// `ignore_missing_datadog_fields` suppresses the semantic-convention fallback), so their tests share this case
-    /// shape and the `run_attribute_extraction_cases` runner rather than each redefining an identical harness.
+    /// contract (span attributes win over resource attributes, and Datadog-namespaced keys are ignored), so their
+    /// tests share this case shape and the `run_attribute_extraction_cases` runner rather than each redefining an identical harness.
     struct AttributeExtractionCase {
         name: &'static str,
         span_attrs: Vec<KeyValue>,
         resource_attrs: Vec<KeyValue>,
         expected: &'static str,
-        ignore_missing_datadog_fields: bool,
     }
 
     /// The shared signature of the `get_otel_*` string attribute extractors driven by
     /// [`run_attribute_extraction_cases`].
     type AttributeExtractor =
-        fn(&[KeyValue], &[KeyValue], bool, &GenericMapInterner, &mut StringBuilder<GenericMapInterner>) -> MetaString;
+        fn(&[KeyValue], &[KeyValue], &GenericMapInterner, &mut StringBuilder<GenericMapInterner>) -> MetaString;
 
     /// Drives `extractor` over every case with a shared interner/string builder and asserts the extracted string
     /// equals the case's `expected` value, reporting the failing case name.
@@ -2671,13 +2458,7 @@ mod tests {
         let interner = test_interner();
         let mut string_builder = StringBuilder::new().with_interner(interner.clone());
         for tc in cases {
-            let result = extractor(
-                &tc.span_attrs,
-                &tc.resource_attrs,
-                tc.ignore_missing_datadog_fields,
-                &interner,
-                &mut string_builder,
-            );
+            let result = extractor(&tc.span_attrs, &tc.resource_attrs, &interner, &mut string_builder);
             assert_eq!(result.as_ref(), tc.expected, "test case: {}", tc.name);
         }
     }
@@ -2694,69 +2475,54 @@ mod tests {
                 span_attrs: vec![],
                 resource_attrs: vec![],
                 expected: "",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in resource (semconv127)",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT_NAME, "env-res-127")],
                 expected: "env-res-127",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in resource (semconv117)",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-res")],
                 expected: "env-res",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in span (semconv127)",
                 span_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT_NAME, "env-span-127")],
                 resource_attrs: vec![],
                 expected: "env-span-127",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in span (semconv117)",
                 span_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-span")],
                 resource_attrs: vec![],
                 expected: "env-span",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "both set (span wins)",
                 span_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-span")],
                 resource_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-res")],
                 expected: "env-span",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "normalization",
                 span_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "  ENV ")],
                 resource_attrs: vec![],
                 expected: "_env",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
-                name: "ignore missing datadog fields",
-                span_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-span")],
-                resource_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-span")],
-                expected: "",
-                ignore_missing_datadog_fields: true,
-            },
-            AttributeExtractionCase {
-                name: "read from datadog fields",
+                name: "datadog.env is ignored",
                 span_attrs: vec![
-                    kv_str(KEY_DATADOG_ENVIRONMENT, "env-span"),
+                    kv_str("datadog.env", "env-span"),
                     kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-span-semconv117"),
                 ],
                 resource_attrs: vec![
-                    kv_str(KEY_DATADOG_ENVIRONMENT, "env-res"),
+                    kv_str("datadog.env", "env-res"),
                     kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-res-semconv117"),
                 ],
-                expected: "env-span",
-                ignore_missing_datadog_fields: false,
+                expected: "env-span-semconv117",
             },
         ];
 
@@ -2772,7 +2538,7 @@ mod tests {
         let mut string_builder = StringBuilder::new().with_interner(interner.clone());
 
         let http_attr = kv_str("http.request.method", "GET");
-        map_attribute_generic(&http_attr, &mut attrs, false, &interner, &mut string_builder);
+        map_attribute_generic(&http_attr, &mut attrs, &interner, &mut string_builder);
         assert_eq!(
             attrs
                 .get("http.method")
@@ -2782,14 +2548,14 @@ mod tests {
         );
 
         let sampling_attr = kv_int("sampling.priority", 2);
-        map_attribute_generic(&sampling_attr, &mut attrs, false, &interner, &mut string_builder);
+        map_attribute_generic(&sampling_attr, &mut attrs, &interner, &mut string_builder);
         assert_eq!(
             attrs.get(SAMPLING_PRIORITY_METRIC_KEY).and_then(AttributeValue::as_f64),
             Some(2.0)
         );
 
         let analytics_attr = kv_bool(ANALYTICS_EVENT_KEY, true);
-        map_attribute_generic(&analytics_attr, &mut attrs, false, &interner, &mut string_builder);
+        map_attribute_generic(&analytics_attr, &mut attrs, &interner, &mut string_builder);
         assert_eq!(
             attrs
                 .get(EVENT_EXTRACTION_METRIC_KEY)
@@ -2798,13 +2564,20 @@ mod tests {
         );
 
         let dd_attr = kv_str("datadog.service", "svc");
-        map_attribute_generic(&dd_attr, &mut attrs, false, &interner, &mut string_builder);
-        assert!(!attrs.contains_key("datadog.service"));
+        map_attribute_generic(&dd_attr, &mut attrs, &interner, &mut string_builder);
+        assert_eq!(
+            attrs
+                .get("datadog.service")
+                .and_then(AttributeValue::as_string)
+                .map(|v| v.as_ref()),
+            Some("svc")
+        );
 
-        let mut attrs_ignore: FastHashMap<MetaString, AttributeValue> = FastHashMap::default();
-        let env_attr = kv_str("env", "prod");
-        map_attribute_generic(&env_attr, &mut attrs_ignore, true, &interner, &mut string_builder);
-        assert!(attrs_ignore.is_empty());
+        // Container tags are handled elsewhere, so they never become span tags.
+        for key in ["datadog.container.tag.team", "datadog.container_tags"] {
+            map_attribute_generic(&kv_str(key, "value"), &mut attrs, &interner, &mut string_builder);
+            assert!(!attrs.contains_key(key), "{key}");
+        }
     }
 
     /// TestGetOTelVersion - Tests GetOTelVersion function
@@ -2816,55 +2589,42 @@ mod tests {
                 span_attrs: vec![],
                 resource_attrs: vec![],
                 expected: "",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in resource",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v1")],
                 expected: "v1",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in span",
                 span_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v3")],
                 resource_attrs: vec![],
                 expected: "v3",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "both set (span wins)",
                 span_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v3")],
                 resource_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v4")],
                 expected: "v3",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "normalization",
                 span_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "  V1 ")],
                 resource_attrs: vec![],
                 expected: "_v1",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
-                name: "ignore missing datadog fields",
-                span_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v3")],
-                resource_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v4")],
-                expected: "",
-                ignore_missing_datadog_fields: true,
-            },
-            AttributeExtractionCase {
-                name: "read from datadog fields",
+                name: "datadog.version is ignored",
                 span_attrs: vec![
-                    kv_str(KEY_DATADOG_VERSION, "v3"),
+                    kv_str("datadog.version", "v3"),
                     kv_str(SEMCONV_SERVICE_VERSION, "v3-semconv117"),
                 ],
                 resource_attrs: vec![
-                    kv_str(KEY_DATADOG_VERSION, "v4"),
+                    kv_str("datadog.version", "v4"),
                     kv_str(SEMCONV_SERVICE_VERSION, "v4-semconv117"),
                 ],
-                expected: "v3",
-                ignore_missing_datadog_fields: false,
+                expected: "v3-semconv117",
             },
         ];
 
@@ -2880,55 +2640,42 @@ mod tests {
                 span_attrs: vec![],
                 resource_attrs: vec![],
                 expected: "",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in resource",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-res")],
                 expected: "cid-res",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in span",
                 span_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-span")],
                 resource_attrs: vec![],
                 expected: "cid-span",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "both set (span wins)",
                 span_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-span")],
                 resource_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-res")],
                 expected: "cid-span",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "normalization",
                 span_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "  CID ")],
                 resource_attrs: vec![],
                 expected: "_cid",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
-                name: "ignore missing datadog fields",
-                span_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-span")],
-                resource_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-span")],
-                expected: "",
-                ignore_missing_datadog_fields: true,
-            },
-            AttributeExtractionCase {
-                name: "read from datadog fields",
+                name: "datadog.container_id is ignored",
                 span_attrs: vec![
-                    kv_str(KEY_DATADOG_CONTAINER_ID, "cid-span"),
+                    kv_str("datadog.container_id", "cid-span"),
                     kv_str(SEMCONV_CONTAINER_ID, "cid-span-semconv117"),
                 ],
                 resource_attrs: vec![
-                    kv_str(KEY_DATADOG_CONTAINER_ID, "cid-res"),
+                    kv_str("datadog.container_id", "cid-res"),
                     kv_str(SEMCONV_CONTAINER_ID, "cid-res-semconv117"),
                 ],
-                expected: "cid-span",
-                ignore_missing_datadog_fields: false,
+                expected: "cid-span-semconv117",
             },
         ];
 
@@ -2943,7 +2690,6 @@ mod tests {
             span_attrs: Vec<KeyValue>,
             resource_attrs: Vec<KeyValue>,
             expected: Option<i64>,
-            ignore_missing_datadog_fields: bool,
         }
 
         let test_cases = vec![
@@ -2952,14 +2698,12 @@ mod tests {
                 span_attrs: vec![],
                 resource_attrs: vec![],
                 expected: None,
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "only in span, only semconv117.HTTPStatusCodeKey",
                 span_attrs: vec![kv_int(SEMCONV_HTTP_STATUS_CODE, 200)],
                 resource_attrs: vec![],
                 expected: Some(200),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "only in span, both semconv117.HTTPStatusCodeKey and http.response.status_code, semconv117.HTTPStatusCodeKey wins",
@@ -2969,14 +2713,12 @@ mod tests {
                 ],
                 resource_attrs: vec![],
                 expected: Some(200),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "only in resource, only semconv117.HTTPStatusCodeKey",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_int(SEMCONV_HTTP_STATUS_CODE, 201)],
                 expected: Some(201),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "only in resource, both semconv117.HTTPStatusCodeKey and http.response.status_code, semconv117.HTTPStatusCodeKey wins",
@@ -2986,79 +2728,54 @@ mod tests {
                     kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 202),
                 ],
                 expected: Some(201),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "both set (span wins)",
                 span_attrs: vec![kv_int(SEMCONV_HTTP_STATUS_CODE, 203)],
                 resource_attrs: vec![kv_int(SEMCONV_HTTP_STATUS_CODE, 204)],
                 expected: Some(203),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
-                name: "ignore missing datadog fields",
-                span_attrs: vec![kv_int(SEMCONV_HTTP_STATUS_CODE, 205)],
-                resource_attrs: vec![],
-                expected: None,
-                ignore_missing_datadog_fields: true,
-            },
-            TestCase {
-                name: "read from datadog fields",
+                name: "datadog.http_status_code is ignored",
                 span_attrs: vec![
-                    kv_int(KEY_DATADOG_HTTP_STATUS_CODE, 206),
+                    kv_int("datadog.http_status_code", 206),
                     kv_int(SEMCONV_HTTP_STATUS_CODE, 210),
                 ],
                 resource_attrs: vec![
-                    kv_int(KEY_DATADOG_HTTP_STATUS_CODE, 207),
+                    kv_int("datadog.http_status_code", 207),
                     kv_int(SEMCONV_HTTP_STATUS_CODE, 211),
                 ],
-                expected: Some(206),
-                ignore_missing_datadog_fields: false,
+                expected: Some(210),
             },
             TestCase {
                 name: "string http.response.status_code on span (lading repro)",
                 span_attrs: vec![kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "500")],
                 resource_attrs: vec![],
                 expected: Some(500),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "string http.status_code on span",
                 span_attrs: vec![kv_str(SEMCONV_HTTP_STATUS_CODE, "200")],
                 resource_attrs: vec![],
                 expected: Some(200),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "string http.response.status_code on resource only",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "418")],
                 expected: Some(418),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
-                name: "string datadog.http_status_code override",
-                span_attrs: vec![kv_str(KEY_DATADOG_HTTP_STATUS_CODE, "206")],
+                name: "string datadog.http_status_code is ignored",
+                span_attrs: vec![kv_str("datadog.http_status_code", "206")],
                 resource_attrs: vec![],
-                expected: Some(206),
-                ignore_missing_datadog_fields: false,
-            },
-            TestCase {
-                name: "string datadog.http_status_code honored with ignore_missing_datadog_fields",
-                span_attrs: vec![
-                    kv_str(KEY_DATADOG_HTTP_STATUS_CODE, "403"),
-                    kv_int(SEMCONV_HTTP_STATUS_CODE, 200),
-                ],
-                resource_attrs: vec![],
-                expected: Some(403),
-                ignore_missing_datadog_fields: true,
+                expected: None,
             },
             TestCase {
                 name: "malformed string returns none",
                 span_attrs: vec![kv_str(SEMCONV_HTTP_STATUS_CODE, "not-a-number")],
                 resource_attrs: vec![],
                 expected: None,
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "int attribute wins over string attribute at same name",
@@ -3070,17 +2787,11 @@ mod tests {
                 ],
                 resource_attrs: vec![],
                 expected: Some(201),
-                ignore_missing_datadog_fields: false,
             },
         ];
 
         for tc in test_cases {
-            let result = get_otel_status_code(
-                &EMBEDDED_REGISTRY,
-                &tc.span_attrs,
-                &tc.resource_attrs,
-                tc.ignore_missing_datadog_fields,
-            );
+            let result = get_otel_status_code(&EMBEDDED_REGISTRY, &tc.span_attrs, &tc.resource_attrs);
             assert_eq!(result, tc.expected, "test case: {}", tc.name);
         }
     }
@@ -4354,15 +4065,20 @@ mod tests {
 
     #[test]
     fn otel_span_to_dd_span_normalizes_span_name() {
-        // `datadog.name` values are tag-normalized on the way in, but tag rules differ from span
+        // `operation.name` values are tag-normalized on the way in, but tag rules differ from span
         // name rules: colons are valid in tags and invalid in names.
-        let dd_span = build_dd_span(SpanKind::Internal, vec![kv_str("datadog.name", "fun:ky")], None, vec![]);
+        let dd_span = build_dd_span(
+            SpanKind::Internal,
+            vec![kv_str("operation.name", "fun:ky")],
+            None,
+            vec![],
+        );
         assert_eq!(dd_span.name(), "fun_ky");
 
         // Already-valid names pass through unchanged.
         let dd_span = build_dd_span(
             SpanKind::Internal,
-            vec![kv_str("datadog.name", "good.name")],
+            vec![kv_str("operation.name", "good.name")],
             None,
             vec![],
         );
@@ -4371,7 +4087,7 @@ mod tests {
         // Over-length names are truncated to the name limit before normalization.
         let dd_span = build_dd_span(
             SpanKind::Internal,
-            vec![kv_str("datadog.name", "a".repeat(150).as_str())],
+            vec![kv_str("operation.name", "a".repeat(150).as_str())],
             None,
             vec![],
         );
@@ -4877,10 +4593,10 @@ mod tests {
 
     #[test]
     fn otel_span_to_dd_span_repairs_unicode_leading_names() {
-        // A datadog.name starting with a multi-byte character is repaired, not a panic.
+        // An operation.name starting with a multi-byte character is repaired, not a panic.
         let dd_span = build_dd_span(
             SpanKind::Internal,
-            vec![kv_str("datadog.name", "中文query")],
+            vec![kv_str("operation.name", "中文query")],
             None,
             vec![],
         );
@@ -4978,85 +4694,87 @@ mod tests {
         );
     }
 
-    /// `ignore_missing_datadog_fields` reads only the `datadog.*` attributes: no field falls back to the semantic
-    /// conventions. The Core Agent has no such setting, because its `IgnoreMissingDatadogFields` is deprecated and
-    /// unused. This test pins the behavior that ADP takes from the Datadog exporter of the OpenTelemetry Collector.
+    /// The `datadog.*` attributes don't set span fields. The fields come from the semantic conventions, and the
+    /// attributes stay as ordinary tags.
     #[test]
-    fn otel_span_to_dd_span_ignore_missing_datadog_fields_skips_semantic_convention_fallbacks() {
+    fn otel_span_to_dd_span_ignores_datadog_namespaced_span_fields() {
         let span = OtlpSpan {
             name: "span-name".to_string(),
             kind: SpanKind::Server as i32,
             attributes: vec![
+                kv_str("datadog.service", "dd-service"),
+                kv_str("datadog.name", "dd.operation"),
+                kv_str("datadog.resource", "dd_resource"),
+                kv_str("datadog.type", "dd-type"),
+                kv_str("datadog.span.kind", "client"),
+                kv_int("datadog.error", 1),
+                kv_str("datadog.error.msg", "dd failure"),
+                kv_str("datadog.error.type", "DdError"),
+                kv_str("datadog.error.stack", "dd stack"),
+                kv_int("datadog.http_status_code", 503),
+                kv_str("datadog.env", "dd-env"),
+                kv_str("datadog.version", "dd-version"),
                 kv_str("http.request.method", "GET"),
                 kv_str("http.route", "/conv"),
-                kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 503),
+                kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 200),
             ],
-            status: Some(OtlpStatus {
-                code: StatusCode::Error as i32,
-                message: "conv failure".to_string(),
-            }),
             ..Default::default()
         };
         let resource = resource(vec![
             kv_str(SERVICE_NAME, "checkout"),
             kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT_NAME, "staging"),
             kv_str(SEMCONV_SERVICE_VERSION, "1.2.3"),
+            kv_str("datadog.container_id", "dd-container"),
         ]);
 
-        // With the fallbacks, the span has what the semantic conventions give it.
         let dd_span = convert_v2(&span, &resource, None, &conversion());
         assert_eq!(dd_span.service(), "checkout");
         assert_eq!(dd_span.name(), "http.server.request");
         assert_eq!(dd_span.resource(), "GET /conv");
         assert_eq!(dd_span.span_type(), "web");
-        assert_eq!(meta_str(&dd_span, "error.msg"), Some("conv failure"));
+        assert_eq!(dd_span.error(), 0);
+        assert_eq!(meta_str(&dd_span, "span.kind"), Some("server"));
         assert_eq!(meta_str(&dd_span, "env"), Some("staging"));
         assert_eq!(meta_str(&dd_span, "version"), Some("1.2.3"));
-        assert!(dd_span.attributes.contains_key(HTTP_STATUS_CODE_KEY));
-
-        // Without them, none of those fields is set. The empty name becomes `unnamed_operation`.
-        let ignoring = SpanConversion {
-            ignore_missing_fields: true,
-            ..conversion()
-        };
-        let dd_span = convert_v2(&span, &resource, None, &ignoring);
-        assert_eq!(dd_span.service(), "");
-        assert_eq!(dd_span.name(), "unnamed_operation");
-        assert_eq!(dd_span.resource(), "");
-        assert_eq!(dd_span.span_type(), "");
         assert_eq!(meta_str(&dd_span, "error.msg"), None);
-        assert_eq!(meta_str(&dd_span, "env"), None);
-        assert_eq!(meta_str(&dd_span, "version"), None);
-        assert!(!dd_span.attributes.contains_key(HTTP_STATUS_CODE_KEY));
+        assert_eq!(
+            dd_span
+                .attributes
+                .get(HTTP_STATUS_CODE_KEY)
+                .and_then(AttributeValue::as_num),
+            Some(200.0)
+        );
+
+        for (key, value) in [
+            ("datadog.service", "dd-service"),
+            ("datadog.name", "dd.operation"),
+            ("datadog.resource", "dd_resource"),
+            ("datadog.type", "dd-type"),
+            ("datadog.span.kind", "client"),
+            ("datadog.error.msg", "dd failure"),
+            ("datadog.env", "dd-env"),
+            ("datadog.version", "dd-version"),
+            ("datadog.container_id", "dd-container"),
+        ] {
+            assert_eq!(meta_str(&dd_span, key), Some(value), "{key}");
+        }
     }
 
-    /// With `ignore_missing_datadog_fields`, the `datadog.*` attributes still set the fields.
+    /// `datadog.host.name` stays an ordinary tag on the span, and the custom container tags never reach it.
     #[test]
-    fn otel_span_to_dd_span_ignore_missing_datadog_fields_reads_datadog_attributes() {
+    fn otel_span_to_dd_span_keeps_datadog_host_name_tag_and_drops_container_tags() {
         let span = OtlpSpan {
             name: "span-name".to_string(),
-            kind: SpanKind::Server as i32,
-            attributes: vec![
-                kv_str(KEY_DATADOG_SERVICE, "dd-service"),
-                kv_str(KEY_DATADOG_NAME, "dd.operation"),
-                kv_str(KEY_DATADOG_RESOURCE, "dd_resource"),
-                kv_str(KEY_DATADOG_TYPE, "dd-type"),
-                kv_str("http.request.method", "GET"),
-                kv_str("http.route", "/conv"),
-            ],
             ..Default::default()
         };
-        let resource = resource(vec![kv_str(SERVICE_NAME, "checkout")]);
-        let ignoring = SpanConversion {
-            ignore_missing_fields: true,
-            ..conversion()
-        };
+        let resource = resource(vec![
+            kv_str("datadog.host.name", "custom-host"),
+            kv_str("datadog.container.tag.team", "checkout"),
+        ]);
 
-        let dd_span = convert_v2(&span, &resource, None, &ignoring);
-        assert_eq!(dd_span.service(), "dd-service");
-        assert_eq!(dd_span.name(), "dd.operation");
-        assert_eq!(dd_span.resource(), "dd_resource");
-        assert_eq!(dd_span.span_type(), "dd-type");
+        let dd_span = convert_v2(&span, &resource, None, &conversion());
+        assert_eq!(meta_str(&dd_span, "datadog.host.name"), Some("custom-host"));
+        assert_eq!(meta_str(&dd_span, "datadog.container.tag.team"), None);
     }
 
     /// A negative resolved status code produces no `http.status_code` attribute, matching the
@@ -5360,7 +5078,7 @@ mod tests {
         for (label, span_type, expected_len) in [("ascii", long_ascii, 100), ("multibyte", long_multibyte, 98)] {
             let span = OtlpSpan {
                 name: "span-name".to_string(),
-                attributes: vec![kv_str(KEY_DATADOG_TYPE, span_type.as_str())],
+                attributes: vec![kv_str("span.type", span_type.as_str())],
                 ..Default::default()
             };
             let resource = Resource::default();
@@ -5396,7 +5114,7 @@ mod tests {
         let span_type = "x".repeat(MAX_TYPE_LEN);
         let span = OtlpSpan {
             name: "span-name".to_string(),
-            attributes: vec![kv_str(KEY_DATADOG_TYPE, span_type.as_str())],
+            attributes: vec![kv_str("span.type", span_type.as_str())],
             ..Default::default()
         };
         let resource = Resource::default();
