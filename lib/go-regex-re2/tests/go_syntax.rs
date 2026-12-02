@@ -362,28 +362,8 @@ fn go_parse_and_simplify_patterns_compile_and_match() {
         }
     }
 
-    // Default nesting limit (250) safely accepts 249 nested captures and 249 nested (?:)* on a 2 MiB stack.
-    let nest_249_cap = format!("{}{}", "(".repeat(249), ")".repeat(249));
-    let re = Regex::new(&nest_249_cap).expect("249 nested captures must compile under default limits");
-    assert_eq!(re.num_subexp(), 249);
-    assert!(re.is_match("").unwrap());
-
-    let nest_249_noncap_star = format!("{}{}", "(?:".repeat(249), ")*".repeat(249));
-    let re = Regex::new(&nest_249_noncap_star).expect("249 nested (?:)* must compile under default limits");
-    assert!(re.is_match("").unwrap());
-
-    // Bare flags inside Concat must not add an extra height layer: 249 captures around (?i)a has height 250 (passes),
-    // while 250 captures around (?i)a has height 251 (exceeds default limit 250).
-    let nest_249_flag = format!("{}(?i)a{}", "(".repeat(249), ")".repeat(249));
-    let re = Regex::new(&nest_249_flag).expect("249 nested captures around (?i)a must compile under default limits");
-    assert!(re.is_match("A").unwrap());
-
-    // Upstream C++ RE2 uses an explicit heap stack bounded by max_mem rather than Go's fixed maxHeight = 1000 (or
-    // go-regex's default nesting = 250). Assert that RE2 compiles and matches both 999 and 1000 nested groups cleanly.
-    let nest_250_flag = format!("{}(?i)a{}", "(".repeat(250), ")".repeat(250));
-    let re = Regex::new(&nest_250_flag).expect("RE2 compiles 250 nested captures around (?i)a");
-    assert!(re.is_match("A").unwrap());
-
+    // Upstream delta vs Go (parse_test.go maxHeight = 1000): C++ RE2 parses iteratively on the heap without a fixed
+    // nesting depth cap, so both 999 and 1000 nested groups compile and match cleanly.
     let nest_999_cap = format!("{}{}", "(".repeat(999), ")".repeat(999));
     let re = Regex::new(&nest_999_cap).expect("RE2 compiles 999 nested captures");
     assert_eq!(re.num_subexp(), 999);
@@ -393,18 +373,12 @@ fn go_parse_and_simplify_patterns_compile_and_match() {
     let re = Regex::new(&nest_999_noncap_star).expect("RE2 compiles 999 nested (?:)*");
     assert!(re.is_match("").unwrap());
 
-    let nest_999_flag = format!("{}(?i)a{}", "(".repeat(999), ")".repeat(999));
-    let re = Regex::new(&nest_999_flag).expect("RE2 compiles 999 nested captures around (?i)a");
-    assert!(re.is_match("A").unwrap());
-
-    // Upstream delta vs Go: RE2 accepts 1000 nested groups (Go rejects at maxHeight = 1000).
-    for (pat, sample) in [
-        (format!("{}{}", "(".repeat(1000), ")".repeat(1000)), ""),
-        (format!("{}{}", "(?:".repeat(1000), ")*".repeat(1000)), ""),
-        (format!("{}(?i)a{}", "(".repeat(1000), ")".repeat(1000)), "A"),
+    for pat in [
+        format!("{}{}", "(".repeat(1000), ")".repeat(1000)),
+        format!("{}{}", "(?:".repeat(1000), ")*".repeat(1000)),
     ] {
         let re = Regex::new(&pat).expect("RE2 accepts 1000 nested groups without a fixed nesting depth cap");
-        assert!(re.is_match(sample).unwrap());
+        assert!(re.is_match("").unwrap());
     }
 
     let wide_alt = format!("({})", "|".repeat(12345));

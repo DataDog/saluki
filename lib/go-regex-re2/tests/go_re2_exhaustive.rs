@@ -290,9 +290,9 @@ fn go_re2_exhaustive_perl_leftmost_first_matches() {
                     Err(MatchErrorKind::NonCharBoundary) => {
                         non_char_boundary_checks += 1;
                         let expected_splits_utf8 = want_matched
-                            && want_buf
-                                .iter()
-                                .any(|&off| off >= 0 && !text.is_char_boundary(off as usize));
+                            && want_buf.iter().any(|&off| {
+                                usize::try_from(off).is_ok_and(|idx| idx < text.len() && !text.is_char_boundary(idx))
+                            });
                         if (!is_non_ascii_b || !expected_splits_utf8) && failures.len() < 50 {
                             failures.push(format!(
                                 "re2-exhaustive.txt:{lineno}: unexpected NonCharBoundary for {pat:?}{label} on {text:?}, want {:?}",

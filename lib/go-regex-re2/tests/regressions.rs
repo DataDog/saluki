@@ -93,21 +93,23 @@ fn error_display_and_replacement_edge_cases() {
     assert!(!err.message().is_empty());
     assert!(err.to_string().contains(err.message()));
 
-    let too_large = RegexBuilder::new("(a|b){500}(c|d){500}")
+    let too_large = RegexBuilder::new("a{100}")
         .limits(Limits {
-            max_mem: 64,
+            max_mem: 16,
             ..Limits::default()
         })
         .build()
-        .expect_err("max_mem limit must fail");
+        .expect_err("max_mem limit must fail on a{100}");
     assert_eq!(too_large.kind(), ErrorKind::ResourceLimit);
     assert!(too_large.to_string().contains(too_large.message()));
 
     let re = Regex::new("(?P<word>[a-z]+)").expect("valid named capture");
-    let missing_out = re
-        .replace_all("hello", "${word}:${missing}:$10000000:$999999999")
-        .unwrap();
-    assert_eq!(missing_out, "hello:::");
+    let template = "${word}:${missing}:$10000000:$999999999";
+    let caps = re.captures("hello").unwrap().expect("must capture word");
+    let mut expanded = String::new();
+    caps.expand(template, &mut expanded);
+    assert_eq!(expanded, "hello:::");
+    assert_eq!(re.replace_all("hello", template).unwrap(), "hello:::");
 }
 
 #[test]
