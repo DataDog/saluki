@@ -76,6 +76,9 @@ use crate::sources::dogstatsd::tags::WellKnownTags;
 mod filters;
 pub use self::filters::EnablePayloadsConfiguration;
 
+mod listening;
+pub use self::listening::DogStatsDListening;
+
 mod metrics;
 use self::metrics::{build_metrics, ForwarderMetrics, Metrics};
 
@@ -446,6 +449,12 @@ pub struct DogStatsDConfiguration {
     /// This is runtime wiring rather than configuration: the source binds the captured tagger to this handle, so the
     /// caller creates the handle and keeps a clone to serve the replay API.
     pub replay_control: DogStatsDReplayControl,
+
+    /// Signal that the source raises once it accepts traffic.
+    ///
+    /// This is runtime wiring rather than configuration: the caller creates the signal and keeps a clone to learn when
+    /// the listeners accept traffic.
+    pub listening: DogStatsDListening,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -534,6 +543,7 @@ impl DogStatsDConfiguration {
             capture_depth: MIN_CAPTURE_DEPTH,
             capture_control: DogStatsDCaptureControl::default(),
             replay_control: DogStatsDReplayControl::default(),
+            listening: DogStatsDListening::default(),
         }
     }
 }
@@ -855,6 +865,7 @@ impl SourceBuilder for DogStatsDConfiguration {
             eol_required: self.eol_required(),
             workload_provider: self.workload_provider.clone(),
             packet_forwarder_target: self.packet_forwarder_target(),
+            listening: self.listening.clone(),
         }))
     }
 
@@ -922,6 +933,7 @@ pub struct DogStatsD {
     eol_required: EolRequired,
     workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     packet_forwarder_target: Option<PacketForwarderTarget>,
+    listening: DogStatsDListening,
 }
 
 /// How a listener's sockets deliver data.
@@ -1254,6 +1266,7 @@ impl Source for DogStatsD {
         // Spawn all configured listeners.
         //
         // In some cases, such as `dogstatsd_require_listener: false`, there may be no listeners that are spawned.
+        let has_listeners = !self.listeners.is_empty();
         for listener in self.listeners {
             let task_name = format!("listener_{}", listener.listen_address().listener_type());
             let listener_source_context = context.clone();
@@ -1293,6 +1306,12 @@ impl Source for DogStatsD {
         }
         drop(datagram_sender);
         drop(packet_forwarder);
+
+        // The build bound every listener, so the kernel already queues traffic for them, and each one now has a task
+        // that accepts it.
+        if has_listeners {
+            self.listening.mark_listening();
+        }
 
         health.mark_ready();
         debug!("DogStatsD source started.");

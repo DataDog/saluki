@@ -1513,6 +1513,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_ENABLED"],
+        path: &["telemetry", "offlinereporter", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_HEARTBEAT_INTERVAL"],
+        path: &["telemetry", "offlinereporter", "heartbeat_interval"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
         env_vars: &["DD_TLS_HANDSHAKE_TIMEOUT"],
         path: &["tls_handshake_timeout"],
         decode: EnvDecode::DurationString,

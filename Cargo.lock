@@ -96,6 +96,7 @@ dependencies = [
  "datadog-agent-runtime",
  "datadog-protos",
  "futures",
+ "go-duration",
  "prost-types",
  "saluki-antithesis",
  "saluki-common",

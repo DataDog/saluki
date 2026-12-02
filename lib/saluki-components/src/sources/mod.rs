@@ -12,10 +12,10 @@ pub use self::checks_ipc::ChecksIPCConfiguration;
 mod dogstatsd;
 pub use self::dogstatsd::{
     CaptureTriggerBody, CaptureTriggerResponseBody, DogStatsDCaptureAPIHandler, DogStatsDCaptureControl,
-    DogStatsDConfiguration, DogStatsDReplayAPIHandler, DogStatsDReplayControl, EnablePayloadsConfiguration,
-    ListenerRequirement, OriginEnrichmentConfiguration, ReplayControlError, ReplaySession, ReplaySessionResponseBody,
-    TimestampResolution, TrafficCaptureReader, CAPTURE_TRIGGER_ROUTE, DEFAULT_REPLAY_LOOPS, REPLAY_CREDENTIALS_GID,
-    REPLAY_SESSION_ROUTE,
+    DogStatsDConfiguration, DogStatsDListening, DogStatsDReplayAPIHandler, DogStatsDReplayControl,
+    EnablePayloadsConfiguration, ListenerRequirement, OriginEnrichmentConfiguration, ReplayControlError, ReplaySession,
+    ReplaySessionResponseBody, TimestampResolution, TrafficCaptureReader, CAPTURE_TRIGGER_ROUTE, DEFAULT_REPLAY_LOOPS,
+    REPLAY_CREDENTIALS_GID, REPLAY_SESSION_ROUTE,
 };
 
 mod heartbeat;

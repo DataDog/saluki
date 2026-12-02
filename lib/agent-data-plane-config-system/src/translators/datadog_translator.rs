@@ -2136,6 +2136,29 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.dogstatsd.telemetry.origin_breakdown = value;
     }
 
+    fn consume_telemetry_offlinereporter_enabled(&mut self, value: bool) {
+        self.config.domains.dogstatsd.telemetry.offline_reporter.enabled = value;
+    }
+
+    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: String) {
+        // The Agent reads this key with `GetDuration`, which reads a value it can't parse as zero. A zero interval
+        // turns the offline reporter off.
+        let interval = go_duration::parse_duration_or_nanos(&value).unwrap_or_else(|error| {
+            warn!(
+                value = %value,
+                error = %error,
+                "Invalid `telemetry.offlinereporter.heartbeat_interval`. Treating it as zero."
+            );
+            Duration::ZERO
+        });
+        self.config
+            .domains
+            .dogstatsd
+            .telemetry
+            .offline_reporter
+            .heartbeat_interval = interval;
+    }
+
     fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool) {
         self.config.shared.endpoints.proxy.use_proxy_for_cloud_metadata = value;
     }
@@ -2752,6 +2775,43 @@ mod tests {
         assert_explicit(&config.shared.endpoints.dd_url, "https://custom.example.com");
         // Seeded Saluki-only field.
         assert_eq!(config.domains.dogstatsd.listeners.tcp_port, 8126);
+    }
+
+    #[test]
+    fn offline_reporter_defaults_to_disabled_with_a_five_second_interval() {
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none());
+
+        let reporter = &config.domains.dogstatsd.telemetry.offline_reporter;
+        assert!(!reporter.enabled);
+        assert_eq!(reporter.heartbeat_interval, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn offline_reporter_reads_the_agent_keys() {
+        let (config, errors) = translate_explicit(json!({
+            "telemetry": { "offlinereporter": { "enabled": true, "heartbeat_interval": "2m30s" } },
+        }));
+        assert!(errors.is_none());
+
+        let reporter = &config.domains.dogstatsd.telemetry.offline_reporter;
+        assert!(reporter.enabled);
+        assert_eq!(reporter.heartbeat_interval, Duration::from_secs(150));
+    }
+
+    #[test]
+    fn offline_reporter_interval_reads_bare_nanoseconds_and_treats_invalid_values_as_zero() {
+        let interval = |value: Value| {
+            let (config, errors) = translate_explicit(json!({
+                "telemetry": { "offlinereporter": { "heartbeat_interval": value } },
+            }));
+            assert!(errors.is_none());
+            config.domains.dogstatsd.telemetry.offline_reporter.heartbeat_interval
+        };
+
+        assert_eq!(interval(json!("1000000000")), Duration::from_secs(1));
+        assert_eq!(interval(json!("not a duration")), Duration::ZERO);
+        assert_eq!(interval(json!("-5s")), Duration::ZERO);
     }
 
     #[test]

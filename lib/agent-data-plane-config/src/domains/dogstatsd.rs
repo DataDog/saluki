@@ -237,6 +237,33 @@ pub struct Telemetry {
     /// Whether the source's processed-metric telemetry and the aggregator's active context counts are broken down by
     /// detected origin. Has no effect unless origin detection is enabled.
     pub origin_breakdown: bool,
+
+    /// Report of how long DogStatsD was offline across a restart.
+    pub offline_reporter: OfflineReporter,
+}
+
+/// Report of how long DogStatsD was offline across a restart.
+///
+/// While the reporter runs, ADP writes a heartbeat file under `run_path`. After a restart, ADP sends the time since
+/// the last heartbeat once its DogStatsD listeners accept traffic.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct OfflineReporter {
+    /// Whether the offline reporter runs (`telemetry.offlinereporter.enabled`).
+    pub enabled: bool,
+
+    /// Time between two heartbeat writes (`telemetry.offlinereporter.heartbeat_interval`).
+    ///
+    /// A value that can't be read is zero. A zero interval turns the reporter off.
+    pub heartbeat_interval: Duration,
+}
+
+impl OfflineReporter {
+    /// Returns the heartbeat interval if the reporter runs.
+    ///
+    /// Returns `None` when the reporter is disabled, or when the interval is zero.
+    pub fn effective_heartbeat_interval(&self) -> Option<Duration> {
+        (self.enabled && !self.heartbeat_interval.is_zero()).then_some(self.heartbeat_interval)
+    }
 }
 
 /// Context cache sizing and sample-rate floor.
@@ -668,6 +695,21 @@ mod tests {
         validate_metric_tag_value_allowlists(entries)
             .expect_err("the allow-list should be rejected")
             .to_string()
+    }
+
+    #[test]
+    fn offline_reporter_runs_only_when_enabled_with_a_non_zero_interval() {
+        let reporter = |enabled, secs| OfflineReporter {
+            enabled,
+            heartbeat_interval: Duration::from_secs(secs),
+        };
+
+        assert_eq!(
+            reporter(true, 5).effective_heartbeat_interval(),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(reporter(false, 5).effective_heartbeat_interval(), None);
+        assert_eq!(reporter(true, 0).effective_heartbeat_interval(), None);
     }
 
     #[test]

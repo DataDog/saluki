@@ -308,6 +308,8 @@ pub trait DatadogConfigWitness {
     fn consume_syslog_uri(&mut self, value: String);
     fn consume_tags(&mut self, value: Vec<String>);
     fn consume_telemetry_dogstatsd_origin(&mut self, value: bool);
+    fn consume_telemetry_offlinereporter_enabled(&mut self, value: bool);
+    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: String);
     fn consume_tls_handshake_timeout(&mut self, value: std::time::Duration);
     fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool);
     fn consume_use_v2_api_series(&mut self, value: bool);
@@ -852,6 +854,10 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_syslog_uri(config.syslog_uri.clone());
     consumer.consume_tags(config.tags.clone());
     consumer.consume_telemetry_dogstatsd_origin(config.telemetry.dogstatsd_origin.clone());
+    consumer.consume_telemetry_offlinereporter_enabled(config.telemetry.offlinereporter.enabled.clone());
+    consumer.consume_telemetry_offlinereporter_heartbeat_interval(
+        config.telemetry.offlinereporter.heartbeat_interval.clone(),
+    );
     consumer.consume_tls_handshake_timeout(config.tls_handshake_timeout.clone());
     consumer.consume_use_proxy_for_cloud_metadata(config.use_proxy_for_cloud_metadata.clone());
     consumer.consume_use_v2_api_series(config.use_v2_api.series.clone());
