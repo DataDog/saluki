@@ -28,7 +28,7 @@ use saluki_metric_plan::{
     ValidatedPlan,
 };
 use saluki_transform_kernels::{
-    aggregate::{AggregateContextSnapshotEntry, AggregatedMetric},
+    aggregate::{AggregateContextSnapshotEntry, AggregateCore},
     routing_filter::MetricMirroring,
     tag_filter::DEFAULT_CONTEXT_CACHE_CAPACITY as TAG_FILTER_CONTEXT_CACHE_CAPACITY,
 };
@@ -205,7 +205,7 @@ impl MemoryBounds for MetricRegionConfiguration {
                             UsageExpr::sum(
                                 "context map entry",
                                 UsageExpr::struct_size::<Context>("context"),
-                                UsageExpr::struct_size::<AggregatedMetric<()>>("aggregated metric"),
+                                UsageExpr::constant("aggregated metric", AggregateCore::<()>::entry_size_bytes()),
                             ),
                             UsageExpr::config("aggregate_context_limit", *context_limit),
                         ))
