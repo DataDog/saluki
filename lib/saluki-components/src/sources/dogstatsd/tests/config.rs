@@ -129,7 +129,7 @@ fn warns_for_uds_origin_detection_on_non_linux() {
         port: 0,
         socket_path: Some("/tmp/dsd.sock".to_string()),
         origin_enrichment: OriginEnrichmentConfiguration {
-            enabled: true,
+            origin_detection_uds: true,
             ..OriginEnrichmentConfiguration::for_test()
         },
         ..DogStatsDConfiguration::for_test()
@@ -144,7 +144,7 @@ fn warns_for_uds_origin_detection_on_non_linux() {
 fn does_not_warn_for_udp_origin_detection_on_non_linux() {
     let config = DogStatsDConfiguration {
         origin_enrichment: OriginEnrichmentConfiguration {
-            enabled: true,
+            origin_detection_uds: true,
             ..OriginEnrichmentConfiguration::for_test()
         },
         ..DogStatsDConfiguration::for_test()

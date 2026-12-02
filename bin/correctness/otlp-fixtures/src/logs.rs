@@ -434,6 +434,21 @@ pub fn severity_body_fixture() -> Vec<u8> {
             array(vec![int(1), string("two"), map(vec![kv("k", boolean(false))])]),
         ),
         ("body-empty", empty()),
+        // In `AsString`, absent values and empty bytes inside an array or map are `null`. A NaN makes the whole string
+        // empty, unless a later entry with the same map key replaces it.
+        (
+            "body-map-nulls",
+            map(vec![kv("absent", empty()), kv("eb", bytes(b"")), kv("s", string("x"))]),
+        ),
+        ("body-array-nulls", array(vec![int(1), empty(), bytes(b"")])),
+        (
+            "body-map-nan",
+            map(vec![kv("a", string("x")), kv("nan", double(f64::NAN))]),
+        ),
+        (
+            "body-map-nan-overwritten",
+            map(vec![kv("k", double(f64::NAN)), kv("k", string("last wins"))]),
+        ),
     ] {
         let mut with_body = next(id.to_string(), vec![]);
         with_body.body = Some(body);
@@ -506,6 +521,18 @@ pub fn resource_host_fixture() -> Vec<u8> {
                 },
                 vec![record(0, "resource-types", vec![])],
             )],
+        ),
+        // A resource map with an absent value and empty bytes, which `AsString` writes as `null`.
+        resource_logs(
+            vec![
+                kv("service.name", string("fixture-resource")),
+                kv("host.name", string("resource-host")),
+                kv(
+                    "res_map_nulls",
+                    map(vec![kv("absent", empty()), kv("eb", bytes(b"")), kv("s", string("x"))]),
+                ),
+            ],
+            vec![scope_logs(no_scope(), vec![record(68, "resource-map-nulls", vec![])])],
         ),
         // gap/as-string-coercion: a non-string `service.name` uses `AsString`.
         resource_logs(
