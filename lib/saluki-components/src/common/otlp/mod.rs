@@ -58,7 +58,7 @@ use stringtheory::MetaString;
 use tokio::runtime::Handle;
 use tonic::{Request as TonicRequest, Response, Status};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
-use tracing::error;
+use tracing::{error, warn};
 
 use self::client_spans::ClientSpanCounters;
 use self::proxy::OtlpProxy;
@@ -824,10 +824,35 @@ async fn http_traces_handler<H: OtlpHandler>(
 
     match handler.handle_traces(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => {
-            error!(error = %e, "Failed to handle OTLP traces.");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
-        }
+        Err(e) => http_traces_failure(&e),
+    }
+}
+
+/// Returns the HTTP answer for a traces request that failed.
+///
+/// A request that is at fault gets `400`. Every other failure gets `500`.
+fn http_traces_failure(error: &GenericError) -> (StatusCode, &'static str) {
+    if bad_request::find(error).is_some() {
+        warn!(error = %error, "Rejected invalid OTLP traces request.");
+        (StatusCode::BAD_REQUEST, "Invalid request")
+    } else {
+        error!(error = %error, "Failed to handle OTLP traces.");
+        (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
+    }
+}
+
+/// Returns the gRPC status for a traces request that failed.
+///
+/// A request that is at fault gets `InvalidArgument`, with the reason. This is the code that the gRPC specification
+/// gives to a request that the client got wrong. It keeps client mistakes apart from server faults. Every other
+/// failure gets `Internal`.
+fn grpc_traces_failure(error: &GenericError) -> Status {
+    if let Some(bad_request) = bad_request::find(error) {
+        warn!(error = %error, "Rejected invalid OTLP traces request.");
+        Status::invalid_argument(bad_request.to_string())
+    } else {
+        error!(error = %error, "Failed to handle OTLP traces.");
+        Status::internal("Internal processing error")
     }
 }
 
@@ -910,10 +935,7 @@ impl<H: OtlpHandler> TraceService for GrpcServiceImpl<H> {
 
         match self.handler.handle_traces(Bytes::from(raw_bytes)).await {
             Ok(()) => Ok(Response::new(ExportTraceServiceResponse { partial_success: None })),
-            Err(e) => {
-                error!(error = %e, "Failed to handle OTLP traces.");
-                Err(Status::internal("Internal processing error"))
-            }
+            Err(e) => Err(grpc_traces_failure(&e)),
         }
     }
 }
@@ -962,6 +984,129 @@ mod tests {
         async fn handle_traces(&self, _body: Bytes) -> Result<(), GenericError> {
             Ok(())
         }
+    }
+
+    /// A handler that fails every request with the same kind of error.
+    struct FailingHandler {
+        bad_request: bool,
+    }
+
+    impl FailingHandler {
+        fn error(&self) -> GenericError {
+            if self.bad_request {
+                bad_request::BadRequestError::InvalidId {
+                    field: "trace ID",
+                    length: 8,
+                    expected: 16,
+                }
+                .into()
+            } else {
+                generic_error!("The channel is closed.")
+            }
+        }
+    }
+
+    #[async_trait]
+    impl OtlpHandler for FailingHandler {
+        async fn handle_metrics(&self, _body: Bytes) -> Result<(), GenericError> {
+            Err(self.error())
+        }
+
+        async fn handle_logs(&self, _body: Bytes) -> Result<(), GenericError> {
+            Err(self.error())
+        }
+
+        async fn handle_traces(&self, _body: Bytes) -> Result<(), GenericError> {
+            Err(self.error())
+        }
+    }
+
+    fn failing_service(bad_request: bool) -> GrpcServiceImpl<FailingHandler> {
+        GrpcServiceImpl::new(
+            Arc::new(FailingHandler { bad_request }),
+            MemoryLimiter::noop(),
+            Arc::new(Metrics::for_tests()),
+        )
+    }
+
+    #[tokio::test]
+    async fn grpc_traces_export_rejects_a_bad_request_with_invalid_argument() {
+        let status = TraceService::export(&failing_service(true), TonicRequest::new(Default::default()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(status.code(), tonic::Code::InvalidArgument);
+        assert_eq!(
+            status.message(),
+            "The trace ID has 8 bytes. It must be empty or have 16 bytes."
+        );
+    }
+
+    #[tokio::test]
+    async fn grpc_traces_export_fails_other_errors_with_internal() {
+        let status = TraceService::export(&failing_service(false), TonicRequest::new(Default::default()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(status.code(), tonic::Code::Internal);
+    }
+
+    #[tokio::test]
+    async fn grpc_metrics_and_logs_export_fail_a_bad_request_with_internal() {
+        let service = failing_service(true);
+
+        let metrics = MetricsService::export(&service, TonicRequest::new(Default::default()))
+            .await
+            .unwrap_err();
+        let logs = LogsService::export(&service, TonicRequest::new(Default::default()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(metrics.code(), tonic::Code::Internal);
+        assert_eq!(logs.code(), tonic::Code::Internal);
+    }
+
+    #[tokio::test]
+    async fn http_traces_request_status_follows_the_error() {
+        for (bad_request, expected) in [
+            (true, StatusCode::BAD_REQUEST),
+            (false, StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            let servers = TestServers::start(
+                &format!("traces-failure-{bad_request}"),
+                TestServers::configuration(),
+                FailingHandler { bad_request },
+            )
+            .await;
+
+            assert_eq!(
+                http_export_status(servers.http_port, Signal::Traces, Vec::new()).await,
+                expected,
+                "bad request: {bad_request}"
+            );
+
+            servers.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn http_metrics_and_logs_requests_fail_a_bad_request_with_500() {
+        let servers = TestServers::start(
+            "metrics-logs-failure",
+            TestServers::configuration(),
+            FailingHandler { bad_request: true },
+        )
+        .await;
+
+        for signal in [Signal::Metrics, Signal::Logs] {
+            assert_eq!(
+                http_export_status(servers.http_port, signal, Vec::new()).await,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{signal:?}"
+            );
+        }
+
+        servers.shutdown().await;
     }
 
     fn assert_bytes_received(recorder: &TestRecorder, expected_size: u64) {
