@@ -1,4 +1,4 @@
-//! The fixture of the `otlp-traces-nondefault-b` case: one probe for each setting that drops a trace, rewrites a tag, or
+//! The fixture of the `otlp-traces-filters-replacement` case: one probe for each setting that drops a trace, rewrites a tag, or
 //! turns off a scrub that is on by default.
 //!
 //! Every probe is a trace of its own, and the case configures every setting for both sides:
@@ -22,7 +22,7 @@ use super::{
 };
 use crate::common::{kv, string};
 
-/// The seed of the traces of `nondefault_b_fixture`: trace `n`, counted from 1, has the seed `FILTERS_SEED + n`.
+/// The seed of the traces of `filters_replacement_fixture`: trace `n`, counted from 1, has the seed `FILTERS_SEED + n`.
 const FILTERS_SEED: u32 = 0x1200;
 
 /// The service of the probes of the filters.
@@ -219,7 +219,7 @@ fn traces() -> Vec<Vec<ProbeSpan>> {
 ///
 /// The fixture holds 23 traces and 30 spans. The filters drop five traces and ten spans, so a side that applies them
 /// holds 18 traces and 20 spans.
-pub fn nondefault_b_fixture() -> Vec<u8> {
+pub fn filters_replacement_fixture() -> Vec<u8> {
     let traces = traces();
     probe_request(&resources(&traces), FILTERS_SEED, &traces)
 }
@@ -240,9 +240,9 @@ mod tests {
         *,
     };
 
-    /// Returns each span of `nondefault_b_fixture` and the `service.name` of its resource.
+    /// Returns each span of `filters_replacement_fixture` and the `service.name` of its resource.
     fn spans() -> Vec<(String, Span)> {
-        let request = ExportTraceServiceRequest::decode(nondefault_b_fixture().as_slice()).unwrap();
+        let request = ExportTraceServiceRequest::decode(filters_replacement_fixture().as_slice()).unwrap();
         request
             .resource_spans
             .iter()
