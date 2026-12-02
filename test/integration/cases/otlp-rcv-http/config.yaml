@@ -249,15 +249,14 @@ procedure:
       headers: {content-type: application/x-protobuf}
       body_contains: {text: "invalid TraceID length"}
     known:
-      gap: gap/otlp-http-id-length
-      issue: 3487
+      gap: gap/otlp-http-response-format
+      issue: 3482
       reason: >-
-        ADP accepts a trace ID of 8 bytes. It drops the trace of that span, and delivers the others. The Agent refuses
-        the whole request, with status 400, because a trace ID is 16 bytes.
+        ADP answers a request that it refuses with the plain text `Invalid request`. The OTLP specification asks for a
+        `google.rpc.Status` message in the content type of the request.
       expect:
-        status: 200
         headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
+        body: {text: Invalid request}
     timeout: 10s
   - step: http_request
     on: agent
@@ -286,15 +285,14 @@ procedure:
       headers: {content-type: application/x-protobuf}
       body_contains: {text: "invalid SpanID length"}
     known:
-      gap: gap/otlp-http-id-length
-      issue: 3487
+      gap: gap/otlp-http-response-format
+      issue: 3482
       reason: >-
-        ADP accepts a span ID of 4 bytes. It reads the ID as zero and drops the trace of that span, and delivers the
-        others. The Agent refuses the whole request, with status 400, because a span ID is 8 bytes.
+        ADP answers a request that it refuses with the plain text `Invalid request`. The OTLP specification asks for a
+        `google.rpc.Status` message in the content type of the request.
       expect:
-        status: 200
         headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
+        body: {text: Invalid request}
     timeout: 10s
   - step: http_request
     on: agent
@@ -323,16 +321,14 @@ procedure:
       headers: {content-type: application/x-protobuf}
       body_contains: {text: "invalid SpanID length"}
     known:
-      gap: gap/otlp-http-id-length
-      issue: 3487
+      gap: gap/otlp-http-response-format
+      issue: 3482
       reason: >-
-        ADP accepts a parent span ID of 4 or 9 bytes. It reads the ID as zero, so the span becomes a root, and it
-        delivers every span. The Agent refuses the whole request, with status 400, because a parent span ID is 8
-        bytes.
+        ADP answers a request that it refuses with the plain text `Invalid request`. The OTLP specification asks for a
+        `google.rpc.Status` message in the content type of the request.
       expect:
-        status: 200
         headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
+        body: {text: Invalid request}
     timeout: 10s
   - step: http_request
     on: agent
@@ -644,10 +640,7 @@ procedure:
         count: 2
         timeout: 2m
       # ADP delivers the five metrics requests that it accepts, and the protobuf traces request. It decodes a JSON body
-      # as protobuf, and fails it. It also accepts the three traces requests with an identifier of the wrong length. It
-      # drops the trace of a span with a trace ID that is not 16 bytes long or a span ID that is not 8 bytes long, and
-      # delivers the other trace. A parent ID that is not 8 bytes long becomes no parent, so ADP delivers the three
-      # spans as roots.
+      # as protobuf, and fails it.
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -697,30 +690,9 @@ procedure:
         sender: adp
         count: 1
         timeout: 2m
-      - step: intake_from
-        on: intake-adp
-        telemetry: spans
-        select: {service: otlp-rcv-http-traces-short-trace-id}
-        sender: adp
-        count: 1
-        timeout: 2m
-      - step: intake_from
-        on: intake-adp
-        telemetry: spans
-        select: {service: otlp-rcv-http-traces-short-span-id}
-        sender: adp
-        count: 1
-        timeout: 2m
-      - step: intake_from
-        on: intake-adp
-        telemetry: spans
-        select: {service: otlp-rcv-http-traces-short-parent-id}
-        sender: adp
-        count: 3
-        timeout: 2m
-  # The Agent refuses the requests with an identifier of the wrong length, so no span reaches its intake. The valid trace
-  # in each request would show that the Agent accepted a part of it. The deliveries above show that the intake receives
-  # spans from the Agent, and the settle covers the flush of the trace-agent.
+  # Both receivers refuse the requests with an identifier of the wrong length, so no span reaches either intake. The
+  # valid trace in each request would show that a receiver accepted a part of it. The deliveries above show that the
+  # intakes receive spans, and the settle covers the flush of the trace-agent.
   - parallel:
       - step: intake_from
         on: intake-agent
@@ -738,6 +710,27 @@ procedure:
         timeout: 1m
       - step: intake_from
         on: intake-agent
+        telemetry: spans
+        select: {service: otlp-rcv-http-traces-short-parent-id}
+        count: 0
+        settle: 20s
+        timeout: 1m
+      - step: intake_from
+        on: intake-adp
+        telemetry: spans
+        select: {service: otlp-rcv-http-traces-short-trace-id}
+        count: 0
+        settle: 20s
+        timeout: 1m
+      - step: intake_from
+        on: intake-adp
+        telemetry: spans
+        select: {service: otlp-rcv-http-traces-short-span-id}
+        count: 0
+        settle: 20s
+        timeout: 1m
+      - step: intake_from
+        on: intake-adp
         telemetry: spans
         select: {service: otlp-rcv-http-traces-short-parent-id}
         count: 0
