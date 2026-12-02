@@ -6,6 +6,8 @@
 mod bin;
 mod bucket;
 mod config;
+#[cfg(feature = "serde")]
+pub mod non_finite;
 mod sketch;
 
 pub use bin::Bin;

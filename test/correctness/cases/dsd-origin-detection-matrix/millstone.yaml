@@ -55,9 +55,17 @@ corpus:
       container_ids:
         - "{{ self.container_id }}"
         - "this-is-not-a-real-container-id"
-      # Pool of External Data strings for the |e: extension field. The first holds the pod's real UID, so the Agent can
-      # resolve it to pod-level tags. The second is syntactically valid but refers to no real pod, exercising graceful
-      # handling of an unresolvable |e: value.
+      # Pool of External Data strings for the |e: extension field:
+      #
+      # - The load generator's own container, by its pod's UID and container name. Both sides resolve it from the pods
+      #   that the Agent gets from the kubelet.
+      # - A malformed value, which both sides must handle gracefully.
+      #
+      # Socket credentials and a resolvable Local Data container ID come before External Data, so External Data seldom
+      # decides the origin of this load. Two cases make External Data decide it:
+      #
+      # - dsd-origin-detection-matrix-unified-with-client-fields: a probe over UDP, with UDS origin detection on.
+      # - dsd-origin-detection-external-data: with UDS origin detection off, and with the wrong init container flag.
       external_data:
         - "pu-{{ self.pod_uid }},cn-load,it-false"
         - "this-is-not-valid-external-data"

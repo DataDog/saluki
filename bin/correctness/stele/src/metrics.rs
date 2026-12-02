@@ -92,6 +92,14 @@ impl Metric {
     pub fn values(&self) -> &[(u64, MetricValue)] {
         &self.values
     }
+
+    /// Keeps only the values for which `keep` returns `true`, in their order.
+    pub fn retain_values<F>(&mut self, mut keep: F)
+    where
+        F: FnMut(&MetricValue) -> bool,
+    {
+        self.values.retain(|(_, value)| keep(value));
+    }
 }
 
 /// A metric value.
@@ -115,6 +123,16 @@ impl Metric {
 /// the two values being compared must be within 99.999999% to 100% of the larger number, which is sufficiently precise
 /// for our concerns.
 ///
+/// A value that is not finite has no ratio to another value, so it is compared on its own terms: NaN equals NaN, and an
+/// infinity equals the infinity of the same sign. Neither equals a finite value. The same applies to the summary of a
+/// sketch.
+///
+/// # Serialization
+///
+/// JSON has no number for NaN or an infinity, so the value of a count, a rate or a gauge serializes as the string
+/// `"NaN"`, `"Infinity"` or `"-Infinity"` when it is not finite, and deserializes back to the same value. Any other
+/// value that is not a number, such as `null`, does not deserialize. The summary of a sketch serializes the same way.
+///
 /// [bitbanging_io]: https://bitbashing.io/comparing-floats.html
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "mtype")]
@@ -122,6 +140,7 @@ pub enum MetricValue {
     /// A count.
     Count {
         /// The value of the count.
+        #[serde(with = "ddsketch::agent::non_finite")]
         value: f64,
     },
 
@@ -134,12 +153,14 @@ pub enum MetricValue {
         interval: u64,
 
         /// The per-second value of the rate.
+        #[serde(with = "ddsketch::agent::non_finite")]
         value: f64,
     },
 
     /// A gauge.
     Gauge {
         /// The value of the gauge.
+        #[serde(with = "ddsketch::agent::non_finite")]
         value: f64,
     },
 
@@ -157,7 +178,7 @@ impl PartialEq for MetricValue {
 
         match (self, other) {
             (MetricValue::Count { value: value_a }, MetricValue::Count { value: value_b }) => {
-                value_a.approx_eq_ratio(value_b, RATIO_ERROR)
+                values_eq(*value_a, *value_b, RATIO_ERROR)
             }
             (
                 MetricValue::Rate {
@@ -168,9 +189,9 @@ impl PartialEq for MetricValue {
                     interval: interval_b,
                     value: value_b,
                 },
-            ) => interval_a == interval_b && value_a.approx_eq_ratio(value_b, RATIO_ERROR),
+            ) => interval_a == interval_b && values_eq(*value_a, *value_b, RATIO_ERROR),
             (MetricValue::Gauge { value: value_a }, MetricValue::Gauge { value: value_b }) => {
-                value_a.approx_eq_ratio(value_b, RATIO_ERROR)
+                values_eq(*value_a, *value_b, RATIO_ERROR)
             }
             (MetricValue::Sketch { sketch: sketch_a }, MetricValue::Sketch { sketch: sketch_b }) => {
                 approx_eq_ratio_optional(sketch_a.min(), sketch_b.min(), RATIO_ERROR)
@@ -828,9 +849,19 @@ fn read_value(
     }
 }
 
+/// Whether `a` and `b` are equal: within `ratio` of each other if both are finite, and the same value otherwise, where
+/// NaN equals NaN.
+fn values_eq(a: f64, b: f64, ratio: f64) -> bool {
+    if a.is_finite() && b.is_finite() {
+        a.approx_eq_ratio(&b, ratio)
+    } else {
+        a == b || (a.is_nan() && b.is_nan())
+    }
+}
+
 fn approx_eq_ratio_optional(a: Option<f64>, b: Option<f64>, ratio: f64) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) => a.approx_eq_ratio(&b, ratio),
+        (Some(a), Some(b)) => values_eq(a, b, ratio),
         (None, None) => true,
         _ => false,
     }
@@ -879,6 +910,104 @@ mod tests {
         MetricValue::Sketch {
             sketch: DDSketch::try_from(dogsketch).expect("test sketch should be valid"),
         }
+    }
+
+    #[test]
+    fn a_scalar_value_round_trips_nan_and_each_infinity_as_a_string() {
+        let cases = [
+            (f64::NAN, serde_json::json!("NaN")),
+            (f64::INFINITY, serde_json::json!("Infinity")),
+            (f64::NEG_INFINITY, serde_json::json!("-Infinity")),
+            (2.5, serde_json::json!(2.5)),
+        ];
+        for (value, written) in cases {
+            for metric_value in [
+                MetricValue::Count { value },
+                MetricValue::Rate { interval: 10, value },
+                MetricValue::Gauge { value },
+            ] {
+                let json = serde_json::to_value(&metric_value).unwrap();
+                assert_eq!(json["value"], written, "{:?}", metric_value);
+
+                let decoded = serde_json::from_value::<MetricValue>(json).unwrap();
+                assert_eq!(decoded, metric_value);
+            }
+        }
+    }
+
+    #[test]
+    fn a_scalar_value_that_is_null_or_another_string_does_not_decode() {
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!("nan"),
+            serde_json::json!("inf"),
+        ] {
+            for mtype in ["Count", "Rate", "Gauge"] {
+                let json = serde_json::json!({"mtype": mtype, "interval": 10, "value": value});
+                assert!(
+                    serde_json::from_value::<MetricValue>(json).is_err(),
+                    "{} {}",
+                    mtype,
+                    value
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_sketch_summary_writes_a_non_finite_value_as_a_scalar_value_does() {
+        let MetricValue::Sketch { mut sketch } = sketch_value(vec![42], vec![70_000]) else {
+            unreachable!("the fixture is a sketch");
+        };
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            sketch.set_avg(value);
+            let sketch_json = serde_json::to_value(MetricValue::Sketch { sketch: sketch.clone() }).unwrap();
+            let gauge_json = serde_json::to_value(MetricValue::Gauge { value }).unwrap();
+            assert_eq!(sketch_json["sketch"]["avg"], gauge_json["value"]);
+        }
+    }
+
+    #[test]
+    fn a_non_finite_value_equals_the_same_non_finite_value_only() {
+        let values = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, 0.0];
+        for (index_a, a) in values.iter().enumerate() {
+            for (index_b, b) in values.iter().enumerate() {
+                let same = index_a == index_b;
+                for (value_a, value_b) in [
+                    (MetricValue::Count { value: *a }, MetricValue::Count { value: *b }),
+                    (
+                        MetricValue::Rate {
+                            interval: 10,
+                            value: *a,
+                        },
+                        MetricValue::Rate {
+                            interval: 10,
+                            value: *b,
+                        },
+                    ),
+                    (MetricValue::Gauge { value: *a }, MetricValue::Gauge { value: *b }),
+                ] {
+                    assert_eq!(value_a == value_b, same, "{:?} and {:?}", value_a, value_b);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_non_finite_sketch_summary_equals_the_same_non_finite_summary_only() {
+        let with_avg = |avg: f64| {
+            let MetricValue::Sketch { mut sketch } = sketch_value(vec![42], vec![70_000]) else {
+                unreachable!("the fixture is a sketch");
+            };
+            sketch.set_avg(avg);
+            MetricValue::Sketch { sketch }
+        };
+
+        assert_eq!(with_avg(f64::NAN), with_avg(f64::NAN));
+        assert_eq!(with_avg(f64::INFINITY), with_avg(f64::INFINITY));
+        assert_ne!(with_avg(f64::INFINITY), with_avg(f64::NEG_INFINITY));
+        assert_ne!(with_avg(f64::NAN), with_avg(1.0));
+        assert_ne!(with_avg(f64::INFINITY), with_avg(f64::MAX));
     }
 
     #[test]

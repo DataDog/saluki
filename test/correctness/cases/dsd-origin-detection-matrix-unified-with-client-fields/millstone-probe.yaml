@@ -1,0 +1,14 @@
+seed: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131]
+target: "{{ self.connections.comparison_target.url }}"
+aggregation_bucket_width_secs: 10
+# The Agent learns of the probe's pod from the kubelet, after the pod starts. Each sender waits, so that both sides can
+# resolve the pod before the first payload.
+start_delay_secs: 15
+volume: 1000
+corpus:
+  size: 1
+  payload:
+    # The probe goes over UDP, so it has no socket credentials, and its Local Data container ID names no container.
+    # External Data, which names the probe's own container, is then the first origin that resolves.
+    static: |
+      external_data.probe:1|c|#probe:external-data|c:this-is-not-a-real-container-id|e:pu-{{ self.pod_uid }},cn-probe,it-false
