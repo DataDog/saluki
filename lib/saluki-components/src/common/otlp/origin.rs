@@ -122,14 +122,9 @@ impl OtlpOriginTagResolver {
         self.container_entity_from_origin(attributes, tag_cardinality)
     }
 
-    /// Finds the container of an OTLP resource from its origin attributes, without `container.id`.
-    ///
-    /// The attributes are, in order: the process ID, the cgroup inode, and the pod UID with the container name. The
-    /// first container with tags at `tag_cardinality` wins.
-    pub fn container_entity_from_origin_attributes(
-        &self, attributes: &[otlp_common::KeyValue], tag_cardinality: OriginTagCardinality,
-    ) -> Option<EntityId> {
-        self.container_entity_from_origin(&OtlpResourceAttributes::from_attributes(attributes), tag_cardinality)
+    /// Gets the container ID of a raw origin from the workload provider.
+    pub fn container_id_for_origin(&self, origin: &RawOrigin<'_>) -> Option<MetaString> {
+        self.workload_provider.get_container_id_for_origin(origin)
     }
 
     fn container_entity_from_origin(

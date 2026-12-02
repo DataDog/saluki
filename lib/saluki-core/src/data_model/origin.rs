@@ -167,6 +167,11 @@ impl<'a> RawOrigin<'a> {
         self.local_data = local_data.into().map(RawLocalData::parse).unwrap_or_default();
     }
 
+    /// Sets the Local Data of the sender from its parsed form.
+    pub fn set_raw_local_data(&mut self, local_data: RawLocalData<'a>) {
+        self.local_data = local_data;
+    }
+
     /// Returns the Local Data of the sender.
     pub fn local_data(&self) -> RawLocalData<'a> {
         self.local_data
@@ -195,6 +200,11 @@ impl<'a> RawOrigin<'a> {
     /// Sets the External Data of the sender.
     pub fn set_external_data(&mut self, external_data: impl Into<Option<&'a str>>) {
         self.external_data = external_data.into().and_then(RawExternalData::try_from_str);
+    }
+
+    /// Sets the External Data of the sender from its parsed form.
+    pub fn set_raw_external_data(&mut self, external_data: impl Into<Option<RawExternalData<'a>>>) {
+        self.external_data = external_data.into();
     }
 
     /// Returns the External Data of the sender.
@@ -465,6 +475,14 @@ pub struct RawExternalData<'a> {
 }
 
 impl<'a> RawExternalData<'a> {
+    /// Creates a new `RawExternalData` from a pod UID and a container name.
+    pub fn new(pod_uid: &'a str, container_name: &'a str) -> Self {
+        Self {
+            pod_uid,
+            container_name,
+        }
+    }
+
     /// Creates a new `RawExternalData` from a raw string.
     ///
     /// If the external data isn't valid, `None` is returned.
@@ -664,6 +682,16 @@ mod tests {
             assert!(data.equivalent(&stored), "input: {raw:?}");
             assert_eq!(hash_single_fast(&data), hash_single_fast(&stored), "input: {raw:?}");
         }
+    }
+
+    #[test]
+    fn raw_external_data_from_fields_matches_the_parsed_form() {
+        let stored = ExternalData::new("podid".into(), "web".into());
+        let data = RawExternalData::new("podid", "web");
+
+        assert_eq!(data, RawExternalData::try_from_str("pu-podid,cn-web").unwrap());
+        assert!(data.equivalent(&stored));
+        assert_eq!(hash_single_fast(&data), hash_single_fast(&stored));
     }
 
     #[test]
