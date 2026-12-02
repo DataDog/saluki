@@ -203,8 +203,8 @@ impl<'a> RawOrigin<'a> {
     }
 
     /// Sets the External Data of the sender from its parsed form.
-    pub fn set_raw_external_data(&mut self, external_data: impl Into<Option<RawExternalData<'a>>>) {
-        self.external_data = external_data.into();
+    pub fn set_raw_external_data(&mut self, external_data: RawExternalData<'a>) {
+        self.external_data = Some(external_data);
     }
 
     /// Returns the External Data of the sender.
