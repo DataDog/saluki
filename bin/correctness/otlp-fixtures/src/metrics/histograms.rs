@@ -6,8 +6,9 @@
 //! of the receivers, so each probe has an output in each mode. The `counters` mode sends one count for each bucket. The
 //! `nobuckets` mode sends the aggregations of the histogram, its count, sum, minimum and maximum, and no buckets.
 //!
-//! A probe name starts with `otlpprobe.mdist.`, and no probe name is a prefix of another. The fixture of the `counters`
-//! case also holds an exponential histogram, because only the `counters` mode sends its sketch.
+//! A probe name starts with `otlpprobe.mdist.`, except the original histogram `otlp.histogram`. No probe name is a
+//! prefix of another. The fixture of the `counters` case also holds an exponential histogram. Only in that mode do
+//! both receivers send its sketch.
 //!
 //! No probe has a point on which the receivers differ. The TODO comments below name each such point and its issue.
 //!

@@ -71,8 +71,8 @@ procedure:
                tags: ["lower_bound:1.0", "upper_bound:10.0"]}
             - {name: otlpprobe.mdist.cumulative.rise.bucket, metric_type: count, value: 16,
                tags: ["lower_bound:10.0", "upper_bound:inf"]}
-            # The count falls at point 2, but a fall in the count changes none of the buckets, so each bucket holds the
-            # sum of its differences: -3 and 8, -6 and 8, and -12 and 24.
+            # The count falls at point 2, but the receivers do not treat the buckets as reset. Each bucket holds the sum
+            # of its differences: -3 and 8, -6 and 8, and -12 and 24.
             - {name: otlpprobe.mdist.cumulative.fall.bucket, metric_type: count, value: 5,
                tags: ["lower_bound:-inf", "upper_bound:1.0"]}
             - {name: otlpprobe.mdist.cumulative.fall.bucket, metric_type: count, value: 2,
