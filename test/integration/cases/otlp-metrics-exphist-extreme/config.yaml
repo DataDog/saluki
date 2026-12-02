@@ -104,7 +104,7 @@ procedure:
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.scale_min.sum, metric_type: count, value: 3, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.underflow.count, metric_type: count, value: 2, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.underflow.sum, metric_type: count, value: 0, timeout: 2m}
-      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.straddle.count, metric_type: count, value: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.straddle.count, metric_type: count, value: 2, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.straddle.sum, metric_type: count, value: 0, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.valid, metric_type: sketch, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.valid.count, metric_type: count, value: 3, timeout: 2m}
@@ -120,7 +120,7 @@ procedure:
       - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.scale_min.sum, metric_type: count, value: 3, timeout: 2m}
       - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.underflow.count, metric_type: count, value: 2, timeout: 2m}
       - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.underflow.sum, metric_type: count, value: 0, timeout: 2m}
-      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.straddle.count, metric_type: count, value: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.straddle.count, metric_type: count, value: 2, timeout: 2m}
       - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.straddle.sum, metric_type: count, value: 0, timeout: 2m}
       - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.valid, metric_type: sketch, timeout: 2m}
       - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.valid.count, metric_type: count, value: 3, timeout: 2m}

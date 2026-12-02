@@ -10,7 +10,8 @@
 //! - `scale_min`: the scale `i32::MIN`.
 //! - `underflow`: at scale 0, one bucket at the offset -1100, whose bounds underflow to zero.
 //! - `straddle`: at scale -1, one bucket at the offset -538, whose lower bound rounds to zero and whose upper
-//!   bound does not. Remapping it from the index of zero would take about 2^31 iterations.
+//!   bound does not. Remapping it from the index of zero would take about 2^31 iterations. The point holds two
+//!   observations, so the Agent's one-observation shortcut does not replace its sketch with an exact value.
 //! - `too_many`: a zero count of 300,000,000, more observations than a sketch holds. The translators drop this point
 //!   with its aggregation metrics.
 //!
@@ -87,7 +88,7 @@ fn request(metrics: Vec<Metric>) -> Vec<u8> {
 ///
 /// The translators report `.count` and `.sum` for each hazard except `too_many`, which they drop with its aggregation
 /// metrics: `offset_max` 2 and 4, `offset_top` 1 and 2, `pos_inf` 1 and 1, `scale_min` 3 and 3, `underflow` 2 and 0,
-/// and `straddle` 1 and 0. `valid` holds one observation in the bucket [1, 2) and two in [2, 4) at scale 0, with a sum
+/// and `straddle` 2 and 0. `valid` holds one observation in the bucket [1, 2) and two in [2, 4) at scale 0, with a sum
 /// of 4.5, so they report a sketch, a `.count` of 3 and a `.sum` of 4.5.
 pub fn hazards_fixture() -> Vec<u8> {
     request(vec![
@@ -139,11 +140,11 @@ pub fn hazards_fixture() -> Vec<u8> {
         ),
         exponential_histogram(
             "straddle",
-            1,
+            2,
             0.0,
             ExponentialHistogramDataPoint {
                 scale: -1,
-                positive: buckets(-538, &[1]),
+                positive: buckets(-538, &[2]),
                 ..Default::default()
             },
         ),
