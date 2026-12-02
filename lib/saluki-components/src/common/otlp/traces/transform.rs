@@ -104,9 +104,6 @@ const OTEL_STATUS_CODE_META_KEY: &str = "otel.status_code";
 const OTEL_STATUS_DESCRIPTION_META_KEY: &str = "otel.status_description";
 const INTERNAL_DD_HOSTNAME_KEY: &str = "_dd.hostname";
 const DATADOG_HOSTNAME_ATTR: &str = "datadog.host.name";
-const EXCEPTION_MESSAGE_KEY: &str = "exception.message";
-const EXCEPTION_TYPE_KEY: &str = "exception.type";
-const EXCEPTION_STACKTRACE_KEY: &str = "exception.stacktrace";
 
 const DD_NAMESPACED_TO_APM_CONVENTIONS: &[(&str, &str)] = &[
     (KEY_DATADOG_ENVIRONMENT, "env"),
@@ -379,7 +376,7 @@ pub fn otel_span_to_dd_span(
 
     if !ignore_missing_fields {
         if !attrs.contains_key("error.msg") || !attrs.contains_key("error.type") || !attrs.contains_key("error.stack") {
-            let error = status_to_error(status, &otel_span.events, &mut attrs);
+            let error = status_to_error(status, &mut attrs);
             if error != 0 {
                 dd_span = dd_span.with_error(error);
             }
@@ -711,8 +708,7 @@ impl<'a> SpanV1<'a> {
         if let Some(status) = status.filter(|status| !status.message.is_empty()) {
             self.insert_tag(OTEL_STATUS_DESCRIPTION_META_KEY, status.message.as_str().into());
         }
-        // This path takes no error fields from exception events.
-        self.error = status_to_error(status, &[], &mut self.attrs);
+        self.error = status_to_error(status, &mut self.attrs);
     }
 
     /// Fills the operation name, service, resource, and span type that no attribute set.
@@ -2138,48 +2134,16 @@ fn status_code_to_string(code: StatusCode) -> &'static str {
     }
 }
 
-// Status2Error checks the given status and events and applies any potential error and messages
-// to the given span attributes.
-fn status_to_error(
-    status: Option<&OtlpStatus>, events: &[OtlpSpanEvent], attrs: &mut FastHashMap<MetaString, AttributeValue>,
-) -> i32 {
+/// Applies an error status to the span attributes and returns the span's error flag.
+///
+/// Span events do not contribute: an `exception` event stays a span event and sets no error tag.
+fn status_to_error(status: Option<&OtlpStatus>, attrs: &mut FastHashMap<MetaString, AttributeValue>) -> i32 {
     let Some(status) = status else {
         return 0;
     };
     let status_code = StatusCode::try_from(status.code).unwrap_or(StatusCode::Unset);
     if status_code != StatusCode::Error {
         return 0;
-    }
-    for event in events {
-        if !event.name.eq_ignore_ascii_case("exception") {
-            continue;
-        }
-        for attribute in &event.attributes {
-            let Some(value) = attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) else {
-                continue;
-            };
-            if let Some(serialized) = otlp_value_to_string(value) {
-                let meta_value: MetaString = serialized.clone().into();
-                match attribute.key.as_str() {
-                    EXCEPTION_MESSAGE_KEY => {
-                        attrs.insert(MetaString::from_static("error.msg"), AttributeValue::String(meta_value));
-                    }
-                    EXCEPTION_TYPE_KEY => {
-                        attrs.insert(
-                            MetaString::from_static("error.type"),
-                            AttributeValue::String(serialized.into()),
-                        );
-                    }
-                    EXCEPTION_STACKTRACE_KEY => {
-                        attrs.insert(
-                            MetaString::from_static("error.stack"),
-                            AttributeValue::String(serialized.into()),
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        }
     }
     if !attrs.contains_key("error.msg") {
         if !status.message.is_empty() {
@@ -3848,15 +3812,13 @@ mod tests {
         }
     }
 
-    fn error_from_status(
-        code: StatusCode, message: &str, events: &[OtlpSpanEvent],
-    ) -> (i32, FastHashMap<MetaString, AttributeValue>) {
+    fn error_from_status(code: StatusCode, message: &str) -> (i32, FastHashMap<MetaString, AttributeValue>) {
         let status = OtlpStatus {
             code: code as i32,
             message: message.to_string(),
         };
         let mut attrs = FastHashMap::default();
-        let error = status_to_error(Some(&status), events, &mut attrs);
+        let error = status_to_error(Some(&status), &mut attrs);
         (error, attrs)
     }
 
@@ -3866,13 +3828,13 @@ mod tests {
 
     #[test]
     fn status_to_error_ignores_non_error_status() {
-        let (error, attrs) = error_from_status(StatusCode::Unset, "", &[]);
+        let (error, attrs) = error_from_status(StatusCode::Unset, "");
         assert_eq!(error, 0);
         assert!(attrs.is_empty());
     }
 
     #[test]
-    fn status_to_error_extracts_exception_event_fields() {
+    fn exception_event_sets_no_error_tags_and_stays_a_span_event() {
         let exception = OtlpSpanEvent {
             name: "exception".to_string(),
             attributes: vec![
@@ -3883,24 +3845,35 @@ mod tests {
             ..Default::default()
         };
 
-        let (error, attrs) = error_from_status(StatusCode::Error, "", std::slice::from_ref(&exception));
-        assert_eq!(error, 1);
-        assert_eq!(error_attr(&attrs, "error.msg"), Some("boom"));
-        assert_eq!(error_attr(&attrs, "error.type"), Some("RuntimeError"));
-        assert_eq!(error_attr(&attrs, "error.stack"), Some("at main()"));
+        let dd_span = build_dd_span(
+            SpanKind::Internal,
+            vec![],
+            Some(OtlpStatus {
+                code: StatusCode::Error as i32,
+                message: String::new(),
+            }),
+            vec![exception],
+        );
+
+        assert_eq!(dd_span.error(), 1);
+        assert_eq!(meta_str(&dd_span, "error.msg"), None);
+        assert_eq!(meta_str(&dd_span, "error.type"), None);
+        assert_eq!(meta_str(&dd_span, "error.stack"), None);
+        assert_eq!(meta_str(&dd_span, "_dd.span_events.has_exception"), Some("true"));
+        assert_eq!(!dd_span.span_events().is_empty(), !LEGACY_TAG_LINKS_AND_EVENTS);
     }
 
     #[test]
     fn status_to_error_falls_back_to_status_message() {
-        // No exception event, so the status message becomes error.msg.
-        let (error, attrs) = error_from_status(StatusCode::Error, "db failed", &[]);
+        // The status message becomes error.msg.
+        let (error, attrs) = error_from_status(StatusCode::Error, "db failed");
         assert_eq!(error, 1);
         assert_eq!(error_attr(&attrs, "error.msg"), Some("db failed"));
     }
 
     #[test]
     fn status_to_error_sets_error_without_message_when_none_available() {
-        let (error, attrs) = error_from_status(StatusCode::Error, "", &[]);
+        let (error, attrs) = error_from_status(StatusCode::Error, "");
         assert_eq!(error, 1);
         assert_eq!(error_attr(&attrs, "error.msg"), None);
     }
@@ -3952,19 +3925,14 @@ mod tests {
 
     #[test]
     fn otel_span_to_dd_span_assembles_db_client_error_span() {
-        let exception = OtlpSpanEvent {
-            name: "exception".to_string(),
-            attributes: vec![kv_str("exception.message", "deadlock")],
-            ..Default::default()
-        };
         let dd_span = build_dd_span(
             SpanKind::Client,
             vec![kv_str("db.system", "postgresql"), kv_str("db.statement", "SELECT 1")],
             Some(OtlpStatus {
                 code: StatusCode::Error as i32,
-                message: String::new(),
+                message: "deadlock".to_string(),
             }),
-            vec![exception],
+            vec![],
         );
 
         // No service attribute => documented default service name.
