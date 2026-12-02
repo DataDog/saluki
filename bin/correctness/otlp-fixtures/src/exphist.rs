@@ -9,7 +9,7 @@
 //! - `pos_inf`: at scale 0, one bucket at the offset 1024, whose lower bound is +Inf.
 //! - `scale_min`: the scale `i32::MIN`.
 //! - `underflow`: at scale 0, one bucket at the offset -1100, whose bounds underflow to zero.
-//! - `straddle`: at scale -1, one bucket at the offset -538, whose lower bound underflows to zero and whose upper
+//! - `straddle`: at scale -1, one bucket at the offset -538, whose lower bound rounds to zero and whose upper
 //!   bound does not. Remapping it from the index of zero would take about 2^31 iterations.
 //! - `too_many`: a zero count of 300,000,000, more observations than a sketch holds. The translators drop this point
 //!   with its aggregation metrics.
