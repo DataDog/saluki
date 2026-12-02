@@ -1758,6 +1758,9 @@ fn map_db_system_to_span_type(db_system: &str) -> &'static str {
     }
 }
 
+/// The SQL database systems, by their `db.system` and `db.system.name` values.
+///
+/// The last group holds the `db.system.name` values that differ from their `db.system` equivalents.
 const SQL_DB_SYSTEMS: &[&str] = &[
     "other_sql",
     "mssql",
@@ -1794,6 +1797,19 @@ const SQL_DB_SYSTEMS: &[&str] = &[
     "pervasive",
     "pointbase",
     "clickhouse",
+    "microsoft.sql_server",
+    "oracle.db",
+    "ibm.db2",
+    "aws.redshift",
+    "sap.maxdb",
+    "actian.ingres",
+    "intersystems.cache",
+    "firebirdsql",
+    "ibm.informix",
+    "h2database",
+    "sap.hana",
+    "softwareag.adabas",
+    "ibm.netezza",
 ];
 
 fn map_attribute_generic(
@@ -4022,6 +4038,33 @@ mod tests {
                 kind: SpanKind::Client,
                 attrs: vec![kv_str("db.system.name", "postgresql")],
                 expected: "sql",
+            },
+            Case {
+                name: "client mssql with db.system and the modern db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![
+                    kv_str("db.system", "mssql"),
+                    kv_str("db.system.name", "microsoft.sql_server"),
+                ],
+                expected: "sql",
+            },
+            Case {
+                name: "client db2 with db.system and the modern db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system", "db2"), kv_str("db.system.name", "ibm.db2")],
+                expected: "sql",
+            },
+            Case {
+                name: "client with a modern-only sql db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "oracle.db")],
+                expected: "sql",
+            },
+            Case {
+                name: "client with a modern non-sql db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "azure.cosmosdb")],
+                expected: "db",
             },
             Case {
                 name: "client redis with db.system.name",
