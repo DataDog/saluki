@@ -264,7 +264,7 @@ fn write_event<S: ScratchBuffer>(
         event.text(eventd.text())?;
     }
 
-    if let Some(timestamp) = eventd.timestamp() {
+    if let Some(timestamp) = eventd.timestamp().filter(|ts| *ts != 0) {
         event.ts(timestamp as i64)?;
     }
 
