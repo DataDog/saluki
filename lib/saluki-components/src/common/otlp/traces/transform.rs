@@ -3983,7 +3983,12 @@ mod tests {
         assert_eq!(meta_str(&dd_span, "error.type"), None);
         assert_eq!(meta_str(&dd_span, "error.stack"), None);
         assert_eq!(meta_str(&dd_span, "_dd.span_events.has_exception"), Some("true"));
-        assert_eq!(!dd_span.span_events().is_empty(), !LEGACY_TAG_LINKS_AND_EVENTS);
+        // The event stays a span event, unless the legacy mode moves it into the `events` tag.
+        if LEGACY_TAG_LINKS_AND_EVENTS {
+            assert!(dd_span.span_events().is_empty());
+        } else {
+            assert!(!dd_span.span_events().is_empty());
+        }
     }
 
     #[test]
