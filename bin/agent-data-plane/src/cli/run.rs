@@ -821,20 +821,20 @@ fn offline_reporter_settings(config: &SalukiConfiguration) -> Option<(&Path, Dur
         return None;
     }
 
-    let Some(heartbeat_interval) = reporter.effective_heartbeat_interval() else {
+    if reporter.heartbeat_interval.is_zero() {
         warn!(
             "`telemetry.offlinereporter.heartbeat_interval` must be greater than zero. The DogStatsD offline reporter \
              is disabled."
         );
         return None;
-    };
+    }
 
     let Some(run_path) = config.shared.run_path.as_deref() else {
         warn!("`run_path` isn't set, so ADP can't write a heartbeat file. The DogStatsD offline reporter is disabled.");
         return None;
     };
 
-    Some((run_path, heartbeat_interval))
+    Some((run_path, reporter.heartbeat_interval))
 }
 
 async fn add_dsd_pipeline_to_blueprint(
