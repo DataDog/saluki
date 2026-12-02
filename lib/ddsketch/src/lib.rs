@@ -40,7 +40,8 @@
 //!
 //! # Feature Flags
 //!
-//! - `serde`: Enables serialization/deserialization for the agent implementation.
+//! - `serde`: Enables serialization/deserialization for the agent implementation, and the public
+//!   `agent::non_finite` module for a field that can hold NaN or an infinity.
 //!   **Warning**: The serialization format isn't guaranteed to be stable.
 
 #![deny(warnings)]

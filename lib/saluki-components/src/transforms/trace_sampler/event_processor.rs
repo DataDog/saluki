@@ -54,12 +54,17 @@ const DECAY_FACTOR: f64 = 1.125;
 const COUNT_SCALE_FACTOR: f64 = 9.0;
 
 /// Extracted and sampled event counts for one trace.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct EventCounts {
     /// Events that passed the extraction rate flip.
     pub(super) extracted: u64,
     /// Events that also passed the events-per-second budget.
     pub(super) sampled: u64,
+    /// The positions in the trace of the spans that passed the budget, in order.
+    ///
+    /// A client can set `_dd.analyzed` on a span too, so the marker does not identify the events that the processor
+    /// chose. A dropped trace forwards only the spans at these positions.
+    pub(super) sampled_span_indices: Vec<usize>,
 }
 
 /// Extracts and samples events from traces.
@@ -154,7 +159,7 @@ impl EventProcessor {
             .unwrap_or((1.0, 1.0));
 
         let mut counts = EventCounts::default();
-        for span in trace.spans_mut() {
+        for (index, span) in trace.spans_mut().iter_mut().enumerate() {
             // The first extractor to nominate a span decides its extraction rate.
             let Some(extraction_rate) = self.inner.extractors.iter().find_map(|e| e.extract(span, priority)) else {
                 continue;
@@ -172,6 +177,7 @@ impl EventProcessor {
                 continue;
             }
             counts.sampled += 1;
+            counts.sampled_span_indices.push(index);
             mark_event_span(span, extraction_rate, eps_rate, client_rate, pre_sample_rate);
         }
 

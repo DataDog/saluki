@@ -13,6 +13,8 @@ use prost::Message as _;
 
 use crate::common::{boolean, double, int, kv, string, LAMBDA_ARN};
 
+pub mod edge_cases;
+
 /// One second after the Unix epoch, in nanoseconds.
 const ONE_SECOND_NANOS: u64 = 1_000_000_000;
 
@@ -38,6 +40,50 @@ fn metric(name: &str, data: Data) -> Metric {
 
 fn gauge(name: &str, data_points: Vec<NumberDataPoint>) -> Metric {
     metric(name, Data::Gauge(Gauge { data_points }))
+}
+
+/// The distance between two consecutive points of a probe series, in nanoseconds.
+const POINT_STEP_NANOS: u64 = 10 * ONE_SECOND_NANOS;
+
+/// The time of point `number`, counted from 1, of a probe series: `NOV_2023_NANOS` plus one step for each point up to
+/// and including it. A cumulative probe series starts at `NOV_2023_NANOS`, which is before any process that runs a case
+/// starts.
+fn point_time(number: u64) -> u64 {
+    NOV_2023_NANOS + number * POINT_STEP_NANOS
+}
+
+/// A cumulative monotonic sum of `values`, one point for each value, in the order of the values.
+fn cumulative_sum(name: &str, values: &[f64]) -> Metric {
+    let data_points = values
+        .iter()
+        .zip(1..)
+        .map(|(value, number)| NumberDataPoint {
+            start_time_unix_nano: NOV_2023_NANOS,
+            ..point(point_time(number), *value, vec![])
+        })
+        .collect();
+    monotonic_sum(name, AggregationTemporality::Cumulative, data_points)
+}
+
+fn histogram(name: &str, temporality: AggregationTemporality, data_points: Vec<HistogramDataPoint>) -> Metric {
+    metric(
+        name,
+        Data::Histogram(Histogram {
+            data_points,
+            aggregation_temporality: temporality as i32,
+        }),
+    )
+}
+
+/// A request with one gauge named `name`, with the value 1.
+///
+/// A probe case sends it to a receiver after its other requests, so a receiver that is dead or stuck cannot deliver it.
+fn control_request(name: &str) -> Vec<u8> {
+    request(vec![resource_metrics(
+        None,
+        None,
+        vec![gauge(name, vec![point(point_time(1), 1.0, vec![])])],
+    )])
 }
 
 /// A gauge with a single point of value 1, one second after the epoch.

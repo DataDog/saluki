@@ -16,8 +16,8 @@ in either. The directory says what a case is for.
   a mock intake. Each case runs on every OS in its `subject_os`: Linux, macOS, Windows, or more than one. See
   [Writing an integration case](#writing-an-integration-case).
 - **`test/correctness/cases`** compares ADP with the Datadog Agent. A case sends the same load to both, gives each
-  its own mock intake, and ends with a `compare` step. The cases run on Linux. See
-  [Writing a comparison case](#writing-a-comparison-case).
+  its own mock intake, and ends with a `compare` step. The cases run on Linux. A case where the two sides differ by
+  design asserts each side on its own. See [Writing a comparison case](#writing-a-comparison-case).
 
 ## What a case is
 
@@ -32,8 +32,8 @@ in either. The directory says what a case is for.
   `self`, `localhost`, names of only digits and `0x` numbers are errors. The names of endpoints, processes, commands
   and connections start with a lowercase letter and hold lowercase letters, digits and `_`.
 - **Participant types.** `type:` names a piece of software that panoramic knows: `agent-adp`, `agent`,
-  `datadog-intake` or `millstone`. The type fills in the image, the command, the environment, the endpoints and
-  the checks of the software. A participant with no type writes all of that itself.
+  `datadog-intake`, `millstone` or `millstone-sender`. The type fills in the image, the command, the environment, the
+  endpoints and the checks of the software. A participant with no type writes all of that itself.
 - **Realization.** A realization is how a participant runs: a Linux container, a Windows container, a pod, or host
   processes. The subject runs in the default of the subject OS: a Linux container on Linux, host processes on macOS,
   and a Windows container on Windows. Every other participant follows the subject. A case sets `realization` only
@@ -133,7 +133,8 @@ ports are fixed.
 | Job | What it runs |
 | --- | --- |
 | `test-integration` | Every integration case on Linux, with the images the pipeline built. |
-| `test-integration-macos-arm64`, `test-integration-macos-amd64` | The cases that declare macOS, as host processes. |
+| `test-integration-macos-arm64` | The cases that declare macOS, as host processes. |
+| `test-integration-macos-amd64` | The same cases on Intel. Pushes to development and merge queue branches skip it. |
 | `test-integration-windows-amd64` | The cases that declare Windows, in Windows containers. |
 | `generate-correctness-pipeline` | Makes one `test-correctness-<case>` job for each correctness case. |
 | `run-correctness-tests` | Runs the generated jobs. A case with pods gets the longer kind template. |
@@ -188,7 +189,10 @@ that would fail without a message:
   would win over the delivered one.
 
 `realization.options` are booleans. A Linux container takes `host_pid` and `host_cgroup_namespace`. A pod takes
-`host_pid` and `cri_socket`.
+`host_pid`, `cri_socket` and `kubelet`. With `kubelet`, the pod runs as a service account that may read the kubelet API
+of the kind node, and the node, namespace, service and endpoint metadata of the cluster. This is the access that the
+Datadog Helm chart gives a node Agent with no Cluster Agent. A participant type can turn an option on, and a case that
+sets the option itself wins.
 
 ### Files
 
@@ -276,8 +280,9 @@ listeners. Those fail at start, in `exec`, or at a readiness timeout, with the o
 | --- | --- | --- |
 | `agent-adp` | The Datadog Agent with ADP. | Linux container, pod, macOS host processes, Windows container |
 | `agent` | The Datadog Agent alone, as the baseline of a comparison. | Linux container, pod |
-| `datadog-intake` | The mock intake. It records what it receives. | Linux container, pod |
-| `millstone` | The load generator. | Linux container, pod |
+| `datadog-intake` | The mock intake. It records what it receives. | Linux container, pod, macOS host process, Windows container |
+| `millstone` | The load generator, as a comparison sender and a baseline sender. | Linux container, pod |
+| `millstone-sender` | The load generator, as one sender with one target. | Linux container, pod, macOS host process, Windows container |
 
 **`agent-adp` and `agent`.** The default image is `saluki-images/datadog-agent:testing-devel`, and a case writes
 another image with `image:`. Both take the default environment from `DEFAULT_ENV` in
@@ -300,6 +305,14 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   one, and points the software at them. It is not for host processes or Windows. `own_ip: {env: [...], hosts: [...]}`
   sets each variable in `env` to the address of the participant, and maps each name in `hosts` to it. It is for
   `agent-adp` in a container.
+- *Kubelet.* In a pod, both types turn on the realization option `kubelet`. They set `DD_KUBERNETES_KUBELET_HOST` to
+  the address of the pod's node, and `DD_KUBELET_TLS_VERIFY` to `false`, because a kind node signs the certificate of
+  its kubelet itself. The Agent then gets the pods of the node from the kubelet, and resolves External Data from them.
+  A case that does not want this sets `kubelet: false`. A case that sets either setting itself replaces the default.
+  There is no Cluster Agent, so the Agent asks the API server for its node's labels and the services of each pod. The
+  types also set `DD_KUBERNETES_AD_TAGS_DISABLED` to `kube_service`. The Agent maps pods to their services only every
+  minute, so the tag of a participant's Service could appear while a case runs, and split its series at a different
+  moment on each side.
 - *Files.* In a Linux container or pod, `datadog.yaml` is a name that stands for the file the software reads. `agent`
   also has `otel-config.yaml`. Other realizations take a destination. See [Files](#files).
 - *Processes.* `agent-adp` has `adp` and `agent`. `agent` has `agent`.
@@ -313,29 +326,45 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   exit records, and restarts nothing. It keeps the container up after both exit, so panoramic can read what they left.
 
 **`datadog-intake`.** It takes no `with`. It has the endpoints `api` (HTTP) and `dogstatsd_forward` (UDP), and the
-operation `dump`. It runs from `saluki-images/correctness-tools:latest`. Connect an `agent-adp` or `agent` participant
-to its `api` endpoint as `intake`.
+operation `dump`. Connect an `agent-adp` or `agent` participant to its `api` endpoint as `intake`. On macOS and Windows,
+only `agent-adp` takes `intake`.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
 Panoramic derives the file of the baseline sender from it. The processes are `comparison` and `baseline`. In a
 container, the participant also collects the input capture of the baseline sender.
 
+**`millstone-sender`.** It runs one `millstone` that sends to one target and exits. Use it when a case checks that
+traffic reaches the product, and not that two products agree. The case supplies `millstone.yaml` with `template: true`.
+The `target` of the file must be one reference to a field of the `target` connection, and panoramic checks it.
+The case sets the payload and the `volume` in the file. The participant has one process, `main`, so `exits_with` on
+`main` checks that the sender finished. The `millstone` type does not fit such a case: it starts a comparison sender and
+a baseline sender, and needs two targets.
+
+**Where the tools run.** `datadog-intake` and `millstone` are the same executables on every OS, and a case names none of
+them. Each participant type picks them for the realization:
+
+| Realization | The tools are |
+| --- | --- |
+| Linux container, pod | `/usr/local/bin/datadog-intake` and `/usr/local/bin/millstone` in `saluki-images/correctness-tools:latest`, which `make build-correctness-tools-image` builds. |
+| macOS host process | `target/release/datadog-intake` and `target/release/millstone`, which `make build-correctness-tools-host` builds. Each runs as its own participant. `--set` replaces each path. |
+| Windows container | `C:\tools\datadog-intake.exe` and `C:\tools\millstone.exe` in `saluki-images/correctness-tools:testing-windows`, which `ci/tooling/windows-integration-tests.ps1` builds. One image holds both, and each participant runs in its own container. |
+
 ## Steps
 
 A case's `procedure` tells panoramic what to do after the participants start. Each `step` names either an **action**
 that changes something or an **assertion** that checks a condition. The other fields are arguments to that step.
 
-For example, `test/integration/cases/dogstatsd-intake-metric/config.yaml` waits for ADP's UDP listener to start,
-then runs these two steps:
+For example, `test/integration/cases/dogstatsd-intake-metric/config.yaml` runs a `millstone-sender` participant named
+`sender`. It starts once ADP's UDP listener is bound, because it connects to that endpoint. The case then runs these
+two steps:
 
 ```yaml
-- step: send
-  on: adp
-  endpoint: dogstatsd_udp
-  payload: "integration.intake.counter:3|c|#source:integration-test"
-  repeat: 2
-  timeout: 10s
+- step: exits_with
+  on: sender
+  process: main
+  code: 0
+  timeout: 60s
 - step: intake_has_metric
   on: intake
   name: integration.intake.counter
@@ -345,9 +374,11 @@ then runs these two steps:
   timeout: 120s
 ```
 
-The action sends two counts of 3 to the participant named `adp`. ADP exports the total as a rate: 6 counts in
-10 seconds, or 0.6 per second. The assertion polls the `intake` participant's `dump` operation until it finds the
-matching series or its time runs out. Neither step needs to know how its participant runs.
+The sender sends two counts of 3 and exits. ADP exports the total as a rate: 6 counts in 10 seconds, or 0.6 per second.
+The assertion polls the `intake` participant's `dump` operation until it finds the matching series or its time runs
+out. The gate on ADP's listener shows that ADP bound it. An exit with code 0 shows that the sender submitted its
+datagrams, and a UDP send can succeed when the datagram is dropped. The named, tagged rate at the intake is the evidence
+of delivery. Neither step needs to know how its participant runs.
 
 Panoramic runs steps in order. A `parallel` block runs assertions together and waits for them all. It cannot contain
 actions or another block. If a step does not pass, panoramic leaves later procedure entries `not_run`.
@@ -461,7 +492,9 @@ An `errored` step could not be evaluated. Read the `error`, `timeout`, `cause` a
 **Cleanup.** After every case, panoramic removes what the case made and records each resource as `reclaimed`,
 `leaked` or `unsettled`, under `reclaim` in `result.json`. A container case has one `case_scope` entry for its
 containers, network and volume. Host processes have `host_process` entries, and the state directory has a `directory`
-entry. A pod case has a `namespace` entry and a `node_directory` entry for its directory on the kind node. A failed
+entry. A pod case has a `namespace` entry and a `node_directory` entry for its directory on the kind node. A pod case with
+the realization option `kubelet` also has a `cluster_role` entry for its ClusterRole and ClusterRoleBinding, which are
+not in the namespace. The namespace owns them too, so deleting the namespace removes them. A failed
 removal adds a `resource_leaked` issue, and an unconfirmed one adds `resource_unsettled`. Neither changes the
 outcome.
 
@@ -510,6 +543,89 @@ flushes, merges sketches and takes the latest gauge value. Ask for the total: a 
 With the default `tags_match: subset`, the series can have more tags than the case names. Use `exact` to compare the
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an
 exact match does not rule out other series. A mismatch message shows the series with that name, or other names it found.
+
+### Checking metrics with a value that is not a number
+
+The mock intake keeps a NaN or an infinity as a point value. JSON has no number for these values, so the intake writes
+them as the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, and a step reads each string back as its value. The
+summary of a sketch is written the same way. A `null` is never a value: it does not decode, and the step errors.
+
+Without `points`, `intake_has_metric` and `intake_from` read finite values only. A non-finite point in any metric of the
+dump makes such a step error at once, even if the step selects only finite metrics. So an ordinary case fails on a
+non-finite value that it did not expect. A sketch is not a point with a value of its own, so a non-finite summary does
+not make a step error.
+
+The Agent sends a non-finite value for some OTLP inputs, and ADP drops it at egress. A case can pin both behaviors if
+the steps on the intake of the Agent set `points`, and the steps on the intake of ADP don't. Then a non-finite value in
+a dump that a step of ADP reads fails that step. A step passes on the first dump that meets its criterion, so it does
+not see a value that ADP sends after that dump.
+
+`intake_has_metric` takes `points: finite`. The step then leaves out the non-finite points of the metrics that have
+the name of its criterion before it adds up the metric, and a non-finite point in another metric cannot fail it. It
+still fails when the finite points do not meet the criterion, and its message tells how many points it left out. A
+metric with only non-finite points does not exist for the step.
+
+`intake_from` takes `points` for metrics. With it, the step counts the points of one class of the selected metrics:
+
+- `finite`: the points whose value is a number.
+- `non_finite`: the points whose value is NaN or an infinity.
+- `nan`, `positive_infinity` or `negative_infinity`: the points with that one value.
+
+A selected sketch is an error and never a point of a class. Select a series by its full name, so that a sketch of the
+same metric stays out of the selection.
+
+A `count: 0` step that has a class needs an earlier step of the same class, or of a class that it holds, that expects
+points from a sender, at any intake. An absence of non-finite points then follows a delivery of non-finite points, and
+cannot pass because the fixture produced none. A delivery of `nan` points satisfies an absence of `non_finite` points,
+but a delivery of `non_finite` points does not satisfy an absence of `nan` points. An absence without `points` counts
+every point. A delivery of any class satisfies it.
+
+`compare` reads non-finite values too: NaN matches NaN, and an infinity matches the infinity of the same sign. Neither
+matches a finite value. A case that pins a non-finite value that the Agent sends and ADP drops differs by design, so it
+has no `compare` step. Each side is asserted against the numbers that the fixture produces instead. Only the steps on
+the Agent set `points`. The steps on ADP don't, except the absences of a series that also has finite points. For a
+series `app.overflow` that has a point that overflows to infinity and a finite point of 5e307, these steps pin the
+Agent's point of positive infinity, the finite point of the same series on both sides, and the absence of any non-finite
+point at ADP:
+
+```yaml
+- step: intake_from
+  on: intake-agent
+  telemetry: metrics
+  select: {name_prefix: "app.overflow"}
+  points: positive_infinity
+  sender: agent
+  path: /api/v2/series
+  count: 1
+  timeout: 2m
+- step: intake_has_metric
+  on: intake-agent
+  name: app.overflow
+  metric_type: count
+  value: 5.0e307
+  points: finite
+  timeout: 2m
+- step: intake_has_metric
+  on: intake-adp
+  name: app.overflow
+  metric_type: count
+  value: 5.0e307
+  timeout: 2m
+# In a later entry of the procedure:
+- step: intake_from
+  on: intake-adp
+  telemetry: metrics
+  select: {name_prefix: "app.overflow"}
+  points: non_finite
+  count: 0
+  settle: 15s
+  timeout: 2m
+```
+
+The absence has `points`, so a non-finite value of another metric does not fail it. To fail the case on a non-finite
+value under any name that ADP sends after the dumps of the earlier steps, repeat a step without `points` on ADP in an
+entry after the settle, such as the `intake_has_metric` above. It reads the whole dump again and errors on any
+non-finite value in it.
 
 ### Checking the reply to an HTTP request
 
@@ -603,7 +719,9 @@ A comparison case runs the Agent and ADP on the same load and compares what each
 - Wait for both sides to flush. A sender stays alive once it has sent everything, so the Agent and ADP can still
   resolve its identity. A `process_stable_for` on `load` for a little longer than an aggregation bucket gives them
   the time to flush.
-- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`.
+- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. A case
+  that pins a non-finite value that only the Agent sends has no `compare` step. See
+  [Checking metrics with a value that is not a number](#checking-metrics-with-a-value-that-is-not-a-number).
 
 The correctness cases have 8 or 12 minutes to run. A case with pods runs on kind: panoramic creates a missing
 cluster, with one node.

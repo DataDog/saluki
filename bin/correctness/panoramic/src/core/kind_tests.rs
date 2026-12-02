@@ -3,14 +3,19 @@
 //! by `KIND_CLUSTER_NAME`, or `saluki-correctness`, which must exist.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use airlock::container::Container;
 use futures::FutureExt as _;
-use k8s_openapi::api::core::v1::Namespace;
-use kube::api::Api;
+use k8s_openapi::api::authorization::v1::{ResourceAttributes, SubjectAccessReview, SubjectAccessReviewSpec};
+use k8s_openapi::api::core::v1::{Namespace, Pod};
+use k8s_openapi::api::rbac::v1::{ClusterRole, ClusterRoleBinding};
+use kube::api::{Api, PostParams};
+use kube::Client;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -24,29 +29,42 @@ use super::participant::{Enclosure, Os};
 use super::plan::plan;
 use super::pod::PodBackend;
 use super::record::CaseRecord;
-use super::registry::Registry;
-use super::result::{ErrorKind, PhaseTracker, ReclaimResult, TestOutcome};
+use super::result::{ErrorKind, PhaseTracker, ReclaimEntry, ReclaimResult, TestOutcome};
 use super::tasks::{CaseTasks, TASK_STOP_TIME};
 
 const BUDGET: Duration = Duration::from_secs(180);
+/// How long the checks before reclaim may take, so that a stalled request cannot keep the case from its cleanup.
+const CHECK_TIME: Duration = Duration::from_secs(30);
 
-#[tokio::test]
-#[ignore = "needs a kind cluster"]
-async fn a_pod_that_cannot_pull_its_image_leaves_no_namespace_or_node_directory() {
-    let config = r#"
-timeout: 3m
-subject_os: [linux]
-participants:
-  app:
-    subject: true
-    image: panoramic.invalid/no-such-image:0
-    command: [sleep, "600"]
-    realization: {enclosure: kubernetes-pod}
-procedure: []
-"#;
+/// What a case run left: its result, the ledger's reclaim entries, and the cluster.
+struct Ran {
+    result: super::result::TestResult,
+    entries: Vec<ReclaimEntry>,
+    client: Client,
+    node: Container,
+}
+
+impl Ran {
+    /// The name of the resource that the ledger reports with the label `prefix`.
+    fn resource(&self, prefix: &str) -> &str {
+        self.entries
+            .iter()
+            .find_map(|entry| entry.resource.strip_prefix(prefix))
+            .unwrap_or_else(|| panic!("the ledger should hold a {prefix}: {:?}", self.entries))
+    }
+}
+
+/// Runs the case `config` on the kind cluster, calls `before_reclaim` with the cluster's client and the labels of the
+/// resources the case made, and then reclaims them. A check that panics or runs out of time fails the test after
+/// reclaim.
+async fn run_case<F, Fut>(config: &str, before_reclaim: F) -> Ran
+where
+    F: FnOnce(Client, Vec<String>) -> Fut,
+    Fut: Future<Output = ()>,
+{
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(CASE_FILE), config).unwrap();
-    let registry = Registry::default();
+    let registry = crate::registry();
     let plan = case::load(dir.path(), &registry)
         .and_then(|case| plan(&case, Os::Linux, &registry, &BTreeMap::new()))
         .unwrap_or_else(|errors| panic!("the case should plan: {errors:?}"));
@@ -86,11 +104,29 @@ procedure: []
     };
     let outcome = AssertUnwindSafe(lifecycle::run(&plan, &run)).catch_unwind().await;
     tasks.stop_all(Instant::now() + TASK_STOP_TIME).await;
+    let checked = tokio::time::timeout(
+        CHECK_TIME,
+        AssertUnwindSafe(before_reclaim(client.clone(), ledger.labels())).catch_unwind(),
+    )
+    .await;
     let (entries, _) = ledger.reclaim(Instant::now() + RECLAIM_TIME).await;
     let result = outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    checked
+        .unwrap_or_else(|_| panic!("the checks before reclaim took more than {CHECK_TIME:?}"))
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    Ran {
+        result,
+        entries,
+        client,
+        node,
+    }
+}
 
-    assert_eq!(result.outcome, TestOutcome::Errored, "{result:?}");
-    let error = result
+/// Asserts that a pod that cannot pull its image failed the case with a setup error.
+fn assert_cannot_pull(ran: &Ran) {
+    assert_eq!(ran.result.outcome, TestOutcome::Errored, "{:?}", ran.result);
+    let error = ran
+        .result
         .error
         .as_ref()
         .expect("a pod that cannot start is a harness error");
@@ -101,28 +137,42 @@ procedure: []
         "{}",
         error.message
     );
+}
 
-    let results: Vec<ReclaimResult> = entries.iter().map(|entry| entry.result).collect();
+#[tokio::test]
+#[ignore = "needs a kind cluster"]
+async fn a_pod_that_cannot_pull_its_image_leaves_no_namespace_or_node_directory() {
+    let config = r#"
+timeout: 3m
+subject_os: [linux]
+participants:
+  app:
+    subject: true
+    image: panoramic.invalid/no-such-image:0
+    command: [sleep, "600"]
+    realization: {enclosure: kubernetes-pod}
+procedure: []
+"#;
+    let ran = run_case(config, |_, _| async {}).await;
+    assert_cannot_pull(&ran);
+
+    let results: Vec<ReclaimResult> = ran.entries.iter().map(|entry| entry.result).collect();
     assert_eq!(
         results,
         [ReclaimResult::Reclaimed, ReclaimResult::Reclaimed],
-        "{entries:?}"
+        "{:?}",
+        ran.entries
     );
-    let resource = |prefix: &str| {
-        entries
-            .iter()
-            .find_map(|entry| entry.resource.strip_prefix(prefix))
-            .unwrap_or_else(|| panic!("the ledger should hold a {prefix}: {entries:?}"))
-    };
-    let (namespace, directory) = (resource("namespace:"), resource("node_directory:"));
-    let namespaces: Api<Namespace> = Api::all(client);
+    let (namespace, directory) = (ran.resource("namespace:"), ran.resource("node_directory:"));
+    let namespaces: Api<Namespace> = Api::all(ran.client.clone());
     let found = namespaces.get(namespace).await;
     assert!(
         matches!(&found, Err(kube::Error::Api(status)) if status.code == 404),
         "{found:?}"
     );
     let deadline = Instant::now() + Duration::from_secs(10);
-    let probe = node
+    let probe = ran
+        .node
         .exec(
             vec!["test".to_string(), "-e".to_string(), directory.to_string()],
             None,
@@ -131,4 +181,120 @@ procedure: []
         .await
         .unwrap();
     assert_ne!(probe.exit_code, 0, "the node directory {directory} should be gone");
+}
+
+#[tokio::test]
+#[ignore = "needs a kind cluster"]
+async fn an_agent_pod_may_read_the_kubelet_and_the_cluster_metadata_until_reclaim() {
+    // An `agent` participant in a pod has the realization option `kubelet` unless the case turns it off.
+    let config = r#"
+timeout: 3m
+subject_os: [linux]
+participants:
+  agent:
+    type: agent
+    subject: true
+    image: panoramic.invalid/no-such-image:0
+    realization: {enclosure: kubernetes-pod}
+procedure: []
+"#;
+    let ran = run_case(config, |client, labels| async move {
+        let label = |prefix: &str| {
+            labels
+                .iter()
+                .find_map(|label| label.strip_prefix(prefix))
+                .unwrap_or_else(|| panic!("the ledger should hold a {prefix}: {labels:?}"))
+                .to_string()
+        };
+        let namespace = label("namespace:");
+        let pods: Api<Pod> = Api::namespaced(client.clone(), &namespace);
+        let spec = pods
+            .get("agent")
+            .await
+            .unwrap()
+            .spec
+            .expect("the pod should have a spec");
+        assert_eq!(spec.service_account_name.as_deref(), Some("kubelet"));
+        let env = spec.containers[0].env.clone().unwrap_or_default();
+        let var = |name: &str| {
+            env.iter()
+                .find(|var| var.name == name)
+                .unwrap_or_else(|| panic!("the container should have {name}: {env:?}"))
+        };
+        let host_field = var("DD_KUBERNETES_KUBELET_HOST")
+            .value_from
+            .as_ref()
+            .and_then(|source| source.field_ref.as_ref())
+            .map(|field| field.field_path.as_str());
+        assert_eq!(host_field, Some("status.hostIP"));
+        assert_eq!(var("DD_KUBELET_TLS_VERIFY").value.as_deref(), Some("false"));
+
+        let user = format!("system:serviceaccount:{}:kubelet", namespace);
+        for (verb, group, resource, subresource) in [
+            ("get", "", "nodes", "proxy"),
+            ("get", "", "nodes", "stats"),
+            ("get", "", "nodes", ""),
+            ("list", "", "endpoints", ""),
+            ("list", "discovery.k8s.io", "endpointslices", ""),
+        ] {
+            assert!(
+                may(&client, &user, verb, group, resource, subresource).await,
+                "{user} should be allowed to {verb} {group}/{resource}/{subresource}"
+            );
+        }
+        let roles: Api<ClusterRole> = Api::all(client);
+        let role = roles.get(&label("cluster_role:")).await.unwrap();
+        assert_eq!(
+            role.metadata.owner_references.unwrap_or_default()[0].name,
+            namespace,
+            "the namespace owns the ClusterRole"
+        );
+    })
+    .await;
+    assert_cannot_pull(&ran);
+
+    assert!(
+        ran.entries.iter().all(|entry| entry.result == ReclaimResult::Reclaimed),
+        "{:?}",
+        ran.entries
+    );
+    let name = ran.resource("cluster_role:");
+    let roles: Api<ClusterRole> = Api::all(ran.client.clone());
+    let bindings: Api<ClusterRoleBinding> = Api::all(ran.client.clone());
+    assert!(
+        roles.get_opt(name).await.unwrap().is_none(),
+        "the ClusterRole should be gone"
+    );
+    assert!(
+        bindings.get_opt(name).await.unwrap().is_none(),
+        "the ClusterRoleBinding should be gone"
+    );
+}
+
+/// Whether `user` may `verb` the `subresource` of `resource` in API group `group`, cluster-wide. An empty subresource
+/// names the resource itself. A review that the API server could not evaluate fails the test, so that it does not read
+/// as a denial.
+async fn may(client: &Client, user: &str, verb: &str, group: &str, resource: &str, subresource: &str) -> bool {
+    let review = SubjectAccessReview {
+        spec: SubjectAccessReviewSpec {
+            user: Some(user.to_string()),
+            resource_attributes: Some(ResourceAttributes {
+                verb: Some(verb.to_string()),
+                group: Some(group.to_string()),
+                resource: Some(resource.to_string()),
+                subresource: (!subresource.is_empty()).then(|| subresource.to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let reviews: Api<SubjectAccessReview> = Api::all(client.clone());
+    let review = reviews.create(&PostParams::default(), &review).await.unwrap();
+    let status = review.status.expect("the API server should answer the review");
+    assert!(
+        status.evaluation_error.as_deref().unwrap_or_default().is_empty(),
+        "the review of {user} on {group}/{resource}/{subresource} could not be evaluated: {status:?}"
+    );
+    status.allowed
 }

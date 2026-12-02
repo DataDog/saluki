@@ -102,9 +102,6 @@ allow-git = [
   # while the crate is consumed from GitHub directly.
   "https://github.com/DataDog/rustls-cng-crypto",
 
-  # Yet-to-be-published version of incremental Protocol Buffers encoding library.
-  "https://github.com/tobz/piecemeal.git",
-
   # Datadog-maintained trace obfuscation crate (`libdd-trace-obfuscation`), shared with Datadog's other trace
   # obfuscation implementations. The version we need is not on crates.io yet, so it is consumed from GitHub and pinned
   # to a specific revision in Cargo.toml.
