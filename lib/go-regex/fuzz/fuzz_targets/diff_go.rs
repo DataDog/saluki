@@ -187,7 +187,8 @@ fn is_documented_resource_limit(err: &Error) -> bool {
             | "AST node count exceeds limit"
             | "expression nesting depth exceeds limit"
             | "pattern nesting depth exceeds limit"
-    ) || msg.contains("maximum nest limit")
+    ) || msg.contains("exceed the maximum number of nested parentheses/brackets")
+        || msg.contains("exceeds maximum")
         || msg.contains("Compiled regex exceeds size limit")
 }
 
