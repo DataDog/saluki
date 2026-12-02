@@ -1,0 +1,137 @@
+description: >-
+  ADP handles OTLP metric edge cases, and goes on to deliver healthy metrics. The edge cases are a sum
+  whose name collides with a series derived from a histogram, malformed histograms, and a sum in the raw value mode.
+  Two ADPs each run an arm. The first receives a cumulative histogram next to a sum that is named like the minimum of
+  the histogram, which must each report their own differences. It then receives a histogram whose bucket counts and
+  bounds do not match, a histogram whose bounds are not sorted, and a gauge. ADP drops the first histogram and delivers
+  the other two. The case checks that a sketch arrives for the histogram with unsorted bounds, but not what the sketch
+  holds. The second arm reports the raw values of a cumulative monotonic sum. After these requests, a control
+  gauge goes to each arm. The control of each arm must reach its intake, and neither process may crash. The case
+  checks only ADP, against exact expected values, because the Agent does not handle these inputs: it rejects the raw
+  value mode, and it stops at a histogram whose bucket counts and bounds do not match.
+timeout: 5m
+subject_os: [linux]
+
+participants:
+  # The arm that reports the differences of cumulative sums, and sends a sketch for each histogram.
+  adp:
+    type: agent-adp
+    subject: true
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-metrics-edge-cases-adp"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP and the Agent read this. The endpoint is the harness's, not the default one. ADP handles OTLP metrics itself,
+      # because it proxies none of them to the Agent by default.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      datadog.yaml: {from: datadog-adp.yaml, template: true}
+    connect: {intake: intake-adp.api}
+  # The arm that reports the raw values of cumulative monotonic sums.
+  adp-raw:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-metrics-edge-cases-adp-raw"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP and the Agent read this. The endpoint is the harness's, not the default one. ADP handles OTLP metrics itself,
+      # because it proxies none of them to the Agent by default.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      datadog.yaml: {from: datadog-adp-raw.yaml, template: true}
+    connect: {intake: intake-adp-raw.api}
+  intake-adp: {type: datadog-intake}
+  intake-adp-raw: {type: datadog-intake}
+  # The sender waits idle. The procedure runs millstone in it once the receivers of both ADPs listen.
+  sender:
+    image: saluki-images/correctness-tools:latest
+    command: [sleep, infinity]
+    files:
+      /etc/millstone/collision-adp.yaml: {from: millstone-collision-adp.yaml, template: true}
+      /etc/millstone/malformed-adp.yaml: {from: millstone-malformed-adp.yaml, template: true}
+      /etc/millstone/control-adp.yaml: {from: millstone-control-adp.yaml, template: true}
+      /etc/millstone/raw-adp-raw.yaml: {from: millstone-raw-adp-raw.yaml, template: true}
+      /etc/millstone/control-adp-raw.yaml: {from: millstone-control-adp-raw.yaml, template: true}
+    connect: {adp: adp.otlp_http, raw: adp-raw.otlp_http}
+
+procedure:
+  # Each ADP listens, and its Agent leaves OTLP to ADP.
+  - parallel:
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 60s
+      - step: log_contains
+        on: adp-raw
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-raw.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp-raw
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 60s
+  # The control goes last on each arm, after the other requests of the arm.
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/collision-adp.yaml], timeout: 2m}
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/malformed-adp.yaml], timeout: 2m}
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/control-adp.yaml], timeout: 2m}
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/raw-adp-raw.yaml], timeout: 2m}
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/control-adp-raw.yaml], timeout: 2m}
+  # Each intake holds what the fixture produces, with exact counts from ADP.
+  - parallel:
+      # The histogram `collide` and the sum `collide.min` keep their previous values apart. The first point of each
+      # reports nothing, so the histogram reports the differences 1 and 1 of its counts and 2 and 3 of its sums, and the
+      # sum reports the differences 10 and 15.
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.collide.count"}, sender: adp, path: /api/v2/series, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.collide.sum"}, sender: adp, path: /api/v2/series, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.collide.min"}, sender: adp, path: /api/v2/series, count: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.collide.count, metric_type: count, value: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.collide.sum, metric_type: count, value: 5, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.collide.min, metric_type: count, value: 25, timeout: 2m}
+      # ADP warns about the histogram with bucket counts and bounds that do not match, and goes on. The histogram with
+      # unsorted bounds reaches the intake as a sketch with its count and sum, and the gauge next to the two histograms
+      # reaches it too. The total under the shared prefix rests on these deliveries, so a point of the dropped histogram,
+      # as a sketch, a count or a sum, would raise it. The count and the sum come from the data point, not from its
+      # buckets, so the case checks that the sketch arrives, not what it holds.
+      # TODO: check the bins of the sketch. `intake_has_metric` takes no `value` with `metric_type: sketch`.
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: "otlpprobe\\.medge\\.bad_lengths.* \\| Failed to validate histogram buckets, dropping data point\\."
+        regex: true
+        timeout: 60s
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.unsorted"}, sender: adp, count: 3, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.unsorted, metric_type: sketch, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.unsorted.count, metric_type: count, value: 3, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.unsorted.sum, metric_type: count, value: 4, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.malformed_sibling"}, sender: adp, path: /api/v2/series, count: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.malformed_sibling, metric_type: gauge, value: 1, timeout: 2m}
+      # Every point that the arm delivers is under one prefix, so the exact total catches a leak of `bad_lengths`. It is 8
+      # for `collide` and `collide.min`: 2 sketches, 2 counts and 2 sums of the histogram, and 2 differences of the sum.
+      # Then 3 for `unsorted`, 1 for `malformed_sibling`, and 1 for the control.
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge."}, sender: adp, count: 13, timeout: 2m}
+      # The raw values of the sum are three gauge points, and the latest is 6.
+      - {step: intake_from, on: intake-adp-raw, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.raw"}, sender: adp, path: /api/v2/series, count: 3, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp-raw, name: otlpprobe.medge.raw, metric_type: gauge, value: 6, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.control"}, sender: adp, path: /api/v2/series, count: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.control, metric_type: gauge, value: 1, timeout: 2m}
+      - {step: intake_from, on: intake-adp-raw, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.control"}, sender: adp, path: /api/v2/series, count: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp-raw, name: otlpprobe.medge.control, metric_type: gauge, value: 1, timeout: 2m}
+  # Neither ADP crashes, and neither intake fails to decode a payload, which tells that failure apart from a drop of ADP.
+  - parallel:
+      - {step: process_stable_for, on: adp, duration: 10s}
+      - {step: process_stable_for, on: adp-raw, duration: 10s}
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-raw, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: intake-adp, pattern: "Failed to (parse|merge)", regex: true, during: 10s}
+      - {step: log_not_contains, on: intake-adp-raw, pattern: "Failed to (parse|merge)", regex: true, during: 10s}

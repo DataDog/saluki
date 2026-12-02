@@ -63,10 +63,10 @@ pub(crate) trait Step: fmt::Debug + Send + Sync {
 
     fn budget(&self) -> Duration;
 
-    /// What the step shows when it passes, as a clause such as `spans of service 'x' reach an intake`. A step of a later
-    /// procedure entry can presume it, see [`Step::presumes`]. `None` if no other step builds on this one.
-    fn establishes(&self) -> Option<String> {
-        None
+    /// What the step shows when it passes, as clauses such as `spans of service 'x' reach an intake`. A step of a later
+    /// procedure entry can presume any of them, see [`Step::presumes`]. Empty if no other step builds on this one.
+    fn establishes(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// What the step takes for granted, as a clause that a step of an earlier procedure entry establishes, see
