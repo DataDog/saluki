@@ -2775,28 +2775,25 @@ mod tests {
     #[test]
     fn offline_reporter_reads_the_agent_keys() {
         let (config, errors) = translate_explicit(json!({
-            "telemetry": { "offlinereporter": { "enabled": true, "heartbeat_interval": "2m30s" } },
+            "telemetry": { "offlinereporter": { "enabled": true } },
         }));
         assert!(errors.is_none());
+        assert!(config.domains.dogstatsd.telemetry.offline_reporter.enabled);
 
-        let reporter = &config.domains.dogstatsd.telemetry.offline_reporter;
-        assert!(reporter.enabled);
-        assert_eq!(reporter.heartbeat_interval, Duration::from_secs(150));
-    }
-
-    #[test]
-    fn offline_reporter_interval_reads_bare_nanoseconds_and_treats_invalid_values_as_zero() {
-        let interval = |value: Value| {
+        // The interval is read like the Agent's `GetDuration`: bare nanoseconds work, and an invalid value is zero.
+        for (value, expected) in [
+            ("2m30s", Duration::from_secs(150)),
+            ("1000000000", Duration::from_secs(1)),
+            ("not a duration", Duration::ZERO),
+            ("-5s", Duration::ZERO),
+        ] {
             let (config, errors) = translate_explicit(json!({
                 "telemetry": { "offlinereporter": { "heartbeat_interval": value } },
             }));
             assert!(errors.is_none());
-            config.domains.dogstatsd.telemetry.offline_reporter.heartbeat_interval
-        };
-
-        assert_eq!(interval(json!("1000000000")), Duration::from_secs(1));
-        assert_eq!(interval(json!("not a duration")), Duration::ZERO);
-        assert_eq!(interval(json!("-5s")), Duration::ZERO);
+            let interval = config.domains.dogstatsd.telemetry.offline_reporter.heartbeat_interval;
+            assert_eq!(interval, expected, "{value}");
+        }
     }
 
     #[test]
