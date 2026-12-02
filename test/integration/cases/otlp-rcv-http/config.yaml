@@ -215,12 +215,12 @@ procedure:
       gap: gap/otlp-http-content-type
       issue: 3480
       reason: >-
-        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 500. The
+        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400. The
         Agent decodes the JSON.
       expect:
-        status: 500
+        status: 400
         headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: Internal processing error}
+        body: {text: Invalid request}
     timeout: 10s
   - step: http_request
     on: agent
