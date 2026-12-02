@@ -1317,7 +1317,7 @@ The following settings are specific to ADP and have no equivalent in the core ag
 | `otlp_cached_tagsets_limit`                                     | Max cached OTLP tagsets                                    |                       |
 | `otlp_config.receiver.protocols.http.transport`                 | OTLP HTTP receiver transport                               |                       |
 | `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind` | Enable OTLP top-level-by-span-kind                         |                       |
-| `otlp_config.traces.ignore_missing_datadog_fields`              | Ignore missing Datadog fields in OTLP                      |                       |
+| `otlp_config.traces.ignore_missing_datadog_fields`              | Deprecated; has no effect                                  |                       |
 | `otlp_config.traces.string_interner_size`                       | OTLP trace string interner capacity                        |                       |
 | `otlp_string_interner_size`                                     | OTLP context interner capacity                             |                       |
 | `serializer_max_metrics_per_payload`                            | Max metrics per payload                                    |                       |

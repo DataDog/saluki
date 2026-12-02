@@ -410,7 +410,7 @@ pub struct OtlpConfigTraces {
     /// Compute top-level spans by span kind
     /// (`otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`).
     pub enable_otlp_compute_top_level_by_span_kind: Option<bool>,
-    /// Ignore missing Datadog fields on OTLP spans (`otlp_config.traces.ignore_missing_datadog_fields`).
+    /// Deprecated, no effect (`otlp_config.traces.ignore_missing_datadog_fields`).
     pub ignore_missing_datadog_fields: Option<bool>,
 }
 

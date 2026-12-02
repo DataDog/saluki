@@ -189,7 +189,7 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
     },
     SalukiKey {
         yaml_path: "otlp_config.traces.ignore_missing_datadog_fields",
-        description: "Ignore missing Datadog fields in OTLP",
+        description: "Deprecated; has no effect",
         default: "",
         documentation: None,
     },

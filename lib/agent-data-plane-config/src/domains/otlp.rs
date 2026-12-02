@@ -561,8 +561,8 @@ pub struct Traces {
     /// config schema)
     pub enable_compute_top_level_by_span_kind: bool,
 
-    /// Whether spans missing intake-required fields are ingested rather than rejected. (not in
-    /// Datadog Agent config schema)
+    /// Deprecated: this setting has no effect. Spans always fall back to the standard OpenTelemetry
+    /// semantic conventions.
     pub ignore_missing_datadog_fields: bool,
 
     /// Whether entity and global tags from the workload metadata store are enriched onto OTLP traces.
