@@ -173,6 +173,22 @@ fn main() -> ExitCode {
             metrics::nonfinite::control_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-zerobins/millstone-paired-adp.yaml",
+            metrics::zerobins::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-zerobins/millstone-paired-agent.yaml",
+            metrics::zerobins::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-zerobins/millstone-control-adp.yaml",
+            metrics::zerobins::control_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-zerobins/millstone-control-agent.yaml",
+            metrics::zerobins::control_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-resource-attributes/millstone.yaml",
             metrics::resource_attributes_fixture,
         ),

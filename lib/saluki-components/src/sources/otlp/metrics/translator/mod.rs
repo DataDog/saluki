@@ -1215,9 +1215,22 @@ mod tests {
     use saluki_core::components::ComponentContext;
     use saluki_metrics::test::TestRecorder;
 
-    fn test_translator_metrics(recorder: &TestRecorder) -> OtlpMetricsTranslatorMetrics {
+    pub(super) fn test_translator_metrics(recorder: &TestRecorder) -> OtlpMetricsTranslatorMetrics {
         let _ = recorder; // recorder is already set as the default local recorder by the caller
         OtlpMetricsTranslatorMetrics::from_component_context(&ComponentContext::test_source("otlp_test"))
+    }
+
+    /// The number of points that the translator of `test_translator_metrics` dropped with the reason
+    /// `histogram_conversion`.
+    pub(super) fn histogram_conversion_drops(recorder: &TestRecorder) -> u64 {
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("reason", "histogram_conversion"),
+        ];
+        recorder
+            .counter(("component_events_dropped_total", tags))
+            .unwrap_or_default()
     }
 
     /// Default tags attached to every metric registered via `ComponentContext::test_source("otlp_test")`.
@@ -1352,6 +1365,64 @@ mod tests {
             ("reason", "histogram_conversion"),
         ];
         assert_eq!(recorder.counter(("component_events_dropped_total", tags)), Some(1));
+    }
+
+    #[test]
+    fn translate_metrics_counts_a_dropped_distribution_of_a_point_with_count_zero_and_populated_buckets() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+        let translator_metrics = test_translator_metrics(&recorder);
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests_with_translator_metrics(translator_metrics);
+        translator.config.hist_mode = HistogramMode::Distributions;
+
+        let explicit = OtlpMetric {
+            name: "contradictory.histogram".to_string(),
+            data: Some(OtlpMetricData::Histogram(
+                otlp_protos::opentelemetry::proto::metrics::v1::Histogram {
+                    aggregation_temporality: AggregationTemporality::Delta as i32,
+                    data_points: vec![OtlpHistogramDataPoint {
+                        count: 0,
+                        sum: Some(12.5),
+                        bucket_counts: vec![0, 10, 0],
+                        explicit_bounds: vec![10.0, 100.0],
+                        time_unix_nano: nanos_from_seconds(1),
+                        ..Default::default()
+                    }],
+                },
+            )),
+            ..Default::default()
+        };
+        let exponential = OtlpMetric {
+            name: "contradictory.exponential".to_string(),
+            data: Some(OtlpMetricData::ExponentialHistogram(
+                otlp_protos::opentelemetry::proto::metrics::v1::ExponentialHistogram {
+                    aggregation_temporality: AggregationTemporality::Delta as i32,
+                    data_points: vec![
+                        otlp_protos::opentelemetry::proto::metrics::v1::ExponentialHistogramDataPoint {
+                            count: 0,
+                            sum: Some(3.0),
+                            positive: Some(
+                                otlp_protos::opentelemetry::proto::metrics::v1::exponential_histogram_data_point::Buckets {
+                                    offset: 0,
+                                    bucket_counts: vec![2],
+                                },
+                            ),
+                            time_unix_nano: nanos_from_seconds(1),
+                            ..Default::default()
+                        },
+                    ],
+                },
+            )),
+            ..Default::default()
+        };
+
+        for metric in [explicit, exponential] {
+            let _ = translator.translate_metrics(resource_metrics_with_metric(metric), &metrics);
+        }
+
+        assert_eq!(histogram_conversion_drops(&recorder), 2);
     }
 
     #[test]
