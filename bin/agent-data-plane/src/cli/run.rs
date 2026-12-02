@@ -1289,40 +1289,27 @@ mod tests {
     const CONTEXT_DUMP_FILENAME: &str = "dogstatsd_contexts.json.zstd";
     const CONTEXT_DUMP_ROUTE: &str = crate::dogstatsd_contexts::CONTEXT_DUMP_ROUTE;
 
-    fn offline_reporter_config(enabled: bool, interval: Duration, run_path: Option<&str>) -> SalukiConfiguration {
-        let mut config = SalukiConfiguration::default();
-        let reporter = &mut config.domains.dogstatsd.telemetry.offline_reporter;
-        reporter.enabled = enabled;
-        reporter.heartbeat_interval = interval;
-        config.shared.run_path = run_path.map(PathBuf::from);
-        config
-    }
-
     #[test]
-    fn offline_reporter_runs_when_enabled_with_an_interval_and_a_run_path() {
-        let config = offline_reporter_config(true, Duration::from_secs(5), Some("/opt/datadog-agent/run"));
-        assert_eq!(
-            offline_reporter_settings(&config),
-            Some((Path::new("/opt/datadog-agent/run"), Duration::from_secs(5)))
-        );
-    }
+    fn offline_reporter_runs_only_when_enabled_with_an_interval_and_a_run_path() {
+        let run_path = Some("/opt/datadog-agent/run");
+        let five = Duration::from_secs(5);
+        let cases = [
+            (true, five, run_path, Some((Path::new("/opt/datadog-agent/run"), five))),
+            (false, five, run_path, None),
+            (true, Duration::ZERO, run_path, None),
+            (true, five, None, None),
+        ];
 
-    #[test]
-    fn offline_reporter_does_not_run_when_disabled() {
-        let config = offline_reporter_config(false, Duration::from_secs(5), Some("/opt/datadog-agent/run"));
-        assert_eq!(offline_reporter_settings(&config), None);
-    }
+        for (enabled, interval, run_path, expected) in cases {
+            let mut config = SalukiConfiguration::default();
+            let reporter = &mut config.domains.dogstatsd.telemetry.offline_reporter;
+            reporter.enabled = enabled;
+            reporter.heartbeat_interval = interval;
+            config.shared.run_path = run_path.map(PathBuf::from);
 
-    #[test]
-    fn offline_reporter_does_not_run_with_a_zero_interval() {
-        let config = offline_reporter_config(true, Duration::ZERO, Some("/opt/datadog-agent/run"));
-        assert_eq!(offline_reporter_settings(&config), None);
-    }
-
-    #[test]
-    fn offline_reporter_does_not_run_without_a_run_path() {
-        let config = offline_reporter_config(true, Duration::from_secs(5), None);
-        assert_eq!(offline_reporter_settings(&config), None);
+            let case = format!("enabled {enabled}, interval {interval:?}, run_path {run_path:?}");
+            assert_eq!(offline_reporter_settings(&config), expected, "{case}");
+        }
     }
 
     #[test]

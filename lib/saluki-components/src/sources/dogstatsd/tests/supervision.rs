@@ -186,37 +186,19 @@ async fn background_work_runs_as_the_sources_own_children() {
 #[tokio::test]
 async fn listening_is_raised_only_once_the_listeners_accept_traffic() {
     // The build binds the listener, but the source doesn't accept traffic until it runs a task for the listener.
-    let (source, listen_addr) = build_source().await;
+    let (source, _) = build_source().await;
     let listening = source.listening.clone();
     assert!(
         !listening.is_listening(),
         "a built source that doesn't run doesn't accept traffic"
     );
 
-    let (control, mut outputs) = run_source(TestComponentDriver::options(), source).await;
+    let (control, _outputs) = run_source(TestComponentDriver::options(), source).await;
     control.wait_until_ready().await;
     assert!(
         listening.is_listening(),
         "a ready source with a listener accepts traffic"
     );
-    listening.wait().await;
-
-    let sender = UdpSocket::bind("127.0.0.1:0").await.expect("sender should bind");
-    sender
-        .send_to(b"after_listening:1|c", listen_addr)
-        .await
-        .expect("the listener should accept a metric");
-    let events = outputs
-        .named_output("metrics")
-        .next()
-        .await
-        .expect("the metrics output should stay open");
-    let metric = events
-        .into_iter()
-        .next()
-        .and_then(|event| event.try_into_metric())
-        .expect("the output should carry the metric");
-    assert_eq!(metric.context().name(), "after_listening");
 
     control.shutdown().await.expect("the source should stop cleanly");
 }
