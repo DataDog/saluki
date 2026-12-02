@@ -537,6 +537,39 @@ experiments:
             bytes_per_second: "500 MiB"
 
   # ============================================================================
+  # DogStatsD: V2 metrics encoding (CPU, memory, throughput)
+  # ============================================================================
+
+  # Every other experiment sends series to V3, so this is the one that measures the V2 series
+  # encoder. Sketches already use V2 everywhere, because no experiment sets V3 sketch endpoints.
+  # The aggregator flushes each context once per interval, so the context count sets the encoding
+  # load, not the ingest rate. This uses the ultraheavy context count to keep the encoder busy.
+  - name: dsd_uds_100mb_250k_contexts_v2
+    extends: dsd_base
+    optimization_goals:
+      - cpu
+      - memory
+      - ingress_throughput
+
+    target:
+      environment:
+        DD_USE_V3_API_SERIES_ENDPOINTS: '{"http://127.0.0.1:9091":"false"}'
+        DD_DOGSTATSD_STRING_INTERNER_SIZE_BYTES: "64MiB"
+        DD_AGGREGATE_CONTEXT_LIMIT: "250100"
+
+    lading:
+      generator:
+        - unix_datagram:
+            variant:
+              dogstatsd:
+                contexts:
+                  inclusive:
+                    min: 249000
+                    max: 251000
+            bytes_per_second: "100 MiB"
+            maximum_prebuild_cache_size_bytes: "768 Mb"
+
+  # ============================================================================
   # DogStatsD: packet forwarding (CPU, memory, throughput)
   # ============================================================================
 
