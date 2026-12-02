@@ -13,7 +13,10 @@ use saluki_core::data_model::{
 };
 
 use crate::{
-    workload::{origin::ResolvedOrigin, EntityId},
+    workload::{
+        origin::{LocalData, ResolvedOrigin},
+        EntityId,
+    },
     WorkloadProvider,
 };
 
@@ -127,7 +130,7 @@ impl WorkloadProvider for TestWorkloadProvider {
         Some(ResolvedOrigin::from_parts(
             origin.cardinality(),
             origin.process_id().map(EntityId::ContainerPid),
-            origin.local_data().and_then(EntityId::from_local_data),
+            LocalData::from_raw(origin.local_data()),
             origin.pod_uid().and_then(EntityId::from_pod_uid),
             None,
         ))
