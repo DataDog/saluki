@@ -80,10 +80,7 @@ mod tests {
         metric::Data as OtlpMetricData, number_data_point::Value as OtlpNumberDataPointValue, AggregationTemporality,
         Metric as OtlpMetric, NumberDataPoint as OtlpNumberDataPoint,
     };
-    use saluki_core::data_model::{
-        event::metric::MetricValues,
-        tags::{SharedTagSet, Tag},
-    };
+    use saluki_core::data_model::{event::metric::MetricValues, tags::SharedTagSet};
 
     use super::super::tests::{nanos_from_seconds, string_attribute};
     use super::super::OtlpMetricsTranslator;
@@ -129,7 +126,7 @@ mod tests {
         );
         assert_eq!(
             metric.context().tags().get_single_tag(METRIC_TYPE_ATTRIBUTE_KEY),
-            Some(&Tag::from("datadog.metric.as_type:RaTe"))
+            Some("datadog.metric.as_type:RaTe")
         );
     }
 

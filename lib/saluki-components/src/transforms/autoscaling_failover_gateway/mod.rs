@@ -78,7 +78,7 @@ impl AutoscalingFailoverGateway {
             return false;
         }
 
-        allowlist.contains(metric.context().name().as_ref())
+        allowlist.contains(metric.context().name())
     }
 
     async fn process_event_batch(

@@ -147,9 +147,9 @@ impl Filter {
         match self {
             Self::DropAll => false,
             Self::All => true,
-            Self::MrfAllowlist(names) => names.contains(metric.context().name().as_ref()),
+            Self::MrfAllowlist(names) => names.contains(metric.context().name()),
             Self::Allowlist { names, prefixes } => {
-                let name = metric.context().name().as_ref();
+                let name = metric.context().name();
                 if is_normalized(name) {
                     return Self::matches_allowlist(name.as_bytes(), names, prefixes);
                 }
@@ -634,7 +634,7 @@ mod tests {
             ] {
                 let metric = make_metric(name);
                 assert_eq!(filter.should_forward(&metric), expected, "{name}");
-                assert_eq!(metric.context().name().as_ref(), name);
+                assert_eq!(metric.context().name(), name);
             }
         }
     }
