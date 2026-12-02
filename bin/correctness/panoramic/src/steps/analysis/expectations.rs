@@ -239,9 +239,9 @@ impl TracesExpectations {
 /// The service, the name and the resource select the spans of a side, and the other fields say what every selected
 /// span must hold: the `meta` tags and the `metrics` of the span, the `priority`, the `dropped_trace` mark and the
 /// `chunk_tags` of the trace chunk that holds it, and the `env` of the Agent payload that holds it. A side meets the
-/// entry when it selects at least one span and every
-/// selected span meets every one of them, so a second span that leaks what the first one scrubbed fails it. A failure
-/// names the fields that a selected span holds wrong, so a field that a side should have scrubbed shows its value.
+/// entry when it selects at least one span and every selected span meets every one of them, so a second span that
+/// leaks what the first one scrubbed fails it. A failure names the fields that a selected span holds wrong, so a field
+/// that a side should have scrubbed shows its value.
 ///
 /// An entry applies to both sides, unless it sets `side`. A side-specific entry holds one side to a value that the
 /// other side does not yet produce, while a known difference covers the gap between them. When the other side meets the
@@ -505,8 +505,8 @@ impl ExpectedSpan {
     /// Says what the spans that the expectation selects hold, to show how close a side came.
     ///
     /// If a span has the service, the name and the resource, it says which `meta` tags, metrics and chunk fields are
-    /// wrong, for each such span that holds one wrong. Otherwise it lists the fields that the expectation sets: the names, the
-    /// resources, or both as `name/resource` pairs.
+    /// wrong, for each such span that holds one wrong. Otherwise it lists the fields that the expectation sets: the
+    /// names, the resources, or both as `name/resource` pairs.
     fn describe_held(&self, spans: &HashMap<u64, Span>) -> String {
         let selected = spans.iter().filter(|(_, span)| self.selects(span)).collect::<Vec<_>>();
         if !self.checks_selected_spans() || selected.is_empty() {
