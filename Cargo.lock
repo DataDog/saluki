@@ -34,7 +34,6 @@ dependencies = [
  "datadog-agent-config",
  "datadog-agent-config-docs",
  "datadog-agent-runtime",
- "datadog-agent-tag-normalization",
  "datadog-protos",
  "derive-where",
  "futures",
@@ -61,9 +60,9 @@ dependencies = [
  "saluki-metadata",
  "saluki-metrics",
  "saluki-tls",
+ "saluki-transform-kernels",
  "serde",
  "serde_json",
- "simdutf8",
  "stringtheory",
  "tempfile",
  "tikv-jemallocator",
@@ -5950,6 +5949,7 @@ dependencies = [
  "saluki-metadata",
  "saluki-metrics",
  "saluki-tls",
+ "saluki-transform-kernels",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6181,6 +6181,26 @@ dependencies = [
  "saluki-error",
  "saluki-tls",
  "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "saluki-transform-kernels"
+version = "0.1.0"
+dependencies = [
+ "datadog-agent-tag-normalization",
+ "ddsketch",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.2",
+ "regex",
+ "saluki-antithesis",
+ "saluki-common",
+ "saluki-core",
+ "saluki-error",
+ "serde",
+ "simdutf8",
+ "smallvec",
+ "stringtheory",
  "tracing",
 ]
 
