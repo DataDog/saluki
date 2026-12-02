@@ -205,22 +205,10 @@ procedure:
               reason: The Agent sends a string HTTP status code in `meta` next to the number. ADP sends the number only.
             - gap: gap/otlp-status-tags
               issue: 3444
-              paths: [span.meta.http.status_code]
-              kinds: [extra]
-              when: {service: [probe-conv], resource: [GET /conv/status/invalid_string]}
-              reason: ADP keeps a status code that is not a number in `meta`. The Agent drops it.
-            - gap: gap/otlp-status-tags
-              issue: 3444
               paths: [span.meta.error.msg]
               kinds: [extra]
               when: {service: [probe-conv], resource: [otlpprobe.conv.error.http_status]}
-              reason: ADP derives the error message of an error with no message from a numeric HTTP status code too. The Agent reads the code from `meta` only, and a number goes to `metrics`.
-            - gap: gap/otlp-status-tags
-              issue: 3444
-              paths: [span.meta.error.msg, span.meta.error.stack, span.meta.error.type]
-              kinds: [extra]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.error.exception_event]}
-              reason: ADP derives the error tags of an error with no message from its `exception` event. The Agent does not.
+              reason: ADP derives the error message of an error with no message from a numeric HTTP status code too. This is intentional. The baseline reads the code from `meta` only, and a number goes to `metrics`.
             # Sampling tags of the root span.
             - gap: gap/otlp-sampling-span-tags
               issue: 3419
