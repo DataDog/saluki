@@ -47,7 +47,7 @@ fn decode(bytes: &[u8]) -> DecodedV1 {
 
 #[test]
 fn fixture_cases_decode_as_the_reference_decodes_them() {
-    check_fixture(FIXTURE_CASES, |_, body| decode_v05_payload(body), false);
+    check_fixture(FIXTURE_CASES, |_, body| decode_v05_payload(body), &[], false);
 }
 
 const REFERENCE_DICTIONARY: &[&str] = &[
