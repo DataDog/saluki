@@ -35,9 +35,9 @@ participants:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
 procedure:
-  # The case sets the DogStatsD filters of `datadog.yaml`, which must leave the `otlphost.filter.*` gauges as they are.
-  # ADP reads both filters, so the tags of the gauges below show that OTLP metrics bypass them, and not that a filter is
-  # missing.
+  # The case sets the DogStatsD filters of `datadog.yaml`, which must leave the `otlphost.filter.*` metrics as they are.
+  # ADP reads both filters, so the series below show that OTLP metrics bypass them, and not that a filter is missing. A
+  # tag filter changes only counts and sketches, so the tagged probe is a delta sum, which is a count.
   - step: config_key_equals
     on: adp
     view: runtime
@@ -63,7 +63,7 @@ procedure:
         comparison: intake-adp
         baseline: intake-agent
         # The fixture has four hosts of `otlphost.metric`, 18 `otlpsource.*` gauges, 17 `otlphost.chain.*` gauges, and
-        # 2 `otlphost.filter.*` gauges. Each criterion below holds on both sides.
+        # 2 `otlphost.filter.*` metrics. Each criterion below holds on both sides.
         metrics:
           min_series: 41
           series:
@@ -119,9 +119,10 @@ procedure:
                 - instrumentation_scope:n/a
                 - instrumentation_scope_version:n/a
                 - service:fixture-app
-            # DogStatsD filters do not apply to OTLP metrics, so both gauges keep both tags. See `datadog.yaml`.
+            # DogStatsD filters do not apply to OTLP metrics, so both metrics keep both tags. See `datadog.yaml`. The
+            # case sends the fixture many times, so it sets no value for the count and `compare` checks its total.
             - {name: otlphost.filter.named, metric_type: gauge, value: 1, tags: ["drop_me:x", "keep_me:y"]}
-            - {name: otlphost.filter.tagged, metric_type: gauge, value: 1, tags: ["drop_me:x", "keep_me:y"]}
+            - {name: otlphost.filter.tagged, metric_type: count, tags: ["drop_me:x", "keep_me:y"]}
       - step: intake_from
         on: intake-adp
         telemetry: metrics

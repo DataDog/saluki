@@ -10,14 +10,17 @@
 //!   precedence. The value of a gauge identifies its resource.
 //! - `otlpsource.<case>`: one gauge for each serverless source and each type of a literal `host`. See `source_cases`.
 //! - `otlphost.chain.<rung>`: one gauge for each rule of the host order. See `chain_cases`.
-//! - `otlphost.filter.named` and `otlphost.filter.tagged`: two gauges that the case's DogStatsD filter settings name.
-//!   See `filter_probes`.
+//! - `otlphost.filter.named` and `otlphost.filter.tagged`: a gauge and a delta sum that the case's DogStatsD filter
+//!   settings name. See `filter_probes`.
 
-use otlp_protos::opentelemetry::proto::{common::v1::KeyValue, metrics::v1::ResourceMetrics};
+use otlp_protos::opentelemetry::proto::{
+    common::v1::KeyValue,
+    metrics::v1::{AggregationTemporality, ResourceMetrics},
+};
 
 use super::{
-    aws_lambda_attributes, gauge, host_gauge, host_name, point, request, resource, resource_metrics, unit_gauge,
-    ONE_SECOND_NANOS,
+    aws_lambda_attributes, gauge, host_gauge, host_name, monotonic_sum, point, point_time, request, resource,
+    resource_metrics, unit_gauge, ONE_SECOND_NANOS,
 };
 use crate::common::{boolean, double, int, kv, string};
 
@@ -292,28 +295,34 @@ fn chain_cases() -> Vec<(&'static str, Vec<KeyValue>)> {
     ]
 }
 
-/// The gauges `otlphost.filter.named` and `otlphost.filter.tagged`, each with the point attributes `drop_me` and
+/// The metrics `otlphost.filter.named` and `otlphost.filter.tagged`, each with the point attributes `drop_me` and
 /// `keep_me`. The case configures a DogStatsD metric filter for the first name, and a tag filter that removes `drop_me`
 /// from the second. A receiver of OTLP metrics applies neither filter.
+///
+/// The first is a gauge, because a metric filter removes a metric of any type. The second is a delta sum, which a
+/// receiver reports as a count. A tag filter changes only counts and sketches, so a gauge would keep its tag even if
+/// the filter did apply.
 fn filter_probes() -> ResourceMetrics {
-    let gauges = ["otlphost.filter.named", "otlphost.filter.tagged"]
-        .map(|name| {
-            gauge(
-                name,
-                vec![point(
-                    ONE_SECOND_NANOS,
-                    1.0,
-                    strings(&[("drop_me", "x"), ("keep_me", "y")]),
-                )],
-            )
-        })
-        .to_vec();
-    resource_metrics(None, None, gauges)
+    let attributes = || strings(&[("drop_me", "x"), ("keep_me", "y")]);
+    let metrics = vec![
+        gauge(
+            "otlphost.filter.named",
+            vec![point(ONE_SECOND_NANOS, 1.0, attributes())],
+        ),
+        monotonic_sum(
+            "otlphost.filter.tagged",
+            AggregationTemporality::Delta,
+            vec![point(point_time(1), 1.0, attributes())],
+        ),
+    ];
+    resource_metrics(None, None, metrics)
 }
 
 #[cfg(test)]
 mod tests {
-    use otlp_protos::opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest;
+    use otlp_protos::opentelemetry::proto::{
+        collector::metrics::v1::ExportMetricsServiceRequest, metrics::v1::metric::Data,
+    };
     use prost::Message as _;
 
     use super::*;
@@ -343,12 +352,34 @@ mod tests {
     #[test]
     fn the_fixture_has_the_series_that_the_case_counts() {
         // The `otlp-metrics-host` case expects `min_series` to be the 4 hosts of `otlphost.metric` and every other
-        // gauge.
+        // probe.
         let names = names(host_fixture());
         let count = |prefix: &str| names.iter().filter(|name| name.starts_with(prefix)).count();
 
         assert_eq!(count("otlpsource."), 18);
         assert_eq!(count("otlphost.chain."), 17);
         assert_eq!(count("otlphost.filter."), 2);
+    }
+
+    #[test]
+    fn the_tag_filter_probe_is_a_delta_sum_that_a_tag_filter_changes() {
+        // A tag filter changes only counts and sketches, so a gauge could not show that a filter applies.
+        let request = ExportMetricsServiceRequest::decode(host_fixture().as_slice()).unwrap();
+        let metrics = request
+            .resource_metrics
+            .into_iter()
+            .flat_map(|resource| resource.scope_metrics)
+            .flat_map(|scope| scope.metrics)
+            .collect::<Vec<_>>();
+        let probe = |name: &str| metrics.iter().find(|metric| metric.name == name).unwrap();
+
+        match probe("otlphost.filter.tagged").data.as_ref().unwrap() {
+            Data::Sum(sum) => assert_eq!(sum.aggregation_temporality, AggregationTemporality::Delta as i32),
+            other => panic!("the tag filter probe must be a sum, not {other:?}"),
+        }
+        assert!(matches!(
+            probe("otlphost.filter.named").data.as_ref().unwrap(),
+            Data::Gauge(_)
+        ));
     }
 }
