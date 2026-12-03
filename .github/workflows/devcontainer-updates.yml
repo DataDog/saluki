@@ -7,12 +7,17 @@ name: Devcontainer update pull requests
 on:
   pull_request_target:
     branches: [main]
-    types: [opened, reopened, edited, synchronize]
+    # `labeled` and `unlabeled` undo hand-made changes to the gate labels. `closed` lets an older bump pull request take
+    # over when a newer one closes.
+    types: [opened, reopened, edited, synchronize, labeled, unlabeled, closed]
 
 permissions: {}
 
 jobs:
   reconcile:
+    if: >-
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled')
+      || startsWith(github.event.label.name, 'devcontainer/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

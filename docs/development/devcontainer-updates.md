@@ -101,4 +101,8 @@ lines, so only the newest one can merge:
    branches.
 
 The workflow doesn't close an older pull request before the newest one has its image, because sometimes the newest
-one never gets an image. To keep an older pull request, close the newer one.
+one never gets an image. To keep an older pull request, close the newer one. The workflow then removes
+`devcontainer/superseded` from the newest bump pull request that's still open, and gates it again.
+
+The workflow only counts image pull requests that the campaigner opened. An image pull request from anyone else
+doesn't satisfy the gate.

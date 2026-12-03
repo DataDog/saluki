@@ -178,11 +178,13 @@ def newest_first(pr):
 
 
 def image_pulls(gh, pr):
-    """Return the image pull requests, in any state, whose base is the branch of `pr`."""
+    """Return the campaigner's image pull requests, in any state, whose base is the branch of `pr`."""
     return [
         candidate
         for candidate in gh.pulls(base=pr["head"]["ref"], state="all")
-        if candidate["head"]["ref"].startswith(IMAGE_BRANCH_PREFIX) and head_repository(candidate) == gh.repository
+        if (candidate.get("user") or {}).get("login") == CAMPAIGNER_LOGIN
+        and candidate["head"]["ref"].startswith(IMAGE_BRANCH_PREFIX)
+        and head_repository(candidate) == gh.repository
     ]
 
 
@@ -252,12 +254,8 @@ def close_superseded(gh, older, newest):
 
 def supersede(gh, pr, base_branch):
     """Gate and supersede the open bump pull requests for the feature of `pr`."""
-    feature = feature_of(pr["title"])
-    group = [
-        candidate
-        for candidate in gh.pulls(base=base_branch, state="open")
-        if candidate["number"] != pr["number"] and is_bump(gh, candidate) and feature_of(candidate["title"]) == feature
-    ]
+    group = [candidate for candidate in open_bumps(gh, feature_of(pr["title"]), base_branch)
+             if candidate["number"] != pr["number"]]
     group.append(pr)
     group.sort(key=newest_first, reverse=True)
     newest, older = group[0], group[1:]
@@ -273,11 +271,28 @@ def supersede(gh, pr, base_branch):
             close_superseded(gh, candidate, newest)
 
 
+def open_bumps(gh, feature, base_branch):
+    return [
+        candidate
+        for candidate in gh.pulls(base=base_branch, state="open")
+        if is_bump(gh, candidate) and feature_of(candidate["title"]) == feature
+    ]
+
+
 def reconcile(gh, number, base_branch="main"):
     pr = gh.pull(number)
-    if pr["state"] != "open" or pr["base"]["ref"] != base_branch:
-        print(f"[*] #{number} isn't an open pull request into {base_branch}; nothing to do.")
+    if pr["base"]["ref"] != base_branch:
+        print(f"[*] #{number} doesn't target {base_branch}; nothing to do.")
         return
+    if pr["state"] != "open":
+        # A closed bump pull request can leave an older one marked as superseded. Reconcile the newest open one.
+        remaining = open_bumps(gh, feature_of(pr["title"]), base_branch) if is_bump(gh, pr) else []
+        if not remaining:
+            print(f"[*] #{number} is closed; nothing to do.")
+            return
+        number = max(remaining, key=newest_first)["number"]
+        print(f"[*] #{pr['number']} is closed; reconciling #{number}, the newest open bump for its feature.")
+        pr = gh.pull(number)
 
     bump = is_bump(gh, pr)
     if bump:

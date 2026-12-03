@@ -55,11 +55,11 @@ class FakeGitHub(subject.GitHub):
         kwargs.setdefault("title", f"Update references to devcontainer feature {feature}")
         return self.add_pr(number, f"{subject.BUMP_BRANCH_PREFIX}{number}", **kwargs)
 
-    def add_image(self, number, bump, state="merged", configuration=None):
+    def add_image(self, number, bump, state="merged", configuration=None, login=subject.CAMPAIGNER_LOGIN):
         """Add an image pull request into `bump`'s branch, built for `configuration` (the bump's head by default)."""
         merged = state == "merged"
         image = self.add_pr(
-            number, f"{subject.IMAGE_BRANCH_PREFIX}{number}", base=bump["head"]["ref"],
+            number, f"{subject.IMAGE_BRANCH_PREFIX}{number}", base=bump["head"]["ref"], login=login,
             title="chore: Update devcontainer prebuilt image reference", state="closed" if merged else state,
             merged_at=f"2026-12-03T{number % 24:02d}:00:00Z" if merged else None, files=(subject.IMAGE_CONFIG,),
         )
@@ -244,6 +244,15 @@ class GateTest(unittest.TestCase):
         reconcile(gh, 1)
         self.assertEqual(gh.labels(1), {subject.LABEL_AWAITING})
 
+    def test_ignores_image_pull_requests_from_others(self):
+        gh = FakeGitHub()
+        bump = gh.add_bump(1)
+        configuration = ("prebuild", "digest-2")
+        gh.add_image(2, bump, configuration=configuration, login="someone")
+        gh.set_config(bump["head"]["sha"], configuration)
+        reconcile(gh, 1)
+        self.assertEqual(gh.labels(1), {subject.LABEL_AWAITING})
+
     def test_skips_closed_pull_requests_and_other_bases(self):
         gh = FakeGitHub()
         gh.add_bump(1, state="closed")
@@ -335,6 +344,24 @@ class SupersedeTest(unittest.TestCase):
         reconcile(gh, 3)
         self.assertNotIn(("close", 1), gh.writes)
         self.assertEqual(gh.comments, [])
+
+    def test_closing_the_newest_restores_the_next_one(self):
+        gh = FakeGitHub()
+        ready_bump(gh, 1, 2)
+        gh.add_bump(3)
+        reconcile(gh, 3)
+        self.assertIn(subject.LABEL_SUPERSEDED, gh.labels(1))
+        gh.prs[3]["state"] = "closed"
+        reconcile(gh, 3)
+        self.assertEqual(gh.labels(1), {subject.LABEL_UPDATED})
+        self.assertEqual(gh.prs[1]["state"], "open")
+
+    def test_closing_the_only_bump_does_nothing(self):
+        gh = FakeGitHub()
+        gh.add_bump(1, state="closed")
+        gh.add_bump(2, feature=OTHER_FEATURE)
+        reconcile(gh, 1)
+        self.assertEqual(gh.writes, [])
 
     def test_only_deletes_campaigner_branches(self):
         gh = FakeGitHub()
