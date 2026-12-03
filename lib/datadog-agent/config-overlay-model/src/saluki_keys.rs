@@ -188,12 +188,6 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
         documentation: None,
     },
     SalukiKey {
-        yaml_path: "otlp_config.traces.ignore_missing_datadog_fields",
-        description: "Deprecated; has no effect",
-        default: "",
-        documentation: None,
-    },
-    SalukiKey {
         yaml_path: "otlp_config.traces.string_interner_size",
         description: "OTLP trace string interner capacity",
         default: "",
