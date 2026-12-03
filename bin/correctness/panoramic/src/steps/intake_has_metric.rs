@@ -83,11 +83,11 @@ impl StepFactory for IntakeHasMetricFactory {
                 points.name()
             ));
         }
-        // The criteria hold the tags as written, so this checks the combination of the other fields. A tag can still
-        // hold a reference, and `run` replaces the tags with the filled ones.
+        // The criteria hold no tags, because a tag can hold a reference. `run` adds the filled tags. This checks the
+        // combination of the other fields.
         let criteria = MetricCriteria::new(
             fields.name,
-            fields.tags.iter().map(ToString::to_string).collect(),
+            Vec::new(),
             fields.tags_match,
             fields.metric_type,
             fields.value,
@@ -124,6 +124,7 @@ struct Fields {
 #[derive(Debug)]
 struct IntakeHasMetric {
     on: String,
+    /// The criteria without the expected tags, which `tags` holds until the step fills them in.
     criteria: MetricCriteria,
     /// The expected tags as the case writes them, with their references not filled in yet.
     tags: Vec<Template>,
