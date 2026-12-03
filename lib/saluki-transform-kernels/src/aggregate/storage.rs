@@ -144,6 +144,18 @@ impl<T> Pages<T> {
         self.len += 1;
     }
 
+    // When the rows occupy different pages, the first row must precede the second.
+    fn swap(&mut self, first: usize, second: usize) {
+        let (first_page, first_row) = (first / Self::ROWS, first % Self::ROWS);
+        let (second_page, second_row) = (second / Self::ROWS, second % Self::ROWS);
+        if first_page == second_page {
+            self.pages[first_page].swap(first_row, second_row);
+        } else {
+            let (before, after) = self.pages.split_at_mut(second_page);
+            mem::swap(&mut before[first_page][first_row], &mut after[0][second_row]);
+        }
+    }
+
     fn swap_remove(&mut self, index: usize) -> T {
         let page = self.pages.last_mut().expect("a live row has a page");
         let last = page.pop().expect("a live page has rows");
@@ -560,6 +572,17 @@ impl<M> Rows<M> {
         }
     }
 
+    fn swap(&mut self, kind: Kind, first: usize, second: usize) {
+        match kind {
+            Kind::Gauge => self.gauge.swap(first, second),
+            Kind::Counter => self.count.swap(first, second),
+            Kind::Rate => self.rate.swap(first, second),
+            Kind::Set => self.set.swap(first, second),
+            Kind::Histogram => self.histogram.swap(first, second),
+            Kind::Distribution => self.distribution.swap(first, second),
+        }
+    }
+
     fn swap_remove(&mut self, slot: Slot) -> Header<M> {
         let i = slot.index();
         match slot.kind() {
@@ -677,9 +700,9 @@ impl<M> Storage<M> {
             .flat_map(|(kind, len)| (0..len).map(move |index| Slot::new(kind, index)))
     }
 
-    /// Returns whether a retained row has no values.
-    pub(super) fn values_are_empty(&self, slot: Slot) -> bool {
-        self.header(slot).flags == 0
+    /// Returns the number of retained rows of this kind.
+    pub(super) fn len_for(&self, kind: Kind) -> usize {
+        self.rows.len(kind)
     }
 
     /// Returns the number of live contexts with values in the overflow store.
@@ -701,6 +724,16 @@ impl<M> Storage<M> {
     /// Reconstructs or clones the metric metadata at `slot`.
     pub(super) fn metadata(&self, slot: Slot) -> MetricMetadata {
         self.metadata.clone_metadata(self.header(slot).metadata_id)
+    }
+
+    /// Takes the metric metadata from a row about to be removed.
+    pub(super) fn take_metadata(&mut self, slot: Slot) -> MetricMetadata {
+        let id = mem::take(&mut self.rows.header_mut(slot).metadata_id);
+        if id & OWNED_METADATA == 0 {
+            static_metadata(id)
+        } else {
+            self.metadata.0.remove(id & !OWNED_METADATA)
+        }
     }
 
     /// Finds the current location of `context`, if retained.
@@ -806,6 +839,19 @@ impl<M> Storage<M> {
         } else {
             0
         }
+    }
+
+    /// Reads a packed singleton gauge without unpacking or modifying the row.
+    pub(super) fn single_packed_gauge(&self, slot: Slot) -> Option<(u64, f64)> {
+        if slot.kind() != Kind::Gauge {
+            return None;
+        }
+        let row = self.rows.gauge.get(slot.index());
+        if row.header.flags != 1 {
+            return None;
+        }
+        let epoch = self.epoch.expect("a live row has an epoch");
+        Some((epoch + u64::from(row.payload.timestamps[0]), row.payload.values[0]))
     }
 
     /// Takes the values without removing the row or its metadata.
@@ -984,6 +1030,21 @@ impl<M> Storage<M> {
                 .expect("a moved row is indexed") = slot.0;
         }
         header
+    }
+
+    /// Exchanges two live rows of one kind and updates both index entries.
+    ///
+    /// Pass the earlier position first so the backing pages can borrow both rows at once.
+    pub(super) fn swap(&mut self, first: Slot, second: Slot) {
+        debug_assert!(first.kind() == second.kind() && first.index() < second.index());
+        let slots = [first, second];
+        let hashes = slots.map(|slot| self.hash_builder.hash_one(&self.header(slot).context));
+        let entries = self.index.get_disjoint_mut(hashes, |i, &id| id == slots[i].0);
+        let [Some(first_entry), Some(second_entry)] = entries else {
+            unreachable!("both live rows are indexed");
+        };
+        mem::swap(first_entry, second_entry);
+        self.rows.swap(first.kind(), first.index(), second.index());
     }
 
     /// Trims empty side stores. The index keeps its allocation for reuse even after all rows expire.
