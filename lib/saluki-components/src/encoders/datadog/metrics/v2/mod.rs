@@ -926,10 +926,10 @@ mod tests {
         );
     }
 
-    // The OTLP translator gives a usage beacon only a source type, and its own tests check that. This test starts from a
-    // metric with that metadata, and checks that the encoder writes the source type and no origin metadata.
+    // The OTLP translator gives a usage beacon the source type `System`, and its own tests check that. This test starts
+    // from a metric with that metadata, and checks that the encoder writes the source type.
     #[test]
-    fn usage_beacon_encodes_the_system_source_type_and_no_origin_metadata() {
+    fn usage_beacon_encodes_the_system_source_type() {
         let beacon = Metric::from_parts(
             Context::from_static_parts("datadog.agent.otlp.metrics", &[])
                 .with_host(MetaString::from_static("beacon-host")),
@@ -956,11 +956,6 @@ mod tests {
 
         let series = datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
         assert_eq!(series.source_type_name, "System");
-        assert!(
-            series.metadata.is_none(),
-            "a beacon has no origin metadata: {:?}",
-            series.metadata
-        );
         assert_eq!(series.points.len(), 1);
         assert_eq!(series.points[0].value, 1.0);
     }

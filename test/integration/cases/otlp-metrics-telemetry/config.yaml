@@ -1,10 +1,7 @@
 description: >-
-  The telemetry that the OTLP metrics receivers of ADP and of the Agent emit for requests of known contents. Each side
-  gets the same bodies from `bodies/`, one at a time. The case checks the usage beacons that each side sends to its
-  intake for the request that causes them, the drop counters of the OTLP source on the internal metrics route of ADP,
-  and the summary that each side logs at the debug verbosity `basic`. Each check waits for the delivery of the probe of
-  its request, which does not depend on the telemetry. The Agent is the reference for the beacons. The case checks no
-  absence where ADP and the Agent differ: the gateway beacon of ADP, and what ADP beacons or logs for an empty request.
+  Send one OTLP metrics request at a time to ADP and to the Agent. Wait for the request's data to reach its intake,
+  then check the usage beacons and basic debug summary. An additional ADP request pairs invalid points with a healthy
+  gauge to check the receiver's drop counters without mistaking a lost request for a translation error.
 timeout: 8m
 subject_os: [linux]
 
@@ -143,8 +140,8 @@ procedure:
         timeout: 60s
   # ADP, request 3: `drops`. NaN and infinity count `invalid_value` 2, the sum of unspecified temporality counts
   # `unsupported_temporality` 5, and the delta histogram of mismatched buckets counts `histogram_conversion` 1. Only
-  # the drops change, and the error counters stay at 0 (#2091). The counters are synchronous, so
-  # the scrape needs no flush.
+  # the drops change, and the error counters stay at 0 (#2091). The translator counts the drops after the receiver
+  # answers, and `/metrics` shows them about a second later, so each check polls.
   - step: http_request
     on: adp
     endpoint: otlp_http
@@ -205,9 +202,8 @@ procedure:
   - parallel:
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: adp, count: 3, settle: 5s, timeout: 2m}
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.runtime_metrics"}, sender: adp, count: 2, settle: 5s, timeout: 2m}
-  # ADP, requests 4 and 5. The receiver answers the empty request. The case does not check what ADP beacons or logs
-  # for it, because the Agent calls no pipeline for it, and a check of ADP's output would make the
-  # difference required. `control` follows on the same sender, so a receiver that is stuck cannot deliver it.
+  # ADP emits a usage beacon for an empty request (#3674). Do not require that difference. The control sent after
+  # the empty request must still reach the intake.
   - step: http_request
     on: adp
     endpoint: otlp_http
@@ -352,10 +348,8 @@ procedure:
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mtele."}, sender: agent, count: 3, settle: 5s, timeout: 2m}
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: agent, count: 3, settle: 10s, timeout: 2m}
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.runtime_metrics"}, sender: agent, count: 2, settle: 10s, timeout: 2m}
-  # The Agent sends `datadog.otel.gateway.configured` with the value 0 on each export, and never
-  # `datadog.otel.gateway`, because the Agent's OTLP ingest has no gateway usage. The prefix covers both names, so a
-  # count of 3 is the three of `.configured`. ADP sends neither, and the case does not check ADP for them, so that it
-  # does not require their absence.
+  # The Agent receiver reports gateway mode as disabled on each export. Whether ADP should emit the same beacon
+  # is tracked in #3673; its absence is not a test expectation.
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.otel.gateway"}, sender: agent, count: 3, settle: 10s, timeout: 2m}
       - {step: intake_has_metric, on: intake-agent, name: datadog.otel.gateway.configured, metric_type: gauge, value: 0, tags: ["host:integration-test-otlp-metrics-telemetry-agent"], timeout: 2m}
 

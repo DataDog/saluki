@@ -197,8 +197,10 @@ mod tests {
         assert!(languages.contains(&"language:jvm".to_string()));
     }
 
+    // This pins the source type that a beacon has today. #2078 adds origin metadata to translated OTLP metrics, and it
+    // does not say whether a beacon should get it, so a change to the origin of a beacon is for that issue to decide.
     #[test]
-    fn emit_usage_beacons_gives_every_beacon_the_system_source_type_and_no_origin_metadata() {
+    fn emit_usage_beacons_gives_every_beacon_the_system_source_type() {
         let mut translator = OtlpMetricsTranslator::for_tests();
         let languages: FastHashSet<&'static str> = ["go", "jvm"].into_iter().collect();
 

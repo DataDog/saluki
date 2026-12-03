@@ -34,7 +34,7 @@ fn client(language: &str, version: &str) -> ProbeResource {
         .with_attribute("telemetry.sdk.version", string(version))
 }
 
-/// A `SERVER` span with `children` `INTERNAL` children, all named for `probe`.
+/// A `SERVER` span named `root`, with one `INTERNAL` child for each name in `children`.
 fn trace(root: &'static str, children: &[&'static str]) -> Vec<ProbeSpan> {
     let mut spans = vec![ProbeSpan::new(SERVICE, root, SpanKind::Server)];
     spans.extend(
