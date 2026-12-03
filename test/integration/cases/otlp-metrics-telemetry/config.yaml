@@ -272,6 +272,14 @@ procedure:
   # The Agent, as the reference. A beacon belongs to one export of its pipeline, so the case sends one request at a
   # time, and each probe is at the intake before the next request goes. One request is then one export, and an entry
   # after the delivery counts the beacons.
+  # The Agent sends no `datadog.agent.otlp.runtime_metrics` beacon in this setup, so the case checks none on it. It
+  # detects languages only when it remaps runtime metrics. The feature gate
+  # `exporter.datadogexporter.DisableAllMetricRemapping` of the datadog exporter (opentelemetry-collector-contrib
+  # v0.165.1, `pkg/datadog`) is beta, so it is on by default, and the Agent then turns the remapping off
+  # (`serializerexporter/factory.go`, `WithoutRuntimeMetricMappings`). CI at Agent 7.88.0-devel git.182.34beb40 found
+  # no such series at the Agent's intake, while the intake held the other beacons. This is a parity gap with ADP,
+  # which beacons the language for the same request. The case requires neither the beacon nor its absence on the
+  # Agent, so a fix on either side passes.
   - step: http_request
     on: agent
     endpoint: agent_otlp_http
@@ -292,10 +300,8 @@ procedure:
         timeout: 2m
   - parallel:
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: agent, count: 1, settle: 5s, timeout: 2m}
-      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.runtime_metrics"}, sender: agent, count: 1, settle: 5s, timeout: 2m}
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.otel.gateway"}, sender: agent, count: 1, settle: 5s, timeout: 2m}
       - {step: intake_has_metric, on: intake-agent, name: datadog.agent.otlp.metrics, metric_type: gauge, value: 1, tags: ["host:integration-test-otlp-metrics-telemetry-agent"], tags_match: exact, timeout: 2m}
-      - {step: intake_has_metric, on: intake-agent, name: datadog.agent.otlp.runtime_metrics, metric_type: gauge, value: 1, tags: ["language:go", "host:integration-test-otlp-metrics-telemetry-agent"], tags_match: exact, timeout: 2m}
   - step: http_request
     on: agent
     endpoint: agent_otlp_http
@@ -310,9 +316,7 @@ procedure:
       - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mtele.second, metric_type: gauge, value: 2, tags: ["host:otlpprobe-mtele-resource-host"], timeout: 2m}
   - parallel:
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: agent, count: 2, settle: 5s, timeout: 2m}
-      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.runtime_metrics"}, sender: agent, count: 2, settle: 5s, timeout: 2m}
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.otel.gateway"}, sender: agent, count: 2, settle: 5s, timeout: 2m}
-      - {step: intake_has_metric, on: intake-agent, name: datadog.agent.otlp.runtime_metrics, metric_type: gauge, value: 1, tags: ["language:jvm", "host:integration-test-otlp-metrics-telemetry-agent"], tags_match: exact, timeout: 2m}
   # The empty request has no data point, so the receiver of the Agent answers it and calls no pipeline.
   # `control` follows it. After the delivery of `control`, the Agent has beaconed once for each of the three exports
   # that held data, and the empty request added none.
@@ -347,7 +351,6 @@ procedure:
   - parallel:
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mtele."}, sender: agent, count: 3, settle: 5s, timeout: 2m}
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: agent, count: 3, settle: 10s, timeout: 2m}
-      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.runtime_metrics"}, sender: agent, count: 2, settle: 10s, timeout: 2m}
   # The Agent receiver reports gateway mode as disabled on each export. Whether ADP should emit the same beacon
   # is tracked in #3673; its absence is not a test expectation.
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.otel.gateway"}, sender: agent, count: 3, settle: 10s, timeout: 2m}
