@@ -1078,15 +1078,16 @@ handles natively, matching against the same content as the Agent. `exclude_trunc
 does nothing with them.
 
 Like the Agent, ADP only reads the rules when `logs_enabled` (or its deprecated spelling
-`log_enabled`) is `true`, and doesn't start when they're invalid (including invalid
-`multi_line` patterns). The rules can also be a string that holds a JSON array of rules, and
-an empty string means no rules. Patterns and placeholders follow Go's `regexp` syntax and
-expansion rules. ADP differs in these ways:
+`log_enabled`) is `true`. When ADP builds its logs pipeline, invalid rules (including invalid
+`multi_line` patterns) stop startup; an OTLP proxy-only topology doesn't build a logs
+pipeline. The rules can also be a string that holds a JSON array of rules, and an empty string
+means no rules. Patterns and placeholders follow Go's `regexp` syntax and expansion rules. ADP
+differs in these ways:
 
 - Unicode property and case-folding tables come from the Rust `regex` crate rather than Go's
   standard library.
-- ADP caps pattern nesting depth at 250 by default to prevent call-stack overflow during regex
-  compilation, whereas Go allows up to 1000.
+- ADP caps pattern nesting depth at 250 by default to prevent call-stack overflow during
+  regular expression compilation, whereas Go allows up to 1000.
 - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
   `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
   is, so a pattern that relies on those escapes doesn't match in ADP.

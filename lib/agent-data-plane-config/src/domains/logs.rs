@@ -36,16 +36,19 @@ impl Domain {
     /// Decodes and validates the processing rules in order, calling `validate_pattern(pattern, is_multiline)` for each
     /// pattern-bearing rule.
     ///
-    /// A JSON string is decoded first. Then the rules are validated in order, as the Agent's `ValidateProcessingRules`
-    /// does (`comp/logs/agent/config/processing_rules.go`), reporting the first problem found. `validate_pattern` runs
-    /// for `exclude_at_match`, `include_at_match`, `mask_sequences`, and `multi_line` rules (with `is_multiline`
-    /// set to `true` only for `multi_line`).
+    /// This method decodes a JSON string first, then validates each rule in order like the Agent's
+    /// `ValidateProcessingRules` (`comp/logs/agent/config/processing_rules.go`) and reports the first problem it
+    /// finds. It calls `validate_pattern` for `exclude_at_match`, `include_at_match`, `mask_sequences`, and
+    /// `multi_line` rules, passing `is_multiline = true` only for `multi_line`.
     ///
     /// # Errors
     ///
-    /// Returns an error if a JSON string isn't a JSON array of rules or has a field of the wrong type, a rule has no
-    /// name, no type or an unknown type, no pattern where its type needs one, a pattern fails `validate_pattern`, or a
-    /// `remap_source` rule has no matching entries or an entry with an empty field.
+    /// Returns an error when any of these conditions hold:
+    ///
+    /// - A JSON string isn't a JSON array of rules or contains a field of the wrong type.
+    /// - A rule is missing a name, has no type, or has an unknown type.
+    /// - A pattern-bearing rule has an empty pattern or its pattern fails `validate_pattern`.
+    /// - A `remap_source` rule has no matching entries or has an entry with an empty field.
     pub fn validate_processing_rules_with<E>(
         &self, mut validate_pattern: impl FnMut(&str, bool) -> Result<(), E>,
     ) -> Result<Vec<ProcessingRule>, InvalidProcessingRules>
