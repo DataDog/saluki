@@ -31,7 +31,7 @@ use k8s_openapi::api::core::v1::{
 };
 use k8s_openapi::api::rbac::v1::{ClusterRole, ClusterRoleBinding, PolicyRule, RoleRef, Subject};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference, Status};
-use kube::api::{Api, AttachParams, LogParams, Patch, PatchParams, PostParams};
+use kube::api::{Api, AttachParams, LogParams, PostParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::{Client, Config};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
@@ -1143,80 +1143,6 @@ impl Realized for PodRunning {
 
     fn host_port(&self, endpoint: &str) -> Option<u16> {
         self.host_ports.get(endpoint).copied()
-    }
-
-    /// Adds an ephemeral container to the pod, as `kubectl debug` does, and waits until it runs. A pod's ephemeral
-    /// containers cannot be removed, and they end with the pod.
-    async fn add_container(
-        &self, name: &str, image: &str, command: Vec<String>, deadline: Instant,
-    ) -> Result<(), HandleError> {
-        let patch = serde_json::json!({"spec": {"ephemeralContainers": [{
-            "name": name,
-            "image": image,
-            "imagePullPolicy": "IfNotPresent",
-            "command": command,
-        }]}});
-        let added = timeout_at(
-            deadline,
-            self.pods
-                .patch_ephemeral_containers(&self.name, &PatchParams::default(), &Patch::Strategic(patch)),
-        )
-        .await
-        .map_err(|_| {
-            HandleError::Harness(format!(
-                "the deadline passed before pod '{}' took container '{}'",
-                self.name, name
-            ))
-        })?;
-        added.map_err(|e| {
-            HandleError::Harness(format!(
-                "Failed to add container '{}' to pod '{}': {}",
-                name, self.name, e
-            ))
-        })?;
-        loop {
-            let pod = timeout_at(deadline, self.pods.get(&self.name))
-                .await
-                .map_err(|_| {
-                    HandleError::Harness(format!(
-                        "container '{}' of pod '{}' did not run in time",
-                        name, self.name
-                    ))
-                })?
-                .map_err(|e| HandleError::Harness(format!("Failed to read pod '{}': {}", self.name, e)))?;
-            let state = pod
-                .status
-                .as_ref()
-                .and_then(|status| status.ephemeral_container_statuses.as_ref())
-                .and_then(|statuses| statuses.iter().find(|status| status.name == name))
-                .and_then(|status| status.state.as_ref());
-            if state.is_some_and(|state| state.running.is_some()) {
-                return Ok(());
-            }
-            if let Some(reason) = state
-                .and_then(|state| state.waiting.as_ref())
-                .and_then(|waiting| waiting.reason.as_deref())
-                .filter(|reason| FATAL_WAITING.contains(reason))
-            {
-                return Err(HandleError::Harness(format!(
-                    "container '{}' of pod '{}' cannot start: {}",
-                    name, self.name, reason
-                )));
-            }
-            if let Some(terminated) = state.and_then(|state| state.terminated.as_ref()) {
-                return Err(HandleError::Harness(format!(
-                    "container '{}' of pod '{}' exited with {} before the step saw it run",
-                    name, self.name, terminated.exit_code
-                )));
-            }
-            if Instant::now() + RUNNING_POLL >= deadline {
-                return Err(HandleError::Harness(format!(
-                    "container '{}' of pod '{}' did not run in time",
-                    name, self.name
-                )));
-            }
-            sleep_until(Instant::now() + RUNNING_POLL).await;
-        }
     }
 }
 

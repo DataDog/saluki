@@ -274,27 +274,6 @@ impl<'a> Handle<'a> {
         self.realized.read_file(path, Instant::now() + limit).await
     }
 
-    /// Adds a container named `name` to the participant, which runs `command` from the participant's own image, and
-    /// waits until it runs. The image is the one the run uses, after any replacement, so the cluster already has it.
-    ///
-    /// # Errors
-    ///
-    /// Returns a harness error if the participant does not run an image or cannot have a container added, or the
-    /// container does not run within `limit`.
-    pub(crate) async fn add_container(
-        &self, name: &str, command: Vec<String>, limit: Duration,
-    ) -> Result<(), HandleError> {
-        let Launch::Image { image, .. } = &self.planned.launch else {
-            return Err(HandleError::Harness(format!(
-                "participant '{}' runs host programs, and a container is added to a pod",
-                self.name
-            )));
-        };
-        self.realized
-            .add_container(name, image.used(), command, Instant::now() + limit)
-            .await
-    }
-
     /// Runs `argv` in the participant with `env` added. A nonzero exit code is a result.
     ///
     /// # Errors
