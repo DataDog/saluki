@@ -5,7 +5,8 @@ description: >-
   an arm that turns every signal off, have listeners missing. The case reads the listening sockets in the network
   namespace of each process, so that a receiver on a default loopback port would show. The read follows proof that the
   process runs: a log line for the missing receiver, and a listener of the same arm. It names ports, so it does not
-  rule out a receiver on a port that the case does not name. The bodies are the generated fixtures of `otlp-rcv-http`.
+  rule out a receiver on a port that the case does not name. The bodies are the generated fixtures of `otlp-rcv-http`,
+  and one gRPC trace body of this case.
 timeout: 8m
 subject_os: [linux]
 
@@ -121,7 +122,7 @@ participants:
       /probe/metrics_protobuf.pb: ../otlp-rcv-http/bodies/metrics_protobuf.pb
       /probe/metrics_protobuf_charset.pb: ../otlp-rcv-http/bodies/metrics_protobuf_charset.pb
       /probe/metrics_br.pb: ../otlp-rcv-http/bodies/metrics_br.pb
-      /probe/traces.pb: ../otlp-rcv-http/bodies/traces.pb
+      /probe/traces_grpc.pb: bodies/traces_grpc.pb
     connect:
       adp_metrics_off_grpc: adp-metrics-off.otlp_grpc
       agent_metrics_off_grpc: agent-metrics-off.agent_otlp_grpc
@@ -284,7 +285,7 @@ procedure:
     timeout: 30s
   - step: exec
     on: probe
-    command: [sh, /probe/probe.sh, ADP_METRICS_OFF_GRPC, traces, /probe/traces.pb, "0"]
+    command: [sh, /probe/probe.sh, ADP_METRICS_OFF_GRPC, traces, /probe/traces_grpc.pb, "0"]
     timeout: 30s
   - step: exec
     on: probe
@@ -292,11 +293,11 @@ procedure:
     timeout: 30s
   - step: exec
     on: probe
-    command: [sh, /probe/probe.sh, AGENT_METRICS_OFF_GRPC, traces, /probe/traces.pb, "0"]
+    command: [sh, /probe/probe.sh, AGENT_METRICS_OFF_GRPC, traces, /probe/traces_grpc.pb, "0"]
     timeout: 30s
   - step: exec
     on: probe
-    command: [sh, /probe/probe.sh, ADP_TRACES_OFF_GRPC, traces, /probe/traces.pb, "12"]
+    command: [sh, /probe/probe.sh, ADP_TRACES_OFF_GRPC, traces, /probe/traces_grpc.pb, "12"]
     timeout: 30s
   - step: exec
     on: probe
@@ -304,7 +305,7 @@ procedure:
     timeout: 30s
   - step: exec
     on: probe
-    command: [sh, /probe/probe.sh, AGENT_TRACES_OFF_GRPC, traces, /probe/traces.pb, "12"]
+    command: [sh, /probe/probe.sh, AGENT_TRACES_OFF_GRPC, traces, /probe/traces_grpc.pb, "12"]
     timeout: 30s
   - step: exec
     on: probe
@@ -341,15 +342,23 @@ procedure:
     command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ agent-all-off.endpoints.apm_tcp.port }}", "--absent", "4317,4318,{{ agent-all-off.endpoints.agent_otlp_grpc.port }},{{ agent-all-off.endpoints.agent_otlp_http.port }}"]
     timeout: 60s
   # What each side accepts reaches the intake from its own sender. Each metrics body has a name of its own, and the
-  # exact count of each metric shows that the request that a receiver refused did not deliver. The metrics-off arm sends
-  # the bodies of the traces-off arm to routes that it does not serve. Spans of the traces body have no exact count,
-  # because one arm sends the same trace over both protocols.
+  # exact count of each metric shows that the request that a receiver refused did not deliver. The same holds for the
+  # spans: the HTTP body and the gRPC body of the traces have a service each, and each has an exact count. The
+  # metrics-off arm sends the bodies of the traces-off arm to routes that it does not serve.
   - parallel:
       - step: intake_from
         on: intake-adp
         telemetry: spans
         select: {service: otlp-rcv-http}
         sender: adp
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp
+        telemetry: spans
+        select: {service: otlp-rcv-gates-grpc}
+        sender: adp
+        count: 1
         timeout: 2m
       - step: intake_from
         on: intake-adp
@@ -377,6 +386,14 @@ procedure:
         telemetry: spans
         select: {service: otlp-rcv-http}
         sender: trace-agent
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent
+        telemetry: spans
+        select: {service: otlp-rcv-gates-grpc}
+        sender: trace-agent
+        count: 1
         timeout: 2m
       - step: intake_from
         on: intake-agent
