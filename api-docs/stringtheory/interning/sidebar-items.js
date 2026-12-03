@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["FixedSizeInterner","GenericMapInterner","InternedString"],"trait":["Interner"]};
+window.SIDEBAR_ITEMS = {"struct":["FixedSizeInterner","GenericMapInterner","InternedString","Symbol","SymbolTable"],"trait":["Interner"]};

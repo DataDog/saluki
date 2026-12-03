@@ -1,0 +1,528 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `lib/stringtheory/src/interning/symbols/mod.rs`."><title>mod.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="stringtheory" data-themes="" data-resource-suffix="" data-rustdoc-version="1.96.0-nightly (02c7f9bec 2026-04-10)" data-channel="nightly" data-search-js="search-b5634cc7.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-5013f961.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">stringtheory/interning/symbols/</div>mod.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! A sharded, bounded symbol table with two-hit admission and 4-byte IDs.
+<a href=#2 id=2 data-nosnippet>2</a>//!
+<a href=#3 id=3 data-nosnippet>3</a>//! [`SymbolTable`] stores recurring strings once and hands out an owned reference for each admission. An owned
+<a href=#4 id=4 data-nosnippet>4</a>//! reference is either a [`Symbol`] handle or a raw `u32` ID from [`Symbol::into_id`]. The caller later passes a raw
+<a href=#5 id=5 data-nosnippet>5</a>//! ID to the unsafe [`SymbolTable::release`]. Callers that pack many tags into one allocation store these 4-byte IDs
+<a href=#6 id=6 data-nosnippet>6</a>//! instead of 24-byte `MetaString` handles. [`GenericMapInterner`](super::GenericMapInterner) keeps serving callers
+<a href=#7 id=7 data-nosnippet>7</a>//! that need self-contained handles and first-hit admission.
+<a href=#8 id=8 data-nosnippet>8</a>//!
+<a href=#9 id=9 data-nosnippet>9</a>//! # Architecture
+<a href=#10 id=10 data-nosnippet>10</a>//!
+<a href=#11 id=11 data-nosnippet>11</a>//! The design starts from the 4-byte ID and extends outward.
+<a href=#12 id=12 data-nosnippet>12</a>//!
+<a href=#13 id=13 data-nosnippet>13</a>//! ## 1. Shards, chunks, records, and lock-free reads
+<a href=#14 id=14 data-nosnippet>14</a>//!
+<a href=#15 id=15 data-nosnippet>15</a>//! A [`SymbolTable`] splits its byte capacity across 16 independent shards so locks do not contend across the whole
+<a href=#16 id=16 data-nosnippet>16</a>//! table. Each shard allocates its 16 KiB chunks (`4,096` 4-byte units) on first use. Every chunk is a separate heap
+<a href=#17 id=17 data-nosnippet>17</a>//! allocation that stays in place until the table drops.
+<a href=#18 id=18 data-nosnippet>18</a>//!
+<a href=#19 id=19 data-nosnippet>19</a>//! Each string lives in one 4-byte-aligned record inside a chunk. A record starts with an 8-byte header holding a
+<a href=#20 id=20 data-nosnippet>20</a>//! 4-byte atomic reference count and a 4-byte length. UTF-8 bytes follow, then 0 to 3 padding bytes. A record is live
+<a href=#21 id=21 data-nosnippet>21</a>//! while its reference count is nonzero.
+<a href=#22 id=22 data-nosnippet>22</a>//!
+<a href=#23 id=23 data-nosnippet>23</a>//! A 32-bit ID encodes the shard, chunk, and unit offset directly:
+<a href=#24 id=24 data-nosnippet>24</a>//!
+<a href=#25 id=25 data-nosnippet>25</a>//! ```text
+<a href=#26 id=26 data-nosnippet>26</a>//! 31      28 27            12 11         0
+<a href=#27 id=27 data-nosnippet>27</a>//! ┏━━━━━━━━━┯━━━━━━━━━━━━━━━━┯━━━━━━━━━━━┓
+<a href=#28 id=28 data-nosnippet>28</a>//! ┃  shard  │  chunk index   │ unit off  ┃
+<a href=#29 id=29 data-nosnippet>29</a>//! ┃ (4 bits)│   (16 bits)    │ (12 bits) ┃
+<a href=#30 id=30 data-nosnippet>30</a>//! ┗━━━━━━━━━┷━━━━━━━━━━━━━━━━┷━━━━━━━━━━━┛
+<a href=#31 id=31 data-nosnippet>31</a>//! ```
+<a href=#32 id=32 data-nosnippet>32</a>//!
+<a href=#33 id=33 data-nosnippet>33</a>//! Because chunks never move and live records stay immutable, reading an ID takes no lock. The unsafe
+<a href=#34 id=34 data-nosnippet>34</a>//! [`SymbolTable::get_unchecked`] splits the ID, loads one atomic chunk pointer with `Acquire` ordering, and offsets
+<a href=#35 id=35 data-nosnippet>35</a>//! to the record header and string bytes. Sixteen chunk-index bits address up to 65,536 chunks per shard (1 GiB), so
+<a href=#36 id=36 data-nosnippet>36</a>//! the 16 shards hold at most 16 GiB.
+<a href=#37 id=37 data-nosnippet>37</a>//!
+<a href=#38 id=38 data-nosnippet>38</a>//! ## 2. Two-hit admission and the bloom filter
+<a href=#39 id=39 data-nosnippet>39</a>//!
+<a href=#40 id=40 data-nosnippet>40</a>//! One-off strings, such as unique IDs in tags, must not crowd out recurring strings. Each shard keeps a hash index
+<a href=#41 id=41 data-nosnippet>41</a>//! mapping string hashes to live record addresses. The index rotates each hash right by 7 bits so constant shard bits
+<a href=#42 id=42 data-nosnippet>42</a>//! stay out of bucket indices and HashBrown's 7-bit control tags.
+<a href=#43 id=43 data-nosnippet>43</a>//!
+<a href=#44 id=44 data-nosnippet>44</a>//! Each shard also keeps an inline 512-byte atomic bloom filter (called `resident`) summarizing its live strings. Each
+<a href=#45 id=45 data-nosnippet>45</a>//! interning thread allocates a 64 KiB witness array of 8,192 8-byte fingerprints on first miss and frees it on thread
+<a href=#46 id=46 data-nosnippet>46</a>//! exit. A fingerprint mixes a string's hash with the table's unique ID.
+<a href=#47 id=47 data-nosnippet>47</a>//!
+<a href=#48 id=48 data-nosnippet>48</a>//! [`SymbolTable::try_intern`] hashes a candidate string once into a 64-bit value and checks three stages:
+<a href=#49 id=49 data-nosnippet>49</a>//!
+<a href=#50 id=50 data-nosnippet>50</a>//! 1. **Shard selection (hash bits 60 to 63):** picks one of the 16 shards.
+<a href=#51 id=51 data-nosnippet>51</a>//! 2. **Bloom filter:** hash bits 32 to 37 select the word, and bits 0 to 5 and 16 to 21 select one or two flag bits
+<a href=#52 id=52 data-nosnippet>52</a>//!    in that word. If any flag bit is clear, the string is absent and the lookup skips the shard lock. If all flag
+<a href=#53 id=53 data-nosnippet>53</a>//!    bits are set, the thread takes the shard read lock, probes the hash index, and increments the reference count on
+<a href=#54 id=54 data-nosnippet>54</a>//!    a hit.
+<a href=#55 id=55 data-nosnippet>55</a>//! 3. **Thread-local witness (hash bits 0 to 12):** if the string is absent, the thread checks its witness slot. A
+<a href=#56 id=56 data-nosnippet>56</a>//!    first sighting writes its fingerprint and returns `None` without taking a write lock. A second sighting in the
+<a href=#57 id=57 data-nosnippet>57</a>//!    same thread matches the fingerprint, takes the shard write lock, and admits the string.
+<a href=#58 id=58 data-nosnippet>58</a>//!
+<a href=#59 id=59 data-nosnippet>59</a>//! Callers keep the first sighting of a recurring string themselves, because the table does not admit it yet. A string
+<a href=#60 id=60 data-nosnippet>60</a>//! that alternates across threads, or collides in a witness slot, can need extra sightings. Strings longer than 256
+<a href=#61 id=61 data-nosnippet>61</a>//! bytes never enter the table.
+<a href=#62 id=62 data-nosnippet>62</a>//!
+<a href=#63 id=63 data-nosnippet>63</a>//! ## 3. Allocation, tail reuse, and reclamation
+<a href=#64 id=64 data-nosnippet>64</a>//!
+<a href=#65 id=65 data-nosnippet>65</a>//! Under its write lock, each shard allocates space from two structures:
+<a href=#66 id=66 data-nosnippet>66</a>//!
+<a href=#67 id=67 data-nosnippet>67</a>//! - **Bump cursor:** hands out consecutive units from the active chunk (bump allocation). It holds one of three
+<a href=#68 id=68 data-nosnippet>68</a>//!   states: `Unallocated` (the next chunk pointer is still null), `Active` (the chunk receiving bump allocations), or
+<a href=#69 id=69 data-nosnippet>69</a>//!   `Exhausted` (no bump space remains). The unused units at the end of an `Active` chunk form its tail.
+<a href=#70 id=70 data-nosnippet>70</a>//! - **Free set:** a `BTreeSet` of 6-byte chunk-scoped spans (`chunk`, `unit`, `units`) holding released records and
+<a href=#71 id=71 data-nosnippet>71</a>//!   moved chunk tails. Because every span carries its chunk index, spans from different chunks never merge.
+<a href=#72 id=72 data-nosnippet>72</a>//!
+<a href=#73 id=73 data-nosnippet>73</a>//! Allocation first searches the free set for a span that fits, returning any leftover units to the free set.
+<a href=#74 id=74 data-nosnippet>74</a>//! Otherwise, it bumps from the active chunk. A record never crosses a chunk boundary. When the active tail is too
+<a href=#75 id=75 data-nosnippet>75</a>//! small, the shard checks for a released span right before the tail. If that span and the tail fit the record
+<a href=#76 id=76 data-nosnippet>76</a>//! together, allocation reuses them both. Otherwise, if the next chunk can hold the record, the shard spills (moves)
+<a href=#77 id=77 data-nosnippet>77</a>//! the tail into the free set and allocates the next chunk. If not, the cursor stays unchanged so smaller future
+<a href=#78 id=78 data-nosnippet>78</a>//! strings can still use the tail.
+<a href=#79 id=79 data-nosnippet>79</a>//!
+<a href=#80 id=80 data-nosnippet>80</a>//! Releasing an owned reference decrements the atomic count lock-free while the count is greater than 1. Only a count
+<a href=#81 id=81 data-nosnippet>81</a>//! of 1 takes the shard write lock. If the count then drops to zero, the shard removes the record from its hash index.
+<a href=#82 id=82 data-nosnippet>82</a>//! It merges the record's span into the free set in `O(log F)` time, where `F` is the number of free spans. Once
+<a href=#83 id=83 data-nosnippet>83</a>//! enough removals accumulate, the shard rebuilds its bloom filter from live entries. Freed IDs can be reused by later
+<a href=#84 id=84 data-nosnippet>84</a>//! admissions, while chunks stay allocated until the table drops.
+<a href=#85 id=85 data-nosnippet>85</a>//!
+<a href=#86 id=86 data-nosnippet>86</a>//! ## 4. Memory and density
+<a href=#87 id=87 data-nosnippet>87</a>//!
+<a href=#88 id=88 data-nosnippet>88</a>//! The point of the layout is high handle density without wasted chunk space:
+<a href=#89 id=89 data-nosnippet>89</a>//!
+<a href=#90 id=90 data-nosnippet>90</a>//! - **Handle density:** A packed context stores one 4-byte `u32` ID per tag instead of a 24-byte `MetaString` (6x
+<a href=#91 id=91 data-nosnippet>91</a>//!   smaller per tag occurrence).
+<a href=#92 id=92 data-nosnippet>92</a>//! - **Zero chunk-gap waste:** Chunks allocate tightly at 16 KiB (or the final partial shard length) with no unbacked
+<a href=#93 id=93 data-nosnippet>93</a>//!   gaps between chunks. Records pack back-to-back at 4-byte alignment, using `8 + len + (0..=3)` bytes per live
+<a href=#94 id=94 data-nosnippet>94</a>//!   string. Leftover tails move into `FreeSpans` (6 bytes per span) so smaller strings pack into them. A released
+<a href=#95 id=95 data-nosnippet>95</a>//!   span right before the active tail combines with that tail in place instead of spilling a new chunk.
+<a href=#96 id=96 data-nosnippet>96</a>//! - **Per-symbol index overhead:** Each live string adds one 4-byte `Addr` and one 1-byte control tag to
+<a href=#97 id=97 data-nosnippet>97</a>//!   `HashTable&lt;Addr&gt;`, or about 4.6 bytes at 87.5% load.
+<a href=#98 id=98 data-nosnippet>98</a>//! - **Fixed and lazy overhead:** Each table keeps 8 KiB of inline `resident` filters (`16 * 512` bytes) and 8 bytes
+<a href=#99 id=99 data-nosnippet>99</a>//!   per 16 KiB chunk in its chunk pointer directory (4 KiB for an 8 MiB budget, or 0.05%). Empty tables allocate 0
+<a href=#100 id=100 data-nosnippet>100</a>//!   bytes of chunks; touching all 16 shards allocates at most 256 KiB of chunks, which stay allocated until drop.
+<a href=#101 id=101 data-nosnippet>101</a>//!   Each interning thread lazily allocates one 64 KiB witness array on its first miss and frees it on exit.
+<a href=#102 id=102 data-nosnippet>102</a>//! - **Bit budget:** `4` shard bits and `12` in-chunk 4-byte unit bits (`4,096 * 4 = 16 KiB`) leave `16` chunk-index
+<a href=#103 id=103 data-nosnippet>103</a>//!   bits (`65,536 * 16 KiB = 1 GiB` per shard, `16 GiB` across 16 shards).
+<a href=#104 id=104 data-nosnippet>104</a>//!
+<a href=#105 id=105 data-nosnippet>105</a>//! # Submodules
+<a href=#106 id=106 data-nosnippet>106</a>//!
+<a href=#107 id=107 data-nosnippet>107</a>//! Submodules live under `symbols/`:
+<a href=#108 id=108 data-nosnippet>108</a>//!
+<a href=#109 id=109 data-nosnippet>109</a>//! - `storage`: `Record`, `Addr`, `FreeSpan`, `FreeSpans`, and `BumpCursor`.
+<a href=#110 id=110 data-nosnippet>110</a>//! - `witness`: thread-local `Witness` table for two-hit admission.
+<a href=#111 id=111 data-nosnippet>111</a>//! - `shard`: one `Shard` partition combining chunks, bloom filter, hash index, and allocator; depends on `storage`.
+<a href=#112 id=112 data-nosnippet>112</a>//! - `tests`: property-based and concurrency tests (under `#[cfg(test)]`).
+<a href=#113 id=113 data-nosnippet>113</a>
+<a href=#114 id=114 data-nosnippet>114</a></span><span class="kw">use </span>std::{
+<a href=#115 id=115 data-nosnippet>115</a>    array,
+<a href=#116 id=116 data-nosnippet>116</a>    hash::BuildHasher,
+<a href=#117 id=117 data-nosnippet>117</a>    mem,
+<a href=#118 id=118 data-nosnippet>118</a>    ops::Deref,
+<a href=#119 id=119 data-nosnippet>119</a>    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+<a href=#120 id=120 data-nosnippet>120</a>};
+<a href=#121 id=121 data-nosnippet>121</a>
+<a href=#122 id=122 data-nosnippet>122</a><span class="kw">use </span>foldhash::fast::RandomState;
+<a href=#123 id=123 data-nosnippet>123</a>
+<a href=#124 id=124 data-nosnippet>124</a><span class="kw">mod </span>storage;
+<a href=#125 id=125 data-nosnippet>125</a><span class="kw">use </span><span class="self">self</span>::storage::{Addr, FreeSpan, Record};
+<a href=#126 id=126 data-nosnippet>126</a>
+<a href=#127 id=127 data-nosnippet>127</a><span class="kw">mod </span>witness;
+<a href=#128 id=128 data-nosnippet>128</a><span class="kw">use </span><span class="self">self</span>::witness::{next_table_id, Witness};
+<a href=#129 id=129 data-nosnippet>129</a>
+<a href=#130 id=130 data-nosnippet>130</a><span class="kw">mod </span>shard;
+<a href=#131 id=131 data-nosnippet>131</a><span class="kw">use </span><span class="self">self</span>::shard::Shard;
+<a href=#132 id=132 data-nosnippet>132</a>
+<a href=#133 id=133 data-nosnippet>133</a><span class="attr">#[cfg(test)]
+<a href=#134 id=134 data-nosnippet>134</a></span><span class="kw">mod </span>tests;
+<a href=#135 id=135 data-nosnippet>135</a>
+<a href=#136 id=136 data-nosnippet>136</a><span class="doccomment">/// Alignment of every stored record, in bytes.
+<a href=#137 id=137 data-nosnippet>137</a></span><span class="kw">const </span>RECORD_ALIGN: usize = <span class="number">4</span>;
+<a href=#138 id=138 data-nosnippet>138</a>
+<a href=#139 id=139 data-nosnippet>139</a><span class="doccomment">/// Size of a record header (4-byte atomic reference count and 4-byte length), in bytes.
+<a href=#140 id=140 data-nosnippet>140</a></span><span class="kw">const </span>HEADER_BYTES: usize = <span class="number">8</span>;
+<a href=#141 id=141 data-nosnippet>141</a>
+<a href=#142 id=142 data-nosnippet>142</a><span class="doccomment">/// Number of ID and hash bits that select a shard (4 bits for 16 shards).
+<a href=#143 id=143 data-nosnippet>143</a></span><span class="kw">const </span>SHARD_BITS: u32 = <span class="number">4</span>;
+<a href=#144 id=144 data-nosnippet>144</a>
+<a href=#145 id=145 data-nosnippet>145</a><span class="doccomment">/// Number of shards in each table (16).
+<a href=#146 id=146 data-nosnippet>146</a></span><span class="kw">const </span>SHARD_COUNT: usize = <span class="number">1 </span>&lt;&lt; SHARD_BITS;
+<a href=#147 id=147 data-nosnippet>147</a>
+<a href=#148 id=148 data-nosnippet>148</a><span class="doccomment">/// Number of address bits for a record's 4-byte unit offset inside its chunk (12 bits).
+<a href=#149 id=149 data-nosnippet>149</a></span><span class="kw">const </span>CHUNK_UNIT_BITS: u32 = <span class="number">12</span>;
+<a href=#150 id=150 data-nosnippet>150</a>
+<a href=#151 id=151 data-nosnippet>151</a><span class="doccomment">/// Number of 4-byte units in one full chunk (4,096).
+<a href=#152 id=152 data-nosnippet>152</a></span><span class="kw">const </span>CHUNK_UNITS: usize = <span class="number">1 </span>&lt;&lt; CHUNK_UNIT_BITS;
+<a href=#153 id=153 data-nosnippet>153</a>
+<a href=#154 id=154 data-nosnippet>154</a><span class="doccomment">/// Number of usable record bytes in one full chunk (16 KiB).
+<a href=#155 id=155 data-nosnippet>155</a></span><span class="kw">const </span>CHUNK_BYTES: usize = CHUNK_UNITS * RECORD_ALIGN;
+<a href=#156 id=156 data-nosnippet>156</a>
+<a href=#157 id=157 data-nosnippet>157</a><span class="doccomment">/// Remaining bits of the 32-bit ID address chunks within one shard (16 bits).
+<a href=#158 id=158 data-nosnippet>158</a></span><span class="kw">const </span>CHUNK_INDEX_BITS: u32 = u32::BITS - SHARD_BITS - CHUNK_UNIT_BITS;
+<a href=#159 id=159 data-nosnippet>159</a>
+<a href=#160 id=160 data-nosnippet>160</a><span class="doccomment">/// Maximum record bytes in one shard (1 GiB).
+<a href=#161 id=161 data-nosnippet>161</a></span><span class="kw">const </span>MAX_SHARD_BYTES: usize = (<span class="number">1usize </span>&lt;&lt; CHUNK_INDEX_BITS) * CHUNK_BYTES;
+<a href=#162 id=162 data-nosnippet>162</a>
+<a href=#163 id=163 data-nosnippet>163</a><span class="doccomment">/// Maximum total capacity across all shards, in 4-byte units (16 GiB of record bytes).
+<a href=#164 id=164 data-nosnippet>164</a></span><span class="kw">const </span>MAX_TABLE_UNITS: u64 = ((MAX_SHARD_BYTES / RECORD_ALIGN) <span class="kw">as </span>u64) * (SHARD_COUNT <span class="kw">as </span>u64);
+<a href=#165 id=165 data-nosnippet>165</a>
+<a href=#166 id=166 data-nosnippet>166</a><span class="doccomment">/// Maximum length of an admitted string, in bytes (256).
+<a href=#167 id=167 data-nosnippet>167</a></span><span class="kw">const </span>MAX_SYMBOL_BYTES: usize = <span class="number">256</span>;
+<a href=#168 id=168 data-nosnippet>168</a>
+<a href=#169 id=169 data-nosnippet>169</a><span class="doccomment">/// Number of 8-byte witness slots per interning thread (8,192 slots, 64 KiB).
+<a href=#170 id=170 data-nosnippet>170</a></span><span class="kw">const </span>WITNESS_COUNT: usize = <span class="number">8 </span>* <span class="number">1024</span>;
+<a href=#171 id=171 data-nosnippet>171</a>
+<a href=#172 id=172 data-nosnippet>172</a><span class="doccomment">/// Number of 64-bit words in each shard's inline bloom filter (64 words, 512 bytes).
+<a href=#173 id=173 data-nosnippet>173</a></span><span class="kw">const </span>FILTER_WORDS: usize = <span class="number">64</span>;
+<a href=#174 id=174 data-nosnippet>174</a>
+<a href=#175 id=175 data-nosnippet>175</a><span class="doccomment">/// Minimum number of removals between two rebuilds of a shard's bloom filter.
+<a href=#176 id=176 data-nosnippet>176</a></span><span class="kw">const </span>MIN_FILTER_REFRESH_REMOVALS: usize = <span class="number">64</span>;
+<a href=#177 id=177 data-nosnippet>177</a>
+<a href=#178 id=178 data-nosnippet>178</a><span class="doccomment">/// Number of top hash bits that HashBrown reserves for its per-entry SIMD control tag.
+<a href=#179 id=179 data-nosnippet>179</a></span><span class="kw">const </span>HASH_CONTROL_TAG_BITS: u32 = <span class="number">7</span>;
+<a href=#180 id=180 data-nosnippet>180</a>
+<a href=#181 id=181 data-nosnippet>181</a><span class="kw">const _</span>: () = {
+<a href=#182 id=182 data-nosnippet>182</a>    <span class="macro">assert!</span>(SHARD_BITS &lt; u32::BITS);
+<a href=#183 id=183 data-nosnippet>183</a>    <span class="macro">assert!</span>(CHUNK_UNITS &lt;= u16::MAX <span class="kw">as </span>usize);
+<a href=#184 id=184 data-nosnippet>184</a>    <span class="macro">assert!</span>(CHUNK_INDEX_BITS &lt;= u16::BITS);
+<a href=#185 id=185 data-nosnippet>185</a>    <span class="macro">assert!</span>((HEADER_BYTES + MAX_SYMBOL_BYTES).next_multiple_of(RECORD_ALIGN) &lt;= CHUNK_BYTES);
+<a href=#186 id=186 data-nosnippet>186</a>    <span class="macro">assert!</span>(WITNESS_COUNT.is_power_of_two());
+<a href=#187 id=187 data-nosnippet>187</a>    <span class="macro">assert!</span>(WITNESS_COUNT.trailing_zeros() &lt;= u64::BITS - SHARD_BITS);
+<a href=#188 id=188 data-nosnippet>188</a>    <span class="macro">assert!</span>(FILTER_WORDS.is_power_of_two());
+<a href=#189 id=189 data-nosnippet>189</a>    <span class="macro">assert!</span>(mem::size_of::&lt;AtomicU64&gt;() == <span class="number">8</span>);
+<a href=#190 id=190 data-nosnippet>190</a>    <span class="macro">assert!</span>(<span class="number">32 </span>+ FILTER_WORDS.trailing_zeros() &lt;= u64::BITS - SHARD_BITS);
+<a href=#191 id=191 data-nosnippet>191</a>    <span class="macro">assert!</span>(MIN_FILTER_REFRESH_REMOVALS &gt; <span class="number">0</span>);
+<a href=#192 id=192 data-nosnippet>192</a>    <span class="macro">assert!</span>(u64::BITS - HASH_CONTROL_TAG_BITS - SHARD_BITS &gt;= u32::BITS - SHARD_BITS);
+<a href=#193 id=193 data-nosnippet>193</a>};
+<a href=#194 id=194 data-nosnippet>194</a>
+<a href=#195 id=195 data-nosnippet>195</a><span class="doccomment">/// Rotates a string hash right by [`HASH_CONTROL_TAG_BITS`] for the per-shard hash index.
+<a href=#196 id=196 data-nosnippet>196</a>///
+<a href=#197 id=197 data-nosnippet>197</a>/// Within one shard, the top [`SHARD_BITS`] of the raw hash are constant. HashBrown uses the top 7 bits of a hash as
+<a href=#198 id=198 data-nosnippet>198</a>/// its SIMD control tag and the low bits as the bucket index. Rotating right by 7 moves the shard bits into bits 53 to
+<a href=#199 id=199 data-nosnippet>199</a>/// 56. Both the 7-bit control tag and the low 53 bucket-index bits stay uniformly distributed.
+<a href=#200 id=200 data-nosnippet>200</a></span><span class="attr">#[inline]
+<a href=#201 id=201 data-nosnippet>201</a></span><span class="kw">fn </span>table_hash(hash: u64) -&gt; u64 {
+<a href=#202 id=202 data-nosnippet>202</a>    hash.rotate_right(HASH_CONTROL_TAG_BITS)
+<a href=#203 id=203 data-nosnippet>203</a>}
+<a href=#204 id=204 data-nosnippet>204</a>
+<a href=#205 id=205 data-nosnippet>205</a><span class="doccomment">/// A bounded string table with two-hit admission and lock-free ID reads.
+<a href=#206 id=206 data-nosnippet>206</a>///
+<a href=#207 id=207 data-nosnippet>207</a>/// IDs stay stable while a reference is live. After the last reference drops, later admissions can reuse the storage
+<a href=#208 id=208 data-nosnippet>208</a>/// and ID. Admission requires two sightings in the same thread before another string overwrites the witness slot.
+<a href=#209 id=209 data-nosnippet>209</a>/// Strings longer than 256 bytes stay out of the table.
+<a href=#210 id=210 data-nosnippet>210</a>///
+<a href=#211 id=211 data-nosnippet>211</a>/// # Design
+<a href=#212 id=212 data-nosnippet>212</a>///
+<a href=#213 id=213 data-nosnippet>213</a>/// `SymbolTable` is `Send` and `Sync` through its fields. Shard locks guard index, cursor, and free-set changes.
+<a href=#214 id=214 data-nosnippet>214</a>/// Record headers use atomic reference counts, and chunk pointers and bloom-filter words are atomics.
+<a href=#215 id=215 data-nosnippet>215</a>///
+<a href=#216 id=216 data-nosnippet>216</a>/// # Missing
+<a href=#217 id=217 data-nosnippet>217</a>///
+<a href=#218 id=218 data-nosnippet>218</a>/// Searching the free set on admission scans linearly in the number of free spans (`O(F)`) so the table avoids a
+<a href=#219 id=219 data-nosnippet>219</a>/// second index. Heavy fragmentation can slow admission when many small spans are not adjacent.
+<a href=#220 id=220 data-nosnippet>220</a></span><span class="kw">pub struct </span>SymbolTable {
+<a href=#221 id=221 data-nosnippet>221</a>    <span class="doccomment">/// Unique ID mixed into thread-local witness fingerprints to isolate tables on the same thread.
+<a href=#222 id=222 data-nosnippet>222</a>    </span>table_id: usize,
+<a href=#223 id=223 data-nosnippet>223</a>
+<a href=#224 id=224 data-nosnippet>224</a>    <span class="doccomment">/// Per-table random hasher driving shard selection, filtering, indexing, and witnesses.
+<a href=#225 id=225 data-nosnippet>225</a>    </span>hasher: RandomState,
+<a href=#226 id=226 data-nosnippet>226</a>
+<a href=#227 id=227 data-nosnippet>227</a>    <span class="doccomment">/// Independent partitions of this table.
+<a href=#228 id=228 data-nosnippet>228</a>    </span>shards: [Shard; SHARD_COUNT],
+<a href=#229 id=229 data-nosnippet>229</a>}
+<a href=#230 id=230 data-nosnippet>230</a>
+<a href=#231 id=231 data-nosnippet>231</a><span class="kw">impl </span>SymbolTable {
+<a href=#232 id=232 data-nosnippet>232</a>    <span class="doccomment">/// Creates a table with at most `capacity` bytes of string records, distributed across 16 shards.
+<a href=#233 id=233 data-nosnippet>233</a>    ///
+<a href=#234 id=234 data-nosnippet>234</a>    /// The table rounds `capacity` down to a multiple of 4 and clamps it to 16 GiB. Each shard gets an equal part, and
+<a href=#235 id=235 data-nosnippet>235</a>    /// the first shards get the remainder. Because a record needs at least 8 bytes, any `capacity` below 68 bytes
+<a href=#236 id=236 data-nosnippet>236</a>    /// gives every shard at most 4 bytes and rejects every string.
+<a href=#237 id=237 data-nosnippet>237</a>    ///
+<a href=#238 id=238 data-nosnippet>238</a>    /// Construction allocates each shard's chunk-pointer array (8 bytes per 16 KiB chunk on 64-bit targets). Each
+<a href=#239 id=239 data-nosnippet>239</a>    /// shard stores its 512-byte `resident` filter inline. The table allocates record chunks on demand. Index and
+<a href=#240 id=240 data-nosnippet>240</a>    /// filter storage do not count toward `capacity`.
+<a href=#241 id=241 data-nosnippet>241</a>    </span><span class="kw">pub fn </span>new(capacity: usize) -&gt; <span class="self">Self </span>{
+<a href=#242 id=242 data-nosnippet>242</a>        <span class="kw">let </span>units = ((capacity / RECORD_ALIGN) <span class="kw">as </span>u64).min(MAX_TABLE_UNITS) <span class="kw">as </span>usize;
+<a href=#243 id=243 data-nosnippet>243</a>        <span class="self">Self </span>{
+<a href=#244 id=244 data-nosnippet>244</a>            table_id: next_table_id(),
+<a href=#245 id=245 data-nosnippet>245</a>            hasher: RandomState::default(),
+<a href=#246 id=246 data-nosnippet>246</a>            shards: array::from_fn(|i| {
+<a href=#247 id=247 data-nosnippet>247</a>                Shard::new((units / SHARD_COUNT + usize::from(i &lt; units % SHARD_COUNT)) * RECORD_ALIGN)
+<a href=#248 id=248 data-nosnippet>248</a>            }),
+<a href=#249 id=249 data-nosnippet>249</a>        }
+<a href=#250 id=250 data-nosnippet>250</a>    }
+<a href=#251 id=251 data-nosnippet>251</a>
+<a href=#252 id=252 data-nosnippet>252</a>    <span class="doccomment">/// Returns the number of live symbols.
+<a href=#253 id=253 data-nosnippet>253</a>    ///
+<a href=#254 id=254 data-nosnippet>254</a>    /// # Panics
+<a href=#255 id=255 data-nosnippet>255</a>    ///
+<a href=#256 id=256 data-nosnippet>256</a>    /// Panics if a shard lock is poisoned.
+<a href=#257 id=257 data-nosnippet>257</a>    </span><span class="kw">pub fn </span>len(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#258 id=258 data-nosnippet>258</a>        <span class="self">self</span>.shards
+<a href=#259 id=259 data-nosnippet>259</a>            .iter()
+<a href=#260 id=260 data-nosnippet>260</a>            .map(|shard| shard.state.read().unwrap().entries.len())
+<a href=#261 id=261 data-nosnippet>261</a>            .sum()
+<a href=#262 id=262 data-nosnippet>262</a>    }
+<a href=#263 id=263 data-nosnippet>263</a>
+<a href=#264 id=264 data-nosnippet>264</a>    <span class="doccomment">/// Returns `true` if the table has no live symbols.
+<a href=#265 id=265 data-nosnippet>265</a>    ///
+<a href=#266 id=266 data-nosnippet>266</a>    /// # Panics
+<a href=#267 id=267 data-nosnippet>267</a>    ///
+<a href=#268 id=268 data-nosnippet>268</a>    /// Panics if a shard lock is poisoned.
+<a href=#269 id=269 data-nosnippet>269</a>    </span><span class="kw">pub fn </span>is_empty(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#270 id=270 data-nosnippet>270</a>        <span class="self">self</span>.shards
+<a href=#271 id=271 data-nosnippet>271</a>            .iter()
+<a href=#272 id=272 data-nosnippet>272</a>            .all(|shard| shard.state.read().unwrap().entries.is_empty())
+<a href=#273 id=273 data-nosnippet>273</a>    }
+<a href=#274 id=274 data-nosnippet>274</a>
+<a href=#275 id=275 data-nosnippet>275</a>    <span class="doccomment">/// Returns the number of bytes occupied by live records, including their headers and padding.
+<a href=#276 id=276 data-nosnippet>276</a>    ///
+<a href=#277 id=277 data-nosnippet>277</a>    /// # Panics
+<a href=#278 id=278 data-nosnippet>278</a>    ///
+<a href=#279 id=279 data-nosnippet>279</a>    /// Panics if a shard lock is poisoned.
+<a href=#280 id=280 data-nosnippet>280</a>    </span><span class="kw">pub fn </span>len_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#281 id=281 data-nosnippet>281</a>        <span class="self">self</span>.shards.iter().map(|shard| shard.state.read().unwrap().used).sum()
+<a href=#282 id=282 data-nosnippet>282</a>    }
+<a href=#283 id=283 data-nosnippet>283</a>
+<a href=#284 id=284 data-nosnippet>284</a>    <span class="doccomment">/// Returns the capacity of the table in record bytes.
+<a href=#285 id=285 data-nosnippet>285</a>    </span><span class="kw">pub fn </span>capacity_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#286 id=286 data-nosnippet>286</a>        <span class="self">self</span>.shards.iter().map(|shard| shard.capacity).sum()
+<a href=#287 id=287 data-nosnippet>287</a>    }
+<a href=#288 id=288 data-nosnippet>288</a>
+<a href=#289 id=289 data-nosnippet>289</a>    <span class="doccomment">/// Splits a public ID into its shard and shard-local [`Addr`].
+<a href=#290 id=290 data-nosnippet>290</a>    </span><span class="attr">#[inline]
+<a href=#291 id=291 data-nosnippet>291</a>    </span><span class="kw">fn </span>split_id(<span class="kw-2">&amp;</span><span class="self">self</span>, id: u32) -&gt; (<span class="kw-2">&amp;</span>Shard, Addr) {
+<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw">let </span>shard = <span class="kw-2">&amp;</span><span class="self">self</span>.shards[(id &gt;&gt; (<span class="number">32 </span>- SHARD_BITS)) <span class="kw">as </span>usize];
+<a href=#293 id=293 data-nosnippet>293</a>        (shard, Addr::from_id(id))
+<a href=#294 id=294 data-nosnippet>294</a>    }
+<a href=#295 id=295 data-nosnippet>295</a>
+<a href=#296 id=296 data-nosnippet>296</a>    <span class="doccomment">/// Returns the existing symbol, or admits the string on its second sighting in the current thread if space
+<a href=#297 id=297 data-nosnippet>297</a>    /// permits.
+<a href=#298 id=298 data-nosnippet>298</a>    ///
+<a href=#299 id=299 data-nosnippet>299</a>    /// Returns `None` in these cases:
+<a href=#300 id=300 data-nosnippet>300</a>    ///
+<a href=#301 id=301 data-nosnippet>301</a>    /// - `value` is longer than 256 bytes.
+<a href=#302 id=302 data-nosnippet>302</a>    /// - The table has no symbol for `value`, and this is not a repeat sighting in the current thread.
+<a href=#303 id=303 data-nosnippet>303</a>    /// - The shard has no space for a new record.
+<a href=#304 id=304 data-nosnippet>304</a>    ///
+<a href=#305 id=305 data-nosnippet>305</a>    /// A first observation never takes a shard write lock. It takes a read lock only if the `resident` filter reports
+<a href=#306 id=306 data-nosnippet>306</a>    /// a possible match.
+<a href=#307 id=307 data-nosnippet>307</a>    ///
+<a href=#308 id=308 data-nosnippet>308</a>    /// # Panics
+<a href=#309 id=309 data-nosnippet>309</a>    ///
+<a href=#310 id=310 data-nosnippet>310</a>    /// Panics if the shard lock is poisoned.
+<a href=#311 id=311 data-nosnippet>311</a>    </span><span class="kw">pub fn </span>try_intern(<span class="kw-2">&amp;</span><span class="self">self</span>, value: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;Symbol&lt;<span class="lifetime">'_</span>&gt;&gt; {
+<a href=#312 id=312 data-nosnippet>312</a>        <span class="kw">if </span>value.len() &gt; MAX_SYMBOL_BYTES {
+<a href=#313 id=313 data-nosnippet>313</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#314 id=314 data-nosnippet>314</a>        }
+<a href=#315 id=315 data-nosnippet>315</a>        <span class="kw">let </span>hash = <span class="self">self</span>.hasher.hash_one(value);
+<a href=#316 id=316 data-nosnippet>316</a>        <span class="kw">let </span>shard_index = (hash &gt;&gt; (<span class="number">64 </span>- SHARD_BITS)) <span class="kw">as </span>usize;
+<a href=#317 id=317 data-nosnippet>317</a>        <span class="kw">let </span>shard = <span class="kw-2">&amp;</span><span class="self">self</span>.shards[shard_index];
+<a href=#318 id=318 data-nosnippet>318</a>        <span class="kw">let </span>size = Record::allocation_size(value.len());
+<a href=#319 id=319 data-nosnippet>319</a>        <span class="kw">if </span>size &gt; shard.capacity {
+<a href=#320 id=320 data-nosnippet>320</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#321 id=321 data-nosnippet>321</a>        }
+<a href=#322 id=322 data-nosnippet>322</a>        <span class="kw">let </span>(index, bits) = Shard::filter_location(hash);
+<a href=#323 id=323 data-nosnippet>323</a>        <span class="kw">let </span>filter = <span class="kw-2">&amp;</span>shard.resident[index];
+<a href=#324 id=324 data-nosnippet>324</a>        <span class="kw">let </span>index_hash = table_hash(hash);
+<a href=#325 id=325 data-nosnippet>325</a>        <span class="kw">let </span>matches = |addr: <span class="kw-2">&amp;</span>Addr| {
+<a href=#326 id=326 data-nosnippet>326</a>            <span class="comment">// SAFETY: The shard lock keeps all indexed records live during lookup.
+<a href=#327 id=327 data-nosnippet>327</a>            </span><span class="kw">unsafe </span>{ Record::value(shard.record(<span class="kw-2">*</span>addr)) == value }
+<a href=#328 id=328 data-nosnippet>328</a>        };
+<a href=#329 id=329 data-nosnippet>329</a>        <span class="kw">if </span>filter.load(Ordering::Acquire) &amp; bits == bits {
+<a href=#330 id=330 data-nosnippet>330</a>            <span class="kw">let </span>state = shard.state.read().unwrap();
+<a href=#331 id=331 data-nosnippet>331</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>addr) = state.entries.find(index_hash, matches) {
+<a href=#332 id=332 data-nosnippet>332</a>                <span class="comment">// SAFETY: The shard read lock prevents the record's last reference from dropping.
+<a href=#333 id=333 data-nosnippet>333</a>                </span><span class="kw">unsafe </span>{ shard.retain(addr) };
+<a href=#334 id=334 data-nosnippet>334</a>                <span class="kw">return </span><span class="prelude-val">Some</span>(Symbol {
+<a href=#335 id=335 data-nosnippet>335</a>                    table: <span class="self">self</span>,
+<a href=#336 id=336 data-nosnippet>336</a>                    id: addr.into_id(shard_index),
+<a href=#337 id=337 data-nosnippet>337</a>                });
+<a href=#338 id=338 data-nosnippet>338</a>            }
+<a href=#339 id=339 data-nosnippet>339</a>        }
+<a href=#340 id=340 data-nosnippet>340</a>        <span class="kw">if </span>!Witness::seen(<span class="self">self</span>.table_id, hash) {
+<a href=#341 id=341 data-nosnippet>341</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#342 id=342 data-nosnippet>342</a>        }
+<a href=#343 id=343 data-nosnippet>343</a>
+<a href=#344 id=344 data-nosnippet>344</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = shard.state.write().unwrap();
+<a href=#345 id=345 data-nosnippet>345</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>addr) = state.entries.find(index_hash, matches) {
+<a href=#346 id=346 data-nosnippet>346</a>            <span class="comment">// SAFETY: The shard write lock prevents the record's last reference from dropping.
+<a href=#347 id=347 data-nosnippet>347</a>            </span><span class="kw">unsafe </span>{ shard.retain(addr) };
+<a href=#348 id=348 data-nosnippet>348</a>            <span class="kw">return </span><span class="prelude-val">Some</span>(Symbol {
+<a href=#349 id=349 data-nosnippet>349</a>                table: <span class="self">self</span>,
+<a href=#350 id=350 data-nosnippet>350</a>                id: addr.into_id(shard_index),
+<a href=#351 id=351 data-nosnippet>351</a>            });
+<a href=#352 id=352 data-nosnippet>352</a>        }
+<a href=#353 id=353 data-nosnippet>353</a>        <span class="kw">let </span>units = (size / RECORD_ALIGN) <span class="kw">as </span>u16;
+<a href=#354 id=354 data-nosnippet>354</a>        <span class="kw">let </span>addr = shard.reserve(<span class="kw-2">&amp;mut </span>state, units)<span class="question-mark">?</span>;
+<a href=#355 id=355 data-nosnippet>355</a>        <span class="comment">// SAFETY: `reserve` allocated the chunk and reserved `units` aligned units under the write lock.
+<a href=#356 id=356 data-nosnippet>356</a>        </span><span class="kw">let </span>record = <span class="kw">unsafe </span>{ shard.record(addr) };
+<a href=#357 id=357 data-nosnippet>357</a>        <span class="comment">// SAFETY: This range is reserved under the write lock, aligned, and large enough for the value.
+<a href=#358 id=358 data-nosnippet>358</a>        </span><span class="kw">unsafe </span>{
+<a href=#359 id=359 data-nosnippet>359</a>            record.write(Record {
+<a href=#360 id=360 data-nosnippet>360</a>                refs: AtomicU32::new(<span class="number">1</span>),
+<a href=#361 id=361 data-nosnippet>361</a>                len: value.len() <span class="kw">as </span>u32,
+<a href=#362 id=362 data-nosnippet>362</a>            });
+<a href=#363 id=363 data-nosnippet>363</a>            record
+<a href=#364 id=364 data-nosnippet>364</a>                .add(<span class="number">1</span>)
+<a href=#365 id=365 data-nosnippet>365</a>                .cast::&lt;u8&gt;()
+<a href=#366 id=366 data-nosnippet>366</a>                .copy_from_nonoverlapping(value.as_ptr(), value.len());
+<a href=#367 id=367 data-nosnippet>367</a>        }
+<a href=#368 id=368 data-nosnippet>368</a>        state.entries.insert_unique(index_hash, addr, |<span class="kw-2">&amp;</span>addr| {
+<a href=#369 id=369 data-nosnippet>369</a>            <span class="comment">// SAFETY: Only live records are in the index.
+<a href=#370 id=370 data-nosnippet>370</a>            </span>table_hash(<span class="self">self</span>.hasher.hash_one(<span class="kw">unsafe </span>{ Record::value(shard.record(addr)) }))
+<a href=#371 id=371 data-nosnippet>371</a>        });
+<a href=#372 id=372 data-nosnippet>372</a>        state.used += size;
+<a href=#373 id=373 data-nosnippet>373</a>        filter.fetch_or(bits, Ordering::Release);
+<a href=#374 id=374 data-nosnippet>374</a>        <span class="prelude-val">Some</span>(Symbol {
+<a href=#375 id=375 data-nosnippet>375</a>            table: <span class="self">self</span>,
+<a href=#376 id=376 data-nosnippet>376</a>            id: addr.into_id(shard_index),
+<a href=#377 id=377 data-nosnippet>377</a>        })
+<a href=#378 id=378 data-nosnippet>378</a>    }
+<a href=#379 id=379 data-nosnippet>379</a>
+<a href=#380 id=380 data-nosnippet>380</a>    <span class="doccomment">/// Borrows a string by ID without taking a lock.
+<a href=#381 id=381 data-nosnippet>381</a>    ///
+<a href=#382 id=382 data-nosnippet>382</a>    /// # Safety
+<a href=#383 id=383 data-nosnippet>383</a>    ///
+<a href=#384 id=384 data-nosnippet>384</a>    /// `id` must belong to this table, and an owned reference must remain live for the entire returned borrow.
+<a href=#385 id=385 data-nosnippet>385</a>    </span><span class="attr">#[inline]
+<a href=#386 id=386 data-nosnippet>386</a>    </span><span class="kw">pub unsafe fn </span>get_unchecked(<span class="kw-2">&amp;</span><span class="self">self</span>, id: u32) -&gt; <span class="kw-2">&amp;</span>str {
+<a href=#387 id=387 data-nosnippet>387</a>        <span class="kw">let </span>(shard, addr) = <span class="self">self</span>.split_id(id);
+<a href=#388 id=388 data-nosnippet>388</a>        <span class="comment">// SAFETY: The caller's live reference keeps the record initialized and in place for the borrow.
+<a href=#389 id=389 data-nosnippet>389</a>        </span><span class="kw">unsafe </span>{ Record::value(shard.record(addr)) }
+<a href=#390 id=390 data-nosnippet>390</a>    }
+<a href=#391 id=391 data-nosnippet>391</a>
+<a href=#392 id=392 data-nosnippet>392</a>    <span class="doccomment">/// Adds one owned reference to a live ID.
+<a href=#393 id=393 data-nosnippet>393</a>    ///
+<a href=#394 id=394 data-nosnippet>394</a>    /// The count uses a `Relaxed` increment, because the caller already holds a live reference. The process aborts if
+<a href=#395 id=395 data-nosnippet>395</a>    /// the count would exceed `i32::MAX`.
+<a href=#396 id=396 data-nosnippet>396</a>    ///
+<a href=#397 id=397 data-nosnippet>397</a>    /// # Safety
+<a href=#398 id=398 data-nosnippet>398</a>    ///
+<a href=#399 id=399 data-nosnippet>399</a>    /// `id` must have a live reference in this table for the duration of the call. Release the new reference once.
+<a href=#400 id=400 data-nosnippet>400</a>    </span><span class="attr">#[inline]
+<a href=#401 id=401 data-nosnippet>401</a>    </span><span class="kw">pub unsafe fn </span>retain(<span class="kw-2">&amp;</span><span class="self">self</span>, id: u32) {
+<a href=#402 id=402 data-nosnippet>402</a>        <span class="kw">let </span>(shard, addr) = <span class="self">self</span>.split_id(id);
+<a href=#403 id=403 data-nosnippet>403</a>        <span class="comment">// SAFETY: The caller's live reference keeps the record header initialized.
+<a href=#404 id=404 data-nosnippet>404</a>        </span><span class="kw">unsafe </span>{ shard.retain(addr) };
+<a href=#405 id=405 data-nosnippet>405</a>    }
+<a href=#406 id=406 data-nosnippet>406</a>
+<a href=#407 id=407 data-nosnippet>407</a>    <span class="doccomment">/// Releases one owned reference to an ID.
+<a href=#408 id=408 data-nosnippet>408</a>    ///
+<a href=#409 id=409 data-nosnippet>409</a>    /// The release follows this protocol:
+<a href=#410 id=410 data-nosnippet>410</a>    ///
+<a href=#411 id=411 data-nosnippet>411</a>    /// 1. If the count is greater than 1, a `Release` compare-and-swap loop decrements it and returns. This fast path
+<a href=#412 id=412 data-nosnippet>412</a>    ///    takes no lock. The `Release` ordering orders the caller's earlier reads before any later reuse.
+<a href=#413 id=413 data-nosnippet>413</a>    /// 2. If the count is 1, this method takes the shard write lock. A concurrent `try_intern` can still raise the
+<a href=#414 id=414 data-nosnippet>414</a>    ///    count while this thread waits, because lookups retain under the read lock.
+<a href=#415 id=415 data-nosnippet>415</a>    /// 3. Under the lock, an `AcqRel` decrement runs. If the old count is not 1, a concurrent `try_intern` retained
+<a href=#416 id=416 data-nosnippet>416</a>    ///    the record during the wait, and this method returns.
+<a href=#417 id=417 data-nosnippet>417</a>    /// 4. If the count reaches zero, this thread frees the record. It removes the record from the index, subtracts its
+<a href=#418 id=418 data-nosnippet>418</a>    ///    size from `used`, and merges its span into the free set.
+<a href=#419 id=419 data-nosnippet>419</a>    /// 5. The removal counts toward the next rebuild of the `resident` filter.
+<a href=#420 id=420 data-nosnippet>420</a>    ///
+<a href=#421 id=421 data-nosnippet>421</a>    /// Lookups and admissions find and retain records only under the shard lock, so no lookup can retain a record
+<a href=#422 id=422 data-nosnippet>422</a>    /// after its count reaches zero. Freed spans return to the free set and never to the allocator. Later admissions
+<a href=#423 id=423 data-nosnippet>423</a>    /// can overwrite them.
+<a href=#424 id=424 data-nosnippet>424</a>    ///
+<a href=#425 id=425 data-nosnippet>425</a>    /// # Safety
+<a href=#426 id=426 data-nosnippet>426</a>    ///
+<a href=#427 id=427 data-nosnippet>427</a>    /// The caller must own a reference to `id` in this table, and must not use borrows that depend on it afterwards.
+<a href=#428 id=428 data-nosnippet>428</a>    ///
+<a href=#429 id=429 data-nosnippet>429</a>    /// # Panics
+<a href=#430 id=430 data-nosnippet>430</a>    ///
+<a href=#431 id=431 data-nosnippet>431</a>    /// Panics if the shard lock is poisoned.
+<a href=#432 id=432 data-nosnippet>432</a>    </span><span class="kw">pub unsafe fn </span>release(<span class="kw-2">&amp;</span><span class="self">self</span>, id: u32) {
+<a href=#433 id=433 data-nosnippet>433</a>        <span class="kw">let </span>(shard, addr) = <span class="self">self</span>.split_id(id);
+<a href=#434 id=434 data-nosnippet>434</a>        <span class="comment">// SAFETY: The caller's reference keeps the chunk allocated and the record header initialized until the count
+<a href=#435 id=435 data-nosnippet>435</a>        // reaches zero.
+<a href=#436 id=436 data-nosnippet>436</a>        </span><span class="kw">let </span>record = <span class="kw">unsafe </span>{ shard.record(addr) };
+<a href=#437 id=437 data-nosnippet>437</a>        <span class="comment">// SAFETY: The caller's reference keeps the record header initialized until the count reaches zero.
+<a href=#438 id=438 data-nosnippet>438</a>        </span><span class="kw">let </span>refs = <span class="kw">unsafe </span>{ <span class="kw-2">&amp;</span>(<span class="kw-2">*</span>record).refs };
+<a href=#439 id=439 data-nosnippet>439</a>        <span class="comment">// Only a count of 1 needs the shard lock. Only the write-locked decrement can reach zero.
+<a href=#440 id=440 data-nosnippet>440</a>        </span><span class="kw">if </span>refs
+<a href=#441 id=441 data-nosnippet>441</a>            .fetch_update(Ordering::Release, Ordering::Relaxed, |n| (n &gt; <span class="number">1</span>).then(|| n - <span class="number">1</span>))
+<a href=#442 id=442 data-nosnippet>442</a>            .is_ok()
+<a href=#443 id=443 data-nosnippet>443</a>        {
+<a href=#444 id=444 data-nosnippet>444</a>            <span class="kw">return</span>;
+<a href=#445 id=445 data-nosnippet>445</a>        }
+<a href=#446 id=446 data-nosnippet>446</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = shard.state.write().unwrap();
+<a href=#447 id=447 data-nosnippet>447</a>        <span class="kw">if </span>refs.fetch_sub(<span class="number">1</span>, Ordering::AcqRel) != <span class="number">1 </span>{
+<a href=#448 id=448 data-nosnippet>448</a>            <span class="kw">return</span>;
+<a href=#449 id=449 data-nosnippet>449</a>        }
+<a href=#450 id=450 data-nosnippet>450</a>        <span class="comment">// SAFETY: The write lock is held and the record is still in the index, so its bytes are live.
+<a href=#451 id=451 data-nosnippet>451</a>        </span><span class="kw">let </span>value = <span class="kw">unsafe </span>{ Record::value(record) };
+<a href=#452 id=452 data-nosnippet>452</a>        <span class="kw">let </span>hash = <span class="self">self</span>.hasher.hash_one(value);
+<a href=#453 id=453 data-nosnippet>453</a>        <span class="kw">let </span>size = Record::allocation_size(value.len());
+<a href=#454 id=454 data-nosnippet>454</a>        <span class="kw">let </span>units = (size / RECORD_ALIGN) <span class="kw">as </span>u16;
+<a href=#455 id=455 data-nosnippet>455</a>        state
+<a href=#456 id=456 data-nosnippet>456</a>            .entries
+<a href=#457 id=457 data-nosnippet>457</a>            .find_entry(table_hash(hash), |entry| <span class="kw-2">*</span>entry == addr)
+<a href=#458 id=458 data-nosnippet>458</a>            .expect(<span class="string">"live record is in the shard index under its own hash"</span>)
+<a href=#459 id=459 data-nosnippet>459</a>            .remove();
+<a href=#460 id=460 data-nosnippet>460</a>        <span class="macro">debug_assert!</span>(state.used &gt;= size);
+<a href=#461 id=461 data-nosnippet>461</a>        state.used -= size;
+<a href=#462 id=462 data-nosnippet>462</a>        state
+<a href=#463 id=463 data-nosnippet>463</a>            .free
+<a href=#464 id=464 data-nosnippet>464</a>            .insert(FreeSpan::new(addr.chunk_u16(), addr.unit_u16(), units));
+<a href=#465 id=465 data-nosnippet>465</a>        shard.refresh_filter(<span class="kw-2">&amp;mut </span>state, <span class="kw-2">&amp;</span><span class="self">self</span>.hasher);
+<a href=#466 id=466 data-nosnippet>466</a>    }
+<a href=#467 id=467 data-nosnippet>467</a>}
+<a href=#468 id=468 data-nosnippet>468</a>
+<a href=#469 id=469 data-nosnippet>469</a><span class="doccomment">/// An owned reference to an interned symbol, tied to the lifetime of its [`SymbolTable`].
+<a href=#470 id=470 data-nosnippet>470</a>///
+<a href=#471 id=471 data-nosnippet>471</a>/// Cloning a symbol adds a reference, and dropping it releases one. The symbol dereferences to its string without a
+<a href=#472 id=472 data-nosnippet>472</a>/// lock.
+<a href=#473 id=473 data-nosnippet>473</a></span><span class="kw">pub struct </span>Symbol&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#474 id=474 data-nosnippet>474</a>    <span class="doccomment">/// The table that owns the record.
+<a href=#475 id=475 data-nosnippet>475</a>    </span>table: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>SymbolTable,
+<a href=#476 id=476 data-nosnippet>476</a>
+<a href=#477 id=477 data-nosnippet>477</a>    <span class="doccomment">/// The ID of the record in `table`.
+<a href=#478 id=478 data-nosnippet>478</a>    </span>id: u32,
+<a href=#479 id=479 data-nosnippet>479</a>}
+<a href=#480 id=480 data-nosnippet>480</a>
+<a href=#481 id=481 data-nosnippet>481</a><span class="kw">impl </span>Symbol&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#482 id=482 data-nosnippet>482</a>    <span class="doccomment">/// Returns the ID of this symbol in its table.
+<a href=#483 id=483 data-nosnippet>483</a>    </span><span class="kw">pub fn </span>id(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u32 {
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="self">self</span>.id
+<a href=#485 id=485 data-nosnippet>485</a>    }
+<a href=#486 id=486 data-nosnippet>486</a>
+<a href=#487 id=487 data-nosnippet>487</a>    <span class="doccomment">/// Transfers this reference to a raw ID.
+<a href=#488 id=488 data-nosnippet>488</a>    ///
+<a href=#489 id=489 data-nosnippet>489</a>    /// The symbol does not release its reference, so the caller owns one reference to the ID. Call the unsafe
+<a href=#490 id=490 data-nosnippet>490</a>    /// [`SymbolTable::release`] exactly once for it, on the same table. Until then, the unsafe
+<a href=#491 id=491 data-nosnippet>491</a>    /// [`SymbolTable::get_unchecked`] can borrow the string. A leaked ID keeps its record in the table until the table
+<a href=#492 id=492 data-nosnippet>492</a>    /// drops.
+<a href=#493 id=493 data-nosnippet>493</a>    ///
+<a href=#494 id=494 data-nosnippet>494</a>    /// ID `0` is valid (`shard 0, chunk 0, unit 0`). Do not use `0` as a sentinel value for an absent ID.
+<a href=#495 id=495 data-nosnippet>495</a>    </span><span class="kw">pub fn </span>into_id(<span class="self">self</span>) -&gt; u32 {
+<a href=#496 id=496 data-nosnippet>496</a>        <span class="kw">let </span>id = <span class="self">self</span>.id;
+<a href=#497 id=497 data-nosnippet>497</a>        mem::forget(<span class="self">self</span>);
+<a href=#498 id=498 data-nosnippet>498</a>        id
+<a href=#499 id=499 data-nosnippet>499</a>    }
+<a href=#500 id=500 data-nosnippet>500</a>}
+<a href=#501 id=501 data-nosnippet>501</a>
+<a href=#502 id=502 data-nosnippet>502</a><span class="kw">impl </span>Deref <span class="kw">for </span>Symbol&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#503 id=503 data-nosnippet>503</a>    <span class="kw">type </span>Target = str;
+<a href=#504 id=504 data-nosnippet>504</a>
+<a href=#505 id=505 data-nosnippet>505</a>    <span class="kw">fn </span>deref(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>str {
+<a href=#506 id=506 data-nosnippet>506</a>        <span class="comment">// SAFETY: The reference owned by this symbol outlives the borrow.
+<a href=#507 id=507 data-nosnippet>507</a>        </span><span class="kw">unsafe </span>{ <span class="self">self</span>.table.get_unchecked(<span class="self">self</span>.id) }
+<a href=#508 id=508 data-nosnippet>508</a>    }
+<a href=#509 id=509 data-nosnippet>509</a>}
+<a href=#510 id=510 data-nosnippet>510</a>
+<a href=#511 id=511 data-nosnippet>511</a><span class="kw">impl </span>Clone <span class="kw">for </span>Symbol&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#512 id=512 data-nosnippet>512</a>    <span class="kw">fn </span>clone(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="self">Self </span>{
+<a href=#513 id=513 data-nosnippet>513</a>        <span class="comment">// SAFETY: This symbol owns a live reference.
+<a href=#514 id=514 data-nosnippet>514</a>        </span><span class="kw">unsafe </span>{ <span class="self">self</span>.table.retain(<span class="self">self</span>.id) };
+<a href=#515 id=515 data-nosnippet>515</a>        <span class="self">Self </span>{
+<a href=#516 id=516 data-nosnippet>516</a>            table: <span class="self">self</span>.table,
+<a href=#517 id=517 data-nosnippet>517</a>            id: <span class="self">self</span>.id,
+<a href=#518 id=518 data-nosnippet>518</a>        }
+<a href=#519 id=519 data-nosnippet>519</a>    }
+<a href=#520 id=520 data-nosnippet>520</a>}
+<a href=#521 id=521 data-nosnippet>521</a>
+<a href=#522 id=522 data-nosnippet>522</a><span class="kw">impl </span>Drop <span class="kw">for </span>Symbol&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#523 id=523 data-nosnippet>523</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#524 id=524 data-nosnippet>524</a>        <span class="comment">// SAFETY: This symbol owns the reference it releases.
+<a href=#525 id=525 data-nosnippet>525</a>        </span><span class="kw">unsafe </span>{ <span class="self">self</span>.table.release(<span class="self">self</span>.id) };
+<a href=#526 id=526 data-nosnippet>526</a>    }
+<a href=#527 id=527 data-nosnippet>527</a>}
+</code></pre></div></section></main></body></html>
