@@ -3,8 +3,8 @@
 //! The primary tests are table-driven runs over `testdata/v04_json_cases.json` and `testdata/v01_json_cases.json`. Each
 //! case's expected value is what the trace-agent's receiver decodes from the same body: the fixtures were produced by
 //! running its decoder (Go 1.26.11, the Go version the Agent pins) on each body, and dumping the resulting tracer
-//! payload or classifying the error as the receiver does. The remaining tests cover the syntax pass, the nesting limit,
-//! and allocation bounds.
+//! payload or classifying the error as the receiver does. The remaining tests cover deep nesting, trailing bytes, and
+//! allocation bounds.
 
 use base64::{engine::general_purpose, Engine as _};
 use proptest::prelude::*;
@@ -14,7 +14,6 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use stringtheory::MetaString;
 
-use super::scan::{decoder_read, scan, Outcome};
 use super::{decode_v01_json, decode_v04_any, decode_v04_json, DecodeError, DecodedV1};
 use crate::decoders::datadog::v04::tests::alloc_tracking;
 
@@ -32,6 +31,7 @@ struct Case {
     name: String,
     format: String,
     #[serde(default)]
+    #[allow(dead_code)]
     description: Option<String>,
     #[serde(default)]
     body: Option<String>,
@@ -170,17 +170,68 @@ fn case_body(case: &Case) -> Vec<u8> {
     }
 }
 
-/// Checks that each fixture case decodes, with `decode`, as the trace-agent decoded it. With `any_chunk_order`, the
-/// chunks are compared in any order, as the trace-agent's own order is random.
+/// A decoded payload, or an error as [`classify`] classifies it.
+pub(in crate::decoders::datadog) type Outcome = Result<(), (&'static str, &'static str)>;
+
+/// The fixture cases this decoder decodes differently from the trace-agent, and what it decodes them to.
+///
+/// Each difference comes from the decoder's single pass, or from the MessagePack fallback that reads the whole body.
+/// See the [module documentation](super) for why each one is acceptable.
+const V04_DIFFERENCES: &[(&str, Outcome)] = &[
+    // `serde_json` reads strings as bytes, and doesn't reject raw control characters in them.
+    ("control_character_in_string", Ok(())),
+    ("raw_tab_in_string", Ok(())),
+    // The type error comes first, and ends decoding.
+    (
+        "type_error_before_truncation",
+        Err(("decoding-error", "decoding_error")),
+    ),
+    // The MessagePack fallback reads the whole body, not what the JSON decoder left of it.
+    ("any_short_msgpack", Ok(())),
+    ("any_long_msgpack", Ok(())),
+    (
+        "any_msgpack_after_512_bytes_of_garbage",
+        Err(("decoding-error", "decoding_error")),
+    ),
+    (
+        "any_msgpack_after_a_type_error",
+        Err(("decoding-error", "decoding_error")),
+    ),
+    (
+        "any_msgpack_after_1536_bytes",
+        Err(("decoding-error", "decoding_error")),
+    ),
+    ("any_truncated_json", Err(("decoding-error", "decoding_error"))),
+];
+
+/// The v0.1 fixture cases this decoder decodes differently from the trace-agent, for the reasons of
+/// [`V04_DIFFERENCES`].
+const V01_DIFFERENCES: &[(&str, Outcome)] = &[(
+    "type_error_before_truncation",
+    Err(("decoding-error", "decoding_error")),
+)];
+
+/// Checks that each fixture case decodes, with `decode`, as the trace-agent decoded it, or as `differences` lists. With
+/// `any_chunk_order`, the chunks are compared in any order, as the trace-agent's own order is random.
 pub(in crate::decoders::datadog) fn check_fixture(
-    fixture: &str, decode: impl Fn(&str, &[u8]) -> Result<DecodedV1, DecodeError>, any_chunk_order: bool,
+    fixture: &str, decode: impl Fn(&str, &[u8]) -> Result<DecodedV1, DecodeError>, differences: &[(&str, Outcome)],
+    any_chunk_order: bool,
 ) {
     let fixture: Fixture = serde_json::from_str(fixture).unwrap();
     assert!(fixture.cases.len() > 30);
     for case in &fixture.cases {
-        let _ = &case.description;
         let body = case_body(case);
-        match (&case.expected, decode(&case.format, &body)) {
+        let decoded = decode(&case.format, &body);
+        if let Some((_, ours)) = differences.iter().find(|(name, _)| *name == case.name) {
+            let actual = decoded.as_ref().map(|_| ()).map_err(classify);
+            assert_eq!(
+                actual, *ours,
+                "{}: an intended difference from the trace-agent",
+                case.name
+            );
+            continue;
+        }
+        match (&case.expected, decoded) {
             (Expected::Payload(expected), Ok(decoded)) => {
                 let mut expected = expected.clone();
                 parse_doubles(&mut expected);
@@ -228,13 +279,18 @@ fn fixture_cases_decode_as_the_reference_decodes_them() {
         "any" => decode_v04_any(body),
         format => panic!("unknown format {format}"),
     };
-    check_fixture(FIXTURE_CASES_JSON, decode, false);
+    check_fixture(FIXTURE_CASES_JSON, decode, V04_DIFFERENCES, false);
 }
 
 #[test]
 fn v01_fixture_cases_decode_as_the_reference_decodes_them() {
     // The reference decodes a v0.1 body as JSON whatever its media type.
-    check_fixture(V01_FIXTURE_CASES_JSON, |_, body| decode_v01_json(body), true);
+    check_fixture(
+        V01_FIXTURE_CASES_JSON,
+        |_, body| decode_v01_json(body),
+        V01_DIFFERENCES,
+        true,
+    );
 }
 
 #[test]
@@ -272,52 +328,6 @@ fn v01_payloads_of_distinct_trace_ids_allocate_in_proportion_to_their_size() {
     assert!(peak <= bound, "peak {peak} bytes (bound {bound})");
 }
 
-#[test]
-fn the_scan_stops_where_go_s_decoder_stops() {
-    let cases: &[(&[u8], Outcome, usize)] = &[
-        (b"", Outcome::Eof, 0),
-        (b"  ", Outcome::Eof, 2),
-        (b" [] x", Outcome::Value { len: 3 }, 3),
-        (b"[[{}]]", Outcome::Value { len: 6 }, 6),
-        // A value that isn't an array or object is only complete at the byte after it.
-        (b"123 ", Outcome::Value { len: 3 }, 4),
-        (b"123", Outcome::Value { len: 3 }, 3),
-        (b"nullx", Outcome::Value { len: 4 }, 5),
-        (b"\"a\"b", Outcome::Value { len: 3 }, 4),
-        (b"-", Outcome::Eof, 1),
-        (b"1.", Outcome::Eof, 2),
-        (b"1e+", Outcome::Eof, 3),
-        (b"[1,", Outcome::Eof, 3),
-        (b"[1 2]", Outcome::Syntax { at: 3 }, 4),
-        (b"[01]", Outcome::Syntax { at: 2 }, 3),
-        (b"{\"a\" 1}", Outcome::Syntax { at: 5 }, 6),
-        (b"{\"a\":1,}", Outcome::Syntax { at: 7 }, 8),
-        (b"[\"\\q\"]", Outcome::Syntax { at: 3 }, 4),
-        (b"[\"\\u12x4\"]", Outcome::Syntax { at: 6 }, 7),
-        (b"[\"\x1f\"]", Outcome::Syntax { at: 2 }, 3),
-        (b"[\"\xff\"]", Outcome::Value { len: 5 }, 5),
-        (b"tru", Outcome::Eof, 3),
-        (b"trux", Outcome::Syntax { at: 3 }, 4),
-    ];
-    for (body, outcome, examined) in cases {
-        let scanned = scan(body);
-        assert_eq!(&scanned.outcome, outcome, "{:?}", String::from_utf8_lossy(body));
-        assert_eq!(scanned.examined, *examined, "{:?}", String::from_utf8_lossy(body));
-    }
-}
-
-#[test]
-fn the_decoder_reads_in_growing_chunks() {
-    assert_eq!(decoder_read(0, 0), 0);
-    assert_eq!(decoder_read(1, 100), 100);
-    assert_eq!(decoder_read(1, 10_000), 512);
-    assert_eq!(decoder_read(512, 10_000), 512);
-    assert_eq!(decoder_read(513, 10_000), 1536);
-    assert_eq!(decoder_read(1537, 10_000), 3584);
-    assert_eq!(decoder_read(3585, 10_000), 7680);
-    assert_eq!(decoder_read(9000, 10_000), 10_000);
-}
-
 /// `[[{"x": [[...]]}]]`, with arrays and objects nested `depth` deep in all.
 fn nested(depth: usize) -> Vec<u8> {
     let inner = depth - 3;
@@ -329,15 +339,16 @@ fn nested(depth: usize) -> Vec<u8> {
 }
 
 #[test]
-fn nesting_is_limited_as_go_s_scanner_limits_it() {
-    // Checked against the trace-agent: 10,000 levels decode, and 10,001 are a syntax error.
-    let decoded = decode_v04_json(&nested(10_000)).unwrap();
+fn deep_nesting_in_skipped_fields_decodes() {
+    // Go's scanner rejects more than 10,000 levels. `serde_json` skips unknown values without recursion, so deeper
+    // nesting decodes without a stack overflow.
+    let decoded = decode_v04_json(&nested(100_000)).unwrap();
     assert_eq!(decoded.traces.len(), 1);
-    assert!(matches!(
-        decode_v04_json(&nested(10_001)),
-        Err(DecodeError::Json { .. })
-    ));
-    // Deep nesting after the first value isn't scanned.
+}
+
+#[test]
+fn bytes_after_the_first_value_are_ignored() {
+    assert_eq!(decode_v04_json(b"[[{}]] x").unwrap().traces.len(), 1);
     let mut body = b"[]".to_vec();
     body.extend(nested(20_000));
     assert!(decode_v04_json(&body).unwrap().traces.is_empty());

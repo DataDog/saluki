@@ -16,7 +16,7 @@ const FIXTURE_CASES: &str = include_str!("../testdata/v07_cases.json");
 
 #[test]
 fn fixture_cases_decode_as_the_reference_decodes_them() {
-    check_fixture(FIXTURE_CASES, |_, body| decode_v07_payload(body), false);
+    check_fixture(FIXTURE_CASES, |_, body| decode_v07_payload(body), &[], false);
 }
 
 fn obj(fields: Vec<(&str, V)>) -> V {
@@ -201,8 +201,8 @@ proptest! {
     /// Mutated and truncated payloads decode or fail, without panicking.
     ///
     /// The allocation bound checked here is a loose sanity ceiling, not a regression guard:
-    /// `small_inputs_with_huge_counts_allocate_little` and `nil_and_empty_elements_allocate_in_proportion_to_their_bytes`
-    /// guard the allocation behavior.
+    /// `small_inputs_with_huge_counts_allocate_little` and
+    /// `nil_and_empty_elements_allocate_in_proportion_to_their_bytes` guard the allocation behavior.
     #[test]
     fn property_test_mutated_full_payloads_never_panic(
         chunks in prop::collection::vec(prop::collection::vec(span_strategy(), 0..4), 0..4),

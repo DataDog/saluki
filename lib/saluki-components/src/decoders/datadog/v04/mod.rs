@@ -348,6 +348,7 @@ fn decode_span<'a>(
             b"parent_id" => parent_id = read::v0_parse_u64(r, "span parent_id")?,
             b"start" => start = read::v0_parse_i64(r, "span start")? as u64,
             b"duration" => duration = read::v0_parse_i64(r, "span duration")? as u64,
+            // `!= 0`, as the trace-agent tests it (`span.go:1259`). Its JSON converter tests `> 0`.
             b"error" => error = read::v0_parse_i32(r, "span error")? != 0,
             b"meta" => decode_meta(r, strings, &mut attributes, &mut fields, promoted)?,
             b"metrics" => decode_metrics(r, strings, &mut attributes, promoted)?,

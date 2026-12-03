@@ -1232,6 +1232,7 @@ fn oracle_cases_decode_as_the_reference_decodes_them() {
     crate::decoders::datadog::json::tests::check_fixture(
         include_str!("testdata/v1_cases.json"),
         |_, body| decode_v1_payload(body),
+        &[],
         false,
     );
 }
