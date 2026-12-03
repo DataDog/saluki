@@ -15,7 +15,7 @@
 <a href=#15 id=15 data-nosnippet>15</a></span><span class="kw">use </span>std::time::{Duration, Instant};
 <a href=#16 id=16 data-nosnippet>16</a>
 <a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span>saluki_common::{collections::FastHashMap, rate::TokenBucket};
-<a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span>saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt, Span, Trace};
+<a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span>saluki_core::data_model::event::trace::{AttributeValue, Span, Trace};
 <a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span>stringtheory::MetaString;
 <a href=#20 id=20 data-nosnippet>20</a>
 <a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span><span class="kw">super</span>::signature::{span_hash_for_rare, ServiceSignature, Signature};
@@ -247,17 +247,17 @@
 <a href=#247 id=247 data-nosnippet>247</a></span><span class="kw">fn </span>is_top_level_or_measured(span: <span class="kw-2">&amp;</span>Span) -&gt; bool {
 <a href=#248 id=248 data-nosnippet>248</a>    span.attributes
 <a href=#249 id=249 data-nosnippet>249</a>        .get(KEY_TOP_LEVEL)
-<a href=#250 id=250 data-nosnippet>250</a>        .and_then(AttributeValue::as_num)
+<a href=#250 id=250 data-nosnippet>250</a>        .and_then(AttributeValue::as_f64)
 <a href=#251 id=251 data-nosnippet>251</a>        .is_some_and(|v| v == <span class="number">1.0</span>)
 <a href=#252 id=252 data-nosnippet>252</a>        || span
 <a href=#253 id=253 data-nosnippet>253</a>            .attributes
 <a href=#254 id=254 data-nosnippet>254</a>            .get(KEY_TRACER_TOP_LEVEL)
-<a href=#255 id=255 data-nosnippet>255</a>            .and_then(AttributeValue::as_num)
+<a href=#255 id=255 data-nosnippet>255</a>            .and_then(AttributeValue::as_f64)
 <a href=#256 id=256 data-nosnippet>256</a>            .is_some_and(|v| v == <span class="number">1.0</span>)
 <a href=#257 id=257 data-nosnippet>257</a>        || span
 <a href=#258 id=258 data-nosnippet>258</a>            .attributes
 <a href=#259 id=259 data-nosnippet>259</a>            .get(KEY_MEASURED)
-<a href=#260 id=260 data-nosnippet>260</a>            .and_then(AttributeValue::as_num)
+<a href=#260 id=260 data-nosnippet>260</a>            .and_then(AttributeValue::as_f64)
 <a href=#261 id=261 data-nosnippet>261</a>            .is_some_and(|v| v == <span class="number">1.0</span>)
 <a href=#262 id=262 data-nosnippet>262</a>}
 <a href=#263 id=263 data-nosnippet>263</a>

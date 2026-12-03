@@ -313,7 +313,7 @@
 <a href=#313 id=313 data-nosnippet>313</a>
 <a href=#314 id=314 data-nosnippet>314</a>            <span class="comment">// SAFETY: We've already checked above that `input` is valid UTF-8.
 <a href=#315 id=315 data-nosnippet>315</a>            </span><span class="kw">let </span>value = <span class="kw">unsafe </span>{ std::str::from_utf8_unchecked(input) };
-<a href=#316 id=316 data-nosnippet>316</a>            MetricValues::set(value.to_string())
+<a href=#316 id=316 data-nosnippet>316</a>            MetricValues::set(value)
 <a href=#317 id=317 data-nosnippet>317</a>        }
 <a href=#318 id=318 data-nosnippet>318</a>        MetricType::Timer | MetricType::Histogram =&gt; MetricValues::histogram_sampled_fallible(floats, sample_rate)<span class="question-mark">?</span>,
 <a href=#319 id=319 data-nosnippet>319</a>        MetricType::Distribution =&gt; MetricValues::distribution_sampled_fallible(floats, sample_rate)<span class="question-mark">?</span>,

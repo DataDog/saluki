@@ -633,7 +633,7 @@
 <a href=#633 id=633 data-nosnippet>633</a>
 <a href=#634 id=634 data-nosnippet>634</a><span class="attr">#[cfg(test)]
 <a href=#635 id=635 data-nosnippet>635</a></span><span class="kw">mod </span>tests {
-<a href=#636 id=636 data-nosnippet>636</a>    <span class="kw">use </span>std::time::Duration;
+<a href=#636 id=636 data-nosnippet>636</a>    <span class="kw">use </span>std::{sync::Arc, time::Duration};
 <a href=#637 id=637 data-nosnippet>637</a>
 <a href=#638 id=638 data-nosnippet>638</a>    <span class="kw">use </span>datadog_protos::metrics::Sketch;
 <a href=#639 id=639 data-nosnippet>639</a>    <span class="kw">use </span>ddsketch::DDSketch;
@@ -926,21 +926,55 @@
 <a href=#926 id=926 data-nosnippet>926</a>        );
 <a href=#927 id=927 data-nosnippet>927</a>    }
 <a href=#928 id=928 data-nosnippet>928</a>
-<a href=#929 id=929 data-nosnippet>929</a>    <span class="attr">#[test]
-<a href=#930 id=930 data-nosnippet>930</a>    </span><span class="kw">fn </span>series_v1_endpoint_routing() {
-<a href=#931 id=931 data-nosnippet>931</a>        <span class="comment">// SeriesV1 advertises the V1 URI, JSON content type, and the {"series":[...]} framing.
-<a href=#932 id=932 data-nosnippet>932</a>        </span><span class="kw">let </span>encoder = MetricsEndpointEncoder::from_endpoint(MetricsEndpoint::SeriesV1);
-<a href=#933 id=933 data-nosnippet>933</a>        <span class="macro">assert_eq!</span>(encoder.endpoint_uri().path(), <span class="string">"/api/v1/series"</span>);
-<a href=#934 id=934 data-nosnippet>934</a>        <span class="macro">assert_eq!</span>(encoder.content_type(), <span class="string">"application/json"</span>);
-<a href=#935 id=935 data-nosnippet>935</a>        <span class="macro">assert_eq!</span>(encoder.get_payload_prefix(), <span class="prelude-val">Some</span>(v1::SERIES_PAYLOAD_PREFIX));
-<a href=#936 id=936 data-nosnippet>936</a>        <span class="macro">assert_eq!</span>(encoder.get_payload_suffix(), <span class="prelude-val">Some</span>(v1::SERIES_PAYLOAD_SUFFIX));
-<a href=#937 id=937 data-nosnippet>937</a>        <span class="macro">assert_eq!</span>(encoder.get_input_separator(), <span class="prelude-val">Some</span>(v1::SERIES_INPUT_SEPARATOR));
-<a href=#938 id=938 data-nosnippet>938</a>
-<a href=#939 id=939 data-nosnippet>939</a>        <span class="comment">// V2 series stays on protobuf with no framing.
-<a href=#940 id=940 data-nosnippet>940</a>        </span><span class="kw">let </span>v2 = MetricsEndpointEncoder::from_endpoint(MetricsEndpoint::SeriesV2);
-<a href=#941 id=941 data-nosnippet>941</a>        <span class="macro">assert_eq!</span>(v2.endpoint_uri().path(), <span class="string">"/api/v2/series"</span>);
-<a href=#942 id=942 data-nosnippet>942</a>        <span class="macro">assert_eq!</span>(v2.content_type(), <span class="string">"application/x-protobuf"</span>);
-<a href=#943 id=943 data-nosnippet>943</a>        <span class="macro">assert!</span>(v2.get_payload_prefix().is_none());
-<a href=#944 id=944 data-nosnippet>944</a>    }
-<a href=#945 id=945 data-nosnippet>945</a>}
+<a href=#929 id=929 data-nosnippet>929</a>    <span class="comment">// The OTLP translator gives a usage beacon the source type `System`, and its own tests check that. This test starts
+<a href=#930 id=930 data-nosnippet>930</a>    // from a metric with that metadata, and checks that the encoder writes the source type.
+<a href=#931 id=931 data-nosnippet>931</a>    </span><span class="attr">#[test]
+<a href=#932 id=932 data-nosnippet>932</a>    </span><span class="kw">fn </span>usage_beacon_encodes_the_system_source_type() {
+<a href=#933 id=933 data-nosnippet>933</a>        <span class="kw">let </span>beacon = Metric::from_parts(
+<a href=#934 id=934 data-nosnippet>934</a>            Context::from_static_parts(<span class="string">"datadog.agent.otlp.metrics"</span>, <span class="kw-2">&amp;</span>[])
+<a href=#935 id=935 data-nosnippet>935</a>                .with_host(MetaString::from_static(<span class="string">"beacon-host"</span>)),
+<a href=#936 id=936 data-nosnippet>936</a>            MetricValues::gauge((<span class="number">1_u64</span>, <span class="number">1.0_f64</span>)),
+<a href=#937 id=937 data-nosnippet>937</a>            MetricMetadata::default().with_source_type(<span class="prelude-val">Some</span>(Arc::from(<span class="string">"System"</span>))),
+<a href=#938 id=938 data-nosnippet>938</a>        );
+<a href=#939 id=939 data-nosnippet>939</a>
+<a href=#940 id=940 data-nosnippet>940</a>        <span class="kw">let </span>host_tags = SharedTagSet::default();
+<a href=#941 id=941 data-nosnippet>941</a>        <span class="kw">let </span><span class="kw-2">mut </span>scratch_buf = Vec::new();
+<a href=#942 id=942 data-nosnippet>942</a>        <span class="kw">let </span><span class="kw-2">mut </span>tags_deduplicator = ReusableDeduplicator::new();
+<a href=#943 id=943 data-nosnippet>943</a>        <span class="kw">let </span><span class="kw-2">mut </span>payload = Vec::new();
+<a href=#944 id=944 data-nosnippet>944</a>        {
+<a href=#945 id=945 data-nosnippet>945</a>            <span class="kw">let </span><span class="kw-2">mut </span>writer = CodedOutputStream::vec(<span class="kw-2">&amp;mut </span>payload);
+<a href=#946 id=946 data-nosnippet>946</a>            encode_series_metric(
+<a href=#947 id=947 data-nosnippet>947</a>                <span class="kw-2">&amp;</span>beacon,
+<a href=#948 id=948 data-nosnippet>948</a>                <span class="kw-2">&amp;</span>host_tags,
+<a href=#949 id=949 data-nosnippet>949</a>                <span class="kw-2">&amp;mut </span>writer,
+<a href=#950 id=950 data-nosnippet>950</a>                <span class="kw-2">&amp;mut </span>scratch_buf,
+<a href=#951 id=951 data-nosnippet>951</a>                <span class="kw-2">&amp;mut </span>tags_deduplicator,
+<a href=#952 id=952 data-nosnippet>952</a>            )
+<a href=#953 id=953 data-nosnippet>953</a>            .expect(<span class="string">"beacon should encode"</span>);
+<a href=#954 id=954 data-nosnippet>954</a>            writer.flush().expect(<span class="string">"payload should flush"</span>);
+<a href=#955 id=955 data-nosnippet>955</a>        }
+<a href=#956 id=956 data-nosnippet>956</a>
+<a href=#957 id=957 data-nosnippet>957</a>        <span class="kw">let </span>series = datadog_protos::metrics::MetricSeries::parse_from_bytes(<span class="kw-2">&amp;</span>payload).expect(<span class="string">"payload should decode"</span>);
+<a href=#958 id=958 data-nosnippet>958</a>        <span class="macro">assert_eq!</span>(series.source_type_name, <span class="string">"System"</span>);
+<a href=#959 id=959 data-nosnippet>959</a>        <span class="macro">assert_eq!</span>(series.points.len(), <span class="number">1</span>);
+<a href=#960 id=960 data-nosnippet>960</a>        <span class="macro">assert_eq!</span>(series.points[<span class="number">0</span>].value, <span class="number">1.0</span>);
+<a href=#961 id=961 data-nosnippet>961</a>    }
+<a href=#962 id=962 data-nosnippet>962</a>
+<a href=#963 id=963 data-nosnippet>963</a>    <span class="attr">#[test]
+<a href=#964 id=964 data-nosnippet>964</a>    </span><span class="kw">fn </span>series_v1_endpoint_routing() {
+<a href=#965 id=965 data-nosnippet>965</a>        <span class="comment">// SeriesV1 advertises the V1 URI, JSON content type, and the {"series":[...]} framing.
+<a href=#966 id=966 data-nosnippet>966</a>        </span><span class="kw">let </span>encoder = MetricsEndpointEncoder::from_endpoint(MetricsEndpoint::SeriesV1);
+<a href=#967 id=967 data-nosnippet>967</a>        <span class="macro">assert_eq!</span>(encoder.endpoint_uri().path(), <span class="string">"/api/v1/series"</span>);
+<a href=#968 id=968 data-nosnippet>968</a>        <span class="macro">assert_eq!</span>(encoder.content_type(), <span class="string">"application/json"</span>);
+<a href=#969 id=969 data-nosnippet>969</a>        <span class="macro">assert_eq!</span>(encoder.get_payload_prefix(), <span class="prelude-val">Some</span>(v1::SERIES_PAYLOAD_PREFIX));
+<a href=#970 id=970 data-nosnippet>970</a>        <span class="macro">assert_eq!</span>(encoder.get_payload_suffix(), <span class="prelude-val">Some</span>(v1::SERIES_PAYLOAD_SUFFIX));
+<a href=#971 id=971 data-nosnippet>971</a>        <span class="macro">assert_eq!</span>(encoder.get_input_separator(), <span class="prelude-val">Some</span>(v1::SERIES_INPUT_SEPARATOR));
+<a href=#972 id=972 data-nosnippet>972</a>
+<a href=#973 id=973 data-nosnippet>973</a>        <span class="comment">// V2 series stays on protobuf with no framing.
+<a href=#974 id=974 data-nosnippet>974</a>        </span><span class="kw">let </span>v2 = MetricsEndpointEncoder::from_endpoint(MetricsEndpoint::SeriesV2);
+<a href=#975 id=975 data-nosnippet>975</a>        <span class="macro">assert_eq!</span>(v2.endpoint_uri().path(), <span class="string">"/api/v2/series"</span>);
+<a href=#976 id=976 data-nosnippet>976</a>        <span class="macro">assert_eq!</span>(v2.content_type(), <span class="string">"application/x-protobuf"</span>);
+<a href=#977 id=977 data-nosnippet>977</a>        <span class="macro">assert!</span>(v2.get_payload_prefix().is_none());
+<a href=#978 id=978 data-nosnippet>978</a>    }
+<a href=#979 id=979 data-nosnippet>979</a>}
 </code></pre></div></section></main></body></html>

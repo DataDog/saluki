@@ -226,7 +226,7 @@
 <a href=#226 id=226 data-nosnippet>226</a>        <span class="kw">if </span>span
 <a href=#227 id=227 data-nosnippet>227</a>            .attributes
 <a href=#228 id=228 data-nosnippet>228</a>            .get(METRIC_TOP_LEVEL)
-<a href=#229 id=229 data-nosnippet>229</a>            .and_then(AttributeValue::as_num)
+<a href=#229 id=229 data-nosnippet>229</a>            .and_then(AttributeValue::as_f64)
 <a href=#230 id=230 data-nosnippet>230</a>            .is_some_and(|v| v == <span class="number">1.0</span>)
 <a href=#231 id=231 data-nosnippet>231</a>        {
 <a href=#232 id=232 data-nosnippet>232</a>            <span class="kw">return </span><span class="bool-val">true</span>;
@@ -234,7 +234,7 @@
 <a href=#234 id=234 data-nosnippet>234</a>        <span class="kw">if </span>span
 <a href=#235 id=235 data-nosnippet>235</a>            .attributes
 <a href=#236 id=236 data-nosnippet>236</a>            .get(METRIC_MEASURED)
-<a href=#237 id=237 data-nosnippet>237</a>            .and_then(AttributeValue::as_num)
+<a href=#237 id=237 data-nosnippet>237</a>            .and_then(AttributeValue::as_f64)
 <a href=#238 id=238 data-nosnippet>238</a>            .is_some_and(|v| v == <span class="number">1.0</span>)
 <a href=#239 id=239 data-nosnippet>239</a>        {
 <a href=#240 id=240 data-nosnippet>240</a>            <span class="kw">return </span><span class="bool-val">true</span>;
@@ -267,7 +267,7 @@
 <a href=#267 id=267 data-nosnippet>267</a>        <span class="kw">let </span>is_top_level = span
 <a href=#268 id=268 data-nosnippet>268</a>            .attributes
 <a href=#269 id=269 data-nosnippet>269</a>            .get(METRIC_TOP_LEVEL)
-<a href=#270 id=270 data-nosnippet>270</a>            .and_then(AttributeValue::as_num)
+<a href=#270 id=270 data-nosnippet>270</a>            .and_then(AttributeValue::as_f64)
 <a href=#271 id=271 data-nosnippet>271</a>            .is_some_and(|v| v == <span class="number">1.0</span>);
 <a href=#272 id=272 data-nosnippet>272</a>        <span class="kw">let </span>matching_peer_tags = <span class="self">self</span>.matching_peer_tags(span, <span class="kw-2">&amp;</span>span_kind);
 <a href=#273 id=273 data-nosnippet>273</a>
@@ -381,7 +381,7 @@
 <a href=#381 id=381 data-nosnippet>381</a>    <span class="kw">match </span>span
 <a href=#382 id=382 data-nosnippet>382</a>        .attributes
 <a href=#383 id=383 data-nosnippet>383</a>        .get(METRIC_PARTIAL_VERSION)
-<a href=#384 id=384 data-nosnippet>384</a>        .and_then(AttributeValue::as_num)
+<a href=#384 id=384 data-nosnippet>384</a>        .and_then(AttributeValue::as_f64)
 <a href=#385 id=385 data-nosnippet>385</a>    {
 <a href=#386 id=386 data-nosnippet>386</a>        <span class="prelude-val">Some</span>(v) =&gt; v &gt;= <span class="number">0.0</span>,
 <a href=#387 id=387 data-nosnippet>387</a>        <span class="prelude-val">None </span>=&gt; <span class="bool-val">false</span>,

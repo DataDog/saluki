@@ -119,11 +119,14 @@
 <a href=#119 id=119 data-nosnippet>119</a>            );
 <a href=#120 id=120 data-nosnippet>120</a>        }
 <a href=#121 id=121 data-nosnippet>121</a>
-<a href=#122 id=122 data-nosnippet>122</a>        <span class="comment">// A mapping must accept its own protobuf representation.
-<a href=#123 id=123 data-nosnippet>123</a>        </span><span class="macro">assert!</span>(
-<a href=#124 id=124 data-nosnippet>124</a>            mapping.validate_proto_mapping(<span class="kw-2">&amp;</span>mapping.to_proto()).is_ok(),
-<a href=#125 id=125 data-nosnippet>125</a>            <span class="string">"mapping should validate its own protobuf representation"
-<a href=#126 id=126 data-nosnippet>126</a>        </span>);
-<a href=#127 id=127 data-nosnippet>127</a>    }
-<a href=#128 id=128 data-nosnippet>128</a>}
+<a href=#122 id=122 data-nosnippet>122</a>        <span class="comment">// The index of zero is the lowest index, and computing it must not overflow.
+<a href=#123 id=123 data-nosnippet>123</a>        </span><span class="macro">assert_eq!</span>(mapping.index(<span class="number">0.0</span>), i32::MIN, <span class="string">"index of zero should saturate"</span>);
+<a href=#124 id=124 data-nosnippet>124</a>
+<a href=#125 id=125 data-nosnippet>125</a>        <span class="comment">// A mapping must accept its own protobuf representation.
+<a href=#126 id=126 data-nosnippet>126</a>        </span><span class="macro">assert!</span>(
+<a href=#127 id=127 data-nosnippet>127</a>            mapping.validate_proto_mapping(<span class="kw-2">&amp;</span>mapping.to_proto()).is_ok(),
+<a href=#128 id=128 data-nosnippet>128</a>            <span class="string">"mapping should validate its own protobuf representation"
+<a href=#129 id=129 data-nosnippet>129</a>        </span>);
+<a href=#130 id=130 data-nosnippet>130</a>    }
+<a href=#131 id=131 data-nosnippet>131</a>}
 </code></pre></div></section></main></body></html>

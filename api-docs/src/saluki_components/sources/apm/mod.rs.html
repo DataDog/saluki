@@ -620,7 +620,7 @@
 <a href=#620 id=620 data-nosnippet>620</a>            info: test_info(),
 <a href=#621 id=621 data-nosnippet>621</a>            container_tags: ContainerTagsHasher::default(),
 <a href=#622 id=622 data-nosnippet>622</a>            workload_provider: <span class="prelude-val">None</span>,
-<a href=#623 id=623 data-nosnippet>623</a>            metrics: Metrics::new(<span class="string">"dd_traces_relay"</span>, <span class="string">"sources"</span>),
+<a href=#623 id=623 data-nosnippet>623</a>            metrics: Metrics::new(<span class="string">"dd_traces_in"</span>, <span class="string">"sources"</span>),
 <a href=#624 id=624 data-nosnippet>624</a>        })
 <a href=#625 id=625 data-nosnippet>625</a>    }
 <a href=#626 id=626 data-nosnippet>626</a>
@@ -712,7 +712,7 @@
 <a href=#712 id=712 data-nosnippet>712</a>            metrics::Key::from_parts(
 <a href=#713 id=713 data-nosnippet>713</a>                name,
 <a href=#714 id=714 data-nosnippet>714</a>                <span class="macro">vec!</span>[
-<a href=#715 id=715 data-nosnippet>715</a>                    metrics::Label::new(<span class="string">"component_id"</span>, <span class="string">"dd_traces_relay"</span>),
+<a href=#715 id=715 data-nosnippet>715</a>                    metrics::Label::new(<span class="string">"component_id"</span>, <span class="string">"dd_traces_in"</span>),
 <a href=#716 id=716 data-nosnippet>716</a>                    metrics::Label::new(<span class="string">"component_type"</span>, <span class="string">"sources"</span>),
 <a href=#717 id=717 data-nosnippet>717</a>                ],
 <a href=#718 id=718 data-nosnippet>718</a>            )
@@ -761,7 +761,7 @@
 <a href=#761 id=761 data-nosnippet>761</a>            metrics::Key::from_parts(
 <a href=#762 id=762 data-nosnippet>762</a>                name,
 <a href=#763 id=763 data-nosnippet>763</a>                <span class="macro">vec!</span>[
-<a href=#764 id=764 data-nosnippet>764</a>                    metrics::Label::new(<span class="string">"component_id"</span>, <span class="string">"dd_traces_relay"</span>),
+<a href=#764 id=764 data-nosnippet>764</a>                    metrics::Label::new(<span class="string">"component_id"</span>, <span class="string">"dd_traces_in"</span>),
 <a href=#765 id=765 data-nosnippet>765</a>                    metrics::Label::new(<span class="string">"component_type"</span>, <span class="string">"sources"</span>),
 <a href=#766 id=766 data-nosnippet>766</a>                ],
 <a href=#767 id=767 data-nosnippet>767</a>            )
@@ -843,7 +843,7 @@
 <a href=#843 id=843 data-nosnippet>843</a>            info: info.clone(),
 <a href=#844 id=844 data-nosnippet>844</a>            container_tags: ContainerTagsHasher::default(),
 <a href=#845 id=845 data-nosnippet>845</a>            workload_provider: <span class="prelude-val">None</span>,
-<a href=#846 id=846 data-nosnippet>846</a>            metrics: Metrics::new(<span class="string">"dd_traces_relay"</span>, <span class="string">"sources"</span>),
+<a href=#846 id=846 data-nosnippet>846</a>            metrics: Metrics::new(<span class="string">"dd_traces_in"</span>, <span class="string">"sources"</span>),
 <a href=#847 id=847 data-nosnippet>847</a>        });
 <a href=#848 id=848 data-nosnippet>848</a>
 <a href=#849 id=849 data-nosnippet>849</a>        <span class="comment">// `/info` answers any method, without the state header, as in the trace-agent.
@@ -899,7 +899,7 @@
 <a href=#899 id=899 data-nosnippet>899</a>            metrics::Key::from_parts(
 <a href=#900 id=900 data-nosnippet>900</a>                name,
 <a href=#901 id=901 data-nosnippet>901</a>                <span class="macro">vec!</span>[
-<a href=#902 id=902 data-nosnippet>902</a>                    metrics::Label::new(<span class="string">"component_id"</span>, <span class="string">"dd_traces_relay"</span>),
+<a href=#902 id=902 data-nosnippet>902</a>                    metrics::Label::new(<span class="string">"component_id"</span>, <span class="string">"dd_traces_in"</span>),
 <a href=#903 id=903 data-nosnippet>903</a>                    metrics::Label::new(<span class="string">"component_type"</span>, <span class="string">"sources"</span>),
 <a href=#904 id=904 data-nosnippet>904</a>                ],
 <a href=#905 id=905 data-nosnippet>905</a>            )
@@ -939,7 +939,7 @@
 <a href=#939 id=939 data-nosnippet>939</a>            metrics::Key::from_parts(
 <a href=#940 id=940 data-nosnippet>940</a>                name,
 <a href=#941 id=941 data-nosnippet>941</a>                <span class="macro">vec!</span>[
-<a href=#942 id=942 data-nosnippet>942</a>                    metrics::Label::new(<span class="string">"component_id"</span>, <span class="string">"dd_traces_relay"</span>),
+<a href=#942 id=942 data-nosnippet>942</a>                    metrics::Label::new(<span class="string">"component_id"</span>, <span class="string">"dd_traces_in"</span>),
 <a href=#943 id=943 data-nosnippet>943</a>                    metrics::Label::new(<span class="string">"component_type"</span>, <span class="string">"sources"</span>),
 <a href=#944 id=944 data-nosnippet>944</a>                ],
 <a href=#945 id=945 data-nosnippet>945</a>            )
@@ -1061,7 +1061,7 @@
 <a href=#1061 id=1061 data-nosnippet>1061</a>                info: test_info(),
 <a href=#1062 id=1062 data-nosnippet>1062</a>                container_tags: ContainerTagsHasher::default(),
 <a href=#1063 id=1063 data-nosnippet>1063</a>                workload_provider: <span class="prelude-val">None</span>,
-<a href=#1064 id=1064 data-nosnippet>1064</a>                metrics: Metrics::new(<span class="string">"dd_traces_relay"</span>, <span class="string">"sources"</span>),
+<a href=#1064 id=1064 data-nosnippet>1064</a>                metrics: Metrics::new(<span class="string">"dd_traces_in"</span>, <span class="string">"sources"</span>),
 <a href=#1065 id=1065 data-nosnippet>1065</a>            }))
 <a href=#1066 id=1066 data-nosnippet>1066</a>            .expect(<span class="string">"the relay router should be set only once"</span>);
 <a href=#1067 id=1067 data-nosnippet>1067</a>
