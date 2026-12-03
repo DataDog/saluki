@@ -25,6 +25,7 @@ mod hazards;
 mod obfuscation;
 mod ottl;
 mod sampling;
+pub mod telemetry;
 mod toplevel;
 
 pub use self::conversion::conversion_fixture;

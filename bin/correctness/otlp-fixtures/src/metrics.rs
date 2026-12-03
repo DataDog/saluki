@@ -20,6 +20,7 @@ pub mod hosts;
 pub mod labels;
 pub mod nonfinite;
 pub mod sums;
+pub mod telemetry;
 pub mod zerobins;
 
 /// One second after the Unix epoch, in nanoseconds.

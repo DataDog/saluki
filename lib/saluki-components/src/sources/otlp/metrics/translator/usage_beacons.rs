@@ -72,8 +72,10 @@ impl OtlpMetricsTranslator {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use otlp_protos::opentelemetry::proto::common::v1::KeyValue as OtlpKeyValue;
-    use saluki_core::data_model::event::metric::MetricValues;
+    use saluki_core::data_model::event::metric::{MetricOrigin, MetricValues};
 
     use super::super::tests::{gauge_metric_named, metric_by_name, resource_metrics_with_metric};
     use super::*;
@@ -193,6 +195,25 @@ mod tests {
             .collect();
         assert!(languages.contains(&"language:go".to_string()));
         assert!(languages.contains(&"language:jvm".to_string()));
+    }
+
+    #[test]
+    fn emit_usage_beacons_gives_every_beacon_the_system_source_type_and_no_origin_metadata() {
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        let languages: FastHashSet<&'static str> = ["go", "jvm"].into_iter().collect();
+
+        let events = translator.emit_usage_beacons(languages);
+
+        // One metrics beacon, and one runtime beacon for each language.
+        assert_eq!(events.len(), 3);
+        for beacon in events.iter().filter_map(|event| event.try_as_metric()) {
+            assert_eq!(
+                beacon.metadata().origin(),
+                Some(&MetricOrigin::SourceType(Arc::from("System"))),
+                "{}",
+                beacon.context().name()
+            );
+        }
     }
 
     #[test]

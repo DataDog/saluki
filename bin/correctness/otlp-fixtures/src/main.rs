@@ -84,6 +84,14 @@ fn write_body(root: &Path, target: &str, body: &[u8]) -> Result<bool, GenericErr
     Ok(true)
 }
 
+/// Pairs each body, by the name of its file, with its path relative to the root of the repository.
+fn body_targets<N: AsRef<str>>(dir: &str, bodies: Vec<(N, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    bodies
+        .into_iter()
+        .map(|(name, body)| (format!("{}/{}", dir, name.as_ref()), body))
+        .collect()
+}
+
 /// Builds the encoded request for a fixture.
 type FixtureBuilder = fn() -> Vec<u8>;
 
@@ -424,8 +432,12 @@ fn main() -> ExitCode {
     for (target, build) in fixtures {
         report(target, write_fixture(&root, target, &build()));
     }
-    for (name, body) in rcv_http::bodies() {
-        let target = format!("{}/{}", rcv_http::BODIES_DIR, name);
+    let bodies = [
+        body_targets(rcv_http::BODIES_DIR, rcv_http::bodies()),
+        body_targets(metrics::telemetry::BODIES_DIR, metrics::telemetry::bodies()),
+        body_targets(traces::telemetry::BODIES_DIR, traces::telemetry::bodies()),
+    ];
+    for (target, body) in bodies.into_iter().flatten() {
         report(&target, write_body(&root, &target, &body));
     }
     for (name, body) in rcv_gates::bodies() {
