@@ -80,6 +80,7 @@ fn trace_intake_configuration(
         max_request_bytes: apm.max_payload_size,
         decoders: apm.effective_decoders(parallelism),
         decoder_timeout: apm.effective_decoder_timeout(),
+        resolved_bytes_per_payload_byte: apm.resolved_bytes_per_payload_byte,
         receiver_timeout: apm.effective_receiver_timeout(),
         reject_with_too_many_requests: config
             .domains
@@ -297,6 +298,7 @@ mod tests {
         config.domains.apm.decoders = 3;
         config.domains.apm.decoder_timeout = 250;
         config.domains.apm.receiver_timeout = 7;
+        config.domains.apm.resolved_bytes_per_payload_byte = 64;
         let intake = source_configuration(&config, false)
             .trace_intake
             .expect("intake should be set");
@@ -304,6 +306,7 @@ mod tests {
         assert_eq!(intake.decoders.get(), 3);
         assert_eq!(intake.decoder_timeout, std::time::Duration::from_millis(250));
         assert_eq!(intake.receiver_timeout, std::time::Duration::from_secs(7));
+        assert_eq!(intake.resolved_bytes_per_payload_byte, 64);
         assert!(!intake.reject_with_too_many_requests);
 
         config.domains.traces.features = vec![ApmFeature::TooManyRequests];

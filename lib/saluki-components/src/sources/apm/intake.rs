@@ -108,6 +108,12 @@ pub struct TraceIntakeConfiguration {
     /// Time a request has to be read, from its arrival (`apm_config.receiver_timeout`, resolved).
     pub receiver_timeout: Duration,
 
+    /// Bytes the string references of a v0.5 or v1.0 payload may resolve to, for each byte of the payload
+    /// (`data_plane.experimental.apm.resolved_bytes_per_payload_byte`).
+    ///
+    /// A payload past the bound is refused with `400 Bad Request`. The trace-agent has no such bound.
+    pub resolved_bytes_per_payload_byte: usize,
+
     /// Whether a payload rejected for want of a decoder gets `429 Too Many Requests` rather than `200 OK`
     /// (`apm_config.features` contains `429`).
     pub reject_with_too_many_requests: bool,
@@ -253,11 +259,11 @@ impl TraceIntake {
         let body_len = body.len();
 
         let decoded = match (version, format) {
-            (EndpointVersion::V10, _) => decode_v1_payload(&body),
+            (EndpointVersion::V10, _) => decode_v1_payload(&body, self.config.resolved_bytes_per_payload_byte),
             // As in the trace-agent, a v0.1 body is decoded as JSON whatever the media type.
             (EndpointVersion::V01, _) => decode_v01_json(&body),
             // As in the trace-agent, a v0.5 payload is decoded whatever the media type.
-            (EndpointVersion::V05, _) => decode_v05_payload(&body),
+            (EndpointVersion::V05, _) => decode_v05_payload(&body, self.config.resolved_bytes_per_payload_byte),
             // `/v0.2/traces` never gets here with MessagePack: it is rejected above.
             (_, PayloadFormat::MessagePack) => decode_v04_payload(&body),
             (_, PayloadFormat::Json) => decode_v04_json(&body),
@@ -640,6 +646,7 @@ mod tests {
             decoder_timeout: Duration::from_millis(50),
             receiver_timeout: Duration::from_secs(5),
             reject_with_too_many_requests: false,
+            resolved_bytes_per_payload_byte: 512,
             histogram: HistogramConfiguration::default(),
             service_rates: ServiceRates::default(),
         }

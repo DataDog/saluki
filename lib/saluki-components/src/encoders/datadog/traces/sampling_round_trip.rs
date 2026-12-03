@@ -39,6 +39,9 @@ use crate::transforms::{sampler_configuration, TraceSamplerConfiguration};
 
 const RECEIVER_SAMPLING_PERCENTAGE: f64 = 50.0;
 
+/// Resolved string bytes allowed per payload byte, the native trace intake's default.
+const RESOLVED_BYTES_PER_PAYLOAD_BYTE: usize = 512;
+
 /// Default maximum resource name length, in bytes.
 const MAX_RESOURCE_LEN: usize = 5000;
 
@@ -151,7 +154,9 @@ fn native_trace(priority: i32) -> Trace {
     let bytes = general_purpose::STANDARD
         .decode(payload)
         .expect("fixture should be base64");
-    let mut traces = decode_v1_payload(&bytes).expect("fixture should decode").traces;
+    let mut traces = decode_v1_payload(&bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE)
+        .expect("fixture should decode")
+        .traces;
     assert_eq!(traces.len(), 1);
     let mut trace = traces.remove(0);
     trace.priority = Some(priority);

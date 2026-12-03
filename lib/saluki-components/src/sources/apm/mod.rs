@@ -808,6 +808,7 @@ mod tests {
                     decoder_timeout: Duration::from_secs(1),
                     receiver_timeout: Duration::from_secs(5),
                     reject_with_too_many_requests: false,
+                    resolved_bytes_per_payload_byte: 512,
                     histogram: crate::transforms::HistogramConfiguration::default(),
                     service_rates: crate::transforms::ServiceRates::default(),
                 },
@@ -1583,6 +1584,7 @@ mod tests {
             decoder_timeout: Duration::from_secs(5),
             receiver_timeout: Duration::from_secs(5),
             reject_with_too_many_requests: false,
+            resolved_bytes_per_payload_byte: 512,
             histogram: crate::transforms::HistogramConfiguration::default(),
             service_rates: crate::transforms::ServiceRates::default(),
         });
@@ -1658,6 +1660,7 @@ mod tests {
             decoder_timeout: Duration::from_secs(1),
             receiver_timeout: Duration::from_secs(1),
             reject_with_too_many_requests: false,
+            resolved_bytes_per_payload_byte: 512,
             histogram: crate::transforms::HistogramConfiguration::default(),
             service_rates: crate::transforms::ServiceRates::default(),
         });
