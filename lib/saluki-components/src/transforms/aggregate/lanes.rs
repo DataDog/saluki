@@ -9,6 +9,7 @@ use saluki_transform_kernels::aggregate::FlushCursor;
 
 use super::{
     config::HistogramConfiguration,
+    schedule::{IntervalSchedule, UpdateAction},
     telemetry::{FlushCounts, Telemetry},
     AggregateContextSnapshotEntry, AggregationState, InsertResult,
 };
@@ -18,7 +19,7 @@ use super::{
 /// A metric name that starts with `metric_prefix` is aggregated into an `interval_seconds`-wide window instead of
 /// the transform's default window. Matching is case-sensitive, and because prefixes must not overlap, at most one
 /// rule can match a given metric name.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MetricAggregationInterval {
     /// Case-sensitive metric-name prefix used for matching.
     ///
@@ -71,8 +72,11 @@ pub(super) fn scalar_heap_point_capacity(point_count: usize) -> usize {
 }
 
 pub(super) struct AggregationLanes {
+    schedule: IntervalSchedule,
     metric_intervals: Vec<CompiledMetricInterval>,
     pub(super) states: Vec<AggregationState>,
+    counter_expiration: Option<Duration>,
+    hist_config: HistogramConfiguration,
     telemetry: Telemetry,
     pub(super) context_limit: usize,
     retained_contexts: usize,
@@ -86,9 +90,7 @@ impl AggregationLanes {
         default_interval: NonZeroU64, metric_intervals: &[MetricAggregationInterval], context_limit: usize,
         counter_expiration: Option<Duration>, hist_config: HistogramConfiguration, telemetry: Telemetry,
     ) -> Self {
-        debug_assert!(metric_intervals.windows(2).all(|pair| {
-            pair[0].metric_prefix < pair[1].metric_prefix && !pair[1].metric_prefix.starts_with(&pair[0].metric_prefix)
-        }));
+        let schedule = IntervalSchedule::from_validated(default_interval, metric_intervals.to_vec());
 
         // Index 0 is always the default lane; override intervals are appended as distinct lanes.
         let mut states = vec![AggregationState::new(
@@ -97,8 +99,33 @@ impl AggregationLanes {
             hist_config.clone(),
             telemetry.clone(),
         )];
-        let mut compiled_intervals = Vec::with_capacity(metric_intervals.len());
-        for rule in metric_intervals {
+        let compiled_intervals = Self::compile_rules_into_lanes(
+            schedule.active_rules(),
+            &mut states,
+            counter_expiration,
+            &hist_config,
+            &telemetry,
+        );
+
+        Self {
+            schedule,
+            metric_intervals: compiled_intervals,
+            states,
+            counter_expiration,
+            hist_config,
+            telemetry,
+            context_limit,
+            retained_contexts: 0,
+            context_limit_breached: false,
+        }
+    }
+
+    fn compile_rules_into_lanes(
+        rules: &[MetricAggregationInterval], states: &mut Vec<AggregationState>, counter_expiration: Option<Duration>,
+        hist_config: &HistogramConfiguration, telemetry: &Telemetry,
+    ) -> Vec<CompiledMetricInterval> {
+        let mut compiled_intervals = Vec::with_capacity(rules.len());
+        for rule in rules {
             let lane_index = match states
                 .iter()
                 .position(|state| state.core.bucket_width_secs() == rule.interval_seconds)
@@ -120,14 +147,55 @@ impl AggregationLanes {
                 lane_index,
             });
         }
+        compiled_intervals
+    }
 
-        Self {
-            metric_intervals: compiled_intervals,
-            states,
-            telemetry,
-            context_limit,
-            retained_contexts: 0,
-            context_limit_breached: false,
+    /// Schedules a live update to the metric aggregation interval rules, aligned to the next common
+    /// bucket boundary after `now`.
+    pub(super) fn schedule_metric_intervals(
+        &mut self, now: u64, next_rules: Vec<MetricAggregationInterval>,
+    ) -> Result<UpdateAction, GenericError> {
+        let (promoted, action) = self.schedule.schedule_update(now, next_rules)?;
+        if let Some(cutover) = promoted {
+            self.apply_promoted_rules(cutover);
+        }
+        Ok(action)
+    }
+
+    /// Advances the interval schedule to `now` and activates any pending transition whose cutover has elapsed.
+    pub(super) fn advance_schedule(&mut self, now: u64) {
+        if let Some(cutover) = self.schedule.advance(now) {
+            self.apply_promoted_rules(cutover);
+        }
+    }
+
+    fn apply_promoted_rules(&mut self, cutover: u64) {
+        let compiled = Self::compile_rules_into_lanes(
+            self.schedule.active_rules(),
+            &mut self.states,
+            self.counter_expiration,
+            &self.hist_config,
+            &self.telemetry,
+        );
+        self.metric_intervals = compiled;
+
+        // Mark any contexts in lanes that no longer own their metric name as retired at `cutover`.
+        // Their in-flight buckets ending at `<= cutover` will still flush cleanly on the next tick,
+        // while idle zero-value counters past `cutover` are suppressed and the context is evicted.
+        let metric_intervals = &self.metric_intervals;
+        for (lane_index, state) in self.states.iter_mut().enumerate() {
+            if state.is_empty() {
+                continue;
+            }
+            let migrated: Vec<_> = state
+                .core
+                .context_keys()
+                .filter(|ctx| Self::lane_index_for_name(metric_intervals, ctx.name()) != lane_index)
+                .cloned()
+                .collect();
+            for ctx in migrated {
+                state.retire_context_at(&ctx, cutover);
+            }
         }
     }
 
@@ -148,26 +216,27 @@ impl AggregationLanes {
         snapshot
     }
 
-    fn lane_index_for_metric(&self, metric: &Metric) -> usize {
-        if self.metric_intervals.is_empty() {
+    fn lane_index_for_name(metric_intervals: &[CompiledMetricInterval], metric_name: &str) -> usize {
+        if metric_intervals.is_empty() {
             return 0;
         }
 
-        find_matching_prefix(&self.metric_intervals, metric.context().name(), |rule| {
-            rule.metric_prefix.as_str()
-        })
-        .map(|rule| rule.lane_index)
-        .unwrap_or(0)
+        find_matching_prefix(metric_intervals, metric_name, |rule| rule.metric_prefix.as_str())
+            .map(|rule| rule.lane_index)
+            .unwrap_or(0)
+    }
+
+    fn lane_index_for_metric(&self, metric: &Metric) -> usize {
+        Self::lane_index_for_name(&self.metric_intervals, metric.context().name())
     }
 
     #[cfg(test)]
     fn interval_for_metric(&self, metric: &Metric) -> NonZeroU64 {
-        self.states[self.lane_index_for_metric(metric)]
-            .core
-            .bucket_width_secs()
+        self.states[self.lane_index_for_metric(metric)].core.bucket_width_secs()
     }
 
     pub(super) fn insert(&mut self, timestamp: u64, metric: Metric) -> bool {
+        self.advance_schedule(timestamp);
         let lane_index = self.lane_index_for_metric(&metric);
         let allow_new_context = self.retained_contexts < self.context_limit;
 
@@ -218,6 +287,7 @@ impl AggregationLanes {
         &mut self, active_lane: usize, cursor: &mut FlushCursor, counts: &mut FlushCounts, timestamp: u64,
         metric: Metric,
     ) -> Result<bool, Metric> {
+        self.advance_schedule(timestamp);
         let lane_index = self.lane_index_for_metric(&metric);
         let remaining_capacity = self.context_limit.saturating_sub(self.retained_contexts);
 
@@ -266,11 +336,7 @@ impl AggregationLanes {
         if success {
             self.telemetry.record_last_flush_counts(counts);
         }
-        let overflow_contexts = self
-            .states
-            .iter()
-            .map(|state| state.core.overflow_contexts())
-            .sum();
+        let overflow_contexts = self.states.iter().map(|state| state.core.overflow_contexts()).sum();
         let overflow_capacity_bytes = self
             .states
             .iter()
@@ -285,6 +351,7 @@ impl AggregationLanes {
     pub(super) async fn flush(
         &mut self, current_time: u64, flush_open_buckets: bool, dispatcher: &mut BufferedDispatcher<'_, EventsBuffer>,
     ) -> Result<(), GenericError> {
+        self.advance_schedule(current_time);
         let mut flush_counts = FlushCounts::default();
         for state in self.states.iter_mut().filter(|state| !state.is_empty()) {
             state

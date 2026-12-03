@@ -6,7 +6,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use saluki_common::time::get_unix_timestamp;
+use saluki_common::{sync::live::Live, time::get_unix_timestamp};
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder, UsageExpr},
     components::{transforms::*, BuildContext},
@@ -22,8 +22,8 @@ use saluki_error::{generic_error, GenericError};
 use saluki_metrics::{Histogram, MetricsBuilder};
 #[cfg(test)]
 use saluki_transform_kernels::aggregate::align_to_bucket_start;
-pub use saluki_transform_kernels::aggregate::{AggregateContextSnapshotEntry, AggregateMetricType};
 use saluki_transform_kernels::aggregate::{expand_flushed_metric, AggregateCore, FlushCursor, InsertResult};
+pub use saluki_transform_kernels::aggregate::{AggregateContextSnapshotEntry, AggregateMetricType};
 use tokio::{
     select,
     sync::{mpsc, oneshot},
@@ -42,6 +42,9 @@ pub use self::lanes::MetricAggregationInterval;
 use self::lanes::{
     scalar_heap_point_capacity, sort_and_validate_metric_intervals, AggregationLanes, CompiledMetricInterval,
 };
+
+mod schedule;
+use self::schedule::UpdateAction;
 
 const CONTEXT_SNAPSHOT_REQUEST_CHANNEL_CAPACITY: usize = 1;
 
@@ -245,7 +248,11 @@ pub struct AggregateConfiguration {
     /// Shorter intervals emit more points downstream and retain more buckets between flushes, which raises memory
     /// use under the same context limit. Only narrow the interval for prefixes that genuinely need finer-grained
     /// resolution, such as gauges feeding live dashboards, and keep everything else on the default window.
-    pub metric_intervals: Vec<MetricAggregationInterval>,
+    /// Aggregation window overrides selected by metric-name prefix.
+    ///
+    /// Delivered as a [`Live`] view so runtime configuration updates can schedule aligned interval transitions
+    /// without restarting the transform. Rules are validated at build time and on each update.
+    pub metric_intervals: Live<Vec<MetricAggregationInterval>>,
 
     /// How often to flush buckets.
     ///
@@ -319,7 +326,7 @@ impl AggregateConfiguration {
 
         Self {
             window_duration_seconds: NonZeroU64::new(10).expect("not zero"),
-            metric_intervals: Vec::new(),
+            metric_intervals: Live::new_fixed(Vec::new()),
             primary_flush_interval: Duration::from_secs(15),
             context_limit: 1_000_000,
             flush_open_windows: false,
@@ -338,7 +345,7 @@ impl TransformBuilder for AggregateConfiguration {
         let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
         let telemetry = Telemetry::new(&metrics_builder, self.origin_telemetry_enabled);
 
-        let mut metric_intervals = self.metric_intervals.clone();
+        let mut metric_intervals = self.metric_intervals.to_vec();
         sort_and_validate_metric_intervals(&mut metric_intervals)?;
         let state = AggregationLanes::new(
             self.window_duration_seconds,
@@ -353,6 +360,7 @@ impl TransformBuilder for AggregateConfiguration {
 
         Ok(Box::new(Aggregate {
             state,
+            metric_intervals: self.metric_intervals.clone(),
             telemetry,
             flush_duration,
             primary_flush_interval: self.primary_flush_interval,
@@ -471,6 +479,7 @@ impl MemoryBounds for AggregateConfiguration {
 
 pub struct Aggregate {
     state: AggregationLanes,
+    metric_intervals: Live<Vec<MetricAggregationInterval>>,
     telemetry: Telemetry,
     flush_duration: Histogram,
     primary_flush_interval: Duration,
@@ -528,6 +537,21 @@ impl Transform for Aggregate {
                 },
                 snapshot_request = receive_context_snapshot_request(&mut self.context_snapshot_requests) => {
                     self.answer_snapshot(snapshot_request);
+                },
+                next_intervals = self.metric_intervals.changed(), if !final_primary_flush => {
+                    let now = get_unix_timestamp();
+                    match self.state.schedule_metric_intervals(now, next_intervals) {
+                        Ok(UpdateAction::NoChange) => {}
+                        Ok(UpdateAction::CancelledPending) => {
+                            debug!("Cancelled pending metric aggregation interval transition; rules reverted to active state.");
+                        }
+                        Ok(UpdateAction::Scheduled { cutover }) => {
+                            debug!(cutover, "Scheduled metric aggregation interval transition.");
+                        }
+                        Err(error) => {
+                            warn!(error = %error, "Rejected invalid metric aggregation interval update; keeping active rules.");
+                        }
+                    }
                 },
                 maybe_events = events.next(), if !final_primary_flush => match maybe_events {
                     Some(events) => self.ingest_batch(get_unix_timestamp(), events.into_events::<Metric>()),
@@ -602,6 +626,7 @@ impl Aggregate {
     ) -> bool {
         let flush_open_buckets = input_closed && self.flush_open_windows;
         let flush_time = get_unix_timestamp();
+        self.state.advance_schedule(flush_time);
         let mut buffers = dispatcher.event_buffer_manager();
         let mut counts = FlushCounts::default();
         let mut ingress = None::<(u64, _)>;
@@ -713,6 +738,10 @@ impl AggregationState {
             core: AggregateCore::new(bucket_width_secs, usize::MAX, counter_expiration, hist_config),
             telemetry,
         }
+    }
+
+    fn retire_context_at(&mut self, context: &context::Context, cutover: u64) {
+        self.core.retire_context_at(context, cutover);
     }
 
     fn is_empty(&self) -> bool {
@@ -1548,7 +1577,7 @@ mod tests {
     fn aggregate_memory_bounds_include_short_interval_scalar_spill() {
         let mut config = AggregateConfiguration::for_test();
         config.context_limit = 17;
-        config.metric_intervals = vec![metric_interval("high_resolution.", 1)];
+        config.metric_intervals = Live::new_fixed(vec![metric_interval("high_resolution.", 1)]);
         let registry = ComponentRegistry::default();
         config.specify_bounds(&mut registry.bounds_builder(&SubsystemIdentifier::from_dotted("test")));
         let bounds = registry.as_bounds();
@@ -1974,7 +2003,7 @@ mod tests {
     #[tokio::test]
     async fn configured_prefix_rules_route_metrics_through_the_running_transform() {
         let config = AggregateConfiguration {
-            metric_intervals: vec![metric_interval("slow.", 60), metric_interval("fast.", 1)],
+            metric_intervals: Live::new_fixed(vec![metric_interval("slow.", 60), metric_interval("fast.", 1)]),
             // Emit the still-open windows at shutdown, so the test doesn't wait for windows to close.
             flush_open_windows: true,
             ..AggregateConfiguration::for_test()
@@ -2022,7 +2051,10 @@ mod tests {
     #[tokio::test]
     async fn invalid_prefix_rules_fail_the_transform_build() {
         let config = AggregateConfiguration {
-            metric_intervals: vec![metric_interval("requests.", 1), metric_interval("requests.api.", 60)],
+            metric_intervals: Live::new_fixed(vec![
+                metric_interval("requests.", 1),
+                metric_interval("requests.api.", 60),
+            ]),
             ..AggregateConfiguration::for_test()
         };
 
@@ -2143,6 +2175,528 @@ mod tests {
             recorder.gauge(("aggregate_active_contexts_by_origin", &[("container", "shared")])),
             Some(0.0)
         );
+    }
+
+    fn extract_rate_buckets(metrics: Vec<Metric>) -> Vec<(u64, u64, f64)> {
+        let mut buckets = Vec::new();
+        for metric in metrics {
+            let MetricValues::Rate(points, interval) = metric.values() else {
+                panic!("expected rate metric, got {metric:?}");
+            };
+            let width = interval.as_secs();
+            for (ts, value) in points {
+                let start = ts.map(NonZeroU64::get).expect("flushed bucket must be timestamped");
+                buckets.push((start, width, value));
+            }
+        }
+        buckets.sort_by_key(|(start, width, _)| (*start, *width));
+        buckets
+    }
+
+    #[tokio::test]
+    async fn live_transition_migrates_counter_without_overlapping_zero_values() {
+        let mut lanes = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &[],
+            10,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+
+        // Initial counter in default 10s lane; flush at t=70 to establish `last_flush` and idle keep-alive.
+        assert!(lanes.insert(62, Metric::counter("req.count", 3.0)));
+        let first = extract_rate_buckets(get_flushed_lane_metrics(70, false, &mut lanes).await);
+        assert_eq!(first, vec![(60, 10, 3.0)]);
+        assert_eq!(lanes.retained_contexts(), 1);
+
+        // New sample in [70, 80), then schedule a live update moving `req.` to 5s at t=75 (cutover=80).
+        assert!(lanes.insert(72, Metric::counter("req.count", 4.0)));
+        let action = lanes
+            .schedule_metric_intervals(75, vec![metric_interval("req.", 5)])
+            .expect("valid rule update");
+        assert_eq!(action, UpdateAction::Scheduled { cutover: 80 });
+
+        // Sample at t=78 is still before cutover=80 -> merges into the 10s bucket [70, 80).
+        assert!(lanes.insert(78, Metric::counter("req.count", 5.0)));
+
+        // Sample at t=82 is >= cutover=80 -> promotes schedule and inserts into new 5s lane [80, 85).
+        assert!(lanes.insert(82, Metric::counter("req.count", 7.0)));
+
+        // Flush at t=90:
+        // - Old 10s lane flushes [70, 80) with count 9.0, emits NO zero for [80, 90), and evicts `req.count`.
+        // - New 5s lane flushes [80, 85) with count 7.0.
+        let flushed = extract_rate_buckets(get_flushed_lane_metrics(90, false, &mut lanes).await);
+        assert_eq!(flushed, vec![(70, 10, 9.0), (80, 5, 7.0)]);
+        assert!(lanes.states[0].is_empty());
+        assert_eq!(lanes.retained_contexts(), 1);
+
+        // Next flush at t=100: only the new 5s lane emits idle zeros (from its `last_flush = 90` onward);
+        // the old 10s lane stays completely empty.
+        let idle = extract_rate_buckets(get_flushed_lane_metrics(100, false, &mut lanes).await);
+        assert_eq!(idle, vec![(90, 5, 0.0), (95, 5, 0.0)]);
+    }
+
+    #[tokio::test]
+    async fn live_transition_idle_counter_emits_zeros_only_up_to_cutover() {
+        let mut lanes = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &[],
+            10,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+
+        assert!(lanes.insert(62, Metric::counter("req.idle", 1.0)));
+        let first = extract_rate_buckets(get_flushed_lane_metrics(70, false, &mut lanes).await);
+        assert_eq!(first, vec![(60, 10, 1.0)]);
+
+        // Schedule `req. -> 5s` at t=75 (cutover=80) and send no further samples.
+        let action = lanes
+            .schedule_metric_intervals(75, vec![metric_interval("req.", 5)])
+            .expect("valid rule update");
+        assert_eq!(action, UpdateAction::Scheduled { cutover: 80 });
+
+        // Flush at t=90: old 10s lane emits idle zero for [70, 80) only, suppresses [80, 90), and evicts.
+        let flushed = extract_rate_buckets(get_flushed_lane_metrics(90, false, &mut lanes).await);
+        assert_eq!(flushed, vec![(70, 10, 0.0)]);
+        assert_eq!(lanes.retained_contexts(), 0);
+    }
+
+    #[tokio::test]
+    async fn live_transition_superseding_update_before_cutover_skips_intermediate_lane() {
+        let mut lanes = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &[metric_interval("req.", 5)],
+            10,
+            None,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+
+        assert!(lanes.insert(62, Metric::counter("req.lat", 1.0)));
+
+        // Request 15s at t=63 (cutover=75), then supersede with 30s at t=66 (cutover=90).
+        let action1 = lanes
+            .schedule_metric_intervals(63, vec![metric_interval("req.", 15)])
+            .unwrap();
+        assert_eq!(action1, UpdateAction::Scheduled { cutover: 75 });
+        let action2 = lanes
+            .schedule_metric_intervals(66, vec![metric_interval("req.", 30)])
+            .unwrap();
+        assert_eq!(action2, UpdateAction::Scheduled { cutover: 90 });
+
+        for t in [67, 72, 77, 82, 87, 92] {
+            assert!(lanes.insert(t, Metric::counter("req.lat", 1.0)));
+        }
+
+        let flushed = extract_rate_buckets(get_flushed_lane_metrics(120, false, &mut lanes).await);
+        assert_eq!(
+            flushed,
+            vec![
+                (60, 5, 1.0),
+                (65, 5, 1.0),
+                (70, 5, 1.0),
+                (75, 5, 1.0),
+                (80, 5, 1.0),
+                (85, 5, 1.0),
+                (90, 30, 1.0),
+            ]
+        );
+        // No 15s lane was ever created.
+        assert!(lanes.states.iter().all(|s| s.core.bucket_width_secs().get() != 15));
+    }
+
+    #[tokio::test]
+    async fn live_transition_invalid_update_preserves_active_rules() {
+        let mut lanes = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &[metric_interval("req.", 5)],
+            10,
+            None,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+
+        let err = lanes
+            .schedule_metric_intervals(65, vec![metric_interval("req.", 5), metric_interval("req.api.", 10)])
+            .expect_err("overlapping prefixes must fail");
+        assert!(err.to_string().contains("overlap"));
+
+        assert!(lanes.insert(72, Metric::counter("req.api.count", 2.0)));
+        let flushed = extract_rate_buckets(get_flushed_lane_metrics(75, false, &mut lanes).await);
+        assert_eq!(flushed, vec![(70, 5, 2.0)]);
+    }
+
+    proptest::proptest! {
+        /// Drives the real `AggregationLanes` + `AggregationState::flush_into` (with idle counter keep-alive
+        /// enabled) through an arbitrary sequence of runtime rule updates, sample inserts, and periodic flushes,
+        /// asserting:
+        /// 1. Emitted buckets for every metric are strictly non-overlapping and aligned to their width.
+        /// 2. The total emitted counter sum equals the exact sum of inserted samples (no lost or double-counted values).
+        #[test]
+        fn property_test_aggregation_lanes_live_transitions_emit_disjoint_aligned_buckets(
+            initial_w in proptest::sample::select(vec![1u64, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60]),
+            updates in proptest::collection::vec(
+                (1u64..45, proptest::option::of(proptest::sample::select(vec![1u64, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60]))),
+                1..5,
+            ),
+            flush_step in 5u64..25,
+        ) {
+            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            rt.block_on(async {
+                let mut lanes = AggregationLanes::new(
+                    BUCKET_WIDTH_SECS,
+                    &[metric_interval("req.", initial_w)],
+                    100,
+                    COUNTER_EXPIRE,
+                    HistogramConfiguration::default(),
+                    Telemetry::noop(),
+                );
+
+                // Build absolute update schedule starting at t=120.
+                let mut update_events = Vec::with_capacity(updates.len());
+                let mut t_cursor = 120u64;
+                for (delta, maybe_w) in updates {
+                    t_cursor += delta;
+                    let rules = maybe_w.map(|w| vec![metric_interval("req.", w)]).unwrap_or_default();
+                    update_events.push((t_cursor, rules));
+                }
+                let end_time = t_cursor + 120;
+
+                let mut emitted = Vec::new();
+                let mut total_inserted = 0.0f64;
+                let mut next_update = 0;
+
+                for t in 120..=end_time {
+                    while next_update < update_events.len() && update_events[next_update].0 == t {
+                        let (_, ref rules) = update_events[next_update];
+                        lanes.schedule_metric_intervals(t, rules.clone()).unwrap();
+                        next_update += 1;
+                    }
+
+                    // Insert a sample on every 3rd second so we exercise both active buckets and idle zeros.
+                    if t % 3 == 0 {
+                        assert!(lanes.insert(t, Metric::counter("req.total", 1.0)));
+                        total_inserted += 1.0;
+                    }
+
+                    if (t - 120) % flush_step == 0 {
+                        emitted.extend(extract_rate_buckets(get_flushed_lane_metrics(t, false, &mut lanes).await));
+                    }
+                }
+
+                // Final flush with open windows so every inserted sample is emitted.
+                emitted.extend(extract_rate_buckets(
+                    get_flushed_lane_metrics(end_time + 60, true, &mut lanes).await,
+                ));
+
+                emitted.sort_by_key(|(start, width, _)| (*start, *width));
+
+                // 1. Every emitted bucket is aligned and strictly non-overlapping.
+                for (start, width, _) in &emitted {
+                    assert_eq!(start % width, 0, "bucket [{start}, + {width}) not aligned");
+                }
+                for pair in emitted.windows(2) {
+                    let (s1, w1, _) = pair[0];
+                    let (s2, _, _) = pair[1];
+                    assert!(
+                        s1 + w1 <= s2,
+                        "overlapping buckets emitted: [{s1}, {}) and [{s2}, ...)",
+                        s1 + w1
+                    );
+                }
+
+                // 2. Total emitted count equals total inserted count (within floating-point tolerance).
+                let total_emitted: f64 = emitted.iter().map(|(_, _, count)| *count).sum();
+                assert!(
+                    (total_emitted - total_inserted).abs() < 1e-6,
+                    "emitted sum {total_emitted} != inserted sum {total_inserted}"
+                );
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn live_interval_updates_take_effect_in_running_transform() {
+        let (mut publisher, source) = saluki_common::sync::live::channel(Vec::<MetricAggregationInterval>::new());
+        let config = AggregateConfiguration {
+            window_duration_seconds: NonZeroU64::new(1).expect("not zero"),
+            metric_intervals: source.live(|rules| rules),
+            primary_flush_interval: Duration::from_secs(60),
+            flush_open_windows: true,
+            counter_expiry_seconds: None,
+            ..AggregateConfiguration::for_test()
+        };
+
+        let (control, mut outputs) = TestComponentDriver::transform(config)
+            .await
+            .expect("valid initial configuration should build");
+
+        // Send an initial metric routed to the default 1s lane.
+        control
+            .send_events([Event::Metric(Metric::counter("req.count", 1.0))])
+            .await;
+
+        // Publish an invalid overlapping update; the running transform must reject it without failing.
+        publisher.publish(vec![metric_interval("req.", 2), metric_interval("req.sub.", 5)]);
+
+        // Publish a valid update changing `req.` from 1s to 2s. Cutover is the next even unix second (<= 2s).
+        let update_ts = get_unix_timestamp();
+        publisher.publish(vec![metric_interval("req.", 2)]);
+
+        // Wait until wall-clock time is strictly past the worst-case 2s cutover boundary.
+        let target_ts = update_ts + 3;
+        while get_unix_timestamp() < target_ts {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        // Send a post-cutover metric; it must be routed to the new 2s lane.
+        control
+            .send_events([Event::Metric(Metric::counter("req.count", 2.0))])
+            .await;
+        control
+            .shutdown()
+            .await
+            .expect("aggregate transform should stop cleanly");
+
+        let emitted = outputs
+            .default_output()
+            .collect_events()
+            .await
+            .into_iter()
+            .map(|event| event.try_into_metric().expect("aggregate emits metrics"))
+            .collect::<Vec<_>>();
+        let buckets = extract_rate_buckets(emitted);
+
+        assert_eq!(
+            buckets.len(),
+            2,
+            "expected one 1s bucket and one 2s bucket: {buckets:?}"
+        );
+        assert_eq!(buckets[0].1, 1);
+        assert_eq!(buckets[0].2, 1.0);
+        assert_eq!(buckets[1].1, 2);
+        assert_eq!(buckets[1].2, 2.0);
+        assert!(
+            buckets[0].0 + buckets[0].1 <= buckets[1].0,
+            "buckets must not overlap: {buckets:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_transition_respects_context_limit_and_recovers_after_old_lane_flushes() {
+        let mut lanes = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &[],
+            1,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+
+        assert!(lanes.insert(62, Metric::counter("req.count", 1.0)));
+        assert_eq!(lanes.retained_contexts(), 1);
+        assert!(!lanes.context_limit_breached());
+
+        let action = lanes
+            .schedule_metric_intervals(65, vec![metric_interval("req.", 5)])
+            .unwrap();
+        assert_eq!(action, UpdateAction::Scheduled { cutover: 70 });
+
+        // At t=72, `req.count` routes to the new 5s lane, but the old 10s lane still holds its un-flushed
+        // bucket, occupying the single global context slot. The insert must be dropped rather than exceeding
+        // `context_limit`.
+        assert!(!lanes.insert(72, Metric::counter("req.count", 2.0)));
+        assert!(lanes.context_limit_breached());
+        assert_eq!(lanes.retained_contexts(), 1);
+
+        // Flushing at t=75 drains and evicts the retired context from the old 10s lane, clearing the breach.
+        let flushed = extract_rate_buckets(get_flushed_lane_metrics(75, false, &mut lanes).await);
+        assert_eq!(flushed, vec![(60, 10, 1.0)]);
+        assert_eq!(lanes.retained_contexts(), 0);
+        assert!(!lanes.context_limit_breached());
+
+        // Subsequent inserts succeed cleanly in the new 5s lane.
+        assert!(lanes.insert(76, Metric::counter("req.count", 3.0)));
+        assert_eq!(lanes.retained_contexts(), 1);
+        let next = extract_rate_buckets(get_flushed_lane_metrics(80, false, &mut lanes).await);
+        assert_eq!(next, vec![(75, 5, 3.0)]);
+    }
+
+    #[tokio::test]
+    async fn live_transition_updates_origin_context_telemetry_accurately() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+
+        let mut lanes = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &[],
+            10,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::new(&MetricsBuilder::default(), true),
+        );
+
+        let mut origin = TagSet::default();
+        origin.insert_tag("container:app");
+        let make_counter = |value: f64| {
+            Metric::from_parts(
+                Context::from_static_parts("req.count", &[]).with_origin_tags(origin.clone()),
+                MetricValues::counter(value),
+                MetricMetadata::default(),
+            )
+        };
+        let origin_gauge = ("aggregate_active_contexts_by_origin", &[("container", "app")]);
+
+        assert!(lanes.insert(62, make_counter(1.0)));
+        assert_eq!(recorder.gauge(origin_gauge), Some(1.0));
+
+        lanes
+            .schedule_metric_intervals(65, vec![metric_interval("req.", 5)])
+            .unwrap();
+
+        // Post-cutover insert creates the new 5s context while the old 10s context is still draining.
+        assert!(lanes.insert(72, make_counter(2.0)));
+        assert_eq!(recorder.gauge(origin_gauge), Some(2.0));
+
+        // Flushing at t=75 evicts the retired 10s context; only the new 5s context remains active.
+        let _ = get_flushed_lane_metrics(75, false, &mut lanes).await;
+        assert_eq!(recorder.gauge(origin_gauge), Some(1.0));
+    }
+
+    #[tokio::test]
+    async fn live_transition_migrates_gauges_distributions_and_histograms_cleanly() {
+        let hist_config = HistogramConfiguration::new(&["avg".to_string()], &[], false, String::new());
+        let mut lanes = AggregationLanes::new(BUCKET_WIDTH_SECS, &[], 20, None, hist_config, Telemetry::noop());
+
+        let make_hist = |value: f64| {
+            let metadata = MetricMetadata {
+                unit: MetaString::from_static("millisecond"),
+                ..Default::default()
+            };
+            Metric::from_parts(
+                Context::from_static_parts("req.hist", &[]),
+                MetricValues::histogram(value),
+                metadata,
+            )
+        };
+
+        assert!(lanes.insert(62, Metric::gauge("req.gauge", 10.0)));
+        assert!(lanes.insert(62, Metric::distribution("req.dist", 4.0)));
+        assert!(lanes.insert(62, make_hist(20.0)));
+
+        let action = lanes
+            .schedule_metric_intervals(65, vec![metric_interval("req.", 5)])
+            .unwrap();
+        assert_eq!(action, UpdateAction::Scheduled { cutover: 70 });
+
+        assert!(lanes.insert(72, Metric::gauge("req.gauge", 25.0)));
+        assert!(lanes.insert(72, Metric::distribution("req.dist", 8.0)));
+        assert!(lanes.insert(72, make_hist(40.0)));
+
+        let flushed = get_flushed_lane_metrics(75, false, &mut lanes).await;
+        let mut gauge_points = Vec::new();
+        let mut dist_timestamps = Vec::new();
+        let mut hist_points = Vec::new();
+
+        for metric in flushed {
+            match (metric.context().name(), metric.values()) {
+                ("req.gauge", MetricValues::Gauge(points)) => {
+                    for (ts, v) in points {
+                        gauge_points.push((ts.unwrap().get(), v));
+                    }
+                }
+                ("req.dist", MetricValues::Distribution(points)) => {
+                    for (ts, _) in points {
+                        dist_timestamps.push(ts.unwrap().get());
+                    }
+                }
+                ("req.hist.avg", MetricValues::Gauge(points)) => {
+                    assert_eq!(metric.metadata().unit.as_ref(), "millisecond");
+                    for (ts, v) in points {
+                        hist_points.push((ts.unwrap().get(), v));
+                    }
+                }
+                other => panic!("unexpected metric emitted: {other:?}"),
+            }
+        }
+
+        gauge_points.sort_by_key(|(ts, _)| *ts);
+        dist_timestamps.sort();
+        hist_points.sort_by_key(|(ts, _)| *ts);
+
+        assert_eq!(gauge_points, vec![(60, 10.0), (70, 25.0)]);
+        assert_eq!(dist_timestamps, vec![60, 70]);
+        assert_eq!(hist_points, vec![(60, 20.0), (70, 40.0)]);
+        assert_eq!(lanes.retained_contexts(), 0);
+    }
+
+    #[tokio::test]
+    async fn live_transition_preserves_retired_windows_across_failed_flush_retry() {
+        async fn flush_draining(timestamp: u64, lanes: &mut AggregationLanes) -> Vec<Metric> {
+            let (dispatcher, mut receiver) = build_basic_dispatcher();
+            let drain = tokio::spawn(async move {
+                let mut collected = Vec::new();
+                while let Some(buf) = receiver.recv().await {
+                    collected.extend(buf.into_iter().filter_map(|event| event.try_into_metric()));
+                }
+                collected
+            });
+
+            {
+                let mut buffered = dispatcher.buffered().expect("default output should always exist");
+                lanes
+                    .flush(timestamp, false, &mut buffered)
+                    .await
+                    .expect("healthy flush should succeed");
+                buffered.flush().await.expect("buffered flush should succeed");
+            }
+            drop(dispatcher);
+
+            drain.await.expect("drain task should complete")
+        }
+
+        let mut lanes = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &[],
+            2_000,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+
+        // Insert enough counters (> 1024 buffer size) to force a mid-flush dispatch when the receiver is dropped.
+        let count = 1026;
+        for i in 0..count {
+            let context = Context::from_parts(format!("req.{i}"), TagSet::default());
+            assert!(lanes.insert(62, Metric::counter(context, 1.0)));
+        }
+        let _ = flush_draining(70, &mut lanes).await;
+
+        // Migrate `req.` to 5s at t=75 (cutover=80) and insert a new sample post-cutover.
+        lanes
+            .schedule_metric_intervals(75, vec![metric_interval("req.", 5)])
+            .unwrap();
+        assert!(lanes.insert(82, Metric::counter("req.0", 2.0)));
+
+        // Trigger a failed flush at t=90: `retired_windows` must remain intact for the retry.
+        let (dispatcher, receiver) = build_basic_dispatcher();
+        drop(receiver);
+        let mut buffered = dispatcher.buffered().unwrap();
+        assert!(lanes.flush(90, false, &mut buffered).await.is_err());
+        assert!(lanes.states[0].core.has_retired_windows());
+
+        // Retry at t=90 with a healthy dispatcher: old 10s lane must NOT emit overlapping [80, 90) zeros,
+        // and must evict all retired counters cleanly.
+        let flushed = flush_draining(90, &mut lanes).await;
+        let req0_buckets =
+            extract_rate_buckets(flushed.into_iter().filter(|m| m.context().name() == "req.0").collect());
+        assert_eq!(req0_buckets, vec![(70, 10, 0.0), (80, 5, 2.0)]);
+        assert!(lanes.states[0].is_empty());
+        assert!(!lanes.states[0].core.has_retired_windows());
+        assert_eq!(lanes.retained_contexts(), 1);
     }
 
     #[tokio::test]
@@ -2761,14 +3315,7 @@ mod tests {
     async fn failed_dispatch_still_attempts_the_detached_histogram_without_scanning() {
         let telemetry = Telemetry::noop();
         let hist_config = HistogramConfiguration::new(&["count".into(), "max".into()], &[], false, String::new());
-        let mut state = AggregationLanes::new(
-            BUCKET_WIDTH_SECS,
-            &[],
-            2048,
-            None,
-            hist_config,
-            telemetry.clone(),
-        );
+        let mut state = AggregationLanes::new(BUCKET_WIDTH_SECS, &[], 2048, None, hist_config, telemetry.clone());
         let gauge_count = DEFAULT_EVENTS_BUFFER_CAPACITY - 1;
         for i in 0..gauge_count {
             let context = Context::from_parts(format!("gauge.{i}"), TagSet::default());
@@ -2799,6 +3346,7 @@ mod tests {
             .unwrap();
         let mut aggregate = Aggregate {
             state,
+            metric_intervals: Live::new_fixed(Vec::new()),
             telemetry,
             flush_duration: Histogram::noop(),
             primary_flush_interval: Duration::from_secs(15),
@@ -2990,12 +3538,7 @@ mod tests {
         let recorder = TestRecorder::default();
         let _local = metrics::set_default_local_recorder(&recorder);
         let telemetry = Telemetry::new(&MetricsBuilder::default(), false);
-        let mut state = AggregationState::new(
-            BUCKET_WIDTH_SECS,
-            None,
-            HistogramConfiguration::default(),
-            telemetry,
-        );
+        let mut state = AggregationState::new(BUCKET_WIDTH_SECS, None, HistogramConfiguration::default(), telemetry);
         for i in 0..CONTEXTS {
             let context = Context::from_parts(format!("overflow.{i}"), TagSet::default());
             assert!(state.insert(insert_ts(2), Metric::distribution(context, [1.0, 2.0, 4.0, 8.0, 16.0])));

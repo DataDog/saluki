@@ -4,7 +4,7 @@
 //! buckets for idle counters until expiration, expands histograms into configured scalar statistics and optional
 //! distributions, and converts counters to rates on flush.
 
-use std::{num::NonZeroU64, ops::Range, sync::Arc, time::Duration};
+use std::{collections::HashMap, num::NonZeroU64, ops::Range, sync::Arc, time::Duration};
 
 use ddsketch::DDSketch;
 use saluki_core::data_model::event::metric::{
@@ -168,9 +168,18 @@ impl FlushCursor {
     }
 }
 
+type RetiredWindowsMap = HashMap<Context, Vec<(u64, u64)>, foldhash::quality::RandomState>;
+
 /// Pure synchronous metric aggregation state machine.
 pub struct AggregateCore<M = ()> {
     contexts: Storage<M>,
+    /// Half-open `[cutover_out, returned_at)` windows during which a context belonged to another interval lane.
+    ///
+    /// Empty outside active interval transitions. An open window `(cutover_out, u64::MAX)` means the context
+    /// currently belongs to another lane and should expire once empty. Zero-value counter buckets whose start
+    /// falls inside any recorded window are suppressed so lanes never emit overlapping idle zeros even if a
+    /// context bounces out of a lane and back before a flush occurs.
+    retired_windows: RetiredWindowsMap,
     context_limit: usize,
     bucket_width_secs: NonZeroU64,
     counter_expire_secs: Option<NonZeroU64>,
@@ -245,6 +254,7 @@ impl<M> AggregateCore<M> {
 
         Self {
             contexts: Storage::default(),
+            retired_windows: HashMap::default(),
             context_limit,
             bucket_width_secs,
             counter_expire_secs,
@@ -253,6 +263,22 @@ impl<M> AggregateCore<M> {
             context_limit_breached: false,
             flush_active: false,
         }
+    }
+
+    /// Marks `context` as having migrated to another interval lane at `cutover`.
+    ///
+    /// If `context` already has an open retirement window, its earlier start is preserved.
+    pub fn retire_context_at(&mut self, context: &Context, cutover: u64) {
+        let windows = self.retired_windows.entry(context.clone()).or_default();
+        if windows.last().is_some_and(|(_, end)| *end == u64::MAX) {
+            return;
+        }
+        windows.push((cutover, u64::MAX));
+    }
+
+    /// Returns `true` if any retired-context windows are currently tracked.
+    pub fn has_retired_windows(&self) -> bool {
+        !self.retired_windows.is_empty()
     }
 
     /// Returns `true` when no contexts are retained.
@@ -297,9 +323,7 @@ impl<M> AggregateCore<M> {
 
     /// Returns an iterator over all currently retained contexts.
     pub fn context_keys(&self) -> impl Iterator<Item = &Context> {
-        self.contexts
-            .slots()
-            .map(|slot| &self.contexts.header(slot).context)
+        self.contexts.slots().map(|slot| &self.contexts.header(slot).context)
     }
 
     /// Appends a snapshot of all currently retained contexts and their metric types into `snapshot`.
@@ -357,7 +381,14 @@ impl<M> AggregateCore<M> {
     ) -> InsertResult {
         debug_assert!(!self.flush_active);
         let slot = self.contexts.find(metric.context());
-        self.insert_at(slot, timestamp, metric, allow_new_context, on_new_context, on_type_change)
+        self.insert_at(
+            slot,
+            timestamp,
+            metric,
+            allow_new_context,
+            on_new_context,
+            on_type_change,
+        )
     }
 
     /// Inserts a metric during a flush without changing the unvisited row set.
@@ -474,6 +505,22 @@ impl<M> AggregateCore<M> {
         );
 
         if let Some(slot) = slot {
+            if !self.retired_windows.is_empty() {
+                let context_key = &self.contexts.header(slot).context;
+                if let Some(windows) = self.retired_windows.get_mut(context_key) {
+                    if let Some((start, end)) = windows.last_mut().filter(|(_, end)| *end == u64::MAX) {
+                        if bucket_ts <= *start {
+                            windows.pop();
+                        } else {
+                            *end = bucket_ts;
+                        }
+                    }
+                    if windows.is_empty() {
+                        let key = context_key.clone();
+                        self.retired_windows.remove(&key);
+                    }
+                }
+            }
             let new_slot = self.contexts.update(slot, values, metadata, timestamp);
             if slot.kind() != new_slot.kind() {
                 on_type_change(&self.contexts.header(new_slot).context, slot.kind(), new_slot.kind());
@@ -600,6 +647,13 @@ impl<M> AggregateCore<M> {
     pub fn finish_flush(&mut self, cursor: FlushCursor) {
         debug_assert!(self.flush_active && cursor.is_done() && !cursor.has_deferred());
         self.contexts.trim_empty_side_stores();
+        if !self.retired_windows.is_empty() {
+            let next_zero_start = align_to_bucket_start(cursor.cutoff, self.bucket_width_secs);
+            self.retired_windows.retain(|_, windows| {
+                windows.retain(|(_, end)| *end > next_zero_start);
+                !windows.is_empty()
+            });
+        }
         // New rows must not inherit the zero-fill range if all pre-cutoff rows expired.
         self.last_flush = if cursor.retained == 0 && !self.contexts.is_empty() {
             0
@@ -636,6 +690,15 @@ impl<M> AggregateCore<M> {
 
         let mut values = self.contexts.take_values(slot);
         let last_seen = self.contexts.last_seen(slot);
+        let retired = if self.retired_windows.is_empty() {
+            None
+        } else {
+            self.retired_windows
+                .get(&self.contexts.header(slot).context)
+                .map(|w| w.as_slice())
+        };
+        let is_currently_retired =
+            retired.is_some_and(|windows| windows.last().is_some_and(|(_, end)| *end == u64::MAX));
         // Keep idle counters long enough to emit zeros for sparse series without changing their last update time.
         let expire_if_empty = if slot.kind() == AggregateMetricType::Counter {
             let expiry = self.counter_expire_secs.map_or(0, NonZeroU64::get);
@@ -648,9 +711,13 @@ impl<M> AggregateCore<M> {
             let expires_at = last_seen.saturating_add(expiry);
             let zero_end = cursor.zero_buckets.end.min(expires_at);
             for bucket in (cursor.zero_buckets.start..zero_end).step_by(self.bucket_width_secs.get() as usize) {
-                values.merge(MetricValues::counter((bucket, 0.0)));
+                let suppressed =
+                    retired.is_some_and(|windows| windows.iter().any(|(start, end)| bucket >= *start && bucket < *end));
+                if !suppressed {
+                    values.merge(MetricValues::counter((bucket, 0.0)));
+                }
             }
-            expiry == 0 || expires_at < cursor.cutoff
+            is_currently_retired || expiry == 0 || expires_at < cursor.cutoff
         } else {
             true
         };
@@ -683,6 +750,9 @@ impl<M> AggregateCore<M> {
         &mut self, slot: Slot, on_removed: impl FnOnce(&Context, AggregateMetricType, M),
     ) -> Context {
         let header = self.contexts.remove(slot);
+        if !self.retired_windows.is_empty() {
+            self.retired_windows.remove(&header.context);
+        }
         on_removed(&header.context, slot.kind(), header.attachment);
         if self.contexts.len() < self.context_limit {
             self.context_limit_breached = false;
