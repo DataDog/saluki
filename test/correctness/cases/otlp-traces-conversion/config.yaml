@@ -46,10 +46,10 @@ procedure:
         baseline: intake-agent
         otlp_direct_analysis_mode: true
         traces:
-          # The fixture holds 91 spans. The Agent drops four of them, and ADP drops four more. At least 83 spans in 77
+          # The fixture holds 92 spans. The Agent drops four of them, and ADP drops four more. At least 84 spans in 78
           # traces reach each side.
-          min_traces: 77
-          min_spans: 83
+          min_traces: 78
+          min_spans: 84
           # The spans that both sides send with the same service, name and resource. A span whose service, name or
           # resource differs between the sides is in `known_differences`.
           spans:
@@ -68,6 +68,7 @@ procedure:
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.exception_event}
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status}
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status_string}
+            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status_text}
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.message}
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.no_message}
             - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.ok_with_message}
@@ -180,26 +181,14 @@ procedure:
               issue: 3433
               paths: [span.meta.http.status_code]
               kinds: [missing]
-              when: {service: [probe-conv], resource: [GET /conv/status/string, GET /conv/status/legacy_string, otlpprobe.conv.error.http_status_string]}
+              when: {service: [probe-conv], resource: [GET /conv/status/string, GET /conv/status/legacy_string, otlpprobe.conv.error.http_status_string, otlpprobe.conv.error.http_status_text]}
               reason: The Agent sends a string HTTP status code in `meta` next to the number. ADP sends the number only.
-            - gap: gap/otlp-status-tags
-              issue: 3444
-              paths: [span.meta.http.status_code]
-              kinds: [extra]
-              when: {service: [probe-conv], resource: [GET /conv/status/invalid_string]}
-              reason: ADP keeps a status code that is not a number in `meta`. The Agent drops it.
             - gap: gap/otlp-status-tags
               issue: 3444
               paths: [span.meta.error.msg]
               kinds: [extra]
               when: {service: [probe-conv], resource: [otlpprobe.conv.error.http_status]}
-              reason: ADP derives the error message of an error with no message from a numeric HTTP status code too. The Agent reads the code from `meta` only, and a number goes to `metrics`.
-            - gap: gap/otlp-status-tags
-              issue: 3444
-              paths: [span.meta.error.msg, span.meta.error.stack, span.meta.error.type]
-              kinds: [extra]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.error.exception_event]}
-              reason: ADP derives the error tags of an error with no message from its `exception` event. The Agent does not.
+              reason: ADP derives the error message of an error with no message from a numeric HTTP status code too. This is intentional. The baseline reads the code from `meta` only, and a number goes to `metrics`.
             # Sampling tags of the root span.
             - gap: gap/otlp-sampling-span-tags
               issue: 3419
