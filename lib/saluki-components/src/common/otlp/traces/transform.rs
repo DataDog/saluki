@@ -7,7 +7,9 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use base64::{engine::general_purpose, Engine as _};
-use datadog_agent_apm::semantics::{lookup_int64, lookup_string, Accessor, Concept, Registry};
+use datadog_agent_apm::semantics::{
+    lookup_int64, lookup_string, lookup_value, Accessor, Concept, LookupValue, Registry,
+};
 use opentelemetry_semantic_conventions::resource::{
     CONTAINER_ID, DEPLOYMENT_ENVIRONMENT_NAME, K8S_POD_UID, SERVICE_NAME, SERVICE_VERSION,
 };
@@ -30,12 +32,6 @@ use tracing::error;
 use crate::common::datadog::{OTEL_TRACE_ID_META_KEY, SAMPLING_PRIORITY_METRIC_KEY};
 use crate::common::otlp::attributes::{get_int_attribute, HTTP_MAPPINGS};
 use crate::common::otlp::semantics::{DdSpanAccessor, OtelSpanAccessor, OtlpAttributesAccessor};
-use crate::common::otlp::traces::normalize::{
-    is_normalized_tag_value, is_structured_meta_key, needs_name_normalization, normalize_name,
-    normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_into_unchecked,
-    truncate_utf8, truncate_with_ellipses, validate_and_fix_duration, validate_and_fix_start_time, PeerServiceChange,
-    MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
-};
 use crate::common::otlp::traces::sampling::sample_rate_from_tracestate;
 use crate::common::otlp::traces::translator::{convert_span_id, convert_trace_id, convert_trace_id_high};
 use crate::common::otlp::util::get_string_attribute;
@@ -46,6 +42,12 @@ use crate::common::otlp::value::{
     otlp_scalar_as_string, otlp_value_as_string, otlp_value_to_json_value, otlp_value_to_string,
 };
 use crate::common::otlp::Metrics;
+use crate::common::traces::normalize::{
+    is_normalized_tag_value, is_structured_meta_key, needs_name_normalization, normalize_name,
+    normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_into_unchecked,
+    truncate_utf8, truncate_with_ellipses, validate_and_fix_duration, validate_and_fix_start_time, PeerServiceChange,
+    MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
+};
 
 const EVENT_EXTRACTION_METRIC_KEY: &str = "_dd1.sr.eausr";
 const ANALYTICS_EVENT_KEY: &str = "analytics.event";
@@ -258,6 +260,33 @@ fn normalize_peer_service_tag(
     );
 }
 
+/// Decimal text of the 17 valid gRPC status codes, indexed by code.
+const GRPC_STATUS_CODE_TEXT: [&str; 17] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+];
+
+/// Returns the gRPC status code of a span, written unchanged as a string.
+///
+/// An integer attribute becomes its decimal text. A string attribute keeps its spelling, such as `"14"` or
+/// `"DeadlineExceeded"`. OTel semantic conventions v1.39+ use `rpc.response.status_code` instead of
+/// `rpc.grpc.status_code`; the registry entries for the concept already consult that key when `rpc.system.name` or
+/// `rpc.system` identifies the span as gRPC.
+///
+/// Strings are interned from the attribute and valid integer codes use static text, so neither allocates. Any other
+/// value is stringified.
+fn grpc_status_code_tag(
+    registry: &Registry, span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
+) -> Option<MetaString> {
+    let combined = OtelSpanAccessor::new(span_attributes, resource_attributes);
+    match lookup_value(registry, &combined, Concept::RpcGrpcStatusCode)? {
+        LookupValue::Str(code) => Some(MetaString::from_interner(code, interner)),
+        LookupValue::Int(code @ 0..=16) => Some(MetaString::from_static(GRPC_STATUS_CODE_TEXT[code as usize])),
+        LookupValue::Int(_) | LookupValue::Float(_) => lookup_string(registry, &combined, Concept::RpcGrpcStatusCode)
+            .filter(|s| !s.is_empty())
+            .map(|code| MetaString::from_interner(code.as_str(), interner)),
+    }
+}
+
 // otel_span_to_dd_span converts an OTLP span to DD span and is based on the logic defined in the agent.
 // https://github.com/DataDog/datadog-agent/blob/instrument-otlp-traffic/pkg/trace/transform/transform.go#L357
 #[allow(clippy::too_many_arguments)]
@@ -424,60 +453,10 @@ pub fn otel_span_to_dd_span(
         instrumentation_scope_attributes_to_attrs(scope, &mut attrs, interner);
     }
 
-    // Mirror Agent 7.80.1's explicit Meta["rpc.grpc.status_code"] mapping. Integer codes are
-    // converted to canonical names (e.g., 14 → "UNAVAILABLE"); string-typed attributes that
-    // are already a name (e.g., "UNAVAILABLE") pass through via grpc_status_code_name_from_str.
-    // OTel semconv v1.39+ uses rpc.response.status_code instead of rpc.grpc.status_code for
-    // gRPC spans; that key is checked last, conditionally when the span is identified as gRPC
-    // via rpc.system.name or rpc.system (matching the Agent 7.80.1 fallback behavior).
-    let combined = OtelSpanAccessor::new(span_attributes, resource_attributes);
-    let grpc_name = lookup_int64(registry, &combined, Concept::RpcGrpcStatusCode)
-        .and_then(|code| {
-            let name = grpc_status_code_name(code as u8);
-            if name.is_empty() {
-                None
-            } else {
-                Some(name)
-            }
-        })
-        .or_else(|| {
-            lookup_string(registry, &combined, Concept::RpcGrpcStatusCode)
-                .filter(|s| !s.is_empty())
-                .and_then(|s| {
-                    // Parse string (either decimal "14" or canonical "UNAVAILABLE") to name.
-                    let name = grpc_status_code_name_from_str(&s);
-                    if name.is_empty() {
-                        None
-                    } else {
-                        Some(name)
-                    }
-                })
-        })
-        .or_else(|| {
-            // rpc.system.name is used by lading's OpentelemetryTraces generator (OTel semconv
-            // v1.39+); rpc.system is the older OTel key. Mirror the Agent's conditional: only
-            // apply rpc.response.status_code when the span is explicitly identified as gRPC.
-            let system_name = get_both_string_attribute(span_attributes, resource_attributes, "rpc.system.name");
-            let rpc_system = get_both_string_attribute(span_attributes, resource_attributes, "rpc.system");
-            let is_grpc = system_name == Some("grpc") || (system_name.is_none() && rpc_system == Some("grpc"));
-            if !is_grpc {
-                return None;
-            }
-            get_both_string_attribute(span_attributes, resource_attributes, "rpc.response.status_code")
-                .filter(|s| !s.is_empty())
-                .and_then(|s| {
-                    let name = grpc_status_code_name_from_str(s);
-                    if name.is_empty() {
-                        None
-                    } else {
-                        Some(name)
-                    }
-                })
-        });
-    if let Some(name) = grpc_name {
+    if let Some(code) = grpc_status_code_tag(registry, span_attributes, resource_attributes, interner) {
         attrs.insert(
             MetaString::from_static(GRPC_STATUS_CODE_META_KEY),
-            AttributeValue::String(MetaString::from_static(name)),
+            AttributeValue::String(code),
         );
     }
 
@@ -847,7 +826,7 @@ impl<'a> SpanV1<'a> {
                 return;
             }
             _ => {
-                if self.attrs.get(key).is_none_or(|existing| existing.as_num().is_none()) {
+                if self.attrs.get(key).is_none_or(|existing| existing.as_f64().is_none()) {
                     self.attrs.insert(
                         MetaString::from_interner(key, self.interner),
                         AttributeValue::String(MetaString::from_interner(value, self.interner)),
@@ -2243,7 +2222,7 @@ fn get_first_from_attrs(attrs: &FastHashMap<MetaString, AttributeValue>, keys: &
             }
             // `http.status_code` is emitted as a numeric (Float/Int) value; format it as an
             // integer string so the error-message fallback can parse it as a status code.
-            if let Some(n) = value.as_num() {
+            if let Some(n) = value.as_f64() {
                 return Some(MetaString::from((n as i64).to_string()));
             }
         }
@@ -2591,74 +2570,6 @@ fn parse_int_like<A: Accessor>(accessor: &A, key: &str) -> Option<i64> {
     accessor.get_string(key).and_then(|s| s.parse::<i64>().ok())
 }
 
-/// Maps a `tonic::Code` to its canonical OTel uppercase name.
-///
-/// Mirrors the names used by the Datadog Agent's `Meta["rpc.grpc.status_code"]` field.
-///
-/// Status code values: https://github.com/open-telemetry/opentelemetry-go/blob/dcfc16cebd0674eaaa7fe5316be8abe8a0f6d35e/semconv/v1.19.0/trace.go#L2024-L2059
-fn grpc_code_to_canonical_name(code: tonic::Code) -> &'static str {
-    match code {
-        tonic::Code::Ok => "OK",
-        tonic::Code::Cancelled => "CANCELLED",
-        tonic::Code::Unknown => "UNKNOWN",
-        tonic::Code::InvalidArgument => "INVALID_ARGUMENT",
-        tonic::Code::DeadlineExceeded => "DEADLINE_EXCEEDED",
-        tonic::Code::NotFound => "NOT_FOUND",
-        tonic::Code::AlreadyExists => "ALREADY_EXISTS",
-        tonic::Code::PermissionDenied => "PERMISSION_DENIED",
-        tonic::Code::ResourceExhausted => "RESOURCE_EXHAUSTED",
-        tonic::Code::FailedPrecondition => "FAILED_PRECONDITION",
-        tonic::Code::Aborted => "ABORTED",
-        tonic::Code::OutOfRange => "OUT_OF_RANGE",
-        tonic::Code::Unimplemented => "UNIMPLEMENTED",
-        tonic::Code::Internal => "INTERNAL",
-        tonic::Code::Unavailable => "UNAVAILABLE",
-        tonic::Code::DataLoss => "DATA_LOSS",
-        tonic::Code::Unauthenticated => "UNAUTHENTICATED",
-    }
-}
-
-/// Maps a gRPC status code integer to its canonical uppercase name, or `""` for out-of-range codes.
-fn grpc_status_code_name(code: u8) -> &'static str {
-    // tonic::Code::from_i32 maps anything outside 0–16 to Code::Unknown (which is code 2), so
-    // guard the range first to distinguish "code 2 = UNKNOWN" from "code 99 = invalid".
-    if code > 16 {
-        return "";
-    }
-    grpc_code_to_canonical_name(tonic::Code::from_i32(code as i32))
-}
-
-/// Parses a gRPC status code string (either decimal `"14"` or canonical `"UNAVAILABLE"`) to its
-/// canonical uppercase name, returning `""` for unrecognized inputs.
-fn grpc_status_code_name_from_str(s: &str) -> &'static str {
-    if let Ok(code) = s.parse::<u8>() {
-        return grpc_status_code_name(code);
-    }
-    let upper = s.to_uppercase();
-    let normalized = upper.strip_prefix("STATUSCODE.").unwrap_or(upper.as_str());
-    let code = match normalized {
-        "OK" => tonic::Code::Ok,
-        "CANCELLED" | "CANCELED" => tonic::Code::Cancelled,
-        "UNKNOWN" => tonic::Code::Unknown,
-        "INVALID_ARGUMENT" | "INVALIDARGUMENT" => tonic::Code::InvalidArgument,
-        "DEADLINE_EXCEEDED" | "DEADLINEEXCEEDED" => tonic::Code::DeadlineExceeded,
-        "NOT_FOUND" | "NOTFOUND" => tonic::Code::NotFound,
-        "ALREADY_EXISTS" | "ALREADYEXISTS" => tonic::Code::AlreadyExists,
-        "PERMISSION_DENIED" | "PERMISSIONDENIED" => tonic::Code::PermissionDenied,
-        "RESOURCE_EXHAUSTED" | "RESOURCEEXHAUSTED" => tonic::Code::ResourceExhausted,
-        "FAILED_PRECONDITION" | "FAILEDPRECONDITION" => tonic::Code::FailedPrecondition,
-        "ABORTED" => tonic::Code::Aborted,
-        "OUT_OF_RANGE" | "OUTOFRANGE" => tonic::Code::OutOfRange,
-        "UNIMPLEMENTED" => tonic::Code::Unimplemented,
-        "INTERNAL" => tonic::Code::Internal,
-        "UNAVAILABLE" => tonic::Code::Unavailable,
-        "DATA_LOSS" | "DATALOSS" => tonic::Code::DataLoss,
-        "UNAUTHENTICATED" => tonic::Code::Unauthenticated,
-        _ => return "",
-    };
-    grpc_code_to_canonical_name(code)
-}
-
 pub(crate) fn bytes_to_hex_lowercase(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
@@ -2684,7 +2595,7 @@ mod tests {
     use otlp_protos::opentelemetry::proto::trace::v1::Span as OtlpSpan;
 
     use super::*;
-    use crate::common::otlp::traces::normalize::YEAR_2000_NANOSEC_TS;
+    use crate::common::traces::normalize::YEAR_2000_NANOSEC_TS;
 
     // Helper to create a KeyValue with a string value
     fn kv_str(key: &str, value: &str) -> KeyValue {
@@ -2885,7 +2796,7 @@ mod tests {
         let sampling_attr = kv_int("sampling.priority", 2);
         map_attribute_generic(&sampling_attr, &mut attrs, false, &interner, &mut string_builder);
         assert_eq!(
-            attrs.get(SAMPLING_PRIORITY_METRIC_KEY).and_then(AttributeValue::as_num),
+            attrs.get(SAMPLING_PRIORITY_METRIC_KEY).and_then(AttributeValue::as_f64),
             Some(2.0)
         );
 
@@ -3186,23 +3097,19 @@ mod tests {
         }
     }
 
-    /// Verifies that `rpc.grpc.status_code` is promoted to a string in Meta,
-    /// matching Agent 7.80.1's explicit `Meta["rpc.grpc.status_code"]` mapping.
-    #[test]
-    fn test_otel_span_to_dd_span_grpc_status_code_meta() {
+    /// Converts a span with the given attributes and returns its `rpc.grpc.status_code` tag.
+    fn grpc_status_code_tag_of(span_attrs: Vec<KeyValue>) -> Option<String> {
         let interner = test_interner();
         let mut string_builder = StringBuilder::new().with_interner(interner.clone());
-
         let span = OtlpSpan {
             name: "grpc-span".to_string(),
-            attributes: vec![kv_int("rpc.grpc.status_code", 14)],
+            attributes: span_attrs,
             ..Default::default()
         };
-        let resource = Resource::default();
 
         let dd_span = otel_span_to_dd_span(
             &span,
-            &resource,
+            &Resource::default(),
             None,
             &conversion(),
             &EMBEDDED_REGISTRY,
@@ -3210,17 +3117,113 @@ mod tests {
             &mut string_builder,
             None,
         );
+        meta_str(&dd_span, "rpc.grpc.status_code").map(str::to_string)
+    }
 
-        use saluki_core::data_model::event::trace::AttributeValue;
-        assert_eq!(
-            dd_span
-                .attributes
-                .get("rpc.grpc.status_code")
-                .and_then(AttributeValue::as_string)
-                .map(|s| s.as_ref()),
-            Some("UNAVAILABLE"),
-            "rpc.grpc.status_code must be the canonical name, not the decimal code"
-        );
+    /// Verifies that `rpc.grpc.status_code` is written to Meta exactly as it was sent.
+    #[test]
+    fn test_otel_span_to_dd_span_grpc_status_code_meta() {
+        struct TestCase {
+            name: &'static str,
+            span_attrs: Vec<KeyValue>,
+            expected: Option<&'static str>,
+        }
+
+        let test_cases = vec![
+            TestCase {
+                name: "integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", 14)],
+                expected: Some("14"),
+            },
+            TestCase {
+                name: "lowest integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", 0)],
+                expected: Some("0"),
+            },
+            TestCase {
+                name: "highest in-range integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", 16)],
+                expected: Some("16"),
+            },
+            TestCase {
+                name: "out-of-range integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", 17)],
+                expected: Some("17"),
+            },
+            TestCase {
+                name: "negative integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", -1)],
+                expected: Some("-1"),
+            },
+            TestCase {
+                name: "float-looking string code is unchanged",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "14.0")],
+                expected: Some("14.0"),
+            },
+            TestCase {
+                name: "earlier string tag wins over later integer tag",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "UNAVAILABLE"), kv_int("grpc.code", 14)],
+                expected: Some("UNAVAILABLE"),
+            },
+            TestCase {
+                name: "decimal string code",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "14")],
+                expected: Some("14"),
+            },
+            TestCase {
+                name: "canonical name",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "UNAVAILABLE")],
+                expected: Some("UNAVAILABLE"),
+            },
+            TestCase {
+                name: "pascal case name",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "DeadlineExceeded")],
+                expected: Some("DeadlineExceeded"),
+            },
+            TestCase {
+                name: "fallback on rpc.system.name grpc span",
+                span_attrs: vec![
+                    kv_str("rpc.system.name", "grpc"),
+                    kv_str("rpc.response.status_code", "UNAVAILABLE"),
+                ],
+                expected: Some("UNAVAILABLE"),
+            },
+            TestCase {
+                name: "fallback on rpc.system grpc span",
+                span_attrs: vec![kv_str("rpc.system", "grpc"), kv_str("rpc.response.status_code", "14")],
+                expected: Some("14"),
+            },
+            TestCase {
+                name: "fallback ignored on non-grpc span",
+                span_attrs: vec![
+                    kv_str("rpc.system.name", "connect_rpc"),
+                    kv_str("rpc.response.status_code", "UNAVAILABLE"),
+                ],
+                expected: None,
+            },
+            TestCase {
+                name: "fallback integer on rpc.system.name grpc span",
+                span_attrs: vec![
+                    kv_str("rpc.system.name", "grpc"),
+                    kv_int("rpc.response.status_code", 14),
+                ],
+                expected: Some("14"),
+            },
+            TestCase {
+                name: "fallback ignored without rpc system",
+                span_attrs: vec![kv_str("rpc.response.status_code", "UNAVAILABLE")],
+                expected: None,
+            },
+        ];
+
+        for tc in test_cases {
+            assert_eq!(
+                grpc_status_code_tag_of(tc.span_attrs).as_deref(),
+                tc.expected,
+                "test case: {}",
+                tc.name
+            );
+        }
     }
 
     /// TestOtelSpanToDDSpanDBNameMapping - Tests db.namespace to db.name mapping
@@ -4839,7 +4842,7 @@ mod tests {
             .attributes
             .get(HTTP_STATUS_CODE_KEY)
             .expect("http.status_code should be present");
-        assert_eq!(status_code.as_num(), Some(200.0), "http.status_code must be numeric");
+        assert_eq!(status_code.as_f64(), Some(200.0), "http.status_code must be numeric");
         assert!(
             status_code.as_string().is_none(),
             "http.status_code must not be a string reference"
@@ -4991,7 +4994,7 @@ mod tests {
             .get(SAMPLE_RATE_KEY)
             .expect("_sample_rate should be set");
         assert!(matches!(rate, AttributeValue::Float(_)), "_sample_rate must be a float");
-        assert_eq!(rate.as_num(), Some(0.5));
+        assert_eq!(rate.as_f64(), Some(0.5));
         assert_eq!(
             dd_span
                 .attributes
@@ -5007,7 +5010,7 @@ mod tests {
     fn sample_rate_is_set_from_tracestate_power_of_two() {
         let dd_span = dd_span_with_tracestate(vec![], "ot=p:4;r:4");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.0625)
         );
     }
@@ -5027,7 +5030,7 @@ mod tests {
     fn explicit_sample_rate_attribute_wins_over_tracestate() {
         let dd_span = dd_span_with_tracestate(vec![kv_double(SAMPLE_RATE_KEY, 0.25)], "ot=th:8");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.25)
         );
 
@@ -5037,14 +5040,14 @@ mod tests {
             .get(SAMPLE_RATE_KEY)
             .expect("_sample_rate should be set");
         assert!(matches!(rate, AttributeValue::Float(_)), "_sample_rate must be a float");
-        assert_eq!(rate.as_num(), Some(1.0));
+        assert_eq!(rate.as_f64(), Some(1.0));
     }
 
     #[test]
     fn explicit_sample_rate_attribute_is_kept_without_tracestate() {
         let dd_span = dd_span_with_tracestate(vec![kv_double(SAMPLE_RATE_KEY, 0.25)], "");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.25)
         );
     }
@@ -5053,7 +5056,7 @@ mod tests {
     fn non_numeric_sample_rate_attribute_does_not_block_tracestate() {
         let dd_span = dd_span_with_tracestate(vec![kv_str(SAMPLE_RATE_KEY, "0.25")], "ot=th:8");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.5)
         );
     }

@@ -17,8 +17,10 @@ use base64::Engine as _;
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 
 mod common;
+mod exphist;
 mod logs;
 mod metrics;
+mod rcv_gates;
 mod rcv_http;
 mod routing;
 mod traces;
@@ -83,6 +85,14 @@ fn write_body(root: &Path, target: &str, body: &[u8]) -> Result<bool, GenericErr
     Ok(true)
 }
 
+/// Pairs each body, by the name of its file, with its path relative to the root of the repository.
+fn body_targets<N: AsRef<str>>(dir: &str, bodies: Vec<(N, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    bodies
+        .into_iter()
+        .map(|(name, body)| (format!("{}/{}", dir, name.as_ref()), body))
+        .collect()
+}
+
 /// Builds the encoded request for a fixture.
 type FixtureBuilder = fn() -> Vec<u8>;
 
@@ -118,11 +128,11 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-configured-tags/millstone.yaml",
-            metrics::configured_tags_fixture,
+            metrics::labels::configured_tags_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-core-resource-attributes/millstone.yaml",
-            metrics::core_resource_attributes_fixture,
+            metrics::labels::core_resource_attributes_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-cumulative-monotonic/millstone.yaml",
@@ -142,19 +152,55 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-histogram-counters/millstone.yaml",
-            metrics::histogram_fixture,
+            metrics::histograms::counters_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-histogram-nobuckets/millstone.yaml",
-            metrics::histogram_fixture,
+            metrics::histograms::nobuckets_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-host/millstone.yaml",
-            metrics::host_fixture,
+            metrics::hosts::host_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-kafka-parity/millstone.yaml",
-            metrics::kafka_parity_fixture,
+            metrics::labels::kafka_parity_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-first-value-keep/millstone-main-adp.yaml",
+            metrics::first_value::keep_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-first-value-keep/millstone-main-agent.yaml",
+            metrics::first_value::keep_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-first-value-keep/millstone-idle-first-adp.yaml",
+            metrics::first_value::ttl_idle_first_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-first-value-keep/millstone-idle-first-agent.yaml",
+            metrics::first_value::ttl_idle_first_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-first-value-keep/millstone-idle-second-adp.yaml",
+            metrics::first_value::ttl_idle_second_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-first-value-keep/millstone-idle-second-agent.yaml",
+            metrics::first_value::ttl_idle_second_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-first-value-keep/millstone-resend-adp.yaml",
+            metrics::first_value::ttl_resend_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-first-value-keep/millstone-resend-agent.yaml",
+            metrics::first_value::ttl_resend_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-first-value-drop/millstone.yaml",
+            metrics::first_value::drop_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-nonfinite/millstone-paired-adp.yaml",
@@ -190,11 +236,11 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-resource-attributes/millstone.yaml",
-            metrics::resource_attributes_fixture,
+            metrics::labels::resource_attributes_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-scope-metadata/millstone.yaml",
-            metrics::scope_metadata_fixture,
+            metrics::labels::scope_metadata_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-summary-mode/millstone.yaml",
@@ -217,8 +263,24 @@ fn main() -> ExitCode {
             traces::obfuscation_fixture,
         ),
         (
+            "test/correctness/cases/otlp-traces-obfuscation-features/millstone.yaml",
+            traces::obfuscation_features_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-traces-filters-replacement/millstone.yaml",
+            traces::filters_replacement_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-traces-ets-decisions/millstone.yaml",
             traces::ets_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-traces-ottl-filtering/millstone-probes.yaml",
+            traces::ottl_filtering_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-traces-ottl-transform/millstone-probes.yaml",
+            traces::ottl_transform_fixture,
         ),
         (
             "test/correctness/cases/otlp-traces-sampling/millstone.yaml",
@@ -227,6 +289,10 @@ fn main() -> ExitCode {
         (
             "test/correctness/cases/otlp-traces-stats/millstone.yaml",
             traces::stats_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-traces-toplevel-off/millstone.yaml",
+            traces::toplevel_off_fixture,
         ),
         (
             "test/integration/cases/otlp-metrics-edge-cases/millstone-collision-adp.yaml",
@@ -352,6 +418,22 @@ fn main() -> ExitCode {
             "test/integration/cases/otlp-traces-hazards/millstone-control-agent.yaml",
             traces::control_fixture,
         ),
+        (
+            "test/integration/cases/otlp-metrics-exphist-extreme/millstone-hazards-adp.yaml",
+            exphist::hazards_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-metrics-exphist-extreme/millstone-hazards-agent.yaml",
+            exphist::hazards_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-metrics-exphist-extreme/millstone-control-adp.yaml",
+            exphist::control_fixture,
+        ),
+        (
+            "test/integration/cases/otlp-metrics-exphist-extreme/millstone-control-agent.yaml",
+            exphist::control_fixture,
+        ),
     ];
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -367,8 +449,13 @@ fn main() -> ExitCode {
     for (target, build) in fixtures {
         report(target, write_fixture(&root, target, &build()));
     }
-    for (name, body) in rcv_http::bodies() {
-        let target = format!("{}/{}", rcv_http::BODIES_DIR, name);
+    let bodies = [
+        body_targets(rcv_http::BODIES_DIR, rcv_http::bodies()),
+        body_targets(rcv_gates::BODIES_DIR, rcv_gates::bodies()),
+        body_targets(metrics::telemetry::BODIES_DIR, metrics::telemetry::bodies()),
+        body_targets(traces::telemetry::BODIES_DIR, traces::telemetry::bodies()),
+    ];
+    for (target, body) in bodies.into_iter().flatten() {
         report(&target, write_body(&root, &target, &body));
     }
     if failed {

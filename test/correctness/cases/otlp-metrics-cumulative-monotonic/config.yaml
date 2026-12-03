@@ -1,7 +1,8 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive OTLP sums over gRPC, and their intakes must hold the same metrics.
   The sums cover the reset and the order of the points of a cumulative series, the sums that a receiver reports as a
-  gauge of their rate, and delta and non-monotonic sums. A gauge, a summary and a histogram control the other types.
+  gauge of their rate, the first value of a series that starts before or after the receiver, and delta and
+  non-monotonic sums. A gauge, a summary and a histogram control the other types.
   One sum differs in type, and the other sums are compared by value.
 timeout: 8m
 subject_os: [linux]
@@ -48,15 +49,16 @@ procedure:
         comparison: intake-adp
         baseline: intake-agent
         # Each probe sets a total that fails if a receiver reports a point that it must drop, or drops a point that it
-        # must report. The first point of each cumulative series reports nothing, so a total is the sum of the
-        # differences. `otlp.cumulative.monotonic` counts the difference of its two points.
+        # must report. The first point of a cumulative series reports nothing unless the series starts after the
+        # receiver started, so a total is the sum of the differences, except for `first.future`.
+        # `otlp.cumulative.monotonic` counts the difference of its two points.
         #
-        # The series are the 2 sums of the type gap, the 16 probes of the sums and gauges, the 14 sums that become a
+        # The series are the 2 sums of the type gap, the 18 probes of the sums and gauges, the 14 sums that become a
         # gauge of their rate, the 5 series of the summary (`.count`, `.sum` and 3 quantiles), and the sketch of the
-        # histogram: 2 + 16 + 14 + 5 + 1 = 38. The sum with an unspecified temporality has no series on either side, so
+        # histogram: 2 + 18 + 14 + 5 + 1 = 40. The sum with an unspecified temporality has no series on either side, so
         # `compare` fails if only one side sends one.
         metrics:
-          min_series: 38
+          min_series: 40
           series:
             - {name: otlp.cumulative.monotonic, metric_type: count, value: 15}
             - {name: raymond.test.cumulative.as.gauge}
@@ -79,6 +81,11 @@ procedure:
             - {name: otlpprobe.msum.cum.int, metric_type: count, value: 64}
             # Two pods send one series each, 4 and 8. The tags do not hold the pod, so the intake holds one series.
             - {name: otlpprobe.msum.cum.pods, metric_type: count, value: 12}
+            # The default setting reports the first value of a series only if the series starts after the receiver
+            # started. `first.past` starts before it, so its total is the difference 3. `first.future` starts in 2100,
+            # so its total is the first value 2000 and the difference 5.
+            - {name: otlpprobe.msum.first.past, metric_type: count, value: 3}
+            - {name: otlpprobe.msum.first.future, metric_type: count, value: 2005}
             # A non-monotonic cumulative sum is a gauge, and a gauge holds its latest value.
             - {name: otlpprobe.msum.cum.nonmono, metric_type: gauge, value: 3}
             # A delta sum is a count, monotonic or not. A point that records no value reports nothing.
@@ -115,8 +122,8 @@ procedure:
           known_differences:
             - gap: gap/otlp-rate-as-gauge-test-name
               issue: 3406
-              paths: [type]
-              when: {name: [raymond.test.cumulative.as.gauge]}
+              names: [raymond.test.cumulative.as.gauge]
+              difference: type
               reason: ADP reports this sum as a gauge of its rate, and the Agent reports it as a count
       # The known difference takes the gauge sum out of the comparison, so each side's value is checked here. The
       # Agent counts the difference of the two points, and ADP reports its rate over the ten seconds between them.

@@ -1,7 +1,7 @@
 use std::time::SystemTime;
 
 use saluki_common::collections::FastHashMap;
-use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt, Span, Trace};
+use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace};
 use stringtheory::MetaString;
 
 use super::signature::{compute_signature_with_root_and_env, Signature};
@@ -203,14 +203,14 @@ pub(super) fn weight_root(span: &Span) -> f32 {
     let client_rate = span
         .attributes
         .get(KEY_SAMPLING_RATE_GLOBAL)
-        .and_then(AttributeValue::as_num)
+        .and_then(AttributeValue::as_f64)
         .filter(|&r| r > 0.0 && r <= 1.0)
         .unwrap_or(1.0);
 
     let pre_sampler_rate = span
         .attributes
         .get(KEY_SAMPLING_RATE_PRE_SAMPLER)
-        .and_then(AttributeValue::as_num)
+        .and_then(AttributeValue::as_f64)
         .filter(|&r| r > 0.0 && r <= 1.0)
         .unwrap_or(1.0);
 
@@ -221,6 +221,6 @@ pub(super) fn weight_root(span: &Span) -> f32 {
 fn get_global_rate(span: &Span) -> f64 {
     span.attributes
         .get(KEY_SAMPLING_RATE_GLOBAL)
-        .and_then(AttributeValue::as_num)
+        .and_then(AttributeValue::as_f64)
         .unwrap_or(1.0)
 }

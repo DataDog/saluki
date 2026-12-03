@@ -107,8 +107,8 @@ allow-git = [
   # while the crate is consumed from GitHub directly.
   "https://github.com/DataDog/rustls-cng-crypto",
 
-  # Datadog-maintained trace obfuscation crate (`libdd-trace-obfuscation`), shared with Datadog's other trace
-  # obfuscation implementations. The version we need is not on crates.io yet, so it is consumed from GitHub and pinned
-  # to a specific revision in Cargo.toml.
+  # Datadog-maintained trace crates (`libdd-trace-model`, `libdd-trace-normalization`, and `libdd-trace-obfuscation`),
+  # shared with Datadog's other trace implementations. The versions we need are not on crates.io yet, so we consume
+  # them from GitHub and pin them to a specific revision in Cargo.toml.
   "https://github.com/DataDog/libdatadog.git",
 ]

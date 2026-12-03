@@ -13,6 +13,10 @@ corpus:
     # name `load`, and whether it is an init container. `load` is not, so `it-true` is the wrong flag, which the Agent
     # ignores. Each metric also has a Local Data container ID (`|c:`) that no container has, so that External Data
     # decides the origin.
+    #
+    # The third metric names a container that the pod does not have. The container does not resolve, so the waterfall
+    # falls back to the pod that External Data names.
     static: |
       external_data.init_false:1|c|#probe:external-data|c:this-is-not-a-real-container-id|e:pu-{{ self.pod_uid }},cn-load,it-false
       external_data.init_true:1|c|#probe:external-data|c:this-is-not-a-real-container-id|e:pu-{{ self.pod_uid }},cn-load,it-true
+      external_data.unknown_container:1|c|#probe:external-data|c:this-is-not-a-real-container-id|e:pu-{{ self.pod_uid }},cn-no-such-container,it-false

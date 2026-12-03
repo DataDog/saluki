@@ -83,13 +83,14 @@ impl LocalData {
     }
 }
 
-#[derive(Debug, Hash, Eq, PartialEq)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq)]
 struct ResolvedOriginInner {
     cardinality: Option<OriginTagCardinality>,
     process_id: Option<EntityId>,
     local_data: Option<LocalData>,
     pod_uid: Option<EntityId>,
     resolved_external_data: Option<ResolvedExternalData>,
+    external_data_pod_uid: Option<EntityId>,
 }
 
 /// An resolved representation of `RawOrigin<'a>`
@@ -116,8 +117,16 @@ impl ResolvedOrigin {
                 local_data,
                 pod_uid,
                 resolved_external_data,
+                external_data_pod_uid: None,
             }),
         }
+    }
+
+    /// Sets the pod that the origin's External Data names, which is known even when the External Data does not
+    /// resolve to a container.
+    pub fn with_external_data_pod_uid(mut self, external_data_pod_uid: Option<EntityId>) -> Self {
+        Arc::make_mut(&mut self.inner).external_data_pod_uid = external_data_pod_uid;
+        self
     }
 
     /// Returns the cardinality of the origin.
@@ -144,6 +153,16 @@ impl ResolvedOrigin {
     pub fn resolved_external_data(&self) -> Option<&ResolvedExternalData> {
         self.inner.resolved_external_data.as_ref()
     }
+
+    /// Returns the pod that the origin's External Data names: the pod of the resolved External Data, or else the pod
+    /// UID in the External Data itself.
+    pub fn external_data_pod_uid(&self) -> Option<&EntityId> {
+        self.inner
+            .resolved_external_data
+            .as_ref()
+            .map(ResolvedExternalData::pod_entity_id)
+            .or(self.inner.external_data_pod_uid.as_ref())
+    }
 }
 
 /// Resolves and tracks origins.
@@ -167,14 +186,19 @@ impl OriginResolver {
     }
 
     fn build_resolved_origin(&self, origin: RawOrigin<'_>) -> ResolvedOrigin {
+        let external_data = origin.external_data();
         ResolvedOrigin::from_parts(
             origin.cardinality(),
             origin.process_id().map(EntityId::ContainerPid),
             LocalData::from_raw(origin.local_data()),
             origin.pod_uid().and_then(EntityId::from_pod_uid),
-            origin
-                .external_data()
-                .and_then(|raw_ed| self.ed_resolver.resolve(raw_ed)),
+            external_data.and_then(|raw_ed| self.ed_resolver.resolve(raw_ed)),
+        )
+        .with_external_data_pod_uid(
+            external_data
+                .map(|raw_ed| raw_ed.pod_uid())
+                .filter(|pod_uid| !pod_uid.is_empty())
+                .and_then(EntityId::from_pod_uid),
         )
     }
 
@@ -290,6 +314,29 @@ mod tests {
             Arc::ptr_eq(&first.inner, &second.inner),
             "identical raw origins should resolve to the same cached instance"
         );
+    }
+
+    #[tokio::test]
+    async fn get_resolved_origin_keeps_the_pod_of_unresolved_external_data() {
+        // External Data whose container does not resolve still names its pod.
+        let resolver = origin_resolver();
+        let external_data = |raw: &'static str| {
+            let mut origin = RawOrigin::default();
+            origin.set_external_data(Some(raw));
+            resolver
+                .get_resolved_origin(origin)
+                .expect("non-empty origin should resolve")
+        };
+
+        let unknown_container = external_data("pu-1234,cn-no-such-container,it-false");
+        assert!(unknown_container.resolved_external_data().is_none());
+        assert_eq!(
+            unknown_container.external_data_pod_uid(),
+            Some(&EntityId::PodUid("1234".into()))
+        );
+
+        // With no pod UID, External Data names no pod.
+        assert_eq!(external_data("cn-redis").external_data_pod_uid(), None);
     }
 
     #[tokio::test]
