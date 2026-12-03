@@ -109,6 +109,17 @@ impl<M> AggregatedMetric<M> {
     }
 }
 
+/// Outcome of inserting a metric into [`AggregateCore`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InsertResult {
+    /// A new context entry was created.
+    InsertedNew,
+    /// The metric was merged into an existing context entry.
+    UpdatedExisting,
+    /// Creating a new context was disallowed by the caller's budget or `context_limit`.
+    Dropped,
+}
+
 /// Precomputed flush window parameters for a single flush pass.
 struct FlushWindow {
     /// Flush values with timestamp `<= split_timestamp`.
@@ -241,15 +252,27 @@ impl<M> AggregateCore<M> {
         self.contexts.contains_key(context)
     }
 
+    /// Returns a reference to the retained metric values for `context`, if present.
+    pub fn values(&self, context: &Context) -> Option<&MetricValues> {
+        self.contexts.get(context).map(|am| &am.values)
+    }
+
+    /// Returns an iterator over all currently retained contexts.
+    pub fn context_keys(&self) -> impl Iterator<Item = &Context> {
+        self.contexts.keys()
+    }
+
+    /// Appends a snapshot of all currently retained contexts and their metric types into `snapshot`.
+    pub fn append_context_snapshot(&self, snapshot: &mut Vec<AggregateContextSnapshotEntry>) {
+        snapshot.extend(self.contexts.iter().map(|(context, aggregated)| {
+            AggregateContextSnapshotEntry::new(context.clone(), AggregateMetricType::from(&aggregated.values))
+        }));
+    }
+
     /// Returns a snapshot of all currently retained contexts and their metric types.
     pub fn snapshot_contexts(&self) -> Vec<AggregateContextSnapshotEntry> {
         let mut snapshot = Vec::with_capacity(self.contexts.len());
-        for (context, aggregated) in &self.contexts {
-            snapshot.push(AggregateContextSnapshotEntry::new(
-                context.clone(),
-                AggregateMetricType::from(&aggregated.values),
-            ));
-        }
+        self.append_context_snapshot(&mut snapshot);
         snapshot
     }
 
@@ -259,17 +282,32 @@ impl<M> AggregateCore<M> {
     pub fn insert_with(
         &mut self, timestamp: u64, metric: Metric, on_new_context: impl FnOnce(&Context, &MetricValues) -> M,
     ) -> bool {
-        if !self.contexts.contains_key(metric.context()) && self.contexts.len() >= self.context_limit {
-            self.context_limit_breached = true;
-            return false;
+        let allow_new_context = self.contexts.len() < self.context_limit;
+        match self.insert_with_budget(timestamp, metric, allow_new_context, on_new_context) {
+            InsertResult::InsertedNew => {
+                saluki_antithesis::always_le!(
+                    self.contexts.len(),
+                    self.context_limit,
+                    "aggregate context map within context_limit",
+                    { "len": self.contexts.len(), "limit": self.context_limit }
+                );
+                true
+            }
+            InsertResult::UpdatedExisting => true,
+            InsertResult::Dropped => {
+                self.context_limit_breached = true;
+                false
+            }
         }
+    }
 
-        // An empty state has no counters to keep alive; reset `last_flush` so a newly inserted counter never
-        // synthesizes zero buckets from before it existed.
-        if self.contexts.is_empty() {
-            self.last_flush = 0;
-        }
-
+    /// Inserts `metric` at `timestamp` with caller-controlled admission for new contexts.
+    ///
+    /// Existing contexts are always updated; new contexts are admitted only when `allow_new_context` is `true`.
+    pub fn insert_with_budget(
+        &mut self, timestamp: u64, metric: Metric, allow_new_context: bool,
+        on_new_context: impl FnOnce(&Context, &MetricValues) -> M,
+    ) -> InsertResult {
         let (context, mut values, metadata) = metric.into_parts();
         let bucket_ts = align_to_bucket_start(timestamp, self.bucket_width_secs);
         values.collapse_non_timestamped(bucket_ts);
@@ -280,9 +318,18 @@ impl<M> AggregateCore<M> {
             "Inserting metric into aggregation state."
         );
 
+        let was_empty = self.contexts.is_empty();
+
         match self.contexts.entry(context) {
-            Entry::Occupied(mut entry) => entry.get_mut().merge(timestamp, values, metadata),
+            Entry::Occupied(mut entry) => {
+                entry.get_mut().merge(timestamp, values, metadata);
+                InsertResult::UpdatedExisting
+            }
             Entry::Vacant(entry) => {
+                if !allow_new_context {
+                    return InsertResult::Dropped;
+                }
+
                 let attachment = on_new_context(entry.key(), &values);
 
                 entry.insert(AggregatedMetric {
@@ -292,16 +339,15 @@ impl<M> AggregateCore<M> {
                     attachment,
                 });
 
-                saluki_antithesis::always_le!(
-                    self.contexts.len(),
-                    self.context_limit,
-                    "aggregate context map within context_limit",
-                    { "len": self.contexts.len(), "limit": self.context_limit }
-                );
+                // An empty state has no counters to keep alive; reset `last_flush` so a newly inserted counter
+                // never synthesizes zero buckets from before it existed.
+                if was_empty {
+                    self.last_flush = 0;
+                }
+
+                InsertResult::InsertedNew
             }
         }
-
-        true
     }
 
     /// Begins a chunked flush pass over retained contexts.

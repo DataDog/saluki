@@ -19,10 +19,10 @@ use saluki_core::{
 };
 use saluki_error::{generic_error, GenericError};
 use saluki_metrics::MetricsBuilder;
-use saluki_transform_kernels::aggregate::AggregateCore;
 #[cfg(test)]
 use saluki_transform_kernels::aggregate::{align_to_bucket_start, is_bucket_closed};
 pub use saluki_transform_kernels::aggregate::{AggregateContextSnapshotEntry, AggregateMetricType};
+use saluki_transform_kernels::aggregate::{AggregateCore, InsertResult};
 use tokio::{
     select,
     sync::{mpsc, oneshot},
@@ -35,6 +35,12 @@ use self::telemetry::{origin_telemetry_bytes, FlushCounts, OriginContextId, Tele
 
 mod config;
 pub use self::config::HistogramConfiguration;
+
+mod lanes;
+pub use self::lanes::MetricAggregationInterval;
+use self::lanes::{
+    scalar_heap_point_capacity, sort_and_validate_metric_intervals, AggregationLanes, CompiledMetricInterval,
+};
 
 const CONTEXT_SNAPSHOT_REQUEST_CHANNEL_CAPACITY: usize = 1;
 
@@ -224,20 +230,36 @@ pub struct AggregateConfiguration {
     /// how many data points are emitted downstream.
     pub window_duration_seconds: NonZeroU64,
 
+    /// Metric-name prefix rules that override the default aggregation window.
+    ///
+    /// Each rule maps a metric-name prefix to its own aggregation window. A metric whose name starts with a rule's
+    /// prefix is aggregated into that window, while metrics that match no rule keep using `window_duration_seconds`.
+    ///
+    /// The default is an empty list, which applies `window_duration_seconds` to every metric.
+    ///
+    /// Rules are validated when the transform is built, and invalid configuration stops startup rather than being
+    /// silently ignored: prefixes must be non-empty and must not overlap each other, and `interval_seconds` must be
+    /// a positive divisor of 60. Changes require restarting the component.
+    ///
+    /// Shorter intervals emit more points downstream and retain more buckets between flushes, which raises memory
+    /// use under the same context limit. Only narrow the interval for prefixes that genuinely need finer-grained
+    /// resolution, such as gauges feeding live dashboards, and keep everything else on the default window.
+    pub metric_intervals: Vec<MetricAggregationInterval>,
+
     /// How often to flush buckets.
     ///
     /// This represents a trade-off between the savings in network bandwidth (sending fewer requests to downstream
     /// systems, etc) and the frequency of updates (how often updates to a metric are emitted).
     pub primary_flush_interval: Duration,
 
-    /// Maximum number of contexts to aggregate per window.
+    /// Maximum number of contexts retained across all aggregation windows.
     ///
     /// A context is the unique combination of a metric name and its set of tags. For example,
     /// `metric.name.here{tag1=A,tag2=B}` represents a single context, and would be different than
     /// `metric.name.here{tag1=A,tag2=C}`.
     ///
-    /// When the maximum number of contexts is reached in the current aggregation window, additional metrics are dropped
-    /// until the next window starts.
+    /// When the maximum is reached, updates to retained contexts continue while metrics introducing new contexts are
+    /// dropped until a flush releases capacity.
     pub context_limit: usize,
 
     /// Whether to flush open buckets when stopping the transform.
@@ -296,6 +318,7 @@ impl AggregateConfiguration {
 
         Self {
             window_duration_seconds: NonZeroU64::new(10).expect("not zero"),
+            metric_intervals: Vec::new(),
             primary_flush_interval: Duration::from_secs(15),
             context_limit: 1_000_000,
             flush_open_windows: false,
@@ -314,8 +337,11 @@ impl TransformBuilder for AggregateConfiguration {
         let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
         let telemetry = Telemetry::new(&metrics_builder, self.origin_telemetry_enabled);
 
-        let state = AggregationState::new(
+        let mut metric_intervals = self.metric_intervals.clone();
+        sort_and_validate_metric_intervals(&mut metric_intervals)?;
+        let state = AggregationLanes::new(
             self.window_duration_seconds,
+            &metric_intervals,
             self.context_limit,
             self.counter_expiry_seconds.filter(|s| *s != 0).map(Duration::from_secs),
             self.hist_config.clone(),
@@ -343,13 +369,42 @@ impl TransformBuilder for AggregateConfiguration {
 
 impl MemoryBounds for AggregateConfiguration {
     fn specify_bounds(&self, builder: &mut MemoryBoundsBuilder) {
-        // TODO: While we account for the aggregation state map accurately, what we don't currently account for is the
-        // fact that a metric could have multiple distinct values. For the common pipeline of metrics in via DogStatsD,
-        // this generally shouldn't be a problem because the values don't have a timestamp, so they get aggregated into
-        // the same bucket, leading to two values per `MetricValues` at most, which is already baked into the size of
-        // `MetricValues` due to using `SmallVec`.
-        //
-        // However, there could be many more values in a single metric, and we don't account for that.
+        // Estimate retained scalar storage from the configured cadence. SmallVec spills the entire
+        // buffer to the heap, including slots formerly held inline, and rounds growth up geometrically.
+        // We size conservatively against the shortest configured interval across the full context limit,
+        // since any fraction of active contexts can match that prefix. Delayed flushes and variable-size
+        // non-scalar values retain their existing workload-dependent accounting limitations; this is not
+        // a hard allocation limit.
+        let minimum_interval_seconds = self
+            .metric_intervals
+            .iter()
+            .map(|rule| rule.interval_seconds.get())
+            .chain(std::iter::once(self.window_duration_seconds.get()))
+            .min()
+            .expect("the default aggregation interval is always present");
+        let interval_nanos = u128::from(minimum_interval_seconds) * 1_000_000_000;
+        let retained_scalar_points = self
+            .primary_flush_interval
+            .as_nanos()
+            .div_ceil(interval_nanos)
+            .saturating_add(1)
+            .min(usize::MAX as u128) as usize;
+        let heap_scalar_points = scalar_heap_point_capacity(retained_scalar_points);
+        let scalar_point_size = std::mem::size_of::<Option<NonZeroU64>>() + std::mem::size_of::<f64>();
+        // The transform keeps a compiled copy of every rule, where each rule holds its prefix string on the heap,
+        // and one aggregation lane per distinct interval. Both are fixed by configuration.
+        let prefix_table_bytes = self
+            .metric_intervals
+            .iter()
+            .map(|rule| std::mem::size_of::<CompiledMetricInterval>() + rule.metric_prefix.len())
+            .sum();
+        let lane_count = self
+            .metric_intervals
+            .iter()
+            .map(|rule| rule.interval_seconds)
+            .chain(std::iter::once(self.window_duration_seconds))
+            .collect::<std::collections::HashSet<NonZeroU64>>()
+            .len();
 
         builder
             .minimum()
@@ -377,6 +432,23 @@ impl MemoryBounds for AggregateConfiguration {
                 UsageExpr::struct_size::<Context>("context"),
                 UsageExpr::config("aggregate_context_limit", self.context_limit),
             ))
+            .with_expr(UsageExpr::product(
+                "heap scalar aggregation points",
+                UsageExpr::product(
+                    "heap scalar capacity per context",
+                    UsageExpr::constant("scalar point", scalar_point_size),
+                    UsageExpr::constant("point capacity", heap_scalar_points),
+                ),
+                UsageExpr::config("aggregate_context_limit", self.context_limit),
+            ))
+            // Account for the compiled prefix table and the per-interval lane states, which exist even before any
+            // metric is aggregated.
+            .with_fixed_amount("metric interval prefix table", prefix_table_bytes)
+            .with_expr(UsageExpr::product(
+                "aggregation lane states",
+                UsageExpr::struct_size::<AggregationState>("aggregation lane state"),
+                UsageExpr::constant("lane count", lane_count),
+            ))
             // A snapshot is constructed while the aggregation state remains live, so its peak allocation is additive.
             .with_expr(UsageExpr::product(
                 "retained context snapshot",
@@ -396,7 +468,7 @@ impl MemoryBounds for AggregateConfiguration {
 }
 
 pub struct Aggregate {
-    state: AggregationState,
+    state: AggregationLanes,
     telemetry: Telemetry,
     primary_flush_interval: Duration,
     flush_open_windows: bool,
@@ -494,7 +566,7 @@ impl Transform for Aggregate {
                                 trace!("Dropping metric due to context limit.");
                                 if !was_breached {
                                     // First drop since the last recovery — emit a single warning.
-                                    warn!(context_limit = self.state.context_limit(), "Context limit reached, \
+                                    warn!(context_limit = self.state.context_limit, "Context limit reached, \
                                     dropping metrics. Consider increasing `aggregate_context_limit`.");
                                 }
                                 self.telemetry.increment_events_dropped();
@@ -535,11 +607,12 @@ struct AggregationState {
 
 impl AggregationState {
     fn new(
-        bucket_width_secs: NonZeroU64, context_limit: usize, counter_expiration: Option<Duration>,
-        hist_config: HistogramConfiguration, telemetry: Telemetry,
+        bucket_width_secs: NonZeroU64, counter_expiration: Option<Duration>, hist_config: HistogramConfiguration,
+        telemetry: Telemetry,
     ) -> Self {
         Self {
-            core: AggregateCore::new(bucket_width_secs, context_limit, counter_expiration, hist_config),
+            // `AggregationLanes` enforces the global context limit across all lanes via `insert_into`.
+            core: AggregateCore::new(bucket_width_secs, usize::MAX, counter_expiration, hist_config),
             telemetry,
         }
     }
@@ -548,23 +621,42 @@ impl AggregationState {
         self.core.is_empty()
     }
 
-    fn context_limit(&self) -> usize {
-        self.core.context_limit()
-    }
-
+    #[cfg(test)]
     fn snapshot_contexts(&self) -> Vec<AggregateContextSnapshotEntry> {
         self.core.snapshot_contexts()
     }
 
-    fn insert(&mut self, timestamp: u64, metric: Metric) -> bool {
-        let telemetry = &self.telemetry;
-        self.core.insert_with(timestamp, metric, |context, values| {
-            telemetry.increment_contexts(context, values)
-        })
+    fn append_context_snapshot(&self, snapshot: &mut Vec<AggregateContextSnapshotEntry>) {
+        self.core.append_context_snapshot(snapshot);
     }
 
+    #[cfg(test)]
+    fn insert(&mut self, timestamp: u64, metric: Metric) -> bool {
+        !matches!(self.insert_into(timestamp, metric, true), InsertResult::Dropped)
+    }
+
+    fn insert_into(&mut self, timestamp: u64, metric: Metric, allow_new_context: bool) -> InsertResult {
+        let telemetry = &self.telemetry;
+        self.core
+            .insert_with_budget(timestamp, metric, allow_new_context, |context, values| {
+                telemetry.increment_contexts(context, values)
+            })
+    }
+
+    #[cfg(test)]
     async fn flush(
         &mut self, current_time: u64, flush_open_buckets: bool, dispatcher: &mut BufferedDispatcher<'_, EventsBuffer>,
+    ) -> Result<(), GenericError> {
+        let mut flush_counts = FlushCounts::default();
+        self.flush_into(current_time, flush_open_buckets, dispatcher, &mut flush_counts)
+            .await?;
+        self.telemetry.record_last_flush_counts(&flush_counts);
+        Ok(())
+    }
+
+    async fn flush_into(
+        &mut self, current_time: u64, flush_open_buckets: bool, dispatcher: &mut BufferedDispatcher<'_, EventsBuffer>,
+        flush_counts: &mut FlushCounts,
     ) -> Result<(), GenericError> {
         // Flush one context per chunk so that if `dispatcher.push` fails mid-flush, only the single in-flight context
         // has had its closed values drained (matching pre-cursor blast radius) while still dropping the borrow on
@@ -572,7 +664,6 @@ impl AggregationState {
         const FLUSH_CHUNK_SIZE: usize = 1;
 
         let mut cursor = self.core.begin_flush(current_time, flush_open_buckets);
-        let mut flush_counts = FlushCounts::default();
         let mut chunk_metrics = Vec::new();
 
         loop {
@@ -581,7 +672,7 @@ impl AggregationState {
             let has_more = self.core.flush_chunk(
                 &mut cursor,
                 FLUSH_CHUNK_SIZE,
-                |closed_values| telemetry.increment_flushed(closed_values, &mut flush_counts),
+                |closed_values| telemetry.increment_flushed(closed_values, flush_counts),
                 |metric| chunk_metrics.push(metric),
             );
 
@@ -598,13 +689,8 @@ impl AggregationState {
         self.core.finish_flush(cursor, |context, values, origin_id| {
             telemetry.decrement_contexts(context, values, origin_id);
         });
-        self.telemetry.record_last_flush_counts(&flush_counts);
 
         Ok(())
-    }
-
-    fn context_limit_breached(&self) -> bool {
-        self.core.context_limit_breached()
     }
 }
 
@@ -703,6 +789,24 @@ mod tests {
 
         // Flush our buffered dispatcher, which should ensure that the event buffer is sent out, and then read it from the
         // receiver:
+        buffered_dispatcher
+            .flush()
+            .await
+            .expect("should not fail to flush buffered sender");
+
+        dispatcher_receiver.collect_next()
+    }
+
+    async fn get_flushed_lane_metrics(
+        timestamp: u64, flush_open_buckets: bool, state: &mut AggregationLanes,
+    ) -> Vec<Metric> {
+        let (dispatcher, mut dispatcher_receiver) = build_basic_dispatcher();
+        let mut buffered_dispatcher = dispatcher.buffered().expect("default output should always exist");
+
+        state
+            .flush(timestamp, flush_open_buckets, &mut buffered_dispatcher)
+            .await
+            .expect("should not fail to flush aggregation lanes");
         buffered_dispatcher
             .flush()
             .await
@@ -822,7 +926,6 @@ mod tests {
         let builder = MetricsBuilder::default();
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             Telemetry::new(&builder, false),
@@ -860,7 +963,6 @@ mod tests {
     fn snapshot_contexts_preserves_full_context_shape() {
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             Telemetry::noop(),
@@ -900,7 +1002,6 @@ mod tests {
     async fn snapshot_contexts_follows_ordinary_context_lifecycle() {
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             Telemetry::noop(),
@@ -921,7 +1022,6 @@ mod tests {
     async fn snapshot_contexts_retains_idle_counter_until_expiry() {
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             Telemetry::noop(),
@@ -949,7 +1049,6 @@ mod tests {
     fn canceled_snapshot_response_skips_snapshot_construction() {
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             Telemetry::noop(),
@@ -974,7 +1073,6 @@ mod tests {
     fn open_snapshot_response_constructs_once_and_returns_exact_entries() {
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             Telemetry::noop(),
@@ -1013,11 +1111,16 @@ mod tests {
             context_limit * (size_of::<Context>() + AggregateCore::<OriginContextId>::entry_size_bytes());
         let flush_key_buffer_bytes = context_limit * size_of::<Context>();
         let context_snapshot_bytes = context_limit * size_of::<AggregateContextSnapshotEntry>();
+        let lane_state_bytes = size_of::<AggregationState>();
 
         assert_eq!(bounds.total_minimum_required_bytes(), expected_minimum);
         assert_eq!(
             bounds.total_firm_limit_bytes(),
-            expected_minimum + aggregation_state_bytes + flush_key_buffer_bytes + context_snapshot_bytes
+            expected_minimum
+                + aggregation_state_bytes
+                + flush_key_buffer_bytes
+                + lane_state_bytes
+                + context_snapshot_bytes
         );
 
         let origin_config = AggregateConfiguration {
@@ -1034,11 +1137,72 @@ mod tests {
             expected_minimum
                 + aggregation_state_bytes
                 + flush_key_buffer_bytes
+                + lane_state_bytes
                 + context_snapshot_bytes
                 + origin_tracking_bytes
         );
         // Faster flushes reuse slots more often while retired series wait for idle eviction.
         assert!(origin_telemetry_bytes(Duration::from_secs(1)) > origin_telemetry_bytes(Duration::from_secs(15)));
+    }
+
+    fn metric_interval(metric_prefix: impl Into<String>, interval_seconds: u64) -> MetricAggregationInterval {
+        MetricAggregationInterval {
+            metric_prefix: metric_prefix.into(),
+            interval_seconds: NonZeroU64::new(interval_seconds).expect("test interval must be non-zero"),
+        }
+    }
+
+    #[test]
+    fn aggregate_memory_bounds_include_short_interval_scalar_spill() {
+        let mut config = AggregateConfiguration::for_test();
+        config.context_limit = 17;
+        config.metric_intervals = vec![metric_interval("high_resolution.", 1)];
+        let registry = ComponentRegistry::default();
+        config.specify_bounds(&mut registry.bounds_builder(&SubsystemIdentifier::from_dotted("test")));
+        let bounds = registry.as_bounds();
+
+        let aggregation_state_bytes =
+            config.context_limit * (size_of::<Context>() + AggregateCore::<OriginContextId>::entry_size_bytes());
+        let flush_key_buffer_bytes = config.context_limit * size_of::<Context>();
+        let context_snapshot_bytes = config.context_limit * size_of::<AggregateContextSnapshotEntry>();
+        // At the configured 15-second cadence, reserve 16 one-second buckets including the open
+        // bucket. Once spilled, all 16 points live on the heap, not just the 12 beyond inline capacity.
+        let scalar_spill_bytes = config.context_limit * 16 * (size_of::<Option<NonZeroU64>>() + size_of::<f64>());
+        // One lane for the default window plus one for the 1-second rule, and the compiled copy of the rule
+        // itself, prefix string included.
+        let lane_state_bytes = 2 * size_of::<AggregationState>();
+        let prefix_table_bytes = size_of::<CompiledMetricInterval>() + "high_resolution.".len();
+
+        assert_eq!(
+            bounds.total_firm_limit_bytes(),
+            size_of::<Aggregate>()
+                + aggregation_state_bytes
+                + flush_key_buffer_bytes
+                + lane_state_bytes
+                + prefix_table_bytes
+                + context_snapshot_bytes
+                + scalar_spill_bytes
+        );
+    }
+
+    #[test]
+    fn aggregate_memory_bounds_round_up_partial_spills_and_saturate() {
+        let mut config = AggregateConfiguration::for_test();
+        config.context_limit = 1;
+        config.window_duration_seconds = NonZeroU64::new(1).unwrap();
+        let bounds_for = |config: &AggregateConfiguration| {
+            let registry = ComponentRegistry::default();
+            config.specify_bounds(&mut registry.bounds_builder(&SubsystemIdentifier::from_dotted("test")));
+            registry.as_bounds().total_firm_limit_bytes()
+        };
+        config.primary_flush_interval = Duration::from_secs(3);
+        let inline_bounds = bounds_for(&config);
+        for (flush_seconds, heap_capacity) in [(4, 8), (7, 8), (8, 16), (15, 16), (16, 32)] {
+            config.primary_flush_interval = Duration::from_secs(flush_seconds);
+            assert_eq!(bounds_for(&config) - inline_bounds, heap_capacity * 16);
+        }
+        config.primary_flush_interval = Duration::MAX;
+        assert_eq!(bounds_for(&config), usize::MAX);
     }
 
     #[tokio::test]
@@ -1230,10 +1394,357 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_interval_rules_match_the_existing_aggregation_state() {
+        let mut lanes = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &[],
+            10,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+        let mut existing = AggregationState::new(
+            BUCKET_WIDTH_SECS,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+        let metrics = [Metric::gauge("requests.active", 3.0), Metric::counter("requests", 7.0)];
+
+        for metric in metrics {
+            assert!(lanes.insert(61, metric.clone()));
+            assert!(existing.insert(61, metric));
+        }
+
+        assert_eq!(
+            get_flushed_lane_metrics(70, true, &mut lanes).await,
+            get_flushed_metrics(70, &mut existing).await
+        );
+        assert_eq!(
+            get_flushed_lane_metrics(80, true, &mut lanes).await,
+            get_flushed_metrics(80, &mut existing).await
+        );
+    }
+
+    #[tokio::test]
+    async fn configured_lanes_match_independent_aggregation_states() {
+        let rules = vec![metric_interval("archival.", 60), metric_interval("fast.", 1)];
+        let mut lanes = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &rules,
+            10,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+        let mut reference = [
+            AggregationState::new(
+                NonZeroU64::new(1).unwrap(),
+                COUNTER_EXPIRE,
+                HistogramConfiguration::default(),
+                Telemetry::noop(),
+            ),
+            AggregationState::new(
+                BUCKET_WIDTH_SECS,
+                COUNTER_EXPIRE,
+                HistogramConfiguration::default(),
+                Telemetry::noop(),
+            ),
+            AggregationState::new(
+                NonZeroU64::new(60).unwrap(),
+                COUNTER_EXPIRE,
+                HistogramConfiguration::default(),
+                Telemetry::noop(),
+            ),
+        ];
+        let metrics = [
+            (0, Metric::gauge("fast.requests", 1.0)),
+            (1, Metric::counter("ordinary.requests", 2.0)),
+            (2, Metric::gauge("archival.requests", 3.0)),
+        ];
+        for (reference_index, metric) in metrics {
+            assert!(lanes.insert(61, metric.clone()));
+            assert!(reference[reference_index].insert(61, metric));
+        }
+
+        for timestamp in [70, 120] {
+            let actual = get_flushed_lane_metrics(timestamp, false, &mut lanes).await;
+            let mut expected = Vec::new();
+            for state in &mut reference {
+                expected.extend(get_flushed_metrics_with_open_windows(timestamp, false, state).await);
+            }
+            expected.sort_by(|left, right| left.context().name().cmp(right.context().name()));
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn routes_metrics_to_epoch_aligned_interval_lanes() {
+        let rules = vec![metric_interval("archival.", 60), metric_interval("high_resolution.", 1)];
+        let mut state = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &rules,
+            10,
+            None,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+
+        assert!(state.insert(61, Metric::gauge("high_resolution.requests", 1.0)));
+        assert!(state.insert(61, Metric::gauge("ordinary.requests", 2.0)));
+        assert!(state.insert(61, Metric::gauge("archival.requests", 3.0)));
+
+        let first_flush = get_flushed_lane_metrics(70, false, &mut state).await;
+        assert_eq!(first_flush.len(), 2);
+        assert_eq!(first_flush[0].context().name(), "high_resolution.requests");
+        assert_eq!(first_flush[1].context().name(), "ordinary.requests");
+        assert!(
+            matches!(first_flush[0].values(), MetricValues::Gauge(points) if points.into_iter().next().and_then(|(ts, _)| ts.map(NonZeroU64::get)) == Some(61))
+        );
+        assert!(
+            matches!(first_flush[1].values(), MetricValues::Gauge(points) if points.into_iter().next().and_then(|(ts, _)| ts.map(NonZeroU64::get)) == Some(60))
+        );
+
+        let second_flush = get_flushed_lane_metrics(120, false, &mut state).await;
+        assert_eq!(second_flush.len(), 1);
+        assert_eq!(second_flush[0].context().name(), "archival.requests");
+        assert!(
+            matches!(second_flush[0].values(), MetricValues::Gauge(points) if points.into_iter().next().and_then(|(ts, _)| ts.map(NonZeroU64::get)) == Some(60))
+        );
+    }
+
+    #[tokio::test]
+    async fn context_limit_is_global_across_interval_lanes() {
+        let rules = vec![metric_interval("fast.", 1)];
+        let mut state = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &rules,
+            2,
+            None,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+
+        assert!(state.insert(61, Metric::gauge("fast.one", 1.0)));
+        assert!(state.insert(61, Metric::gauge("default.one", 1.0)));
+        assert!(state.insert(62, Metric::gauge("fast.one", 2.0)));
+        assert!(!state.insert(61, Metric::gauge("default.two", 1.0)));
+        assert!(state.context_limit_breached());
+        assert_eq!(state.retained_contexts(), 2);
+
+        let flushed = get_flushed_lane_metrics(70, false, &mut state).await;
+        assert_eq!(flushed.len(), 2);
+        assert!(!state.context_limit_breached());
+        assert!(state.insert(71, Metric::gauge("default.two", 1.0)));
+    }
+
+    #[tokio::test]
+    async fn reusing_an_empty_lane_does_not_backfill_counter_zeros() {
+        let rules = vec![metric_interval("fast.", 1)];
+        let mut state = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &rules,
+            10,
+            Some(Duration::from_secs(300)),
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+
+        assert!(state.insert(1, Metric::gauge("fast.previous", 1.0)));
+        let flushed = get_flushed_lane_metrics(2, false, &mut state).await;
+        assert_eq!(flushed.len(), 1);
+        assert!(state.states[1].is_empty());
+
+        let counter = Metric::counter("fast.counter", 7.0);
+        assert!(state.insert(1_000, counter.clone()));
+        let flushed = get_flushed_lane_metrics(1_001, false, &mut state).await;
+
+        assert_eq!(flushed.len(), 1);
+        assert_flushed_scalar_metric!(&counter, &flushed[0], [1_000 => 7.0]);
+    }
+
+    /// Builds the transform from its configuration and runs it, covering rule validation, lane routing, and the
+    /// owner's final flush together rather than the lane state alone.
+    #[tokio::test]
+    async fn configured_prefix_rules_route_metrics_through_the_running_transform() {
+        let config = AggregateConfiguration {
+            metric_intervals: vec![metric_interval("slow.", 60), metric_interval("fast.", 1)],
+            // Emit the still-open windows at shutdown, so the test doesn't wait for windows to close.
+            flush_open_windows: true,
+            ..AggregateConfiguration::for_test()
+        };
+        let (control, mut outputs) = TestComponentDriver::transform(config)
+            .await
+            .expect("aggregate transform should build");
+        control
+            .send_events(
+                ["fast.requests", "slow.requests", "other.requests"]
+                    .map(|name| Event::Metric(Metric::counter(name, 1.0))),
+            )
+            .await;
+        control
+            .shutdown()
+            .await
+            .expect("aggregate transform should stop cleanly");
+
+        let mut intervals = outputs
+            .default_output()
+            .collect_events()
+            .await
+            .into_iter()
+            .map(|event| {
+                let metric = event.try_into_metric().expect("aggregate emits metrics");
+                let MetricValues::Rate(_, interval) = metric.values() else {
+                    panic!("counters are emitted as rates: {metric:?}");
+                };
+                (metric.context().name().to_string(), interval.as_secs())
+            })
+            .collect::<Vec<_>>();
+        intervals.sort();
+
+        assert_eq!(
+            intervals,
+            [
+                ("fast.requests".to_string(), 1),
+                ("other.requests".to_string(), 10),
+                ("slow.requests".to_string(), 60),
+            ]
+        );
+    }
+
+    /// The configuration layer rejects these rules first, but the transform also validates them when it is built.
+    #[tokio::test]
+    async fn invalid_prefix_rules_fail_the_transform_build() {
+        let config = AggregateConfiguration {
+            metric_intervals: vec![metric_interval("requests.", 1), metric_interval("requests.api.", 60)],
+            ..AggregateConfiguration::for_test()
+        };
+
+        let error = match TestComponentDriver::transform(config).await {
+            Ok(_) => panic!("overlapping prefix rules must fail the build"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("overlap"), "unexpected error: {error}");
+    }
+
+    #[tokio::test]
+    async fn flush_records_last_flush_counts_across_interval_lanes() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+
+        let rules = vec![metric_interval("fast.", 1), metric_interval("slow.", 60)];
+        let mut lanes = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &rules,
+            10,
+            Some(Duration::from_secs(120)),
+            HistogramConfiguration::default(),
+            Telemetry::new(&MetricsBuilder::default(), false),
+        );
+
+        assert!(lanes.insert(65, Metric::counter("fast.counter", 1.0)));
+        assert!(lanes.insert(65, Metric::distribution("fast.dist", 2.0)));
+        assert!(lanes.insert(65, Metric::gauge("default.gauge", 3.0)));
+        assert!(lanes.insert(65, Metric::gauge("slow.gauge", 4.0)));
+
+        // At t=70, the 1s lane flushes 1 series + 1 sketch, the 10s lane flushes 1 series, and the 60s lane is still
+        // open (0 flushed). The gauges must report the combined totals across all lanes rather than the 60s lane's 0.
+        let _ = get_flushed_lane_metrics(70, false, &mut lanes).await;
+        assert_eq!(
+            recorder.gauge(("aggregate_last_flush_count", &[("data_type", "series")])),
+            Some(2.0)
+        );
+        assert_eq!(
+            recorder.gauge(("aggregate_last_flush_count", &[("data_type", "sketches")])),
+            Some(1.0)
+        );
+
+        // At t=120, the 1s lane emits idle counter zeros (1 series) and the 60s lane flushes its gauge (1 series).
+        let _ = get_flushed_lane_metrics(120, false, &mut lanes).await;
+        assert_eq!(
+            recorder.gauge(("aggregate_last_flush_count", &[("data_type", "series")])),
+            Some(2.0)
+        );
+        assert_eq!(
+            recorder.gauge(("aggregate_last_flush_count", &[("data_type", "sketches")])),
+            Some(0.0)
+        );
+    }
+
+    #[tokio::test]
+    async fn origin_context_telemetry_shares_counts_across_interval_lanes() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+
+        let rules = vec![metric_interval("fast.", 1), metric_interval("slow.", 60)];
+        let mut lanes = AggregationLanes::new(
+            BUCKET_WIDTH_SECS,
+            &rules,
+            10,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::new(&MetricsBuilder::default(), true),
+        );
+
+        let mut shared_origin = TagSet::default();
+        shared_origin.insert_tag("container:shared");
+        let mut other_origin = TagSet::default();
+        other_origin.insert_tag("container:other");
+
+        let fast_metric = Metric::from_parts(
+            Context::from_static_parts("fast.gauge", &[]).with_origin_tags(shared_origin.clone()),
+            MetricValues::gauge(1.0),
+            MetricMetadata::default(),
+        );
+        let slow_metric = Metric::from_parts(
+            Context::from_static_parts("slow.gauge", &[]).with_origin_tags(shared_origin),
+            MetricValues::gauge(2.0),
+            MetricMetadata::default(),
+        );
+        let default_metric = Metric::from_parts(
+            Context::from_static_parts("default.gauge", &[]).with_origin_tags(other_origin),
+            MetricValues::gauge(3.0),
+            MetricMetadata::default(),
+        );
+
+        assert!(lanes.insert(65, fast_metric));
+        assert!(lanes.insert(65, slow_metric));
+        assert!(lanes.insert(65, default_metric));
+
+        assert_eq!(
+            recorder.gauge(("aggregate_active_contexts_by_origin", &[("container", "shared")])),
+            Some(2.0)
+        );
+        assert_eq!(
+            recorder.gauge(("aggregate_active_contexts_by_origin", &[("container", "other")])),
+            Some(1.0)
+        );
+
+        // At t=70, the 1s and 10s lanes flush and remove their gauges while the 60s gauge stays active.
+        let _ = get_flushed_lane_metrics(70, false, &mut lanes).await;
+        assert_eq!(
+            recorder.gauge(("aggregate_active_contexts_by_origin", &[("container", "shared")])),
+            Some(1.0)
+        );
+        assert_eq!(
+            recorder.gauge(("aggregate_active_contexts_by_origin", &[("container", "other")])),
+            Some(0.0)
+        );
+
+        // At t=120, the 60s gauge flushes and expires.
+        let _ = get_flushed_lane_metrics(120, false, &mut lanes).await;
+        assert_eq!(
+            recorder.gauge(("aggregate_active_contexts_by_origin", &[("container", "shared")])),
+            Some(0.0)
+        );
+    }
+
+    #[tokio::test]
     async fn context_limit() {
         // Create our aggregation state with a context limit of 2.
-        let mut state = AggregationState::new(
+        let mut state = AggregationLanes::new(
             BUCKET_WIDTH_SECS,
+            &[],
             2,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
@@ -1262,7 +1773,7 @@ mod tests {
 
         // We should only see the first two gauges after flushing. The flush should also clear the breached flag since
         // contexts drop below the limit.
-        let flushed_metrics = get_flushed_metrics(flush_ts(1), &mut state).await;
+        let flushed_metrics = get_flushed_lane_metrics(flush_ts(1), false, &mut state).await;
         assert_eq!(flushed_metrics.len(), 2);
         assert_eq!(input_metrics[0].context(), flushed_metrics[0].context());
         assert_eq!(input_metrics[1].context(), flushed_metrics[1].context());
@@ -1273,7 +1784,7 @@ mod tests {
         assert!(state.insert(insert_ts(2), input_metrics[2].clone()));
         assert!(state.insert(insert_ts(2), input_metrics[3].clone()));
 
-        let flushed_metrics = get_flushed_metrics(flush_ts(2), &mut state).await;
+        let flushed_metrics = get_flushed_lane_metrics(flush_ts(2), false, &mut state).await;
         assert_eq!(flushed_metrics.len(), 2);
         assert_eq!(input_metrics[2].context(), flushed_metrics[0].context());
         assert_eq!(input_metrics[3].context(), flushed_metrics[1].context());
@@ -1282,8 +1793,9 @@ mod tests {
     #[tokio::test]
     async fn context_limit_with_zero_value_counters() {
         // We test here to ensure that zero-value counters contribute to the context limit.
-        let mut state = AggregationState::new(
+        let mut state = AggregationLanes::new(
             BUCKET_WIDTH_SECS,
+            &[],
             2,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
@@ -1301,13 +1813,13 @@ mod tests {
         assert!(state.insert(insert_ts(1), input_metrics[1].clone()));
 
         // Flush the aggregation state, and observe they're both present.
-        let flushed_metrics = get_flushed_metrics(flush_ts(1), &mut state).await;
+        let flushed_metrics = get_flushed_lane_metrics(flush_ts(1), false, &mut state).await;
         assert_eq!(flushed_metrics.len(), 2);
         assert_flushed_scalar_metric!(&input_metrics[0], &flushed_metrics[0], [bucket_ts(1) => 1.0]);
         assert_flushed_scalar_metric!(&input_metrics[1], &flushed_metrics[1], [bucket_ts(1) => 2.0]);
 
         // Flush _again_ to ensure that we then emit zero-value variants for both counters.
-        let flushed_metrics = get_flushed_metrics(flush_ts(2), &mut state).await;
+        let flushed_metrics = get_flushed_lane_metrics(flush_ts(2), false, &mut state).await;
         assert_eq!(flushed_metrics.len(), 2);
         assert_flushed_scalar_metric!(&input_metrics[0], &flushed_metrics[0], [bucket_ts(2) => 0.0]);
         assert_flushed_scalar_metric!(&input_metrics[1], &flushed_metrics[1], [bucket_ts(2) => 0.0]);
@@ -1316,20 +1828,20 @@ mod tests {
         assert!(!state.insert(insert_ts(3), input_metrics[2].clone()));
 
         // Flush the aggregation state, and observe that we only see the two original counters.
-        let flushed_metrics = get_flushed_metrics(flush_ts(3), &mut state).await;
+        let flushed_metrics = get_flushed_lane_metrics(flush_ts(3), false, &mut state).await;
         assert_eq!(flushed_metrics.len(), 2);
         assert_flushed_scalar_metric!(&input_metrics[0], &flushed_metrics[0], [bucket_ts(3) => 0.0]);
         assert_flushed_scalar_metric!(&input_metrics[1], &flushed_metrics[1], [bucket_ts(3) => 0.0]);
 
         // With a fourth flush interval, the two counters should now have expired, and thus be dropped and no longer
         // contributing to the context limit.
-        let flushed_metrics = get_flushed_metrics(flush_ts(4), &mut state).await;
+        let flushed_metrics = get_flushed_lane_metrics(flush_ts(4), false, &mut state).await;
         assert_eq!(flushed_metrics.len(), 0);
 
         // Now we should be able to insert the third counter, and it should be the only one present after flushing.
         assert!(state.insert(insert_ts(5), input_metrics[2].clone()));
 
-        let flushed_metrics = get_flushed_metrics(flush_ts(5), &mut state).await;
+        let flushed_metrics = get_flushed_lane_metrics(flush_ts(5), false, &mut state).await;
         assert_eq!(flushed_metrics.len(), 1);
         assert_flushed_scalar_metric!(&input_metrics[2], &flushed_metrics[0], [bucket_ts(5) => 3.0]);
     }
@@ -1341,7 +1853,6 @@ mod tests {
     async fn disabled_counter_keep_alive_releases_contexts_after_flush() {
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             None,
             HistogramConfiguration::default(),
             Telemetry::noop(),
@@ -1361,7 +1872,6 @@ mod tests {
     async fn counter_after_idle_single_window_does_not_backfill_zeros() {
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             Some(Duration::from_secs(300)),
             HistogramConfiguration::default(),
             Telemetry::noop(),
@@ -1389,7 +1899,6 @@ mod tests {
         for flush_open_buckets in [false, true] {
             let mut state = AggregationState::new(
                 BUCKET_WIDTH_SECS,
-                10,
                 COUNTER_EXPIRE,
                 HistogramConfiguration::default(),
                 Telemetry::noop(),
@@ -1425,7 +1934,6 @@ mod tests {
         // We're testing that we properly emit and expire zero-value counters in all relevant scenarios.
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             Telemetry::noop(),
@@ -1474,7 +1982,6 @@ mod tests {
         // We're testing that we properly emit and expire zero-value counters in all relevant scenarios.
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             Telemetry::noop(),
@@ -1507,7 +2014,7 @@ mod tests {
             false,
             "".into(),
         );
-        let mut state = AggregationState::new(BUCKET_WIDTH_SECS, 10, COUNTER_EXPIRE, hist_config, Telemetry::noop());
+        let mut state = AggregationState::new(BUCKET_WIDTH_SECS, COUNTER_EXPIRE, hist_config, Telemetry::noop());
 
         // Create one multi-value histogram and insert it.
         let input_metric = Metric::histogram("metric1", [1.0, 2.0, 3.0, 4.0, 5.0]);
@@ -1546,7 +2053,7 @@ mod tests {
             false,
             "".into(),
         );
-        let mut state = AggregationState::new(BUCKET_WIDTH_SECS, 10, COUNTER_EXPIRE, hist_config, Telemetry::noop());
+        let mut state = AggregationState::new(BUCKET_WIDTH_SECS, COUNTER_EXPIRE, hist_config, Telemetry::noop());
 
         // Build a histogram with unit = "millisecond", simulating what arrives from a DogStatsD `ms` metric.
         let context = Context::from_static_parts("metric1", &[]);
@@ -1601,7 +2108,6 @@ mod tests {
         for units in [["", "millisecond"], ["millisecond", ""]] {
             let mut state = AggregationState::new(
                 BUCKET_WIDTH_SECS,
-                10,
                 COUNTER_EXPIRE,
                 max_only_histogram_config(),
                 Telemetry::noop(),
@@ -1632,7 +2138,6 @@ mod tests {
         ] {
             let mut state = AggregationState::new(
                 BUCKET_WIDTH_SECS,
-                10,
                 COUNTER_EXPIRE,
                 max_only_histogram_config(),
                 Telemetry::noop(),
@@ -1667,7 +2172,6 @@ mod tests {
         // We're testing that we pass through distributions untouched.
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             Telemetry::noop(),
@@ -1700,7 +2204,7 @@ mod tests {
             true,
             "dist_prefix.".into(),
         );
-        let mut state = AggregationState::new(BUCKET_WIDTH_SECS, 10, COUNTER_EXPIRE, hist_config, Telemetry::noop());
+        let mut state = AggregationState::new(BUCKET_WIDTH_SECS, COUNTER_EXPIRE, hist_config, Telemetry::noop());
 
         // Create one multi-value histogram and insert it.
         let values = [1.0, 2.0, 3.0, 4.0, 5.0];
@@ -1734,7 +2238,6 @@ mod tests {
         // Create a basic aggregation state.
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             Telemetry::noop(),
@@ -1810,7 +2313,6 @@ mod tests {
         let telemetry = Telemetry::new(&MetricsBuilder::default(), true);
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            2048,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             telemetry,
@@ -1854,7 +2356,6 @@ mod tests {
         let telemetry = Telemetry::new(&MetricsBuilder::default(), true);
         let mut state = AggregationState::new(
             BUCKET_WIDTH_SECS,
-            10,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
             telemetry,
@@ -1893,8 +2394,9 @@ mod tests {
         let builder = MetricsBuilder::default();
         let telemetry = Telemetry::new(&builder, false);
 
-        let mut state = AggregationState::new(
+        let mut state = AggregationLanes::new(
             BUCKET_WIDTH_SECS,
+            &[],
             2,
             COUNTER_EXPIRE,
             HistogramConfiguration::default(),
@@ -1940,7 +2442,7 @@ mod tests {
 
         // Now let's flush the state which should flush the gauge entirely, reducing the context count, but not flush
         // the counter, since it'll be in zero-value mode.
-        let _ = get_flushed_metrics(flush_ts(1), &mut state).await;
+        let _ = get_flushed_lane_metrics(flush_ts(1), false, &mut state).await;
         assert_eq!(recorder.gauge("aggregate_active_contexts"), Some(1.0));
         assert_eq!(
             recorder.gauge(("aggregate_active_contexts_by_type", &[("metric_type", "counter")])),
