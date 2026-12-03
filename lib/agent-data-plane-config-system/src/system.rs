@@ -2211,4 +2211,72 @@ mod tests {
         assert_eq!(aggregation.counter_expiry_seconds, Some(60));
         assert!(aggregation.flush_open_windows);
     }
+
+    #[tokio::test]
+    async fn live_metric_aggregation_intervals_track_streamed_updates_and_reject_invalid_rules() {
+        use std::num::NonZeroU64;
+
+        use agent_data_plane_config::domains::dogstatsd::MetricAggregationInterval;
+
+        let (system, agent_tx) = connected_system(json!({})).await;
+        let mut intervals = system.live(|c| &c.domains.dogstatsd.aggregation.metric_intervals);
+        assert!(intervals.is_empty());
+
+        // Stream a valid initial rule set.
+        agent_tx
+            .send(ConfigUpdate::Partial(ConfigSetting::explicit(
+                "metric_aggregation_intervals",
+                json!([
+                    { "metric_prefix": "service.", "interval_seconds": 5 },
+                    { "metric_prefix": "app.", "interval_seconds": 1 },
+                ]),
+            )))
+            .await
+            .unwrap();
+
+        let updated = tokio::time::timeout(Duration::from_secs(2), intervals.changed())
+            .await
+            .expect("view observes metric_aggregation_intervals updates");
+        assert_eq!(
+            updated,
+            vec![
+                MetricAggregationInterval {
+                    metric_prefix: "service.".to_string(),
+                    interval_seconds: NonZeroU64::new(5).unwrap(),
+                },
+                MetricAggregationInterval {
+                    metric_prefix: "app.".to_string(),
+                    interval_seconds: NonZeroU64::new(1).unwrap(),
+                },
+            ]
+        );
+
+        // Stream an invalid update (overlapping prefixes); it must be rejected without clobbering the
+        // last-known-good configuration.
+        agent_tx
+            .send(ConfigUpdate::Partial(ConfigSetting::explicit(
+                "metric_aggregation_intervals",
+                json!([
+                    { "metric_prefix": "app.", "interval_seconds": 5 },
+                    { "metric_prefix": "app.api.", "interval_seconds": 10 },
+                ]),
+            )))
+            .await
+            .unwrap();
+
+        // Follow with a valid update clearing the list; because updates are processed in order, seeing
+        // the empty list confirms the rejected update did not poison the Agent layer.
+        agent_tx
+            .send(ConfigUpdate::Partial(ConfigSetting::explicit(
+                "metric_aggregation_intervals",
+                json!([]),
+            )))
+            .await
+            .unwrap();
+
+        let cleared = tokio::time::timeout(Duration::from_secs(2), intervals.changed())
+            .await
+            .expect("view observes clearing metric_aggregation_intervals");
+        assert!(cleared.is_empty());
+    }
 }

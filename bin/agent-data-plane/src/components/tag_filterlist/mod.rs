@@ -1461,6 +1461,7 @@ mod tests {
                 let (snapshot_handle, context_snapshot_receiver) = aggregate_context_snapshot_channel();
                 let aggregate = AggregateConfiguration {
                     window_duration_seconds: NonZeroU64::new(10).expect("not zero"),
+                    metric_intervals: Live::new_fixed(Vec::new()),
                     primary_flush_interval: Duration::from_secs(60),
                     context_limit: 1_000_000,
                     flush_open_windows: false,
@@ -1594,6 +1595,7 @@ mod tests {
                 let (snapshot_handle, context_snapshot_receiver) = aggregate_context_snapshot_channel();
                 let aggregate = AggregateConfiguration {
                     window_duration_seconds: NonZeroU64::new(10).expect("not zero"),
+                    metric_intervals: Live::new_fixed(Vec::new()),
                     primary_flush_interval: Duration::from_secs(60),
                     context_limit: 1_000_000,
                     flush_open_windows: false,

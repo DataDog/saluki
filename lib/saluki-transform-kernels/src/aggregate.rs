@@ -109,6 +109,17 @@ impl<M> AggregatedMetric<M> {
     }
 }
 
+/// Outcome of inserting a metric into [`AggregateCore`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InsertResult {
+    /// A new context entry was created.
+    InsertedNew,
+    /// The metric was merged into an existing context entry.
+    UpdatedExisting,
+    /// Creating a new context was disallowed by the caller's budget or `context_limit`.
+    Dropped,
+}
+
 /// Precomputed flush window parameters for a single flush pass.
 struct FlushWindow {
     /// Flush values with timestamp `<= split_timestamp`.
@@ -132,9 +143,18 @@ pub struct FlushCursor {
     next_index: usize,
 }
 
+type RetiredWindowsMap = HashMap<Context, SmallVec<[(u64, u64); 1]>, foldhash::quality::RandomState>;
+
 /// Pure synchronous metric aggregation state machine.
 pub struct AggregateCore<M = ()> {
     contexts: HashMap<Context, AggregatedMetric<M>, foldhash::quality::RandomState>,
+    /// Half-open `[cutover_out, returned_at)` windows during which a context belonged to another interval lane.
+    ///
+    /// Empty outside active interval transitions. An open window `(cutover_out, u64::MAX)` means the context
+    /// currently belongs to another lane and should expire once empty. Zero-value counter buckets whose start
+    /// falls inside any recorded window are suppressed so lanes never emit overlapping idle zeros even if a
+    /// context bounces out of a lane and back before a flush occurs.
+    retired_windows: RetiredWindowsMap,
     contexts_remove_buf: Vec<Context>,
     flush_keys_buf: Vec<Context>,
     context_limit: usize,
@@ -159,8 +179,15 @@ impl AggregateCore<()> {
         let bucket_width_secs = self.bucket_width_secs;
         let hist_config = self.hist_config.clone();
 
+        let retired_windows = &self.retired_windows;
+
         for (context, am) in self.contexts.iter_mut() {
-            let (closed_values, should_remove) = extract_closed_values(am, &window);
+            let retired = if retired_windows.is_empty() {
+                None
+            } else {
+                retired_windows.get(context).map(|w| w.as_slice())
+            };
+            let (closed_values, should_remove) = extract_closed_values(am, &window, retired);
             if let Some(closed_values) = closed_values {
                 expand_flushed_metric(
                     context.clone(),
@@ -195,6 +222,7 @@ impl<M> AggregateCore<M> {
 
         Self {
             contexts: HashMap::default(),
+            retired_windows: HashMap::default(),
             contexts_remove_buf: Vec::new(),
             flush_keys_buf: Vec::new(),
             context_limit,
@@ -204,6 +232,22 @@ impl<M> AggregateCore<M> {
             hist_config,
             context_limit_breached: false,
         }
+    }
+
+    /// Marks `context` as having migrated to another interval lane at `cutover`.
+    ///
+    /// If `context` already has an open retirement window, its earlier start is preserved.
+    pub fn retire_context_at(&mut self, context: &Context, cutover: u64) {
+        let windows = self.retired_windows.entry(context.clone()).or_default();
+        if windows.last().is_some_and(|(_, end)| *end == u64::MAX) {
+            return;
+        }
+        windows.push((cutover, u64::MAX));
+    }
+
+    /// Returns `true` if any retired-context windows are currently tracked.
+    pub fn has_retired_windows(&self) -> bool {
+        !self.retired_windows.is_empty()
     }
 
     /// Returns `true` when no contexts are retained.
@@ -241,15 +285,27 @@ impl<M> AggregateCore<M> {
         self.contexts.contains_key(context)
     }
 
+    /// Returns a reference to the retained metric values for `context`, if present.
+    pub fn values(&self, context: &Context) -> Option<&MetricValues> {
+        self.contexts.get(context).map(|am| &am.values)
+    }
+
+    /// Returns an iterator over all currently retained contexts.
+    pub fn context_keys(&self) -> impl Iterator<Item = &Context> {
+        self.contexts.keys()
+    }
+
+    /// Appends a snapshot of all currently retained contexts and their metric types into `snapshot`.
+    pub fn append_context_snapshot(&self, snapshot: &mut Vec<AggregateContextSnapshotEntry>) {
+        snapshot.extend(self.contexts.iter().map(|(context, aggregated)| {
+            AggregateContextSnapshotEntry::new(context.clone(), AggregateMetricType::from(&aggregated.values))
+        }));
+    }
+
     /// Returns a snapshot of all currently retained contexts and their metric types.
     pub fn snapshot_contexts(&self) -> Vec<AggregateContextSnapshotEntry> {
         let mut snapshot = Vec::with_capacity(self.contexts.len());
-        for (context, aggregated) in &self.contexts {
-            snapshot.push(AggregateContextSnapshotEntry::new(
-                context.clone(),
-                AggregateMetricType::from(&aggregated.values),
-            ));
-        }
+        self.append_context_snapshot(&mut snapshot);
         snapshot
     }
 
@@ -259,17 +315,32 @@ impl<M> AggregateCore<M> {
     pub fn insert_with(
         &mut self, timestamp: u64, metric: Metric, on_new_context: impl FnOnce(&Context, &MetricValues) -> M,
     ) -> bool {
-        if !self.contexts.contains_key(metric.context()) && self.contexts.len() >= self.context_limit {
-            self.context_limit_breached = true;
-            return false;
+        let allow_new_context = self.contexts.len() < self.context_limit;
+        match self.insert_with_budget(timestamp, metric, allow_new_context, on_new_context) {
+            InsertResult::InsertedNew => {
+                saluki_antithesis::always_le!(
+                    self.contexts.len(),
+                    self.context_limit,
+                    "aggregate context map within context_limit",
+                    { "len": self.contexts.len(), "limit": self.context_limit }
+                );
+                true
+            }
+            InsertResult::UpdatedExisting => true,
+            InsertResult::Dropped => {
+                self.context_limit_breached = true;
+                false
+            }
         }
+    }
 
-        // An empty state has no counters to keep alive; reset `last_flush` so a newly inserted counter never
-        // synthesizes zero buckets from before it existed.
-        if self.contexts.is_empty() {
-            self.last_flush = 0;
-        }
-
+    /// Inserts `metric` at `timestamp` with caller-controlled admission for new contexts.
+    ///
+    /// Existing contexts are always updated; new contexts are admitted only when `allow_new_context` is `true`.
+    pub fn insert_with_budget(
+        &mut self, timestamp: u64, metric: Metric, allow_new_context: bool,
+        on_new_context: impl FnOnce(&Context, &MetricValues) -> M,
+    ) -> InsertResult {
         let (context, mut values, metadata) = metric.into_parts();
         let bucket_ts = align_to_bucket_start(timestamp, self.bucket_width_secs);
         values.collapse_non_timestamped(bucket_ts);
@@ -280,9 +351,32 @@ impl<M> AggregateCore<M> {
             "Inserting metric into aggregation state."
         );
 
+        let was_empty = self.contexts.is_empty();
+
         match self.contexts.entry(context) {
-            Entry::Occupied(mut entry) => entry.get_mut().merge(timestamp, values, metadata),
+            Entry::Occupied(mut entry) => {
+                if !self.retired_windows.is_empty() {
+                    if let Some(windows) = self.retired_windows.get_mut(entry.key()) {
+                        if let Some((start, end)) = windows.last_mut().filter(|(_, end)| *end == u64::MAX) {
+                            if bucket_ts <= *start {
+                                windows.pop();
+                            } else {
+                                *end = bucket_ts;
+                            }
+                        }
+                        if windows.is_empty() {
+                            self.retired_windows.remove(entry.key());
+                        }
+                    }
+                }
+                entry.get_mut().merge(timestamp, values, metadata);
+                InsertResult::UpdatedExisting
+            }
             Entry::Vacant(entry) => {
+                if !allow_new_context {
+                    return InsertResult::Dropped;
+                }
+
                 let attachment = on_new_context(entry.key(), &values);
 
                 entry.insert(AggregatedMetric {
@@ -292,16 +386,15 @@ impl<M> AggregateCore<M> {
                     attachment,
                 });
 
-                saluki_antithesis::always_le!(
-                    self.contexts.len(),
-                    self.context_limit,
-                    "aggregate context map within context_limit",
-                    { "len": self.contexts.len(), "limit": self.context_limit }
-                );
+                // An empty state has no counters to keep alive; reset `last_flush` so a newly inserted counter
+                // never synthesizes zero buckets from before it existed.
+                if was_empty {
+                    self.last_flush = 0;
+                }
+
+                InsertResult::InsertedNew
             }
         }
-
-        true
     }
 
     /// Begins a chunked flush pass over retained contexts.
@@ -333,7 +426,12 @@ impl<M> AggregateCore<M> {
 
         for context in &cursor.keys[cursor.next_index..end] {
             if let Some(am) = self.contexts.get_mut(context) {
-                let (closed_values, should_remove) = extract_closed_values(am, &cursor.window);
+                let retired = if self.retired_windows.is_empty() {
+                    None
+                } else {
+                    self.retired_windows.get(context).map(|w| w.as_slice())
+                };
+                let (closed_values, should_remove) = extract_closed_values(am, &cursor.window, retired);
                 if let Some(closed_values) = closed_values {
                     on_closed(&closed_values);
                     expand_flushed_metric(
@@ -427,10 +525,18 @@ impl<M> AggregateCore<M> {
         for context in self.contexts_remove_buf.drain(..) {
             // Re-check emptiness so samples inserted between flush chunks are never dropped.
             if self.contexts.get(&context).is_some_and(|am| am.values.is_empty()) {
+                self.retired_windows.remove(&context);
                 if let Some(am) = self.contexts.remove(&context) {
                     on_removed(&context, &am.values, am.attachment);
                 }
             }
+        }
+        if !self.retired_windows.is_empty() {
+            let next_zero_start = align_to_bucket_start(current_time, self.bucket_width_secs);
+            self.retired_windows.retain(|_, windows| {
+                windows.retain(|(_, end)| *end > next_zero_start);
+                !windows.is_empty()
+            });
         }
         let contexts_len_after = self.contexts.len();
 
@@ -446,29 +552,46 @@ impl<M> AggregateCore<M> {
     }
 }
 
-/// Applies idle-counter zero synthesis and splits closed bucket values from `am`.
+/// Applies idle-counter zero synthesis with optional retired-lane suppression windows and splits closed bucket
+/// values from `am`.
 ///
 /// Returns `(closed_values, should_remove_context)`.
-fn extract_closed_values<M>(am: &mut AggregatedMetric<M>, window: &FlushWindow) -> (Option<MetricValues>, bool) {
-    let should_expire_if_empty = match &am.values {
-        MetricValues::Counter(..) => {
-            saluki_antithesis::always_le!(
-                am.last_seen,
-                u64::MAX - window.counter_expire_secs,
-                "aggregate counter expiry add does not overflow",
-                { "last_seen": am.last_seen, "counter_expire_secs": window.counter_expire_secs }
-            );
-            window.counter_expire_secs == 0
-                || am.last_seen.saturating_add(window.counter_expire_secs) < window.current_time
+fn extract_closed_values<M>(
+    am: &mut AggregatedMetric<M>, window: &FlushWindow, retired_windows: Option<&[(u64, u64)]>,
+) -> (Option<MetricValues>, bool) {
+    let is_currently_retired =
+        retired_windows.is_some_and(|windows| windows.last().is_some_and(|(_, end)| *end == u64::MAX));
+
+    let should_expire_if_empty = if is_currently_retired {
+        true
+    } else {
+        match &am.values {
+            MetricValues::Counter(..) => {
+                saluki_antithesis::always_le!(
+                    am.last_seen,
+                    u64::MAX - window.counter_expire_secs,
+                    "aggregate counter expiry add does not overflow",
+                    { "last_seen": am.last_seen, "counter_expire_secs": window.counter_expire_secs }
+                );
+                window.counter_expire_secs == 0
+                    || am.last_seen.saturating_add(window.counter_expire_secs) < window.current_time
+            }
+            _ => true,
         }
-        _ => true,
     };
 
     if let MetricValues::Counter(..) = &mut am.values {
         let expires_at = am.last_seen.saturating_add(window.counter_expire_secs);
         for (zv_bucket_start, zero_value) in &window.zero_value_buckets {
             if expires_at > *zv_bucket_start {
-                am.values.merge(zero_value.clone());
+                let suppressed = retired_windows.is_some_and(|windows| {
+                    windows
+                        .iter()
+                        .any(|(start, end)| *zv_bucket_start >= *start && *zv_bucket_start < *end)
+                });
+                if !suppressed {
+                    am.values.merge(zero_value.clone());
+                }
             } else {
                 break;
             }
