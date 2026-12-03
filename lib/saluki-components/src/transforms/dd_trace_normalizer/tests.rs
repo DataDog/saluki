@@ -3,15 +3,21 @@
 //! Behaviors the trace-agent tests on V0 spans only, but that also apply to V1 spans, are tested on the V1 span
 //! shape.
 
+use libdd_trace_normalization::normalizer_v1::{normalize_span_with, MalformedReason, NormalizeObserver as _};
 use saluki_common::collections::FastHashMap;
 use saluki_core::components::test_util::TestComponentDriver;
 use saluki_core::data_model::event::metric::MetricValues;
-use saluki_core::data_model::event::trace::{SpanLink, TraceIngestInfo};
+use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt as _, Span, SpanLink, TraceIngestInfo};
 use saluki_core::data_model::event::Event;
 
 use super::*;
+use crate::common::traces::normalize::MAX_TYPE_LEN;
 
 const TEST_SPAN_ID: u64 = 0x5eed_5eed;
+const PEER_SERVICE_KEY: &str = "peer.service";
+const BASE_SERVICE_KEY: &str = "_dd.base_service";
+const HTTP_STATUS_CODE_KEY: &str = "http.status_code";
+const LINK_NAME_KEY: &str = "link.name";
 
 /// Builds a valid V1 test span with a fixed span ID.
 fn new_test_span_v1() -> Span {
@@ -56,7 +62,11 @@ fn normalize_v1(span: &mut Span, lang: &str) -> (Result<(), DropReason>, ReasonC
 
 fn normalize_v1_with(span: &mut Span, lang: &str, component2name: bool) -> (Result<(), DropReason>, ReasonCounts) {
     let mut counts = ReasonCounts::default();
-    let result = normalize_span(span, lang, component2name, &mut StringBuilder::new(), &mut counts);
+    let opts = NormalizeOptions { lang, component2name };
+    let result = normalize_span_with(span, &opts, &mut counts);
+    if let Err(reason) = result {
+        counts.drop(reason);
+    }
     (result, counts)
 }
 
@@ -103,9 +113,8 @@ fn now_nanos() -> u64 {
 }
 
 #[test]
-fn test_normalize_service_pass_thru_v1() {
-    let mut s = new_test_span_v1();
-    s.set_service("foo");
+fn normalize_service_pass_thru_v1() {
+    let mut s = new_test_span_v1().with_service("foo");
     set_string_attribute(&mut s, PEER_SERVICE_KEY, "foo");
     set_string_attribute(&mut s, BASE_SERVICE_KEY, "bar");
     let (result, counts) = normalize_v1(&mut s, "");
@@ -117,9 +126,8 @@ fn test_normalize_service_pass_thru_v1() {
 }
 
 #[test]
-fn test_normalize_empty_service_no_lang_v1() {
-    let mut s = new_test_span_v1();
-    s.set_service("");
+fn normalize_empty_service_no_lang_v1() {
+    let mut s = new_test_span_v1().with_service("");
     set_string_attribute(&mut s, PEER_SERVICE_KEY, "");
     set_string_attribute(&mut s, BASE_SERVICE_KEY, "");
     let (result, counts) = normalize_v1(&mut s, "");
@@ -132,9 +140,8 @@ fn test_normalize_empty_service_no_lang_v1() {
 }
 
 #[test]
-fn test_normalize_empty_service_with_lang_v1() {
-    let mut s = new_test_span_v1();
-    s.set_service("");
+fn normalize_empty_service_with_lang_v1() {
+    let mut s = new_test_span_v1().with_service("");
     set_string_attribute(&mut s, PEER_SERVICE_KEY, "");
     set_string_attribute(&mut s, BASE_SERVICE_KEY, "");
     let (result, counts) = normalize_v1(&mut s, "java");
@@ -146,9 +153,8 @@ fn test_normalize_empty_service_with_lang_v1() {
 }
 
 #[test]
-fn test_normalize_long_service_v1() {
-    let mut s = new_test_span_v1();
-    s.set_service("CAMEMBERT".repeat(100));
+fn normalize_long_service_v1() {
+    let mut s = new_test_span_v1().with_service("CAMEMBERT".repeat(100));
     set_string_attribute(&mut s, PEER_SERVICE_KEY, &"BRIE".repeat(100));
     set_string_attribute(&mut s, BASE_SERVICE_KEY, &"ROQUEFORT".repeat(100));
     let (result, counts) = normalize_v1(&mut s, "");
@@ -170,7 +176,7 @@ fn test_normalize_long_service_v1() {
 }
 
 #[test]
-fn test_normalize_name_pass_thru_v1() {
+fn normalize_name_pass_thru_v1() {
     let mut s = new_test_span_v1();
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
@@ -179,9 +185,8 @@ fn test_normalize_name_pass_thru_v1() {
 }
 
 #[test]
-fn test_normalize_empty_name_v1() {
-    let mut s = new_test_span_v1();
-    s.set_name("");
+fn normalize_empty_name_v1() {
+    let mut s = new_test_span_v1().with_name("");
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
     assert_eq!(s.name(), "unnamed_operation");
@@ -189,9 +194,8 @@ fn test_normalize_empty_name_v1() {
 }
 
 #[test]
-fn test_normalize_long_name_v1() {
-    let mut s = new_test_span_v1();
-    s.set_name("CAMEMBERT".repeat(100));
+fn normalize_long_name_v1() {
+    let mut s = new_test_span_v1().with_name("CAMEMBERT".repeat(100));
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
     assert_eq!(s.name(), &"CAMEMBERT".repeat(100)[..100]);
@@ -199,9 +203,8 @@ fn test_normalize_long_name_v1() {
 }
 
 #[test]
-fn test_normalize_name_no_alphanumeric_v1() {
-    let mut s = new_test_span_v1();
-    s.set_name("/");
+fn normalize_name_no_alphanumeric_v1() {
+    let mut s = new_test_span_v1().with_name("/");
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
     assert_eq!(s.name(), "unnamed_operation");
@@ -209,7 +212,7 @@ fn test_normalize_name_no_alphanumeric_v1() {
 }
 
 #[test]
-fn test_normalize_resource_pass_thru_v1() {
+fn normalize_resource_pass_thru_v1() {
     let mut s = new_test_span_v1();
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
@@ -218,7 +221,7 @@ fn test_normalize_resource_pass_thru_v1() {
 }
 
 #[test]
-fn test_normalize_empty_resource_v1() {
+fn normalize_empty_resource_v1() {
     let mut s = new_test_span_v1();
     s.set_resource("");
     let (result, counts) = normalize_v1(&mut s, "");
@@ -228,7 +231,7 @@ fn test_normalize_empty_resource_v1() {
 }
 
 #[test]
-fn test_normalize_no_span_id_v1() {
+fn normalize_no_span_id_v1() {
     let mut s = new_test_span_v1().with_span_id(0);
     let (result, counts) = normalize_v1(&mut s, "");
     assert_eq!(result, Err(DropReason::SpanIdZero));
@@ -236,7 +239,7 @@ fn test_normalize_no_span_id_v1() {
 }
 
 #[test]
-fn test_normalize_start_v1_pass_through() {
+fn normalize_start_v1_pass_through() {
     let mut s = new_test_span_v1();
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
@@ -245,9 +248,8 @@ fn test_normalize_start_v1_pass_through() {
 }
 
 #[test]
-fn test_normalize_start_v1_too_small() {
-    let mut s = new_test_span_v1();
-    s.set_start(42);
+fn normalize_start_v1_too_small() {
+    let mut s = new_test_span_v1().with_start(42);
     let min_start = now_nanos() - s.duration();
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
@@ -257,10 +259,8 @@ fn test_normalize_start_v1_too_small() {
 }
 
 #[test]
-fn test_normalize_start_v1_too_small_with_large_duration() {
-    let mut s = new_test_span_v1();
-    s.set_start(42);
-    s.set_duration(now_nanos() * 2);
+fn normalize_start_v1_too_small_with_large_duration() {
+    let mut s = new_test_span_v1().with_start(42).with_duration(now_nanos() * 2);
     let min_start = now_nanos();
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
@@ -270,7 +270,7 @@ fn test_normalize_start_v1_too_small_with_large_duration() {
 }
 
 #[test]
-fn test_normalize_duration_pass_thru_v1() {
+fn normalize_duration_pass_thru_v1() {
     let mut s = new_test_span_v1();
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
@@ -279,9 +279,8 @@ fn test_normalize_duration_pass_thru_v1() {
 }
 
 #[test]
-fn test_normalize_empty_duration_v1() {
-    let mut s = new_test_span_v1();
-    s.set_duration(0);
+fn normalize_empty_duration_v1() {
+    let mut s = new_test_span_v1().with_duration(0);
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
     assert_eq!(s.duration(), 0);
@@ -289,9 +288,8 @@ fn test_normalize_empty_duration_v1() {
 }
 
 #[test]
-fn test_normalize_large_duration_v1() {
-    let mut s = new_test_span_v1();
-    s.set_duration(i64::MAX as u64);
+fn normalize_large_duration_v1() {
+    let mut s = new_test_span_v1().with_duration(i64::MAX as u64);
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
     assert_eq!(s.duration(), 0);
@@ -299,7 +297,20 @@ fn test_normalize_large_duration_v1() {
 }
 
 #[test]
-fn test_normalize_type_pass_thru_v1() {
+fn normalize_duration_above_i64_max_with_zero_start_v1() {
+    // The trace-agent zeroes a `u64` duration above `i64::MAX` even when the start is 0, so the sum doesn't overflow.
+    let mut s = new_test_span_v1().with_start(0).with_duration(u64::MAX);
+    let (result, counts) = normalize_v1(&mut s, "");
+    assert!(result.is_ok());
+    assert_eq!(s.duration(), 0);
+    assert_eq!(
+        counts,
+        ts_malformed(&[MalformedReason::InvalidDuration, MalformedReason::InvalidStartDate])
+    );
+}
+
+#[test]
+fn normalize_type_pass_thru_v1() {
     let mut s = new_test_span_v1().with_span_type("http");
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
@@ -308,7 +319,7 @@ fn test_normalize_type_pass_thru_v1() {
 }
 
 #[test]
-fn test_normalize_type_too_long_v1() {
+fn normalize_type_too_long_v1() {
     let mut s = new_test_span_v1().with_span_type("sql".repeat(1000));
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
@@ -317,9 +328,8 @@ fn test_normalize_type_too_long_v1() {
 }
 
 #[test]
-fn test_normalize_service_tag_v1() {
-    let mut s = new_test_span_v1();
-    s.set_service("retargeting(api-Staging ");
+fn normalize_service_tag_v1() {
+    let mut s = new_test_span_v1().with_service("retargeting(api-Staging ");
     set_string_attribute(&mut s, PEER_SERVICE_KEY, "retargeting(api-Peer ");
     set_string_attribute(&mut s, BASE_SERVICE_KEY, "retargeting(api-Base ");
     let (result, counts) = normalize_v1(&mut s, "");
@@ -331,7 +341,7 @@ fn test_normalize_service_tag_v1() {
 }
 
 #[test]
-fn test_normalize_env_v1() {
+fn normalize_env_v1() {
     let mut s = new_test_span_v1().with_env("123DEVELOPMENT");
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
@@ -340,7 +350,7 @@ fn test_normalize_env_v1() {
 }
 
 #[test]
-fn test_normalize_span_link_name_v1() {
+fn normalize_span_link_name_v1() {
     for (link_name, expected) in [
         // An empty link name.
         ("", "unnamed_operation"),
@@ -366,7 +376,7 @@ fn test_normalize_span_link_name_v1() {
 /// The trace ID is already a fixed pair of 64-bit halves here, so only the zero check applies: the coercion of short
 /// and over-long IDs to 16 bytes belongs to the decoder.
 #[test]
-fn test_normalize_trace_chunk_v1_trace_id() {
+fn normalize_trace_chunk_v1_trace_id() {
     for (name, high, low, want_drop) in [
         ("exact", 0x0102030405060708, 0x090a0b0c0d0e0f10, false),
         ("low-64-bits-zero", 0x0102030405060708, 0, false),
@@ -390,7 +400,7 @@ fn test_normalize_trace_chunk_v1_trace_id() {
 
 /// With `component2name`, the span name is replaced by its `component` when set, a promoted field on V1 spans.
 #[test]
-fn test_normalize_component2name() {
+fn normalize_component2name() {
     // On, with a component.
     let mut s = new_test_span_v1().with_component("component");
     assert!(normalize_v1_with(&mut s, "", true).0.is_ok());
@@ -407,10 +417,10 @@ fn test_normalize_component2name() {
     assert_eq!(s.name(), "django.controller");
 }
 
-/// A Zipkin root span, whose parent ID equals its span ID, gets a zero parent ID; the V1 check compares the parent ID
-/// with the span ID only.
+/// A self-parented root span, whose parent ID equals its span ID, gets a zero parent ID; the V1 check compares the
+/// parent ID with the span ID only.
 #[test]
-fn test_special_zipkin_root_span() {
+fn special_zipkin_root_span() {
     let mut s = new_test_span_v1().with_span_id(42).with_parent_id(42);
     let (result, counts) = normalize_v1(&mut s, "");
     assert!(result.is_ok());
@@ -420,7 +430,7 @@ fn test_special_zipkin_root_span() {
 }
 
 #[test]
-fn test_normalize_trace_empty() {
+fn normalize_trace_empty() {
     let mut trace = new_test_trace(Vec::new());
     let (result, counts) = normalize_trace_chunk_v1(&mut trace);
     assert_eq!(result, Err(DropReason::EmptyTrace));
@@ -428,7 +438,7 @@ fn test_normalize_trace_empty() {
 }
 
 #[test]
-fn test_normalize_trace_invalid_span() {
+fn normalize_trace_invalid_span() {
     let span2 = new_test_span_v1().with_span_id(TEST_SPAN_ID + 1).with_name("");
     let mut trace = new_test_trace(vec![new_test_span_v1(), span2]);
     let (result, counts) = normalize_trace_chunk_v1(&mut trace);
@@ -437,7 +447,7 @@ fn test_normalize_trace_invalid_span() {
 }
 
 #[test]
-fn test_normalize_trace_duplicate_span_id() {
+fn normalize_trace_duplicate_span_id() {
     let mut trace = new_test_trace(vec![new_test_span_v1(), new_test_span_v1()]);
     let (result, counts) = normalize_trace_chunk_v1(&mut trace);
     assert!(result.is_ok());
@@ -445,7 +455,7 @@ fn test_normalize_trace_duplicate_span_id() {
 }
 
 #[test]
-fn test_normalize_trace() {
+fn normalize_trace() {
     let span2 = new_test_span_v1().with_span_id(TEST_SPAN_ID + 1);
     let mut trace = new_test_trace(vec![new_test_span_v1(), span2]);
     let (result, counts) = normalize_trace_chunk_v1(&mut trace);
@@ -475,7 +485,10 @@ fn normalize_v1_drops_invalid_http_status_code() {
         (AttributeValue::String("200".into()), true),
         (AttributeValue::Int(599), true),
         (AttributeValue::Float(404.0), true),
+        (AttributeValue::Bytes(b"503".to_vec()), true),
         (AttributeValue::String("600".into()), false),
+        // The trace-agent parses the code with `strconv.ParseUint`, which rejects a sign.
+        (AttributeValue::String("+200".into()), false),
         (AttributeValue::String("99".into()), false),
         (AttributeValue::String("abc".into()), false),
         (AttributeValue::Int(-200), false),
@@ -502,30 +515,25 @@ fn normalize_v1_drops_invalid_http_status_code() {
 }
 
 #[test]
-fn attribute_as_string_matches_go_any_value_as_string() {
-    assert_eq!(attribute_as_string(&AttributeValue::Float(200.0)), "200");
-    assert_eq!(attribute_as_string(&AttributeValue::Float(0.1)), "0.1");
-    assert_eq!(
-        attribute_as_string(&AttributeValue::Float(1e21)),
-        "1000000000000000000000"
-    );
-    assert_eq!(attribute_as_string(&AttributeValue::Float(f64::INFINITY)), "+Inf");
-    assert_eq!(attribute_as_string(&AttributeValue::Float(f64::NAN)), "NaN");
-    assert_eq!(attribute_as_string(&AttributeValue::Bool(false)), "false");
-    assert_eq!(
-        attribute_as_string(&AttributeValue::Array(vec![
-            AttributeValue::Int(1),
-            AttributeValue::String("a".into())
-        ])),
-        "[1,a]"
-    );
-    assert_eq!(
-        attribute_as_string(&AttributeValue::KeyValueList(vec![(
-            MetaString::from("k"),
-            AttributeValue::Bool(true)
-        )])),
-        "{k=true}"
-    );
+fn format_as_string_matches_go_any_value_as_string() {
+    for (value, expected) in [
+        (AttributeValue::Float(200.0), "200"),
+        (AttributeValue::Float(0.1), "0.1"),
+        (AttributeValue::Float(1e21), "1000000000000000000000"),
+        (AttributeValue::Float(f64::INFINITY), "+Inf"),
+        (AttributeValue::Float(f64::NAN), "NaN"),
+        (AttributeValue::Bool(false), "false"),
+        (
+            AttributeValue::Array(vec![AttributeValue::Int(1), AttributeValue::String("a".into())]),
+            "[1,a]",
+        ),
+        (
+            AttributeValue::KeyValueList(vec![(MetaString::from("k"), AttributeValue::Bool(true))]),
+            "{k=true}",
+        ),
+    ] {
+        assert_eq!(value.format_as_string(), expected, "{value:?}");
+    }
 }
 
 /// The component forwards normalized traces, drops invalid chunks, and reports the counts on its metrics output.
@@ -594,14 +602,25 @@ async fn transform_drops_empty_chunks_silently() {
     assert!(metrics.is_empty(), "{metrics:?}");
 }
 
-/// The payload env is normalized as a tag value, as the trace-agent does.
+/// The payload env is normalized as a tag value, as the trace-agent does, and gets the same result as the span env.
 #[test]
 fn normalize_payload_env() {
     let mut normalizer = DatadogTraceNormalizer::new(false);
-    for (env, expected) in [("Prod Env!", "prod_env"), ("staging", "staging"), ("", "")] {
-        let mut trace = new_test_trace(vec![new_test_span_v1()]);
+    for (env, expected) in [
+        ("Prod Env!", "prod_env"),
+        ("staging", "staging"),
+        ("", ""),
+        ("123DEVELOPMENT", "123development"),
+        // `libdd-trace-normalization` keeps `²`, which Go's `unicode.IsDigit` drops.
+        ("api\u{00B2}", "api\u{00B2}"),
+    ] {
+        let mut trace = new_test_trace(vec![new_test_span_v1().with_env(env)]);
         trace.payload.env = MetaString::from(env);
         normalizer.normalize_payload_env(&mut trace);
         assert_eq!(trace.payload.env, expected, "env {env:?}");
+        assert!(normalizer
+            .normalize_trace(&mut trace, &mut ReasonCounts::default())
+            .is_ok());
+        assert_eq!(trace.spans()[0].env, expected, "span env {env:?}");
     }
 }

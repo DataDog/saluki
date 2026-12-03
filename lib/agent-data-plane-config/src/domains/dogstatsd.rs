@@ -184,7 +184,7 @@ impl Default for Listeners {
 /// Origin detection and tag cardinality.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct OriginDetection {
-    /// Whether origin detection tags metrics with their source workload.
+    /// Whether the sender's UDS socket credentials are an origin to tag metrics with.
     pub detection: bool,
 
     /// Whether client-supplied origin information is honored.
@@ -482,7 +482,8 @@ pub struct MetricTagValueAllowlistEntry {
     /// Non-empty tag key whose values are constrained.
     ///
     /// Bare tags have no value and are not changed. Key/value tags with an empty value are processed normally. Empty
-    /// names and names containing `:` are invalid. Matching is exact and preserves whitespace.
+    /// names and names containing `:` are invalid. The name is compared with tag keys after both are normalized the way
+    /// the Datadog intake stores them; see `SPEC.md` in the `datadog-agent-tag-normalization` crate.
     pub tag_name: String,
 
     /// Tag values retained unchanged.

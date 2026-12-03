@@ -26,13 +26,13 @@ use saluki_env::{
         collectors::MetadataCollectorWorker,
         entity::EntityId,
         origin::{OriginResolver, ResolvedOrigin},
-        stores::{ExternalDataStore, TagStore, TagStoreQuerier},
+        stores::{ExternalDataStore, ExternalDataStoreResolver, TagStore, TagStoreQuerier},
         OnDemandPIDResolver,
     },
-    CaptureEntityResolver, WorkloadProvider,
+    WorkloadProvider,
 };
 use saluki_error::{generic_error, GenericError};
-use stringtheory::interning::GenericMapInterner;
+use stringtheory::{interning::GenericMapInterner, MetaString};
 
 mod api;
 use self::api::RemoteAgentWorkloadAPIWorker;
@@ -66,6 +66,7 @@ const DEFAULT_EXTERNAL_DATA_STORE_ENTITY_LIMIT: NonZeroUsize = NonZeroUsize::new
 #[derive(Clone)]
 pub struct RemoteAgentWorkloadProvider {
     tags_querier: TagStoreQuerier,
+    eds_resolver: ExternalDataStoreResolver,
     origin_resolver: OriginResolver,
     on_demand_pid_resolver: OnDemandPIDResolver,
 }
@@ -213,6 +214,7 @@ impl RemoteAgentWorkloadProvider {
 
         let provider = Self {
             tags_querier,
+            eds_resolver,
             origin_resolver,
             on_demand_pid_resolver,
         };
@@ -250,12 +252,61 @@ impl WorkloadProvider for RemoteAgentWorkloadProvider {
     fn get_resolved_origin(&self, origin: RawOrigin<'_>) -> Option<ResolvedOrigin> {
         self.origin_resolver.get_resolved_origin(origin)
     }
+
+    fn get_container_id_for_origin(&self, origin: &RawOrigin<'_>) -> Option<MetaString> {
+        container_id_for_origin(
+            &self.tags_querier,
+            &self.eds_resolver,
+            |process_id| self.on_demand_pid_resolver.resolve(process_id),
+            origin,
+        )
+    }
 }
 
-impl CaptureEntityResolver for RemoteAgentWorkloadProvider {
-    fn resolve_container_entity_for_live_pid(&self, process_id: u32) -> Option<EntityId> {
-        self.on_demand_pid_resolver.resolve(process_id)
+/// Gets the container ID of an origin.
+///
+/// The order matches `GenerateContainerIDFromOriginInfo` in the Datadog Agent tagger: the Local Data container ID, the
+/// process ID, the Local Data cgroup inode, and then External Data. An empty container ID counts as not found.
+/// <https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/comp/core/tagger/impl/tagger.go#L296-L354>
+///
+/// A process ID resolves through `resolve_pid` (procfs) first, then through the containerd alias. The containerd
+/// fallback is specific to ADP. When the Agent can read the host procfs, its procfs lookup replaces its containerd
+/// lookup, so it never tries containerd after procfs. When it can't, the Agent uses containerd alone. The fallback lets
+/// ADP cover both cases without a choice at startup.
+/// <https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/util/containers/metrics/system/collector_linux.go#L120-L185>
+///
+/// A cgroup inode resolves through the cgroups alias.
+fn container_id_for_origin(
+    tags_querier: &TagStoreQuerier, eds_resolver: &ExternalDataStoreResolver,
+    resolve_pid: impl FnOnce(u32) -> Option<EntityId>, origin: &RawOrigin<'_>,
+) -> Option<MetaString> {
+    fn container_id(entity_id: Option<EntityId>) -> Option<MetaString> {
+        entity_id?
+            .try_into_container()
+            .filter(|container_id| !container_id.is_empty())
     }
+
+    let local_data = origin.local_data();
+    if let Some(container_id) = local_data.container_id() {
+        return Some(container_id.into());
+    }
+
+    if let Some(process_id) = origin.process_id() {
+        let found = container_id(resolve_pid(process_id))
+            .or_else(|| container_id(tags_querier.get_alias_target(&EntityId::ContainerPid(process_id))));
+        if found.is_some() {
+            return found;
+        }
+    }
+
+    if let Some(inode) = local_data.inode() {
+        if let Some(found) = container_id(tags_querier.get_alias_target(&EntityId::ContainerInode(inode))) {
+            return Some(found);
+        }
+    }
+
+    let resolved_external_data = eds_resolver.resolve(origin.external_data()?)?;
+    container_id(Some(resolved_external_data.container_entity_id().clone()))
 }
 
 async fn build_collector<F, Fut, O>(
@@ -275,4 +326,111 @@ where
     bounds_builder.with_subcomponent(collector_name, &collector);
 
     Ok(collector)
+}
+
+#[cfg(test)]
+mod tests {
+    use saluki_core::data_model::origin::ExternalData;
+    use saluki_env::workload::{aggregator::MetadataStore as _, MetadataOperation};
+
+    use super::*;
+
+    const ENTITY_LIMIT: NonZeroUsize = NonZeroUsize::new(16).unwrap();
+
+    fn container(id: &'static str) -> EntityId {
+        EntityId::Container(MetaString::from_static(id))
+    }
+
+    /// Stores with a containerd alias for PID 10, a cgroups alias for inode 42, and External Data for a pod container.
+    fn stores() -> (TagStoreQuerier, ExternalDataStoreResolver) {
+        let mut tag_store = TagStore::with_entity_limit(ENTITY_LIMIT);
+        tag_store.process_operation(MetadataOperation::add_alias(
+            EntityId::ContainerPid(10),
+            container("containerd"),
+        ));
+        tag_store.process_operation(MetadataOperation::add_alias(
+            EntityId::ContainerInode(42),
+            container("cgroups"),
+        ));
+
+        let mut external_data_store = ExternalDataStore::with_entity_limit(ENTITY_LIMIT);
+        external_data_store.process_operation(MetadataOperation::attach_external_data(
+            container("external"),
+            ExternalData::new("pod".into(), "app".into()),
+        ));
+
+        (tag_store.querier(), external_data_store.resolver())
+    }
+
+    /// Resolves `origin`, with procfs resolving PID 7 and PID 10 to `procfs`.
+    fn resolve(origin: &RawOrigin<'_>) -> Option<MetaString> {
+        let (tags_querier, eds_resolver) = stores();
+        let procfs = |process_id| matches!(process_id, 7 | 10).then(|| container("procfs"));
+        container_id_for_origin(&tags_querier, &eds_resolver, procfs, origin)
+    }
+
+    fn origin(
+        local_data: Option<&'static str>, process_id: Option<u32>, external_data: Option<&'static str>,
+    ) -> RawOrigin<'static> {
+        let mut origin = RawOrigin::default();
+        origin.set_local_data(local_data);
+        if let Some(process_id) = process_id {
+            origin.set_process_id(process_id);
+        }
+        origin.set_external_data(external_data);
+        origin
+    }
+
+    #[test]
+    fn local_data_container_id_wins() {
+        let found = resolve(&origin(Some("ci-local,in-42"), Some(7), Some("cn-app,pu-pod")));
+        assert_eq!(found.as_deref(), Some("local"));
+    }
+
+    #[test]
+    fn empty_local_data_container_id_falls_through() {
+        assert_eq!(resolve(&origin(Some("ci-"), Some(7), None)).as_deref(), Some("procfs"));
+    }
+
+    #[test]
+    fn process_id_resolves_through_procfs_then_the_alias() {
+        assert_eq!(resolve(&origin(None, Some(10), None)).as_deref(), Some("procfs"));
+
+        let (tags_querier, eds_resolver) = stores();
+        let found = container_id_for_origin(&tags_querier, &eds_resolver, |_| None, &origin(None, Some(10), None));
+        assert_eq!(found.as_deref(), Some("containerd"));
+    }
+
+    #[test]
+    fn process_id_wins_over_inode_and_external_data() {
+        let found = resolve(&origin(Some("in-42"), Some(7), Some("cn-app,pu-pod")));
+        assert_eq!(found.as_deref(), Some("procfs"));
+    }
+
+    #[test]
+    fn unresolved_process_id_falls_through_to_inode() {
+        let found = resolve(&origin(Some("in-42"), Some(8), Some("cn-app,pu-pod")));
+        assert_eq!(found.as_deref(), Some("cgroups"));
+    }
+
+    #[test]
+    fn inode_resolves_even_when_its_container_has_no_tags() {
+        assert_eq!(resolve(&origin(Some("in-42"), None, None)).as_deref(), Some("cgroups"));
+    }
+
+    #[test]
+    fn unknown_inode_falls_through_to_external_data() {
+        let found = resolve(&origin(Some("in-43"), None, Some("cn-app,pu-pod")));
+        assert_eq!(found.as_deref(), Some("external"));
+    }
+
+    #[test]
+    fn nothing_resolves() {
+        assert_eq!(resolve(&RawOrigin::default()), None);
+        assert_eq!(resolve(&origin(Some("in-43"), Some(8), Some("cn-other,pu-pod"))), None);
+
+        let mut pod_only = RawOrigin::default();
+        pod_only.set_pod_uid("pod");
+        assert_eq!(resolve(&pod_only), None);
+    }
 }

@@ -192,6 +192,7 @@ pub(crate) fn kind_name(leaf: &LeafValue<'_>) -> &'static str {
         LeafValue::F64(_) => "F64",
         LeafValue::F64Map(_) => "F64Map",
         LeafValue::I64(_) => "I64",
+        LeafValue::Json(_) => "Json",
         LeafValue::JsonList(_) => "JsonList",
         LeafValue::JsonMap(_) => "JsonMap",
         LeafValue::JsonMapList(_) => "JsonMapList",

@@ -10,9 +10,8 @@ import (
 	"fmt"
 )
 
-// ErrAttribution marks a stream event whose sequence ID falls in no update's range. In format 1
-// every event is an update (record.md §4.2, §5.2); a resync snapshot is rejected earlier, before
-// attribution.
+// ErrAttribution marks a stream event whose sequence ID falls in no update's range. Every event
+// is an update (record.md §4.2, §5.2); a resync snapshot is rejected earlier, before attribution.
 var ErrAttribution = errors.New("stream event is in no update's sequence range")
 
 // ErrOrphanEvent marks an update event whose key is not one of the case's keys (record.md §4.2).

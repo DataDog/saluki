@@ -10,7 +10,12 @@
 //! then checks that mark where required: streamed protobuf values use protojson's escaping instead.
 
 /// A parsed JSON value.
-#[derive(Debug)]
+///
+/// Equality compares number text, decoded string text, each string's Go-canonical flag, and member
+/// order. It is not general byte equality: two non-canonical spellings of one text compare equal.
+/// The reader uses it only to compare a getter result, which must be Go-canonical, with a streamed
+/// value; a Go-canonical string has one spelling, so equal there means equal bytes.
+#[derive(Debug, PartialEq)]
 pub(crate) enum Json {
     Null,
     Bool(bool),
@@ -23,7 +28,7 @@ pub(crate) enum Json {
 }
 
 /// A decoded string and whether its raw form is Go `encoding/json` canonical.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct JStr {
     pub(crate) text: String,
     pub(crate) go_canonical: bool,

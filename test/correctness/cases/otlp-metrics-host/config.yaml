@@ -35,9 +35,115 @@ participants:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
 procedure:
+  # The case sets the DogStatsD filters of `datadog.yaml`, which must leave the `otlphost.filter.*` metrics as they are.
+  # ADP reads both filters, so the series below show that OTLP metrics bypass them, and not that a filter is missing. A
+  # tag filter changes only counts and sketches, so the tagged probe is a delta sum, which is a count.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.dogstatsd.metric_filter.values
+    value: ["otlphost.filter.named"]
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.dogstatsd.tag_filterlist
+    value: [{metric_name: otlphost.filter.tagged, action: Exclude, tags: [drop_me]}]
+    timeout: 60s
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent. The Agent sends the metrics that it
+  # receives to its own intake.
+  - parallel:
+      - step: compare
+        telemetry: metrics
+        comparison: intake-adp
+        baseline: intake-agent
+        # The fixture has four hosts of `otlphost.metric`, 18 `otlpsource.*` gauges, 17 `otlphost.chain.*` gauges, and
+        # 2 `otlphost.filter.*` metrics. Each criterion below holds on both sides.
+        metrics:
+          min_series: 41
+          series:
+            - {name: otlphost.metric, tags: ["host:correctness-testing"]}
+            - {name: otlphost.metric, tags: ["host:custom"]}
+            - {name: otlphost.metric, tags: ["host:azure-vm-id"]}
+            - {name: otlphost.metric, tags: ["host:azure-host-name"]}
+            - {name: otlpsource.host_name, tags: ["host:source-host"]}
+            # The host order. A resource with no host from its attributes gets the Agent's hostname, which is
+            # `correctness-testing`.
+            - {name: otlphost.chain.literal_host, metric_type: gauge, value: 1, tags: ["host:h-literal"]}
+            - {name: otlphost.chain.dd_host_name, metric_type: gauge, value: 1, tags: ["host:dd-override"]}
+            - {name: otlphost.chain.k8s_node_cluster, metric_type: gauge, value: 1, tags: ["host:node-1-prod"]}
+            - {name: otlphost.chain.k8s_node, metric_type: gauge, value: 1, tags: ["host:node-2"]}
+            - {name: otlphost.chain.host_id, metric_type: gauge, value: 1, tags: ["host:hid-1"]}
+            - {name: otlphost.chain.aws_before_k8s, metric_type: gauge, value: 1, tags: ["host:i-0def"]}
+            - {name: otlphost.chain.unsupported_cloud, metric_type: gauge, value: 1, tags: ["host:ali-1"]}
+            - {name: otlphost.chain.localhost, metric_type: gauge, value: 1, tags: ["host:correctness-testing"]}
+            - {name: otlphost.chain.localhost_dd, metric_type: gauge, value: 1, tags: ["host:correctness-testing"]}
+            - {name: otlphost.chain.dd_hostname, metric_type: gauge, value: 1, tags: ["host:correctness-testing"]}
+            - {name: otlphost.chain.ec2_no_host_id, metric_type: gauge, value: 1, tags: ["host:correctness-testing"]}
+            - {name: otlphost.chain.gcp_no_account, metric_type: gauge, value: 1, tags: ["host:correctness-testing"]}
+            - {name: otlphost.chain.fargate_no_arn, metric_type: gauge, value: 1, tags: ["host:correctness-testing"]}
+            - {name: otlphost.chain.fargate_upper_no_arn, metric_type: gauge, value: 1, tags: ["host:h"]}
+            # A task, or a serverless app, is the source of its metrics, so they have no host. An exact match shows
+            # that no `host` tag, and no fallback host, is present.
+            - name: otlphost.chain.fargate_upper
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags:
+                - instrumentation_scope:n/a
+                - instrumentation_scope_version:n/a
+                - "task_arn:arn:aws:ecs:us-east-1:123456789012:task/test-cluster/test-task-id"
+            - name: otlphost.chain.serverless_literal_host
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags:
+                - instrumentation_scope:n/a
+                - instrumentation_scope_version:n/a
+                - instance:instance-1
+                - location:us-central1
+                - project_id:project-1
+                - region:us-central1
+                - revision_name:rev-1
+                - service_name:svc-1
+            - name: otlphost.chain.serverless_dd_host
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags:
+                - instrumentation_scope:n/a
+                - instrumentation_scope_version:n/a
+                - service:fixture-app
+            # DogStatsD filters do not apply to OTLP metrics, so both metrics keep both tags. See `datadog.yaml`. The
+            # case sends the fixture many times, so it sets no value for the count and `compare` checks its total.
+            - {name: otlphost.filter.named, metric_type: gauge, value: 1, tags: ["drop_me:x", "keep_me:y"]}
+            - {name: otlphost.filter.tagged, metric_type: count, tags: ["drop_me:x", "keep_me:y"]}
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlphost."}
+        sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpsource."}
+        sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlphost."}
+        sender: agent
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpsource."}
+        sender: agent
+        timeout: 1m

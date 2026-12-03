@@ -5,10 +5,12 @@ use saluki_core::data_model::{
     tags::SharedTagSet,
 };
 use saluki_env::{
-    workload::{origin::ResolvedOrigin, EntityId},
+    workload::{
+        origin::{LocalData, ResolvedOrigin},
+        EntityId,
+    },
     WorkloadProvider,
 };
-use saluki_io::deser::codec::dogstatsd::{EventPacket, MetricPacket, ServiceCheckPacket};
 use tracing::trace;
 
 use super::{replay::CapturedTaggerHandle, tags::WellKnownTags};
@@ -18,7 +20,6 @@ const REPLAY_PROCESS_ID_MARKER: u32 = 1u32 << 31;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ProcessOrigin {
     Pinned(Option<EntityId>),
-    Unpinned(u32),
     Replay(u32),
 }
 
@@ -26,7 +27,7 @@ impl ProcessOrigin {
     pub(super) fn container_entity_id(&self) -> Option<&EntityId> {
         match self {
             Self::Pinned(entity_id) => entity_id.as_ref(),
-            Self::Unpinned(_) | Self::Replay(_) => None,
+            Self::Replay(_) => None,
         }
     }
 }
@@ -51,10 +52,9 @@ fn captured_process_id_from_replay(process_id: u32) -> Option<u32> {
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct OriginEnrichmentConfiguration {
-    /// Whether or not to enable origin detection.
-    ///
-    /// If disabled, no origin tags will be added to events even if the origin information is detected.
-    pub enabled: bool,
+    /// Whether or not to enable UDS origin detection: the container of the process that sent a UDS packet, found from
+    /// the socket credentials, is an origin.
+    pub origin_detection_uds: bool,
 
     /// Whether or not a client-provided entity ID should take precedence over automatically detected origin metadata.
     ///
@@ -92,11 +92,11 @@ pub struct OriginEnrichmentConfiguration {
 
 #[cfg(test)]
 impl OriginEnrichmentConfiguration {
-    /// Creates a fixture configuration with origin detection disabled, for tests that exercise enrichment behavior
+    /// Creates a fixture configuration with UDS origin detection disabled, for tests that exercise enrichment behavior
     /// rather than configuration.
     pub(super) fn for_test() -> Self {
         Self {
-            enabled: false,
+            origin_detection_uds: false,
             entity_id_precedence: false,
             tag_cardinality: OriginTagCardinality::Low,
             origin_detection_unified: false,
@@ -130,10 +130,6 @@ impl DogStatsDOriginTagResolver {
     ) -> SharedTagSet {
         let mut collected_tags = SharedTagSet::default();
 
-        if !self.config.enabled {
-            return collected_tags;
-        }
-
         // Examine the various possible entity ID values, and based on their state, use one or more of them to grab any
         // enriched tags attached to the entities. We evalulate a number of possible entity IDs:
         //
@@ -142,8 +138,11 @@ impl DogStatsDOriginTagResolver {
         // - Local Data-based pod UID (extracted from `dd.internal.entity_id` tag)
         // - External Data-based container ID (derived from pod UID and container name in External Data)
         // - External Data-based pod UID (raw pod UID from External Data)
-        let maybe_process_entity_id = process_entity_id;
-        let maybe_local_container_id = origin.local_data();
+        //
+        // A traffic capture records the sender's process ID even with UDS origin detection disabled, so the process
+        // entity is used only when UDS origin detection is enabled.
+        let maybe_process_entity_id = process_entity_id.filter(|_| self.config.origin_detection_uds);
+        let maybe_local_container_id = origin.local_data().and_then(LocalData::container);
         let maybe_local_pod_uid = origin.pod_uid();
         let maybe_external_container_id = origin.resolved_external_data().map(|red| red.container_entity_id());
         let maybe_external_pod_uid = origin.resolved_external_data().map(|red| red.pod_entity_id());
@@ -234,10 +233,6 @@ impl DogStatsDOriginTagResolver {
                 origin.set_process_id(mark_replay_process_id(*process_id));
                 self.resolve_origin_tags(origin)
             }
-            Some(ProcessOrigin::Unpinned(process_id)) => {
-                origin.set_process_id(*process_id);
-                self.resolve_origin_tags(origin)
-            }
             Some(ProcessOrigin::Pinned(process_entity_id)) => {
                 let resolved_origin = self
                     .workload_provider
@@ -276,53 +271,19 @@ impl OriginTagsResolver for DogStatsDOriginTagResolver {
     }
 }
 
-/// Builds an `RawOrigin` object from the given metric packet.
-pub fn origin_from_metric_packet<'packet, 'tags>(
-    packet: &'tags MetricPacket<'packet>, well_known_tags: &'tags WellKnownTags<'tags>,
-) -> RawOrigin<'tags>
-where
-    'packet: 'tags,
-{
-    let cardinality = packet.cardinality.or(well_known_tags.cardinality);
+/// Builds a `RawOrigin` from the origin fields of a DogStatsD packet and its well-known tags.
+///
+/// Metric, event, and service check packets all carry the same origin fields.
+pub fn origin_from_packet<'a>(
+    local_data: Option<&'a str>, external_data: Option<&'a str>, cardinality: Option<OriginTagCardinality>,
+    well_known_tags: &WellKnownTags<'a>,
+) -> RawOrigin<'a> {
+    let cardinality = cardinality.or(well_known_tags.cardinality);
 
     let mut origin = RawOrigin::default();
     origin.set_pod_uid(well_known_tags.pod_uid);
-    origin.set_local_data(packet.local_data);
-    origin.set_external_data(packet.external_data);
-    origin.set_cardinality(cardinality);
-    origin
-}
-
-/// Builds an `RawOrigin` object from the given event packet.
-pub fn origin_from_event_packet<'packet, 'tags>(
-    packet: &'tags EventPacket<'packet>, well_known_tags: &'tags WellKnownTags<'tags>,
-) -> RawOrigin<'tags>
-where
-    'packet: 'tags,
-{
-    let cardinality = packet.cardinality.or(well_known_tags.cardinality);
-
-    let mut origin = RawOrigin::default();
-    origin.set_pod_uid(well_known_tags.pod_uid);
-    origin.set_local_data(packet.local_data);
-    origin.set_external_data(packet.external_data);
-    origin.set_cardinality(cardinality);
-    origin
-}
-
-/// Builds an `RawOrigin` object from the given service check packet.
-pub fn origin_from_service_check_packet<'packet, 'tags>(
-    packet: &'tags ServiceCheckPacket<'packet>, well_known_tags: &'tags WellKnownTags<'tags>,
-) -> RawOrigin<'tags>
-where
-    'packet: 'tags,
-{
-    let cardinality = packet.cardinality.or(well_known_tags.cardinality);
-
-    let mut origin = RawOrigin::default();
-    origin.set_pod_uid(well_known_tags.pod_uid);
-    origin.set_local_data(packet.local_data);
-    origin.set_external_data(packet.external_data);
+    origin.set_local_data(local_data);
+    origin.set_external_data(external_data);
     origin.set_cardinality(cardinality);
     origin
 }
@@ -332,7 +293,7 @@ mod tests {
     use std::collections::HashMap;
 
     use saluki_core::data_model::{
-        event::{metric::MetricValues, service_check::CheckStatus},
+        origin::RawLocalData,
         tags::{RawTags, TagSet},
     };
     use saluki_env::workload::{origin::ResolvedExternalData, providers::TestWorkloadProvider, EntityId};
@@ -377,7 +338,10 @@ mod tests {
         ResolvedOrigin::from_parts(
             None,
             maybe_process_id.cloned(),
-            maybe_local_container_id.cloned(),
+            maybe_local_container_id.and_then(|entity_id| match entity_id {
+                EntityId::Container(container_id) => LocalData::from_raw(RawLocalData::parse(container_id)),
+                _ => panic!("Local Data holds a container ID"),
+            }),
             maybe_local_pod_uid.cloned(),
             maybe_external_data.cloned(),
         )
@@ -392,124 +356,56 @@ mod tests {
         DogStatsDOriginTagResolver::new(config, Arc::new(workload_provider), CapturedTaggerHandle::new())
     }
 
-    /// Builds a resolver with origin detection enabled at `tag_cardinality`.
+    /// Builds a resolver with UDS origin detection enabled at `tag_cardinality`.
     fn enabled_resolver(
         tag_cardinality: OriginTagCardinality, workload_provider: TestWorkloadProvider,
         captured_tagger: CapturedTaggerHandle,
     ) -> DogStatsDOriginTagResolver {
         let config = OriginEnrichmentConfiguration {
-            enabled: true,
+            origin_detection_uds: true,
             tag_cardinality,
             ..OriginEnrichmentConfiguration::for_test()
         };
         DogStatsDOriginTagResolver::new(config, Arc::new(workload_provider), captured_tagger)
     }
 
-    fn metric_origin_cardinality(
-        tags: RawTags<'_>, cardinality: Option<OriginTagCardinality>, well_known_tags: &WellKnownTags<'_>,
-    ) -> Option<OriginTagCardinality> {
-        let packet = MetricPacket {
-            metric_name: "test_metric",
-            tags,
-            values: MetricValues::counter(1.0),
-            num_points: 1,
-            timestamp: None,
-            local_data: None,
-            external_data: None,
-            cardinality,
-            unit: None,
-        };
-        origin_from_metric_packet(&packet, well_known_tags).cardinality()
-    }
-
-    fn event_origin_cardinality(
-        tags: RawTags<'_>, cardinality: Option<OriginTagCardinality>, well_known_tags: &WellKnownTags<'_>,
-    ) -> Option<OriginTagCardinality> {
-        let packet = EventPacket {
-            title: MetaString::empty(),
-            text: MetaString::empty(),
-            timestamp: None,
-            hostname: None,
-            aggregation_key: None,
-            priority: None,
-            alert_type: None,
-            source_type_name: None,
-            tags,
-            local_data: None,
-            external_data: None,
-            cardinality,
-        };
-        origin_from_event_packet(&packet, well_known_tags).cardinality()
-    }
-
-    fn service_check_origin_cardinality(
-        tags: RawTags<'_>, cardinality: Option<OriginTagCardinality>, well_known_tags: &WellKnownTags<'_>,
-    ) -> Option<OriginTagCardinality> {
-        let packet = ServiceCheckPacket {
-            name: MetaString::empty(),
-            status: CheckStatus::Ok,
-            timestamp: None,
-            hostname: None,
-            message: None,
-            tags,
-            local_data: None,
-            external_data: None,
-            cardinality,
-        };
-        origin_from_service_check_packet(&packet, well_known_tags).cardinality()
-    }
-
     #[test]
     fn packet_cardinality_takes_precedence_over_cardinality_tag() {
         // The cardinality specified in a packet (`|card:high`, etc) takes precedence over the cardinality specified via
         // the deprecated `dd.internal.card` tag.
-        type OriginCardinality =
-            fn(RawTags<'_>, Option<OriginTagCardinality>, &WellKnownTags<'_>) -> Option<OriginTagCardinality>;
-        let cases: [(
-            &str,
-            OriginCardinality,
-            &str,
-            OriginTagCardinality,
-            OriginTagCardinality,
-        ); 3] = [
+        let cases = [
             (
-                "metric",
-                metric_origin_cardinality,
                 "dd.internal.card:high",
                 OriginTagCardinality::High,
                 OriginTagCardinality::Low,
             ),
             (
-                "event",
-                event_origin_cardinality,
                 "dd.internal.card:low",
                 OriginTagCardinality::Low,
                 OriginTagCardinality::Orchestrator,
             ),
             (
-                "service check",
-                service_check_origin_cardinality,
                 "dd.internal.card:orchestrator",
                 OriginTagCardinality::Orchestrator,
                 OriginTagCardinality::Low,
             ),
         ];
 
-        for (name, origin_cardinality, raw_tags, tag_cardinality, packet_cardinality) in cases {
-            let raw_tags = RawTags::new(raw_tags, usize::MAX, usize::MAX);
+        for (tag, tag_cardinality, packet_cardinality) in cases {
+            let raw_tags = RawTags::new(tag, usize::MAX, usize::MAX);
             let (well_known_tags, _) = WellKnownTags::split_raw_tags(&raw_tags);
-            assert_eq!(well_known_tags.cardinality, Some(tag_cardinality), "{name}");
-            assert_ne!(packet_cardinality, tag_cardinality, "{name}");
+            assert_eq!(well_known_tags.cardinality, Some(tag_cardinality), "{tag}");
+            assert_ne!(packet_cardinality, tag_cardinality, "{tag}");
 
             assert_eq!(
-                origin_cardinality(raw_tags.clone(), Some(packet_cardinality), &well_known_tags),
+                origin_from_packet(None, None, Some(packet_cardinality), &well_known_tags).cardinality(),
                 Some(packet_cardinality),
-                "{name} with packet cardinality"
+                "{tag} with packet cardinality"
             );
             assert_eq!(
-                origin_cardinality(raw_tags.clone(), None, &well_known_tags),
+                origin_from_packet(None, None, None, &well_known_tags).cardinality(),
                 Some(tag_cardinality),
-                "{name} without packet cardinality"
+                "{tag} without packet cardinality"
             );
         }
     }
@@ -578,7 +474,7 @@ mod tests {
 
         for (entity_id_precedence, resolved_origin, expected_tags) in cases {
             let tag_resolver_config = OriginEnrichmentConfiguration {
-                enabled: true,
+                origin_detection_uds: true,
                 entity_id_precedence,
                 tag_cardinality: OriginTagCardinality::High,
                 origin_detection_unified: false,
@@ -609,7 +505,7 @@ mod tests {
         let ext_data_invalid = ResolvedExternalData::new(EID_EXTERNAL_POD.clone(), EID_EXTERNAL_CID_INVALID.clone());
 
         let tag_resolver_config = OriginEnrichmentConfiguration {
-            enabled: true,
+            origin_detection_uds: true,
             entity_id_precedence: false,
             tag_cardinality: OriginTagCardinality::High,
             origin_detection_unified: true,
@@ -679,17 +575,54 @@ mod tests {
     }
 
     #[test]
-    fn origin_detection_disabled() {
-        // When origin detection is disabled, no tags should be resolved even if we do have mapped tags for the given
-        // resolved origin.
-        let tag_resolver_config = OriginEnrichmentConfiguration::for_test();
-        assert!(!tag_resolver_config.enabled);
+    fn origin_detection_disabled_ignores_only_the_process_origin() {
+        // With UDS origin detection disabled, the Agent does not use the sender's process as an origin, and still uses
+        // the origin fields that the client sends.
+        for unified in [false, true] {
+            // The client's origin fields are parsed only with client origin detection on.
+            let tag_resolver_config = OriginEnrichmentConfiguration {
+                origin_detection_unified: unified,
+                origin_detection_client: true,
+                ..OriginEnrichmentConfiguration::for_test()
+            };
+            assert!(!tag_resolver_config.origin_detection_uds);
+            let origin_tags_resolver = build_tags_resolver_with_default_tags(tag_resolver_config);
 
-        let origin_tags_resolver = build_tags_resolver_with_default_tags(tag_resolver_config);
+            let process_only = origin(Some(&EID_PID), None, None, None);
+            let actual_tags = origin_tags_resolver.collect_origin_tags(&process_only);
+            assert!(actual_tags.is_empty(), "unified={unified}: {actual_tags:?}");
 
-        let resolved_origin = origin(Some(&EID_PID), None, None, None);
-        let actual_tags = origin_tags_resolver.collect_origin_tags(&resolved_origin);
-        assert!(actual_tags.is_empty());
+            for (resolved_origin, expected_tags) in [
+                (
+                    origin(Some(&EID_PID), Some(&EID_LOCAL_CID), None, None),
+                    tags_for_entity(&EID_LOCAL_CID),
+                ),
+                (
+                    origin(Some(&EID_PID), None, Some(&EID_LOCAL_POD), None),
+                    tags_for_entity(&EID_LOCAL_POD),
+                ),
+            ] {
+                let actual_tags = origin_tags_resolver.collect_origin_tags(&resolved_origin);
+                assert_eq!(
+                    actual_tags, expected_tags,
+                    "unified={unified}: failed to resolve the expected tags for origin {:?}",
+                    resolved_origin
+                );
+            }
+        }
+
+        // Only the unified scheme uses External Data.
+        let unified_resolver = build_tags_resolver_with_default_tags(OriginEnrichmentConfiguration {
+            origin_detection_unified: true,
+            origin_detection_client: true,
+            ..OriginEnrichmentConfiguration::for_test()
+        });
+        let ext_data = ResolvedExternalData::new(EID_EXTERNAL_POD.clone(), EID_EXTERNAL_CID_VALID.clone());
+        let external_only = origin(Some(&EID_PID), None, None, Some(&ext_data));
+        assert_eq!(
+            unified_resolver.collect_origin_tags(&external_only),
+            tags_for_entity(&EID_EXTERNAL_CID_VALID)
+        );
     }
 
     #[test]

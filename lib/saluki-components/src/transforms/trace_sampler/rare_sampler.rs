@@ -190,7 +190,7 @@ impl RareSampler {
             return RareOutcome::Missed;
         }
 
-        // Update TTLs first (last use of env — NLL ends the borrow of trace here).
+        // Update the TTL values first (last use of env; NLL ends the borrow of trace here).
         self.record_all_top_level_spans(trace, env, now, now + self.ttl);
 
         // Now safe to mutably borrow trace.
@@ -247,17 +247,17 @@ impl RareSampler {
 fn is_top_level_or_measured(span: &Span) -> bool {
     span.attributes
         .get(KEY_TOP_LEVEL)
-        .and_then(AttributeValue::as_num)
+        .and_then(AttributeValue::as_f64)
         .is_some_and(|v| v == 1.0)
         || span
             .attributes
             .get(KEY_TRACER_TOP_LEVEL)
-            .and_then(AttributeValue::as_num)
+            .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0)
         || span
             .attributes
             .get(KEY_MEASURED)
-            .and_then(AttributeValue::as_num)
+            .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0)
 }
 
@@ -266,11 +266,15 @@ mod tests {
     use std::time::Duration;
 
     use saluki_common::collections::FastHashMap;
-    use saluki_core::data_model::event::trace::{AttributeValue, Span as DdSpan, Trace, TraceIngestInfo};
+    use saluki_core::data_model::event::trace::{
+        AttributeValue, AttributeValueExt, Span as DdSpan, Trace, TraceIngestInfo,
+    };
     use stringtheory::MetaString;
 
     use super::super::telemetry::SamplerCounters;
-    use super::{RareSampler, KEY_MEASURED, KEY_TOP_LEVEL, KEY_TRACER_TOP_LEVEL, RARE_KEY};
+    use super::{
+        span_hash_for_rare, RareSampler, ServiceSignature, KEY_MEASURED, KEY_TOP_LEVEL, KEY_TRACER_TOP_LEVEL, RARE_KEY,
+    };
 
     fn make_span_with_metrics(
         service: &str, name: &str, resource: &str, metrics: FastHashMap<MetaString, f64>,
@@ -444,6 +448,84 @@ mod tests {
         }
     }
 
+    /// Samples a trace of one top-level span of `service` with `resource`.
+    fn sample(sampler: &mut RareSampler, service: &str, resource: &str) -> bool {
+        sampler.sample(&mut make_trace(vec![make_top_level_span(service, "op", resource)]), 0)
+    }
+
+    /// Returns the bucket that a top-level span of `service` with `resource` falls in once a shard holds `cardinality`
+    /// buckets.
+    fn bucket_of(service: &str, resource: &str, cardinality: usize) -> u32 {
+        span_hash_for_rare(&make_top_level_span(service, "op", resource)) % cardinality as u32
+    }
+
+    /// Returns `count` resources with the prefix `prefix` for which `wanted` accepts the bucket of `service`.
+    fn resources_in_buckets(
+        service: &str, prefix: &str, cardinality: usize, count: usize, wanted: impl Fn(u32) -> bool,
+    ) -> Vec<String> {
+        let resources: Vec<String> = (0..10_000)
+            .map(|i| format!("{prefix}-{i}"))
+            .filter(|resource| wanted(bucket_of(service, resource, cardinality)))
+            .take(count)
+            .collect();
+        assert_eq!(resources.len(), count, "too few resources fall in a wanted bucket");
+        resources
+    }
+
+    /// A shard that holds more signatures than its cardinality folds them into `cardinality` buckets, and from then on
+    /// a span is kept only when its bucket is free. Another shard is not folded.
+    ///
+    /// This is `seenSpans.add`, `shrink` and `sign` in `pkg/trace/sampler/rare_sampler.go` of the Datadog Agent, which
+    /// the sampler matches.
+    #[test]
+    fn full_shard_folds_signatures_into_buckets() {
+        let cardinality = 8usize;
+        let mut sampler = RareSampler::new(
+            true,
+            1000.0,
+            Duration::from_secs(300),
+            cardinality,
+            SamplerCounters::new(),
+        );
+        let shard = ServiceSignature::new("svc-a", "").hash();
+        let other_shard = ServiceSignature::new("svc-b", "").hash();
+
+        // The signatures of the shard fall in two of the buckets, so that the others are free after the fold. Each new
+        // signature is kept, and the shard holds one entry for each until it overflows.
+        let live = [0, 1];
+        let fill = resources_in_buckets("svc-a", "fill", cardinality, cardinality + 1, |bucket| {
+            live.contains(&bucket)
+        });
+        for resource in &fill[..cardinality] {
+            assert!(sample(&mut sampler, "svc-a", resource));
+        }
+        assert!(!sampler.seen[&shard].shrunk);
+        assert_eq!(sampler.seen[&shard].expires.len(), cardinality);
+
+        assert!(sample(&mut sampler, "svc-a", &fill[cardinality]));
+        let folded = &sampler.seen[&shard];
+        assert!(folded.shrunk);
+        assert!(folded.expires.keys().all(|bucket| live.contains(bucket)));
+        assert_eq!(folded.expires.len(), live.len());
+
+        // A new signature in a live bucket is not rare, although the sampler never saw the signature.
+        let colliding =
+            resources_in_buckets("svc-a", "colliding", cardinality, 1, |bucket| live.contains(&bucket)).remove(0);
+        assert!(!sample(&mut sampler, "svc-a", &colliding));
+
+        // A new signature in a free bucket is kept, and takes the bucket.
+        let free = resources_in_buckets("svc-a", "free", cardinality, 1, |bucket| !live.contains(&bucket)).remove(0);
+        assert!(sample(&mut sampler, "svc-a", &free));
+        assert!(!sample(&mut sampler, "svc-a", &free));
+        assert_eq!(sampler.seen[&shard].expires.len(), live.len() + 1);
+
+        // The other shard has not overflowed, so it keeps each signature as it is, and not as a bucket.
+        assert!(sample(&mut sampler, "svc-b", &colliding));
+        assert!(!sample(&mut sampler, "svc-b", &colliding));
+        assert!(!sampler.seen[&other_shard].shrunk);
+        assert_eq!(sampler.seen[&other_shard].expires.len(), 1);
+    }
+
     #[test]
     fn span_eligibility() {
         // Mirrors TestConsideredSpans from the Go agent.
@@ -474,8 +556,8 @@ mod tests {
         //
         // Trace 1 [r1]:       r1 new → kept, r1 gets _dd.rare=1. r1 TTL set.
         // Trace 2 [r1, r2]:   r1 within TTL (skipped), r2 new → kept, r2 gets _dd.rare=1.
-        //                     Sampling trace 2 refreshes both r1 and r2 TTLs.
-        // Trace 3 [r1]:       r1 TTL was refreshed by trace 2 → dropped.
+        //                     Sampling trace 2 refreshes the TTL of both r1 and r2.
+        // Trace 3 [r1]:       the r1 TTL was refreshed by trace 2 → dropped.
         let mut sampler = RareSampler::new(true, 100.0, Duration::from_secs(300), 200, SamplerCounters::new());
 
         let mut trace1 = make_trace(vec![make_top_level_span("s1", "op", "r1")]);

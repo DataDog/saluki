@@ -10,13 +10,21 @@
 //! Both forms of filtering exist to merge samples that differ only in a filtered tag into a single aggregated
 //! context, so they only apply to metrics that are aggregated. The `dogstatsd_no_agg_split` transform routes
 //! timestamped metrics around this transform, leaving their tags untouched.
+//!
+//! # Normalization
+//!
+//! The intake normalizes metric names and tags on ingest, and users write rules against the normalized form they see
+//! in Datadog. Rules therefore match normalized names: a whole-tag rule's metric name is compared after metric-name
+//! normalization, and the tag keys of both kinds of rule are compared after tag-key normalization (see
+//! `SPEC.md` in the `datadog-agent-tag-normalization` crate). Configured strings are normalized once, when the rules are compiled, and
+//! incoming names are normalized only for comparison. Tags that are kept are still sent verbatim, and tag values are
+//! still matched exactly.
 
 mod telemetry;
 
-use std::{collections::hash_map::Entry, num::NonZeroUsize, time::Duration};
+use std::{num::NonZeroUsize, time::Duration};
 
 use async_trait::async_trait;
-use saluki_common::collections::{FastHashMap, FastHashSet};
 use saluki_common::sync::live::Live;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
@@ -25,255 +33,32 @@ use saluki_core::{
         transforms::{Transform, TransformBuilder, TransformContext},
         BuildContext,
     },
-    data_model::{
-        event::{
-            metric::{
-                context::{Context, TagSetMutViewState},
-                Metric, MetricValues,
-            },
-            EventType,
+    data_model::event::{
+        metric::{
+            context::{Context, TagSetMutViewState},
+            Metric,
         },
-        tags::Tag,
+        EventType,
     },
     observability::ComponentMetricsExt,
     topology::OutputDefinition,
 };
 use saluki_error::GenericError;
 use saluki_metrics::MetricsBuilder;
+use saluki_transform_kernels::tag_filter::{
+    compile_filters_with_values, filter_metric_tags, is_tag_filter_eligible, CompiledFilters,
+    CompiledValuePrefixFilters,
+};
+pub use saluki_transform_kernels::tag_filter::{
+    FilterAction, FilterMetricTagsOutcome, MetricTagFilterEntry, MetricTagValueAllowlistEntry, TagValueMismatchAction,
+};
 use tokio::select;
 use tracing::{debug, error};
-
-/// One whole-tag filter entry.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MetricTagFilterEntry {
-    /// Metric name the entry applies to. An entry with an empty name is ignored.
-    pub metric_name: String,
-
-    /// Whether the listed tags are kept or removed.
-    pub action: FilterAction,
-
-    /// Tag keys the action applies to.
-    pub tags: Vec<String>,
-}
-
-/// Whether a whole-tag filter entry keeps or removes its tags.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FilterAction {
-    /// Keep only the listed tags.
-    Include,
-
-    /// Remove the listed tags.
-    Exclude,
-}
-
-/// One tag value allow-list entry.
-///
-/// Matching is exact and case-sensitive, including any whitespace.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MetricTagValueAllowlistEntry {
-    /// Metric-name prefix the entry applies to.
-    pub metric_prefix: String,
-
-    /// Tag key whose values are constrained. Bare tags have no value and are not changed.
-    pub tag_name: String,
-
-    /// Tag values retained unchanged. An empty list treats every key/value tag as a mismatch.
-    pub values: Vec<String>,
-
-    /// Action applied when a tag value is absent from `values`.
-    pub on_miss: TagValueMismatchAction,
-
-    /// Replacement value used when `on_miss` is [`Replace`][TagValueMismatchAction::Replace], emitted as configured.
-    pub replacement: String,
-}
-
-/// Action applied when a tag value is absent from its allow-list.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TagValueMismatchAction {
-    /// Removes the tag.
-    Remove,
-
-    /// Replaces the tag value with the entry's replacement.
-    Replace,
-}
 
 const CONTEXT_CACHE_TTI: Duration = Duration::from_secs(30);
 const CONTEXT_CACHE_EXPIRATION_INTERVAL: Duration = Duration::from_secs(1);
 
 use self::telemetry::Telemetry;
-
-#[derive(Clone, Eq, PartialEq)]
-enum CompiledMismatchAction {
-    Remove,
-    Replace(Tag),
-}
-
-#[derive(Clone)]
-struct CompiledTagValueAllowlist {
-    allowed_values: FastHashSet<String>,
-    on_miss: CompiledMismatchAction,
-}
-
-struct CompiledKeyFilter {
-    is_exclude: bool,
-    tag_names: FastHashSet<String>,
-}
-
-#[derive(Clone)]
-struct CompiledValuePrefixFilter {
-    metric_prefix: String,
-    value_allowlists: FastHashMap<String, CompiledTagValueAllowlist>,
-}
-
-#[derive(Clone, Default)]
-struct CompiledValuePrefixFilters(Vec<CompiledValuePrefixFilter>);
-
-impl CompiledValuePrefixFilters {
-    fn sort(&mut self) {
-        self.0
-            .sort_unstable_by(|left, right| left.metric_prefix.cmp(&right.metric_prefix));
-    }
-
-    fn get(&self, metric_name: &str) -> Option<&CompiledValuePrefixFilter> {
-        find_matching_prefix(&self.0, metric_name, |filter| filter.metric_prefix.as_str())
-    }
-
-    fn rule_count(&self) -> usize {
-        self.0.iter().map(|filter| filter.value_allowlists.len()).sum()
-    }
-}
-
-fn find_matching_prefix<'a, T>(entries: &'a [T], value: &str, prefix: impl Fn(&T) -> &str) -> Option<&'a T> {
-    match entries.binary_search_by(|candidate| prefix(candidate).cmp(value)) {
-        Ok(index) => Some(&entries[index]),
-        Err(index) if index > 0 && value.starts_with(prefix(&entries[index - 1])) => Some(&entries[index - 1]),
-        _ => None,
-    }
-}
-
-/// Compiled exact-name whole-tag filters and metric-prefix value filters.
-#[derive(Default)]
-pub struct CompiledFilters {
-    key_filters: FastHashMap<String, CompiledKeyFilter>,
-    value_prefix_filters: CompiledValuePrefixFilters,
-}
-
-impl CompiledFilters {
-    fn rule_count(&self) -> usize {
-        self.key_filters.len() + self.value_prefix_filters.rule_count()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-/// Outcome of attempting to apply tag filter rules to a metric.
-pub enum FilterMetricTagsOutcome {
-    /// No rule existed for the metric name.
-    RuleMiss,
-    /// A rule existed, but applying it didn't change any tags.
-    NoChange,
-    /// A rule existed and removed one or more tags.
-    Modified {
-        /// Total number of instrumented and origin tags removed.
-        removed_tags: usize,
-    },
-}
-
-/// Compile a slice of filter entries into an O(1)-lookup table.
-///
-/// Merge rules:
-/// - Same metric name + same action → union of tag key sets.
-/// - Same metric name + conflicting actions → `exclude` wins.
-pub fn compile_filters(entries: &[MetricTagFilterEntry]) -> CompiledFilters {
-    let mut filters = CompiledFilters::default();
-
-    for entry in entries {
-        if entry.metric_name.is_empty() {
-            continue;
-        }
-
-        let is_exclude = entry.action == FilterAction::Exclude;
-        let mut tag_set = FastHashSet::default();
-        tag_set.reserve(entry.tags.len());
-        tag_set.extend(entry.tags.iter().cloned());
-
-        match filters.key_filters.entry(entry.metric_name.clone()) {
-            Entry::Vacant(vacant) => {
-                vacant.insert(CompiledKeyFilter {
-                    is_exclude,
-                    tag_names: tag_set,
-                });
-            }
-            Entry::Occupied(mut occupied) => {
-                let existing = occupied.get_mut();
-                if existing.is_exclude == is_exclude {
-                    existing.tag_names.extend(tag_set);
-                } else if is_exclude {
-                    existing.is_exclude = true;
-                    existing.tag_names = tag_set;
-                }
-            }
-        }
-    }
-
-    filters
-}
-
-/// Adds value allow-list entries to a compiled filter table.
-///
-/// Distinct metric prefixes must not overlap, ensuring that each metric matches at most one prefix. Multiple rules may
-/// use the same prefix when they target different tags. The configuration boundary validates entries; this does not.
-pub fn add_value_allowlists(filters: &mut CompiledFilters, entries: &[MetricTagValueAllowlistEntry]) {
-    for entry in entries {
-        let on_miss = match entry.on_miss {
-            TagValueMismatchAction::Remove => CompiledMismatchAction::Remove,
-            TagValueMismatchAction::Replace => {
-                CompiledMismatchAction::Replace(Tag::from(format!("{}:{}", entry.tag_name, entry.replacement)))
-            }
-        };
-
-        let mut allowed_values = FastHashSet::default();
-        allowed_values.reserve(entry.values.len());
-        allowed_values.extend(entry.values.iter().cloned());
-        let allowlist = CompiledTagValueAllowlist {
-            allowed_values,
-            on_miss,
-        };
-
-        if let Some(filter) = filters
-            .value_prefix_filters
-            .0
-            .iter_mut()
-            .find(|filter| filter.metric_prefix == entry.metric_prefix)
-        {
-            filter.value_allowlists.insert(entry.tag_name.clone(), allowlist);
-        } else {
-            let mut value_allowlists = FastHashMap::default();
-            value_allowlists.insert(entry.tag_name.clone(), allowlist);
-            filters.value_prefix_filters.0.push(CompiledValuePrefixFilter {
-                metric_prefix: entry.metric_prefix.clone(),
-                value_allowlists,
-            });
-        }
-    }
-
-    filters.value_prefix_filters.sort();
-}
-
-fn compile_all_filters(
-    entries: &[MetricTagFilterEntry], value_allowlists: &[MetricTagValueAllowlistEntry],
-) -> CompiledFilters {
-    let mut filters = compile_filters(entries);
-    add_value_allowlists(&mut filters, value_allowlists);
-    filters
-}
-
-fn compile_filters_with_values(
-    entries: &[MetricTagFilterEntry], value_prefix_filters: CompiledValuePrefixFilters,
-) -> CompiledFilters {
-    let mut filters = compile_filters(entries);
-    filters.value_prefix_filters = value_prefix_filters;
-    filters
-}
 
 /// Metric Tag Filterlist transform.
 ///
@@ -308,7 +93,7 @@ impl TagFilterlistConfiguration {
         entries: Live<Vec<MetricTagFilterEntry>>, value_allowlists: &[MetricTagValueAllowlistEntry],
         context_cache_capacity: usize,
     ) -> Self {
-        let value_prefix_filters = compile_all_filters(&[], value_allowlists).value_prefix_filters;
+        let value_prefix_filters = CompiledValuePrefixFilters::compile(value_allowlists);
         Self {
             entries,
             value_prefix_filters,
@@ -390,9 +175,7 @@ impl Transform for TagFilterlist {
                 maybe_events = context.events().next() => match maybe_events {
                     Some(mut events) => {
                         for metric in events.events_mut::<Metric>() {
-                            if metric.values().is_sketch()
-                                || matches!(metric.values(), MetricValues::Counter(_))
-                            {
+                            if is_tag_filter_eligible(metric) {
                                 let original_context = metric.context().clone();
 
                                 if let Some(cached) = self.context_cache.get(&original_context) {
@@ -445,94 +228,9 @@ impl Transform for TagFilterlist {
     }
 }
 
-#[inline]
-fn should_keep_tag(tag: &Tag, is_exclude: bool, names: &FastHashSet<String>) -> bool {
-    is_exclude != names.contains(tag.as_borrowed().name())
-}
-
-#[inline]
-fn filter_tag(
-    tag: &Tag, key_filter: Option<&CompiledKeyFilter>, value_filter: Option<&CompiledValuePrefixFilter>,
-    replacements: &mut Vec<Tag>,
-) -> bool {
-    if let Some(key_filter) = key_filter {
-        if !should_keep_tag(tag, key_filter.is_exclude, &key_filter.tag_names) {
-            return false;
-        }
-    }
-
-    let tag = tag.as_borrowed();
-
-    let Some(value) = tag.value() else {
-        return true;
-    };
-    let Some(allowlist) = value_filter.and_then(|filter| filter.value_allowlists.get(tag.name())) else {
-        return true;
-    };
-    if allowlist.allowed_values.contains(value) {
-        return true;
-    }
-
-    match &allowlist.on_miss {
-        CompiledMismatchAction::Remove => false,
-        CompiledMismatchAction::Replace(replacement) if replacement.as_str() == tag.as_ref() => true,
-        CompiledMismatchAction::Replace(replacement) => {
-            replacements.push(replacement.clone());
-            false
-        }
-    }
-}
-
-/// Filters the tags of a metric according to the compiled filter table.
-///
-/// Both instrumented tags and origin tags are filtered using the same key and value rules. Whole-tag filtering runs
-/// first, so an `include` rule must include a value-filtered tag key for its allow-list to apply. Configuration
-/// validation ensures that a metric and tag match at most one value rule. Value rules leave bare tags unchanged;
-/// empty-string values are processed and can be retained by including `""` in the configured values.
-///
-/// The caller applies this function only to counters and sketch-backed metrics. If the metric name doesn't have an
-/// exact whole-tag rule or a matching value-rule prefix, the metric is unchanged. If filtering would not change any
-/// tags, the metric context is left untouched (zero allocations).
-#[inline]
-pub fn filter_metric_tags(
-    metric: &mut Metric, state: &mut TagSetMutViewState, filters: &CompiledFilters,
-) -> FilterMetricTagsOutcome {
-    let metric_name = metric.context().name().clone();
-    let key_filter = filters.key_filters.get(metric_name.as_ref());
-    let value_filter = filters.value_prefix_filters.get(metric_name.as_ref());
-    if key_filter.is_none() && value_filter.is_none() {
-        return FilterMetricTagsOutcome::RuleMiss;
-    }
-
-    let mut tag_replacements = Vec::new();
-    let mut origin_tag_replacements = Vec::new();
-    let mut tag_set_view = metric.context_mut().tags_mut_view(state);
-    tag_set_view.retain_tags(|tag| filter_tag(tag, key_filter, value_filter, &mut tag_replacements));
-    tag_set_view.retain_origin_tags(|tag| filter_tag(tag, key_filter, value_filter, &mut origin_tag_replacements));
-    let total_removed = tag_set_view.finish();
-
-    if !tag_replacements.is_empty() || !origin_tag_replacements.is_empty() {
-        metric.context_mut().with_tag_sets_mut(|tags, origin_tags| {
-            for replacement in tag_replacements {
-                tags.insert_tag(replacement);
-            }
-            for replacement in origin_tag_replacements {
-                origin_tags.insert_tag(replacement);
-            }
-        });
-    }
-
-    if total_removed == 0 {
-        FilterMetricTagsOutcome::NoChange
-    } else {
-        FilterMetricTagsOutcome::Modified {
-            removed_tags: total_removed,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use saluki_common::collections::FastHashSet;
     use saluki_core::{
         components::test_util::{ComponentControl, Output, TestComponentDriver},
         data_model::{
@@ -548,6 +246,7 @@ mod tests {
         topology::EventsBuffer,
     };
     use saluki_metrics::{test::TestRecorder, MetricsBuilder};
+    use saluki_transform_kernels::tag_filter::{compile_all_filters, compile_filters};
 
     use super::*;
 
@@ -570,12 +269,7 @@ mod tests {
     }
 
     fn tag_names(metric: &Metric) -> Vec<String> {
-        let mut names: Vec<_> = metric
-            .context()
-            .tags()
-            .into_iter()
-            .map(|t| t.as_str().to_owned())
-            .collect();
+        let mut names: Vec<_> = metric.context().tags().into_iter().map(str::to_owned).collect();
         names.sort();
         names
     }
@@ -835,7 +529,9 @@ mod tests {
     }
 
     #[test]
-    fn value_allowlist_preserves_whitespace_in_configured_strings() {
+    fn value_allowlist_preserves_whitespace_in_values_and_replacements() {
+        // The tag name is normalized like any tag key, so its trailing space becomes the `_` of the stored key
+        // `customer_id_`. Values and the replacement are matched and emitted exactly as configured.
         let filters = compile_all_filters(
             &[],
             &[value_allowlist(
@@ -860,7 +556,7 @@ mod tests {
             filter_metric_tags(&mut replaced, &mut state, &filters),
             FilterMetricTagsOutcome::Modified { removed_tags: 1 }
         );
-        assert_eq!(tag_names(&replaced), vec!["customer_id : other "]);
+        assert_eq!(tag_names(&replaced), vec!["customer_id_: other "]);
     }
 
     #[test]
@@ -1028,8 +724,261 @@ mod tests {
         ];
         let filters = compile_filters(&entries);
 
-        assert!(!filters.key_filters.contains_key(""));
-        assert!(filters.key_filters.contains_key("my.dist"));
+        assert!(!filters.has_key_filter(""));
+        assert!(filters.has_key_filter("my.dist"));
+    }
+
+    fn key_entry(metric_name: &str, action: FilterAction, tags: &[&str]) -> MetricTagFilterEntry {
+        MetricTagFilterEntry {
+            metric_name: metric_name.to_string(),
+            action,
+            tags: tags.iter().map(|tag| tag.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn whole_tag_rules_match_normalized_tag_keys() {
+        // Each case is a rule key and an input tag, and whether the tag's stored key matches the rule.
+        let cases: &[(&str, &str, bool)] = &[
+            ("env", "Env:Prod", true),
+            ("Env", "env:prod", true),
+            ("my tag", "My Tag:x", true),
+            ("my tag", "my_tag", true),
+            ("env", "1env:prod", true),
+            ("caf\u{e9}", "CAF\u{c9}:x", true),
+            // A trailing `_` is part of a stored key only when a value follows it.
+            ("foo_", "foo_:x", true),
+            ("foo_", "foo__:x", true),
+            ("foo_", "foo_", false),
+            ("foo", "foo_", true),
+            ("foo", "foo_:x", false),
+            // Values are not part of the key.
+            ("env", "envx:prod", false),
+        ];
+
+        for &(rule, tag, matches) in cases {
+            let filters = compile_filters(&[key_entry("my.dist", FilterAction::Exclude, &[rule])]);
+            let mut metric = distribution_metric_with_origin_tags("my.dist", &[tag, "service:web"], &[tag]);
+            filter_metric_tags(&mut metric, &mut TagSetMutViewState::default(), &filters);
+
+            let expected: Vec<String> = if matches {
+                vec!["service:web".to_string()]
+            } else {
+                let mut expected = vec![tag.to_string(), "service:web".to_string()];
+                expected.sort();
+                expected
+            };
+            assert_eq!(tag_names(&metric), expected, "rule {rule:?}, tag {tag:?}");
+            assert_eq!(
+                origin_tag_names(&metric).is_empty(),
+                matches,
+                "rule {rule:?}, origin tag {tag:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn include_rules_keep_tags_by_normalized_key_and_send_them_verbatim() {
+        let filters = compile_filters(&[key_entry("my.dist", FilterAction::Include, &["Env", "Kube Namespace"])]);
+        let mut metric = distribution_metric("my.dist", &["ENV:Prod", "kube_namespace:Default", "service:web"]);
+        filter_metric_tags(&mut metric, &mut TagSetMutViewState::default(), &filters);
+
+        assert_eq!(tag_names(&metric), vec!["ENV:Prod", "kube_namespace:Default"]);
+    }
+
+    #[test]
+    fn rule_keys_with_a_colon_are_dropped_and_the_empty_key_is_kept() {
+        let filters = compile_filters(&[key_entry(
+            "my.dist",
+            FilterAction::Include,
+            &["123", "a:b", "", "_", "env"],
+        )]);
+
+        // `123`, `` and `_` all normalize to the empty key, which the intake stores for `:x` and `123:x`.
+        let (_, tag_names_set) = filters.key_filter_entry("my.dist").expect("rule should compile");
+        assert_eq!(
+            *tag_names_set,
+            FastHashSet::from_iter(["env".to_string(), String::new()])
+        );
+
+        let mut metric = distribution_metric("my.dist", &["env:prod", "123:x", ":x", "a:b"]);
+        filter_metric_tags(&mut metric, &mut TagSetMutViewState::default(), &filters);
+        assert_eq!(tag_names(&metric), vec!["123:x", ":x", "env:prod"]);
+    }
+
+    #[test]
+    fn whole_tag_rules_match_normalized_metric_names() {
+        let filters = compile_filters(&[
+            key_entry("my-service.requests", FilterAction::Exclude, &["env"]),
+            key_entry("123", FilterAction::Exclude, &["env"]),
+        ]);
+        assert_eq!(
+            filters.key_filter_count(),
+            1,
+            "a name the intake never stores is dropped"
+        );
+
+        for (name, matches) in [
+            ("my_service.requests", true),
+            ("my-service.requests", true),
+            ("my service.requests", true),
+            ("1my_service.requests", true),
+            ("My_service.requests", false),
+            ("my_service.requests.count", false),
+        ] {
+            let mut metric = counter_metric(name, &["env:prod", "service:web"]);
+            let outcome = filter_metric_tags(&mut metric, &mut TagSetMutViewState::default(), &filters);
+            if matches {
+                assert_eq!(
+                    outcome,
+                    FilterMetricTagsOutcome::Modified { removed_tags: 1 },
+                    "name: {name:?}"
+                );
+            } else {
+                assert_eq!(outcome, FilterMetricTagsOutcome::RuleMiss, "name: {name:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rules_merge_after_normalization() {
+        let filters = compile_filters(&[
+            key_entry("my.metric", FilterAction::Exclude, &["Env"]),
+            key_entry("1my.metric", FilterAction::Exclude, &["host"]),
+            key_entry("other.metric", FilterAction::Include, &["host"]),
+            key_entry("_other.metric", FilterAction::Exclude, &["Env"]),
+        ]);
+        assert_eq!(filters.key_filter_count(), 2);
+
+        let (union_is_exclude, union_tags) = filters.key_filter_entry("my.metric").expect("merged rule");
+        assert!(union_is_exclude);
+        assert_eq!(
+            *union_tags,
+            FastHashSet::from_iter(["env".to_string(), "host".to_string()])
+        );
+
+        let (exclude_is_exclude, exclude_tags) = filters.key_filter_entry("other.metric").expect("merged rule");
+        assert!(exclude_is_exclude);
+        assert_eq!(*exclude_tags, FastHashSet::from_iter(["env".to_string()]));
+    }
+
+    #[test]
+    fn value_allowlist_matches_normalized_tag_names_and_exact_values() {
+        let filters = compile_all_filters(
+            &[],
+            &[value_allowlist(
+                "my.",
+                "Customer ID",
+                &["top-1"],
+                TagValueMismatchAction::Replace,
+                "other",
+            )],
+        );
+        let mut state = TagSetMutViewState::default();
+
+        let mut allowed = counter_metric("my.metric", &["Customer_ID:top-1"]);
+        assert_eq!(
+            filter_metric_tags(&mut allowed, &mut state, &filters),
+            FilterMetricTagsOutcome::NoChange
+        );
+        assert_eq!(tag_names(&allowed), vec!["Customer_ID:top-1"]);
+
+        // Values are still compared exactly, and the replacement uses the normalized tag name.
+        for tag in ["customer_id:TOP-1", "CUSTOMER ID:long-tail"] {
+            let mut replaced = counter_metric("my.metric", &[tag]);
+            assert_eq!(
+                filter_metric_tags(&mut replaced, &mut state, &filters),
+                FilterMetricTagsOutcome::Modified { removed_tags: 1 },
+                "tag: {tag:?}"
+            );
+            assert_eq!(tag_names(&replaced), vec!["customer_id:other"], "tag: {tag:?}");
+        }
+
+        let mut already_replaced = counter_metric("my.metric", &["customer_id:other"]);
+        assert_eq!(
+            filter_metric_tags(&mut already_replaced, &mut state, &filters),
+            FilterMetricTagsOutcome::NoChange
+        );
+    }
+
+    #[test]
+    fn value_allowlist_ignores_tags_stored_without_a_value() {
+        // The intake stops reading a tag at input offset 400, so a `:` past that is never stored and the tag is bare:
+        // this one is stored as just `a`.
+        let filters = compile_all_filters(
+            &[],
+            &[value_allowlist("my.", "a", &[], TagValueMismatchAction::Remove, "")],
+        );
+        let tag: &'static str = format!("a{}:value", "!".repeat(500)).leak();
+
+        let mut metric = counter_metric("my.metric", &[tag]);
+        assert_eq!(
+            filter_metric_tags(&mut metric, &mut TagSetMutViewState::default(), &filters),
+            FilterMetricTagsOutcome::NoChange
+        );
+    }
+
+    #[test]
+    fn value_allowlist_drops_rules_that_cannot_have_a_value_or_collide() {
+        let filters = compile_all_filters(
+            &[],
+            &[
+                // A key of 200 bytes or more is never stored with a value.
+                value_allowlist("my.", &"a".repeat(200), &[], TagValueMismatchAction::Remove, ""),
+                value_allowlist("my.", "customer_id", &["top-1"], TagValueMismatchAction::Remove, ""),
+                // Normalizes to the same key as the rule above, so it is dropped and the first rule is kept.
+                value_allowlist("my.", "Customer ID", &[], TagValueMismatchAction::Remove, ""),
+                value_allowlist("other.", "customer_id", &[], TagValueMismatchAction::Remove, ""),
+            ],
+        );
+        assert_eq!(filters.rule_count(), 2);
+
+        let mut metric = counter_metric("my.metric", &["customer_id:top-1", "env:x"]);
+        assert_eq!(
+            filter_metric_tags(&mut metric, &mut TagSetMutViewState::default(), &filters),
+            FilterMetricTagsOutcome::NoChange
+        );
+    }
+
+    #[test]
+    fn include_rule_and_value_rule_match_the_same_normalized_key() {
+        let filters = compile_all_filters(
+            &[key_entry("my.metric", FilterAction::Include, &["Customer ID"])],
+            &[value_allowlist(
+                "my.",
+                "customer_id",
+                &["top-1"],
+                TagValueMismatchAction::Replace,
+                "other",
+            )],
+        );
+        let mut metric = counter_metric("my.metric", &["CUSTOMER_ID:top-1", "service:web"]);
+        filter_metric_tags(&mut metric, &mut TagSetMutViewState::default(), &filters);
+        assert_eq!(tag_names(&metric), vec!["CUSTOMER_ID:top-1"]);
+
+        let mut metric = counter_metric("my.metric", &["Customer_Id:long-tail", "service:web"]);
+        filter_metric_tags(&mut metric, &mut TagSetMutViewState::default(), &filters);
+        assert_eq!(tag_names(&metric), vec!["customer_id:other"]);
+    }
+
+    #[test]
+    fn replacements_for_different_spellings_of_a_key_collapse_into_one_tag() {
+        let filters = compile_all_filters(
+            &[],
+            &[value_allowlist(
+                "my.",
+                "env",
+                &[],
+                TagValueMismatchAction::Replace,
+                "other",
+            )],
+        );
+        let mut metric = counter_metric("my.metric", &["Env:a", "ENV:b", "env:c"]);
+        assert_eq!(
+            filter_metric_tags(&mut metric, &mut TagSetMutViewState::default(), &filters),
+            FilterMetricTagsOutcome::Modified { removed_tags: 3 }
+        );
+        assert_eq!(tag_names(&metric), vec!["env:other"]);
     }
 
     #[test]
@@ -1037,9 +986,9 @@ mod tests {
         let context = Context::from_static_parts("my.dist", &["env:prod", "host:h1"]);
         let tag_set: TagSet = [Tag::from("service:web")].into_iter().collect();
         let new_context = context.with_tags(tag_set.into_shared());
-        assert_eq!(new_context.name().as_ref(), "my.dist");
+        assert_eq!(new_context.name(), "my.dist");
         assert!(new_context.origin_tags().is_empty());
-        let names: Vec<_> = new_context.tags().into_iter().map(|t| t.as_str().to_owned()).collect();
+        let names: Vec<_> = new_context.tags().into_iter().collect();
         assert_eq!(names, vec!["service:web"]);
     }
 
@@ -1402,34 +1351,23 @@ mod tests {
         // Nothing is dropped by the transform; order is preserved.
         assert_eq!(dispatched.len(), 4, "all four metrics should be dispatched");
 
-        let sorted_tags = |metric: &Metric| {
-            let mut names: Vec<String> = metric
-                .context()
-                .tags()
-                .into_iter()
-                .map(|t| t.as_str().to_owned())
-                .collect();
-            names.sort();
-            names
-        };
-
         // Distribution (sketch) -> filtered on the cache-miss path.
         assert!(dispatched[0].values().is_sketch());
-        assert_eq!(sorted_tags(&dispatched[0]), vec!["customer_id:other", "env:prod"]);
+        assert_eq!(tag_names(&dispatched[0]), vec!["customer_id:other", "env:prod"]);
         // Counter (count metric) -> filtered via the cache-hit branch (shares the distribution's context entry).
         assert!(matches!(dispatched[1].values(), MetricValues::Counter(_)));
-        assert_eq!(sorted_tags(&dispatched[1]), vec!["customer_id:other", "env:prod"]);
+        assert_eq!(tag_names(&dispatched[1]), vec!["customer_id:other", "env:prod"]);
         // Gauge -> NOT a sketch and NOT a counter, so the type guard skips it and it passes through untouched.
         assert!(!dispatched[2].values().is_sketch());
         assert!(!matches!(dispatched[2].values(), MetricValues::Counter(_)));
         assert_eq!(
-            sorted_tags(&dispatched[2]),
+            tag_names(&dispatched[2]),
             vec!["customer_id:long-tail", "env:prod", "host:h1"],
             "gauge metrics must not be filtered by the type guard"
         );
         // Repeated distribution -> filtered via the cache-hit branch, identical to the first distribution.
         assert!(dispatched[3].values().is_sketch());
-        assert_eq!(sorted_tags(&dispatched[3]), vec!["customer_id:other", "env:prod"]);
+        assert_eq!(tag_names(&dispatched[3]), vec!["customer_id:other", "env:prod"]);
     }
 
     mod pipeline_integration {
@@ -1612,34 +1550,19 @@ mod tests {
                 assert_eq!(snapshot[0].metric_type(), AggregateMetricType::Counter);
                 assert_eq!(snapshot[0].context().tags().len(), 3);
                 assert_eq!(
-                    snapshot[0]
-                        .context()
-                        .tags()
-                        .get_single_tag("customer_id")
-                        .and_then(|tag| tag.value()),
-                    Some("top-1")
+                    snapshot[0].context().tags().get_single_tag("customer_id"),
+                    Some("customer_id:top-1")
                 );
+                assert_eq!(snapshot[0].context().tags().get_single_tag("keep"), Some("keep:client"));
                 assert_eq!(
-                    snapshot[0]
-                        .context()
-                        .tags()
-                        .get_single_tag("keep")
-                        .and_then(|tag| tag.value()),
-                    Some("client")
-                );
-                assert_eq!(
-                    snapshot[0]
-                        .context()
-                        .tags()
-                        .get_single_tag("route")
-                        .and_then(|tag| tag.value()),
-                    Some("checkout")
+                    snapshot[0].context().tags().get_single_tag("route"),
+                    Some("route:checkout")
                 );
                 assert!(snapshot[0].context().tags().get_single_tag("remove").is_none());
                 assert!(snapshot.iter().all(|entry| entry.context() != &input_context));
                 assert!(snapshot
                     .iter()
-                    .all(|entry| !matches!(entry.context().name().as_ref(), "raw.blocked" | "tenant.raw.blocked")));
+                    .all(|entry| !matches!(entry.context().name(), "raw.blocked" | "tenant.raw.blocked")));
 
                 drop(events_tx);
                 drop(snapshot_handle);
@@ -1744,12 +1667,8 @@ mod tests {
                     .await
                     .expect("passthrough destination should receive the timestamped metric");
                 assert_eq!(
-                    passthrough_metric
-                        .context()
-                        .tags()
-                        .get_single_tag("remove")
-                        .and_then(|tag| tag.value()),
-                    Some("secret"),
+                    passthrough_metric.context().tags().get_single_tag("remove"),
+                    Some("remove:secret"),
                     "timestamped metrics must not be filtered by the tag filterlist"
                 );
 

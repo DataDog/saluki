@@ -2,7 +2,20 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::{ClassifierEntry, DefaultValue, PipelineAffinity, SupportLevel, CLASSIFIER_ENTRIES};
+use super::{ClassifierEntry, DefaultValue, Pipeline, PipelineAffinity, Severity, SupportLevel, CLASSIFIER_ENTRIES};
+
+/// Keys that the vendored schema doesn't declare.
+///
+/// The overlay rejects a key that the vendored schema lacks, so the generated entries can't hold these keys. Each
+/// entry here is written by hand.
+static UNDECLARED_ENTRIES: &[ClassifierEntry] = &[ClassifierEntry {
+    // ADP ignores this key and sends traces with `api_key`.
+    yaml_path: "apm_config.api_key",
+    support_level: SupportLevel::Incompatible(Severity::Medium),
+    pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
+    default: DefaultValue::Missing,
+    presence_matters: true,
+}];
 
 /// A key's support level, default-value comparison, and affected pipelines.
 pub struct Classification {
@@ -10,6 +23,12 @@ pub struct Classification {
     pub support_level: SupportLevel,
     /// Whether the value matches the schema default.
     pub is_default: bool,
+    /// Whether the core Agent's behavior depends on whether the key is set, not only on its value.
+    ///
+    /// This is true when the overlay marks the key with `presence_matters`, and for every key without
+    /// a schema default: such a key exists in the Agent's configuration only when something sets it,
+    /// so its presence alone can change what the Agent does.
+    pub presence_matters: bool,
     /// Which pipelines this key's incompatibility warning applies to.
     pub pipeline_affinity: PipelineAffinity,
 }
@@ -26,7 +45,7 @@ impl ConfigClassifier {
     pub fn new() -> Self {
         let mut lookup = HashMap::new();
 
-        for entry in CLASSIFIER_ENTRIES {
+        for entry in CLASSIFIER_ENTRIES.iter().chain(UNDECLARED_ENTRIES) {
             lookup.insert(entry.yaml_path, entry);
         }
 
@@ -44,6 +63,7 @@ impl ConfigClassifier {
         Some(Classification {
             support_level: entry.support_level,
             is_default: is_default_value(entry.default, value),
+            presence_matters: entry.presence_matters || entry.default == DefaultValue::Missing,
             pipeline_affinity: entry.pipeline_affinity,
         })
     }
@@ -93,12 +113,71 @@ mod tests {
     }
 
     #[test]
+    fn an_undeclared_key_is_classified_at_any_value() {
+        let c = classifier();
+        for value in [
+            Value::String("another-key".into()),
+            Value::String(String::new()),
+            Value::Null,
+        ] {
+            let classification = c
+                .classify("apm_config.api_key", &value)
+                .expect("apm_config.api_key is classified");
+            assert_eq!(
+                classification.support_level,
+                SupportLevel::Incompatible(Severity::Medium)
+            );
+            assert!(classification.presence_matters, "value: {value:?}");
+            assert_eq!(
+                classification.pipeline_affinity,
+                PipelineAffinity::Pipelines(&[Pipeline::Traces])
+            );
+        }
+    }
+
+    #[test]
     fn full_support_keys_not_in_classifier() {
         // Full-support keys are not actionable at the call site; the classifier omits them.
         // The call site treats None identically to Full (silently continues).
         let c = classifier();
         assert!(c.classify("dogstatsd_port", &Value::Number(9999.into())).is_none());
         assert!(c.classify("log_payloads", &Value::Bool(true)).is_none());
+    }
+
+    #[test]
+    fn presence_matters_for_overlay_marked_keys_and_keys_without_a_schema_default() {
+        let c = classifier();
+        // The overlay marks `logs_config.compression_kind`: the Agent falls back to gzip for
+        // additional endpoints only when the key is not set.
+        let marked = c
+            .classify("logs_config.compression_kind", &Value::String("zstd".into()))
+            .unwrap();
+        assert!(marked.is_default);
+        assert!(marked.presence_matters);
+
+        // An OTLP receiver TLS key has no schema default; any value creates the `tls` section.
+        let no_default = c
+            .classify(
+                "otlp_config.receiver.protocols.http.tls.cert_pem",
+                &Value::String("".into()),
+            )
+            .unwrap();
+        assert!(no_default.presence_matters);
+
+        let unmarked = c.classify("heroku_dyno", &Value::Bool(false)).unwrap();
+        assert!(!unmarked.presence_matters);
+    }
+
+    #[test]
+    fn dogstatsd_metrics_stats_enable_is_not_classified() {
+        // ADP writes the debug log and serves statistics either way, so neither value is a finding.
+        let c = classifier();
+        assert!(c
+            .classify("dogstatsd_metrics_stats_enable", &Value::Bool(true))
+            .is_none());
+        assert!(c
+            .classify("dogstatsd_metrics_stats_enable", &Value::Bool(false))
+            .is_none());
     }
 
     #[test]

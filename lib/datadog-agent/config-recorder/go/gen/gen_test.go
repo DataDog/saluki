@@ -219,7 +219,7 @@ func TestGroupsAndNames(t *testing.T) {
 		"breadth-yaml-apm-config", "breadth-yaml-top-e", "breadth-yaml-top-f",
 		"breadth-yaml-top-n", "breadth-yaml-top-p", "breadth-yaml-top-q", "breadth-yaml-top-r", "breadth-yaml-top-s",
 		"breadth-yaml-top-t", "breadth-yaml-top-w",
-		"excluded-env-top-o", "excluded-yaml-top-o",
+		"excluded-env", "excluded-yaml",
 		"unknown-env-top-c",
 		"unknown-yaml-apm-config", "unknown-yaml-top-c",
 		"unsupported-env-top-g", "unsupported-yaml-top-g",
@@ -244,6 +244,25 @@ func TestGroupsAndNames(t *testing.T) {
 	if !reflect.DeepEqual(y.Updates, []record.Update{{Op: "set", Key: "apm_config.a", Value: 2, Source: "agent-runtime"}, {Op: "set", Key: "apm_config.b", Value: 2, Source: "agent-runtime"},
 		{Op: "set", Key: "apm_config.c", Value: 2, Source: "agent-runtime"}}) {
 		t.Errorf("updates: %v", y.Updates)
+	}
+	// Each modeled key has one breadth observation per source, except the key without an env binding.
+	for source, want := range map[string]int{"env": 11, "yaml": 12} {
+		seen := map[string]int{}
+		for _, c := range r.Cases {
+			if strings.HasPrefix(c.Name, "breadth-"+source+"-") {
+				for _, k := range c.Keys {
+					seen[k.Key]++
+				}
+			}
+		}
+		if len(seen) != want {
+			t.Errorf("breadth %s keys: %v", source, seen)
+		}
+		for k, n := range seen {
+			if n != 1 {
+				t.Errorf("breadth %s: key %s in %d cases", source, k, n)
+			}
+		}
 	}
 	if len(cases["unsupported-yaml-top-g"].Updates) != 0 {
 		t.Error("unsupported cases have no set updates")
@@ -299,7 +318,8 @@ func TestExcludedPerType(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := byName(r)
-	if cases["excluded-yaml-top-g"] == nil || cases["excluded-yaml-top-f"] == nil || cases["excluded-yaml-top-p"] != nil {
+	c := cases["excluded-yaml"]
+	if c == nil || len(c.Keys) != 2 || c.Keys[0].Key != "flag" || c.Keys[1].Key != "gone" || cases["excluded-env"] == nil {
 		t.Fatalf("excluded keys: %v", r.Cases)
 	}
 }
@@ -317,14 +337,14 @@ func TestSameRawPrefixStillBatches(t *testing.T) {
 	}
 
 	var keys []string
-	for i := 0; i < 45; i++ {
-		keys = append(keys, fmt.Sprintf("big.leaf%02d", i))
+	for i := 0; i < splitThreshold+5; i++ {
+		keys = append(keys, fmt.Sprintf("big.leaf%03d", i))
 	}
 	names, batches, err = batch(keys)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(names, []string{"big"}) || len(batches[0]) != 45 {
+	if !reflect.DeepEqual(names, []string{"big"}) || len(batches[0]) != splitThreshold+5 {
 		t.Fatalf("names=%v sizes=%v", names, len(batches[0]))
 	}
 }
@@ -389,15 +409,15 @@ func TestTopLevelLeavesBatchIndependently(t *testing.T) {
 	}
 }
 
-// TestLargeSectionSplitsBySubSection checks that a section of more than 40 keys splits once by its
+// TestLargeSectionSplitsBySubSection checks that a section of more than splitThreshold keys splits once by its
 // second path component, keeping direct leaves in `<section>`, and that `top-<c>` never splits.
 func TestLargeSectionSplitsBySubSection(t *testing.T) {
 	var keys []string
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 45; i++ {
 		keys = append(keys, fmt.Sprintf("big.leaf%02d", i), fmt.Sprintf("big.sub_a.k%02d", i))
 	}
 	keys = append(keys, "big.sub_b.x.y")
-	for i := 0; i < 45; i++ {
+	for i := 0; i < splitThreshold+5; i++ {
 		keys = append(keys, fmt.Sprintf("t%02d", i))
 	}
 	keys = append(keys, "small.a.b")
@@ -408,7 +428,7 @@ func TestLargeSectionSplitsBySubSection(t *testing.T) {
 	if !reflect.DeepEqual(names, []string{"big", "big-sub-a", "big-sub-b", "small", "top-t"}) {
 		t.Fatalf("names: %v", names)
 	}
-	if len(batches[0]) != 20 || len(batches[1]) != 20 || len(batches[2]) != 1 || len(batches[4]) != 45 {
+	if len(batches[0]) != 45 || len(batches[1]) != 45 || len(batches[2]) != 1 || len(batches[4]) != splitThreshold+5 {
 		t.Fatalf("batch sizes: %d %d %d %d", len(batches[0]), len(batches[1]), len(batches[2]), len(batches[4]))
 	}
 }

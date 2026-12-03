@@ -19,7 +19,9 @@ check-release-agent-version:
 # We deliberately take a union of all relevant jobs for a given platform -- different architectures, FIPS vs non-FIPS, etc --
 # as we don't want to allow partially publishing release artifacts for a given platform: it should be all or nothing.
 #
-# `check-release-agent-version` only exists in tag pipelines, hence `optional`.
+# `check-release-agent-version` only exists in tag pipelines, hence `optional`. Jobs that extend
+# `.macos-skip-on-development-push` don't exist in development push pipelines, so they are `optional`
+# too. Tag pipelines always run them, so a tag still gates on them.
 .release-gating-linux:
   needs:
     - job: check-release-agent-version
@@ -30,6 +32,7 @@ check-release-agent-version:
     - unit-tests-miri-linux-amd64
     - unit-tests-linux-arm64
     - unit-tests-miri-linux-arm64
+    - unit-tests-fips-linux-amd64
     - check-deny
     - check-licenses
     - test-integration
@@ -44,12 +47,15 @@ check-release-agent-version:
     - job: build-release-tarball-darwin-arm64
       artifacts: true
     - unit-tests-macos-amd64
-    - unit-tests-miri-macos-amd64
+    - job: unit-tests-miri-macos-amd64
+      optional: true
     - unit-tests-macos-arm64
-    - unit-tests-miri-macos-arm64
+    - job: unit-tests-miri-macos-arm64
+      optional: true
     - check-deny
     - check-licenses
-    - test-integration-macos-amd64
+    - job: test-integration-macos-amd64
+      optional: true
     - test-integration-macos-arm64
     - run-correctness-tests
 
@@ -115,11 +121,10 @@ check-release-agent-version:
       allow_failure: true
       variables:
         TARGET_BUCKET_PATH: "s3://binaries-ddbuild-io-prod/saluki/dev/"
-  image: ${DOCKER_BUILD_IMAGE}
+  image: ${SALUKI_GENERAL_CI_IMAGE}
   variables:
     TARBALL_NAME: "agent-data-plane-${SOURCE_IMAGE_VERSION}-${TARGET_OS}-${TARGET_ARCH}.tar.gz"
   script:
-    - apt-get update && DEBIAN_FRONTEND=noninteractive apt install -yy --no-install-recommends awscli >/dev/null
     - mkdir /tmp/image && mkdir /tmp/tarball
     - crane export ${SOURCE_IMAGE} - --platform ${TARGET_OS}/${TARGET_ARCH} | tar -C /tmp/image -xf -
     - mkdir -p /tmp/tarball/opt/datadog /tmp/tarball/opt/datadog-agent/embedded/bin
@@ -187,11 +192,10 @@ push-release-tarball-linux-arm64-fips:
       allow_failure: true
       variables:
         TARGET_BUCKET_PATH: "s3://binaries-ddbuild-io-prod/saluki/dev/"
-  image: ${DOCKER_BUILD_IMAGE}
+  image: ${SALUKI_GENERAL_CI_IMAGE}
   variables:
     TARBALL_NAME: "agent-data-plane-${ADP_IMAGE_VERSION}-darwin-${TARGET_ARCH}.tar.gz"
   script:
-    - apt-get update && DEBIAN_FRONTEND=noninteractive apt install -yy --no-install-recommends awscli >/dev/null
     - sha256sum ${TARBALL_NAME}
     - aws s3 cp ${TARBALL_NAME} ${TARGET_BUCKET_PATH}
 
@@ -218,13 +222,12 @@ push-release-tarball-darwin-arm64:
       allow_failure: true
       variables:
         TARGET_BUCKET_PATH: "s3://binaries-ddbuild-io-prod/saluki/dev/"
-  image: ${DOCKER_BUILD_IMAGE}
+  image: ${SALUKI_GENERAL_CI_IMAGE}
   variables:
     TARGET_ARCH: "amd64"
     FIPS_SUFFIX: ""
     ZIP_NAME: "agent-data-plane-${ADP_IMAGE_VERSION}-windows-${TARGET_ARCH}${FIPS_SUFFIX}.zip"
   script:
-    - apt-get update && DEBIAN_FRONTEND=noninteractive apt install -yy --no-install-recommends awscli >/dev/null
     - sha256sum ${ZIP_NAME}
     - aws s3 cp ${ZIP_NAME} ${TARGET_BUCKET_PATH}
 

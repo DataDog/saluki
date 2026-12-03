@@ -80,6 +80,7 @@ autodiscovery
 config(s?)
 remapper(s?)
 remapping(s?)
+respelling(s?)
 proxying
 subcomponent(s?)
 accessor(s?)
@@ -87,7 +88,6 @@ subcommand(s?)
 onboard(ing|ed)
 freelist
 interner
-dereferences
 prepended
 middleware
 weighter(s?)
@@ -110,7 +110,7 @@ superset
 subset
 readiness
 liveness
-backtrace
+backtrace(s?)
 cardinalit(y|ies)
 containerd
 runtime(s?)
@@ -126,7 +126,7 @@ quantile(s?)
 partitioner
 hardcoded
 obfuscator
-dereference(d?)
+[Dd]ereferenc(e|ed|es|ing)
 serverless
 blackhole
 rehydrate(d?)
@@ -187,6 +187,7 @@ quantize(s?)
 reachability
 retriable
 routable
+sharded
 snapshotted
 snapshotting
 stringified
@@ -313,3 +314,8 @@ unprefixed
 [Nn]ightl(y|ies)
 RC(s?)
 DMG(s?)
+CMake
+[Kk]ubelet('s)?
+toolchain(s?)
+dotenv
+glibc

@@ -1,6 +1,7 @@
 description: >-
-  ADP's OTLP receiver and the Agent's each receive OTLP sums whose temporality makes them rates over gRPC, and their
-  intakes must hold the same metrics.
+  ADP's OTLP receiver and the Agent's each receive OTLP sums and gauges with the `datadog.metric.as_type` attribute over
+  gRPC, and their intakes must hold the same metrics. The attribute turns a delta sum into a rate. It changes no other
+  metric, whatever its value, and a receiver reads it on a data point only.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -11,7 +12,7 @@ participants:
     env:
       DD_API_KEY: correctness-test
       DD_DATA_PLANE_ENABLED: "true"
-      DD_DATA_PLANE_STANDALONE_MODE: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
       DD_AGGREGATE_CONTEXT_LIMIT: "500000"
@@ -39,4 +40,50 @@ procedure:
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
+  - parallel:
+      - step: compare
+        telemetry: metrics
+        comparison: intake-adp
+        baseline: intake-agent
+        # The fixture has one sum that is a rate, and 9 probes: 1 + 9 = 10 series. A receiver does not divide the value
+        # of a rate by an interval, so each series holds the 5 of its point.
+        metrics:
+          min_series: 10
+          series:
+            - {name: otlp.rate.sum, metric_type: rate, value: 5}
+            # The value of the attribute is not case-sensitive.
+            - {name: otlpprobe.astype.rate_mixed_case, metric_type: rate, value: 5}
+            # The values `count` and `gauge` ask for no change, so a delta sum stays a count. An unknown value, or a
+            # value that is not a string, changes nothing.
+            - {name: otlpprobe.astype.count, metric_type: count, value: 5}
+            - {name: otlpprobe.astype.gauge, metric_type: count, value: 5}
+            - {name: otlpprobe.astype.unknown, metric_type: count, value: 5}
+            - {name: otlpprobe.astype.non_string, metric_type: count, value: 5}
+            # The value `rate` applies only to a delta sum. A gauge, a cumulative sum and a non-monotonic sum keep their
+            # types. The cumulative sum counts the difference of its two points.
+            - {name: otlpprobe.astype.on_gauge, metric_type: gauge, value: 5}
+            - {name: otlpprobe.astype.on_cumulative, metric_type: count, value: 5}
+            - {name: otlpprobe.astype.on_nonmono, metric_type: gauge, value: 5}
+            # The attribute of a resource asks for nothing.
+            - {name: otlpprobe.astype.resource_level, metric_type: count, value: 5}
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlp.rate.sum"}
+        sender: adp
+        timeout: 1m
+      # Each side sends the probes itself. The steps have no count, because a receiver can split or merge the points of
+      # a series into requests as it likes.
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.astype."}
+        sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.astype."}
+        sender: agent
+        timeout: 1m

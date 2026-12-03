@@ -1,27 +1,20 @@
 use std::sync::Arc;
 
+use opentelemetry_semantic_conventions::resource::{
+    AWS_ECS_TASK_ARN, CONTAINER_ID, K8S_CONTAINER_NAME, K8S_DEPLOYMENT_NAME, K8S_NAMESPACE_NAME, K8S_NODE_NAME,
+    K8S_POD_UID, OCI_MANIFEST_DIGEST, PROCESS_PID,
+};
 use otlp_protos::opentelemetry::proto::common::v1::{self as otlp_common, any_value::Value};
 use saluki_common::collections::FastHashSet;
 use saluki_core::data_model::{
-    origin::{OriginTagCardinality, OriginTagsResolver, RawOrigin},
+    origin::{OriginTagCardinality, RawOrigin},
     tags::{SharedTagSet, TagSet},
 };
 use saluki_env::{workload::EntityId, WorkloadProvider};
 use stringtheory::MetaString;
 use tracing::trace;
 
-const CONTAINER_ID: &str = "container.id";
-const OCI_MANIFEST_DIGEST: &str = "oci.manifest.digest";
-const ECS_TASK_ARN: &str = "aws.ecs.task.arn";
-const K8S_CONTAINER_NAME: &str = "k8s.container.name";
-const K8S_DEPLOYMENT_NAME: &str = "k8s.deployment.name";
-const K8S_NAMESPACE_NAME: &str = "k8s.namespace.name";
-const K8S_NODE_NAME: &str = "k8s.node.name";
-const K8S_POD_UID: &str = "k8s.pod.uid";
-const PROCESS_PID: &str = "process.pid";
-const CGROUP_INODE: &str = "datadog.container.cgroup_inode";
-const INIT_CONTAINER: &str = "datadog.container.is_init";
-const DATADOG_CONTAINER_ID: &str = "datadog.container_id";
+use super::util::{KEY_DATADOG_CONTAINER_CGROUP_INODE, KEY_DATADOG_CONTAINER_ID};
 
 /// Recognized OTLP resource attributes used for entity tag resolution.
 #[derive(Default)]
@@ -37,7 +30,6 @@ struct OtlpResourceAttributes<'a> {
     k8s_pod_uid: Option<&'a str>,
     process_pid: Option<i64>,
     cgroup_inode: Option<i64>,
-    init_container: Option<bool>,
 }
 
 impl<'a> OtlpResourceAttributes<'a> {
@@ -51,17 +43,16 @@ impl<'a> OtlpResourceAttributes<'a> {
 
             match (attribute.key.as_str(), value) {
                 (CONTAINER_ID, Value::StringValue(value)) => extracted.container_id = Some(value),
-                (DATADOG_CONTAINER_ID, Value::StringValue(value)) => extracted.datadog_container_id = Some(value),
+                (KEY_DATADOG_CONTAINER_ID, Value::StringValue(value)) => extracted.datadog_container_id = Some(value),
                 (OCI_MANIFEST_DIGEST, Value::StringValue(value)) => extracted.oci_manifest_digest = Some(value),
-                (ECS_TASK_ARN, Value::StringValue(value)) => extracted.ecs_task_arn = Some(value),
+                (AWS_ECS_TASK_ARN, Value::StringValue(value)) => extracted.ecs_task_arn = Some(value),
                 (K8S_CONTAINER_NAME, Value::StringValue(value)) => extracted.k8s_container_name = Some(value),
                 (K8S_DEPLOYMENT_NAME, Value::StringValue(value)) => extracted.k8s_deployment_name = Some(value),
                 (K8S_NAMESPACE_NAME, Value::StringValue(value)) => extracted.k8s_namespace_name = Some(value),
                 (K8S_NODE_NAME, Value::StringValue(value)) => extracted.k8s_node_name = Some(value),
                 (K8S_POD_UID, Value::StringValue(value)) => extracted.k8s_pod_uid = Some(value),
                 (PROCESS_PID, Value::IntValue(value)) => extracted.process_pid = Some(*value),
-                (CGROUP_INODE, Value::IntValue(value)) => extracted.cgroup_inode = Some(*value),
-                (INIT_CONTAINER, Value::BoolValue(value)) => extracted.init_container = Some(*value),
+                (KEY_DATADOG_CONTAINER_CGROUP_INODE, Value::IntValue(value)) => extracted.cgroup_inode = Some(*value),
                 _ => {}
             }
         }
@@ -95,19 +86,25 @@ impl OtlpOriginTagResolver {
         }
 
         let attributes = OtlpResourceAttributes::from_attributes(attributes);
+        let container_entity = self.container_entity_from_attributes(&attributes, tag_cardinality);
+        let entity_ids = container_entity
+            .into_iter()
+            .chain(entity_ids_from_attributes(&attributes));
+        self.resolve_ordered_tags(entity_ids, tag_cardinality).into_shared()
+    }
+
+    /// Resolves the tags of `entity_ids` in order, and then the global tags.
+    ///
+    /// Only the first tag with a key counts. A tag without a `:`, or with an empty key or value, doesn't count.
+    pub fn resolve_ordered_tags(
+        &self, entity_ids: impl IntoIterator<Item = EntityId>, tag_cardinality: OriginTagCardinality,
+    ) -> TagSet {
         let mut tags = TagSet::default();
         let mut written_keys = FastHashSet::default();
-
-        if let Some(container_entity) = self.container_entity_from_attributes(&attributes, tag_cardinality) {
-            self.collect_tags_for_entity(container_entity, tag_cardinality, &mut written_keys, &mut tags);
-        }
-
-        for entity_id in entity_ids_from_attributes(&attributes) {
+        for entity_id in entity_ids.into_iter().chain([EntityId::Global]) {
             self.collect_tags_for_entity(entity_id, tag_cardinality, &mut written_keys, &mut tags);
         }
-
-        self.collect_tags_for_entity(EntityId::Global, tag_cardinality, &mut written_keys, &mut tags);
-        tags.into_shared()
+        tags
     }
 
     fn container_entity_from_attributes(
@@ -116,7 +113,19 @@ impl OtlpOriginTagResolver {
         if let Some(container_id) = attributes.container_id.filter(|value| !value.is_empty()) {
             return Some(EntityId::Container(container_id.into()));
         }
+        self.container_entity_from_origin(attributes, tag_cardinality)
+    }
 
+    /// Gets the container ID of a raw origin from the workload provider.
+    pub fn container_id_for_origin(&self, origin: &RawOrigin<'_>) -> Option<MetaString> {
+        self.workload_provider.get_container_id_for_origin(origin)
+    }
+
+    // TODO(#3637, #3638): traces and metrics still find the container here, only when it has tags, and never write
+    // `container.id`. Logs detect it with `inject_container_id`, as the Agent does for every signal.
+    fn container_entity_from_origin(
+        &self, attributes: &OtlpResourceAttributes<'_>, tag_cardinality: OriginTagCardinality,
+    ) -> Option<EntityId> {
         let mut fallback_entities = Vec::with_capacity(3);
         if let Some(process_id) = attributes
             .process_pid
@@ -146,8 +155,7 @@ impl OtlpOriginTagResolver {
     fn container_entity_from_external_data(&self, attributes: &OtlpResourceAttributes<'_>) -> Option<EntityId> {
         let pod_uid = attributes.k8s_pod_uid?;
         let container_name = attributes.k8s_container_name?;
-        let init_container = attributes.init_container.unwrap_or(false);
-        let external_data = format!("pu-{pod_uid},cn-{container_name},it-{init_container}");
+        let external_data = format!("pu-{pod_uid},cn-{container_name}");
 
         let mut origin = RawOrigin::default();
         origin.set_external_data(external_data.as_str());
@@ -178,48 +186,9 @@ impl OtlpOriginTagResolver {
             if key.is_empty() || value.is_empty() || !written_keys.insert(key.to_owned()) {
                 continue;
             }
-            tags.insert_tag(tag.clone());
-        }
-    }
-
-    fn collect_origin_tags(&self, resolved_origin: &saluki_env::workload::origin::ResolvedOrigin) -> SharedTagSet {
-        let mut collected_tags = SharedTagSet::default();
-        let tag_cardinality = resolved_origin.cardinality().unwrap_or(OriginTagCardinality::Low);
-
-        // Logs retain their existing origin-only behavior. Metrics use `resolve_resource_tags` above to include the
-        // full OTLP entity list and global tags.
-        let entity_ids = [
-            resolved_origin.local_data(),
-            resolved_origin.pod_uid(),
-            resolved_origin.process_id(),
-        ];
-
-        for entity_id in entity_ids.iter().flatten() {
-            if let Some(tags) = self.workload_provider.get_tags_for_entity(entity_id, tag_cardinality) {
-                if !tags.is_empty() {
-                    collected_tags.extend_from_shared(&tags);
-                    return collected_tags;
-                }
-            } else {
-                trace!(
-                    ?entity_id,
-                    cardinality = tag_cardinality.as_str(),
-                    "No tags found for entity."
-                );
-            }
-        }
-        collected_tags
-    }
-}
-
-impl OriginTagsResolver for OtlpOriginTagResolver {
-    fn resolve_origin_tags(&self, origin: RawOrigin<'_>) -> SharedTagSet {
-        match self.workload_provider.get_resolved_origin(origin.clone()) {
-            Some(resolved_origin) => self.collect_origin_tags(&resolved_origin),
-            None => {
-                trace!(?origin, "No resolved origin found for raw origin.");
-                SharedTagSet::default()
-            }
+            // Each key appears once, so the tags are unique, and `extend` doesn't need to look for duplicates as
+            // `insert_tag` does.
+            tags.extend([tag.clone()]);
         }
     }
 }
@@ -294,7 +263,7 @@ mod tests {
                 saluki_env::workload::origin::ResolvedOrigin::from_parts(
                     origin.cardinality(),
                     origin.process_id().map(EntityId::ContainerPid),
-                    origin.local_data().and_then(EntityId::from_local_data),
+                    saluki_env::workload::origin::LocalData::from_raw(origin.local_data()),
                     origin.pod_uid().and_then(EntityId::from_pod_uid),
                     Some(saluki_env::workload::origin::ResolvedExternalData::new(
                         EntityId::PodUid("pod-1".into()),
@@ -310,12 +279,12 @@ mod tests {
         // The alias wins over the semantic convention regardless of attribute order.
         for resource in [
             vec![
-                attribute(DATADOG_CONTAINER_ID, Value::StringValue("alias-id".into())),
+                attribute(KEY_DATADOG_CONTAINER_ID, Value::StringValue("alias-id".into())),
                 attribute(CONTAINER_ID, Value::StringValue("semconv-id".into())),
             ],
             vec![
                 attribute(CONTAINER_ID, Value::StringValue("semconv-id".into())),
-                attribute(DATADOG_CONTAINER_ID, Value::StringValue("alias-id".into())),
+                attribute(KEY_DATADOG_CONTAINER_ID, Value::StringValue("alias-id".into())),
             ],
         ] {
             let mut provider = TestWorkloadProvider::new();
@@ -335,12 +304,12 @@ mod tests {
     fn an_empty_datadog_container_id_alias_does_not_shadow_the_semantic_convention() {
         for resource in [
             vec![
-                attribute(DATADOG_CONTAINER_ID, Value::StringValue(String::new())),
+                attribute(KEY_DATADOG_CONTAINER_ID, Value::StringValue(String::new())),
                 attribute(CONTAINER_ID, Value::StringValue("semconv-id".into())),
             ],
             vec![
                 attribute(CONTAINER_ID, Value::StringValue("semconv-id".into())),
-                attribute(DATADOG_CONTAINER_ID, Value::StringValue(String::new())),
+                attribute(KEY_DATADOG_CONTAINER_ID, Value::StringValue(String::new())),
             ],
         ] {
             let mut provider = TestWorkloadProvider::new();
@@ -384,7 +353,7 @@ mod tests {
         let resource = vec![
             attribute(CONTAINER_ID, Value::StringValue("container-id".into())),
             attribute(OCI_MANIFEST_DIGEST, Value::StringValue("image@sha256:digest".into())),
-            attribute(ECS_TASK_ARN, Value::StringValue("task-arn".into())),
+            attribute(AWS_ECS_TASK_ARN, Value::StringValue("task-arn".into())),
             attribute(K8S_DEPLOYMENT_NAME, Value::StringValue("api".into())),
             attribute(K8S_NAMESPACE_NAME, Value::StringValue("default".into())),
             attribute(K8S_NODE_NAME, Value::StringValue("node-1".into())),
@@ -431,7 +400,7 @@ mod tests {
             &["service:container", "container:present"],
         );
         let resolver = OtlpOriginTagResolver::new(Arc::new(provider));
-        let resource = vec![attribute(CGROUP_INODE, Value::IntValue(123))];
+        let resource = vec![attribute(KEY_DATADOG_CONTAINER_CGROUP_INODE, Value::IntValue(123))];
 
         assert_eq!(
             tags(resolver.resolve_resource_tags(&resource, OriginTagCardinality::Low)),

@@ -1,6 +1,6 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive OTLP metrics with instrumentation scope metadata over gRPC, and their
-  intakes must hold the same metrics.
+  intakes must hold the same metrics. The scopes cover an empty scope, no scope, and two scopes in one resource.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -11,7 +11,7 @@ participants:
     env:
       DD_API_KEY: correctness-test
       DD_DATA_PLANE_ENABLED: "true"
-      DD_DATA_PLANE_STANDALONE_MODE: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
       DD_AGGREGATE_CONTEXT_LIMIT: "500000"
@@ -34,9 +34,73 @@ participants:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
 procedure:
+  # The case sets this key to `true` for both sides, so that both turn the scope name, the version and the attributes
+  # into tags. The step shows that ADP read the key.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.instrumentation_scope_metadata_as_tags
+    value: true
+    timeout: 60s
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
+  - parallel:
+      - step: compare
+        telemetry: metrics
+        comparison: intake-adp
+        baseline: intake-agent
+        # One series for each of the 5 gauges of the fixture. Each series has the tags of its own scope and no tag of
+        # another scope, although two scopes are in one resource. A tag cannot end with a colon, so an empty value, and a
+        # scope that is not there, are `n/a`.
+        metrics:
+          min_series: 5
+          series:
+            - name: otlp.scope.metric
+              tags_match: exact
+              tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:my-instrument",
+                     "instrumentation_scope_version:1.0.0", "scope.attr:scope-value"]
+            - name: otlpprobe.mlabel.scope.empty
+              tags_match: exact
+              tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:n/a",
+                     "instrumentation_scope_version:n/a", "scope.attr:n/a"]
+            - name: otlpprobe.mlabel.scope.absent
+              tags_match: exact
+              tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:n/a",
+                     "instrumentation_scope_version:n/a"]
+            - name: otlpprobe.mlabel.scope.first
+              tags_match: exact
+              tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:scope-one",
+                     "instrumentation_scope_version:1", "scope.first.attr:one"]
+            - name: otlpprobe.mlabel.scope.second
+              tags_match: exact
+              tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:scope-two",
+                     "instrumentation_scope_version:2", "scope.second.attr:two"]
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlp.scope.metric"}
+        sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlp.scope.metric"}
+        sender: agent
+        timeout: 1m
+      # Each side sends the probes itself.
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mlabel.scope."}
+        sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mlabel.scope."}
+        sender: agent
+        timeout: 1m

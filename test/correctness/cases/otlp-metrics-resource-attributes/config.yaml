@@ -1,6 +1,7 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive OTLP metrics whose resource attributes become tags over gRPC, and
-  their intakes must hold the same metrics.
+  their intakes must hold the same metrics. Each family of resource attributes has a gauge of its own, and so has each
+  known difference in the format of a tag value.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -35,9 +36,305 @@ participants:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
 procedure:
+  # The case sets this key to `true` for both sides, so that a resource attribute is also a tag under its own key. The
+  # step shows that ADP read the key.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.resource_attributes_as_tags
+    value: true
+    timeout: 60s
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
+  - parallel:
+      - step: compare
+        telemetry: metrics
+        comparison: intake-adp
+        baseline: intake-agent
+        # The fixture has 11 probes on which both sides agree and 6 on which they differ in the tags or the type. A
+        # 7th probe, `dd.internal.stats.payload`, has a series for ADP only. Each criterion lists every tag of its
+        # series, so a tag that a side adds or leaves out fails the case. A series holds both sides to the same tags,
+        # so each known difference has steps of its own below.
+        metrics:
+          min_series: 17
+          series:
+            - name: otlpprobe.mlabel.map.core
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags: ["service:otlp-test", "version:1.2.3", "service.namespace:shop",
+                     "service.instance.id:instance-42", "env:production", "env:legacy", "service.name:otlp-test",
+                     "service.version:1.2.3", "deployment.environment.name:production",
+                     "deployment.environment:legacy", "host:correctness-testing", "instrumentation_scope:n/a",
+                     "instrumentation_scope_version:n/a"]
+            - name: otlpprobe.mlabel.map.k8s_labels
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags: ["env:prod", "service:checkout", "version:2.0.0", "kube_app_name:web", "kube_app_instance:web-1",
+                     "kube_app_version:3.1", "kube_app_component:frontend", "kube_app_part_of:shop",
+                     "kube_app_managed_by:helm", "tags.datadoghq.com/env:prod", "tags.datadoghq.com/service:checkout",
+                     "tags.datadoghq.com/version:2.0.0", "app.kubernetes.io/name:web",
+                     "app.kubernetes.io/instance:web-1", "app.kubernetes.io/version:3.1",
+                     "app.kubernetes.io/component:frontend", "app.kubernetes.io/part-of:shop",
+                     "app.kubernetes.io/managed-by:helm", "host:correctness-testing", "instrumentation_scope:n/a",
+                     "instrumentation_scope_version:n/a"]
+            - name: otlpprobe.mlabel.map.dd_named
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags: ["kube_namespace:shop-ns", "git.commit.sha:0123abc", "cluster_name:prod-cluster",
+                     "host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+            - name: otlpprobe.mlabel.map.container
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags: ["container_id:0123456789abcdef", "container_name:web", "image_name:nginx", "runtime:containerd",
+                     "kube_namespace:shop-ns", "pod_name:web-0", "kube_deployment:web", "region:us-east-1",
+                     "zone:us-east-1a", "task_family:web-family", "task_version:7", "container.id:0123456789abcdef",
+                     "container.name:web", "container.image.name:nginx", "container.runtime:containerd",
+                     "k8s.namespace.name:shop-ns", "k8s.pod.name:web-0", "k8s.deployment.name:web",
+                     "cloud.region:us-east-1", "cloud.availability_zone:us-east-1a", "aws.ecs.task.family:web-family",
+                     "aws.ecs.task.revision:7", "host:correctness-testing", "instrumentation_scope:n/a",
+                     "instrumentation_scope_version:n/a"]
+            - name: otlpprobe.mlabel.map.custom_container
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags: ["team:platform", "container_id:real-id", "datadog.container.tag.team:platform",
+                     "datadog.container.tag.container_id:custom-id", "container.id:real-id",
+                     "host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+            - name: otlpprobe.mlabel.map.process
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags: ["process.executable.name:otelcol", "process.executable.path:/usr/bin/otelcol",
+                     "process.pid:4242424", "process.owner:root", "host:correctness-testing",
+                     "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+            - name: otlpprobe.mlabel.map.os
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags: ["os.type:linux", "host:correctness-testing", "instrumentation_scope:n/a",
+                     "instrumentation_scope_version:n/a"]
+            - name: otlpprobe.mlabel.map.dp_vs_resource
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags: ["env:dp", "env:res", "deployment.environment:res", "host:correctness-testing",
+                     "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+            - name: otlpprobe.mlabel.map.shadow
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags: ["shadow.key:resource", "host:correctness-testing", "instrumentation_scope:n/a",
+                     "instrumentation_scope_version:n/a"]
+            - name: otlpprobe.mlabel.map.unmapped
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags: ["custom.resource.attribute:present", "host:correctness-testing", "instrumentation_scope:n/a",
+                     "instrumentation_scope_version:n/a"]
+            - name: otlpprobe.mlabel.map.dp_types
+              metric_type: gauge
+              value: 1
+              tags_match: exact
+              tags: ["code:200", "ok:true", "ratio:0.5", "status:n/a", "host:correctness-testing",
+                     "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+          known_differences:
+          - gap: gap/otlp-double-attribute-format
+            issue: 3575
+            names: [otlpprobe.mlabel.gap.fmt_double]
+            difference: {missing: {baseline: 1}}
+            reason: >-
+              The Agent writes every attribute value as a tag value, in the format of `pcommon`. ADP writes a double
+              with the digits of the number, as in `0.0000001` where the Agent writes `1e-7`.
+          - gap: gap/otlp-double-attribute-format
+            issue: 3575
+            names: [otlpprobe.mlabel.gap.fmt_double]
+            difference: {extra: {comparison: 1}}
+            reason: >-
+              The Agent writes every attribute value as a tag value, in the format of `pcommon`. ADP writes a double
+              with the digits of the number, as in `0.0000001` where the Agent writes `1e-7`.
+          - gap: gap/otlp-composite-attribute-tags
+            issue: 3576
+            names: [otlpprobe.mlabel.gap.fmt_composite, otlpprobe.mlabel.gap.fmt_unset,
+                    otlpprobe.mlabel.gap.scope_nonstring, otlpprobe.mlabel.gap.res_composite]
+            difference: {missing: {baseline: 1}}
+            reason: >-
+              The Agent writes an array, a map, bytes, an unset value and a scope attribute that is not a string as
+              tags. ADP adds no tag for them.
+          - gap: gap/otlp-composite-attribute-tags
+            issue: 3576
+            names: [otlpprobe.mlabel.gap.fmt_composite, otlpprobe.mlabel.gap.fmt_unset,
+                    otlpprobe.mlabel.gap.scope_nonstring, otlpprobe.mlabel.gap.res_composite]
+            difference: {extra: {comparison: 1}}
+            reason: >-
+              The Agent writes an array, a map, bytes, an unset value and a scope attribute that is not a string as
+              tags. ADP adds no tag for them.
+          - gap: gap/otlp-resource-as-type
+            issue: 3577
+            names: [otlpprobe.mlabel.gap.astype_resource]
+            difference: type
+            reason: >-
+              The Agent copies the attributes of a resource to its data points, so an attribute
+              `datadog.metric.as_type` of the resource makes a delta sum a rate. ADP reads the attribute of the data
+              point only, so it sends a count.
+          - gap: gap/otlp-stats-payload-series
+            issue: 2242
+            names: [dd.internal.stats.payload]
+            difference: {extra: {comparison: 3}}
+            reason: >-
+              The Agent reads a sum named `dd.internal.stats.payload` as a payload of APM stats, and sends no series.
+              ADP sends it as a count.
+      # Each of the 17 probes is one point. A side that sends a second series of a probe fails the count, even if the
+      # comparison matches the series to one of the other side.
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mlabel."}
+        sender: adp
+        count: 17
+        timeout: 1m
+      # The Agent sends the probes itself too. A sender that is not the expected one fails each step.
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mlabel."}
+        sender: agent
+        count: 17
+        timeout: 1m
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "dd.internal.stats.payload"}
+        sender: adp
+        timeout: 1m
+      # The tags of each known difference, for each side. The Agent writes a double as `1e-7`, an array and a map as
+      # JSON, bytes as base64, and an unset value and the scope attribute `workers` as tags, which ADP leaves out. The
+      # Agent reads the attribute `datadog.metric.as_type` of the resource, so its sum is a rate.
+      - step: intake_has_metric
+        on: intake-adp
+        name: otlpprobe.mlabel.gap.fmt_double
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
+               "ratio:0.0000001"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-agent
+        name: otlpprobe.mlabel.gap.fmt_double
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
+               "ratio:1e-7"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-adp
+        name: otlpprobe.mlabel.gap.fmt_composite
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-agent
+        name: otlpprobe.mlabel.gap.fmt_composite
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
+               "list:[\"x\",\"y\"]", "obj:{\"k\":\"v\"}", "blob:AQID"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-adp
+        name: otlpprobe.mlabel.gap.fmt_unset
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-agent
+        name: otlpprobe.mlabel.gap.fmt_unset
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
+               "unset_none:n/a", "unset_empty:n/a"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-adp
+        name: otlpprobe.mlabel.gap.scope_nonstring
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:otlp-labels", "instrumentation_scope_version:1.0.0"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-agent
+        name: otlpprobe.mlabel.gap.scope_nonstring
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:otlp-labels", "instrumentation_scope_version:1.0.0",
+               "workers:4"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-adp
+        name: otlpprobe.mlabel.gap.res_composite
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-agent
+        name: otlpprobe.mlabel.gap.res_composite
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
+               "custom.list:[\"a\",\"b\"]", "custom.map:{\"k\":\"v\"}"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-adp
+        name: otlpprobe.mlabel.gap.astype_resource
+        metric_type: count
+        value: 5
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
+               "datadog.metric.as_type:rate"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-agent
+        name: otlpprobe.mlabel.gap.astype_resource
+        metric_type: rate
+        value: 5
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
+               "datadog.metric.as_type:rate"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-adp
+        name: dd.internal.stats.payload
+        metric_type: count
+        value: 3
+        tags_match: exact
+        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+        timeout: 1m
+  # The Agent reads a sum with the name of the APM stats payload as a payload, so it sends no series for it. The step
+  # follows the delivery of ADP above, so a fixture that sent nothing could not pass it.
+  - step: intake_from
+    on: intake-agent
+    telemetry: metrics
+    select: {name_prefix: "dd.internal.stats.payload"}
+    count: 0
+    settle: 15s
+    timeout: 1m

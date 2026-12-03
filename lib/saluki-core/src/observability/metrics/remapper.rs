@@ -7,7 +7,8 @@
 
 use stringtheory::MetaString;
 
-use crate::data_model::{event::metric::context::Context, tags::TagSet};
+use crate::data_model::event::metric::context::{Context, ContextTags};
+use crate::data_model::tags::BorrowedTag;
 
 /// A metric remapping rule.
 ///
@@ -26,6 +27,7 @@ pub struct RemapperRule {
     additional_tags: Vec<MetaString>,
     all_original_tags_except: Option<Vec<&'static str>>,
     continue_matching: bool,
+    sum_gauges: bool,
     help_text: Option<&'static str>,
 }
 
@@ -42,6 +44,7 @@ impl RemapperRule {
             additional_tags: Vec::new(),
             all_original_tags_except: None,
             continue_matching: false,
+            sum_gauges: false,
             help_text: None,
         }
     }
@@ -60,6 +63,7 @@ impl RemapperRule {
             additional_tags: Vec::new(),
             all_original_tags_except: None,
             continue_matching: false,
+            sum_gauges: false,
             help_text: None,
         }
     }
@@ -172,6 +176,16 @@ impl RemapperRule {
         self
     }
 
+    /// Sums gauges that remap to the same name and tags, instead of keeping the latest one.
+    ///
+    /// Remapping can drop the tags that told two source series apart, such as a component ID, so that they share one
+    /// remapped identity. For a gauge that's a total across them, such as a queue size, this reports their sum rather
+    /// than whichever one was seen last.
+    pub fn with_summed_gauges(mut self) -> Self {
+        self.sum_gauges = true;
+        self
+    }
+
     /// Sets the Prometheus `# HELP` text that should be emitted alongside the remapped metric.
     ///
     /// Some downstream collectors (notably the Datadog Agent's OpenMetrics check) require a
@@ -185,6 +199,11 @@ impl RemapperRule {
     /// Returns `true` if matching should continue after this rule matches.
     pub const fn should_continue_matching(&self) -> bool {
         self.continue_matching
+    }
+
+    /// Returns `true` if gauges that remap to the same name and tags are summed.
+    pub const fn sums_gauges(&self) -> bool {
+        self.sum_gauges
     }
 
     /// Returns the remapped metric name produced by this rule.
@@ -236,17 +255,17 @@ impl RemapperRule {
     }
 
     /// Builds the remapped tags for a matched metric.
-    fn build_remapped_tags(&self, metric_tags: &TagSet) -> Vec<MetaString> {
+    fn build_remapped_tags(&self, metric_tags: ContextTags<'_>) -> Vec<MetaString> {
         let mut new_tags = vec![];
 
         for (original_tag_name, new_tag_name) in &self.remapped_tags {
             if let Some(tag) = metric_tags.get_single_tag(original_tag_name) {
                 if original_tag_name == new_tag_name {
-                    // Just clone the tag since the name isn't changing.
-                    new_tags.push(tag.clone().into_inner());
+                    // Copy the whole tag since the name isn't changing.
+                    new_tags.push(MetaString::from(tag));
                 } else {
                     // Build our new tag if this one has a value.
-                    match tag.value() {
+                    match BorrowedTag::from(tag).value() {
                         Some(value) => {
                             new_tags.push(MetaString::from(format!("{}:{}", new_tag_name, value)));
                         }
@@ -261,7 +280,7 @@ impl RemapperRule {
         if let Some(excluded_tags) = &self.all_original_tags_except {
             let mut copied_names = Vec::new();
             for tag in metric_tags {
-                let name = tag.name();
+                let name = BorrowedTag::from(tag).name();
                 if excluded_tags.contains(&name)
                     || copied_names.contains(&name)
                     || self
@@ -276,7 +295,7 @@ impl RemapperRule {
                     continue;
                 }
                 copied_names.push(name);
-                new_tags.push(tag.clone().into_inner());
+                new_tags.push(MetaString::from(tag));
             }
         }
 

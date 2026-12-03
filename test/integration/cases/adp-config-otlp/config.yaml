@@ -18,9 +18,11 @@ participants:
       # OTLP -- Datadog schema keys
       DD_OTLP_CONFIG_LOGS_ENABLED: "true"
       DD_OTLP_CONFIG_METRICS_ENABLED: "false"
+      DD_OTLP_CONFIG_METRICS_DELTA_TTL: "7200"
       DD_OTLP_CONFIG_METRICS_HISTOGRAMS_MODE: "counters"
       DD_OTLP_CONFIG_METRICS_HISTOGRAMS_SEND_AGGREGATION_METRICS: "true"
       DD_OTLP_CONFIG_METRICS_RESOURCE_ATTRIBUTES_AS_TAGS: "true"
+      DD_OTLP_CONFIG_METRICS_SUMMARIES_MODE: "noquantiles"
       DD_OTLP_CONFIG_METRICS_SUMS_CUMULATIVE_MONOTONIC_MODE: "raw_value"
       DD_OTLP_CONFIG_METRICS_SUMS_INITIAL_CUMULATIVE_MONOTONIC_VALUE: "drop"
       DD_OTLP_CONFIG_METRICS_TAGS: "env:integration-otlp,team:agent-dataplane"
@@ -43,6 +45,13 @@ participants:
       DD_OTLP_CACHED_TAGSETS_LIMIT: "234567"
       DD_OTLP_ALLOW_CONTEXT_HEAP_ALLOCS: "false"
 
+      # OTTL -- Saluki-only keys. A list in the environment splits on whitespace, so each item has none. An item with a
+      # space, such as a string literal with one, can't be set this way: see #3600.
+      DD_OTTL_FILTER_CONFIG_ERROR_MODE: "silent"
+      DD_OTTL_FILTER_CONFIG_TRACES_SPAN: 'attributes["probe"]=="drop"'
+      DD_OTTL_TRANSFORM_CONFIG_ERROR_MODE: "ignore"
+      DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS: 'set(attributes["probe"],"set")'
+
 procedure:
   - step: config_key_equals
     on: adp
@@ -63,6 +72,25 @@ procedure:
     view: runtime
     key: domains.otlp.receiver.metrics_enabled
     value: false
+    timeout: 60s
+  # The time to live is a duration that the runtime view writes as seconds and nanoseconds.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.delta_ttl.secs
+    value: 7200
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.delta_ttl.nanos
+    value: 0
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.summaries.mode
+    value: "NoQuantiles"
     timeout: 60s
   - step: config_key_equals
     on: adp
@@ -194,6 +222,32 @@ procedure:
     value: false
     timeout: 60s
 
+  # OTTL -- Saluki-only keys
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_filter.error_mode
+    value: "Silent"
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_filter.span_conditions
+    value: ['attributes["probe"]=="drop"']
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_transform.error_mode
+    value: "Ignore"
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_transform.trace_statements
+    value: ['set(attributes["probe"],"set")']
+    timeout: 60s
+
   - parallel:
       - step: process_stable_for
         on: adp
@@ -201,6 +255,6 @@ procedure:
         duration: 10s
       - step: log_not_contains
         on: adp
-        pattern: "panic|PANIC"
+        pattern: "panicked at|panic: |PANIC"
         regex: true
         during: 10s

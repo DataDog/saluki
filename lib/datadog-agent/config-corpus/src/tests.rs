@@ -6,12 +6,12 @@
 
 use crate::*;
 
-const HEADER: &str = r#"{"agent_commit":"281d921619d52ce7b99aef40607285992c9c2e89","container_image":"i","containerized":false,"features":[],"format":1,"go_version":"go1.26.7","goarch":"arm64","goos":"linux","inputs_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","type":"header"}"#;
+const HEADER: &str = r#"{"agent_commit":"281d921619d52ce7b99aef40607285992c9c2e89","container_image":"i","containerized":false,"features":[],"format":2,"go_version":"go1.26.7","goarch":"arm64","goos":"linux","inputs_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","type":"header"}"#;
 
 const BASELINE: &str = r#"{"case":"baseline-default","group":"baseline","inputs":{},"origin":"datadog.yaml","type":"case","why":[]}
-{"case":"baseline-default","key":"a","reads":{"snapshot":{"getters":[{"getter":"GetInt","result":1}],"go_type":"int"}},"snapshot":{"source":"default","value":1},"type":"key"}
-{"case":"baseline-default","key":"b","reads":{"snapshot":{"getters":[{"getter":"GetString","result":"x"}],"go_type":"string"}},"snapshot":{"source":"default","value":"x"},"type":"key"}
-{"case":"baseline-default","key":"c","reads":{"snapshot":{"getters":[{"getter":"GetBool","result":true}],"go_type":"bool"}},"snapshot":{"source":"default","value":true},"type":"key"}"#;
+{"key":"a","reads":{"snapshot":{"getters":["GetInt"],"go_type":"int"}},"snapshot":{"source":"default","value":1},"type":"key"}
+{"key":"b","reads":{"snapshot":{"getters":["GetString"],"go_type":"string"}},"snapshot":{"source":"default","value":"x"},"type":"key"}
+{"key":"c","reads":{"snapshot":{"getters":["GetBool"],"go_type":"bool"}},"snapshot":{"source":"default","value":true},"type":"key"}"#;
 
 fn corpus(lines: &str) -> Vec<u8> {
     format!("{HEADER}\n{BASELINE}\n{lines}\n").into_bytes()
@@ -46,7 +46,7 @@ const CASE: &str =
 
 fn key(extra_read: &str) -> String {
     format!(
-        r#"{{"case":"z","key":"a","reads":{{"snapshot":{{"getters":[{extra_read}],"go_type":"int"}}}},"snapshot":{{"source":"file","value":2}},"type":"key"}}"#
+        r#"{{"key":"a","reads":{{"snapshot":{{"getters":[{extra_read}],"go_type":"int"}}}},"snapshot":{{"source":"file","value":"v"}},"type":"key"}}"#
     )
 }
 
@@ -60,16 +60,16 @@ fn canonical_form() {
         Rule::Canonical
     );
     // Member order at depth.
-    let unsorted = good.replace(r#"{"source":"file","value":2}"#, r#"{"value":2,"source":"file"}"#);
+    let unsorted = good.replace(r#"{"source":"file","value":"v"}"#, r#"{"value":"v","source":"file"}"#);
     assert_eq!(first(rules(&format!("{CASE}\n{unsorted}"))), Rule::Canonical);
     // Go escapes U+2028 outside `value`; protojson does not, and `value` keeps its escaping.
     let why = |w: &str| CASE.replace(r#"["w"]"#, &format!("[\"{w}\"]"));
     ok(&format!("{}\n{good}", why("\\u2028")));
     assert_eq!(first(rules(&format!("{}\n{good}", why("\u{2028}")))), Rule::Canonical);
     assert_eq!(first(rules(&format!("{}\n{good}", why("\\u0041")))), Rule::Canonical);
-    let raw_value = good.replace(r#""value":2"#, "\"value\":\"\u{2028}\"");
+    let raw_value = good.replace(r#""value":"v""#, "\"value\":\"\u{2028}\"");
     ok(&format!("{CASE}\n{raw_value}"));
-    // A record's `type`, and a key line's `case`, are matched after decoding, so their escaping is
+    // A record's `type` is matched after decoding, so their escaping is
     // checked on its own.
     let type_escaped = |line: &str, ty: &str| line.replace(&format!(r#""type":"{ty}""#), r#""type":"\u0068eader""#);
     let header = type_escaped(HEADER, "header");
@@ -79,8 +79,6 @@ fn canonical_form() {
     assert_eq!(first(rules(&format!("{case_type}\n{good}"))), Rule::Canonical);
     let key_type = good.replace(r#""type":"key""#, r#""type":"\u006bey""#);
     assert_eq!(first(rules(&format!("{CASE}\n{key_type}"))), Rule::Canonical);
-    let key_case = good.replace(r#""case":"z""#, r#""case":"\u007a""#);
-    assert_eq!(first(rules(&format!("{CASE}\n{key_case}"))), Rule::Canonical);
 }
 
 #[test]
@@ -121,7 +119,7 @@ const UPD_CASE: &str = r#"{"case":"z","group":"behavior","inputs":{"updates":[{"
 
 fn upd_key(events: &str, final_source: &str) -> String {
     format!(
-        r#"{{"case":"z","events":[{events}],"key":"a","reads":{{"final":{{"getters":[{{"getter":"GetInt","result":3}}],"go_type":"int"{final_source}}},"snapshot":{{"getters":[{{"getter":"GetInt","result":1}}],"go_type":"int"}}}},"snapshot":{{"source":"default","value":1}},"type":"key"}}"#
+        r#"{{"events":[{events}],"key":"a","reads":{{"final":{{"getters":["GetInt"],"go_type":"int"{final_source}}},"snapshot":{{"getters":["GetInt"],"go_type":"int"}}}},"snapshot":{{"source":"default","value":1}},"type":"key"}}"#
     )
 }
 
@@ -335,7 +333,7 @@ fn getters_override_rejects_a_repeated_getter() {
         r#""yaml""#,
         r#""keys":[{"getters":["GetInt","GetString"],"key":"a"}],"yaml""#,
     );
-    let line = r#"{"case":"z","key":"a","reads":{"snapshot":{"getters":[{"getter":"GetInt","result":2},{"getter":"GetString","result":"2"}],"go_type":"int"}},"snapshot":{"source":"file","value":2},"type":"key"}"#;
+    let line = r#"{"key":"a","reads":{"snapshot":{"getters":[{"getter":"GetInt","result":2},{"getter":"GetString","result":"2"}],"go_type":"int"}},"snapshot":{"source":"file","value":"v"},"type":"key"}"#;
     ok(&format!("{ok_override}\n{line}"));
 }
 
@@ -426,7 +424,7 @@ fn case_input_line_is_the_corpus_line_of_the_inputs() {
 fn first_snapshot_layers() {
     // Side effects: `b` changes, `c` is absent. Key line: `a` is null.
     let case = r#"{"case":"z","group":"behavior","inputs":{"yaml":"a: 2\n"},"origin":"datadog.yaml","side_effects":[{"key":"b","source":"file","value":"y"},{"absent":true,"key":"c"}],"type":"case","why":["w"]}"#;
-    let line = r#"{"case":"z","key":"a","reads":{"snapshot":{"getters":[{"getter":"Get","result":null}],"go_type":"<nil>","source":"unknown"}},"snapshot":null,"type":"key"}"#;
+    let line = r#"{"key":"a","reads":{"snapshot":{"getters":[{"getter":"Get","result":null}],"go_type":"<nil>","source":"unknown"}},"snapshot":null,"type":"key"}"#;
     let c = ok(&format!("{case}\n{line}"));
     let snap = c.first_snapshot("z").unwrap();
     assert_eq!(snap.keys().copied().collect::<Vec<_>>(), ["b"]);
@@ -449,4 +447,107 @@ fn surface_is_the_baseline_key_lines() {
     );
     let failed = read(header_and_failed.as_bytes()).unwrap_or_else(|v| panic!("{v:#?}"));
     assert!(failed.surface().is_none());
+}
+
+/// A key line whose snapshot value is `value` and whose snapshot read is `getters`.
+fn bare_key(value: &str, getters: &str) -> String {
+    format!(
+        r#"{{"key":"a","reads":{{"snapshot":{{"getters":[{getters}],"go_type":"x"}}}},"snapshot":{{"source":"file","value":{value}}},"type":"key"}}"#
+    )
+}
+
+#[test]
+fn bare_getter_name_takes_the_streamed_value() {
+    let c = ok(&format!("{CASE}\n{}", bare_key("2", r#""GetInt""#)));
+    let getter = &started(&c, "z").keys[0].reads.snapshot.getters[0];
+    assert_eq!(getter.getter, Getter::GetInt);
+    assert!(matches!(&getter.result, GetterResult::Int(Number { value: 2, token }) if token == "2"));
+    assert!(getter.warnings.is_empty());
+
+    // The result keeps the streamed number's text, so an integer stays an integer and a float a float.
+    let c = ok(&format!("{CASE}\n{}", bare_key("1.5", r#""GetFloat64""#)));
+    let getter = &started(&c, "z").keys[0].reads.snapshot.getters[0];
+    assert!(matches!(&getter.result, GetterResult::Float64(GoFloat::Finite(f)) if f.token == "1.5"));
+    // A float getter cannot take an integer token.
+    assert_eq!(
+        first(rules(&format!("{CASE}\n{}", bare_key("1", r#""GetFloat64""#)))),
+        Rule::GetterResult
+    );
+}
+
+#[test]
+fn explicit_getter_result_must_differ_from_the_streamed_value() {
+    // Same token: the writer writes a bare name.
+    let same = bare_key("2", r#"{"getter":"GetInt","result":2}"#);
+    assert_eq!(first(rules(&format!("{CASE}\n{same}"))), Rule::Reconstruction);
+    // Same value, other number text: the result is a float and the stream's value an integer. Explicit.
+    ok(&format!(
+        "{CASE}\n{}",
+        bare_key("1", r#"{"getter":"GetFloat64","result":1.0}"#)
+    ));
+    // A warning keeps the result explicit even when it repeats the value.
+    let warned = r#"{"getter":"GetInt","result":2,"warnings":[{"level":"WARN","message":"w"}]}"#;
+    ok(&format!("{CASE}\n{}", bare_key("2", warned)));
+    // Streamed `value` has protojson escaping (U+2028 literal); a result has Go's (`\u2028`). Not equal.
+    let go = r#"{"getter":"GetString","result":"\u2028"}"#;
+    ok(&format!("{CASE}\n{}", bare_key("\"\u{2028}\"", go)));
+    // A bare name cannot take a value with protojson-only escaping: it would not be a Go result.
+    assert_eq!(
+        first(rules(&format!(
+            "{CASE}\n{}",
+            bare_key("\"\u{2028}\"", r#""GetString""#)
+        ))),
+        Rule::Canonical
+    );
+}
+
+#[test]
+fn bare_getter_name_needs_a_streamed_value() {
+    let null_snapshot = r#"{"key":"a","reads":{"snapshot":{"getters":["Get"],"go_type":"<nil>","source":"unknown"}},"snapshot":null,"type":"key"}"#;
+    assert_eq!(first(rules(&format!("{CASE}\n{null_snapshot}"))), Rule::Reconstruction);
+    let no_value = r#"{"key":"a","reads":{"snapshot":{"getters":["Get"],"go_type":"<nil>"}},"snapshot":{"source":"file"},"type":"key"}"#;
+    assert_eq!(first(rules(&format!("{CASE}\n{no_value}"))), Rule::Reconstruction);
+}
+
+#[test]
+fn final_bare_name_takes_the_last_event_value() {
+    let c = ok(&format!(
+        "{UPD_CASE}\n{}",
+        upd_key(r#"{"seq":1,"source":"remote-config","value":3}"#, "")
+    ));
+    let line = &started(&c, "z").keys[0];
+    let snap = &line.reads.snapshot.getters[0].result;
+    let fin = &line.reads.final_.as_ref().unwrap().getters[0].result;
+    assert!(matches!(snap, GetterResult::Int(Number { value: 1, .. })));
+    assert!(matches!(fin, GetterResult::Int(Number { value: 3, .. })));
+    // The final read repeating the snapshot's value, not the event's, is an explicit result.
+    let explicit = upd_key(r#"{"seq":1,"source":"remote-config","value":3}"#, "").replace(
+        r#""final":{"getters":["GetInt"]"#,
+        r#""final":{"getters":[{"getter":"GetInt","result":3}]"#,
+    );
+    assert_eq!(first(rules(&format!("{UPD_CASE}\n{explicit}"))), Rule::Reconstruction);
+}
+
+#[test]
+fn key_lines_follow_their_case_line_in_order() {
+    let line = |k: &str| bare_key("2", r#""GetInt""#).replace(r#""key":"a""#, &format!(r#""key":"{k}""#));
+    // A `case` member on a key line is unknown.
+    let with_case = bare_key("2", r#""GetInt""#).replace(r#"{"key""#, r#"{"case":"z","key""#);
+    assert_eq!(first(rules(&format!("{CASE}\n{with_case}"))), Rule::Shape);
+    // Key lines sort by key within their case.
+    let two = CASE.replace(
+        r#""yaml":"a: 2\n""#,
+        r#""keys":[{"key":"b"},{"key":"a"}],"yaml":"a: 2\n""#,
+    );
+    assert_eq!(
+        first(rules(&format!("{two}\n{}\n{}", line("b"), line("a")))),
+        Rule::Order
+    );
+    ok(&format!("{CASE}\n{}\n{}", line("a"), line("b")));
+    // A key line before any case line belongs to nothing.
+    let lines = format!("{HEADER}\n{}\n", line("a"));
+    assert_eq!(read(lines.as_bytes()).expect_err("order")[0].rule, Rule::Order);
+    // Case lines sort by name.
+    let early = CASE.replace(r#""case":"z""#, r#""case":"a""#);
+    assert!(rules(&format!("{CASE}\n{}\n{early}\n{}", line("a"), line("a"))).contains(&Rule::Order));
 }

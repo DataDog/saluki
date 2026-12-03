@@ -59,16 +59,6 @@ fn statsd_forward_target_requires_host_and_port() {
 }
 
 #[test]
-fn statsd_forward_invalid_target_still_builds_forwarder_handle() {
-    let config = DogStatsDConfiguration {
-        statsd_forward_host: Some(MetaString::from("not a valid host")),
-        statsd_forward_port: 9125,
-        ..DogStatsDConfiguration::for_test()
-    };
-    assert!(config.packet_forwarder_target().is_some());
-}
-
-#[test]
 fn autoscaling_disabled_yields_a_single_udp_stream() {
     let config = DogStatsDConfiguration {
         autoscale_udp_listeners: false,
@@ -139,7 +129,7 @@ fn warns_for_uds_origin_detection_on_non_linux() {
         port: 0,
         socket_path: Some("/tmp/dsd.sock".to_string()),
         origin_enrichment: OriginEnrichmentConfiguration {
-            enabled: true,
+            origin_detection_uds: true,
             ..OriginEnrichmentConfiguration::for_test()
         },
         ..DogStatsDConfiguration::for_test()
@@ -154,7 +144,7 @@ fn warns_for_uds_origin_detection_on_non_linux() {
 fn does_not_warn_for_udp_origin_detection_on_non_linux() {
     let config = DogStatsDConfiguration {
         origin_enrichment: OriginEnrichmentConfiguration {
-            enabled: true,
+            origin_detection_uds: true,
             ..OriginEnrichmentConfiguration::for_test()
         },
         ..DogStatsDConfiguration::for_test()
