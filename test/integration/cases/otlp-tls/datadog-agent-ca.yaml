@@ -1,0 +1,15 @@
+# The server certificate and key come with a `ca_file`, which the collector loads as the root CAs of a client. It does not
+# make the server ask a client for a certificate.
+otlp_config:
+  receiver:
+    protocols:
+      grpc:
+        tls:
+          cert_file: /tmp/otlp-tls/server.pem
+          key_file: /tmp/otlp-tls/server.pem
+          ca_file: /tmp/otlp-tls/ca.pem
+      http:
+        tls:
+          cert_file: /tmp/otlp-tls/server.pem
+          key_file: /tmp/otlp-tls/server.pem
+          ca_file: /tmp/otlp-tls/ca.pem

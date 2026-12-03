@@ -610,7 +610,10 @@ test-kind: ## Runs the unit tests that need a kind cluster
 test-property: check-rust-build-tools cargo-install-cargo-nextest
 test-property: ## Runs all property tests
 	@echo "[*] Running property tests..."
-	cargo nextest run --lib --bins --no-fail-fast --release -E 'test(/property_test_*/)'
+	@set -eu; \
+		targets=$$(./ci/tooling/property-test-targets.sh); \
+		set -x; \
+		cargo nextest run --no-fail-fast --release $$targets -E 'test(/property_test_*/)'
 
 # The crates that have FIPS-specific code, or that build TLS configurations and check them for FIPS compliance.
 FIPS_TEST_PACKAGES := saluki-tls saluki-io saluki-app saluki-components datadog-agent-commons

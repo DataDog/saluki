@@ -1151,13 +1151,14 @@ async fn add_otlp_pipeline_to_blueprint(
 
     blueprint.add_source("otlp_in", otlp_config)?;
     if routes.traces == OtlpRoute::Internal {
-        // OTLP traces go through their own OTTL processing, then join the Datadog traces in the shared trace pipeline.
+        // OTLP traces go through OTTL processing, then join the shared trace pipeline: obfuscation, sampling, stats,
+        // encoding, forwarding.
         blueprint
             .add_transform(
-                "otlp_traces_enrich",
+                OTLP_TRACES_ENRICH,
                 otlp_traces_enrich_configuration(&config.domains.traces),
             )?
-            .connect_components("otlp_traces_enrich", "traces_process")?;
+            .connect_components(OTLP_TRACES_ENRICH, "traces_process")?;
     }
 
     let edges = otlp_source_edges(routes, logs_pipeline_input(&config.domains.logs));
@@ -1173,6 +1174,9 @@ async fn add_otlp_pipeline_to_blueprint(
 /// Destination that drops what the OTLP source sends it.
 const OTLP_BLACKHOLE: &str = "otlp_out_blackhole";
 
+/// Transform that applies OTTL processing to OTLP traces before they join the shared trace pipeline.
+const OTLP_TRACES_ENRICH: &str = "otlp_traces_enrich";
+
 /// Returns the topology edges, as `(output, component)` pairs, that connect the OTLP source for `routes`.
 ///
 /// Each internal signal goes to its pipeline, which the pipeline predicates build for the same routes. OTLP metrics go
@@ -1184,7 +1188,7 @@ fn otlp_source_edges(routes: OtlpRoutes, logs_input: &'static str) -> Vec<(&'sta
     let edges = [
         (routes.metrics, "otlp_in.metrics", "metrics_enrich"),
         (routes.logs, "otlp_in.logs", logs_input),
-        (routes.traces, "otlp_in.traces", "otlp_traces_enrich"),
+        (routes.traces, "otlp_in.traces", OTLP_TRACES_ENRICH),
     ]
     .into_iter()
     .filter(|(route, _, _)| *route == OtlpRoute::Internal)
@@ -1339,13 +1343,13 @@ mod tests {
                 vec![
                     ("otlp_in.metrics", "metrics_enrich"),
                     ("otlp_in.logs", "dd_logs_encode"),
-                    ("otlp_in.traces", "otlp_traces_enrich"),
+                    ("otlp_in.traces", OTLP_TRACES_ENRICH),
                 ],
             ),
             (
                 "mixed",
                 routes(Proxied, Disabled, Internal),
-                vec![("otlp_in.traces", "otlp_traces_enrich")],
+                vec![("otlp_in.traces", OTLP_TRACES_ENRICH)],
             ),
             (
                 "metrics and logs internal",
@@ -1409,7 +1413,7 @@ mod tests {
                     let built = match component {
                         "metrics_enrich" => dp.metrics_pipeline_required(&otlp),
                         "dd_logs_encode" | LOGS_PROCESS => dp.logs_pipeline_required(&otlp),
-                        "otlp_traces_enrich" => dp.traces_pipeline_required(&otlp),
+                        OTLP_TRACES_ENRICH => dp.traces_pipeline_required(&otlp),
                         // The OTLP pipeline adds the blackhole itself.
                         OTLP_BLACKHOLE => true,
                         _ => false,

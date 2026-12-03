@@ -1233,7 +1233,7 @@ mod tests {
                 .unwrap()
                 .attributes
                 .get(crate::common::datadog::TOP_LEVEL_KEY)
-                .and_then(AttributeValue::as_f64)
+                .and_then(AttributeValue::as_num)
         };
         assert_eq!(top_level(1), Some(1.0), "the root span is marked");
         assert_eq!(top_level(2), None, "the same-service child is not marked");

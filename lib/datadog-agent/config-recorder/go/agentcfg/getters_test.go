@@ -62,6 +62,7 @@ func (stubReader) GetEnvVars() []string                                    { ret
 func (stubReader) IsSensitive(string) bool                                 { return false }
 func (stubReader) FilterSensitiveEnvVars([]string) []string                { return nil }
 func (stubReader) Warnings() []string                                      { return nil }
+func (stubReader) ConfigFileErrors() []string                              { return nil }
 func (stubReader) StartTime() time.Time                                    { return time.Time{} }
 func (r stubReader) Object() model.Reader                                  { return r }
 func (stubReader) OnUpdate(model.NotificationReceiver)                     {}

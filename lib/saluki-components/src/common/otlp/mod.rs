@@ -4,6 +4,7 @@
 
 pub mod attributes;
 pub mod client_spans;
+pub mod container_id;
 pub mod infra_attributes;
 pub mod origin;
 pub mod proxy;

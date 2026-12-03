@@ -44,6 +44,7 @@ var pinnedDepthReps = map[depthRepKey]string{
 	{sourceEnv, "[]map[string]string", "json"}:              "apm_config.replace_tags",
 	{sourceEnv, "[]string", ""}:                             "apm_config.obfuscation.elasticsearch.keep_values",
 	{sourceEnv, "[]string", "comma_then_space_separated"}:   "apm_config.features",
+	{sourceEnv, "[]string", "csv_comma_separated"}:          "apm_config.ignore_resources",
 	{sourceEnv, "[]string", "json"}:                         "apm_config.peer_tags",
 	{sourceEnv, "[]string", "json_list_or_space_separated"}: "apm_config.obfuscation.credit_cards.keep_values",
 	{sourceEnv, "bool", ""}:                                 "allow_arbitrary_tags",
