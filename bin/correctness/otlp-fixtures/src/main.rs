@@ -150,7 +150,7 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-host/millstone.yaml",
-            metrics::host_fixture,
+            metrics::hosts::host_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-kafka-parity/millstone.yaml",
