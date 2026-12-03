@@ -81,18 +81,20 @@ participants:
   intake-agent: {type: datadog-intake}
 
 procedure:
-  # Every process is ready before anything else is asserted. The Agent logs this line when it runs. ADP logs the line
-  # of its HTTP server once it binds. The core Agent of a rejecting ADP container logs that it leaves OTLP to ADP.
+  # Every process is ready before anything else is asserted. The line `Everything is ready` belongs to the OTLP collector
+  # that the Agent starts, and an Agent that rejects its OTLP settings never logs it, so only the Agent that serves OTLP
+  # waits for it. A rejecting Agent waits for its own DogStatsD listener, which has nothing to do with OTLP. ADP logs the
+  # line of its HTTP server once it binds. The core Agent of a rejecting ADP container logs that it leaves OTLP to ADP.
   - parallel:
       - step: log_contains
         on: agent-endpoint
         process: agent
-        pattern: "Everything is ready. Begin running and processing data."
+        pattern: "dogstatsd-udp: starting to listen on"
         timeout: 120s
       - step: log_contains
         on: agent-nobuckets
         process: agent
-        pattern: "Everything is ready. Begin running and processing data."
+        pattern: "dogstatsd-udp: starting to listen on"
         timeout: 120s
       - step: log_contains
         on: agent-nobuckets-off
@@ -142,7 +144,7 @@ procedure:
         pattern: "Failed to validate OTLP metrics translator configuration"
         timeout: 120s
 
-  # No OTLP listener is left on an Agent that rejected its settings. The script first connects to the trace receiver of
+  # No OTLP listener is left on an Agent that rejected its settings. The script first connects to the command port of
   # the same Agent, which must accept, and then requires a refusal, not a timeout, on the OTLP HTTP port. A bad gRPC
   # endpoint stops the HTTP receiver too, because the collector starts as a whole.
   - step: exec
@@ -151,7 +153,7 @@ procedure:
       - /opt/datadog-agent/embedded/bin/python3
       - /cfgval/refused.py
       - "{{ agent-endpoint.endpoints.agent_otlp_http.port }}"
-      - "{{ agent-endpoint.endpoints.apm_tcp.port }}"
+      - "45001"
     timeout: 30s
   - step: exec
     on: agent-nobuckets
@@ -159,7 +161,7 @@ procedure:
       - /opt/datadog-agent/embedded/bin/python3
       - /cfgval/refused.py
       - "{{ agent-nobuckets.endpoints.agent_otlp_http.port }}"
-      - "{{ agent-nobuckets.endpoints.apm_tcp.port }}"
+      - "45001"
     timeout: 30s
 
   # No OTLP listener is left on a rejecting ADP either. Its HTTP port, which the case sets itself, must refuse a
