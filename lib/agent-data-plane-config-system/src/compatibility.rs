@@ -10,13 +10,9 @@ use std::sync::OnceLock;
 use agent_data_plane_config::Provenance;
 use datadog_agent_config::classifier::{ConfigClassifier, Pipeline, PipelineAffinity, Severity, SupportLevel};
 use saluki_error::{generic_error, GenericError};
-use serde_json::Value;
 use tracing::{debug, error, trace, warn};
 
 use crate::ConfigurationSystem;
-
-/// The Saluki-only OTLP traces setting that is deprecated and has no effect.
-const IGNORE_MISSING_DATADOG_FIELDS_KEY: &str = "otlp_config.traces.ignore_missing_datadog_fields";
 
 /// Returns the compatibility classifier, built once for the process.
 pub(crate) fn classifier() -> &'static ConfigClassifier {
@@ -58,8 +54,6 @@ impl ConfigurationSystem {
             }
         }
 
-        self.warn_on_deprecated_settings();
-
         if high_severity_incompatibilities > 0 {
             return Err(generic_error!(
                 "{high_severity_incompatibilities} incompatible configuration detected. ADP cannot start. Review error \
@@ -68,19 +62,6 @@ impl ConfigurationSystem {
         }
 
         Ok(())
-    }
-
-    /// Warns once about each deprecated setting that an input turned on.
-    ///
-    /// The check runs once at startup, so a later configuration update doesn't repeat the warning.
-    fn warn_on_deprecated_settings(&self) {
-        if self.sources().value(IGNORE_MISSING_DATADOG_FIELDS_KEY) == Some(&Value::Bool(true)) {
-            warn!(
-                key = IGNORE_MISSING_DATADOG_FIELDS_KEY,
-                "Configuration key is deprecated and has no effect. OTLP traces always use the OpenTelemetry semantic \
-                conventions for the service, name, resource, environment, version, and hostname fields."
-            );
-        }
     }
 
     /// Returns each classified key that an input set explicitly and that affects an active pipeline,
@@ -374,28 +355,6 @@ mod tests {
         system
             .check_compatibility(&pipelines(&[Pipeline::DogStatsD]))
             .expect("unclassified keys are not incompatibilities");
-    }
-
-    #[test]
-    fn a_deprecated_setting_turned_on_warns_once() {
-        let warnings = |value: Value| {
-            let system =
-                system_with(json!({ "otlp_config": { "traces": { "ignore_missing_datadog_fields": value } } }));
-            let (result, events) = super::log_capture::capture(|| system.check_compatibility(&pipelines(&[])));
-            result.expect("a deprecated setting is not an incompatibility");
-            events
-                .into_iter()
-                .filter(|event| {
-                    event.fields.get("key").map(String::as_str) == Some(super::IGNORE_MISSING_DATADOG_FIELDS_KEY)
-                })
-                .collect::<Vec<_>>()
-        };
-
-        let events = warnings(json!(true));
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].level, tracing::Level::WARN);
-        assert!(events[0].fields["message"].contains("deprecated and has no effect"));
-        assert!(warnings(json!(false)).is_empty());
     }
 
     /// The Datadog Agent's ADP pre-flight check reads the compatibility findings from ADP's JSON log.
