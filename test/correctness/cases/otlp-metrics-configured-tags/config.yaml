@@ -1,6 +1,6 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive the same OTLP metrics with tags configured on both sides over gRPC,
-  and their intakes must hold the same metrics.
+  and their intakes must hold the same metrics. The configured tags are on the series and on a sketch.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -35,6 +35,13 @@ participants:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
 procedure:
+  # The case sets the tag on both sides. The step shows that ADP read it.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.tags
+    value: "correctness:configured"
+    timeout: 60s
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
@@ -46,14 +53,40 @@ procedure:
         telemetry: metrics
         comparison: intake-adp
         baseline: intake-agent
+        # The gauges are 3 series, because the points of the default host share one, and the histogram is a sketch: 4
+        # series. Both sides add the configured tag to a sketch too.
         metrics:
-          min_series: 2
+          min_series: 4
           series:
             - {name: otlphost.metric, tags: ["correctness:configured", "host:correctness-testing"]}
             - {name: otlphost.metric, tags: ["correctness:configured", "host:custom"]}
+            - name: otlpprobe.mlabel.configured.histogram
+              metric_type: sketch
+              tags_match: exact
+              tags: ["correctness:configured", "host:correctness-testing", "instrumentation_scope:n/a",
+                     "instrumentation_scope_version:n/a"]
       - step: intake_from
         on: intake-adp
         telemetry: metrics
         select: {name_prefix: "otlphost.metric"}
         sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlphost.metric"}
+        sender: agent
+        timeout: 1m
+      # Each side sends the sketch itself.
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mlabel.configured."}
+        sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mlabel.configured."}
+        sender: agent
         timeout: 1m

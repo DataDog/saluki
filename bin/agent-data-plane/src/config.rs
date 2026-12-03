@@ -274,10 +274,10 @@ impl<'a> DataPlaneConfiguration<'a> {
 
     /// Returns `true` if the traces forwarder is required.
     ///
-    /// The traces pipeline delivers its traces and stats through it, and so does the APM relay, which has nothing to
-    /// feed the traces pipeline.
+    /// The traces pipeline delivers its traces and stats through it. The APM source proxies to the trace-agent, so it
+    /// needs the forwarder only once it feeds the traces pipeline.
     pub const fn traces_forwarder_required(&self, otlp: &OtlpPlan) -> bool {
-        self.traces_pipeline_required(otlp) || self.apm_enabled()
+        self.traces_pipeline_required(otlp)
     }
 
     /// Returns the set of [`Pipeline`] variants that are active based on our configuration.
@@ -1044,7 +1044,7 @@ mod tests {
 
     #[test]
     fn standalone_apm_only_requires_no_baseline_pipelines() {
-        // The traces pipeline would have no events source to feed it, so the relay connects to the forwarder alone.
+        // The APM source emits no traces yet, so it needs no baseline pipeline to feed.
         let mut config = pipeline_configuration(false, false, false, Proxy::default());
         config.control.apm = true;
         config.control.standalone_mode = true;

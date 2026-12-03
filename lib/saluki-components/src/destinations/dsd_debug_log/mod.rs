@@ -99,8 +99,8 @@ impl DogStatsDDebugLog {
 
         let context = metric.context();
         let metric_context = ContextNoOrigin {
-            name: context.name().clone(),
-            tags: context.tags().clone(),
+            name: context.name().into(),
+            tags: context.tags().to_mutable(),
         };
 
         let timestamp = saluki_common::time::get_coarse_unix_timestamp();
@@ -197,14 +197,14 @@ impl MemoryBounds for DogStatsDDebugLogConfiguration {
     }
 }
 
-fn format_tags(tags: &TagSet) -> String {
+fn format_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> String {
     let mut formatted = String::new();
 
     for tag in tags {
         if !formatted.is_empty() {
             formatted.push(' ');
         }
-        formatted.push_str(tag.as_str());
+        formatted.push_str(tag);
     }
 
     formatted

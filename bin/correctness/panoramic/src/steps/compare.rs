@@ -6,6 +6,11 @@
 //!
 //! Two intakes that hold nothing, or the same unrelated records, are equal. A case sets the `metrics` or `traces`
 //! section to say what each intake must hold, and the step checks each side against it before it compares the sides.
+//!
+//! The step reads metrics with finite values only: a NaN or an infinite point value in any metric of either dump makes
+//! it error, and the message names the metric. A case that expects non-finite values on both sides sets
+//! `allow_non_finite: true`. Then NaN matches NaN, an infinity matches the infinity of the same sign, and neither
+//! matches another value.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -19,6 +24,7 @@ use super::analysis::{
     AnalysisMode, AnalysisRunner, LogsAnalysisOptions, MetricsOptions, TracesAnalysisOptions, TracesOptions,
     TRACE_ID_FIELD,
 };
+use super::intake::points::first_non_finite;
 use super::intake::CollectedData;
 use super::stopped;
 use crate::core::handle::HandleError;
@@ -51,6 +57,7 @@ impl StepFactory for CompareFactory {
             comparison,
             baseline,
             require_dogstatsd_forwarded_packets,
+            allow_non_finite,
             otlp_direct_analysis_mode,
             additional_span_ignore_fields,
             traces,
@@ -72,6 +79,7 @@ impl StepFactory for CompareFactory {
                 Ok(())
             }
         };
+        only_for(allow_non_finite, "allow_non_finite", Telemetry::Metrics)?;
         only_for(
             otlp_direct_analysis_mode.is_some(),
             "otlp_direct_analysis_mode",
@@ -106,6 +114,7 @@ impl StepFactory for CompareFactory {
             comparison,
             baseline,
             require_dogstatsd_forwarded_packets,
+            allow_non_finite,
             otlp_direct_analysis_mode,
             additional_span_ignore_fields: additional_span_ignore_fields.unwrap_or_default(),
             traces,
@@ -125,6 +134,10 @@ struct Fields {
     /// Fails unless the baseline and the comparison each forwarded at least one DogStatsD packet.
     #[serde(default)]
     require_dogstatsd_forwarded_packets: bool,
+    /// Metrics only: reads the metrics of both sides with NaN and infinite point values. Without it, a non-finite point
+    /// value in either dump makes the step error.
+    #[serde(default)]
+    allow_non_finite: bool,
     /// Traces only: the baseline is OpenTelemetry-based, so trace stats are not compared.
     otlp_direct_analysis_mode: Option<bool>,
     /// Traces only: more span fields to leave out of the comparison.
@@ -134,8 +147,8 @@ struct Fields {
     traces: Option<TracesOptions>,
     /// Logs only: how logs are paired and counted, and the differences expected.
     logs: Option<LogsAnalysisOptions>,
-    /// Metrics only: what each side must hold, checked before the sides are compared, and the series whose type is
-    /// expected to differ, each with the gap and the issue that explain it.
+    /// Metrics only: what each side must hold, checked before the sides are compared, and the differences expected,
+    /// each with the gap and the issue that explain it.
     metrics: Option<MetricsOptions>,
 }
 
@@ -190,6 +203,7 @@ struct Compare {
     comparison: String,
     baseline: String,
     require_dogstatsd_forwarded_packets: bool,
+    allow_non_finite: bool,
     otlp_direct_analysis_mode: bool,
     additional_span_ignore_fields: Vec<String>,
     traces: TracesOptions,
@@ -274,6 +288,11 @@ impl Step for Compare {
 
 impl Compare {
     /// What `on` holds, as its `dump` answers it. The answer is kept in case the case fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the dump does not decode, or, without `allow_non_finite`, if any metric of it has a point
+    /// whose value is not finite.
     async fn dump(&self, cx: &StepContext<'_>, on: &str) -> Result<CollectedData, HandleError> {
         let limit = cx.deadline.saturating_duration_since(Instant::now());
         let mut keys = self.telemetry.keys().to_vec();
@@ -283,8 +302,19 @@ impl Compare {
         let dump: Value = cx.handle(on)?.op(DUMP, json!(keys), limit).await?;
         cx.keep(on, DUMP_FILE, dump.to_string().as_bytes(), Keep::OnFailure)
             .await;
-        serde_json::from_value(dump)
-            .map_err(|e| HandleError::Harness(format!("the dump of '{}' does not decode: {}", on, e)))
+        let collected: CollectedData = serde_json::from_value(dump)
+            .map_err(|e| HandleError::Harness(format!("the dump of '{}' does not decode: {}", on, e)))?;
+        if !self.allow_non_finite {
+            if let Some(non_finite) = first_non_finite(collected.metrics()) {
+                return Err(HandleError::Harness(format!(
+                    "the step cannot compare the metrics of '{}': {}. Set `allow_non_finite: true` on a `compare` \
+                     step whose sides are known to hold non-finite values",
+                    on,
+                    non_finite.point()
+                )));
+            }
+        }
+        Ok(collected)
     }
 }
 
@@ -314,17 +344,60 @@ mod tests {
         }]}))
     }
 
+    const ALLOWING_NON_FINITE: &str = "{telemetry: metrics, comparison: app, baseline: peer, allow_non_finite: true}";
+
     #[tokio::test]
-    async fn a_non_finite_value_matches_the_same_non_finite_value_only() {
+    async fn a_non_finite_value_on_either_side_errors_without_allow_non_finite() {
+        for (value, text) in [
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "positive infinity"),
+            (f64::NEG_INFINITY, "negative infinity"),
+        ] {
+            // With a non-finite value on both sides, the step names the side whose dump it reads first.
+            for (comparison, baseline, sides) in [
+                (value, 2.0, &["app"][..]),
+                (2.0, value, &["peer"][..]),
+                (value, value, &["app", "peer"][..]),
+            ] {
+                let report = run_with_peer(
+                    &CompareFactory,
+                    FIELDS,
+                    &holding(comparison),
+                    &holding(baseline),
+                    &observation(),
+                )
+                .await;
+                assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
+                assert!(
+                    sides.iter().any(|side| report.message.contains(&format!(
+                        "the step cannot compare the metrics of '{}': the metric 'app.count' has a point whose value \
+                         is {}.",
+                        side, text
+                    ))),
+                    "{}",
+                    report.message
+                );
+                assert!(report.message.contains("allow_non_finite: true"), "{}", report.message);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn with_allow_non_finite_a_non_finite_value_matches_the_same_non_finite_value_only() {
         for (comparison, baseline, status) in [
             (f64::NAN, f64::NAN, StepStatus::Passed),
             (f64::INFINITY, f64::INFINITY, StepStatus::Passed),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY, StepStatus::Passed),
+            (2.0, 2.0, StepStatus::Passed),
             (f64::INFINITY, f64::NEG_INFINITY, StepStatus::Failed),
+            (f64::NAN, f64::INFINITY, StepStatus::Failed),
+            (f64::NEG_INFINITY, f64::NAN, StepStatus::Failed),
             (f64::NAN, 2.0, StepStatus::Failed),
+            (2.0, f64::INFINITY, StepStatus::Failed),
         ] {
             let report = run_with_peer(
                 &CompareFactory,
-                FIELDS,
+                ALLOWING_NON_FINITE,
                 &holding(comparison),
                 &holding(baseline),
                 &observation(),
@@ -364,6 +437,12 @@ mod tests {
             .build(&StepFields::of(serde_saphyr::from_str(fields).unwrap()))
             .unwrap_err();
         assert_eq!(error, "'logs' is an option for logs, not metrics");
+
+        let fields = "{telemetry: traces, comparison: app, baseline: peer, allow_non_finite: true}";
+        let error = CompareFactory
+            .build(&StepFields::of(serde_saphyr::from_str(fields).unwrap()))
+            .unwrap_err();
+        assert_eq!(error, "'allow_non_finite' is an option for metrics, not traces");
     }
 
     #[test]
@@ -602,7 +681,9 @@ mod tests {
         );
         assert!(report.message.contains("`series[1]`"), "{}", report.message);
         assert!(
-            report.message.contains("  - fixture.latency[env:test] (type: gauge)"),
+            report
+                .message
+                .contains("  - fixture.latency[env:test] (type: gauge, value: 3)"),
             "{}",
             report.message
         );
@@ -917,6 +998,29 @@ mod tests {
         assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
         for side in ["comparison", "baseline"] {
             let expected = format!("The {} holds 3 traces, but `max_traces` is 2.", side);
+            assert!(report.message.contains(&expected), "{}: {}", side, report.message);
+        }
+    }
+
+    #[tokio::test]
+    async fn sides_over_the_stats_group_limit_fail_even_when_they_match() {
+        // The fixture holds 2 stats groups on each side. The limit passes them at 2, and fails both at 1, though the
+        // sides match.
+        let fields = |max: usize| {
+            format!(
+                "{{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {{min_stats_groups: 1, max_stats_groups: {}}}}}",
+                max
+            )
+        };
+
+        let report = compare(&fields(2), &fixture_traces(), &fixture_traces()).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        let report = compare(&fields(1), &fixture_traces(), &fixture_traces()).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        for side in ["comparison", "baseline"] {
+            let expected = format!("The {} holds 2 stats groups, but `max_stats_groups` is 1.", side);
             assert!(report.message.contains(&expected), "{}: {}", side, report.message);
         }
     }
@@ -1524,6 +1628,197 @@ mod tests {
         assert!(!report.message.contains("The baseline holds"), "{}", report.message);
     }
 
+    #[tokio::test]
+    async fn a_metric_that_each_side_holds_as_expected_passes() {
+        let held = tracing(spans_with_metrics(11, json!({"_top_level": 1.0, "_dd.rare": 1.5})), &[]);
+
+        // A number matches whether the case writes an integer or a float.
+        let fields = direct(
+            "spans: [{service: db, name: db.query, metrics: {_top_level: 1, _dd.rare: 1.5}}, \
+             {service: api, name: web.request}]",
+        );
+        let report = compare(&fields, &held, &held).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+    }
+
+    #[tokio::test]
+    async fn a_metric_that_a_side_holds_wrong_fails_and_shows_both_values() {
+        let held = tracing(spans_with_metrics(11, json!({"_top_level": 1.0})), &[]);
+        let wrong = tracing(spans_with_metrics(11, json!({"_top_level": 0.0})), &[]);
+        let fields = direct("spans: [{service: db, name: db.query, metrics: {_top_level: 1}}]");
+
+        // One side holds the metric wrong: only that side is named, with the value that it holds and the expected one.
+        let report = compare(&fields, &held, &wrong).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains(
+                "The baseline holds no span that meets `spans[0]` (service=db, name=db.query, metrics._top_level = \
+                 1): 1 span(s) have that service, name and resource, and 1 hold a field wrong: span 11 has \
+                 `metrics._top_level` is `0`, not `1`."
+            ),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("The comparison holds"), "{}", report.message);
+
+        // A metric that a side lacks fails, and a tag of the same key does not stand in for it.
+        let bare = tracing(spans_with_meta(11, json!({"_top_level": "1"})), &[]);
+        let report = compare(&fields, &bare, &bare).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        for side in ["baseline", "comparison"] {
+            assert!(
+                report
+                    .message
+                    .contains(&format!("The {} holds no span that meets `spans[0]`", side)),
+                "{}: {}",
+                side,
+                report.message
+            );
+        }
+        assert!(
+            report.message.contains("span 11 has `metrics._top_level` is missing"),
+            "{}",
+            report.message
+        );
+    }
+
+    #[tokio::test]
+    async fn an_absent_metric_or_tag_passes_when_missing_and_fails_when_present() {
+        let marked = tracing(spans_with_metrics(11, json!({"_top_level": 1.0})), &[]);
+        let unmarked = tracing(fixture_spans(false), &[]);
+        let fields = direct(
+            "spans: [{service: db, name: db.query, metrics: {_top_level: {absent: true}}}, \
+             {service: api, name: web.request, meta: {sql.query: {absent: true}}}]",
+        );
+
+        let report = compare(&fields, &unmarked, &unmarked).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        // The comparison holds the metric, so the entry fails and names that side and the value.
+        let report = compare(&fields, &marked, &unmarked).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains(
+                "The comparison holds no span that meets `spans[0]` (service=db, name=db.query, metrics._top_level \
+                 missing)"
+            ),
+            "{}",
+            report.message
+        );
+        assert!(
+            report
+                .message
+                .contains("span 11 has `metrics._top_level` is `1`, but must be missing"),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("The baseline holds"), "{}", report.message);
+
+        // A tag that must be missing fails when a span holds it, and its line shows the value.
+        let tagged = tracing(spans_with_meta(10, json!({"sql.query": "SELECT ?"})), &[]);
+        let report = compare(&fields, &tagged, &unmarked).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report
+                .message
+                .contains("span 10 has `meta.sql.query` is `SELECT ?`, but must be missing"),
+            "{}",
+            report.message
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunk_tag_can_be_absent_too() {
+        let tagged = tracing(spans_in_chunk(11, 1, false, json!({"_dd.p.dm": "-9"})), &[]);
+        let untagged = tracing(spans_in_chunk(11, 1, false, json!({})), &[]);
+        let fields = direct("spans: [{service: db, name: db.query, chunk_tags: {_dd.p.dm: {absent: true}}}]");
+
+        let report = compare(&fields, &untagged, &untagged).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        let report = compare(&fields, &tagged, &untagged).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report
+                .message
+                .contains("span 11 has `chunk_tags._dd.p.dm` is `-9`, but must be missing"),
+            "{}",
+            report.message
+        );
+    }
+
+    #[tokio::test]
+    async fn a_metric_expectation_holds_every_span_that_it_selects() {
+        // Three spans of the same service and name: two that hold `first`, and one that holds `second`.
+        let both = |first: Value, second: Value| {
+            let mut spans = spans_with_metrics(10, first.clone());
+            spans[2]["metrics"] = first;
+            spans.push({
+                let mut span = span_json("api", "web.request", "GET /y", 3, 30, false);
+                span["metrics"] = second;
+                span
+            });
+            tracing(spans, &[])
+        };
+        let fields = direct("spans: [{service: api, name: web.request, metrics: {_top_level: 1}}]");
+        let marked = json!({"_top_level": 1.0});
+
+        let report = compare(
+            &fields,
+            &both(marked.clone(), marked.clone()),
+            &both(marked.clone(), marked.clone()),
+        )
+        .await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        // One marked span does not excuse a span of the same service and name that lacks the mark.
+        let report = compare(&fields, &both(marked.clone(), json!({})), &both(marked.clone(), marked)).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains("span 30 has `metrics._top_level` is missing"),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("span 10 has"), "{}", report.message);
+        assert!(!report.message.contains("The baseline holds"), "{}", report.message);
+    }
+
+    #[tokio::test]
+    async fn an_entry_for_one_side_fails_once_the_other_side_meets_its_metric_too() {
+        let marked = tracing(spans_with_metrics(11, json!({"_dd.rare": 1.0})), &[]);
+        let unmarked = tracing(fixture_spans(false), &[]);
+        let fields = direct("spans: [{service: db, name: db.query, side: baseline, metrics: {_dd.rare: 1}}]");
+
+        // Only the baseline holds the mark, so the entry sets the sides apart.
+        let report = compare(&fields, &unmarked, &marked).await;
+        assert!(!report.message.contains("Drop `side`"), "{}", report.message);
+        assert!(!report.message.contains("holds no span"), "{}", report.message);
+
+        // The comparison holds the mark too, so the entry no longer needs `side`.
+        let report = compare(&fields, &marked, &marked).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains(
+                "The comparison meets `spans[0]` (service=db, name=db.query, metrics._dd.rare = 1) too, but the \
+                 entry is `side: baseline`. Drop `side`"
+            ),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("The baseline"), "{}", report.message);
+
+        // The baseline loses the mark: the entry fails for the baseline.
+        let report = compare(&fields, &unmarked, &unmarked).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report
+                .message
+                .contains("The baseline holds no span that meets `spans[0]`"),
+            "{}",
+            report.message
+        );
+    }
+
     /// The fixture spans with the chunk of the span `span_id` set to `priority`, the drop mark `dropped_trace` and
     /// `tags`.
     fn spans_in_chunk(span_id: u64, priority: i32, dropped_trace: bool, tags: Value) -> Vec<Value> {
@@ -1534,6 +1829,52 @@ mod tests {
             });
         }
         spans
+    }
+
+    /// The fixture spans, with span `span_id` sent under `tracer_env` in its tracer payload and `agent_env` in its Agent
+    /// payload.
+    fn spans_in_env(span_id: u64, tracer_env: &str, agent_env: &str) -> Vec<Value> {
+        let mut spans = fixture_spans(false);
+        for span in spans.iter_mut().filter(|span| span["span_id"] == span_id) {
+            span["tracer_metadata"]["env"] = json!(tracer_env);
+            span["agent_metadata"]["env"] = json!(agent_env);
+        }
+        spans
+    }
+
+    #[tokio::test]
+    async fn a_span_must_have_the_env_of_its_agent_payload() {
+        let fields = direct("spans: [{service: db, name: db.query, env: staging}]");
+
+        // A side that relays an OTLP payload holds no env of the tracer. The check reads the env of the Agent payload,
+        // which the side fills from its own configuration.
+        let otlp = tracing(spans_in_env(11, "", "staging"), &[]);
+        let report = compare(&fields, &otlp, &otlp).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        // Both sides leave the Agent payload without the env: the equality of the sides does not excuse it, and the
+        // failure names the payload.
+        let other_env = tracing(spans_in_env(11, "staging", "none"), &[]);
+        let report = compare(&fields, &other_env, &other_env).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        for side in ["baseline", "comparison"] {
+            assert!(
+                report.message.contains(&format!(
+                    "The {} holds no span that meets `spans[0]` (service=db, name=db.query, env=staging)",
+                    side
+                )),
+                "{}: {}",
+                side,
+                report.message
+            );
+        }
+        assert!(
+            report
+                .message
+                .contains("span 11 has the `env` of the Agent payload is `none`, not `staging`"),
+            "{}",
+            report.message
+        );
     }
 
     #[tokio::test]
@@ -1816,7 +2157,7 @@ mod tests {
             (
                 "{telemetry: traces, comparison: app, baseline: peer, \
                  traces: {min_stats_groups: 1, spans: [{service: api, meta: {k: {}}}]}}",
-                "a `meta` expectation needs `equals` or `not_contains`",
+                "a `meta` expectation needs `equals`, `not_contains` or `absent: true`",
             ),
             (
                 "{telemetry: traces, comparison: app, baseline: peer, \
@@ -1885,7 +2226,38 @@ mod tests {
             (
                 "{telemetry: traces, comparison: app, baseline: peer, \
                  traces: {min_stats_groups: 1, spans: [{service: api, name: x, chunk_tags: {k: {}}}]}}",
-                "a `meta` expectation needs `equals` or `not_contains`",
+                "a `meta` expectation needs `equals`, `not_contains` or `absent: true`",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x}], \
+                 absent: [{service: api, name: x, metrics: {_top_level: 1}}]}}",
+                "an `absent` span of service 'api' takes a `name` and a `resource`, but no `meta`, no chunk check",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x, metrics: {_top_level: {}}}]}}",
+                "missing field `absent`",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x, metrics: {_top_level: {absent: false}}}]}}",
+                "a `metrics` expectation that is a map must set `absent: true`",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x, metrics: {_top_level: one}}]}}",
+                "expected a number, or the map `{absent: true}`",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x, meta: {k: {absent: true, equals: v}}}]}}",
+                "a `meta` expectation with `absent` takes no `equals` and no `not_contains`",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 1, spans: [{service: api, name: x, meta: {k: {absent: true, not_contains: v}}}]}}",
+                "a `meta` expectation with `absent` takes no `equals` and no `not_contains`",
             ),
             (
                 "{telemetry: traces, comparison: app, baseline: peer, \
@@ -1918,6 +2290,20 @@ mod tests {
                 "{telemetry: traces, comparison: app, baseline: peer, otlp_direct_analysis_mode: true, \
                  traces: {min_spans: 9, max_spans: 8}}",
                 "'traces.max_spans' is 8, below 'traces.min_spans', which is 9",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, traces: {max_stats_groups: 4}}",
+                "'traces' sets expectations or turns off 'require_ssi', so it must set 'min_stats_groups'",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, \
+                 traces: {min_stats_groups: 5, max_stats_groups: 4}}",
+                "'traces.max_stats_groups' is 4, below 'traces.min_stats_groups', which is 5",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, otlp_direct_analysis_mode: true, \
+                 traces: {max_stats_groups: 4}}",
+                "'traces.max_stats_groups' has no effect with 'otlp_direct_analysis_mode'",
             ),
             (
                 "{telemetry: traces, comparison: app, baseline: peer, additional_span_ignore_fields: [start, trace_id]}",

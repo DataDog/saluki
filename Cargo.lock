@@ -34,7 +34,6 @@ dependencies = [
  "datadog-agent-config",
  "datadog-agent-config-docs",
  "datadog-agent-runtime",
- "datadog-agent-tag-normalization",
  "datadog-protos",
  "derive-where",
  "futures",
@@ -61,9 +60,9 @@ dependencies = [
  "saluki-metadata",
  "saluki-metrics",
  "saluki-tls",
+ "saluki-transform-kernels",
  "serde",
  "serde_json",
- "simdutf8",
  "stringtheory",
  "tempfile",
  "tikv-jemallocator",
@@ -4958,9 +4957,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs1"
@@ -5173,7 +5172,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -5791,6 +5790,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "ryu-js"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
+
+[[package]]
 name = "saluki-antithesis"
 version = "0.1.0"
 dependencies = [
@@ -5932,6 +5937,7 @@ dependencies = [
  "rmp",
  "rmp-serde",
  "rustls",
+ "ryu-js",
  "saluki-antithesis",
  "saluki-api",
  "saluki-common",
@@ -5943,6 +5949,7 @@ dependencies = [
  "saluki-metadata",
  "saluki-metrics",
  "saluki-tls",
+ "saluki-transform-kernels",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6174,6 +6181,26 @@ dependencies = [
  "saluki-error",
  "saluki-tls",
  "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "saluki-transform-kernels"
+version = "0.1.0"
+dependencies = [
+ "datadog-agent-tag-normalization",
+ "ddsketch",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.2",
+ "regex",
+ "saluki-antithesis",
+ "saluki-common",
+ "saluki-core",
+ "saluki-error",
+ "serde",
+ "simdutf8",
+ "smallvec",
+ "stringtheory",
  "tracing",
 ]
 
