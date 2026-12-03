@@ -36,13 +36,26 @@ def read_exactly(sock, size):
     return data
 
 
-def main():
-    port, version = int(sys.argv[1]), sys.argv[2]
+def client_context(version):
+    """The client context. It never offers a version below TLS 1.2, and it offers only `version`."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    tls_version = {"1.2": ssl.TLSVersion.TLSv1_2, "1.3": ssl.TLSVersion.TLSv1_3}[version]
-    context.minimum_version = context.maximum_version = tls_version
+    # The floor is a constant that holds for every `version`.
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    if version == "1.2":
+        context.maximum_version = ssl.TLSVersion.TLSv1_2
+    elif version == "1.3":
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.maximum_version = ssl.TLSVersion.TLSv1_3
+    else:
+        raise SystemExit("the TLS version is 1.2 or 1.3, not %r" % version)
     context.load_verify_locations(os.path.join(PEM, "server.pem"))
     context.set_alpn_protocols(["h2"])
+    return context
+
+
+def main():
+    port, version = int(sys.argv[1]), sys.argv[2]
+    context = client_context(version)
     if len(sys.argv) > 3:
         context.load_cert_chain(sys.argv[3])
     nonce = os.urandom(8)
