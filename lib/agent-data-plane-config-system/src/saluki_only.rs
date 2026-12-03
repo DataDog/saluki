@@ -195,7 +195,9 @@ pub struct SalukiOnly {
     // ── aggregation keys (all top-level) ──────────────────────────────────────
     /// Aggregation window size, in seconds (`aggregate_window_duration_seconds`).
     ///
-    /// A window of zero seconds cannot be aggregated into, so `0` is rejected here.
+    /// Must be a positive divisor of 60 (`1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, or 60`) so default
+    /// and per-prefix windows always share a common epoch boundary within at most 60 seconds.
+    #[serde(deserialize_with = "deserialize_optional_divisor_of_60")]
     pub aggregate_window_duration_seconds: Option<NonZeroU64>,
     /// Per-prefix aggregation window overrides (`metric_aggregation_intervals`).
     metric_aggregation_intervals: Option<JsonSequence<MetricAggregationIntervalSource>>,
@@ -228,6 +230,24 @@ pub struct SalukiOnly {
     pub ottl_filter_config: Option<OttlFilterConfig>,
     /// OTTL span-transform processor (`ottl_transform_config`).
     pub ottl_transform_config: Option<OttlTransformConfig>,
+}
+
+/// Deserializes an optional positive divisor of 60 (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, or 60).
+fn deserialize_optional_divisor_of_60<'de, D>(deserializer: D) -> Result<Option<NonZeroU64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(value) = Option::<NonZeroU64>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if !60u64.is_multiple_of(value.get()) {
+        return Err(serde::de::Error::custom(format!(
+            "aggregate_window_duration_seconds value {} must be a positive divisor of 60: \
+             1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, or 60 seconds",
+            value.get()
+        )));
+    }
+    Ok(Some(value))
 }
 
 /// Source representation of one metric aggregation interval override.
@@ -987,21 +1007,14 @@ mod tests {
     }
 
     #[test]
-    fn prefix_intervals_preserve_the_legacy_default_window_range() {
-        let source: SalukiOnly = serde_json::from_value(json!({
-            "aggregate_window_duration_seconds": 7,
-            "metric_aggregation_intervals": [{ "metric_prefix": "requests.", "interval_seconds": 1 }]
-        }))
-        .unwrap();
-        let mut config = SalukiConfiguration::default();
-        source.seed(&mut config);
-        assert_eq!(config.domains.dogstatsd.aggregation.window_duration_seconds.get(), 7);
-        assert_eq!(
-            config.domains.dogstatsd.aggregation.metric_intervals[0]
-                .interval_seconds
-                .get(),
-            1
-        );
+    fn aggregate_window_duration_seconds_accepts_only_divisors_of_60() {
+        for seconds in 1u64..=120 {
+            let result = serde_json::from_value::<SalukiOnly>(json!({
+                "aggregate_window_duration_seconds": seconds
+            }));
+            let expected_ok = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60].contains(&seconds);
+            assert_eq!(result.is_ok(), expected_ok, "seconds={seconds}");
+        }
     }
 
     #[test]

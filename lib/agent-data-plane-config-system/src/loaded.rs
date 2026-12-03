@@ -578,7 +578,7 @@ mod tests {
         (
             "aggregate_window_duration_seconds",
             "DD_AGGREGATE_WINDOW_DURATION_SECONDS",
-            "17",
+            "15",
         ),
         ("data_plane.standalone_mode", "DD_DATA_PLANE_STANDALONE_MODE", "true"),
         (
@@ -591,7 +591,7 @@ mod tests {
     fn assert_saluki_only_sample_reached(config: &SalukiConfiguration) {
         let dsd = &config.domains.dogstatsd;
         assert_eq!(dsd.listeners.tcp_port, 9125);
-        assert_eq!(dsd.aggregation.window_duration_seconds.get(), 17);
+        assert_eq!(dsd.aggregation.window_duration_seconds.get(), 15);
         assert!(config.control.standalone_mode);
         assert!(config.domains.traces.obfuscation.sql.keep_sql_alias);
     }

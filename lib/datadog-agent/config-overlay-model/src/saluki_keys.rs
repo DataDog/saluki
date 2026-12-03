@@ -231,7 +231,7 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
     },
     SalukiKey {
         yaml_path: "aggregate_window_duration_seconds",
-        description: "Aggregation window size",
+        description: "Aggregation window size (positive divisor of 60: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, or 60 seconds)",
         default: "",
         documentation: None,
     },
@@ -242,7 +242,7 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
         documentation: Some(
             r#"Each entry selects an aggregation window for a non-empty, case-sensitive metric-name prefix. Allowed widths are the positive divisors of 60: `1`, `2`, `3`, `4`, `5`, `6`, `10`, `12`, `15`, `20`, `30`, or `60` seconds. Prefixes must not overlap. Whitespace is preserved and matched exactly. Rules apply after mapper rewrites and metric namespace prefixing.
 
-Rules are read at startup. Restart Agent Data Plane to apply changes; live updates and Remote Config delivery are not supported. An empty list preserves the default window. Unmatched metrics use `aggregate_window_duration_seconds` (10 seconds by default), whose existing accepted range is unchanged.
+An empty list preserves the default window. Unmatched metrics use `aggregate_window_duration_seconds` (10 seconds by default), which also accepts positive divisors of 60. Runtime configuration updates transition at the next common epoch boundary (at most 60 seconds).
 
 The window controls point granularity, not delivery cadence: `aggregate_flush_interval` still controls when closed windows are forwarded. Shorter windows increase point volume and memory requirements. Timestamped metrics on the no-aggregation path bypass these rules.
 

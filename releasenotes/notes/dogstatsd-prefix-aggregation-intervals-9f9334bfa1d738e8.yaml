@@ -1,5 +1,14 @@
+---
 features:
   - |
-    Add local, startup-only DogStatsD aggregation windows by metric-name prefix
-    using ``metric_aggregation_intervals``. Unmatched metrics retain the default
-    window. Changes require restarting Agent Data Plane.
+    Add configurable DogStatsD aggregation windows by metric-name prefix using
+    ``metric_aggregation_intervals``. Unmatched metrics retain the default window
+    (``aggregate_window_duration_seconds``). Runtime configuration updates transition
+    cleanly at the next common epoch boundary (within at most 60 seconds) without
+    restarting Agent Data Plane.
+upgrade:
+  - |
+    ``aggregate_window_duration_seconds`` now requires a positive divisor of 60
+    (``1``, ``2``, ``3``, ``4``, ``5``, ``6``, ``10``, ``12``, ``15``, ``20``,
+    ``30``, or ``60`` seconds) so default and per-prefix windows always align
+    within 60 seconds during live updates.

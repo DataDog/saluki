@@ -344,6 +344,13 @@ impl TransformBuilder for AggregateConfiguration {
         let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
         let telemetry = Telemetry::new(&metrics_builder, self.origin_telemetry_enabled);
 
+        if !60u64.is_multiple_of(self.window_duration_seconds.get()) {
+            return Err(generic_error!(
+                "aggregate window duration ({}s) must be a positive divisor of 60: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, or 60 seconds",
+                self.window_duration_seconds.get()
+            ));
+        }
+
         let mut metric_intervals = self.metric_intervals.to_vec();
         sort_and_validate_metric_intervals(&mut metric_intervals)?;
         let state = AggregationLanes::new(
@@ -1637,6 +1644,23 @@ mod tests {
                 ("other.requests".to_string(), 10),
                 ("slow.requests".to_string(), 60),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_default_window_duration_fails_the_transform_build() {
+        let config = AggregateConfiguration {
+            window_duration_seconds: NonZeroU64::new(7).unwrap(),
+            ..AggregateConfiguration::for_test()
+        };
+
+        let error = match TestComponentDriver::transform(config).await {
+            Ok(_) => panic!("non-divisor-of-60 default window must fail the build"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("positive divisor of 60"),
+            "unexpected error: {error}"
         );
     }
 
