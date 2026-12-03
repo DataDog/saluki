@@ -576,6 +576,14 @@ With the default `tags_match: subset`, the series can have more tags than the ca
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an
 exact match does not rule out other series. A mismatch message shows the series with that name, or other names it found.
 
+::: v-pre
+
+A tag can hold a [reference](#references), such as `container_id:{{ sender.container_id }}`. The step fills it in when
+it runs, so a tag can hold a value that exists only then, such as a container ID. Panoramic checks the reference when
+it plans the case. A reference in another field of the step is an error. The report shows the tags with the values in.
+
+:::
+
 ### Checking metrics with a value that is not a number
 
 The mock intake keeps a NaN or an infinity as a point value. JSON has no number for these values, so the intake writes
