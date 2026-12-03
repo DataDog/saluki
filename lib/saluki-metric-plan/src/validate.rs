@@ -76,7 +76,20 @@ pub enum ValidationError {
         port: String,
     },
 
-    /// A non-fanout output port has multiple outgoing edges.
+    /// A declared output port has no outgoing edge.
+    #[snafu(display(
+        "node `{from}` ({op}) port `{port}` has no outgoing edge; wire it to a downstream node or `drop`"
+    ))]
+    UnconnectedOutputPort {
+        /// Upstream node ID.
+        from: NodeId,
+        /// Operator name.
+        op: &'static str,
+        /// Unconnected port name.
+        port: &'static str,
+    },
+
+    /// A non-fan-out output port has multiple outgoing edges.
     #[snafu(display("node `{from}` ({op}) port `{port}` has {count} outgoing edges; insert a `tee` for fan-out"))]
     DisallowedFanout {
         /// Upstream node ID.
@@ -126,6 +139,7 @@ pub enum ValidationError {
 pub struct ValidatedPlan {
     plan: MetricPlan,
     topo_order: Vec<NodeId>,
+    nodes_with_upstream_aggregate: BTreeSet<NodeId>,
 }
 
 impl ValidatedPlan {
@@ -157,6 +171,11 @@ impl ValidatedPlan {
             .iter()
             .filter(|node| operator_spec(&node.op).stateful)
             .count()
+    }
+
+    /// Returns `true` if `node` has at least one upstream [`Op::Aggregate`] ancestor in the plan DAG.
+    pub fn has_upstream_aggregate(&self, node: &NodeId) -> bool {
+        self.nodes_with_upstream_aggregate.contains(node)
     }
 }
 
@@ -212,7 +231,7 @@ pub fn validate_plan(plan: &MetricPlan) -> Result<ValidatedPlan, Vec<ValidationE
                     errors.push(ValidationError::InvalidOperatorConfig {
                         id: node.id.clone(),
                         op: "map",
-                        reason: err.to_string(),
+                        reason: format!("{err:#}"),
                     });
                 }
             }
@@ -287,7 +306,7 @@ pub fn validate_plan(plan: &MetricPlan) -> Result<ValidatedPlan, Vec<ValidationE
     }
 
     // Check fan-out rules per (node, port).
-    for ((node_id, port), count) in outgoing_per_port {
+    for (&(node_id, port), &count) in &outgoing_per_port {
         if count > 1 {
             let spec = operator_spec(&nodes_by_id[node_id].op);
             if !spec.allows_fanout {
@@ -296,6 +315,20 @@ pub fn validate_plan(plan: &MetricPlan) -> Result<ValidatedPlan, Vec<ValidationE
                     op: spec.name,
                     port: port.to_string(),
                     count,
+                });
+            }
+        }
+    }
+
+    // Check that every declared output port has at least one outgoing edge so plans never silently drop metrics.
+    for (node_id, node) in &nodes_by_id {
+        let spec = operator_spec(&node.op);
+        for &port in spec.output_ports {
+            if !outgoing_per_port.contains_key(&(node_id, port)) {
+                errors.push(ValidationError::UnconnectedOutputPort {
+                    from: (*node_id).clone(),
+                    op: spec.name,
+                    port,
                 });
             }
         }
@@ -328,7 +361,7 @@ pub fn validate_plan(plan: &MetricPlan) -> Result<ValidatedPlan, Vec<ValidationE
         }
     }
 
-    // Kahn's topological sort using a deterministic min-heap / sorted queue.
+    // Kahn's topological sort. Each batch of newly ready nodes is sorted, so the order is deterministic.
     let mut remaining_in_degree = in_degree;
     let mut ready: VecDeque<&NodeId> = remaining_in_degree
         .iter()
@@ -365,9 +398,24 @@ pub fn validate_plan(plan: &MetricPlan) -> Result<ValidatedPlan, Vec<ValidationE
     }
 
     if errors.is_empty() {
+        // Compute which nodes have an upstream `Op::Aggregate` ancestor in topological order.
+        let mut nodes_with_upstream_aggregate = BTreeSet::new();
+        for node_id in &topo_order {
+            let propagates = matches!(nodes_by_id[node_id].op, Op::Aggregate { .. })
+                || nodes_with_upstream_aggregate.contains(node_id);
+            if propagates {
+                if let Some(neighbors) = adjacency.get(node_id) {
+                    for &next in neighbors {
+                        nodes_with_upstream_aggregate.insert(next.clone());
+                    }
+                }
+            }
+        }
+
         Ok(ValidatedPlan {
             plan: plan.clone(),
             topo_order,
+            nodes_with_upstream_aggregate,
         })
     } else {
         Err(errors)
@@ -472,5 +520,35 @@ mod tests {
         assert!(errs
             .iter()
             .any(|e| matches!(e, ValidationError::DisallowedFanout { .. })));
+    }
+
+    #[test]
+    fn rejects_unconnected_output_port() {
+        let missing_passthrough = MetricPlan::builder()
+            .node(
+                "src",
+                Op::Source {
+                    stream: "dsd".to_string(),
+                },
+            )
+            .node("split", Op::TimestampSplit)
+            .node(
+                "out",
+                Op::Emit {
+                    target: "primary".to_string(),
+                },
+            )
+            .edge("src", "split")
+            .edge_port("split", crate::ir::SPLIT_AGGREGATE_PORT, "out")
+            .build();
+
+        let errs = validate_plan(&missing_passthrough).expect_err("unconnected passthrough port must fail");
+        assert!(errs.iter().any(|e| matches!(
+            e,
+            ValidationError::UnconnectedOutputPort {
+                port,
+                ..
+            } if *port == crate::ir::SPLIT_PASSTHROUGH_PORT
+        )));
     }
 }

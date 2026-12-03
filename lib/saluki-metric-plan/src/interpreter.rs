@@ -4,9 +4,12 @@
 //! kernels in `saluki-transform-kernels`. Compiled execution engines and native pipeline lowering are tested
 //! differentially against this interpreter.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
 
-use saluki_core::data_model::{event::metric::Metric, tags::SharedTagSet};
+use saluki_core::data_model::{
+    event::metric::{context::Context, Metric, MetricValues},
+    tags::SharedTagSet,
+};
 use saluki_error::{generic_error, GenericError};
 use saluki_transform_kernels::{
     aggregate::AggregateCore,
@@ -59,6 +62,7 @@ enum RuntimeNode {
     Aggregate {
         core: AggregateCore<()>,
         flush_open_windows: bool,
+        rebucket_timestamped: bool,
     },
     PostAggregateFilter(PostAggregateFilterKernel),
     EnrichHostTags {
@@ -85,6 +89,8 @@ pub struct ReferenceInterpreter {
     /// Maps logical source stream names to their `Source` node IDs.
     source_nodes: BTreeMap<String, NodeId>,
     bindings: RuntimeBindings,
+    /// Number of metrics dropped due to `context_limit` per aggregate node.
+    dropped_by_context_limit: BTreeMap<NodeId, u64>,
 }
 
 impl ReferenceInterpreter {
@@ -126,6 +132,7 @@ impl ReferenceInterpreter {
                     RuntimeNode::Aggregate {
                         core: AggregateCore::new(*window_duration_secs, *context_limit, expiry, histogram.clone()),
                         flush_open_windows: *flush_open_windows,
+                        rebucket_timestamped: validated.has_upstream_aggregate(&node.id),
                     }
                 }
                 Op::PostAggregateFilter {
@@ -170,7 +177,18 @@ impl ReferenceInterpreter {
             outgoing,
             source_nodes,
             bindings,
+            dropped_by_context_limit: BTreeMap::new(),
         })
+    }
+
+    /// Returns the number of metrics dropped due to `context_limit` at `node`.
+    pub fn dropped_by_context_limit(&self, node: &NodeId) -> u64 {
+        self.dropped_by_context_limit.get(node).copied().unwrap_or(0)
+    }
+
+    /// Returns the total number of metrics dropped due to `context_limit` across all aggregate nodes.
+    pub fn total_dropped_by_context_limit(&self) -> u64 {
+        self.dropped_by_context_limit.values().sum()
     }
 
     /// Replaces the runtime bindings and refreshes signal-bound route filters.
@@ -222,16 +240,18 @@ impl ReferenceInterpreter {
                 self.execute_node(node_id, current_time_secs, incoming, &mut inboxes, &mut emitted);
             }
 
-            // Then, if this node is an Aggregate, flush its buckets and route them downstream.
+            // Then, if this node is an Aggregate, flush its buckets and route them downstream in canonical order.
             let flushed = match self.nodes.get_mut(node_id) {
                 Some(RuntimeNode::Aggregate {
                     core,
                     flush_open_windows,
+                    ..
                 }) => {
                     let mut out = Vec::new();
                     if !core.is_empty() {
                         let flush_open = shutdown && *flush_open_windows;
                         core.flush_into(current_time_secs, flush_open, |metric| out.push(metric));
+                        sort_metrics_canonically(&mut out);
                     }
                     out
                 }
@@ -325,9 +345,19 @@ impl ReferenceInterpreter {
                 }
                 self.route_out(node_id, DEFAULT_OUT_PORT, out, inboxes);
             }
-            RuntimeNode::Aggregate { core, .. } => {
+            RuntimeNode::Aggregate {
+                core,
+                rebucket_timestamped,
+                ..
+            } => {
+                let mut dropped = 0u64;
                 for metric in incoming {
-                    let _ = core.insert(timestamp_secs, metric);
+                    if !insert_into_aggregate(core, timestamp_secs, *rebucket_timestamped, metric, |_, _| ()) {
+                        dropped += 1;
+                    }
+                }
+                if dropped > 0 {
+                    *self.dropped_by_context_limit.entry(node_id.clone()).or_insert(0) += dropped;
                 }
             }
             RuntimeNode::PostAggregateFilter(kernel) => {
@@ -367,6 +397,84 @@ impl ReferenceInterpreter {
             }
         }
     }
+}
+
+/// Inserts `metric` into `core`, re-bucketing timestamped upstream aggregate outputs when `rebucket_timestamped` is set.
+///
+/// When `rebucket_timestamped` is `false` (for example, the first aggregate stage receiving raw ingress), `metric` is
+/// passed straight through to `AggregateCore::insert_with` so client-provided timestamps are preserved verbatim.
+///
+/// When `rebucket_timestamped` is `true` (a downstream aggregate stage in a chained roll-up), each point's own
+/// timestamp is used to bucket it into the downstream window, and upstream `Rate` values (which carry raw counts over
+/// their upstream interval) are converted back to `Counter` so the downstream aggregate sums them and emits a `Rate`
+/// with its own window interval.
+pub(crate) fn insert_into_aggregate<M>(
+    core: &mut AggregateCore<M>, current_time_secs: u64, rebucket_timestamped: bool, metric: Metric,
+    mut on_new_context: impl FnMut(&Context, &MetricValues) -> M,
+) -> bool {
+    if !rebucket_timestamped {
+        return core.insert_with(current_time_secs, metric, on_new_context);
+    }
+
+    let (context, values, metadata) = metric.into_parts();
+    let mut all_inserted = true;
+
+    match values {
+        MetricValues::Counter(points) | MetricValues::Rate(points, _) => {
+            for (ts, val) in points {
+                let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
+                let point = Metric::from_parts(context.clone(), MetricValues::counter(val), metadata.clone());
+                all_inserted &= core.insert_with(insert_ts, point, &mut on_new_context);
+            }
+        }
+        MetricValues::Gauge(points) => {
+            for (ts, val) in points {
+                let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
+                let point = Metric::from_parts(context.clone(), MetricValues::gauge(val), metadata.clone());
+                all_inserted &= core.insert_with(insert_ts, point, &mut on_new_context);
+            }
+        }
+        MetricValues::Set(points) => {
+            let insert_ts = (&points)
+                .into_iter()
+                .next()
+                .and_then(|(ts, _)| ts)
+                .map_or(current_time_secs, NonZeroU64::get);
+            let mut set_values = MetricValues::Set(points);
+            set_values.set_timestamp(0);
+            let point = Metric::from_parts(context, set_values, metadata);
+            all_inserted &= core.insert_with(insert_ts, point, &mut on_new_context);
+        }
+        MetricValues::Histogram(points) => {
+            for (ts, hist) in points {
+                let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
+                let point = Metric::from_parts(context.clone(), MetricValues::histogram(hist), metadata.clone());
+                all_inserted &= core.insert_with(insert_ts, point, &mut on_new_context);
+            }
+        }
+        MetricValues::Distribution(points) => {
+            for (ts, sketch) in points {
+                let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
+                let point = Metric::from_parts(context.clone(), MetricValues::distribution(sketch), metadata.clone());
+                all_inserted &= core.insert_with(insert_ts, point, &mut on_new_context);
+            }
+        }
+    }
+
+    all_inserted
+}
+
+fn canonical_metric_key(metric: &Metric) -> (String, Option<String>, Vec<String>, Vec<String>) {
+    let ctx = metric.context();
+    let mut tags: Vec<String> = ctx.tags().into_iter().map(str::to_owned).collect();
+    tags.sort();
+    let mut origin_tags: Vec<String> = ctx.origin_tags().into_iter().map(|t| t.as_str().to_owned()).collect();
+    origin_tags.sort();
+    (ctx.name().to_string(), ctx.host().map(str::to_owned), tags, origin_tags)
+}
+
+fn sort_metrics_canonically(metrics: &mut [Metric]) {
+    metrics.sort_by_cached_key(canonical_metric_key);
 }
 
 fn compile_route_filter(kind: &RouteFilterKind, bindings: &RuntimeBindings) -> MetricAllowlistKernel {
@@ -590,18 +698,136 @@ mod tests {
         assert_eq!(validated.stateful_node_count(), 2);
 
         let mut interp = ReferenceInterpreter::new(&validated, RuntimeBindings::default()).expect("init");
+
+        // Ingest two gauges and two counters into the same 60-second bucket [60, 120) via separate 10-second buckets.
         assert!(interp
-            .ingest("dogstatsd", 12, vec![Metric::gauge("temp", 10.0)])
+            .ingest(
+                "dogstatsd",
+                72,
+                vec![Metric::gauge("temp", 10.0), Metric::counter("req", 10.0)]
+            )
             .unwrap()
             .is_empty());
+        assert!(interp.flush(80, false).is_empty());
 
-        // Flush at t=20: agg_10s flushes [10, 20) into agg_60s, whose [0, 60) window is still open.
-        let at_20 = interp.flush(20, false);
-        assert!(at_20.is_empty());
+        assert!(interp
+            .ingest(
+                "dogstatsd",
+                82,
+                vec![Metric::gauge("temp", 20.0), Metric::counter("req", 20.0)]
+            )
+            .unwrap()
+            .is_empty());
+        assert!(interp.flush(90, false).is_empty());
 
-        // Flush at t=60: agg_60s closes [0, 60) and emits the rolled-up gauge.
-        let at_60 = interp.flush(60, false);
-        assert_eq!(at_60.get("rollup").map(Vec::len), Some(1));
-        assert_eq!(at_60["rollup"][0].context().name(), "temp");
+        // Flush at t=120: agg_60s closes [60, 120) and emits one rolled-up gauge (20.0 @ 60) and one 60-second rate (30.0 @ 60).
+        let at_120 = interp.flush(120, false);
+        let emitted = at_120.get("rollup").expect("rollup target should emit");
+        assert_eq!(emitted.len(), 2);
+
+        let gauge = emitted
+            .iter()
+            .find(|m| m.context().name() == "temp")
+            .expect("temp gauge");
+        match gauge.values() {
+            MetricValues::Gauge(points) => {
+                let pts: Vec<(Option<NonZeroU64>, f64)> = points.into_iter().collect();
+                assert_eq!(pts, vec![(NonZeroU64::new(60), 20.0)]);
+            }
+            other => panic!("expected Gauge, got {other:?}"),
+        }
+
+        let rate = emitted.iter().find(|m| m.context().name() == "req").expect("req rate");
+        match rate.values() {
+            MetricValues::Rate(points, interval) => {
+                assert_eq!(*interval, Duration::from_secs(60));
+                let pts: Vec<(Option<NonZeroU64>, f64)> = points.into_iter().collect();
+                assert_eq!(pts, vec![(NonZeroU64::new(60), 30.0)]);
+            }
+            other => panic!("expected Rate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn aggregate_flush_order_is_deterministic_across_interpreter_instances() {
+        use saluki_transform_kernels::mapper::{DogStatsDMapperProfile, DogStatsDMetricMapping};
+
+        let plan = MetricPlan::builder()
+            .node(
+                "src",
+                Op::Source {
+                    stream: "dogstatsd".to_string(),
+                },
+            )
+            .node(
+                "agg1",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(10).unwrap(),
+                    context_limit: 100,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node(
+                "map",
+                Op::Map {
+                    profiles: vec![DogStatsDMapperProfile {
+                        name: "collapse".to_string(),
+                        prefix: "svc.".to_string(),
+                        mappings: vec![DogStatsDMetricMapping {
+                            metric_match: "svc.*".to_string(),
+                            match_type: "wildcard".to_string(),
+                            name: "svc.merged".to_string(),
+                            tags: Default::default(),
+                        }],
+                    }],
+                },
+            )
+            .node(
+                "agg2",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(60).unwrap(),
+                    context_limit: 100,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node(
+                "out",
+                Op::Emit {
+                    target: "rollup".to_string(),
+                },
+            )
+            .edge("src", "agg1")
+            .edge("agg1", "map")
+            .edge("map", "agg2")
+            .edge("agg2", "out")
+            .build();
+
+        let validated = validate_plan(&plan).expect("valid plan");
+
+        let run_once = || {
+            let mut interp = ReferenceInterpreter::new(&validated, RuntimeBindings::default()).expect("init");
+            interp
+                .ingest(
+                    "dogstatsd",
+                    72,
+                    vec![Metric::gauge("svc.a", 1.0), Metric::gauge("svc.b", 2.0)],
+                )
+                .unwrap();
+            interp.flush(80, false);
+            let at_120 = interp.flush(120, false);
+            match at_120["rollup"][0].values() {
+                MetricValues::Gauge(points) => points.into_iter().collect::<Vec<_>>(),
+                other => panic!("expected Gauge, got {other:?}"),
+            }
+        };
+
+        let baseline = run_once();
+        for _ in 0..8 {
+            assert_eq!(run_once(), baseline);
+        }
     }
 }

@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::ir::{Op, DEFAULT_OUT_PORT, SPLIT_AGGREGATE_PORT, SPLIT_PASSTHROUGH_PORT};
+use crate::ir::{Op, RouteFilterKind, DEFAULT_OUT_PORT, SPLIT_AGGREGATE_PORT, SPLIT_PASSTHROUGH_PORT};
 
 /// Allowed incoming edge count for an operator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -215,11 +215,11 @@ pub fn operator_spec(op: &Op) -> OperatorSpec {
         },
         Op::RouteFilter { kind } => {
             let reads = match kind {
-                crate::ir::RouteFilterKind::Mirroring {
+                RouteFilterKind::Mirroring {
                     signal_binding: Some(_),
                     ..
                 } => EffectFlags::NAME.union(EffectFlags::MIRRORING_SIGNAL),
-                crate::ir::RouteFilterKind::SeriesAllowlist { .. } => EffectFlags::NAME.union(EffectFlags::VALUES),
+                RouteFilterKind::SeriesAllowlist { .. } => EffectFlags::NAME.union(EffectFlags::VALUES),
                 _ => EffectFlags::NAME,
             };
             OperatorSpec {

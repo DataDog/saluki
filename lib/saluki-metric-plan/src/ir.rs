@@ -94,7 +94,7 @@ pub enum RouteFilterKind {
         prefixes: Vec<String>,
     },
 
-    /// Multi-region mirroring filter gated by a startup toggle, literal policy, and optional live signal.
+    /// Conditional mirroring filter gated by a startup toggle, literal policy, and optional live signal.
     Mirroring {
         /// Startup-level flag that turns on the mirroring branch.
         enabled: bool,
@@ -104,9 +104,9 @@ pub enum RouteFilterKind {
         signal_binding: Option<String>,
     },
 
-    /// Scalar-series allowlist (counter, rate, gauge, set) for autoscaling failover.
+    /// Scalar-series allowlist (counter, rate, gauge, set) gated by a startup toggle.
     SeriesAllowlist {
-        /// Whether the failover branch is enabled.
+        /// Whether the series allowlist branch is enabled.
         enabled: bool,
         /// Exact metric names permitted through.
         metrics: Vec<String>,
