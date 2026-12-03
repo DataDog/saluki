@@ -140,9 +140,13 @@ fn dump_value(value: &AttributeValue) -> Value {
         AttributeValue::Float(f) => json!({ "double": f }),
         AttributeValue::Bytes(b) => json!({ "bytes": general_purpose::STANDARD.encode(b) }),
         AttributeValue::Array(values) => json!({ "array": values.iter().map(dump_value).collect::<Vec<_>>() }),
-        AttributeValue::KeyValueList(entries) => json!({
-            "key_value_list": entries.iter().map(|(key, value)| json!([key.as_ref(), dump_value(value)])).collect::<Vec<_>>(),
-        }),
+        AttributeValue::KeyValueList(entries) => {
+            let entries: Vec<_> = entries
+                .iter()
+                .map(|(key, value)| json!([key.as_ref(), dump_value(value)]))
+                .collect();
+            json!({ "key_value_list": entries })
+        }
     }
 }
 
