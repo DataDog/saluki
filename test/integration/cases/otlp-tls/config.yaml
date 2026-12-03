@@ -31,6 +31,7 @@ participants:
       /tmp/otlp-tls/client.pem: client.pem
       /tmp/otlp-tls/other-client.pem: other-client.pem
       /tmp/otlp-tls/probe.sh: probe.sh
+      /tmp/otlp-tls/h2ping.py: h2ping.py
   # ADP with a `ca_file`, which it reads as the CA of the client certificates.
   adp-ca:
     type: agent-adp
@@ -55,6 +56,7 @@ participants:
       /tmp/otlp-tls/client.pem: client.pem
       /tmp/otlp-tls/other-client.pem: other-client.pem
       /tmp/otlp-tls/probe.sh: probe.sh
+      /tmp/otlp-tls/h2ping.py: h2ping.py
   # ADP with TLS keys that it does not support. The Agent reads only `datadog.yaml` for them, and so does ADP.
   adp-unsupported:
     type: agent-adp
@@ -83,6 +85,7 @@ participants:
       /tmp/otlp-tls/client.pem: client.pem
       /tmp/otlp-tls/other-client.pem: other-client.pem
       /tmp/otlp-tls/probe.sh: probe.sh
+      /tmp/otlp-tls/h2ping.py: h2ping.py
   # `client_ca_file` on HTTP and `min_version` on gRPC.
   agent-policy:
     type: agent
@@ -96,6 +99,7 @@ participants:
       /tmp/otlp-tls/client.pem: client.pem
       /tmp/otlp-tls/other-client.pem: other-client.pem
       /tmp/otlp-tls/probe.sh: probe.sh
+      /tmp/otlp-tls/h2ping.py: h2ping.py
   # Inline PEM text in place of file paths.
   agent-pem:
     type: agent
@@ -109,6 +113,7 @@ participants:
       /tmp/otlp-tls/client.pem: client.pem
       /tmp/otlp-tls/other-client.pem: other-client.pem
       /tmp/otlp-tls/probe.sh: probe.sh
+      /tmp/otlp-tls/h2ping.py: h2ping.py
 
 procedure:
   # Every arm waits for its receivers before any probe. ADP logs `tls_enabled:true` for a listener that serves TLS, and
@@ -167,23 +172,12 @@ procedure:
       equal: 405
     insecure_skip_verify: true
     timeout: 60s
-  # The check of the certificate chain of the gRPC receiver. `handshake` also requires that the handshake completes: a
-  # failed handshake prints the same `Verify return code` line.
-  - step: exec
-    on: adp
-    command:
-      - sh
-      - -c
-      - >-
-        printf '' | openssl s_client -connect 127.0.0.1:{{ adp.endpoints.otlp_grpc.port }} -alpn h2
-        -CAfile /tmp/otlp-tls/server.pem -verify_return_error 2>&1 |
-        grep -q 'Verify return code: 0 (ok)'
-    timeout: 30s
-  # Both receivers complete a TLS 1.3 and a TLS 1.2 handshake: the minimum is TLS 1.2.
-  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp.endpoints.otlp_grpc.port }}", "1.3"], timeout: 30s}
-  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp.endpoints.otlp_grpc.port }}", "1.2"], timeout: 30s}
-  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp.endpoints.otlp_http.port }}", "1.3"], timeout: 30s}
-  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp.endpoints.otlp_http.port }}", "1.2"], timeout: 30s}
+  # Both receivers answer a client of TLS 1.3 and of TLS 1.2: the minimum is TLS 1.2. The gRPC probe verifies the server
+  # certificate against `server.pem` and needs the acknowledgement of an HTTP/2 PING. The HTTP probe needs the 405.
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "h2-ping", "{{ adp.endpoints.otlp_grpc.port }}", "1.3"], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "h2-ping", "{{ adp.endpoints.otlp_grpc.port }}", "1.2"], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "https-version", "{{ adp.endpoints.otlp_http.port }}", "1.3", "405", "GET", "/v1/metrics"], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "https-version", "{{ adp.endpoints.otlp_http.port }}", "1.2", "405", "GET", "/v1/metrics"], timeout: 30s}
   # A method that the signal path does not take gets 405 over TLS. The paths are those of the enabled signals:
   # the Agent and ADP answer the path of a disabled signal with 404.
   - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp.endpoints.otlp_http.port }}", "405", "GET", "/v1/traces"], timeout: 30s}
@@ -201,12 +195,12 @@ procedure:
   - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp-ca.endpoints.otlp_http.port }}", "405", "GET", "/v1/metrics"], timeout: 30s}
   - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp-ca.endpoints.otlp_http.port }}", "405", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/client.pem"], timeout: 30s}
   - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-silent", "{{ adp-ca.endpoints.otlp_http.port }}", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/other-client.pem"], timeout: 30s}
-  - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp-ca.endpoints.otlp_grpc.port }}", "1.3"], timeout: 30s}
+  - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "h2-ping", "{{ adp-ca.endpoints.otlp_grpc.port }}", "1.3"], timeout: 30s}
   # the Agent: `ca_file` does not make the receiver verify a client. The same three requests all get 405.
   - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-ca.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics"], timeout: 30s}
   - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-ca.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/client.pem"], timeout: 30s}
   - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-ca.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/other-client.pem"], timeout: 30s}
-  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ agent-ca.endpoints.agent_otlp_grpc.port }}", "1.3"], timeout: 30s}
+  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "h2-ping", "{{ agent-ca.endpoints.agent_otlp_grpc.port }}", "1.3"], timeout: 30s}
 
   # the Agent: `client_ca_file` on HTTP requires a client certificate that `ca.pem` signed. The request with
   # that certificate is the positive control. `min_version: "1.3"` on gRPC refuses a TLS 1.2 client, and a TLS
@@ -214,12 +208,12 @@ procedure:
   - {step: exec, on: agent-policy, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-policy.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/client.pem"], timeout: 30s}
   - {step: exec, on: agent-policy, command: [bash, "/tmp/otlp-tls/probe.sh", "https-silent", "{{ agent-policy.endpoints.agent_otlp_http.port }}", "GET", "/v1/metrics"], timeout: 30s}
   - {step: exec, on: agent-policy, command: [bash, "/tmp/otlp-tls/probe.sh", "https-silent", "{{ agent-policy.endpoints.agent_otlp_http.port }}", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/other-client.pem"], timeout: 30s}
-  - {step: exec, on: agent-policy, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ agent-policy.endpoints.agent_otlp_grpc.port }}", "1.3"], timeout: 30s}
+  - {step: exec, on: agent-policy, command: [bash, "/tmp/otlp-tls/probe.sh", "h2-ping", "{{ agent-policy.endpoints.agent_otlp_grpc.port }}", "1.3"], timeout: 30s}
   - {step: exec, on: agent-policy, command: [bash, "/tmp/otlp-tls/probe.sh", "no-handshake", "{{ agent-policy.endpoints.agent_otlp_grpc.port }}", "1.2"], timeout: 30s}
 
   # the Agent: inline PEM text turns TLS on, as `cert_file` and `key_file` do.
   - {step: exec, on: agent-pem, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-pem.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics"], timeout: 30s}
-  - {step: exec, on: agent-pem, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ agent-pem.endpoints.agent_otlp_grpc.port }}", "1.3"], timeout: 30s}
+  - {step: exec, on: agent-pem, command: [bash, "/tmp/otlp-tls/probe.sh", "h2-ping", "{{ agent-pem.endpoints.agent_otlp_grpc.port }}", "1.3"], timeout: 30s}
   - {step: exec, on: agent-pem, command: [bash, "/tmp/otlp-tls/probe.sh", "plain-refused", "{{ agent-pem.endpoints.agent_otlp_http.port }}", "/v1/metrics"], timeout: 30s}
 
   # On ADP: `client_ca_file`, `min_version`, `cert_pem` and `key_pem` are incompatible keys of high
