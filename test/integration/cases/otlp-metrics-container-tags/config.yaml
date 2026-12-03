@@ -1,0 +1,154 @@
+description: >-
+  ADP and the Agent each enrich the OTLP metrics of a container that their tagger knows, with `tag_cardinality: high`.
+  Each runs the fake Docker API of the `liveness-container-tags` case, which describes the container that the Agent runs
+  in. A request with two gauges goes to each receiver, from inside that container. The resource of the first gauge names
+  the container with `container.id`, and the resource of the second names nothing. The request holds no tag that the case
+  expects. The tags of the image and the environment have low cardinality. They show that the tagger found the container,
+  so a missing tag of high cardinality means something. ADP adds the container name, which has high cardinality. The
+  Agent ignores the setting for OTLP metrics, and adds only the tags of low cardinality. Neither side adds a tag of the
+  container to the second gauge.
+timeout: 5m
+subject_os: [linux]
+
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    # The fake Docker API describes the container by the ID in the cgroup of the script, so the script sees the cgroup
+    # of the container in the namespace of the host.
+    realization: {enclosure: linux-container, options: {host_cgroup_namespace: true}}
+    command:
+      - "/opt/datadog-agent/embedded/bin/python3"
+      - "/ctrtags/run_liveness_test.py"
+    # The script replaces the entrypoint of the image and starts s6 itself, so s6 still writes the exit records and the
+    # logs of ADP and the Agent.
+    processes:
+      - {name: script, exit: container, output: container}
+      - {name: adp, exit: {record: data-plane}, output: {file: adp.log}}
+      - {name: agent, exit: {record: agent}, output: {file: agent.log}}
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-metrics-container-tags-adp"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP and the Agent read this. The endpoint is the harness's, not the default one. ADP handles OTLP metrics itself,
+      # because it proxies none of them to the Agent by default.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+      # ADP tags its own beacon with the tags of its own container. The beacon at the intake shows that the tag store of
+      # ADP holds the container before the case sends a request.
+      DD_BASIC_TELEMETRY_ADD_CONTAINER_TAGS: "true"
+      # The fake Docker API of the script. The script also starts an intake, which nothing uses here.
+      DOCKER_HOST: "unix:///tmp/adp-liveness-docker.sock"
+    files:
+      datadog.yaml: datadog.yaml
+      /ctrtags/run_liveness_test.py: ../liveness-container-tags/run_liveness_test.py
+      /ctrtags/send_otlp.py: send_otlp.py
+      /ctrtags/container_tags.pb: bodies/container_tags.pb
+    connect: {intake: intake-adp.api}
+  # The Agent on its own, with the receiver that its default environment binds at `agent_otlp_http`.
+  agent:
+    type: agent
+    realization: {enclosure: linux-container, options: {host_cgroup_namespace: true}}
+    command:
+      - "/opt/datadog-agent/embedded/bin/python3"
+      - "/ctrtags/run_liveness_test.py"
+    processes:
+      - {name: script, exit: container, output: container}
+      - {name: agent, exit: {record: agent}, output: {file: agent.log}}
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-metrics-container-tags-agent"
+      # The debug exporter logs the resource of each metric after the processor that adds the tags of the container.
+      DD_OTLP_CONFIG_DEBUG_VERBOSITY: "detailed"
+      DOCKER_HOST: "unix:///tmp/adp-liveness-docker.sock"
+    files:
+      datadog.yaml: datadog.yaml
+      /ctrtags/run_liveness_test.py: ../liveness-container-tags/run_liveness_test.py
+      /ctrtags/send_otlp.py: send_otlp.py
+      /ctrtags/container_tags.pb: bodies/container_tags.pb
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+
+procedure:
+  # ADP listens, and its Agent leaves OTLP to ADP. The independent Agent starts its own OTLP pipeline.
+  - parallel:
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 60s
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+  # Each tagger holds the container before the request goes out, because a gauge that arrives without the tags of the
+  # container cannot be told from a lookup that failed. ADP gets its tags from the tagger of its Agent, and its beacon
+  # carries them. The Agent lists the entities of its own tagger.
+  - {step: intake_has_metric, on: intake-adp, name: datadog.agent_data_plane.running, tags: ["docker_image:example/adp-liveness:1.0", "env:liveness-fake"], timeout: 2m}
+  - step: exec
+    on: agent
+    command:
+      - sh
+      - -c
+      - 'until agent tagger-list | grep -q "container_id://$0"; do sleep 1; done'
+      - "{{ agent.container_id }}"
+    timeout: 2m
+  # One request goes to each receiver, from inside the container that the receiver runs in. The sender writes the
+  # container ID over the placeholder of the body. The placeholder is `CONTAINER_ID_PLACEHOLDER` in
+  # `bin/correctness/otlp-fixtures/src/metrics/container_tags.rs`.
+  - step: exec
+    on: adp
+    command:
+      - "/opt/datadog-agent/embedded/bin/python3"
+      - "/ctrtags/send_otlp.py"
+      - "/ctrtags/container_tags.pb"
+      - "container-id-placeholder-the-sender-replaces-it-with-the-real-id"
+      - "{{ adp.container_id }}"
+      - "http://127.0.0.1:{{ adp.endpoints.otlp_http.port }}/v1/metrics"
+    timeout: 30s
+  - step: exec
+    on: agent
+    command:
+      - "/opt/datadog-agent/embedded/bin/python3"
+      - "/ctrtags/send_otlp.py"
+      - "/ctrtags/container_tags.pb"
+      - "container-id-placeholder-the-sender-replaces-it-with-the-real-id"
+      - "{{ agent.container_id }}"
+      - "http://127.0.0.1:{{ agent.endpoints.agent_otlp_http.port }}/v1/metrics"
+    timeout: 30s
+  - parallel:
+      # ADP: the tags of the image and of the environment show the lookup. The container name is a tag of high
+      # cardinality, which ADP adds because of the setting.
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.ctrtags.container, metric_type: gauge, value: 1, tags: ["docker_image:example/adp-liveness:1.0", "env:liveness-fake", "container_name:adp-liveness-fake"], timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.ctrtags.control, metric_type: gauge, value: 1, tags: ["host:integration-test-otlp-metrics-container-tags-adp", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"], tags_match: exact, timeout: 2m}
+      # The Agent: the same lookup tags arrive.
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.ctrtags.container, metric_type: gauge, value: 1, tags: ["docker_image:example/adp-liveness:1.0", "env:liveness-fake"], timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.ctrtags.control, metric_type: gauge, value: 1, tags: ["host:integration-test-otlp-metrics-container-tags-agent", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"], tags_match: exact, timeout: 2m}
+      # The debug exporter of the Agent logs the resource of the container gauge after the processor that adds the tags of
+      # the container. The translator of the Agent makes a tag only from an attribute that is in the resource. So the
+      # tags of low cardinality are in the resource, and the container name is not, although the setting is `high`. The
+      # intake steps cannot check that a tag is missing from the gauge, because its tags hold the container ID, which
+      # exists only when the case runs.
+      # TODO: check the missing tag at the intake when a step can name the container ID of a participant in its tags.
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: "-> docker_image: Str(example/adp-liveness:1.0)"
+        timeout: 2m
+  - step: log_not_contains
+    on: agent
+    pattern: "-> container_name: Str(adp-liveness-fake)"
+    during: 10s
+  - parallel:
+      - {step: process_stable_for, on: adp, duration: 10s}
+      - {step: process_stable_for, on: agent, duration: 10s}
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}

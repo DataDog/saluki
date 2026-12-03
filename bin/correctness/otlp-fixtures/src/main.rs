@@ -468,6 +468,7 @@ fn main() -> ExitCode {
     let bodies = [
         body_targets(rcv_http::BODIES_DIR, rcv_http::bodies()),
         body_targets(rcv_gates::BODIES_DIR, rcv_gates::bodies()),
+        body_targets(metrics::container_tags::BODIES_DIR, metrics::container_tags::bodies()),
         body_targets(metrics::telemetry::BODIES_DIR, metrics::telemetry::bodies()),
         body_targets(traces::telemetry::BODIES_DIR, traces::telemetry::bodies()),
     ];
