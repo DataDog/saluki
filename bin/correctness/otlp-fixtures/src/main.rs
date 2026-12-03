@@ -434,14 +434,11 @@ fn main() -> ExitCode {
     }
     let bodies = [
         body_targets(rcv_http::BODIES_DIR, rcv_http::bodies()),
+        body_targets(rcv_gates::BODIES_DIR, rcv_gates::bodies()),
         body_targets(metrics::telemetry::BODIES_DIR, metrics::telemetry::bodies()),
         body_targets(traces::telemetry::BODIES_DIR, traces::telemetry::bodies()),
     ];
     for (target, body) in bodies.into_iter().flatten() {
-        report(&target, write_body(&root, &target, &body));
-    }
-    for (name, body) in rcv_gates::bodies() {
-        let target = format!("{}/{}", rcv_gates::BODIES_DIR, name);
         report(&target, write_body(&root, &target, &body));
     }
     if failed {
