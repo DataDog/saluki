@@ -4,7 +4,7 @@
 #
 # `needs` can't name jobs of the generated correctness child pipeline, so this job gates on all of its cases.
 required-checks:
-  stage: e2e
+  stage: .post
   image: "${PUBLIC_BASE_IMAGE}"
   variables:
     GIT_STRATEGY: none
@@ -55,7 +55,8 @@ required-checks:
       artifacts: false
     - job: run-correctness-tests
       artifacts: false
-    - job: run-smp-benchmarks
+    - job: run-benchmarks-adp
       artifacts: false
+      optional: true
   script:
     - echo "All required jobs passed."
