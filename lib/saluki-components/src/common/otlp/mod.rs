@@ -1713,15 +1713,18 @@ mod tests {
             "POST /v1/metrics HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
-        stream.write_all(head.as_bytes()).await.expect("write request head");
-        stream.write_all(&body).await.expect("write request body");
-        stream.flush().await.expect("flush");
+        stream
+            .write_all(head.as_bytes())
+            .await
+            .expect("request head should be written");
+        stream.write_all(&body).await.expect("request body should be written");
+        stream.flush().await.expect("request should be flushed");
 
         let mut response = Vec::new();
         tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
             .await
             .expect("response should arrive in time")
-            .expect("read response");
+            .expect("response should be read");
         let response_str = String::from_utf8_lossy(&response);
         assert!(
             response_str.starts_with("HTTP/1.1 200"),
