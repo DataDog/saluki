@@ -53,7 +53,8 @@ impl IndexMapping for FixedLogarithmicMapping {
         if index >= 0.0 {
             index as i32
         } else {
-            (index as i32) - 1
+            // The index of zero is negative infinity, which the cast saturates to `i32::MIN`.
+            (index as i32).saturating_sub(1)
         }
     }
 
