@@ -47,7 +47,7 @@ use saluki_components::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
         ChainedConfiguration, DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration,
         DogStatsDMapperProfile, DogStatsDMetricMapping, HistogramConfiguration, HostEnrichmentConfiguration,
-        LogsProcessingRulesConfiguration, TraceObfuscationConfiguration,
+        LogsProcessingRulesConfiguration, MetricAggregationInterval, TraceObfuscationConfiguration,
     },
 };
 use saluki_core::{
@@ -903,6 +903,14 @@ async fn add_dsd_pipeline_to_blueprint(
     let (dsd_context_snapshot_handle, dsd_context_snapshot_receiver) = aggregate_context_snapshot_channel();
     let dsd_agg_config = AggregateConfiguration {
         window_duration_seconds: aggregation.window_duration_seconds,
+        metric_intervals: aggregation
+            .metric_intervals
+            .iter()
+            .map(|rule| MetricAggregationInterval {
+                metric_prefix: rule.metric_prefix.clone(),
+                interval_seconds: rule.interval_seconds,
+            })
+            .collect(),
         primary_flush_interval: aggregation.flush_interval,
         context_limit: aggregation.context_limit,
         flush_open_windows: aggregation.flush_open_windows,

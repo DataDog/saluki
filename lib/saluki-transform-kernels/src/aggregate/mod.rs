@@ -106,6 +106,17 @@ impl AggregateContextSnapshotEntry {
     }
 }
 
+/// Outcome of inserting a metric into [`AggregateCore`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InsertResult {
+    /// A new context entry was created.
+    InsertedNew,
+    /// The metric was merged into an existing context entry.
+    UpdatedExisting,
+    /// Creating a new context was disallowed by the caller's budget or `context_limit`.
+    Dropped,
+}
+
 /// Opaque cursor that drives a chunked flush pass over [`AggregateCore`].
 ///
 /// Use the cursor with the core that created it. Between chunks, insert metrics through
@@ -284,13 +295,25 @@ impl<M> AggregateCore<M> {
         self.contexts.find(context).is_some()
     }
 
+    /// Returns an iterator over all currently retained contexts.
+    pub fn context_keys(&self) -> impl Iterator<Item = &Context> {
+        self.contexts
+            .slots()
+            .map(|slot| &self.contexts.header(slot).context)
+    }
+
+    /// Appends a snapshot of all currently retained contexts and their metric types into `snapshot`.
+    pub fn append_context_snapshot(&self, snapshot: &mut Vec<AggregateContextSnapshotEntry>) {
+        snapshot.extend(self.contexts.slots().map(|slot| {
+            let context = self.contexts.header(slot).context.clone();
+            AggregateContextSnapshotEntry::new(context, slot.kind())
+        }));
+    }
+
     /// Returns a snapshot of all currently retained contexts and their metric types.
     pub fn snapshot_contexts(&self) -> Vec<AggregateContextSnapshotEntry> {
         let mut snapshot = Vec::with_capacity(self.contexts.len());
-        for slot in self.contexts.slots() {
-            let context = self.contexts.header(slot).context.clone();
-            snapshot.push(AggregateContextSnapshotEntry::new(context, slot.kind()));
-        }
+        self.append_context_snapshot(&mut snapshot);
         snapshot
     }
 
@@ -304,8 +327,37 @@ impl<M> AggregateCore<M> {
         on_type_change: impl FnOnce(&Context, AggregateMetricType, AggregateMetricType),
     ) -> bool {
         debug_assert!(!self.flush_active);
+        let allow_new_context = self.contexts.len() < self.context_limit;
+        match self.insert_with_budget(timestamp, metric, allow_new_context, on_new_context, on_type_change) {
+            InsertResult::InsertedNew => {
+                saluki_antithesis::always_le!(
+                    self.contexts.len(),
+                    self.context_limit,
+                    "aggregate context map within context_limit",
+                    { "len": self.contexts.len(), "limit": self.context_limit }
+                );
+                true
+            }
+            InsertResult::UpdatedExisting => true,
+            InsertResult::Dropped => {
+                self.context_limit_breached = true;
+                false
+            }
+        }
+    }
+
+    /// Inserts `metric` at `timestamp` with caller-controlled admission for new contexts.
+    ///
+    /// Existing contexts are always updated; new contexts are admitted only when `allow_new_context` is `true`.
+    /// During a flush, use [`Self::insert_during_flush_with_budget`] instead.
+    pub fn insert_with_budget(
+        &mut self, timestamp: u64, metric: Metric, allow_new_context: bool,
+        on_new_context: impl FnOnce(&Context, AggregateMetricType) -> M,
+        on_type_change: impl FnOnce(&Context, AggregateMetricType, AggregateMetricType),
+    ) -> InsertResult {
+        debug_assert!(!self.flush_active);
         let slot = self.contexts.find(metric.context());
-        self.insert_at(slot, timestamp, metric, on_new_context, on_type_change)
+        self.insert_at(slot, timestamp, metric, allow_new_context, on_new_context, on_type_change)
     }
 
     /// Inserts a metric during a flush without changing the unvisited row set.
@@ -320,6 +372,46 @@ impl<M> AggregateCore<M> {
         on_type_change: impl FnOnce(&Context, AggregateMetricType, AggregateMetricType),
         on_closed: impl FnOnce(&MetricValues), on_removed: impl FnOnce(&Context, AggregateMetricType, M),
     ) -> Result<bool, Metric> {
+        let remaining_capacity = self.context_limit.saturating_sub(self.contexts.len());
+        match self.insert_during_flush_with_budget(
+            cursor,
+            timestamp,
+            metric,
+            remaining_capacity,
+            on_new_context,
+            on_type_change,
+            on_closed,
+            on_removed,
+        )? {
+            InsertResult::InsertedNew => {
+                saluki_antithesis::always_le!(
+                    self.contexts.len(),
+                    self.context_limit,
+                    "aggregate context map within context_limit",
+                    { "len": self.contexts.len(), "limit": self.context_limit }
+                );
+                Ok(true)
+            }
+            InsertResult::UpdatedExisting => Ok(true),
+            InsertResult::Dropped => {
+                self.context_limit_breached = true;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Inserts a metric during a flush with caller-controlled remaining capacity for new contexts.
+    ///
+    /// Existing contexts are always updated (closing an unvisited row first). New contexts wait (`Err(metric)`)
+    /// when `remaining_capacity == 0` and unvisited rows may still expire, or return `Ok(InsertResult::Dropped)`
+    /// once the scan is done.
+    #[allow(clippy::too_many_arguments, clippy::result_large_err)]
+    pub fn insert_during_flush_with_budget(
+        &mut self, cursor: &mut FlushCursor, timestamp: u64, metric: Metric, mut remaining_capacity: usize,
+        on_new_context: impl FnOnce(&Context, AggregateMetricType) -> M,
+        on_type_change: impl FnOnce(&Context, AggregateMetricType, AggregateMetricType),
+        on_closed: impl FnOnce(&MetricValues), on_removed: impl FnOnce(&Context, AggregateMetricType, M),
+    ) -> Result<InsertResult, Metric> {
         debug_assert!(self.flush_active);
         if cursor.has_deferred() {
             return Err(metric);
@@ -335,23 +427,34 @@ impl<M> AggregateCore<M> {
                 }
                 let (retained, closed) = self.close_slot(cursor, claimed, on_closed, on_removed);
                 cursor.deferred = closed;
-                slot = retained.then_some(claimed);
+                if retained {
+                    slot = Some(claimed);
+                } else {
+                    slot = None;
+                    remaining_capacity = remaining_capacity.saturating_add(1);
+                }
             }
-        } else if self.contexts.len() >= self.context_limit && !cursor.is_done() {
+        } else if remaining_capacity == 0 && !cursor.is_done() {
             return Err(metric);
         }
 
-        Ok(self.insert_at(slot, timestamp, metric, on_new_context, on_type_change))
+        Ok(self.insert_at(
+            slot,
+            timestamp,
+            metric,
+            remaining_capacity > 0,
+            on_new_context,
+            on_type_change,
+        ))
     }
 
     fn insert_at(
-        &mut self, slot: Option<Slot>, timestamp: u64, metric: Metric,
+        &mut self, slot: Option<Slot>, timestamp: u64, metric: Metric, allow_new_context: bool,
         on_new_context: impl FnOnce(&Context, AggregateMetricType) -> M,
         on_type_change: impl FnOnce(&Context, AggregateMetricType, AggregateMetricType),
-    ) -> bool {
-        if slot.is_none() && self.contexts.len() >= self.context_limit {
-            self.context_limit_breached = true;
-            return false;
+    ) -> InsertResult {
+        if slot.is_none() && !allow_new_context {
+            return InsertResult::Dropped;
         }
 
         // An empty state has no counters to keep alive; reset `last_flush` so a newly inserted counter never
@@ -375,19 +478,12 @@ impl<M> AggregateCore<M> {
             if slot.kind() != new_slot.kind() {
                 on_type_change(&self.contexts.header(new_slot).context, slot.kind(), new_slot.kind());
             }
+            InsertResult::UpdatedExisting
         } else {
             let attachment = on_new_context(&context, AggregateMetricType::from(&values));
             self.contexts.insert(context, values, metadata, timestamp, attachment);
-
-            saluki_antithesis::always_le!(
-                self.contexts.len(),
-                self.context_limit,
-                "aggregate context map within context_limit",
-                { "len": self.contexts.len(), "limit": self.context_limit }
-            );
+            InsertResult::InsertedNew
         }
-
-        true
     }
 
     /// Begins a chunked flush pass over retained contexts, without taking a key snapshot.
