@@ -16,7 +16,7 @@ const FIXTURE_CASES: &str = include_str!("../testdata/v07_cases.json");
 
 #[test]
 fn fixture_cases_decode_as_the_reference_decodes_them() {
-    check_fixture(FIXTURE_CASES, |_, body| decode_v07_payload(body), false);
+    check_fixture(FIXTURE_CASES, |_, body| decode_v07_payload(body), &[], false);
 }
 
 fn obj(fields: Vec<(&str, V)>) -> V {

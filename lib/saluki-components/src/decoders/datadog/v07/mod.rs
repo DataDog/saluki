@@ -51,9 +51,10 @@ use datadog_protos::traces::{
 };
 use protobuf::{EnumOrUnknown, MessageField};
 
+use super::convert::convert_tracer_payload;
 use super::error::DecodeError;
 use super::read::{self, MSGP_MAX_COLLECTION_SIZE};
-use super::{convert_tracer_payload, DecodedV1};
+use super::DecodedV1;
 
 #[cfg(test)]
 mod tests;
