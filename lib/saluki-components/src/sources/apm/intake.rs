@@ -36,8 +36,8 @@
 //! | `Content-Type` | Decoded as |
 //! |---|---|
 //! | `application/msgpack`, with any parameters | MessagePack |
-//! | `application/json`, `text/json`, absent, or a value that doesn't parse | JSON |
-//! | Any other media type | JSON, or else MessagePack from where the JSON decoder stopped reading |
+//! | `application/json`, `text/json`, or absent, with any parameters | JSON |
+//! | Any other media type | JSON, or else MessagePack |
 //!
 //! Each outcome but the cross-site rejection is counted in the [receiver telemetry](super::receiver_telemetry), as
 //! the trace-agent counts it.
@@ -785,19 +785,10 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(traces.try_recv().unwrap().len(), 1);
 
-        // The MessagePack decoder only gets what the JSON decoder left, which for a short body is nothing.
-        let (status, _, body) = send_to(&intake, EndpointVersion::V04, sized_request(&headers, v04_payload(1))).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body, format!("{MSGP_SHORT_BYTES_MESSAGE}\n"));
-        assert!(traces.try_recv().is_err());
-        let counters = counters(&intake);
-        assert_eq!(
-            counter(&counters, "datadog.trace_agent.normalizer.traces_dropped")
-                .0
-                .last()
-                .map(String::as_str),
-            Some("reason:msgp_short_bytes")
-        );
+        // The MessagePack decoder gets the whole body. The trace-agent gives it only what its JSON decoder left.
+        let (status, _, _) = send_to(&intake, EndpointVersion::V04, sized_request(&headers, v04_payload(1))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(traces.try_recv().unwrap().len(), 1);
     }
 
     #[tokio::test]

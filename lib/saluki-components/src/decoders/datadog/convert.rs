@@ -1,8 +1,7 @@
 //! Conversion of the classic tracer payload model (`datadog_protos::traces::TracerPayload`) into unified traces.
 //!
-//! [`convert_tracer_payload`] converts the classic model as the trace-agent's receiver does
-//! for the bodies of `/v0.2`-`/v0.4` in JSON, `/v0.1/spans`, `/spans` and `/v0.7/traces`. It
-//! produces the same output as [`decode_v1_payload`](super::decode_v1_payload).
+//! [`convert_tracer_payload`] converts the classic model as the trace-agent's receiver does for the JSON bodies of
+//! `/v0.2`-`/v0.4`. It produces the same output as [`decode_v1_payload`](super::decode_v1_payload).
 //!
 //! # Promoted fields
 //!
@@ -45,9 +44,6 @@ use super::v04::{
 };
 use super::DecodedV1;
 
-#[cfg(test)]
-mod tests;
-
 /// The `meta` keys promoted to span fields, and so never kept as attributes.
 fn is_promoted_tag(key: &str) -> bool {
     matches!(key, "env" | "version" | "component" | "span.kind")
@@ -57,7 +53,7 @@ fn is_promoted_tag(key: &str) -> bool {
 ///
 /// `converted_from` names the payload's original format in each span's `_dd.convertedv1` attribute (`v04-json`,
 /// `v01-json`, `v07-pb`), as the trace-agent names it. If it is empty, no such attribute is set.
-pub fn convert_tracer_payload(payload: TracerPayload, converted_from: &'static str) -> DecodedV1 {
+pub(crate) fn convert_tracer_payload(payload: TracerPayload, converted_from: &'static str) -> DecodedV1 {
     let mut payload_attributes = string_attributes(payload.tags);
     let mut promoted = PayloadPromoted::default();
     let mut traces = Vec::with_capacity(payload.chunks.len());
@@ -137,7 +133,7 @@ fn convert_chunk(chunk: TraceChunk, payload: &mut PayloadPromoted, converted_fro
 
 /// Converts one span, collecting the fields it promotes to its chunk.
 fn convert_span(
-    span: ClassicSpan, promoted: &mut ChunkPromoted, root: &mut RootPriority, converted_from: &'static str,
+    mut span: ClassicSpan, promoted: &mut ChunkPromoted, root: &mut RootPriority, converted_from: &'static str,
 ) -> Span {
     if let Some(priority) = span.metrics.get("_sampling_priority_v1") {
         // Out-of-range values saturate here, where the trace-agent's conversion is platform-dependent.
@@ -146,11 +142,7 @@ fn convert_span(
     root.reconcile(promoted, span.parentID);
 
     let get = |key: &str| span.meta.get(key).map(String::as_str).unwrap_or_default();
-    let env = get("env");
-    let version = get("version");
-    take_first(&mut promoted.env, env);
     take_first(&mut promoted.hostname, get("_dd.hostname"));
-    take_first(&mut promoted.app_version, version);
     take_first(&mut promoted.git_commit_sha, get("_dd.git.commit.sha"));
     let dm = get("_dd.p.dm");
     if !dm.is_empty() && promoted.sampling_mechanism == 0 {
@@ -158,12 +150,14 @@ fn convert_span(
     }
     take_first(&mut promoted.apm_mode, get("_dd.apm_mode"));
     take_first(&mut promoted.origin, get("_dd.origin"));
-    let (env, version, component) = (
-        MetaString::from(env),
-        MetaString::from(version),
-        MetaString::from(get("component")),
-    );
     let kind = span_kind(get("span.kind").as_bytes());
+
+    // The promoted values are moved out of `meta`, so that a long value is not copied.
+    let mut take = |key: &str| span.meta.remove(key).unwrap_or_default();
+    let (env, version, component) = (take("env"), take("version"), take("component"));
+    take_first(&mut promoted.env, &env);
+    take_first(&mut promoted.app_version, &version);
+    let (env, version, component) = (meta(env), meta(version), meta(component));
 
     let mut attributes = FastHashMap::default();
     attributes.reserve(span.meta.len() + span.metrics.len() + span.meta_struct.len() + 1);
@@ -198,6 +192,8 @@ fn convert_span(
         span.parentID,
         span.start as u64,
         span.duration as u64,
+        // `> 0`, as the trace-agent's converter tests it (`converter.go:202`). Its v0.4 MessagePack decoder tests
+        // `!= 0` (`span.go:1259`), so a negative code is an error only in MessagePack.
         i32::from(span.error > 0),
     )
     .with_attributes(attributes)
@@ -328,3 +324,6 @@ fn parse_uint(s: &[u8], base: u64, bit_size: u32) -> Result<u64, u64> {
 fn meta(value: String) -> MetaString {
     MetaString::try_inline(&value).unwrap_or_else(|| MetaString::from(value))
 }
+
+#[cfg(test)]
+mod tests;
