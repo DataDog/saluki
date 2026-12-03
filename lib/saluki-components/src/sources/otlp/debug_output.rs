@@ -359,7 +359,7 @@ fn metric_kind(metric: &Metric) -> &'static str {
 }
 
 /// Counts the data points of a metric, whatever its type.
-fn count_data_points(metric: &Metric) -> usize {
+pub(super) fn count_data_points(metric: &Metric) -> usize {
     match &metric.data {
         Some(MetricData::Gauge(gauge)) => gauge.data_points.len(),
         Some(MetricData::Sum(sum)) => sum.data_points.len(),
