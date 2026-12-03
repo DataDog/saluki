@@ -2,20 +2,29 @@
 //! `/v0.3/traces` and `/v0.2/traces` with a JSON media type.
 //!
 //! [`decode_v04_json`] decodes these bodies as the trace-agent's receiver does: `json.NewDecoder(body).Decode` into
-//! `pb.Traces`, then a conversion to the v1.0 model. It decodes in three steps:
+//! `pb.Traces`, then a conversion to the v1.0 model. It decodes in two steps:
 //!
-//! 1. A [syntax pass](scan) over the first JSON value, which stops where `json.Decoder` stops: the body ending early is
-//!    [`DecodeError::UnexpectedEof`], as Go's `io.EOF` and `io.ErrUnexpectedEOF`, a syntax error wins over a type
-//!    error, and bytes after the first value are ignored.
-//! 2. [Deserialization](de) into the classic protobuf types, as `encoding/json` decodes into `pb.Traces`.
-//! 3. [Conversion](super::convert) into unified traces.
+//! 1. [Deserialization](de) into the classic protobuf types, as `encoding/json` decodes into `pb.Traces`. Bytes after
+//!    the first value are ignored, as `json.Decoder` ignores them, and a body that ends before its first value is
+//!    complete is [`DecodeError::UnexpectedEof`], as Go's `io.EOF` and `io.ErrUnexpectedEOF`.
+//! 2. [Conversion](super::convert) into unified traces.
 //!
 //! [`decode_v04_any`] is the trace-agent's "do our best" branch for any other media type: JSON first, then MessagePack.
 //!
-//! # Limits
+//! # Differences from the trace-agent
 //!
-//! The decoder reads the body as a whole, where Go's reads only as far as the first value: a body whose first value is
-//! complete but whose trailing bytes reach `max_request_bytes` is rejected here, and accepted there.
+//! The decoder makes one `serde_json` pass over the body, and stops at the first error. Go's decoder first checks the
+//! syntax of the whole first value, then decodes it. So:
+//!
+//! - A type error before the point where the body ends early is a [`DecodeError::Json`], where Go reports
+//!   `io.ErrUnexpectedEOF`.
+//! - Arrays and objects in skipped fields have no nesting limit. Go's scanner rejects more than 10,000 levels.
+//! - A raw control character in a string, such as a tab, is accepted. Go rejects it as a syntax error. Strings are
+//!   read as bytes so that lone surrogate escapes become U+FFFD as in Go, and `serde_json` doesn't check bytes for
+//!   control characters. JSON encoders always escape control characters.
+//!
+//! The decoder also reads the body as a whole, where Go's reads only as far as the first value: a body whose first
+//! value is complete but whose trailing bytes reach `max_request_bytes` is rejected here, and accepted there.
 
 use std::borrow::Cow;
 
@@ -26,7 +35,6 @@ use super::error::DecodeError;
 use super::{decode_v04_payload, read, DecodedV1};
 
 mod de;
-mod scan;
 
 #[cfg(test)]
 mod tests;
@@ -41,57 +49,35 @@ mod tests;
 /// Returns [`DecodeError::UnexpectedEof`] if the body ends before its first JSON value is complete, and
 /// [`DecodeError::Json`] if that value isn't valid JSON or isn't a list of lists of spans.
 pub fn decode_v04_json(body: &[u8]) -> Result<DecodedV1, DecodeError> {
-    decode_json(body).map_err(|failure| failure.error)
-}
-
-/// Decodes a v0.4 trace payload of an unknown media type, as JSON if it is JSON, and as MessagePack otherwise.
-///
-/// This matches the trace-agent's "do our best" branch with its quirk: the MessagePack decoder only gets what the JSON
-/// decoder left of the body. Go's `json.Decoder` reads the body 512, then 1,024, then 2,048 bytes at a time, and so on,
-/// so a MessagePack body is decoded from the end of the read in which the JSON decoder gave up. One of up to 512 bytes
-/// is always [`DecodeError::ShortBytes`].
-///
-/// # Errors
-///
-/// Returns the MessagePack decoder's error if the body is neither.
-pub fn decode_v04_any(body: &[u8]) -> Result<DecodedV1, DecodeError> {
-    decode_json(body).or_else(|failure| decode_v04_payload(&body[failure.read..]))
-}
-
-/// A JSON decoding failure, with how much of the body Go's decoder would have read by then.
-struct JsonFailure {
-    error: DecodeError,
-    read: usize,
-}
-
-fn decode_json(body: &[u8]) -> Result<DecodedV1, JsonFailure> {
-    let scanned = scan::scan(body);
-    let read = scan::decoder_read(scanned.examined, body.len());
-    let fail = |error| JsonFailure { error, read };
-    let len = match scanned.outcome {
-        scan::Outcome::Value { len } => len,
-        scan::Outcome::Eof => return Err(fail(DecodeError::UnexpectedEof)),
-        scan::Outcome::Syntax { at } => {
-            return Err(fail(DecodeError::Json {
-                detail: format!("invalid character at offset {at}"),
-            }))
+    // Go's decoder replaces each invalid byte in a string with U+FFFD. Outside a string, U+FFFD is still a syntax error.
+    let body = match simdutf8::basic::from_utf8(body) {
+        Ok(_) => Cow::Borrowed(body),
+        Err(_) => Cow::Owned(read::repair_utf8(body).into_bytes()),
+    };
+    let chunks = de::decode_traces(&body).map_err(|error| {
+        if error.is_eof() {
+            DecodeError::UnexpectedEof
+        } else {
+            DecodeError::Json {
+                detail: error.to_string(),
+            }
         }
-    };
-
-    // Go's decoder replaces each invalid byte in a string with U+FFFD, and the scan rejected any outside of one.
-    let value = &body[..len];
-    let value = match simdutf8::basic::from_utf8(value) {
-        Ok(_) => Cow::Borrowed(value),
-        Err(_) => Cow::Owned(read::repair_utf8(value).into_bytes()),
-    };
-    let chunks = de::decode_traces(&value).map_err(|error| {
-        fail(DecodeError::Json {
-            detail: error.to_string(),
-        })
     })?;
     let payload = TracerPayload {
         chunks,
         ..TracerPayload::default()
     };
     Ok(convert_tracer_payload(payload, "v04-json"))
+}
+
+/// Decodes a v0.4 trace payload of an unknown media type, as JSON if it is JSON, and as MessagePack otherwise.
+///
+/// The trace-agent gives the MessagePack decoder only what its JSON decoder did not read, so it rejects most
+/// MessagePack bodies of an unknown media type. This decoder gives the MessagePack decoder the whole body.
+///
+/// # Errors
+///
+/// Returns the MessagePack decoder's error if the body is neither.
+pub(crate) fn decode_v04_any(body: &[u8]) -> Result<DecodedV1, DecodeError> {
+    decode_v04_json(body).or_else(|_| decode_v04_payload(body))
 }

@@ -1,8 +1,7 @@
 //! Conversion of the classic tracer payload model (`datadog_protos::traces::TracerPayload`) into unified traces.
 //!
-//! [`convert_tracer_payload`] converts the classic model as the trace-agent's receiver does
-//! for the bodies of `/v0.2`-`/v0.4` in JSON, `/v0.1/spans`, `/spans` and `/v0.7/traces`. It
-//! produces the same output as [`decode_v1_payload`](super::decode_v1_payload).
+//! [`convert_tracer_payload`] converts the classic model as the trace-agent's receiver does for the JSON bodies of
+//! `/v0.2`-`/v0.4`. It produces the same output as [`decode_v1_payload`](super::decode_v1_payload).
 //!
 //! # Promoted fields
 //!
@@ -45,9 +44,6 @@ use super::v04::{
 };
 use super::DecodedV1;
 
-#[cfg(test)]
-mod tests;
-
 /// The `meta` keys promoted to span fields, and so never kept as attributes.
 fn is_promoted_tag(key: &str) -> bool {
     matches!(key, "env" | "version" | "component" | "span.kind")
@@ -57,7 +53,7 @@ fn is_promoted_tag(key: &str) -> bool {
 ///
 /// `converted_from` names the payload's original format in each span's `_dd.convertedv1` attribute (`v04-json`,
 /// `v01-json`, `v07-pb`), as the trace-agent names it. If it is empty, no such attribute is set.
-pub fn convert_tracer_payload(payload: TracerPayload, converted_from: &'static str) -> DecodedV1 {
+pub(crate) fn convert_tracer_payload(payload: TracerPayload, converted_from: &'static str) -> DecodedV1 {
     let mut payload_attributes = string_attributes(payload.tags);
     let mut promoted = PayloadPromoted::default();
     let mut traces = Vec::with_capacity(payload.chunks.len());
@@ -198,6 +194,8 @@ fn convert_span(
         span.parentID,
         span.start as u64,
         span.duration as u64,
+        // `> 0`, as the trace-agent's converter tests it (`converter.go:202`). Its v0.4 MessagePack decoder tests
+        // `!= 0` (`span.go:1259`), so a negative code is an error only in MessagePack.
         i32::from(span.error > 0),
     )
     .with_attributes(attributes)
@@ -328,3 +326,6 @@ fn parse_uint(s: &[u8], base: u64, bit_size: u32) -> Result<u64, u64> {
 fn meta(value: String) -> MetaString {
     MetaString::try_inline(&value).unwrap_or_else(|| MetaString::from(value))
 }
+
+#[cfg(test)]
+mod tests;
