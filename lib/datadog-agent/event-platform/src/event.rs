@@ -5,24 +5,27 @@ use prost::Message;
 use saluki_common::opaque::OpaqueType;
 use saluki_error::GenericError;
 
-/// An event platform event: one payload for one track of the event platform intake.
+/// Carries one check payload for the Datadog event platform intake.
 ///
-/// The body goes to the intake unread. Most tracks carry JSON and some carry protobuf, so the body is bytes.
-///
-/// The headers are the HTTP headers that the producer of the event knows, such as `Content-Type`.
-/// [`Track::headers`](crate::Track::headers) returns the headers that the Datadog Agent sets. The sender adds the
-/// headers that only it knows, such as `DD-API-KEY`. Events with different headers can't share a request.
-///
-/// An event encodes as a protobuf message, with the track in field 1, the headers in field 2, and the body in field 3.
+/// A check producer can send this event to Agent Data Plane over the checks IPC as an
+/// [`Opaque`](saluki_common::opaque::Opaque) value. The event gives a forwarder the routing information and HTTP
+/// headers it needs to send the payload without parsing it.
 #[derive(Clone, PartialEq, Message)]
 #[prost(skip_debug)]
 pub struct EventPlatformEvent {
+    /// The producer's event type, such as `dbm-samples` for Database Monitoring query samples.
+    ///
+    /// This identifies the track, which defines the intake endpoint and how the sender groups events into requests.
     #[prost(string, tag = "1")]
     track: String,
 
+    /// The HTTP headers that the producer supplies for the intake request, such as `Content-Type`.
+    ///
+    /// The sender copies these headers to the request and adds headers such as `DD-API-KEY`.
     #[prost(btree_map = "string, string", tag = "2")]
     headers: BTreeMap<String, String>,
 
+    /// The raw payload bytes in the track's format, such as JSON or protobuf.
     #[prost(bytes = "bytes", tag = "3")]
     body: Bytes,
 }
@@ -37,19 +40,21 @@ impl EventPlatformEvent {
         }
     }
 
-    /// Returns the track, as the event type that the producer submitted the event with, such as `dbm-samples`.
+    /// Returns the event type that identifies the intake track, such as `dbm-samples`.
     ///
-    /// [`Track::by_event_type`](crate::Track::by_event_type) returns the description of the track.
+    /// Use [`Track::by_event_type`](crate::Track::by_event_type) to look up the track's endpoint and batching settings.
     pub fn track(&self) -> &str {
         &self.track
     }
 
-    /// Returns the HTTP headers that the producer knows.
+    /// Returns the producer's HTTP headers for the intake request.
+    ///
+    /// Use [`Track::headers`](crate::Track::headers) to build these headers.
     pub fn headers(&self) -> &BTreeMap<String, String> {
         &self.headers
     }
 
-    /// Returns the body.
+    /// Returns the raw payload bytes.
     pub fn body(&self) -> &Bytes {
         &self.body
     }
