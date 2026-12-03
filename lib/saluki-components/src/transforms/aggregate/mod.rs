@@ -8,9 +8,12 @@ use std::{
 use async_trait::async_trait;
 use saluki_common::time::get_unix_timestamp;
 use saluki_core::{
-    accounting::{MemoryBounds, MemoryBoundsBuilder, UsageExpr},
+    accounting::{ByteBudget, MemoryBounds, MemoryBoundsBuilder, UsageExpr},
     components::{transforms::*, BuildContext},
-    data_model::event::{metric::*, Event, EventType},
+    data_model::event::{
+        metric::{context::Context, *},
+        Event, EventType,
+    },
     health::Health,
     observability::ComponentMetricsExt as _,
     topology::{
@@ -19,10 +22,10 @@ use saluki_core::{
     },
 };
 use saluki_error::{generic_error, GenericError};
-use saluki_metrics::{Histogram, MetricsBuilder};
+use saluki_metrics::{Counter, Histogram, MetricsBuilder};
 #[cfg(test)]
 use saluki_transform_kernels::aggregate::align_to_bucket_start;
-use saluki_transform_kernels::aggregate::{expand_flushed_metric, AggregateCore, FlushCursor};
+use saluki_transform_kernels::aggregate::{expand_flushed_metric, AggregateCore, FlushCursor, InsertOutcome};
 pub use saluki_transform_kernels::aggregate::{AggregateContextSnapshotEntry, AggregateMetricType};
 use tokio::{
     select,
@@ -329,6 +332,7 @@ impl TransformBuilder for AggregateConfiguration {
             state,
             telemetry,
             flush_duration,
+            byte_budget_refusals: metrics_builder.register_counter("aggregate_byte_budget_refused_events_total"),
             primary_flush_interval: self.primary_flush_interval,
             flush_open_windows: self.flush_open_windows,
             context_snapshot_requests: Some(context_snapshot_requests),
@@ -389,6 +393,7 @@ pub struct Aggregate {
     state: AggregationState,
     telemetry: Telemetry,
     flush_duration: Histogram,
+    byte_budget_refusals: Counter,
     primary_flush_interval: Duration,
     flush_open_windows: bool,
     context_snapshot_requests: Option<AggregateContextSnapshotRequestReceiver>,
@@ -397,6 +402,7 @@ pub struct Aggregate {
 #[async_trait]
 impl Transform for Aggregate {
     async fn run(mut self: Box<Self>, mut context: TransformContext) -> Result<(), GenericError> {
+        self.state.byte_budget = context.topology_context().memory_limiter().byte_budget().cloned();
         let mut health = context.take_health_handle();
         let (events, dispatcher) = context.interconnect();
 
@@ -477,8 +483,18 @@ impl Aggregate {
     fn ingest_batch(&mut self, timestamp: u64, metrics: impl Iterator<Item = Metric>) {
         for metric in metrics {
             let was_breached = self.state.context_limit_breached();
-            if !self.state.insert(timestamp, metric) {
-                self.record_rejected_metric(was_breached);
+            let outcome = self.state.try_insert(timestamp, metric);
+            self.record_insert_outcome(outcome, was_breached);
+        }
+    }
+
+    fn record_insert_outcome(&self, outcome: InsertOutcome, was_breached: bool) {
+        match outcome {
+            InsertOutcome::Admitted => {}
+            InsertOutcome::ContextLimit => self.record_rejected_metric(was_breached),
+            InsertOutcome::ByteBudget => {
+                self.byte_budget_refusals.increment(1);
+                self.telemetry.increment_events_dropped();
             }
         }
     }
@@ -501,8 +517,7 @@ impl Aggregate {
         for metric in retry.into_iter().chain(&mut metrics) {
             let was_breached = self.state.context_limit_breached();
             match self.state.insert_during_flush(cursor, counts, timestamp, metric) {
-                Ok(true) => {}
-                Ok(false) => self.record_rejected_metric(was_breached),
+                Ok(outcome) => self.record_insert_outcome(outcome, was_breached),
                 Err(metric) => return Some(metric),
             }
         }
@@ -589,6 +604,7 @@ async fn receive_context_snapshot_request(
 
 struct AggregationState {
     core: AggregateCore<OriginContextId>,
+    byte_budget: Option<ByteBudget>,
     telemetry: Telemetry,
 }
 
@@ -599,6 +615,7 @@ impl AggregationState {
     ) -> Self {
         Self {
             core: AggregateCore::new(bucket_width_secs, context_limit, counter_expiration, hist_config),
+            byte_budget: None,
             telemetry,
         }
     }
@@ -615,30 +632,69 @@ impl AggregationState {
         self.core.snapshot_contexts()
     }
 
+    #[cfg(test)]
     fn insert(&mut self, timestamp: u64, metric: Metric) -> bool {
+        self.try_insert(timestamp, metric) == InsertOutcome::Admitted
+    }
+
+    fn try_insert(&mut self, timestamp: u64, metric: Metric) -> InsertOutcome {
         let telemetry = &self.telemetry;
-        self.core.insert_with(
+        let on_new_context = |context: &Context, kind| telemetry.increment_contexts(context, kind);
+        let on_type_change = |context: &Context, old, new| telemetry.change_context_type(context, old, new);
+        let Some(budget) = &self.byte_budget else {
+            // The DogStatsD source uses the same topology budget; there are no tickets when it is disabled.
+            return unbudgeted_outcome(self.core.insert_with(timestamp, metric, on_new_context, on_type_change));
+        };
+        let mut admission = DogStatsDAdmission::default();
+        let outcome = self.core.try_insert_with(
             timestamp,
             metric,
-            |context, kind| telemetry.increment_contexts(context, kind),
-            |context, old, new| telemetry.change_context_type(context, old, new),
-        )
+            |metadata| admission = metadata.take_dogstatsd_admission(),
+            |growth| budget.try_reserve(growth),
+            on_new_context,
+            on_type_change,
+        );
+        settle_admission(admission, outcome);
+        outcome
     }
 
     #[allow(clippy::result_large_err)]
     fn insert_during_flush(
         &mut self, cursor: &mut FlushCursor, counts: &mut FlushCounts, timestamp: u64, metric: Metric,
-    ) -> Result<bool, Metric> {
+    ) -> Result<InsertOutcome, Metric> {
         let telemetry = &self.telemetry;
-        self.core.insert_during_flush(
+        let on_new_context = |context: &Context, kind| telemetry.increment_contexts(context, kind);
+        let on_type_change = |context: &Context, old, new| telemetry.change_context_type(context, old, new);
+        let on_closed = |values: &MetricValues| telemetry.increment_flushed(values, counts);
+        let on_removed = |context: &Context, kind, origin| telemetry.decrement_contexts(context, kind, origin);
+        let Some(budget) = &self.byte_budget else {
+            return self
+                .core
+                .insert_during_flush(
+                    cursor,
+                    timestamp,
+                    metric,
+                    on_new_context,
+                    on_type_change,
+                    on_closed,
+                    on_removed,
+                )
+                .map(unbudgeted_outcome);
+        };
+        let mut admission = DogStatsDAdmission::default();
+        let outcome = self.core.try_insert_during_flush(
             cursor,
             timestamp,
             metric,
-            |context, kind| telemetry.increment_contexts(context, kind),
-            |context, old, new| telemetry.change_context_type(context, old, new),
-            |values| telemetry.increment_flushed(values, counts),
-            |context, kind, origin| telemetry.decrement_contexts(context, kind, origin),
-        )
+            |metadata| admission = metadata.take_dogstatsd_admission(),
+            |growth| budget.try_reserve(growth),
+            on_new_context,
+            on_type_change,
+            on_closed,
+            on_removed,
+        )?;
+        settle_admission(admission, outcome);
+        Ok(outcome)
     }
 
     fn next_flush_chunk(
@@ -687,6 +743,22 @@ impl AggregationState {
     }
 }
 
+fn unbudgeted_outcome(admitted: bool) -> InsertOutcome {
+    if admitted {
+        InsertOutcome::Admitted
+    } else {
+        InsertOutcome::ContextLimit
+    }
+}
+
+fn settle_admission(admission: DogStatsDAdmission, outcome: InsertOutcome) {
+    match outcome {
+        // Context-limit drops do not retroactively refuse a line's byte-budget admission.
+        InsertOutcome::Admitted | InsertOutcome::ContextLimit => admission.admit(),
+        InsertOutcome::ByteBudget => admission.refuse(),
+    }
+}
+
 async fn dispatch_flush_chunk(
     dispatcher: &EventsDispatcher, chunk: Option<(EventsBuffer, bool)>, bucket_width: NonZeroU64,
     hist_config: &HistogramConfiguration,
@@ -724,14 +796,22 @@ async fn dispatch_flush_chunk(
 // then we run it to make sure that we are always generating sequential timestamps for data points, etc.
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, mem::size_of, num::NonZeroUsize};
+    use std::{
+        cell::Cell,
+        mem::size_of,
+        num::NonZeroUsize,
+        sync::{
+            atomic::{AtomicUsize, Ordering::Relaxed},
+            Arc, LazyLock,
+        },
+    };
 
     use float_cmp::ApproxEqRatio as _;
     use saluki_core::{
         accounting::ComponentRegistry,
         components::{test_util::TestComponentDriver, ComponentContext},
         data_model::{
-            event::metric::context::Context,
+            event::metric::context::ContextResolverBuilder,
             tags::{Tag, TagSet},
         },
         health::HealthRegistry,
@@ -749,6 +829,251 @@ mod tests {
     const BUCKET_WIDTH: Duration = Duration::from_secs(BUCKET_WIDTH_SECS.get());
     const COUNTER_EXPIRE_SECS: u64 = 20;
     const COUNTER_EXPIRE: Option<Duration> = Some(Duration::from_secs(COUNTER_EXPIRE_SECS));
+
+    const AGGREGATE_REFUSALS: &str = "aggregate_byte_budget_refused_events_total";
+
+    // DogStatsD caches the counter handles globally. Serialize these tests and assert deltas.
+    static ADMISSION_RECORDER: LazyLock<Mutex<Arc<TestRecorder>>> = LazyLock::new(|| {
+        let recorder = Arc::new(TestRecorder::default());
+        metrics::with_local_recorder(&*recorder, DogStatsDAdmission::register_counters);
+        Mutex::new(recorder)
+    });
+
+    fn wire_counts(recorder: &TestRecorder) -> (u64, u64, u64) {
+        (
+            recorder.counter("dsd_byte_budget_admitted_events_total").unwrap(),
+            recorder.counter("dsd_byte_budget_refused_events_total").unwrap(),
+            recorder.counter("dsd_byte_budget_refused_wire_bytes_total").unwrap(),
+        )
+    }
+
+    fn flush_test_row(state: &mut AggregationState) -> Metric {
+        // Compare aggregate values before the dispatch stage expands histograms.
+        let mut cursor = state.core.begin_flush(30, false);
+        let mut counts = FlushCounts::default();
+        let mut buffers = EventBufferManager::default();
+        let (buffer, _) = state
+            .next_flush_chunk(&mut cursor, &mut counts, &mut buffers, true)
+            .unwrap();
+        state.complete_flush(cursor, &counts, true);
+        assert_eq!(buffer.len(), 1);
+        buffer.into_events::<Metric>().next().unwrap()
+    }
+
+    #[test]
+    fn byte_budget_reclaims_idle_contexts_and_reconciles_original_lines() {
+        let recorder = ADMISSION_RECORDER.lock().unwrap();
+        let (admitted_before, refused_before, bytes_before) = wire_counts(&recorder);
+        let mut resolver = ContextResolverBuilder::for_tests()
+            .with_cached_contexts_limit(128)
+            .build();
+        for i in 0..30 {
+            resolver.resolve(format!("seed.{i}"), ["env:prod"], None).unwrap();
+        }
+        let memory = ByteBudget::new(128 * 1024, 0);
+        let reaped = Arc::new(AtomicUsize::new(0));
+        let _reclaim = memory.register_reclaimer({
+            let reaped = Arc::clone(&reaped);
+            let recorder = Arc::clone(&recorder);
+            move || {
+                let count = resolver.evict_idle_for_budget();
+                if count != 0 {
+                    assert_eq!(wire_counts(&recorder).1, refused_before);
+                    reaped.fetch_add(count, Relaxed);
+                }
+            }
+        });
+        let mut state = AggregationState::new(
+            BUCKET_WIDTH_SECS,
+            10,
+            None,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+        state.byte_budget = Some(memory);
+        let context = Context::from_static_name("budget.set");
+        let mut admitted = 0;
+        let mut refused_bytes = 0;
+        let mut expected = SetPoints::from_buckets([]);
+        let offered = 20;
+        for i in 0..offered {
+            let member = format!("{i:02}{}", "x".repeat(8173));
+            let line = format!("rubric.w5.set:{member}|s\n");
+            assert_eq!(line.len(), 8192);
+            let mut metric = Metric::set(context.clone(), member.as_str());
+            metric.metadata_mut().track_dogstatsd_admission(line.len());
+            let side_copy = metric.clone();
+            drop(side_copy);
+            match state.try_insert(20, metric) {
+                InsertOutcome::Admitted => {
+                    admitted += 1;
+                    expected.merge(SetPoints::from((20, member.as_str())));
+                }
+                InsertOutcome::ByteBudget => {
+                    assert_eq!(reaped.load(Relaxed), 30);
+                    refused_bytes += line.len();
+                }
+                InsertOutcome::ContextLimit => panic!("the Set always uses one context"),
+            }
+        }
+        assert!(admitted > 0);
+        assert!(admitted < offered, "must exercise Set merge refusal");
+        assert_eq!(
+            wire_counts(&recorder),
+            (
+                admitted_before + admitted,
+                refused_before + offered - admitted,
+                bytes_before + refused_bytes as u64
+            )
+        );
+        assert_eq!(
+            flush_test_row(&mut state),
+            Metric::from_parts(context, MetricValues::Set(expected), MetricMetadata::default())
+        );
+    }
+
+    #[test]
+    fn byte_budget_refuses_histogram_and_sketch_overflow_without_changing_the_row() {
+        for (initial, next) in [
+            (MetricValues::histogram([1.0, 2.0, 3.0]), MetricValues::histogram(4.0)),
+            (
+                MetricValues::distribution([1.0, 2.0, 4.0, 8.0]),
+                MetricValues::distribution(16.0),
+            ),
+        ] {
+            let mut state = AggregationState::new(
+                BUCKET_WIDTH_SECS,
+                1,
+                None,
+                HistogramConfiguration::default(),
+                Telemetry::noop(),
+            );
+            let context = Context::from_static_name("budget.overflow");
+            assert!(state.insert(
+                20,
+                Metric::from_parts(context.clone(), initial.clone(), MetricMetadata::default())
+            ));
+            state.byte_budget = Some(ByteBudget::new(32 * 1024 - 1, 0));
+            let incoming = Metric::from_parts(context.clone(), next, MetricMetadata::default());
+            assert_eq!(state.try_insert(20, incoming), InsertOutcome::ByteBudget);
+            let mut expected = initial;
+            expected.collapse_non_timestamped(20);
+            assert_eq!(
+                flush_test_row(&mut state),
+                Metric::from_parts(context, expected, MetricMetadata::default())
+            );
+        }
+    }
+
+    #[test]
+    fn byte_budget_accepts_a_million_bounded_aggregate_contexts() {
+        const MIB: usize = 1024 * 1024;
+        const CONTEXTS: usize = 1_000_000;
+        let mut state = AggregationState::new(
+            BUCKET_WIDTH_SECS,
+            CONTEXTS,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+        state.byte_budget = Some(ByteBudget::new(896 * MIB, 400 * MIB));
+        for i in 0..CONTEXTS {
+            let context = Context::from_parts(format!("rubric.normal.{i}"), TagSet::default());
+            let metric = match i % 4 {
+                0 => Metric::gauge(context, 1.0),
+                1 => Metric::counter(context, 1.0),
+                2 => Metric::histogram(context, 1.0),
+                _ => Metric::distribution(context, 1.0),
+            };
+            assert!(state.insert(20, metric), "unexpected refusal at context {i}");
+        }
+        assert_eq!(state.core.len(), CONTEXTS);
+    }
+
+    #[test]
+    fn budget_refused_late_update_flushes_detached_values_and_settles_the_line_once() {
+        let admission_recorder = ADMISSION_RECORDER.lock().unwrap();
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let builder = MetricsBuilder::default();
+        let telemetry = Telemetry::new(&builder, false);
+        let mut aggregate = Aggregate {
+            state: AggregationState::new(
+                BUCKET_WIDTH_SECS,
+                1,
+                None,
+                HistogramConfiguration::default(),
+                telemetry.clone(),
+            ),
+            telemetry,
+            flush_duration: Histogram::noop(),
+            byte_budget_refusals: builder.register_counter(AGGREGATE_REFUSALS),
+            primary_flush_interval: BUCKET_WIDTH,
+            flush_open_windows: false,
+            context_snapshot_requests: None,
+        };
+        let dropped = || recorder.counter(("component_events_dropped_total", &[("intentional", "true")]));
+        let wire_counts = || wire_counts(&admission_recorder);
+        let (admitted, refused, bytes) = wire_counts();
+        aggregate.state.byte_budget = Some(ByteBudget::new(128 * 1024, 0));
+        let mut initial = Metric::gauge("late", [(10, 1.0), (40, 4.0)]);
+        initial.metadata_mut().track_dogstatsd_admission(15);
+        aggregate.ingest_batch(12, std::iter::once(initial));
+        assert_eq!(wire_counts(), (admitted + 1, refused, bytes));
+
+        aggregate.state.byte_budget = Some(ByteBudget::new(0, 0));
+        let mut cursor = aggregate.state.core.begin_flush(20, false);
+        let mut counts = FlushCounts::default();
+        let mut late = Metric::gauge("late", [(11, 9.0), (12, 8.0)]);
+        late.metadata_mut().track_dogstatsd_admission(17);
+        let copy = late.clone();
+        // The frontier claim closes the old bucket even if the late line cannot reserve overflow space.
+        assert!(aggregate
+            .ingest_during_flush(&mut cursor, &mut counts, 22, std::iter::once(late), None)
+            .is_none());
+        drop(copy);
+        assert_eq!(wire_counts(), (admitted + 1, refused + 1, bytes + 17));
+        assert_eq!(recorder.counter(AGGREGATE_REFUSALS), Some(1));
+        assert_eq!(dropped(), Some(1));
+        assert!(!aggregate.state.context_limit_breached());
+
+        let mut fresh = Metric::gauge("fresh", 3.0);
+        fresh.metadata_mut().track_dogstatsd_admission(12);
+        let retry = aggregate
+            .ingest_during_flush(&mut cursor, &mut counts, 22, std::iter::once(fresh), None)
+            .unwrap();
+        assert_eq!(wire_counts(), (admitted + 1, refused + 1, bytes + 17));
+        assert_eq!(dropped(), Some(1));
+
+        let mut buffers = EventBufferManager::default();
+        let (buffer, has_histograms) = aggregate
+            .state
+            .next_flush_chunk(&mut cursor, &mut counts, &mut buffers, true)
+            .unwrap();
+        assert!(!has_histograms);
+        assert_eq!(
+            buffer.into_events::<Metric>().collect::<Vec<_>>(),
+            [Metric::gauge("late", (10, 1.0))]
+        );
+        assert!(aggregate
+            .ingest_during_flush(&mut cursor, &mut counts, 22, std::iter::empty(), Some(retry))
+            .is_none());
+        assert!(aggregate.state.context_limit_breached());
+        assert_eq!(recorder.counter(AGGREGATE_REFUSALS), Some(1));
+        assert_eq!(dropped(), Some(2));
+        aggregate.state.complete_flush(cursor, &counts, true);
+        let mut cursor = aggregate.state.core.begin_flush(50, false);
+        let (buffer, _) = aggregate
+            .state
+            .next_flush_chunk(&mut cursor, &mut counts, &mut buffers, true)
+            .unwrap();
+        assert_eq!(
+            buffer.into_events::<Metric>().collect::<Vec<_>>(),
+            [Metric::gauge("late", (40, 4.0))]
+        );
+        aggregate.state.complete_flush(cursor, &counts, true);
+        assert_eq!(wire_counts(), (admitted + 2, refused + 1, bytes + 17));
+    }
 
     /// Gets the bucket start timestamp for the given step.
     const fn bucket_ts(step: u64) -> u64 {
@@ -1081,7 +1406,7 @@ mod tests {
         let update = Metric::from_parts(context.clone(), MetricValues::gauge((10, 9.0)), metadata.clone());
         assert_eq!(
             state.insert_during_flush(&mut cursor, &mut counts, 30, update),
-            Ok(true)
+            Ok(InsertOutcome::Admitted)
         );
         let retry = state
             .insert_during_flush(&mut cursor, &mut counts, 30, retry)
@@ -1099,7 +1424,10 @@ mod tests {
                 Metric::gauge(other, (10, 5.0))
             ]
         );
-        assert_eq!(state.insert_during_flush(&mut cursor, &mut counts, 30, retry), Ok(true));
+        assert_eq!(
+            state.insert_during_flush(&mut cursor, &mut counts, 30, retry),
+            Ok(InsertOutcome::Admitted)
+        );
         state.complete_flush(cursor, &counts, true);
 
         assert_eq!(
@@ -2196,6 +2524,7 @@ mod tests {
             state,
             telemetry,
             flush_duration: Histogram::noop(),
+            byte_budget_refusals: Counter::noop(),
             primary_flush_interval: Duration::from_secs(15),
             flush_open_windows: false,
             context_snapshot_requests: None,
@@ -2266,12 +2595,6 @@ mod tests {
 
     #[tokio::test]
     async fn telemetry() {
-        // TODO: We don't check that `component_events_dropped_total` increments when a context limit is hit,
-        // since that increment happens in the aggregate component future rather than `AggregationState`,
-        // which is harder to drive overall and would have required even more boilerplate.
-        //
-        // Leaving that as a future improvement.
-
         let recorder = TestRecorder::default();
         let _local = metrics::set_default_local_recorder(&recorder);
 
