@@ -3,7 +3,7 @@
 //! Lists property identifiers and aliases from Go 1.26.5 `src/unicode/tables.go`. No Unicode range tables or case-fold
 //! data are included: matching uses the Unicode tables shipped with the `regex` crate.
 
-/// Maximum length of a canonicalized Go property identifier.
+/// Maximum length of a normalized Go property identifier.
 const MAX_CANONICAL_LEN: usize = 64;
 
 /// Resolves a Go Unicode property name to its canonical `regex-syntax` property name.
@@ -44,7 +44,7 @@ pub(crate) fn lookup(raw_name: &str) -> Option<&'static str> {
         .map(|idx| GO_PROPERTIES[idx].1)
 }
 
-/// Sorted mapping from canonicalized Go property identifiers to canonical `regex-syntax` names.
+/// Sorted mapping from normalized Go property identifiers to canonical `regex-syntax` names.
 pub(crate) const GO_PROPERTIES: &[(&str, &str)] = &[
     ("adlam", "Adlam"),
     ("ahom", "Ahom"),

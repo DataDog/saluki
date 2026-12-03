@@ -4,7 +4,10 @@
 //! asserting no panics, valid UTF-8 error spans, and bounded execution.
 //!
 //! Run from `lib/go-regex/fuzz/`:
-//!   cargo +nightly-2026-04-11 fuzz run compile_and_match
+//!
+//! ```text
+//! cargo +nightly-2026-04-11 fuzz run compile_and_match
+//! ```
 
 #![no_main]
 

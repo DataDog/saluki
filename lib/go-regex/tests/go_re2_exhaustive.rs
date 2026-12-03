@@ -2,7 +2,7 @@
 //! `fixtures/re2-exhaustive.txt.zst`, derived from `src/regexp/exec_test.go` and `exec2_test.go`).
 //!
 //! Runs Perl leftmost-first columns 0 (`full`, compiled as `\A(?:q)\z`) and 1 (`partial`, compiled as `q`) and
-//! asserts exact `is_match` and `captures` submatch index parity with Go's `regexp` package.
+//! asserts exact `is_match` and `captures` capture-group index parity with Go's `regexp` package.
 
 use std::io::{BufRead, BufReader, Cursor};
 

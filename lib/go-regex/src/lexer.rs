@@ -51,9 +51,9 @@ struct Scope {
     group_out_start: usize,
     /// Original byte offset where this group's opening `(` began.
     group_src_start: usize,
-    /// Go's active ungreedy (`U`) flag in this scope (including buffered bare flag directives).
+    /// Go's active non-greedy (`U`) flag in this scope (including buffered bare flag directives).
     ungreedy: bool,
-    /// The ungreedy (`U`) flag active in the already-emitted output for this scope.
+    /// The non-greedy (`U`) flag active in the already-emitted output for this scope.
     emitted_ungreedy: bool,
 }
 
@@ -324,7 +324,7 @@ impl<'a> Lexer<'a> {
 
     /// Emits `ch` as a literal using minimal readable escaping.
     ///
-    /// Escapes only `regex-syntax` metacharacters (`\<c>`) and control characters (`\xNN` for ASCII controls,
+    /// Escapes only `regex-syntax` meta-characters (`\<c>`) and control characters (`\xNN` for ASCII controls,
     /// `\x{...}` for non-ASCII controls). Ordinary printable ASCII and non-ASCII characters pass through directly.
     fn emit_literal_span(&mut self, ch: char, start: usize, end: usize) -> Result<(), Error> {
         if regex_syntax::is_meta_character(ch) {

@@ -1,11 +1,14 @@
-//! Structure-aware, coverage-guided differential fuzz target comparing `go-regex` against Go's stdlib `regexp`.
+//! Structure-aware, coverage-guided differential fuzz target comparing `go-regex` against Go's standard library `regexp`.
 //!
-//! Links the Go cgo oracle in `../go_oracle/oracle.go` when built with `--features go-oracle`.
+//! Links the Go `cgo` oracle in `../go_oracle/oracle.go` when built with `--features go-oracle`.
 //!
 //! Run from `lib/go-regex/fuzz/`:
-//!   GO_BIN=/opt/homebrew/bin/go RUSTFLAGS="-C passes=sancov-module -C llvm-args=-sanitizer-coverage-level=4 \
-//!     -C llvm-args=-sanitizer-coverage-inline-8bit-counters -C llvm-args=-sanitizer-coverage-pc-table" \
-//!     cargo +nightly-2026-04-11 run --release --target aarch64-apple-darwin --features go-oracle --bin diff_go -- -runs=500000
+//!
+//! ```text
+//! GO_BIN=/opt/homebrew/bin/go RUSTFLAGS="-C passes=sancov-module -C llvm-args=-sanitizer-coverage-level=4 \
+//!   -C llvm-args=-sanitizer-coverage-inline-8bit-counters -C llvm-args=-sanitizer-coverage-pc-table" \
+//!   cargo +nightly-2026-04-11 run --release --target aarch64-apple-darwin --features go-oracle --bin diff_go -- -runs=500000
+//! ```
 
 #![no_main]
 

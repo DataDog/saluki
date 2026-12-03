@@ -1,4 +1,4 @@
-//! Dialect, resource-limit, replacement-template, and multiline validation tests for `go_regex`.
+//! Dialect, resource-limit, replacement-template, and multi-line validation tests for `go_regex`.
 
 use std::borrow::Cow;
 

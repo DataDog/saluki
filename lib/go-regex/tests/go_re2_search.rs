@@ -1,7 +1,7 @@
 //! Replays Go's `testdata/re2-search.txt` corpus (derived from `src/regexp/exec_test.go`).
 //!
 //! Runs Perl leftmost-first columns 0 (`full`, compiled as `\A(?:q)\z`) and 1 (`partial`, compiled as `q`) and
-//! asserts exact `is_match` and `captures` submatch index parity with Go's `regexp` package.
+//! asserts exact `is_match` and `captures` capture-group index parity with Go's `regexp` package.
 //!
 //! # Excluded Go `testdata/` corpora
 //!
