@@ -1,0 +1,5 @@
+# ADP and the Agent read this file. Each adds the tags of high cardinality of a container to the OTLP metrics of that
+# container.
+otlp_config:
+  metrics:
+    tag_cardinality: high
