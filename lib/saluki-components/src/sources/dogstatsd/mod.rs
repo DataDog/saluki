@@ -24,7 +24,7 @@ use saluki_common::{
         shutdown::ShutdownHandle,
         work_queue::{self, WorkQueueReceiver, WorkQueueSender},
     },
-    time::get_unix_timestamp,
+    time::get_coarse_unix_timestamp,
 };
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder, MemoryLimiter, UsageExpr},
@@ -833,6 +833,7 @@ impl SourceBuilder for DogStatsDConfiguration {
             default_hostname: self.default_hostname.clone(),
             enable_payloads: self.enable_payloads,
             origin_detection_enabled: self.origin_enrichment.origin_detection_uds,
+            origin_telemetry_enabled: self.origin_telemetry_enabled,
             stream_log_too_big: self.stream_log_too_big,
             disable_verbose_logs: self.disable_verbose_logs,
             additional_tags: self.additional_tags().into(),
@@ -851,7 +852,6 @@ impl SourceBuilder for DogStatsDConfiguration {
             io_buffer_queue_capacity: max_buffers,
             io_buffer_pool_shrinker: Box::pin(io_buffer_pool_shrinker),
             decoder_context,
-            origin_telemetry_enabled: self.origin_telemetry_enabled,
             eol_required: self.eol_required(),
             workload_provider: self.workload_provider.clone(),
             packet_forwarder_target: self.packet_forwarder_target(),
@@ -919,7 +919,6 @@ pub struct DogStatsD {
     io_buffer_queue_capacity: usize,
     io_buffer_pool_shrinker: Pin<Box<dyn Future<Output = ()> + Send>>,
     decoder_context: DecoderContext,
-    origin_telemetry_enabled: bool,
     eol_required: EolRequired,
     workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     packet_forwarder_target: Option<PacketForwarderTarget>,
@@ -968,6 +967,7 @@ struct ListenerState {
     /// Whether traffic capture covers this listener. Only local transports are captured.
     capture_enabled: bool,
     metrics: Metrics,
+    memory_limiter: MemoryLimiter,
     packet_forwarder: Option<PacketForwarder>,
     io_buffer_pool: ElasticObjectPool<BytesBuffer>,
     decoder_context: DecoderContext,
@@ -976,9 +976,9 @@ struct ListenerState {
 
 impl ListenerState {
     fn new(
-        listen_addr: ListenAddress, eol_required: bool, metrics: Metrics, packet_forwarder: Option<PacketForwarder>,
-        io_buffer_pool: ElasticObjectPool<BytesBuffer>, decoder_context: DecoderContext,
-        workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
+        context: &SourceContext, listen_addr: ListenAddress, eol_required: bool,
+        packet_forwarder: Option<PacketForwarder>, io_buffer_pool: ElasticObjectPool<BytesBuffer>,
+        decoder_context: DecoderContext, workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     ) -> Self {
         let (transport, packet_unit, capture_enabled) = match &listen_addr {
             ListenAddress::Udp(_) => (Transport::Datagram, PacketUnit::Read, false),
@@ -990,11 +990,16 @@ impl ListenerState {
 
         Self {
             framer: get_framer(&listen_addr, eol_required),
+            metrics: build_metrics(
+                &listen_addr,
+                context.component_context(),
+                decoder_context.origin_telemetry_enabled,
+            ),
+            memory_limiter: context.topology_context().memory_limiter().clone(),
             listen_addr,
             transport,
             packet_unit,
             capture_enabled,
-            metrics,
             packet_forwarder,
             io_buffer_pool,
             decoder_context,
@@ -1013,8 +1018,8 @@ impl ListenerState {
     /// Waits for memory capacity, and returns the buffer for the next read.
     ///
     /// A retained buffer, holding a partial frame, is collapsed and reused. Otherwise, a buffer comes from the pool.
-    async fn next_buffer(&self, memory_limiter: &MemoryLimiter, retained: Option<BytesBuffer>) -> BytesBuffer {
-        memory_limiter.wait_for_capacity().await;
+    async fn next_buffer(&self, retained: Option<BytesBuffer>) -> BytesBuffer {
+        self.memory_limiter.wait_for_capacity().await;
 
         match retained {
             Some(mut buffer) => {
@@ -1065,6 +1070,7 @@ struct DecoderContext {
     default_hostname: MetaString,
     enable_payloads: EnablePayloadsConfiguration,
     origin_detection_enabled: bool,
+    origin_telemetry_enabled: bool,
     stream_log_too_big: bool,
     disable_verbose_logs: bool,
     additional_tags: Arc<[String]>,
@@ -1216,8 +1222,8 @@ impl Source for DogStatsD {
 
         // Decoders are spawned with an infinite shutdown timeout as we expect them to drain their work queues until
         // closed, which only occurs once every listener and stream handler has shutdown and no more work queue senders
-        // exist. This ensures we don't lose any in-flight datagrams due simply to out-of-order shutdowns between the
-        // various subtasks.
+        // exist. This ensures we don't lose any in-flight datagrams. Out-of-order shutdowns between the various
+        // subtasks would otherwise drop them.
         for (worker_id, datagram_receiver) in datagram_receivers.into_iter().enumerate() {
             let decoder_source_context = context.clone();
             let decoder_context = decoder_context.clone();
@@ -1232,12 +1238,11 @@ impl Source for DogStatsD {
 
         // Spawn our packet forwarder if configured.
         //
-        // The packet forwarder is shared across all listeners, and is spawned similarly to the decoder tasks: it
+        // The packet forwarder is shared across all listeners, and is spawned like the decoder tasks: it
         // has an infinite shutdown timeout and uses the closing of its input channel as a signal to stop, ensuring
         // that all packets are drained and forwarded before completing.
         //
-        // TODO: Transpose this so that we simply create our worker to be spawned if packet forwarding is configured. The
-        // current arrangement is a bit nested/sprawling, and, I think, needlessly so.
+        // TODO: Build the packet forwarder worker only when packet forwarding is configured, and spawn it directly.
         let packet_forwarder = self
             .packet_forwarder_target
             .as_ref()
@@ -1260,11 +1265,10 @@ impl Source for DogStatsD {
             // `uds-stream`, or try and hardcode the full component name, which we will inevitably forget to update if
             // we tweak the topology configuration, etc.
             let listen_addr = listener.listen_address().clone();
-            let metrics = build_metrics(&listen_addr, context.component_context(), self.origin_telemetry_enabled);
             let listener_state = Arc::new(ListenerState::new(
+                &context,
                 listen_addr.clone(),
                 self.eol_required.for_listener(&listen_addr),
-                metrics,
                 packet_forwarder.clone(),
                 self.io_buffer_pool.clone(),
                 decoder_context.clone(),
@@ -1402,14 +1406,13 @@ fn origin_detection_error_for_telemetry(
 }
 
 async fn drive_connectionless_stream(
-    mut stream: Stream, memory_limiter: MemoryLimiter, mut datagram_sender: WorkQueueSender<QueuedDatagram>,
-    listener_state: Arc<ListenerState>,
+    mut stream: Stream, mut datagram_sender: WorkQueueSender<QueuedDatagram>, listener_state: Arc<ListenerState>,
 ) {
     let listen_addr = &listener_state.listen_addr;
     debug!(%listen_addr, "Datagram reader started.");
 
     loop {
-        let mut buffer = listener_state.next_buffer(&memory_limiter, None).await;
+        let mut buffer = listener_state.next_buffer(None).await;
         let received = match listener_state.receive(&mut stream, &mut buffer).await {
             Ok(received) => received,
             Err(error) => {
@@ -1713,12 +1716,9 @@ async fn drive_stream(
     stream: Stream, source_context: SourceContext, listener_state: Arc<ListenerState>,
     datagram_sender: WorkQueueSender<QueuedDatagram>,
 ) {
-    let memory_limiter = source_context.topology_context().memory_limiter().clone();
     match listener_state.transport {
-        Transport::Datagram => {
-            drive_connectionless_stream(stream, memory_limiter, datagram_sender, listener_state).await
-        }
-        Transport::Stream => drive_connected_stream(stream, source_context, memory_limiter, &listener_state).await,
+        Transport::Datagram => drive_connectionless_stream(stream, datagram_sender, listener_state).await,
+        Transport::Stream => drive_connected_stream(stream, source_context, &listener_state).await,
     }
 }
 
@@ -1726,9 +1726,7 @@ async fn drive_stream(
 ///
 /// Reads and decodes alternate on this one task: a stream is ordered, so there is nothing to decode until the read
 /// before it is done.
-async fn drive_connected_stream(
-    mut stream: Stream, source_context: SourceContext, memory_limiter: MemoryLimiter, listener_state: &ListenerState,
-) {
+async fn drive_connected_stream(mut stream: Stream, source_context: SourceContext, listener_state: &ListenerState) {
     let ListenerState {
         listen_addr,
         metrics,
@@ -1746,9 +1744,15 @@ async fn drive_connected_stream(
     // Holds a partial frame between reads, and the buffer acquired for the next read across flush ticks.
     let mut retained_buffer: Option<BytesBuffer> = None;
     loop {
-        let mut buffer = listener_state
-            .next_buffer(&memory_limiter, retained_buffer.take())
-            .await;
+        // Waiting for memory capacity or a pool buffer can take a while, so keep flushing what's already decoded.
+        let next_buffer = listener_state.next_buffer(retained_buffer.take());
+        pin!(next_buffer);
+        let mut buffer = loop {
+            select! {
+                buffer = &mut next_buffer => break buffer,
+                _ = buffer_flush.tick() => decoder.flush_events().await,
+            }
+        };
 
         // A flush tick that wins the race loses no bytes, since `receive` is cancel-safe.
         select! {
@@ -1928,8 +1932,9 @@ fn handle_event_packet(
         additional_tags,
     )?;
 
+    // An event with no `d:` field gets the current time.
     let eventd = EventD::new(packet.title, packet.text)
-        .with_timestamp(packet.timestamp.unwrap_or_else(get_unix_timestamp))
+        .with_timestamp(packet.timestamp.unwrap_or_else(get_coarse_unix_timestamp))
         // An `h:` field takes precedence; otherwise, fall back to a `host:` tag, matching the reference DogStatsD
         // server. An empty `host:` tag gives an explicitly empty hostname, which host enrichment leaves alone, as
         // the reference DogStatsD server does.
@@ -1967,8 +1972,9 @@ fn handle_service_check_packet(
         additional_tags,
     )?;
 
+    // A service check with no `d:` field gets the current time.
     let service_check = ServiceCheck::new(packet.name, packet.status)
-        .with_timestamp(packet.timestamp.unwrap_or_else(get_unix_timestamp))
+        .with_timestamp(packet.timestamp.unwrap_or_else(get_coarse_unix_timestamp))
         // An `h:` field takes precedence; otherwise, fall back to a `host:` tag, matching the reference DogStatsD
         // server. An empty `host:` tag gives an explicitly empty hostname, which host enrichment leaves alone, as
         // the reference DogStatsD server does.

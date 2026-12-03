@@ -167,6 +167,7 @@ fn test_decoder_context(origin_detection_enabled: bool) -> DecoderContext {
         default_hostname: MetaString::from_static("default-hostname"),
         enable_payloads: EnablePayloadsConfiguration::for_test(),
         origin_detection_enabled,
+        origin_telemetry_enabled: false,
         stream_log_too_big: false,
         disable_verbose_logs: false,
         additional_tags: Vec::<String>::new().into(),
@@ -192,9 +193,9 @@ fn named_pipe_listen_address() -> ListenAddress {
 fn test_listener_state(listen_addr: ListenAddress) -> ListenerState {
     let (io_buffer_pool, _shrinker) = build_io_buffer_pool(1, 1, TEST_BUFFER_SIZE);
     ListenerState::new(
+        &test_source_context().context,
         listen_addr.clone(),
         false,
-        build_metrics(&listen_addr, &test_component_context(), false),
         None,
         io_buffer_pool,
         test_decoder_context(false),

@@ -131,7 +131,6 @@ async fn build_source() -> (Box<DogStatsD>, SocketAddr) {
             default_hostname: MetaString::from_static("test-host"),
             ..test_decoder_context(false)
         },
-        origin_telemetry_enabled: false,
         eol_required: EolRequired::default(),
         workload_provider: None,
         packet_forwarder_target: None,

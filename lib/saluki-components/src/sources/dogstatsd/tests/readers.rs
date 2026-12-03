@@ -3,8 +3,6 @@ use std::{future::Future, io, sync::Arc, time::Duration};
 
 #[cfg(unix)]
 use saluki_common::sync::work_queue::{self, WorkQueueReceiver};
-#[cfg(unix)]
-use saluki_core::accounting::MemoryLimiter;
 #[cfg(target_os = "linux")]
 use saluki_env::workload::providers::TestWorkloadProvider;
 #[cfg(unix)]
@@ -68,7 +66,6 @@ async fn uds_datagram_reader_is_bounded_by_io_buffer_pool() {
     };
     let reader = tokio::spawn(drive_connectionless_stream(
         Stream::from(receiver),
-        MemoryLimiter::noop(),
         packets_tx,
         Arc::new(listener_state),
     ));
@@ -139,7 +136,6 @@ async fn uds_datagram_reader_pins_origin_before_decode() {
     };
     let reader = tokio::spawn(drive_connectionless_stream(
         stream,
-        MemoryLimiter::noop(),
         packets_tx,
         Arc::new(listener_state),
     ));
@@ -189,18 +185,22 @@ async fn uds_datagram_reader_pins_origin_before_decode() {
 /// Returns the other end of the pair, the handler, and the metrics output the handler dispatches to.
 #[cfg(unix)]
 fn spawn_connected_stream() -> (UnixStream, JoinHandle<()>, Outputs<EventsBuffer>) {
+    spawn_connected_stream_for(Arc::new(test_listener_state(ListenAddress::Unix(
+        "/tmp/dsd.socket".into(),
+    ))))
+}
+
+/// Drives a UDS stream connection of `listener_state` over one end of a socket pair, until the other end closes.
+#[cfg(unix)]
+fn spawn_connected_stream_for(
+    listener_state: Arc<ListenerState>,
+) -> (UnixStream, JoinHandle<()>, Outputs<EventsBuffer>) {
     let (sender, receiver) = UnixStream::pair().expect("stream pair should be created");
-    let listener_state = test_listener_state(ListenAddress::Unix("/tmp/dsd.socket".into()));
     let source = test_source_context();
-    let handler = tokio::spawn(async move {
-        drive_connected_stream(
-            Stream::from(receiver),
-            source.context,
-            MemoryLimiter::noop(),
-            &listener_state,
-        )
-        .await
-    });
+    let handler =
+        tokio::spawn(
+            async move { drive_connected_stream(Stream::from(receiver), source.context, &listener_state).await },
+        );
     (sender, handler, source.outputs)
 }
 
@@ -238,6 +238,39 @@ async fn connected_stream_reassembles_frames_split_across_reads() {
     drop(sender);
 
     assert_eq!(dispatched_metric_names(handler, outputs).await, ["split.metric"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn connected_stream_flushes_decoded_events_while_waiting_for_a_buffer() {
+    // The two connections share a single-buffer pool. The first holds the buffer while it waits to read, so the second
+    // queues for it. Once the first decodes a frame and returns its drained buffer, the second takes it and holds it,
+    // and the first waits for a buffer with its decoded event still buffered.
+    let listener_state = Arc::new(test_listener_state(ListenAddress::Unix("/tmp/dsd.socket".into())));
+    let (mut first, first_handler, mut first_outputs) = spawn_connected_stream_for(Arc::clone(&listener_state));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (second, second_handler, _second_outputs) = spawn_connected_stream_for(listener_state);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    first
+        .write_all(&length_delimited(b"waiting.metric:1|c"))
+        .await
+        .expect("frame should send");
+
+    let mut metrics_rx = first_outputs.take_named_output("metrics");
+    let buffer = timeout(RECV_TIMEOUT, metrics_rx.next())
+        .await
+        .expect("the flush tick should dispatch the decoded event while the handler waits for a buffer")
+        .expect("metrics output should remain connected");
+    assert_eq!(buffer.len(), 1);
+
+    drop((first, second));
+    for handler in [first_handler, second_handler] {
+        timeout(RECV_TIMEOUT, handler)
+            .await
+            .expect("handler should stop once the peer closes the stream")
+            .expect("handler should not panic");
+    }
 }
 
 #[cfg(unix)]
