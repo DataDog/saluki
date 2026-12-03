@@ -1,7 +1,5 @@
-# Enables schema.enforce in YAML beside an out-of-range integer, a quoted number for a number
-# setting, and dogstatsd_port at its schema minimum of 0.
-# Shows that only the out-of-range value reverts to its default, streamed as config-post-init; the
-# quoted number is converted at load before validation, so it is kept.
+# Schema validation reverts an out-of-range rotation count and an endpoint URL with a space.
+# It accepts the quoted rate after conversion and port zero at the schema minimum.
 name: schema-enforce-yaml-reverts-invalid
 group: behavior
 why: [schema-enforce-reverts-invalid-to-default, schema-enforce-validates-converted-value, schema-enforce-valid-value-kept]
@@ -12,4 +10,5 @@ yaml: |
   apm_config:
     max_traces_per_second: "50"
   dogstatsd_port: 0
-keys: [log_file_max_rolls, apm_config.max_traces_per_second, dogstatsd_port]
+  dd_url: "https://example.test/a b"
+keys: [log_file_max_rolls, apm_config.max_traces_per_second, dogstatsd_port, dd_url]
