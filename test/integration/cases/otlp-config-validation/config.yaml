@@ -1,9 +1,10 @@
 description: >-
   Three invalid or unusual OTLP settings, each started on the Agent on its own and on ADP. A rejection must show as the
   error line of the process before the case reads a closed port as evidence, because a closed port has many causes. An
-  Agent that rejects a setting runs on without OTLP, and a DogStatsD gauge at its intake proves it. The third setting
-  is accepted by both and serves traces, which makes it the control for the other two: the same receivers, the same
-  endpoints, no fault. The case does not assert what an ADP process does after it rejects a setting.
+  Agent that rejects a setting runs on without OTLP, and a DogStatsD gauge at its intake proves it. ADP must open no
+  OTLP port after its error line, and the core Agent of the same container, which accepts a connection on its command
+  port, is the control. The case does not assert whether ADP exits or runs on after the error. The third setting is
+  accepted by both and serves traces. It is the control for the other two: the same histogram setting, with no fault.
 timeout: 4m
 subject_os: [linux]
 
@@ -28,6 +29,10 @@ participants:
       DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "not-an-address"
+      # ADP would listen here. The closed port below is this one.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      /cfgval/refused.py: refused.py
   # `nobuckets` histograms without aggregation metrics, with OTLP metrics on. Both products refuse the combination.
   agent-nobuckets:
     type: agent
@@ -48,6 +53,10 @@ participants:
       DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
       DD_OTLP_CONFIG_METRICS_HISTOGRAMS_MODE: "nobuckets"
+      # ADP would listen here. The closed port below is this one.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      /cfgval/refused.py: refused.py
   # The same setting with OTLP metrics off. The Agent builds no metrics exporter, and ADP builds no metrics translator
   # for a disabled signal, so neither checks the setting and both serve traces.
   agent-nobuckets-off:
@@ -73,7 +82,7 @@ participants:
 
 procedure:
   # Every process is ready before anything else is asserted. The Agent logs this line when it runs. ADP logs the line
-  # of its HTTP server once it binds.
+  # of its HTTP server once it binds. The core Agent of a rejecting ADP container logs that it leaves OTLP to ADP.
   - parallel:
       - step: log_contains
         on: agent-endpoint
@@ -89,6 +98,16 @@ procedure:
         on: agent-nobuckets-off
         process: agent
         pattern: "Everything is ready. Begin running and processing data."
+        timeout: 120s
+      - step: log_contains
+        on: adp-endpoint
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 120s
+      - step: log_contains
+        on: adp-nobuckets
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
         timeout: 120s
       - step: log_contains
         on: adp-nobuckets-off
@@ -142,6 +161,26 @@ procedure:
       - "{{ agent-nobuckets.endpoints.agent_otlp_http.port }}"
       - "{{ agent-nobuckets.endpoints.apm_tcp.port }}"
     timeout: 30s
+
+  # No OTLP listener is left on a rejecting ADP either. Its HTTP port, which the case sets itself, must refuse a
+  # connection. The control is the command port of the core Agent in the same container, which accepts one. The case
+  # does not say whether ADP exits or runs on after its error: the port is closed in both.
+  - step: exec
+    on: adp-endpoint
+    command:
+      - /opt/datadog-agent/embedded/bin/python3
+      - /cfgval/refused.py
+      - "{{ adp-endpoint.endpoints.otlp_http.port }}"
+      - "45001"
+    timeout: 60s
+  - step: exec
+    on: adp-nobuckets
+    command:
+      - /opt/datadog-agent/embedded/bin/python3
+      - /cfgval/refused.py
+      - "{{ adp-nobuckets.endpoints.otlp_http.port }}"
+      - "45001"
+    timeout: 60s
 
   # Same-arm health of each rejecting Agent: it still runs, and its DogStatsD pipeline delivers a gauge.
   - step: send

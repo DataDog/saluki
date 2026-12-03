@@ -184,7 +184,7 @@ procedure:
   - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp.endpoints.otlp_http.port }}", "1.3"], timeout: 30s}
   - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp.endpoints.otlp_http.port }}", "1.2"], timeout: 30s}
   # A method that the signal path does not take gets 405 over TLS. The paths are those of the enabled signals:
-  # the Agent answers the path of a disabled signal with 404, and ADP with 405.
+  # the Agent and ADP answer the path of a disabled signal with 404.
   - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp.endpoints.otlp_http.port }}", "405", "GET", "/v1/traces"], timeout: 30s}
   - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp.endpoints.otlp_http.port }}", "405", "PUT", "/v1/metrics"], timeout: 30s}
   - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp.endpoints.otlp_http.port }}", "405", "PUT", "/v1/traces"], timeout: 30s}
