@@ -17,10 +17,8 @@ impl OtlpMetricsTranslator {
     ) -> Vec<Event> {
         let mut events = Vec::new();
         for dp in data_points.iter() {
-            // One sketch holds every observation of the point, so the limit is on their total, and a point over it is
-            // dropped whole, with its aggregations. The total is summed as an `f64` because a `u64` sum of the
-            // sender's counts can overflow. The limit is far below 2^53, so the sum is exact up to the limit, and a
-            // total at the limit is kept while one above it is dropped.
+            // The sketch limit applies to the whole point, including its aggregations. Summing in `f64` avoids
+            // overflowing a `u64` and is exact through the limit, which is below 2^53.
             let observations = [dp.positive.as_ref(), dp.negative.as_ref()]
                 .into_iter()
                 .flatten()
@@ -451,9 +449,9 @@ mod tests {
         );
     }
 
-    // Like the Agent's, the translator does not check the minimum of an exponential histogram point for a non-finite
-    // value before it emits the minimum as the gauge `.min`. The encoder drops the non-finite gauge, so it does not
-    // reach the wire. This test pins the parity with the Agent. A fix in the translator changes these assertions.
+    // Like the reference implementation, the translator does not check the minimum of an exponential histogram point
+    // for a non-finite value before it emits the minimum as the gauge `.min`. The encoder drops the non-finite gauge,
+    // so it does not reach the wire. This test pins that parity. A fix in the translator changes these assertions.
     #[test]
     fn delta_exponential_histogram_emits_a_nan_minimum_next_to_finite_count_sum_and_maximum() {
         let metrics = Metrics::for_tests();
@@ -497,7 +495,7 @@ mod tests {
                 .with_histogram_mode(hist_mode)
                 .with_send_histogram_aggregations(true);
 
-            // One bin of the agent sketch holds at most 65535 observations, so this point needs about 7e13 bins.
+            // One bin of a `DDSketch` holds at most 65535 observations, so this point needs about 7e13 bins.
             let dp = OtlpExponentialHistogramDataPoint {
                 zero_count: 1 << 62,
                 positive: None,

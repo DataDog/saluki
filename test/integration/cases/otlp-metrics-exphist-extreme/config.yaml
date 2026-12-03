@@ -1,12 +1,12 @@
 description: >-
-  ADP and the Agent receive delta exponential histograms with extreme scales, bucket offsets and counts, and each must go
-  on to deliver healthy metrics. One request holds a histogram with a bucket index past `i32::MAX`, one with a bucket
-  at `i32::MAX`, one with a bucket whose bound is +Inf, one with the scale `i32::MIN`, one whose bucket bounds
-  underflow to zero, one whose bucket lower bound underflows to zero but whose upper bound does not, one with more
-  observations than a sketch holds, and a valid one. Neither translator can convert the distributions of the hazards,
-  so each drops them and keeps their aggregation metrics, except for the point with too many observations, which each
-  drops whole. After the hazards, a control gauge goes to the same receiver. Each intake must hold exactly the
-  expected points, and neither process may crash.
+  ADP and the reference implementation receive delta exponential histograms with extreme scales, bucket offsets and
+  counts, and each must go on to deliver healthy metrics. One request holds a histogram with a bucket index past
+  `i32::MAX`, one with a bucket at `i32::MAX`, one with a bucket whose bound is +Inf, one with the scale `i32::MIN`, one
+  whose bucket bounds underflow to zero, one whose bucket lower bound underflows to zero but whose upper bound does not,
+  one with more observations than a sketch holds, and a valid one. Neither translator can convert the distributions of
+  the hazards, so each drops them and keeps their aggregation metrics, except for the point with too many observations,
+  which each drops whole. After the hazards, a control gauge goes to the same receiver. Each intake must hold exactly
+  the expected points, and neither process may crash.
 timeout: 5m
 subject_os: [linux]
 
@@ -20,12 +20,13 @@ participants:
       DD_DATA_PLANE_ENABLED: "true"
       DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
-      # ADP and the Agent read these. The endpoint is the harness's, not the default one. ADP handles OTLP metrics
-      # itself, because it proxies none of them to the Agent by default.
+      # ADP and its `agent` process read these. The endpoint is the harness's, not the default one. ADP handles OTLP
+      # metrics itself, because it proxies none of them to its `agent` process by default.
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
       DD_OTLP_CONFIG_METRICS_HISTOGRAMS_SEND_AGGREGATION_METRICS: "true"
     connect: {intake: intake-adp.api}
-  # The Agent on its own, with the receiver that its default environment binds at `agent_otlp_http`.
+  # The reference implementation on its own, with the receiver that its default environment binds at
+  # `agent_otlp_http`.
   agent:
     type: agent
     env:
@@ -35,7 +36,8 @@ participants:
     connect: {intake: intake-agent.api}
   intake-adp: {type: datadog-intake}
   intake-agent: {type: datadog-intake}
-  # The sender waits idle. The procedure runs millstone in it once the receivers of ADP and of the Agent listen.
+  # The sender waits idle. The procedure runs millstone in it once the receivers of ADP and of the reference
+  # implementation listen.
   sender:
     image: saluki-images/correctness-tools:latest
     command: [sleep, infinity]
@@ -47,7 +49,8 @@ participants:
     connect: {adp: adp.otlp_http, agent: agent.agent_otlp_http}
 
 procedure:
-  # ADP listens, and its Agent leaves OTLP to ADP. The independent Agent starts its own OTLP pipeline.
+  # ADP listens, and its `agent` process leaves OTLP to ADP. The reference implementation starts its own OTLP
+  # pipeline.
   - parallel:
       - step: log_contains
         on: adp

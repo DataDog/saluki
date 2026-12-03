@@ -1,5 +1,6 @@
 //! The fixtures of the `otlp-metrics-exphist-extreme` case: delta exponential histograms with extreme scales, bucket
-//! offsets and counts, which ADP and the Agent must handle and then go on to deliver healthy metrics.
+//! offsets and counts, which ADP and the reference implementation must handle and then go on to deliver healthy
+//! metrics.
 //!
 //! Every histogram point has no minimum or maximum, so a translator that sends aggregation metrics reports only its
 //! `.count` and `.sum`. Each hazard has a distribution that neither translator can convert:
@@ -11,7 +12,8 @@
 //! - `underflow`: at scale 0, one bucket at the offset -1100, whose bounds underflow to zero.
 //! - `straddle`: at scale -1, one bucket at the offset -538, whose lower bound rounds to zero and whose upper
 //!   bound does not. Remapping it from the index of zero would take about 2^31 iterations. The point holds two
-//!   observations, so the Agent's one-observation shortcut does not replace its sketch with an exact value.
+//!   observations, so the one-observation shortcut of the reference implementation does not replace its sketch with
+//!   an exact value.
 //! - `too_many`: a zero count of 300,000,000, more observations than a sketch holds. The translators drop this point
 //!   with its aggregation metrics.
 //!

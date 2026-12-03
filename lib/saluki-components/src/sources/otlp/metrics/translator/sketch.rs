@@ -15,9 +15,10 @@ use otlp_protos::opentelemetry::proto::metrics::v1::{
 };
 use saluki_error::{generic_error, GenericError};
 
-// The Agent indexes buckets with 64-bit integers, and `DenseStore` with `i32`. `to_store` rejects a bucket index
-// past `i32::MAX`, and `check_bucket_boundaries` rejects a bucket at `i32::MAX`, whose upper bound has the next
-// index. The Agent converts such a bucket when its bounds are finite: at a scale of 22 or more.
+// `DenseStore` indexes buckets with `i32`, and the reference implementation with 64-bit integers. `to_store` rejects a
+// bucket index past `i32::MAX`, and `check_bucket_boundaries` rejects a bucket at `i32::MAX`, whose upper bound has
+// the next index. The reference implementation converts such a bucket when its bounds are finite: at a scale of 22 or
+// more.
 fn to_store(b: Option<&OtlpExponentialHistogramBuckets>) -> Result<DenseStore, GenericError> {
     let mut store = DenseStore::new();
     if let Some(buckets) = b {
@@ -44,8 +45,8 @@ pub(super) fn exponential_histogram_to_ddsketch(
     let positive_store = to_store(dp.positive.as_ref())?;
     let negative_store = to_store(dp.negative.as_ref())?;
 
-    // The Agent negates the scale as an `int32`, so `i32::MIN` stays `i32::MIN`, and gamma rounds to 1. Its mapping
-    // rejects a gamma of 1, so the Agent drops this sketch too.
+    // The scale `i32::MIN` has no negation: a wrapping negation leaves it at `i32::MIN`, and gamma rounds to 1, which
+    // the mapping rejects. The reference implementation negates the scale as an `int32`, so it drops this sketch too.
     let neg_scale = dp
         .scale
         .checked_neg()
@@ -64,7 +65,7 @@ pub(super) fn exponential_histogram_to_ddsketch(
 ///
 /// The remapping reads the bounds of each populated bucket. The bound of an index grows with the index, so only the
 /// lowest index and the index after the highest one need a check. A bucket with a bound that is not finite cannot be
-/// remapped, so the conversion fails. The Agent rejects such a sketch too.
+/// remapped, so the conversion fails. The reference implementation rejects such a sketch too.
 fn check_bucket_boundaries(mapping: &LogarithmicMapping, store: &DenseStore) -> Result<(), GenericError> {
     let (Some(lowest), Some(highest)) = (store.min_index(), store.max_index()) else {
         return Ok(());
@@ -100,9 +101,8 @@ fn remap_store_bins_to_agent_space(
         }
 
         let input_lower_bound = source_mapping.lower_bound(index);
-        // The lower bound rounds to zero, which has no index: the index of zero is the lowest index, so a bucket that
-        // straddles the underflow would remap from there through about 2^31 output indexes. The bucket is skipped,
-        // and its observations are lost, as they are in the Agent.
+        // Zero has no logarithmic index. Skip a bucket whose lower bound underflows rather than remapping it
+        // across the index range. Its observations are lost, as in the reference implementation.
         if input_lower_bound == 0.0 {
             continue;
         }
@@ -298,8 +298,9 @@ pub(super) fn convert_ddsketch_into_sketch(
         *remapped_counts.entry(0).or_default() += zeroes;
     }
 
-    // When the remapping loses every observation of the buckets, the Agent cannot compute the maximum of the result,
-    // and drops the sketch. A point with no observation at all converts to an empty sketch.
+    // When the remapping loses every observation of the buckets, the result would be an empty sketch for a point that
+    // holds observations, so the sketch is dropped. The reference implementation drops it too, because it cannot
+    // compute the maximum of an empty result. A point with no observation at all converts to an empty sketch.
     let has_buckets = !canonical.positive_store().is_empty() || !canonical.negative_store().is_empty();
     if has_buckets && remapped_counts.is_empty() {
         return Err(generic_error!(

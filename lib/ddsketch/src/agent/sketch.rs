@@ -90,7 +90,7 @@ impl DDSketch {
         SKETCH_CONFIG.bin_lower_bound(key)
     }
 
-    /// Returns the most observations that the Agent's sketch can hold: `bin_limit` bins of `u16::MAX` observations.
+    /// Returns the most observations that a sketch can hold: `bin_limit` bins of `u16::MAX` observations.
     pub fn max_observation_count() -> u64 {
         u64::from(SKETCH_CONFIG.bin_limit) * u64::from(u16::MAX)
     }
