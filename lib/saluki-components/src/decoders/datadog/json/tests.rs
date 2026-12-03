@@ -29,6 +29,7 @@ struct Case {
     name: String,
     format: String,
     #[serde(default)]
+    #[allow(dead_code)]
     description: Option<String>,
     #[serde(default)]
     body: Option<String>,
@@ -204,7 +205,6 @@ fn fixture_cases_decode_as_the_reference_decodes_them() {
     let fixture: Fixture = serde_json::from_str(FIXTURE_CASES_JSON).unwrap();
     assert!(fixture.cases.len() > 100);
     for case in &fixture.cases {
-        let _ = &case.description;
         let body = case_body(case);
         let decoded = match case.format.as_str() {
             "json" => decode_v04_json(&body),

@@ -133,7 +133,7 @@ fn convert_chunk(chunk: TraceChunk, payload: &mut PayloadPromoted, converted_fro
 
 /// Converts one span, collecting the fields it promotes to its chunk.
 fn convert_span(
-    span: ClassicSpan, promoted: &mut ChunkPromoted, root: &mut RootPriority, converted_from: &'static str,
+    mut span: ClassicSpan, promoted: &mut ChunkPromoted, root: &mut RootPriority, converted_from: &'static str,
 ) -> Span {
     if let Some(priority) = span.metrics.get("_sampling_priority_v1") {
         // Out-of-range values saturate here, where the trace-agent's conversion is platform-dependent.
@@ -142,11 +142,7 @@ fn convert_span(
     root.reconcile(promoted, span.parentID);
 
     let get = |key: &str| span.meta.get(key).map(String::as_str).unwrap_or_default();
-    let env = get("env");
-    let version = get("version");
-    take_first(&mut promoted.env, env);
     take_first(&mut promoted.hostname, get("_dd.hostname"));
-    take_first(&mut promoted.app_version, version);
     take_first(&mut promoted.git_commit_sha, get("_dd.git.commit.sha"));
     let dm = get("_dd.p.dm");
     if !dm.is_empty() && promoted.sampling_mechanism == 0 {
@@ -154,12 +150,14 @@ fn convert_span(
     }
     take_first(&mut promoted.apm_mode, get("_dd.apm_mode"));
     take_first(&mut promoted.origin, get("_dd.origin"));
-    let (env, version, component) = (
-        MetaString::from(env),
-        MetaString::from(version),
-        MetaString::from(get("component")),
-    );
     let kind = span_kind(get("span.kind").as_bytes());
+
+    // The promoted values are moved out of `meta`, so that a long value is not copied.
+    let mut take = |key: &str| span.meta.remove(key).unwrap_or_default();
+    let (env, version, component) = (take("env"), take("version"), take("component"));
+    take_first(&mut promoted.env, &env);
+    take_first(&mut promoted.app_version, &version);
+    let (env, version, component) = (meta(env), meta(version), meta(component));
 
     let mut attributes = FastHashMap::default();
     attributes.reserve(span.meta.len() + span.metrics.len() + span.meta_struct.len() + 1);

@@ -58,9 +58,7 @@ pub fn decode_v04_json(body: &[u8]) -> Result<DecodedV1, DecodeError> {
         if error.is_eof() {
             DecodeError::UnexpectedEof
         } else {
-            DecodeError::Json {
-                detail: error.to_string(),
-            }
+            DecodeError::Json { source: error }
         }
     })?;
     let payload = TracerPayload {
