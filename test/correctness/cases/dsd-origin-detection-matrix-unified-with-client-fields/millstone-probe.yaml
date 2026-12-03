@@ -6,8 +6,8 @@ aggregation_bucket_width_secs: 10
 start_delay_secs: 15
 volume: 1000
 # The probe goes over UDP while the load floods each side over UDS. Without a delay, the probe sends its payloads in a
-# few milliseconds, and a socket receive buffer that fills before its receiver drains it drops the rest. A delay of
-# 500 µs sends all payloads in about one second, well within one aggregation bucket.
+# few milliseconds. If the socket receive buffer fills before its receiver drains it, the socket drops the remaining
+# payloads. A delay of 500 µs sends all payloads in about one second, well within one aggregation bucket.
 send_delay_us: 500
 corpus:
   size: 1
