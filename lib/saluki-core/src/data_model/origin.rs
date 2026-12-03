@@ -522,6 +522,11 @@ impl<'a> RawExternalData<'a> {
 
         Some(data)
     }
+
+    /// Returns the pod UID, which is empty when the External Data names none.
+    pub fn pod_uid(&self) -> &'a str {
+        self.pod_uid
+    }
 }
 
 impl std::hash::Hash for RawExternalData<'_> {
