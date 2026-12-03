@@ -83,18 +83,18 @@ impl AggregateContextSnapshotEntry {
 
 /// One retained context entry inside [`AggregateCore`].
 #[derive(Clone)]
-pub struct AggregatedMetric<M = ()> {
+struct AggregatedMetric<M = ()> {
     /// Accumulated metric values across open and closed buckets.
-    pub values: MetricValues,
+    values: MetricValues,
 
     /// Metric metadata (such as unit and origin).
-    pub metadata: MetricMetadata,
+    metadata: MetricMetadata,
 
     /// Wall-clock timestamp of the most recent sample merged into this entry.
-    pub last_seen: u64,
+    last_seen: u64,
 
     /// Caller-defined per-context attachment (for example, an origin telemetry handle).
-    pub attachment: M,
+    attachment: M,
 }
 
 impl<M> AggregatedMetric<M> {
@@ -109,22 +109,34 @@ impl<M> AggregatedMetric<M> {
     }
 }
 
-/// Precomputed flush window parameters returned by [`AggregateCore::prepare_flush`].
-pub struct FlushWindow {
+/// Precomputed flush window parameters for a single flush pass.
+struct FlushWindow {
     /// Flush values with timestamp `<= split_timestamp`.
-    pub split_timestamp: u64,
+    split_timestamp: u64,
     /// Current flush timestamp.
-    pub current_time: u64,
+    current_time: u64,
     /// Counter expiration duration in seconds (`0` disables keep-alive).
-    pub counter_expire_secs: u64,
+    counter_expire_secs: u64,
     /// Zero-value counter buckets synthesized for idle counters since the last flush.
-    pub zero_value_buckets: SmallVec<[(u64, MetricValues); 4]>,
+    zero_value_buckets: SmallVec<[(u64, MetricValues); 4]>,
+}
+
+/// Opaque cursor that drives a chunked flush pass over [`AggregateCore`].
+///
+/// Create a cursor with [`AggregateCore::begin_flush`], advance it with [`AggregateCore::flush_chunk`],
+/// and finalize the pass with [`AggregateCore::finish_flush`]. Callers may drop the mutable borrow on
+/// [`AggregateCore`] between chunks (for example, to await downstream dispatch or interleave inserts).
+pub struct FlushCursor {
+    window: FlushWindow,
+    keys: Vec<Context>,
+    next_index: usize,
 }
 
 /// Pure synchronous metric aggregation state machine.
 pub struct AggregateCore<M = ()> {
     contexts: HashMap<Context, AggregatedMetric<M>, foldhash::quality::RandomState>,
     contexts_remove_buf: Vec<Context>,
+    flush_keys_buf: Vec<Context>,
     context_limit: usize,
     bucket_width_secs: NonZeroU64,
     counter_expire_secs: Option<NonZeroU64>,
@@ -164,11 +176,16 @@ impl AggregateCore<()> {
             }
         }
 
-        self.finish_flush(current_time, |_, _, _| {});
+        self.finish_flush_inner(current_time, |_, _, _| {});
     }
 }
 
 impl<M> AggregateCore<M> {
+    /// Returns the size in bytes of one retained context value entry inside `AggregateCore`.
+    pub const fn entry_size_bytes() -> usize {
+        std::mem::size_of::<AggregatedMetric<M>>()
+    }
+
     /// Creates a new `AggregateCore`.
     pub fn new(
         bucket_width_secs: NonZeroU64, context_limit: usize, counter_expiration: Option<Duration>,
@@ -179,6 +196,7 @@ impl<M> AggregateCore<M> {
         Self {
             contexts: HashMap::default(),
             contexts_remove_buf: Vec::new(),
+            flush_keys_buf: Vec::new(),
             context_limit,
             bucket_width_secs,
             counter_expire_secs,
@@ -286,8 +304,70 @@ impl<M> AggregateCore<M> {
         true
     }
 
+    /// Begins a chunked flush pass over retained contexts.
+    pub fn begin_flush(&mut self, current_time: u64, flush_open_buckets: bool) -> FlushCursor {
+        let window = self.prepare_flush(current_time, flush_open_buckets);
+        let mut keys = std::mem::take(&mut self.flush_keys_buf);
+        keys.clear();
+        keys.extend(self.contexts.keys().cloned());
+
+        FlushCursor {
+            window,
+            keys,
+            next_index: 0,
+        }
+    }
+
+    /// Processes up to `max_entries` retained contexts from `cursor`.
+    ///
+    /// For each context with closed bucket values, invokes `on_closed` with the raw closed values before expansion,
+    /// then invokes `on_metric` for each expanded output metric. Returns `true` while more contexts remain in `cursor`.
+    pub fn flush_chunk(
+        &mut self, cursor: &mut FlushCursor, max_entries: usize, mut on_closed: impl FnMut(&MetricValues),
+        mut on_metric: impl FnMut(Metric),
+    ) -> bool {
+        let limit = max_entries.max(1);
+        let end = cursor.next_index.saturating_add(limit).min(cursor.keys.len());
+        let bucket_width_secs = self.bucket_width_secs;
+        let hist_config = &self.hist_config;
+
+        for context in &cursor.keys[cursor.next_index..end] {
+            if let Some(am) = self.contexts.get_mut(context) {
+                let (closed_values, should_remove) = extract_closed_values(am, &cursor.window);
+                if let Some(closed_values) = closed_values {
+                    on_closed(&closed_values);
+                    expand_flushed_metric(
+                        context.clone(),
+                        closed_values,
+                        am.metadata.clone(),
+                        bucket_width_secs,
+                        hist_config,
+                        &mut on_metric,
+                    );
+                }
+                if should_remove {
+                    self.contexts_remove_buf.push(context.clone());
+                }
+            }
+        }
+
+        cursor.next_index = end;
+        cursor.next_index < cursor.keys.len()
+    }
+
+    /// Completes a chunked flush pass, removing expired contexts that remain empty, shrinking storage, and recording
+    /// the flush timestamp.
+    pub fn finish_flush(&mut self, mut cursor: FlushCursor, on_removed: impl FnMut(&Context, &MetricValues, M)) {
+        cursor.keys.clear();
+        self.flush_keys_buf = cursor.keys;
+        self.finish_flush_inner(cursor.window.current_time, on_removed);
+
+        let target_keys_capacity = self.contexts.len().max(256);
+        self.flush_keys_buf.shrink_to(target_keys_capacity);
+    }
+
     /// Prepares a flush pass over retained contexts, computing the split timestamp and idle-counter zero buckets.
-    pub fn prepare_flush(&mut self, current_time: u64, flush_open_buckets: bool) -> FlushWindow {
+    fn prepare_flush(&mut self, current_time: u64, flush_open_buckets: bool) -> FlushWindow {
         self.contexts_remove_buf.clear();
         let bucket_width_secs = self.bucket_width_secs;
         let counter_expire_secs = self.counter_expire_secs.map(|d| d.get()).unwrap_or(0);
@@ -342,28 +422,14 @@ impl<M> AggregateCore<M> {
         }
     }
 
-    /// Returns a mutable iterator over retained contexts and access to the pending-removal buffer for custom flush
-    /// drivers (such as async dispatchers).
-    pub fn contexts_and_remove_buf_mut(
-        &mut self,
-    ) -> (
-        hashbrown::hash_map::IterMut<'_, Context, AggregatedMetric<M>>,
-        &mut Vec<Context>,
-    ) {
-        (self.contexts.iter_mut(), &mut self.contexts_remove_buf)
-    }
-
-    /// Returns the pending-removal buffer from the most recent flush pass.
-    pub fn pending_removals(&self) -> &[Context] {
-        &self.contexts_remove_buf
-    }
-
-    /// Completes a flush pass by removing expired contexts, shrinking the table, and recording `last_flush`.
-    pub fn finish_flush(&mut self, current_time: u64, mut on_removed: impl FnMut(&Context, &MetricValues, M)) {
+    fn finish_flush_inner(&mut self, current_time: u64, mut on_removed: impl FnMut(&Context, &MetricValues, M)) {
         let contexts_len_before = self.contexts.len();
         for context in self.contexts_remove_buf.drain(..) {
-            if let Some(am) = self.contexts.remove(&context) {
-                on_removed(&context, &am.values, am.attachment);
+            // Re-check emptiness so samples inserted between flush chunks are never dropped.
+            if self.contexts.get(&context).is_some_and(|am| am.values.is_empty()) {
+                if let Some(am) = self.contexts.remove(&context) {
+                    on_removed(&context, &am.values, am.attachment);
+                }
             }
         }
         let contexts_len_after = self.contexts.len();
@@ -383,7 +449,7 @@ impl<M> AggregateCore<M> {
 /// Applies idle-counter zero synthesis and splits closed bucket values from `am`.
 ///
 /// Returns `(closed_values, should_remove_context)`.
-pub fn extract_closed_values<M>(am: &mut AggregatedMetric<M>, window: &FlushWindow) -> (Option<MetricValues>, bool) {
+fn extract_closed_values<M>(am: &mut AggregatedMetric<M>, window: &FlushWindow) -> (Option<MetricValues>, bool) {
     let should_expire_if_empty = match &am.values {
         MetricValues::Counter(..) => {
             saluki_antithesis::always_le!(
@@ -416,7 +482,7 @@ pub fn extract_closed_values<M>(am: &mut AggregatedMetric<M>, window: &FlushWind
 }
 
 /// Transforms closed bucket values for emission (expanding histograms and converting counters to rates).
-pub fn expand_flushed_metric(
+fn expand_flushed_metric(
     context: Context, mut values: MetricValues, metadata: MetricMetadata, bucket_width_secs: NonZeroU64,
     hist_config: &HistogramConfiguration, mut emit: impl FnMut(Metric),
 ) {
@@ -560,5 +626,48 @@ mod tests {
         assert_eq!(flushed.len(), 1);
         assert!(!core.context_limit_breached());
         assert!(core.insert(20, Metric::gauge("b", 2.0)));
+    }
+
+    #[test]
+    fn chunked_flush_cursor_matches_full_flush_and_preserves_interleaved_inserts() {
+        let width = NonZeroU64::new(10).expect("non-zero");
+        let mut core = AggregateCore::<u32>::new(width, 100, None, HistogramConfiguration::default());
+
+        assert!(core.insert_with(12, Metric::gauge("a", 1.0), |_, _| 1));
+        assert!(core.insert_with(12, Metric::gauge("b", 2.0), |_, _| 2));
+        assert!(core.insert_with(12, Metric::gauge("c", 3.0), |_, _| 3));
+
+        let mut cursor = core.begin_flush(20, false);
+        let mut closed_count = 0usize;
+        let mut emitted = Vec::new();
+
+        // Process one context at a time.
+        assert!(core.flush_chunk(&mut cursor, 1, |_| closed_count += 1, |m| emitted.push(m)));
+        assert_eq!(emitted.len(), 1);
+        let first_context = emitted[0].context().clone();
+
+        // Interleave a new sample for the already-flushed context before the flush completes.
+        assert!(core.insert_with(22, Metric::gauge(first_context.clone(), 99.0), |_, _| 99));
+
+        while core.flush_chunk(&mut cursor, 1, |_| closed_count += 1, |m| emitted.push(m)) {}
+
+        let mut removed_attachments = Vec::new();
+        core.finish_flush(cursor, |_, _, attachment| removed_attachments.push(attachment));
+
+        assert_eq!(closed_count, 3);
+        assert_eq!(emitted.len(), 3);
+        // The two untouched contexts are removed; the context that received an interleaved sample stays live.
+        assert_eq!(removed_attachments.len(), 2);
+        assert_eq!(core.len(), 1);
+
+        // Next flush emits the interleaved sample.
+        let mut next_cursor = core.begin_flush(30, false);
+        let mut next_emitted = Vec::new();
+        while core.flush_chunk(&mut next_cursor, 10, |_| {}, |m| next_emitted.push(m)) {}
+        core.finish_flush(next_cursor, |_, _, _| {});
+
+        assert_eq!(next_emitted.len(), 1);
+        assert_eq!(next_emitted[0].context(), &first_context);
+        assert!(core.is_empty());
     }
 }
