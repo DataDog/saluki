@@ -46,8 +46,12 @@ fn print_stats(label: &str) {
 }
 
 fn record_and_maybe_report(counter: &AtomicU64) {
-    REGISTER_STATS.call_once(|| unsafe {
-        atexit(print_final_stats);
+    REGISTER_STATS.call_once(|| {
+        // SAFETY: `print_final_stats` has `'static` lifetime and uses the `"C"` ABI.
+        // It reads only static atomics and writes to stderr, so `atexit` invokes it safely at process exit.
+        unsafe {
+            atexit(print_final_stats);
+        }
     });
     counter.fetch_add(1, Ordering::Relaxed);
     let total = COMPARED.load(Ordering::Relaxed)
@@ -70,6 +74,9 @@ enum GoEval {
 
 fn eval_go(pattern: &str, input: &str, replacement: &str) -> GoEval {
     let mut out_len: i32 = 0;
+    // SAFETY: `pattern`, `input`, and `replacement` are live UTF-8 slices whose byte lengths fit in `i32`.
+    // `out_len` points to a valid, writable `i32` on the stack.
+    // `go_regex_eval` reads only the supplied byte ranges and copies them before returning.
     let ptr = unsafe {
         go_regex_eval(
             pattern.as_ptr().cast::<c_char>(),
@@ -82,8 +89,12 @@ fn eval_go(pattern: &str, input: &str, replacement: &str) -> GoEval {
         )
     };
     assert!(!ptr.is_null(), "go_regex_eval returned null");
+    // SAFETY: `ptr` is non-null and points to a C-heap buffer of `out_len` initialized bytes that `go_regex_eval`
+    // allocates for this call. Nothing mutates or frees `ptr` before `go_regex_free` runs.
     let bytes = unsafe { slice::from_raw_parts(ptr.cast::<u8>(), usize::try_from(out_len).expect("out_len >= 0")) };
     let parsed = parse_go_eval(bytes);
+    // SAFETY: `go_regex_eval` allocates `ptr` with `C.malloc` and transfers ownership to this caller.
+    // `bytes` is no longer live, and this call frees `ptr` exactly once.
     unsafe { go_regex_free(ptr) };
     parsed
 }
