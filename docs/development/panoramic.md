@@ -822,6 +822,9 @@ For traces, set expectations under `traces`:
 - `absent`: spans that neither intake may hold. See [Check that both sides drop a span](#check-that-both-sides-drop-a-span).
 - `min_stats_groups`: the minimum number of APM stats groups that each side is expected to hold. A group is one
   aggregation key.
+- `max_stats_groups`: the maximum number of APM stats groups that each side is expected to hold. Set it to the
+  value of `min_stats_groups` to pin the count. A setting that splits or merges groups on both sides then fails the
+  step, though the sides match. It can't be below `min_stats_groups`.
 - `require_ssi`: whether each side must hold a span with Single Step Instrumentation metadata. It defaults to `true`.
   The Agent and ADP add that metadata to the spans that they send, so the check shows that onboarding ran.
 
@@ -841,7 +844,7 @@ For traces, set expectations under `traces`:
 
 When comparing stats, set `min_stats_groups` if you set span or trace expectations or turn off `require_ssi`.
 This minimum counts the groups each intake holds. In spans-only mode (`otlp_direct_analysis_mode: true`), omit
-`min_stats_groups` and `require_ssi`.
+`min_stats_groups`, `max_stats_groups` and `require_ssi`.
 
 For example, `test/correctness/cases/otlp-traces-stats/config.yaml` requires at least 37 stats groups in each intake.
 Its `spans` entries also check that the named probe spans arrived. Neither check proves that a span counted toward
@@ -865,7 +868,22 @@ must have that `http.url`. One clean span cannot hide a second span with the pas
 and the entry, and shows which tags are missing or have a wrong value.
 
 A string in `meta` means exact equality. A map can set `equals`, `not_contains` or both. For example,
-`{not_contains: canary-7f3a}` rejects a tag that contains the fixture's secret. A missing tag fails this check too.
+`{not_contains: canary-7f3a}` rejects a tag that contains the fixture's secret. A missing tag fails this check too. To
+require that a span has no such tag, write `{absent: true}`; it takes no `equals` and no `not_contains`.
+
+An entry can also check the numeric `metrics` of a span, such as the top-level mark. A number means exact equality, and
+`{absent: true}` requires that the span has no such metric. `test/correctness/cases/otlp-traces-toplevel-off/config.yaml`
+checks that a `CLIENT` span in the service of its parent has neither mark:
+
+```yaml
+spans:
+  - service: probe-tlo-a
+    name: tlo.client
+    metrics: {_top_level: {absent: true}, _dd.measured: {absent: true}}
+```
+
+As for `meta`, every span that the entry selects must meet it, and a missing metric fails the check unless it is
+`absent`.
 
 #### Check the sampling decision of a span
 
@@ -892,6 +910,12 @@ spans:
 
 As for `meta`, every span that the entry selects must meet these fields. `side` applies to them too. An `absent` entry
 takes none of them.
+
+An entry can also set `env`, the environment that a side sends the span under. The Agent payload that holds the span
+must have it: a side fills that env from its own configuration, such as `apm_config.env`, while the env of the tracer
+payload comes from the tracer and stays empty for a relayed OTLP payload. Two sides that leave out `apm_config.env`
+send the same spans, so only this check shows that a side read the key.
+`test/correctness/cases/otlp-traces-obfuscation-features/config.yaml` checks it. An `absent` entry takes no `env`.
 
 #### When only one side meets an expectation
 

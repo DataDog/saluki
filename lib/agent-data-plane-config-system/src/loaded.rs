@@ -1067,6 +1067,39 @@ mod tests {
         );
     }
 
+    /// The settings of the Agent for `apm_config.features` read `DD_APM_FEATURES` with `ParseEnvSplitCommaThenSpace`,
+    /// which splits on commas when the value holds one, and on spaces otherwise.
+    #[test]
+    fn apm_features_from_the_environment_split_on_commas_then_spaces() {
+        use agent_data_plane_config::domains::traces::ApmFeature;
+
+        for (test, value) in [
+            ("apm_features_commas", "keep_sql_alias,table_names"),
+            ("apm_features_spaces", "keep_sql_alias table_names"),
+        ] {
+            let loaded =
+                load_with_environment(test, "{}\n", &[("DD_APM_FEATURES", value)]).expect("a list of features loads");
+            assert_eq!(
+                loaded.local().domains.traces.features,
+                [ApmFeature::KeepSqlAlias, ApmFeature::TableNames],
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn apm_features_from_the_environment_replace_those_of_the_file() {
+        use agent_data_plane_config::domains::traces::ApmFeature;
+
+        let loaded = load_with_environment(
+            "apm_features_replace",
+            "apm_config:\n  features: [sqllexer, disable_otel_scope_convention]\n",
+            &[("DD_APM_FEATURES", "keep_sql_alias")],
+        )
+        .expect("a list of features loads");
+        assert_eq!(loaded.local().domains.traces.features, [ApmFeature::KeepSqlAlias]);
+    }
+
     #[test]
     fn build_base_rejects_a_malformed_environment_value() {
         let _guard = test_env_lock();

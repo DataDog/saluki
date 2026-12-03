@@ -80,6 +80,7 @@ autodiscovery
 config(s?)
 remapper(s?)
 remapping(s?)
+respelling(s?)
 proxying
 subcomponent(s?)
 accessor(s?)
