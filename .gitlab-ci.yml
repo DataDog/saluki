@@ -1,5 +1,9 @@
 include:
-  - .gitlab/*.yml
+  # An image pipeline (`BUILD_HELPER_IMAGES=true`) holds only the CI image jobs. The `*` doesn't match subfolders.
+  - local: .gitlab/images/ci-images.yml
+  - local: .gitlab/*.yml
+    rules:
+      - if: $BUILD_HELPER_IMAGES != "true"
   - 'https://gitlab-templates.ddbuild.io/slack-notifier/v3-sdm/template.yml'
 
 stages:

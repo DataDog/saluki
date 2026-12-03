@@ -43,6 +43,7 @@ members = [
   "lib/saluki-metrics",
   "lib/saluki-metrics-macros",
   "lib/saluki-tls",
+  "lib/saluki-transform-kernels",
   "lib/stringtheory",
   "test/antithesis/harness",
   "test/antithesis/intake",
@@ -88,6 +89,7 @@ saluki-env = { path = "lib/saluki-env" }
 saluki-error = { path = "lib/saluki-error" }
 saluki-io = { path = "lib/saluki-io" }
 saluki-metadata = { path = "lib/saluki-metadata" }
+saluki-transform-kernels = { path = "lib/saluki-transform-kernels" }
 saluki-metrics = { path = "lib/saluki-metrics" }
 saluki-metrics-macros = { path = "lib/saluki-metrics-macros" }
 saluki-tls = { path = "lib/saluki-tls" }
@@ -115,8 +117,9 @@ protobuf = { version = "3.7", default-features = false, features = [
 protobuf-codegen = { version = "3.7", default-features = false }
 piecemeal = { version = "0.1", default-features = false }
 piecemeal-build = { version = "0.1", default-features = false }
-libdd-trace-model = { git = "https://github.com/DataDog/libdatadog.git", rev = "e47926a3420527f8cd5e7eac835d3c0d38c91e26", default-features = false }
-libdd-trace-obfuscation = { git = "https://github.com/DataDog/libdatadog.git", rev = "e47926a3420527f8cd5e7eac835d3c0d38c91e26", default-features = false }
+libdd-trace-model = { git = "https://github.com/DataDog/libdatadog.git", rev = "6ec614a5e089018b2c45363cfba3e2ec594aec4e", default-features = false }
+libdd-trace-normalization = { git = "https://github.com/DataDog/libdatadog.git", rev = "6ec614a5e089018b2c45363cfba3e2ec594aec4e", default-features = false }
+libdd-trace-obfuscation = { git = "https://github.com/DataDog/libdatadog.git", rev = "6ec614a5e089018b2c45363cfba3e2ec594aec4e", default-features = false }
 serde = { version = "1", default-features = false, features = [
   "derive",
   "std",

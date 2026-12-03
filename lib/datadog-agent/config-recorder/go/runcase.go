@@ -321,12 +321,12 @@ func eventSeq(sess *session, id int32) (uint64, error) {
 }
 
 // streamEvent converts one stream event received during a wait. A resync ConfigSnapshot after
-// the first snapshot fails the recorder in format 1 (record.md §4.2, §5.2); it needs a sequence
+// the first snapshot fails the recorder (record.md §4.2, §5.2); it needs a sequence
 // gap this recorder never produces (one update at a time, values that always encode).
 func streamEvent(sess *session, ev *pb.ConfigEvent) (record.StreamEvent, error) {
 	u := ev.GetUpdate()
 	if u == nil {
-		return record.StreamEvent{}, errors.New("config stream event is a resync snapshot, a harness failure in format 1")
+		return record.StreamEvent{}, errors.New("config stream event is a resync snapshot, a harness failure")
 	}
 	seq, err := eventSeq(sess, u.GetSequenceId())
 	if err != nil {

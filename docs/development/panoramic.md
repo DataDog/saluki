@@ -822,6 +822,9 @@ For traces, set expectations under `traces`:
 - `absent`: spans that neither intake may hold. See [Check that both sides drop a span](#check-that-both-sides-drop-a-span).
 - `min_stats_groups`: the minimum number of APM stats groups that each side is expected to hold. A group is one
   aggregation key.
+- `max_stats_groups`: the maximum number of APM stats groups that each side is expected to hold. Set it to the
+  value of `min_stats_groups` to pin the count. A setting that splits or merges groups on both sides then fails the
+  step, though the sides match. It can't be below `min_stats_groups`.
 - `require_ssi`: whether each side must hold a span with Single Step Instrumentation metadata. It defaults to `true`.
   The Agent and ADP add that metadata to the spans that they send, so the check shows that onboarding ran.
 
@@ -841,7 +844,7 @@ For traces, set expectations under `traces`:
 
 When comparing stats, set `min_stats_groups` if you set span or trace expectations or turn off `require_ssi`.
 This minimum counts the groups each intake holds. In spans-only mode (`otlp_direct_analysis_mode: true`), omit
-`min_stats_groups` and `require_ssi`.
+`min_stats_groups`, `max_stats_groups` and `require_ssi`.
 
 For example, `test/correctness/cases/otlp-traces-stats/config.yaml` requires at least 37 stats groups in each intake.
 Its `spans` entries also check that the named probe spans arrived. Neither check proves that a span counted toward
@@ -865,7 +868,22 @@ must have that `http.url`. One clean span cannot hide a second span with the pas
 and the entry, and shows which tags are missing or have a wrong value.
 
 A string in `meta` means exact equality. A map can set `equals`, `not_contains` or both. For example,
-`{not_contains: canary-7f3a}` rejects a tag that contains the fixture's secret. A missing tag fails this check too.
+`{not_contains: canary-7f3a}` rejects a tag that contains the fixture's secret. A missing tag fails this check too. To
+require that a span has no such tag, write `{absent: true}`; it takes no `equals` and no `not_contains`.
+
+An entry can also check the numeric `metrics` of a span, such as the top-level mark. A number means exact equality, and
+`{absent: true}` requires that the span has no such metric. `test/correctness/cases/otlp-traces-toplevel-off/config.yaml`
+checks that a `CLIENT` span in the service of its parent has neither mark:
+
+```yaml
+spans:
+  - service: probe-tlo-a
+    name: tlo.client
+    metrics: {_top_level: {absent: true}, _dd.measured: {absent: true}}
+```
+
+As for `meta`, every span that the entry selects must meet it, and a missing metric fails the check unless it is
+`absent`.
 
 #### Check the sampling decision of a span
 
@@ -892,6 +910,12 @@ spans:
 
 As for `meta`, every span that the entry selects must meet these fields. `side` applies to them too. An `absent` entry
 takes none of them.
+
+An entry can also set `env`, the environment that a side sends the span under. The Agent payload that holds the span
+must have it: a side fills that env from its own configuration, such as `apm_config.env`, while the env of the tracer
+payload comes from the tracer and stays empty for a relayed OTLP payload. Two sides that leave out `apm_config.env`
+send the same spans, so only this check shows that a side read the key.
+`test/correctness/cases/otlp-traces-obfuscation-features/config.yaml` checks it. An `absent` entry takes no `env`.
 
 #### When only one side meets an expectation
 
@@ -947,8 +971,8 @@ field, even with a wildcard in the known difference path.
 A correctness case compares the Agent's intake (`baseline`) with ADP's intake (`comparison`). A **gap** is a
 difference between their outputs that we intend to fix. Instead of disabling the case, describe the mismatch in a
 `known_differences` entry on its `compare` step. The case can then pass with that difference and still catch others.
-Only `logs`, `metrics` and `traces` accept `known_differences`. Metric entries cover series types. Trace entries cover
-span fields, whole spans or APM stats.
+Only `logs`, `metrics` and `traces` accept `known_differences`. Metric entries cover the type or the value of a series,
+or a series on one side only. Trace entries cover span fields, whole spans or APM stats.
 
 ### Read a known difference
 
@@ -972,7 +996,7 @@ logs:
 - **Stale:** Suppose both logs have status `info`. The status entry no longer matches a difference, so the step
   fails. Remove the entry when the gap is fixed.
 
-Logs, metrics and traces use the same ratchet to enforce this last rule. Without `when`, each path in an
+Logs and traces use the same ratchet to enforce this last rule. Without `when`, each path in an
 entry must match at least one difference. With `when`, each listed value must match a difference at each path.
 
 A test in `bin/correctness/panoramic/src/steps/analysis/ratchet.rs` shows what happens when two fixtures have a
@@ -992,6 +1016,9 @@ status gap. The entry covers `envelope.status` with
   `when` reads the baseline log's fields. A request header belongs to no log, so a rule with `when` cannot cover it.
   A log or stats entry without `when` applies to every record of that kind.
 
+A metric entry names its series and its difference in fields of its own. See
+[When a metric has a different type](#when-a-metric-has-a-different-type).
+
 ### When a metric has a different type
 
 In `test/correctness/cases/otlp-metrics-cumulative-monotonic/config.yaml`, the Agent sends
@@ -1003,17 +1030,77 @@ records the type difference under `metrics`:
 known_differences:
   - gap: gap/otlp-rate-as-gauge-test-name
     issue: 3406
-    paths: [type]
-    when: {name: [raymond.test.cumulative.as.gauge]}
+    names: [raymond.test.cumulative.as.gauge]
+    difference: type
     reason: ADP reports this sum as a gauge of its rate, and the Agent reports it as a count
 ```
 
-A metric entry needs an `issue` and covers only `type` for the names in `when`. If you specify `kinds`, use `[value]`.
-Each intake must hold the same name and tags with exactly one type. If those types differ, `compare` leaves that pair
-out of the value comparison. A missing series or an extra type is not a type difference.
+A metric entry has its own fields: `gap`, `issue`, `names`, `difference` and `reason`. It takes no `paths`, `kinds`
+or `when`. `issue` is required. `names` lists the series that the entry covers. `difference` is `type`, `value`,
+`missing` or `extra`, with the values that each one pins. `compare` rejects an entry that misses a field, or sets a
+value that its difference doesn't take.
+
+An entry covers exactly one series of each name that it lists. If it matches a second series of a name, whatever
+its tags, `compare` fails and lists the series. So an entry can't hide a series that a regression adds next to the
+known one. An entry also goes stale for each name that it no longer matches.
+
+With `difference: type`, each intake must hold the same name and tags with exactly one type. If those types differ,
+`compare` leaves that pair out of the value comparison. A missing series or an extra type is not a type difference.
 
 The fixture sends another sum, `otlp.cumulative.monotonic`. Its count must still match. To check the values of the
 pair that `compare` left out, the case uses `intake_has_metric` on each intake: count 30 on one, gauge 3 on the other.
+
+### When a metric has a different value
+
+The metric comparison tests in `bin/correctness/panoramic/src/steps/analysis/metrics/mod.rs` hold `value.series` in
+both intakes, with the same type and tags. In `a_value_difference_fails_unless_a_known_difference_pins_it`, it's a
+count of 15 in the baseline and of 16 in the comparison. These are test inputs, not an open ADP gap. The entry records
+the value of each side:
+
+```yaml
+metrics:
+  known_differences:
+    - gap: gap/count-differs
+      issue: 2
+      names: [value.series]
+      difference: {value: {baseline: 15, comparison: 16}}
+      reason: the comparison counts one more
+```
+
+`compare` leaves the pair out of the value comparison only while the baseline holds 15 and the comparison holds 16.
+Copy each value from the failure, which shows `count(15)` and `count(16)`. Set both `baseline` and `comparison`, as
+numbers that differ. A value is read as the type of the series, and a rate at its own interval, as `series` reads it in
+[What each side must hold](#what-each-side-must-hold). The values must be exactly equal. If either value changes, the entry goes stale, and `compare` reports the pair with its
+new values. Update the values if the new difference is still the gap, or remove the entry when the gap is fixed. The
+entry pins both values, so the case doesn't need `intake_has_metric` to check the pair that it covers.
+
+An entry can't cover a rate whose interval differs between the intakes, or a sketch that both intakes hold. A sketch
+holds more than its count, and a pin on the count would hide a change in its bins, sum, minimum or maximum.
+
+### When only one intake receives a series
+
+Use `missing` when only the baseline holds a series, and `extra` when only the comparison holds it. The other intake
+must hold no series with the same name and tags, of any type. Pin the value on the intake that holds the series. In
+`a_known_series_on_one_side_only_is_left_out_of_the_comparison`, only the comparison holds `extra.series`, a count of 2:
+
+```yaml
+- gap: gap/extra
+  issue: 4
+  names: [extra.series]
+  difference: {extra: {comparison: 2}}
+  reason: sent by the comparison only
+```
+
+A series that only the baseline holds takes `difference: {missing: {baseline: 2}}`. The failure lists each series on
+one side only with its type and value, such as `extra.series (type: count, value: 2)`, or with its count for a sketch,
+such as `exp (type: sketch, count: 4)`. The pin of a sketch that only one intake holds is its count. If the value changes, the entry goes stale, and `compare` reports the series.
+If both intakes hold the series, the entry goes stale, and `compare` compares the values of the pair. A series with
+the same name and tags but another type on the other intake isn't on one side only.
+
+`test/correctness/cases/otlp-metrics-histogram-nobuckets/config.yaml` records real gaps this way. The Agent sends the
+`.count` and `.sum` of a malformed histogram point that ADP drops, each with a `missing` entry. ADP sends the `.count`
+and `.sum` of an exponential point flagged with no recorded value, each with an `extra` entry. The sketch of an
+exponential histogram that only the Agent sends has a `missing` entry that pins its count.
 
 ### APM stats in an OTLP trace case
 

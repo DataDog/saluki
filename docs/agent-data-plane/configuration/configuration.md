@@ -45,6 +45,7 @@ tracking.
 | `forwarder.dynamic_concurrency.num_workers`                     | Dynamic concurrency worker count                  | [#3089] |
 | `forwarder_concurrency_policy`                                  | Forwarder concurrency policy                      | [#3089] |
 | `intake_routing.enabled`                                        | Pre-intake endpoint routing                       | [#3090] |
+| `intake_routing.preflight_path`                                 | Path used to check an intake routing override     | [#3090] |
 | `intake_routing.refresh_interval`                               | Intake routing refresh interval                   | [#3090] |
 | `intake_routing.startup_grace_period`                           | Intake routing startup grace period               | [#3090] |
 | `logs_config.additional_endpoints`                              | Extra logs intake endpoints (host, key, options)  | [#2973] |
@@ -120,7 +121,6 @@ architecture is fundamentally different or the feature is platform-specific.
 | `aggregator_buffer_size`                                                                 | Channel buffer depth for aggregator queues         | See below                                                                                                                                                                                                                                                                 |
 | `aggregator_flush_metrics_and_serialize_in_parallel_buffer_size`                         | Parallel flush: series/sketch buffer size          | See below                                                                                                                                                                                                                                                                 |
 | `aggregator_flush_metrics_and_serialize_in_parallel_chan_size`                           | Parallel flush: channel size                       | See below                                                                                                                                                                                                                                                                 |
-| `aggregator_use_tags_store`                                                              | Enable shared tag deduplication store              | See below                                                                                                                                                                                                                                                                 |
 | `apm_config.bucket_size_seconds`                                                         | APM stats bucket size in seconds                   | See below                                                                                                                                                                                                                                                                 |
 | `apm_config.disable_rare_sampler`                                                        | Disable the APM rare-span sampler                  | See below                                                                                                                                                                                                                                                                 |
 | `apm_config.max_sender_retries`                                                          | Failed sends before a payload is dropped           | See below                                                                                                                                                                                                                                                                 |
@@ -259,22 +259,6 @@ The closest internal ADP buffering is topology-wide: `EventsBuffer` can hold up 
 and event interconnects default to 128 buffers. These are not configured through
 `aggregator_flush_metrics_and_serialize_in_parallel_chan_size`, and setting this key has no
 effect in ADP.
-
-### `aggregator_use_tags_store`
-
-The core Agent uses `aggregator_use_tags_store` to enable an aggregator-local, ref-counted
-tag store. The store deduplicates repeated tag slices across aggregator contexts: contexts
-retain shared tag entries while active, release them when they expire, and periodic shrinking
-removes entries that are no longer referenced.
-
-ADP does not have an aggregator-local tag store and does not need this toggle. Metrics reach
-the aggregate transform with Saluki `Context` values that already carry ADP-native tag
-structures. Tag reuse is handled before aggregation by the context resolver, the tags resolver,
-and `SharedTagSet` structural sharing.
-
-Related ADP-specific tuning is exposed through context/tag-set resolver settings such as
-`dogstatsd_cached_tagsets_limit`, not through `aggregator_use_tags_store`. Setting
-`aggregator_use_tags_store` has no effect in ADP.
 
 ### `apm_config.bucket_size_seconds`
 

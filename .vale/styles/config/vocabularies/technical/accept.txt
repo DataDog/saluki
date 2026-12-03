@@ -80,6 +80,7 @@ autodiscovery
 config(s?)
 remapper(s?)
 remapping(s?)
+respelling(s?)
 proxying
 subcomponent(s?)
 accessor(s?)
@@ -315,3 +316,6 @@ RC(s?)
 DMG(s?)
 CMake
 [Kk]ubelet('s)?
+toolchain(s?)
+dotenv
+glibc

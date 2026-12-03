@@ -3,7 +3,9 @@
 //! Provides shared server setup code for both OTLP receiver (proxy mode) and OTLP source (translation mode).
 
 pub mod attributes;
+pub mod bad_request;
 pub mod client_spans;
+pub mod container_id;
 pub mod infra_attributes;
 pub mod origin;
 pub mod proxy;
@@ -57,8 +59,9 @@ use stringtheory::MetaString;
 use tokio::runtime::Handle;
 use tonic::{Request as TonicRequest, Response, Status};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
-use tracing::error;
+use tracing::{error, warn};
 
+use self::bad_request::BadRequestError;
 use self::client_spans::ClientSpanCounters;
 use self::proxy::OtlpProxy;
 
@@ -82,6 +85,7 @@ pub struct Metrics {
     metrics_errors_channel: Counter,
     metrics_errors_dispatch: Counter,
     metrics_errors_flush: Counter,
+    traces_errors_bad_request: Counter,
     spans_dropped_foreign_trace: Counter,
     spans_malformed_peer_service_truncate: Counter,
     spans_malformed_peer_service_invalid: Counter,
@@ -141,6 +145,11 @@ impl Metrics {
         &self.metrics_errors_flush
     }
 
+    /// Counter for traces requests rejected because the request itself is invalid.
+    pub fn traces_errors_bad_request(&self) -> &Counter {
+        &self.traces_errors_bad_request
+    }
+
     /// Spans dropped because their trace group mixed spans from different full trace IDs (two
     /// traces sharing a low 64-bit half).
     pub fn spans_dropped_foreign_trace(&self) -> &Counter {
@@ -183,6 +192,7 @@ impl Metrics {
             metrics_errors_channel: Counter::noop(),
             metrics_errors_dispatch: Counter::noop(),
             metrics_errors_flush: Counter::noop(),
+            traces_errors_bad_request: Counter::noop(),
             spans_dropped_foreign_trace: Counter::noop(),
             spans_malformed_peer_service_truncate: Counter::noop(),
             spans_malformed_peer_service_invalid: Counter::noop(),
@@ -228,6 +238,8 @@ pub fn build_metrics(component_context: &ComponentContext) -> Metrics {
         metrics_errors_channel: builder.register_counter_with_tags("component_errors_total", [("reason", "channel")]),
         metrics_errors_dispatch: builder.register_counter_with_tags("component_errors_total", [("reason", "dispatch")]),
         metrics_errors_flush: builder.register_counter_with_tags("component_errors_total", [("reason", "flush")]),
+        traces_errors_bad_request: builder
+            .register_counter_with_tags("component_errors_total", [("reason", "bad_request")]),
         spans_dropped_foreign_trace: builder.register_counter_with_tags(
             "component_events_dropped_total",
             [("message_type", "otlp_spans"), ("reason", "foreign_span")],
@@ -825,10 +837,41 @@ async fn http_traces_handler<H: OtlpHandler>(
 
     match handler.handle_traces(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => {
-            error!(error = %e, "Failed to handle OTLP traces.");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
-        }
+        Err(e) => http_traces_failure(&e),
+    }
+}
+
+/// Returns the HTTP answer for a traces request that failed.
+///
+/// A request that is at fault gets `400`. Every other failure gets `500`.
+fn http_traces_failure(error: &GenericError) -> (StatusCode, &'static str) {
+    if error.downcast_ref::<BadRequestError>().is_some() {
+        warn!(error = %error, "Rejected invalid OTLP traces request.");
+        (StatusCode::BAD_REQUEST, "Invalid request")
+    } else {
+        error!(error = %error, "Failed to handle OTLP traces.");
+        (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
+    }
+}
+
+/// Returns the gRPC status for a traces request that failed.
+///
+/// A request that is at fault gets `InvalidArgument`, with the reason. This is the code that the gRPC specification
+/// gives to a request that the client got wrong. It keeps client mistakes apart from server faults, so that the status
+/// alone tells an operator whether to look at the client or at the data plane.
+///
+/// This differs on purpose from the OpenTelemetry Collector's OTLP receiver. It checks the length of an identifier
+/// while its gRPC codec decodes the request, and grpc-go answers any decode failure with `Internal`. Over HTTP the
+/// Collector answers `400`, as ADP does.
+///
+/// Every other failure gets `Internal`.
+fn grpc_traces_failure(error: &GenericError) -> Status {
+    if let Some(bad_request) = error.downcast_ref::<BadRequestError>() {
+        warn!(error = %error, "Rejected invalid OTLP traces request.");
+        Status::invalid_argument(bad_request.to_string())
+    } else {
+        error!(error = %error, "Failed to handle OTLP traces.");
+        Status::internal("Internal processing error")
     }
 }
 
@@ -911,10 +954,7 @@ impl<H: OtlpHandler> TraceService for GrpcServiceImpl<H> {
 
         match self.handler.handle_traces(Bytes::from(raw_bytes)).await {
             Ok(()) => Ok(Response::new(ExportTraceServiceResponse { partial_success: None })),
-            Err(e) => {
-                error!(error = %e, "Failed to handle OTLP traces.");
-                Err(Status::internal("Internal processing error"))
-            }
+            Err(e) => Err(grpc_traces_failure(&e)),
         }
     }
 }
@@ -963,6 +1003,129 @@ mod tests {
         async fn handle_traces(&self, _body: Bytes) -> Result<(), GenericError> {
             Ok(())
         }
+    }
+
+    /// A handler that fails every request with the same kind of error.
+    struct FailingHandler {
+        bad_request: bool,
+    }
+
+    impl FailingHandler {
+        fn error(&self) -> GenericError {
+            if self.bad_request {
+                bad_request::BadRequestError::InvalidId {
+                    field: "trace ID",
+                    length: 8,
+                    expected: 16,
+                }
+                .into()
+            } else {
+                generic_error!("The channel is closed.")
+            }
+        }
+    }
+
+    #[async_trait]
+    impl OtlpHandler for FailingHandler {
+        async fn handle_metrics(&self, _body: Bytes) -> Result<(), GenericError> {
+            Err(self.error())
+        }
+
+        async fn handle_logs(&self, _body: Bytes) -> Result<(), GenericError> {
+            Err(self.error())
+        }
+
+        async fn handle_traces(&self, _body: Bytes) -> Result<(), GenericError> {
+            Err(self.error())
+        }
+    }
+
+    fn failing_service(bad_request: bool) -> GrpcServiceImpl<FailingHandler> {
+        GrpcServiceImpl::new(
+            Arc::new(FailingHandler { bad_request }),
+            MemoryLimiter::noop(),
+            Arc::new(Metrics::for_tests()),
+        )
+    }
+
+    #[tokio::test]
+    async fn grpc_traces_export_rejects_a_bad_request_with_invalid_argument() {
+        let status = TraceService::export(&failing_service(true), TonicRequest::new(Default::default()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(status.code(), tonic::Code::InvalidArgument);
+        assert_eq!(
+            status.message(),
+            "The trace ID has 8 bytes. It must be empty or have 16 bytes."
+        );
+    }
+
+    #[tokio::test]
+    async fn grpc_traces_export_fails_other_errors_with_internal() {
+        let status = TraceService::export(&failing_service(false), TonicRequest::new(Default::default()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(status.code(), tonic::Code::Internal);
+    }
+
+    #[tokio::test]
+    async fn grpc_metrics_and_logs_export_fail_a_bad_request_with_internal() {
+        let service = failing_service(true);
+
+        let metrics = MetricsService::export(&service, TonicRequest::new(Default::default()))
+            .await
+            .unwrap_err();
+        let logs = LogsService::export(&service, TonicRequest::new(Default::default()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(metrics.code(), tonic::Code::Internal);
+        assert_eq!(logs.code(), tonic::Code::Internal);
+    }
+
+    #[tokio::test]
+    async fn http_traces_request_status_follows_the_error() {
+        for (bad_request, expected) in [
+            (true, StatusCode::BAD_REQUEST),
+            (false, StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            let servers = TestServers::start(
+                &format!("traces-failure-{bad_request}"),
+                TestServers::configuration(),
+                FailingHandler { bad_request },
+            )
+            .await;
+
+            assert_eq!(
+                http_export_status(servers.http_port, Signal::Traces, Vec::new()).await,
+                expected,
+                "bad request: {bad_request}"
+            );
+
+            servers.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn http_metrics_and_logs_requests_fail_a_bad_request_with_500() {
+        let servers = TestServers::start(
+            "metrics-logs-failure",
+            TestServers::configuration(),
+            FailingHandler { bad_request: true },
+        )
+        .await;
+
+        for signal in [Signal::Metrics, Signal::Logs] {
+            assert_eq!(
+                http_export_status(servers.http_port, signal, Vec::new()).await,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{signal:?}"
+            );
+        }
+
+        servers.shutdown().await;
     }
 
     fn assert_bytes_received(recorder: &TestRecorder, expected_size: u64) {

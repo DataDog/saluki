@@ -119,6 +119,9 @@ pub(crate) mod conformance {
             );
         }
 
+        // The index of zero is the lowest index, and computing it must not overflow.
+        assert_eq!(mapping.index(0.0), i32::MIN, "index of zero should saturate");
+
         // A mapping must accept its own protobuf representation.
         assert!(
             mapping.validate_proto_mapping(&mapping.to_proto()).is_ok(),

@@ -38,6 +38,10 @@ pub enum ApmFeature {
     /// converting them to the v1 representation.
     DisableConvertTraces,
 
+    /// `component2name`: trace normalization sets a span's operation name from its `component` tag, rather than the
+    /// tracer-provided name.
+    Component2Name,
+
     /// Selects the `sqllexer` SQL obfuscator when no SQL obfuscation mode is configured.
     Sqllexer,
 
@@ -70,6 +74,7 @@ impl ApmFeature {
             ApmFeature::DisableOtelScopeConvention => "disable_otel_scope_convention",
             ApmFeature::TooManyRequests => "429",
             ApmFeature::DisableConvertTraces => "disable-convert-traces",
+            ApmFeature::Component2Name => "component2name",
             ApmFeature::Sqllexer => "sqllexer",
             ApmFeature::TableNames => "table_names",
             ApmFeature::QuantizeSqlTables => "quantize_sql_tables",
@@ -90,6 +95,7 @@ impl From<&str> for ApmFeature {
             "disable_otel_scope_convention" => ApmFeature::DisableOtelScopeConvention,
             "429" => ApmFeature::TooManyRequests,
             "disable-convert-traces" => ApmFeature::DisableConvertTraces,
+            "component2name" => ApmFeature::Component2Name,
             "sqllexer" => ApmFeature::Sqllexer,
             "table_names" => ApmFeature::TableNames,
             "quantize_sql_tables" => ApmFeature::QuantizeSqlTables,
@@ -615,6 +621,7 @@ mod tests {
             ("disable_otel_scope_convention", ApmFeature::DisableOtelScopeConvention),
             ("429", ApmFeature::TooManyRequests),
             ("disable-convert-traces", ApmFeature::DisableConvertTraces),
+            ("component2name", ApmFeature::Component2Name),
             ("sqllexer", ApmFeature::Sqllexer),
             ("table_names", ApmFeature::TableNames),
             ("quantize_sql_tables", ApmFeature::QuantizeSqlTables),
@@ -652,6 +659,7 @@ mod tests {
             ApmFeature::DisableOtelScopeConvention,
             ApmFeature::TooManyRequests,
             ApmFeature::DisableConvertTraces,
+            ApmFeature::Component2Name,
             ApmFeature::Sqllexer,
             ApmFeature::TableNames,
             ApmFeature::QuantizeSqlTables,
