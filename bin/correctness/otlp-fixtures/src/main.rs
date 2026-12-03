@@ -19,6 +19,7 @@ use saluki_error::{generic_error, ErrorContext as _, GenericError};
 mod common;
 mod logs;
 mod metrics;
+mod rcv_gates;
 mod rcv_http;
 mod routing;
 mod traces;
@@ -425,6 +426,10 @@ fn main() -> ExitCode {
     }
     for (name, body) in rcv_http::bodies() {
         let target = format!("{}/{}", rcv_http::BODIES_DIR, name);
+        report(&target, write_body(&root, &target, &body));
+    }
+    for (name, body) in rcv_gates::bodies() {
+        let target = format!("{}/{}", rcv_gates::BODIES_DIR, name);
         report(&target, write_body(&root, &target, &body));
     }
     if failed {
