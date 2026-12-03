@@ -846,8 +846,12 @@ fn http_traces_failure(error: &GenericError) -> (StatusCode, &'static str) {
 ///
 /// A request that is at fault gets `InvalidArgument`, with the reason. This is the code that the gRPC specification
 /// gives to a request that the client got wrong. It keeps client mistakes apart from server faults, so that the status
-/// alone tells an operator whether to look at the client or at the data plane. A body that the gRPC layer itself cannot
-/// decode is answered by that layer with `Internal`; a malformed identifier is more specific, and is reported as such.
+/// alone tells an operator whether to look at the client or at the data plane.
+///
+/// This differs on purpose from the OpenTelemetry Collector's OTLP receiver. It checks the length of an identifier
+/// while its gRPC codec unmarshals the request, and grpc-go answers any unmarshal failure with `Internal`. Over HTTP the
+/// Collector answers `400`, as ADP does.
+///
 /// Every other failure gets `Internal`.
 fn grpc_traces_failure(error: &GenericError) -> Status {
     if let Some(bad_request) = error.downcast_ref::<BadRequestError>() {
