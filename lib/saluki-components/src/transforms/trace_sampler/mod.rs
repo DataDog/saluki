@@ -357,7 +357,7 @@ impl TraceSampler {
             if let Some(p) = root
                 .attributes
                 .get(SAMPLING_PRIORITY_METRIC_KEY)
-                .and_then(AttributeValue::as_num)
+                .and_then(AttributeValue::as_f64)
             {
                 return Some(p as i32);
             }
@@ -366,7 +366,7 @@ impl TraceSampler {
         spans.iter().find_map(|span| {
             span.attributes
                 .get(SAMPLING_PRIORITY_METRIC_KEY)
-                .and_then(AttributeValue::as_num)
+                .and_then(AttributeValue::as_f64)
                 .map(|p| p as i32)
         })
     }
@@ -1161,7 +1161,7 @@ mod tests {
                 .unwrap()
                 .attributes
                 .get(crate::common::datadog::TOP_LEVEL_KEY)
-                .and_then(AttributeValue::as_num)
+                .and_then(AttributeValue::as_f64)
         };
         assert_eq!(top_level(1), Some(1.0), "root spans are marked");
         assert_eq!(

@@ -15,7 +15,7 @@
 use std::time::{Duration, Instant};
 
 use saluki_common::{collections::FastHashMap, rate::TokenBucket};
-use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt, Span, Trace};
+use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace};
 use stringtheory::MetaString;
 
 use super::signature::{span_hash_for_rare, ServiceSignature, Signature};
@@ -247,17 +247,17 @@ impl RareSampler {
 fn is_top_level_or_measured(span: &Span) -> bool {
     span.attributes
         .get(KEY_TOP_LEVEL)
-        .and_then(AttributeValue::as_num)
+        .and_then(AttributeValue::as_f64)
         .is_some_and(|v| v == 1.0)
         || span
             .attributes
             .get(KEY_TRACER_TOP_LEVEL)
-            .and_then(AttributeValue::as_num)
+            .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0)
         || span
             .attributes
             .get(KEY_MEASURED)
-            .and_then(AttributeValue::as_num)
+            .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0)
 }
 

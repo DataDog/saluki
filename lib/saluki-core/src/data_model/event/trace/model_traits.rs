@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use libdd_trace_model as model;
 use libdd_trace_model::{AttributeRef, ValueMap, ValueMapMut};
-use saluki_common::collections::FastHashMap;
+use saluki_common::collections::{FastHashMap, FastHashSet};
 use stringtheory::MetaString;
 
 use super::{Span, SpanEvent, SpanLink, Trace};
@@ -43,22 +43,22 @@ impl model::ValueTypes for SalukiValues {
 /// Typed value for attributes at every level of the trace model.
 pub type AttributeValue = model::AttributeValue<SalukiValues>;
 
-/// Returns `true` if a later list entry has the same key.
-fn is_shadowed(entries: &KeyValueList, index: usize) -> bool {
-    let key = &entries[index].0;
-    entries[index + 1..].iter().any(|(later, _)| later == key)
+/// Returns, for each list entry, whether a later entry has the same key.
+///
+/// One pass from the end, so a long list with many distinct keys stays linear.
+fn shadowed(entries: &KeyValueList) -> Vec<bool> {
+    let mut seen = FastHashSet::default();
+    let mut shadowed = vec![false; entries.len()];
+    for (index, (key, _)) in entries.as_slice().iter().enumerate().rev() {
+        shadowed[index] = !seen.insert(key.as_ref());
+    }
+    shadowed
 }
 
 /// Keep only each key's last entry, preserving the order of the surviving entries.
 fn remove_shadowed(entries: &mut KeyValueList) {
-    let mut index = 0;
-    while index < entries.len() {
-        if is_shadowed(entries, index) {
-            Vec::remove(entries, index);
-        } else {
-            index += 1;
-        }
-    }
+    let mut shadowed = shadowed(entries).into_iter();
+    entries.retain(|_| !shadowed.next().unwrap_or(false));
 }
 
 /// Key/value lists preserve decoded order and can contain duplicate keys; the last value wins.
@@ -71,7 +71,7 @@ impl ValueMap<SalukiValues> for KeyValueList {
             .map(|(_, v)| v)
     }
     fn len(&self) -> usize {
-        (0..self.as_slice().len()).filter(|&i| !is_shadowed(self, i)).count()
+        shadowed(self).into_iter().filter(|shadowed| !shadowed).count()
     }
     fn iter<'a>(&'a self) -> impl Iterator<Item = (&'a str, &'a AttributeValue)>
     where
@@ -79,9 +79,9 @@ impl ValueMap<SalukiValues> for KeyValueList {
     {
         self.as_slice()
             .iter()
-            .enumerate()
-            .filter(|(i, _)| !is_shadowed(self, *i))
-            .map(|(_, (k, v))| (k.as_ref(), v))
+            .zip(shadowed(self))
+            .filter(|(_, shadowed)| !shadowed)
+            .map(|((k, v), _)| (k.as_ref(), v))
     }
 }
 
@@ -245,6 +245,14 @@ macro_rules! impl_attributes {
             fn has_attribute(&self, key: &str) -> bool {
                 let $s = self;
                 !$excluded.contains(&key) && $map.contains_key(key)
+            }
+            fn attribute(&self, key: &str) -> Option<AttributeRef<'_, SalukiValues>> {
+                let $s = self;
+                if $excluded.contains(&key) {
+                    None
+                } else {
+                    $map.get(key).map(AttributeRef::from)
+                }
             }
         }
         impl model::AttributesIter for $ty {

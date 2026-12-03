@@ -32,12 +32,6 @@ use tracing::error;
 use crate::common::datadog::{OTEL_TRACE_ID_META_KEY, SAMPLING_PRIORITY_METRIC_KEY};
 use crate::common::otlp::attributes::{get_int_attribute, HTTP_MAPPINGS};
 use crate::common::otlp::semantics::{DdSpanAccessor, OtelSpanAccessor, OtlpAttributesAccessor};
-use crate::common::otlp::traces::normalize::{
-    is_normalized_tag_value, is_structured_meta_key, needs_name_normalization, normalize_name,
-    normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_append_unchecked,
-    normalize_tag_value_into_unchecked, truncate_utf8, truncate_with_ellipses, validate_and_fix_duration,
-    validate_and_fix_start_time, PeerServiceChange, MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
-};
 use crate::common::otlp::traces::sampling::sample_rate_from_tracestate;
 use crate::common::otlp::traces::translator::{convert_span_id, convert_trace_id, convert_trace_id_high};
 use crate::common::otlp::util::get_string_attribute;
@@ -48,6 +42,12 @@ use crate::common::otlp::value::{
     otlp_scalar_as_string, otlp_value_as_string, otlp_value_to_json_value, otlp_value_to_string,
 };
 use crate::common::otlp::Metrics;
+use crate::common::traces::normalize::{
+    is_normalized_tag_value, is_structured_meta_key, needs_name_normalization, normalize_name,
+    normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_append_unchecked,
+    normalize_tag_value_into_unchecked, truncate_utf8, truncate_with_ellipses, validate_and_fix_duration,
+    validate_and_fix_start_time, PeerServiceChange, MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
+};
 
 const EVENT_EXTRACTION_METRIC_KEY: &str = "_dd1.sr.eausr";
 const ANALYTICS_EVENT_KEY: &str = "analytics.event";
@@ -821,7 +821,7 @@ impl<'a> SpanV1<'a> {
                 return;
             }
             _ => {
-                if self.attrs.get(key).is_none_or(|existing| existing.as_num().is_none()) {
+                if self.attrs.get(key).is_none_or(|existing| existing.as_f64().is_none()) {
                     self.attrs.insert(
                         MetaString::from_interner(key, self.interner),
                         AttributeValue::String(MetaString::from_interner(value, self.interner)),
@@ -2198,7 +2198,7 @@ fn get_first_from_attrs(attrs: &FastHashMap<MetaString, AttributeValue>, keys: &
             }
             // `http.status_code` is emitted as a numeric (Float/Int) value; format it as an
             // integer string so the error-message fallback can parse it as a status code.
-            if let Some(n) = value.as_num() {
+            if let Some(n) = value.as_f64() {
                 return Some(MetaString::from((n as i64).to_string()));
             }
         }
@@ -2571,7 +2571,7 @@ mod tests {
     use otlp_protos::opentelemetry::proto::trace::v1::Span as OtlpSpan;
 
     use super::*;
-    use crate::common::otlp::traces::normalize::YEAR_2000_NANOSEC_TS;
+    use crate::common::traces::normalize::YEAR_2000_NANOSEC_TS;
 
     // Helper to create a KeyValue with a string value
     fn kv_str(key: &str, value: &str) -> KeyValue {
@@ -2772,7 +2772,7 @@ mod tests {
         let sampling_attr = kv_int("sampling.priority", 2);
         map_attribute_generic(&sampling_attr, &mut attrs, false, &interner, &mut string_builder);
         assert_eq!(
-            attrs.get(SAMPLING_PRIORITY_METRIC_KEY).and_then(AttributeValue::as_num),
+            attrs.get(SAMPLING_PRIORITY_METRIC_KEY).and_then(AttributeValue::as_f64),
             Some(2.0)
         );
 
@@ -4605,7 +4605,7 @@ mod tests {
             .attributes
             .get(HTTP_STATUS_CODE_KEY)
             .expect("http.status_code should be present");
-        assert_eq!(status_code.as_num(), Some(200.0), "http.status_code must be numeric");
+        assert_eq!(status_code.as_f64(), Some(200.0), "http.status_code must be numeric");
         assert!(
             status_code.as_string().is_none(),
             "http.status_code must not be a string reference"
@@ -4757,7 +4757,7 @@ mod tests {
             .get(SAMPLE_RATE_KEY)
             .expect("_sample_rate should be set");
         assert!(matches!(rate, AttributeValue::Float(_)), "_sample_rate must be a float");
-        assert_eq!(rate.as_num(), Some(0.5));
+        assert_eq!(rate.as_f64(), Some(0.5));
         assert_eq!(
             dd_span
                 .attributes
@@ -4773,7 +4773,7 @@ mod tests {
     fn sample_rate_is_set_from_tracestate_power_of_two() {
         let dd_span = dd_span_with_tracestate(vec![], "ot=p:4;r:4");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.0625)
         );
     }
@@ -4793,7 +4793,7 @@ mod tests {
     fn explicit_sample_rate_attribute_wins_over_tracestate() {
         let dd_span = dd_span_with_tracestate(vec![kv_double(SAMPLE_RATE_KEY, 0.25)], "ot=th:8");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.25)
         );
 
@@ -4803,14 +4803,14 @@ mod tests {
             .get(SAMPLE_RATE_KEY)
             .expect("_sample_rate should be set");
         assert!(matches!(rate, AttributeValue::Float(_)), "_sample_rate must be a float");
-        assert_eq!(rate.as_num(), Some(1.0));
+        assert_eq!(rate.as_f64(), Some(1.0));
     }
 
     #[test]
     fn explicit_sample_rate_attribute_is_kept_without_tracestate() {
         let dd_span = dd_span_with_tracestate(vec![kv_double(SAMPLE_RATE_KEY, 0.25)], "");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.25)
         );
     }
@@ -4819,7 +4819,7 @@ mod tests {
     fn non_numeric_sample_rate_attribute_does_not_block_tracestate() {
         let dd_span = dd_span_with_tracestate(vec![kv_str(SAMPLE_RATE_KEY, "0.25")], "ot=th:8");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.5)
         );
     }
