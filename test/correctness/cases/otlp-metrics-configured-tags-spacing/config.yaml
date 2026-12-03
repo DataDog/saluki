@@ -58,6 +58,7 @@ procedure:
         baseline: intake-agent
         metrics:
           min_series: 2
+          # The gauge value is 1. The sketch value is its observation count: 6 across buckets of 1, 2, and 3.
           known_differences:
             - gap: gap/otlp-configured-tags-spacing
               issue: 3689
