@@ -1,13 +1,14 @@
 description: >-
-  ADP and the Agent each enrich the OTLP metrics of a container that their tagger knows, with `tag_cardinality: high`.
-  Each runs the fake Docker API of the `liveness-container-tags` case, which describes the container that the Agent runs
-  in. A request with two gauges goes to each receiver, from inside that container. The resource of the first gauge names
-  the container with `container.id`, and the resource of the second names nothing. The request holds no tag that the case
-  expects. The tags of the image and the environment have low cardinality. They show that the tagger found the container,
-  so a missing tag of high cardinality means something. ADP adds the container name, which has high cardinality. The
-  Agent does not read the setting for its OTLP pipeline, so it adds only the tags of low cardinality. Each intake gets
-  the exact tags of the first gauge, including the container ID of the sender, and the gauges come from the expected
-  sender, once. Neither side adds a tag of the container to the second gauge.
+  With `otlp_config.metrics.tag_cardinality: high`, ADP and the Agent each enrich the OTLP metrics of a container that
+  their tagger knows. Each runs the fake Docker API of the `liveness-container-tags` case, which describes the container
+  that the Agent runs in. A request with two gauges goes to each receiver, from inside that container. The resource of
+  the first gauge names the container with `container.id`, and the resource of the second names nothing. The request
+  holds no tag that the case expects. Each intake gets the exact tags of the first gauge, with the container ID of the
+  sender, and the two points come from the expected sender. ADP has the container name, a tag of high cardinality. The
+  Agent has only the tags of low cardinality, because its OTLP pipeline does not read the setting. Neither side adds a
+  tag of the container to the second gauge. The case runs ADP at `high` only. It pins this output, and it does not show
+  that the setting causes the container name. The unit test `uses_the_requested_tag_cardinality` in
+  `lib/saluki-components/src/common/otlp/origin.rs` covers the mapping from the setting to the tags.
 timeout: 5m
 subject_os: [linux]
 
@@ -126,11 +127,20 @@ procedure:
     output_contains: "status 200"
     timeout: 30s
   # The container gauge of each side has the exact tags that arrive at the intake, with the ID of the container of the
-  # sender. The tags of the image and of the environment show the lookup. ADP adds the container name, which has high
-  # cardinality, because of the setting. The Agent does not. The control gauge has no tag of the container. Each intake
-  # has the two points from the expected sender only.
+  # sender. The steps above show that each tagger holds the container, so the tags of the image and of the environment
+  # in the sets come from the lookup. The control gauge has no tag of the container. Each intake has the two points from
+  # the expected sender only.
+  #
+  # The values in the exact sets come from the fake Docker API in `../liveness-container-tags/run_liveness_test.py`: the
+  # container name, the image name, the image tag, the image ID and the `env` label. A change to the values there fails
+  # this case.
+  #
+  # ADP adds the container name, a tag of high cardinality, with the setting at `high`. The Agent builds the tag
+  # processor of its OTLP pipeline with the default cardinality, which is low (`createDefaultConfig` in
+  # `comp/otelcol/otlp/components/processor/infraattributesprocessor/factory.go`), and its pipeline configuration does
+  # not set it. If a later Agent reads `otlp_config.metrics.tag_cardinality` for that pipeline, the exact set of the
+  # Agent fails here because the container name arrives.
   - parallel:
-      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.ctrtags.container, metric_type: gauge, value: 1, tags: ["docker_image:example/adp-liveness:1.0", "env:liveness-fake"], timeout: 2m}
       - step: intake_has_metric
         on: intake-adp
         name: otlpprobe.ctrtags.container
@@ -152,7 +162,6 @@ procedure:
         timeout: 2m
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.ctrtags.control, metric_type: gauge, value: 1, tags: ["host:integration-test-otlp-metrics-container-tags-adp", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"], tags_match: exact, timeout: 2m}
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.ctrtags."}, sender: adp, count: 2, settle: 10s, timeout: 2m}
-      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.ctrtags.container, metric_type: gauge, value: 1, tags: ["docker_image:example/adp-liveness:1.0", "env:liveness-fake"], timeout: 2m}
       - step: intake_has_metric
         on: intake-agent
         name: otlpprobe.ctrtags.container
