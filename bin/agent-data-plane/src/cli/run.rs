@@ -51,7 +51,7 @@ use saluki_core::{
     runtime::Supervisor,
     topology::{EdgeCondition, TopologyBlueprint},
 };
-use saluki_env::{features, EnvironmentProvider as _, HostProvider as _};
+use saluki_env::{features, EnvironmentProvider as _, HostProvider};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::net::ListenAddress;
 use stringtheory::MetaString;
@@ -234,9 +234,14 @@ async fn create_topology(
         .await?;
     }
 
-    if dp.logs_pipeline_required(otlp) {
-        add_baseline_logs_pipeline_to_blueprint(&mut blueprint, &shared, &config.domains.logs, env_provider).await?;
-    }
+    let logs_input = if dp.logs_pipeline_required(otlp) {
+        Some(
+            add_baseline_logs_pipeline_to_blueprint(&mut blueprint, &shared, &config.domains.logs, env_provider.host())
+                .await?,
+        )
+    } else {
+        None
+    };
 
     if dp.events_pipeline_required() {
         add_baseline_events_pipeline_to_blueprint(&mut blueprint, &shared)?;
@@ -266,10 +271,11 @@ async fn create_topology(
 
     // Now we move on to our actual data pipelines.
     if dp.checks_enabled() {
+        let logs_input = logs_input.ok_or_else(|| generic_error!("The checks pipeline requires the logs pipeline."))?;
         add_checks_pipeline_to_blueprint(
             &mut blueprint,
             &config.domains.checks.ipc_endpoint,
-            logs_pipeline_input(&config.domains.logs),
+            logs_input,
             env_provider,
         )
         .await?;
@@ -288,6 +294,7 @@ async fn create_topology(
             env_provider,
             semantic_registry.clone(),
             otlp,
+            logs_input,
         )
         .await?;
     }
@@ -518,37 +525,43 @@ fn add_autoscaling_failover_metrics_pipeline_to_blueprint(
 /// The component that applies the logs processing rules.
 const LOGS_PROCESS: &str = "logs_process";
 
-/// Returns the component that check and OTLP logs enter the logs pipeline through.
+/// The component that encodes logs for the Datadog forwarder.
+const DD_LOGS_ENCODE: &str = "dd_logs_encode";
+
+/// Validates configured logs processing rules using Go regular expression rules.
 ///
-/// Logs go through `logs_process` only when there are processing rules that apply to them, so that they don't pay for
-/// an extra component otherwise. Invalid rules select `logs_process` too, though building the logs pipeline fails on
-/// them first.
-fn logs_pipeline_input(logs: &logs::Domain) -> &'static str {
-    match logs.validate_processing_rules() {
-        Ok(rules) if logs_processing_rules(&rules).is_empty() => "dd_logs_encode",
-        _ => LOGS_PROCESS,
-    }
+/// Validates global `multi_line` patterns with `go_regex::validate_multiline_pattern` so startup validation matches
+/// the Agent even for rules that ADP doesn't run on check or OTLP logs.
+fn validate_logs_processing_rules(
+    logs: &logs::Domain,
+) -> Result<Vec<logs::ProcessingRule>, logs::InvalidProcessingRules> {
+    logs.validate_processing_rules_with(|pattern, is_multiline| {
+        if is_multiline {
+            go_regex::validate_multiline_pattern(pattern)
+        } else {
+            go_regex::Regex::new(pattern).map(|_| ())
+        }
+    })
 }
 
-async fn add_baseline_logs_pipeline_to_blueprint(
-    blueprint: &mut TopologyBlueprint, shared: &SharedConfiguration, logs: &logs::Domain,
-    env_provider: &RemoteAgentEnvironmentProvider,
-) -> Result<(), GenericError> {
+async fn add_baseline_logs_pipeline_to_blueprint<H>(
+    blueprint: &mut TopologyBlueprint, shared: &SharedConfiguration, logs: &logs::Domain, host_provider: &H,
+) -> Result<&'static str, GenericError>
+where
+    H: HostProvider,
+{
     // Like the Agent's logs agent, fail to start on invalid processing rules. Only the logs pipeline uses them, so the
     // other pipelines don't depend on them being valid.
-    let processing_rules = logs_processing_rules(
-        &logs
-            .validate_processing_rules()
-            .error_context("Invalid processing rules.")?,
-    );
+    let processing_rules =
+        logs_processing_rules(&validate_logs_processing_rules(logs).error_context("Invalid processing rules.")?);
 
     // Create the back half of the logs processing pipeline.
     //
     // Like the Agent's logs processor, the encoder sends a log without a hostname with the Agent's hostname.
-    let default_hostname = env_provider
-        .host()
+    let default_hostname = host_provider
         .get_hostname()
         .await
+        .map_err(Into::into)
         .error_context("Failed to get default hostname for logs.")?;
     let compression = &shared.endpoints.compression;
     // TODO(#3001): pass `shared.metrics_encoding.flush_timeout`; the default preserves existing behavior.
@@ -560,9 +573,9 @@ async fn add_baseline_logs_pipeline_to_blueprint(
 
     blueprint
         // Components.
-        .add_encoder("dd_logs_encode", dd_logs_config)?
+        .add_encoder(DD_LOGS_ENCODE, dd_logs_config)?
         // Logs.
-        .connect_components("dd_logs_encode", "dd_out")?;
+        .connect_components(DD_LOGS_ENCODE, "dd_out")?;
 
     if !processing_rules.is_empty() {
         let processing_rules = LogsProcessingRulesConfiguration::new(processing_rules);
@@ -571,10 +584,11 @@ async fn add_baseline_logs_pipeline_to_blueprint(
                 LOGS_PROCESS,
                 ChainedConfiguration::default().with_transform_builder("processing_rules", processing_rules),
             )?
-            .connect_components(LOGS_PROCESS, "dd_logs_encode")?;
+            .connect_components(LOGS_PROCESS, DD_LOGS_ENCODE)?;
+        Ok(LOGS_PROCESS)
+    } else {
+        Ok(DD_LOGS_ENCODE)
     }
-
-    Ok(())
 }
 
 fn add_baseline_events_pipeline_to_blueprint(
@@ -1084,6 +1098,7 @@ async fn add_apm_pipeline_to_blueprint(
 async fn add_otlp_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, semantic_registry: SemanticRegistryProvider, otlp_plan: &OtlpPlan,
+    logs_input: Option<&'static str>,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
     let otlp = &config.domains.otlp;
@@ -1130,7 +1145,12 @@ async fn add_otlp_pipeline_to_blueprint(
 
     blueprint.add_source("otlp_in", otlp_config)?;
 
-    let edges = otlp_source_edges(routes, logs_pipeline_input(&config.domains.logs));
+    let logs_input = if routes.logs == OtlpRoute::Internal {
+        logs_input.ok_or_else(|| generic_error!("Internal OTLP logs require the logs pipeline."))?
+    } else {
+        DD_LOGS_ENCODE
+    };
+    let edges = otlp_source_edges(routes, logs_input);
     if edges.iter().any(|(_, to)| *to == OTLP_BLACKHOLE) {
         blueprint.add_destination(OTLP_BLACKHOLE, BlackholeConfiguration)?;
     }
@@ -1227,6 +1247,196 @@ mod tests {
     #[test]
     fn dogstatsd_capture_path_is_empty_without_a_run_path() {
         assert_eq!(super::dogstatsd_capture_path(Path::new(""), &None), PathBuf::new());
+    }
+
+    #[test]
+    fn validate_logs_processing_rules_accepts_go_dialect_patterns() {
+        let domain = logs::Domain {
+            processing_rules: logs::ProcessingRules::Entries(vec![
+                logs::ProcessingRuleEntry {
+                    rule_type: "exclude_at_match".into(),
+                    name: "cat1".into(),
+                    pattern: r"(?i)\W".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "include_at_match".into(),
+                    name: "cat2".into(),
+                    pattern: r"[[]".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "mask_sequences".into(),
+                    name: "cat3".into(),
+                    pattern: r"[\w-\.]".into(),
+                    replace_placeholder: "X".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "exclude_at_match".into(),
+                    name: "cat4".into(),
+                    pattern: r"^{".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "exclude_at_match".into(),
+                    name: "cat5".into(),
+                    pattern: r"\Q[\w]{...}\E".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "mask_sequences".into(),
+                    name: "cat6".into(),
+                    pattern: r"\033\[3[0-9]m".into(),
+                    replace_placeholder: "".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "exclude_at_match".into(),
+                    name: "cat7".into(),
+                    pattern: r"\<ERROR\>".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "mask_sequences".into(),
+                    name: "duplicate_and_digit_names".into(),
+                    pattern: "(?P<1>a)(?P<x>hi)|(?P<x>bye)(b){0}".into(),
+                    replace_placeholder: "$x".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "multi_line".into(),
+                    name: "multiline".into(),
+                    pattern: r"\d{4}-\d{2}-\d{2}".into(),
+                    ..Default::default()
+                },
+            ]),
+        };
+
+        let rules = validate_logs_processing_rules(&domain).expect("valid Go rules should pass");
+        assert_eq!(rules.len(), 9);
+    }
+
+    #[test]
+    fn validate_logs_processing_rules_rejects_invalid_patterns_including_global_multiline() {
+        let valid_multiline_only = logs::Domain {
+            processing_rules: logs::ProcessingRules::Entries(vec![logs::ProcessingRuleEntry {
+                rule_type: "multi_line".into(),
+                name: "valid_multi".into(),
+                pattern: r"[[]".into(),
+                ..Default::default()
+            }]),
+        };
+        assert!(validate_logs_processing_rules(&valid_multiline_only).is_ok());
+
+        for (rule_type, name, pattern) in [
+            ("multi_line", "bad_multi", "("),
+            ("multi_line", "rust_only_multi", r"(?x)a"),
+            ("exclude_at_match", "invalid_empty_quote_repeat", r"\Q\E*"),
+            ("exclude_at_match", "invalid_repeat_count", "a{1001}"),
+            ("mask_sequences", "rust_only_unicode_flag", r"(?u)a"),
+        ] {
+            let domain = logs::Domain {
+                processing_rules: logs::ProcessingRules::Entries(vec![logs::ProcessingRuleEntry {
+                    rule_type: rule_type.into(),
+                    name: name.into(),
+                    pattern: pattern.into(),
+                    ..Default::default()
+                }]),
+            };
+            let error = validate_logs_processing_rules(&domain)
+                .expect_err("invalid pattern must fail")
+                .to_string();
+            assert!(
+                error.starts_with(&format!("invalid pattern {pattern} for processing rule: {name}: ")),
+                "unexpected error: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn baseline_logs_pipeline_validates_logs_processing_rules_and_selects_input() {
+        let shared = SharedConfiguration::default();
+        let host_provider = saluki_env::host::providers::FixedHostProvider::new("test-host".to_string());
+
+        let invalid_after_mask = logs::Domain {
+            processing_rules: logs::ProcessingRules::Entries(vec![
+                logs::ProcessingRuleEntry {
+                    rule_type: "mask_sequences".into(),
+                    name: "valid_mask".into(),
+                    pattern: r"secret=\w+".into(),
+                    replace_placeholder: "secret=***".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "multi_line".into(),
+                    name: "bad_multi".into(),
+                    pattern: "(".into(),
+                    ..Default::default()
+                },
+            ]),
+        };
+        let registry = saluki_core::accounting::ComponentRegistry::default();
+        let mut blueprint = TopologyBlueprint::new("test", &registry);
+        blueprint
+            .add_destination("dd_out", BlackholeConfiguration)
+            .expect("dd_out should register");
+        let error =
+            add_baseline_logs_pipeline_to_blueprint(&mut blueprint, &shared, &invalid_after_mask, &host_provider)
+                .await
+                .expect_err("invalid multi_line rule must stop startup");
+        let rendered = format!("{error:#}");
+        assert!(
+            rendered.contains("Invalid processing rules.")
+                && rendered.contains("invalid pattern ( for processing rule: bad_multi:"),
+            "unexpected startup error: {rendered}"
+        );
+
+        let valid_with_mask = logs::Domain {
+            processing_rules: logs::ProcessingRules::Entries(vec![
+                logs::ProcessingRuleEntry {
+                    rule_type: "mask_sequences".into(),
+                    name: "valid_mask".into(),
+                    pattern: r"secret=\w+".into(),
+                    replace_placeholder: "secret=***".into(),
+                    ..Default::default()
+                },
+                logs::ProcessingRuleEntry {
+                    rule_type: "multi_line".into(),
+                    name: "valid_multi".into(),
+                    pattern: r"[[]".into(),
+                    ..Default::default()
+                },
+            ]),
+        };
+        let registry = saluki_core::accounting::ComponentRegistry::default();
+        let mut blueprint = TopologyBlueprint::new("test", &registry);
+        blueprint
+            .add_destination("dd_out", BlackholeConfiguration)
+            .expect("dd_out should register");
+        let input = add_baseline_logs_pipeline_to_blueprint(&mut blueprint, &shared, &valid_with_mask, &host_provider)
+            .await
+            .expect("valid rules should build baseline logs pipeline");
+        assert_eq!(input, LOGS_PROCESS);
+
+        let valid_multiline_only = logs::Domain {
+            processing_rules: logs::ProcessingRules::Entries(vec![logs::ProcessingRuleEntry {
+                rule_type: "multi_line".into(),
+                name: "valid_multi".into(),
+                pattern: r"[[]".into(),
+                ..Default::default()
+            }]),
+        };
+        let registry = saluki_core::accounting::ComponentRegistry::default();
+        let mut blueprint = TopologyBlueprint::new("test", &registry);
+        blueprint
+            .add_destination("dd_out", BlackholeConfiguration)
+            .expect("dd_out should register");
+        let input =
+            add_baseline_logs_pipeline_to_blueprint(&mut blueprint, &shared, &valid_multiline_only, &host_provider)
+                .await
+                .expect("valid multi_line rule should build baseline logs pipeline");
+        assert_eq!(input, DD_LOGS_ENCODE);
     }
 
     #[tokio::test]
@@ -1375,16 +1585,18 @@ mod tests {
                     continue;
                 }
 
-                for (_, component) in otlp_source_edges(routes, logs_pipeline_input(&config.domains.logs)) {
-                    let built = match component {
-                        "metrics_enrich" => dp.metrics_pipeline_required(&otlp),
-                        "dd_logs_encode" | LOGS_PROCESS => dp.logs_pipeline_required(&otlp),
-                        "traces_enrich" => dp.traces_pipeline_required(&otlp),
-                        // The OTLP pipeline adds the blackhole itself.
-                        OTLP_BLACKHOLE => true,
-                        _ => false,
-                    };
-                    assert!(built, "{row}: `{component}` isn't built");
+                for logs_input in [DD_LOGS_ENCODE, LOGS_PROCESS] {
+                    for (_, component) in otlp_source_edges(routes, logs_input) {
+                        let built = match component {
+                            "metrics_enrich" => dp.metrics_pipeline_required(&otlp),
+                            DD_LOGS_ENCODE | LOGS_PROCESS => dp.logs_pipeline_required(&otlp),
+                            "traces_enrich" => dp.traces_pipeline_required(&otlp),
+                            // The OTLP pipeline adds the blackhole itself.
+                            OTLP_BLACKHOLE => true,
+                            _ => false,
+                        };
+                        assert!(built, "{row}: `{component}` isn't built");
+                    }
                 }
             }
         }

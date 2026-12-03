@@ -28,6 +28,7 @@ datadog-agent-config = { workspace = true }
 datadog-agent-runtime = { workspace = true, features = ["taskdump"] }
 datadog-protos = { workspace = true }
 futures = { workspace = true }
+go-regex = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
