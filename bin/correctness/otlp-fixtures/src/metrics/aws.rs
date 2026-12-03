@@ -1,8 +1,7 @@
 //! The AWS deployment fixture: one gauge that names no host, and one gauge that names its own.
 //!
-//! The `otlp-metrics-sidecar-*` cases run the Agent in a sidecar deployment, which has no hostname. A receiver gives a
-//! resource that names no host the hostname of the Agent, and in a sidecar that is no host. The second gauge is a control:
-//! it keeps the host that it names in any deployment.
+//! A sidecar in these cases has no hostname. The first gauge therefore has no fallback host. The second gauge
+//! supplies its own host, which must survive in either deployment.
 
 use super::{host_name, request, resource_metrics, unit_gauge};
 

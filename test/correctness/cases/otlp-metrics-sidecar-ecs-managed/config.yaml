@@ -48,8 +48,8 @@ procedure:
         telemetry: metrics
         comparison: intake-adp
         baseline: intake-agent
-        # Neither side has a hostname, so an empty intake cannot pass for series with no host: `min_series` and
-        # the exact tags fail it. The sidecar puts the configured tags on every series.
+        # The fallback gauge must arrive without a host. The minimum series count rules out an empty intake,
+        # and the exact tags show that both gauges carry the deployment tags.
         metrics:
           min_series: 2
           series:
