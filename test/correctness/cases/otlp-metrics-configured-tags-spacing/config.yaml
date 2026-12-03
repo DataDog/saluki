@@ -1,0 +1,141 @@
+description: >-
+  ADP's OTLP receiver and the Agent's each receive the same OTLP metrics with tags configured on both sides over gRPC.
+  The configured tags hold a space after a comma and an empty token. Both sides send no tag for the empty token, and the
+  Agent keeps the space in the tag after the comma, which ADP trims. The case pins this difference on a series and on a
+  sketch.
+timeout: 8m
+subject_os: [linux]
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+      DD_AGGREGATE_CONTEXT_LIMIT: "500000"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api}
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+  load:
+    type: millstone
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
+procedure:
+  # The case sets the tags on both sides. The step shows that ADP read the string as written.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.tags
+    value: "correctness:configured, spaced:after-comma,,after:empty-token"
+    timeout: 60s
+  - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
+  - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
+  # lets the Agent and ADP flush.
+  - {step: process_stable_for, on: load, duration: 32s}
+  - parallel:
+      # The series and the sketch hold different tags on each side, so each is on one side only. The pins below are the
+      # only differences that the step accepts. The tag steps after it check both sides tag by tag.
+      - step: compare
+        telemetry: metrics
+        comparison: intake-adp
+        baseline: intake-agent
+        metrics:
+          min_series: 2
+          known_differences:
+            - gap: gap/otlp-configured-tags-spacing
+              issue: 3689
+              names: [otlpprobe.mlabel.gap.spaced_gauge]
+              difference: {missing: {baseline: 1}}
+              reason: >-
+                The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
+                ` spaced:after-comma`. ADP trims it.
+            - gap: gap/otlp-configured-tags-spacing
+              issue: 3689
+              names: [otlpprobe.mlabel.gap.spaced_gauge]
+              difference: {extra: {comparison: 1}}
+              reason: >-
+                The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
+                ` spaced:after-comma`. ADP trims it.
+            - gap: gap/otlp-configured-tags-spacing
+              issue: 3689
+              names: [otlpprobe.mlabel.gap.spaced_sketch]
+              difference: {missing: {baseline: 6}}
+              reason: >-
+                The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
+                ` spaced:after-comma`. ADP trims it.
+            - gap: gap/otlp-configured-tags-spacing
+              issue: 3689
+              names: [otlpprobe.mlabel.gap.spaced_sketch]
+              difference: {extra: {comparison: 6}}
+              reason: >-
+                The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
+                ` spaced:after-comma`. ADP trims it.
+      # Each side sends the series and the sketch itself, and only one of each. A second series on a side fails the count.
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mlabel.gap."}
+        sender: adp
+        count: 2
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mlabel.gap."}
+        sender: agent
+        count: 2
+        timeout: 1m
+  # Both sides send the tag after the empty token, and neither sends a tag for the empty token. Only the tag after the
+  # comma and the space differs. The Agent sends ` spaced:after-comma`, with a leading space.
+  - parallel:
+      - step: intake_has_metric
+        on: intake-adp
+        name: otlpprobe.mlabel.gap.spaced_gauge
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["correctness:configured", "spaced:after-comma", "after:empty-token", "host:correctness-testing",
+               "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-agent
+        name: otlpprobe.mlabel.gap.spaced_gauge
+        metric_type: gauge
+        value: 1
+        tags_match: exact
+        tags: ["correctness:configured", " spaced:after-comma", "after:empty-token", "host:correctness-testing",
+               "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-adp
+        name: otlpprobe.mlabel.gap.spaced_sketch
+        metric_type: sketch
+        tags_match: exact
+        tags: ["correctness:configured", "spaced:after-comma", "after:empty-token", "host:correctness-testing",
+               "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-agent
+        name: otlpprobe.mlabel.gap.spaced_sketch
+        metric_type: sketch
+        tags_match: exact
+        tags: ["correctness:configured", " spaced:after-comma", "after:empty-token", "host:correctness-testing",
+               "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+        timeout: 1m
