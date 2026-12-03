@@ -57,7 +57,7 @@ fn explicit_point(number: u64, buckets: [u64; 3], count: u64, sum: f64) -> Histo
 
 /// The exponential histogram `exp`, a delta histogram of one point at scale 0. The positive buckets are `(1, 2]` and
 /// `(2, 4]`, with 1 and 2 observations, and one observation is zero.
-fn exponential_probe() -> Metric {
+pub(super) fn exponential_probe() -> Metric {
     let point = ExponentialHistogramDataPoint {
         start_time_unix_nano: NOV_2023_NANOS,
         time_unix_nano: point_time(1),
@@ -127,7 +127,7 @@ fn exponential_histogram(name: &str, point: ExponentialHistogramDataPoint) -> Me
 ///
 /// - `no_sum`, a delta histogram with the buckets 2, 0 and 1, count 3, and no sum. A receiver takes the sum as 0. In
 ///   `counters` mode: the series `.bucket` 2, 0 and 1. In `nobuckets` mode: the series `.count` 3 and `.sum` 0.
-fn shared_probes() -> Vec<Metric> {
+pub(super) fn shared_probes() -> Vec<Metric> {
     use AggregationTemporality::{Cumulative, Delta};
 
     let delta_minmax = HistogramDataPoint {
