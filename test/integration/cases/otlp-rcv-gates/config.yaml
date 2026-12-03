@@ -325,20 +325,20 @@ procedure:
   # grpc-only: the gRPC port listens, and the HTTP ports of the default and of the harness do not.
   - step: exec
     on: adp-grpc-only
-    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ adp-grpc-only.endpoints.otlp_grpc.port }}", "--absent", "4318,46318"]
+    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ adp-grpc-only.endpoints.otlp_grpc.port }}", "--absent", "4318,{{ adp-grpc-only.endpoints.otlp_http.port }}"]
     timeout: 60s
   - step: exec
     on: agent-grpc-only
-    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ agent-grpc-only.endpoints.agent_otlp_grpc.port }}", "--absent", "4318,44318"]
+    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ agent-grpc-only.endpoints.agent_otlp_grpc.port }}", "--absent", "4318,{{ agent-grpc-only.endpoints.agent_otlp_http.port }}"]
     timeout: 60s
   # all-off: the API port of ADP and the APM port of the Agent listen, and no OTLP port does.
   - step: exec
     on: adp-all-off
-    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ adp-all-off.endpoints.api.port }}", "--absent", "4317,4318,46317,46318"]
+    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ adp-all-off.endpoints.api.port }}", "--absent", "4317,4318,{{ adp-all-off.endpoints.otlp_grpc.port }},{{ adp-all-off.endpoints.otlp_http.port }}"]
     timeout: 60s
   - step: exec
     on: agent-all-off
-    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ agent-all-off.endpoints.apm_tcp.port }}", "--absent", "4317,4318,44317,44318"]
+    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ agent-all-off.endpoints.apm_tcp.port }}", "--absent", "4317,4318,{{ agent-all-off.endpoints.agent_otlp_grpc.port }},{{ agent-all-off.endpoints.agent_otlp_http.port }}"]
     timeout: 60s
   # What each side accepts reaches the intake from its own sender. Each metrics body has a name of its own, and the
   # exact count of each metric shows that the request that a receiver refused did not deliver. The metrics-off arm sends
