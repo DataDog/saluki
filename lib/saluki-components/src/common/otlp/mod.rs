@@ -849,7 +849,7 @@ fn http_traces_failure(error: &GenericError) -> (StatusCode, &'static str) {
 /// alone tells an operator whether to look at the client or at the data plane.
 ///
 /// This differs on purpose from the OpenTelemetry Collector's OTLP receiver. It checks the length of an identifier
-/// while its gRPC codec unmarshals the request, and grpc-go answers any unmarshal failure with `Internal`. Over HTTP the
+/// while its gRPC codec decodes the request, and grpc-go answers any decode failure with `Internal`. Over HTTP the
 /// Collector answers `400`, as ADP does.
 ///
 /// Every other failure gets `Internal`.
