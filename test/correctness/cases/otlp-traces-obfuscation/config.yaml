@@ -208,13 +208,6 @@ procedure:
               kinds: [extra]
               when: {service: [probe-obf-card-integer, probe-obf-card-double]}
               reason: ADP scans a number as text, and writes `?` in `meta` when it looks like a card number. The Agent sends no such tag.
-            # The keys of an account ID.
-            - gap: gap/otlp-card-account-keys
-              issue: 3450
-              paths: [span.meta.aws.account.id, span.meta.aws.target.account.id, span.meta.cloud.account.id]
-              kinds: [value]
-              when: {service: [probe-obf-card-exempt-keys]}
-              reason: The Agent does not scan `aws.account.id`, `aws.target.account.id` and `cloud.account.id`, because an account ID can look like a card number. ADP does.
       - step: intake_from
         on: intake-adp
         telemetry: spans
