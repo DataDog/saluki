@@ -1,9 +1,14 @@
 include:
   # An image pipeline (`BUILD_HELPER_IMAGES=true`) holds only the CI image jobs. The `*` doesn't match subfolders.
+  # The Workspaces campaigner's devcontainer branches get `.gitlab/devcontainer/pipeline.yml` instead of the full
+  # suite. See docs/development/devcontainer-updates.md.
   - local: .gitlab/images/ci-images.yml
   - local: .gitlab/*.yml
     rules:
-      - if: $BUILD_HELPER_IMAGES != "true"
+      - if: $BUILD_HELPER_IMAGES != "true" && $CI_COMMIT_REF_NAME !~ /^engraver-auto-(bump-feature|workspaces-devcontainer-update)-/
+  - local: .gitlab/devcontainer/pipeline.yml
+    rules:
+      - if: $BUILD_HELPER_IMAGES != "true" && $CI_COMMIT_REF_NAME =~ /^engraver-auto-(bump-feature|workspaces-devcontainer-update)-/
   - 'https://gitlab-templates.ddbuild.io/slack-notifier/v3-sdm/template.yml'
 
 stages:

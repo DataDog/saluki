@@ -87,6 +87,7 @@ Use the `/panoramic` skill for correctness and integration testing.
 | [Testing patterns](./testing-patterns.md) | Writing unit tests or property tests |
 | [Configuration system](./configuration-system.md) | Working on configuration, the schema overlay, or the configuration inventory |
 | [Datadog Agent version](./agent-version.md) | How we manage, update, and use the right version of the Datadog Agent |
+| [Devcontainer updates](./devcontainer-updates.md) | Changing the devcontainer, the CI for its update pull requests, or the required status |
 | [CI images](./ci-images.md) | Changing a CI image, adding a tool to CI, or bumping a pinned tool version |
 | [Plans](#plans) | Planning work that spans several pull requests |
 
