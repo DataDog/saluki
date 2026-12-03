@@ -20,7 +20,6 @@ use crate::common::otlp::value::{otlp_value_as_string, otlp_value_to_string};
 // ============================================================================
 
 pub const KEY_DATADOG_CONTAINER_ID: &str = "datadog.container_id";
-pub const KEY_DATADOG_CONTAINER_TAGS: &str = "datadog.container_tags";
 pub const KEY_DATADOG_CONTAINER_CGROUP_INODE: &str = "datadog.container.cgroup_inode";
 pub const DEPLOYMENT_ENVIRONMENT_KEY: &str = "deployment.environment";
 

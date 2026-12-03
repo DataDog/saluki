@@ -32,9 +32,7 @@ use crate::common::otlp::attributes::HTTP_MAPPINGS;
 use crate::common::otlp::semantics::{DdSpanAccessor, OtelSpanAccessor};
 use crate::common::otlp::traces::sampling::sample_rate_from_tracestate;
 use crate::common::otlp::traces::translator::{convert_span_id, convert_trace_id, convert_trace_id_high};
-use crate::common::otlp::util::{
-    get_string_attribute, is_custom_container_tag_key, DEPLOYMENT_ENVIRONMENT_KEY, KEY_DATADOG_CONTAINER_TAGS,
-};
+use crate::common::otlp::util::{get_string_attribute, is_custom_container_tag_key, DEPLOYMENT_ENVIRONMENT_KEY};
 use crate::common::otlp::value::{
     otlp_scalar_as_string, otlp_value_as_string, otlp_value_to_json_value, otlp_value_to_string,
 };
@@ -2174,11 +2172,10 @@ fn get_dd_key_for_otlp_attribute(
     None
 }
 
-// The span fields and the container tags are handled elsewhere. Every other `datadog.*` attribute is an ordinary tag.
+// The span fields and the `datadog.container.tag.` custom container tags are handled elsewhere. Every other
+// `datadog.*` attribute, such as `datadog.container_tags` and `datadog.host.name`, is an ordinary tag.
 fn is_datadog_apm_convention_key(key: &str) -> bool {
-    matches!(key, "service.name" | "operation.name" | "resource.name" | "span.type")
-        || key == KEY_DATADOG_CONTAINER_TAGS
-        || is_custom_container_tag_key(key)
+    matches!(key, "service.name" | "operation.name" | "resource.name" | "span.type") || is_custom_container_tag_key(key)
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -2573,11 +2570,28 @@ mod tests {
             Some("svc")
         );
 
-        // Container tags are handled elsewhere, so they never become span tags.
-        for key in ["datadog.container.tag.team", "datadog.container_tags"] {
-            map_attribute_generic(&kv_str(key, "value"), &mut attrs, &interner, &mut string_builder);
-            assert!(!attrs.contains_key(key), "{key}");
-        }
+        // Custom container tags are handled elsewhere, so they never become span tags. `datadog.container_tags` is an
+        // ordinary attribute.
+        map_attribute_generic(
+            &kv_str("datadog.container.tag.team", "value"),
+            &mut attrs,
+            &interner,
+            &mut string_builder,
+        );
+        assert!(!attrs.contains_key("datadog.container.tag.team"));
+        map_attribute_generic(
+            &kv_str("datadog.container_tags", "team:core"),
+            &mut attrs,
+            &interner,
+            &mut string_builder,
+        );
+        assert_eq!(
+            attrs
+                .get("datadog.container_tags")
+                .and_then(AttributeValue::as_string)
+                .map(|v| v.as_ref()),
+            Some("team:core")
+        );
     }
 
     /// TestGetOTelVersion - Tests GetOTelVersion function
@@ -4760,20 +4774,23 @@ mod tests {
         }
     }
 
-    /// `datadog.host.name` stays an ordinary tag on the span, and the custom container tags never reach it.
+    /// `datadog.host.name` and `datadog.container_tags` stay ordinary tags on the span, and the custom container tags
+    /// never reach it.
     #[test]
-    fn otel_span_to_dd_span_keeps_datadog_host_name_tag_and_drops_container_tags() {
+    fn otel_span_to_dd_span_keeps_datadog_host_name_and_container_tags_and_drops_custom_container_tags() {
         let span = OtlpSpan {
             name: "span-name".to_string(),
             ..Default::default()
         };
         let resource = resource(vec![
             kv_str("datadog.host.name", "custom-host"),
+            kv_str("datadog.container_tags", "team:core"),
             kv_str("datadog.container.tag.team", "checkout"),
         ]);
 
         let dd_span = convert_v2(&span, &resource, None, &conversion());
         assert_eq!(meta_str(&dd_span, "datadog.host.name"), Some("custom-host"));
+        assert_eq!(meta_str(&dd_span, "datadog.container_tags"), Some("team:core"));
         assert_eq!(meta_str(&dd_span, "datadog.container.tag.team"), None);
     }
 

@@ -49,7 +49,6 @@ use crate::common::datadog::{
 };
 use crate::common::otlp::util::{
     attributes_to_source, extract_trace_container_tags, Source as OtlpSource, SourceKind as OtlpSourceKind,
-    KEY_DATADOG_CONTAINER_TAGS,
 };
 use crate::common::traces::normalize::{is_normalized_tag_value, normalize_tag_value_into_unchecked};
 use crate::common::traces::{TAG_PROCESS_TAGS, TAG_SDK_OTLP_EXPORT};
@@ -981,15 +980,9 @@ fn resolve_hostname<'a>(
 fn resolve_container_tags_from_attrs(
     attributes: &FastHashMap<MetaString, AttributeValue>, resolved_tags: &[MetaString], source: Option<&OtlpSource>,
 ) -> Option<MetaString> {
-    // An explicit, non-empty `datadog.container_tags` attribute is always emitted, with the tags the source resolved
-    // from the resource appended. Everything reaches the payload regardless of how missing Datadog fields are
-    // treated, matching the trace agent's receiver, which extracts container tags unconditionally.
+    // The container tags come from the tags the source resolved, or from the trace's own container-tag attributes. A
+    // `datadog.container_tags` attribute is an ordinary attribute, so it adds no container tags.
     let mut flattened = String::new();
-    if let Some(AttributeValue::String(tags)) = attributes.get(KEY_DATADOG_CONTAINER_TAGS) {
-        if !tags.is_empty() {
-            flattened.push_str(tags.as_ref());
-        }
-    }
 
     let is_fargate_source = source.is_some_and(|src| src.kind == OtlpSourceKind::AwsEcsFargate);
     if resolved_tags.is_empty() {
@@ -1560,10 +1553,10 @@ mod tests {
     }
 
     #[test]
-    fn resolve_container_tags_merges_explicit_and_extracted_tags() {
+    fn resolve_container_tags_ignores_the_datadog_container_tags_attribute() {
         let mut attributes = FastHashMap::default();
         attributes.insert(
-            MetaString::from(KEY_DATADOG_CONTAINER_TAGS),
+            MetaString::from("datadog.container_tags"),
             AttributeValue::String(MetaString::from("team:core")),
         );
         attributes.insert(
@@ -1571,17 +1564,31 @@ mod tests {
             AttributeValue::String(MetaString::from("payments")),
         );
 
-        // An explicit, non-empty `datadog.container_tags` attribute is emitted, and the tags resolved from the
-        // resource are appended rather than replacing it.
-        let merged = resolve_container_tags_from_attrs(&attributes, &[], None).expect("container tags should resolve");
-        assert_eq!(merged.as_ref(), "team:core,kube_namespace:payments");
+        // `datadog.container_tags` is an ordinary attribute, so only the extracted tags resolve.
+        let resolved =
+            resolve_container_tags_from_attrs(&attributes, &[], None).expect("container tags should resolve");
+        assert_eq!(resolved.as_ref(), "kube_namespace:payments");
 
-        // The explicit attribute alone still resolves.
+        // The attribute alone gives no container tags.
         attributes.remove(&MetaString::from("kube_namespace"));
-        assert_eq!(
-            resolve_container_tags_from_attrs(&attributes, &[], None).map(|tags| tags.to_string()),
-            Some("team:core".to_string())
-        );
+        assert_eq!(resolve_container_tags_from_attrs(&attributes, &[], None), None);
+    }
+
+    #[test]
+    fn resolve_container_tags_reads_the_custom_container_tag_prefix() {
+        let attributes = FastHashMap::from_iter([
+            (
+                MetaString::from("datadog.container.tag.team"),
+                AttributeValue::String(MetaString::from("core")),
+            ),
+            (
+                MetaString::from("datadog.container_tags"),
+                AttributeValue::String(MetaString::from("ignored:tag")),
+            ),
+        ]);
+
+        let tags = resolve_container_tags_from_attrs(&attributes, &[], None).expect("tags");
+        assert_eq!(tags.as_ref(), "team:core");
     }
 
     #[test]
@@ -1609,15 +1616,15 @@ mod tests {
             tags.split(',').collect::<BTreeSet<_>>()
         );
 
-        // An explicit `datadog.container_tags` attribute is emitted along with the resolved tags.
-        let explicit = FastHashMap::from_iter([(
-            MetaString::from(KEY_DATADOG_CONTAINER_TAGS),
+        // A `datadog.container_tags` attribute adds nothing to the resolved tags.
+        let with_attribute = FastHashMap::from_iter([(
+            MetaString::from("datadog.container_tags"),
             AttributeValue::String(MetaString::from("region:us")),
         )]);
-        let merged = resolve_container_tags_from_attrs(&explicit, &resolved, None).expect("tags");
+        let tags = resolve_container_tags_from_attrs(&with_attribute, &resolved, None).expect("tags");
         assert_eq!(
-            BTreeSet::from(["region:us", "image_tag:v1", "kube_namespace:payments"]),
-            merged.split(',').collect::<BTreeSet<_>>()
+            BTreeSet::from(["image_tag:v1", "kube_namespace:payments"]),
+            tags.split(',').collect::<BTreeSet<_>>()
         );
     }
 
@@ -1809,19 +1816,30 @@ mod tests {
     }
 
     #[test]
-    fn consumed_resource_keys_reach_the_payload_container_tags_with_explicit_tags() {
-        // An explicit `datadog.container_tags` on the resource emits that string, and the resolved container tags
-        // are appended instead of replacing it. Neither reaches span meta.
+    fn a_datadog_container_tags_resource_attribute_is_an_ordinary_span_tag() {
+        // `datadog.container_tags` on the resource adds no payload container tags: they come from `kube_namespace`
+        // alone. The attribute stays on the span as an ordinary tag, and `kube_namespace` doesn't reach span meta.
         let (payload_attrs, span_attrs) = encode_translated_trace(
             make_encoder(false),
             &[("datadog.container_tags", "team:core"), ("kube_namespace", "payments")],
         );
 
-        let container_tags = &payload_attrs[CONTAINER_TAGS_META_KEY];
-        assert_eq!(container_tags, "team:core,kube_namespace:payments");
+        assert_eq!(payload_attrs[CONTAINER_TAGS_META_KEY], "kube_namespace:payments");
+        assert!(span_attrs.iter().all(|attrs| !attrs.contains_key("kube_namespace")));
         assert!(span_attrs
             .iter()
-            .all(|attrs| !attrs.contains_key("kube_namespace") && !attrs.contains_key("datadog.container_tags")));
+            .any(|attrs| attrs.get("datadog.container_tags").map(String::as_str) == Some("team:core")));
+    }
+
+    #[test]
+    fn the_custom_container_tag_prefix_still_reaches_the_payload_container_tags() {
+        let (payload_attrs, span_attrs) =
+            encode_translated_trace(make_encoder(false), &[("datadog.container.tag.team", "core")]);
+
+        assert_eq!(payload_attrs[CONTAINER_TAGS_META_KEY], "team:core");
+        assert!(span_attrs
+            .iter()
+            .all(|attrs| !attrs.contains_key("datadog.container.tag.team")));
     }
 
     #[test]
