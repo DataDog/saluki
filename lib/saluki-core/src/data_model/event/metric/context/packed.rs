@@ -77,7 +77,7 @@ use std::{
     },
 };
 
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
 use metrics::Gauge;
 use saluki_common::hash::FastBuildHasher;
 use smallvec::SmallVec;
@@ -163,11 +163,15 @@ impl StrictLease {
                 .cloned()
                 .unwrap_or_else(|| MetaString::from(value))
         };
+        let mut existing_tags = HashMap::with_capacity_and_hasher(self.tags.len(), FastBuildHasher::default());
+        for tag in &self.tags {
+            existing_tags.entry(tag.as_str()).or_insert(tag);
+        }
         let tags = tags
             .map(|value| {
-                (&self.tags)
-                    .into_iter()
-                    .find(|tag| tag.as_str() == value)
+                existing_tags
+                    .get(value)
+                    .copied()
                     .cloned()
                     .unwrap_or_else(|| Tag::from(value))
             })
