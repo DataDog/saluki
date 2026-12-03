@@ -177,6 +177,12 @@ check-docs:
   script:
     - make check-docs
 
+test-devcontainer-updates:
+  extends: .linux-arm64-test-job
+  stage: test
+  script:
+    - make test-devcontainer-updates
+
 # Every pipeline validates `.datadog-agent-version.json`. Branch rules need the pull request's destination, so the
 # Agent version GitHub workflow checks those.
 check-agent-version:

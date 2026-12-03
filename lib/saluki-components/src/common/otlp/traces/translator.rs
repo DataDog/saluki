@@ -20,8 +20,8 @@ use crate::common::otlp::infra_attributes::ContainerTagPromotion;
 use crate::common::otlp::origin::OtlpOriginTagResolver;
 use crate::common::otlp::source::resolve_source_from_attributes;
 use crate::common::otlp::traces::transform::{
-    bytes_to_hex_lowercase, get_otel_container_id, get_otel_env, get_otel_version, normalize_peer_service_tags,
-    otel_span_to_dd_span, otel_span_to_dd_span_v1, SpanConversion, SpanNaming,
+    bytes_to_hex_lowercase, get_otel_container_id, get_otel_env, get_otel_version, normalize_http_status_code_tag,
+    normalize_peer_service_tags, otel_span_to_dd_span, otel_span_to_dd_span_v1, SpanConversion, SpanNaming,
 };
 use crate::common::otlp::util::{
     get_string_attribute, is_datadog_container_tag_attribute, resolve_otlp_trace_container_tags,
@@ -484,6 +484,7 @@ impl OtlpTracesTranslator {
                 }
 
                 normalize_peer_service_tags(&mut dd_span, registry, interner, string_builder, metrics);
+                normalize_http_status_code_tag(&mut dd_span, metrics);
                 entry.spans.push(dd_span);
             }
         }
@@ -823,6 +824,37 @@ mod tests {
             ..translator_config()
         });
         assert_eq!(remapped.name(), "renamed");
+    }
+
+    #[test]
+    fn translate_spans_deletes_an_invalid_http_status_code_tag_on_both_receive_paths() {
+        for disable_receive_resource_spans_v2 in [false, true] {
+            let mut translator = OtlpTracesTranslator::new(
+                OtlpTracesSettings {
+                    disable_receive_resource_spans_v2,
+                    ..translator_config()
+                },
+                MAX_RESOURCE_LEN,
+                SemanticRegistryProvider::default(),
+                OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
+            );
+            let spans = vec![
+                span([1; 16], [1; 8], vec![string_kv("http.status_code", "abc")]),
+                span([2; 16], [2; 8], vec![string_kv("http.status_code", "99x")]),
+            ];
+            let traces: Vec<Trace> = translator
+                .translate_spans(build_resource_spans(vec![], spans), &Metrics::for_tests())
+                .filter_map(Event::try_into_trace)
+                .collect();
+
+            assert_eq!(traces.len(), 2);
+            for trace in &traces {
+                assert!(
+                    !trace.spans()[0].attributes.contains_key("http.status_code"),
+                    "receive v2 disabled: {disable_receive_resource_spans_v2}"
+                );
+            }
+        }
     }
 
     #[test]

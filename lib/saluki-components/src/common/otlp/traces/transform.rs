@@ -44,9 +44,9 @@ use crate::common::otlp::value::{
 use crate::common::otlp::Metrics;
 use crate::common::traces::normalize::{
     is_normalized_tag_value, is_structured_meta_key, needs_name_normalization, normalize_name,
-    normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_append_unchecked,
-    normalize_tag_value_into_unchecked, truncate_utf8, truncate_with_ellipses, validate_and_fix_duration,
-    validate_and_fix_start_time, PeerServiceChange, MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
+    normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_into_unchecked,
+    truncate_utf8, truncate_with_ellipses, validate_and_fix_duration, validate_and_fix_start_time, PeerServiceChange,
+    MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
 };
 
 const EVENT_EXTRACTION_METRIC_KEY: &str = "_dd1.sr.eausr";
@@ -74,6 +74,7 @@ const HTTP_REQUEST_METHOD_KEY: &str = "http.request.method";
 const HTTP_METHOD_KEY: &str = "http.method";
 const HTTP_REQUEST_METHOD_KEYS: &[&str] = &[HTTP_REQUEST_METHOD_KEY, HTTP_METHOD_KEY];
 const HTTP_ROUTE_KEY: &str = "http.route";
+const URL_TEMPLATE_KEY: &str = "url.template";
 const GRPC_PATH_KEY: &str = "grpc.path";
 const SPAN_TYPE_KEY: &str = "span.type";
 const MESSAGING_SYSTEM_KEY: &str = "messaging.system";
@@ -83,6 +84,9 @@ const RPC_SYSTEM_KEY: &str = "rpc.system";
 const RPC_SERVICE_KEY: &str = "rpc.service";
 const RPC_METHOD_KEY: &str = "rpc.method";
 const DB_SYSTEM_KEY: &str = "db.system";
+const DB_SYSTEM_NAME_KEY: &str = "db.system.name";
+// The registry resolves the database system in this order.
+const DB_SYSTEM_KEYS: &[&str] = &[DB_SYSTEM_NAME_KEY, DB_SYSTEM_KEY];
 const DB_STATEMENT_KEY: &str = "db.statement";
 const DB_QUERY_TEXT_KEY: &str = "db.query.text";
 const DB_NAMESPACE_KEY: &str = "db.namespace";
@@ -93,8 +97,12 @@ const FAAS_INVOKED_NAME_KEY: &str = "faas.invoked_name";
 const FAAS_TRIGGER_KEY: &str = "faas.trigger";
 const NETWORK_PROTOCOL_NAME_KEY: &str = "network.protocol.name";
 const HTTP_STATUS_CODE_KEY: &str = "http.status_code";
+const MIN_HTTP_STATUS_CODE: u64 = 100;
+// Exclusive upper bound.
+const MAX_HTTP_STATUS_CODE: u64 = 600;
 const HTTP_RESPONSE_STATUS_CODE_KEY: &str = "http.response.status_code";
 const SPAN_KIND_META_KEY: &str = "span.kind";
+const UNNAMED_OPERATION_NAME: &str = "unnamed_operation";
 const GRPC_STATUS_CODE_META_KEY: &str = "rpc.grpc.status_code";
 const W3C_TRACESTATE_META_KEY: &str = "w3c.tracestate";
 const SAMPLE_RATE_KEY: &str = "_sample_rate";
@@ -106,9 +114,6 @@ const OTEL_STATUS_CODE_META_KEY: &str = "otel.status_code";
 const OTEL_STATUS_DESCRIPTION_META_KEY: &str = "otel.status_description";
 const INTERNAL_DD_HOSTNAME_KEY: &str = "_dd.hostname";
 const DATADOG_HOSTNAME_ATTR: &str = "datadog.host.name";
-const EXCEPTION_MESSAGE_KEY: &str = "exception.message";
-const EXCEPTION_TYPE_KEY: &str = "exception.type";
-const EXCEPTION_STACKTRACE_KEY: &str = "exception.stacktrace";
 
 const DD_NAMESPACED_TO_APM_CONVENTIONS: &[(&str, &str)] = &[
     (KEY_DATADOG_ENVIRONMENT, "env"),
@@ -253,6 +258,28 @@ fn normalize_peer_service_tag(
         MetaString::from_static(concept.as_str()),
         AttributeValue::String(normalized),
     );
+}
+
+/// Deletes the `http.status_code` string tag of a converted span when it is not a valid HTTP status code.
+///
+/// A valid status code is an unsigned integer from 100 to 599. A numeric `http.status_code` is left as it is.
+pub fn normalize_http_status_code_tag(span: &mut DdSpan, metrics: &Metrics) {
+    let is_invalid = span
+        .attributes
+        .get(HTTP_STATUS_CODE_KEY)
+        .and_then(AttributeValue::as_string)
+        .is_some_and(|code| !is_valid_http_status_code(code));
+    if is_invalid {
+        span.attributes.remove(HTTP_STATUS_CODE_KEY);
+        metrics.spans_malformed_http_status_code_invalid().increment(1);
+    }
+}
+
+fn is_valid_http_status_code(code: &str) -> bool {
+    code.bytes().all(|byte| byte.is_ascii_digit())
+        && code
+            .parse::<u64>()
+            .is_ok_and(|code| (MIN_HTTP_STATUS_CODE..MAX_HTTP_STATUS_CODE).contains(&code))
 }
 
 /// Decimal text of the 17 valid gRPC status codes, indexed by code.
@@ -408,7 +435,7 @@ pub fn otel_span_to_dd_span(
 
     if !ignore_missing_fields {
         if !attrs.contains_key("error.msg") || !attrs.contains_key("error.type") || !attrs.contains_key("error.stack") {
-            let error = status_to_error(status, &otel_span.events, &mut attrs);
+            let error = status_to_error(status, &mut attrs);
             if error != 0 {
                 dd_span = dd_span.with_error(error);
             }
@@ -690,8 +717,7 @@ impl<'a> SpanV1<'a> {
         if let Some(status) = status.filter(|status| !status.message.is_empty()) {
             self.insert_tag(OTEL_STATUS_DESCRIPTION_META_KEY, status.message.as_str().into());
         }
-        // This path takes no error fields from exception events.
-        self.error = status_to_error(status, &[], &mut self.attrs);
+        self.error = status_to_error(status, &mut self.attrs);
     }
 
     /// Fills the operation name, service, resource, and span type that no attribute set.
@@ -1251,11 +1277,11 @@ fn get_otel_operation_name_v2(
 
     // database
     if is_client {
-        if let Some(db_system) = use_both_maps(
+        if let Some(db_system) = use_both_maps_key_list(
             span_attributes,
             resource_attributes,
             true,
-            DB_SYSTEM_KEY,
+            DB_SYSTEM_KEYS,
             interner,
             string_builder,
         ) {
@@ -1419,6 +1445,11 @@ fn get_otel_operation_name_v2(
         return MetaString::from_static("client.request");
     }
 
+    // A span kind that OTLP does not define has no name to fall back to.
+    if SpanKind::try_from(otel_span.kind).is_err() {
+        return MetaString::from_static(UNNAMED_OPERATION_NAME);
+    }
+
     let fallback_kind = if span_kind == SpanKind::Unspecified {
         SpanKind::Internal
     } else {
@@ -1458,17 +1489,10 @@ fn get_otel_resource_v2(
         interner,
         string_builder,
     ) {
-        let route = if span_kind == SpanKind::Server {
-            use_both_maps(
-                span_attributes,
-                resource_attributes,
-                false,
-                HTTP_ROUTE_KEY,
-                interner,
-                string_builder,
-            )
-        } else {
-            None
+        let route = match span_kind {
+            SpanKind::Server => get_both_string_attribute(span_attributes, resource_attributes, HTTP_ROUTE_KEY),
+            SpanKind::Client => get_url_template(span_attributes, resource_attributes),
+            _ => None,
         };
 
         string_builder.clear();
@@ -1479,7 +1503,7 @@ fn get_otel_resource_v2(
         }
         if let Some(route) = route {
             let _ = string_builder.push(' ');
-            let _ = string_builder.push_str(route.as_ref());
+            let _ = string_builder.push_str(route);
         }
         return string_builder.to_meta_string();
     }
@@ -1538,30 +1562,22 @@ fn get_otel_resource_v2(
         return string_builder.to_meta_string();
     }
 
-    // Enrich GraphQL query resource names.
+    // Enrich GraphQL query resource names. The operation type and name keep their case.
     // See https://github.com/open-telemetry/semantic-conventions/blob/v1.29.0/docs/graphql/graphql-spans.md
     if let Some(op_type) = get_both_string_attribute(span_attributes, resource_attributes, GRAPHQL_OPERATION_TYPE_KEY) {
         string_builder.clear();
-        if is_normalized_tag_value(op_type) {
-            let _ = string_builder.push_str(op_type);
-        } else {
-            normalize_tag_value_append_unchecked(op_type, string_builder);
-        }
+        let _ = string_builder.push_str(op_type);
 
         if let Some(op_name) =
             get_both_string_attribute(span_attributes, resource_attributes, GRAPHQL_OPERATION_NAME_KEY)
         {
             let _ = string_builder.push(' ');
-            if is_normalized_tag_value(op_name) {
-                let _ = string_builder.push_str(op_name);
-            } else {
-                normalize_tag_value_append_unchecked(op_name, string_builder);
-            }
+            let _ = string_builder.push_str(op_name);
         }
         return string_builder.to_meta_string();
     }
 
-    if get_both_string_attribute(span_attributes, resource_attributes, DB_SYSTEM_KEY).is_some() {
+    if has_db_system(span_attributes, resource_attributes) {
         if let Some(statement) = get_both_string_attribute(span_attributes, resource_attributes, DB_STATEMENT_KEY) {
             return MetaString::from(statement);
         }
@@ -1574,6 +1590,19 @@ fn get_otel_resource_v2(
         return MetaString::from(otel_span.name.as_str());
     }
     MetaString::empty()
+}
+
+/// Returns whether the span or its resource names a database system, with `db.system.name` or `db.system`.
+fn has_db_system(span_attributes: &[KeyValue], resource_attributes: &[KeyValue]) -> bool {
+    DB_SYSTEM_KEYS
+        .iter()
+        .any(|key| get_both_string_attribute(span_attributes, resource_attributes, key).is_some())
+}
+
+/// Returns the `url.template` of a span. The span attributes win over the resource attributes, and an empty value is
+/// skipped.
+fn get_url_template<'a>(span_attributes: &'a [KeyValue], resource_attributes: &'a [KeyValue]) -> Option<&'a str> {
+    get_both_string_attribute(span_attributes, resource_attributes, URL_TEMPLATE_KEY)
 }
 
 /// Returns the operation name of V1 naming: `operation.name`, or else the span name or `<library>.<kind>`.
@@ -1682,11 +1711,11 @@ fn get_otel_span_type(
     let span_type = match span_kind {
         SpanKind::Server => "web",
         SpanKind::Client => {
-            if let Some(db_system) = use_both_maps(
+            if let Some(db_system) = use_both_maps_key_list(
                 span_attributes,
                 resource_attributes,
                 true,
-                DB_SYSTEM_KEY,
+                DB_SYSTEM_KEYS,
                 interner,
                 string_builder,
             ) {
@@ -1714,6 +1743,9 @@ fn map_db_system_to_span_type(db_system: &str) -> &'static str {
     }
 }
 
+/// The SQL database systems, by their `db.system` and `db.system.name` values.
+///
+/// The last group holds the `db.system.name` values that differ from their `db.system` equivalents.
 const SQL_DB_SYSTEMS: &[&str] = &[
     "other_sql",
     "mssql",
@@ -1750,6 +1782,19 @@ const SQL_DB_SYSTEMS: &[&str] = &[
     "pervasive",
     "pointbase",
     "clickhouse",
+    "microsoft.sql_server",
+    "oracle.db",
+    "ibm.db2",
+    "aws.redshift",
+    "sap.maxdb",
+    "actian.ingres",
+    "intersystems.cache",
+    "firebirdsql",
+    "ibm.informix",
+    "h2database",
+    "sap.hana",
+    "softwareag.adabas",
+    "ibm.netezza",
 ];
 
 fn map_attribute_generic(
@@ -2117,48 +2162,18 @@ fn status_code_to_string(code: StatusCode) -> &'static str {
     }
 }
 
-// Status2Error checks the given status and events and applies any potential error and messages
-// to the given span attributes.
-fn status_to_error(
-    status: Option<&OtlpStatus>, events: &[OtlpSpanEvent], attrs: &mut FastHashMap<MetaString, AttributeValue>,
-) -> i32 {
+/// Applies an error status to the span attributes and returns the span's error flag.
+///
+/// The error message is the status message. Without one, it is the HTTP status code followed by its standard reason
+/// phrase. The deprecated `http.status_text` attribute does not contribute. Span events do not contribute either: an
+/// `exception` event stays a span event and sets no error tag.
+fn status_to_error(status: Option<&OtlpStatus>, attrs: &mut FastHashMap<MetaString, AttributeValue>) -> i32 {
     let Some(status) = status else {
         return 0;
     };
     let status_code = StatusCode::try_from(status.code).unwrap_or(StatusCode::Unset);
     if status_code != StatusCode::Error {
         return 0;
-    }
-    for event in events {
-        if !event.name.eq_ignore_ascii_case("exception") {
-            continue;
-        }
-        for attribute in &event.attributes {
-            let Some(value) = attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) else {
-                continue;
-            };
-            if let Some(serialized) = otlp_value_to_string(value) {
-                let meta_value: MetaString = serialized.clone().into();
-                match attribute.key.as_str() {
-                    EXCEPTION_MESSAGE_KEY => {
-                        attrs.insert(MetaString::from_static("error.msg"), AttributeValue::String(meta_value));
-                    }
-                    EXCEPTION_TYPE_KEY => {
-                        attrs.insert(
-                            MetaString::from_static("error.type"),
-                            AttributeValue::String(serialized.into()),
-                        );
-                    }
-                    EXCEPTION_STACKTRACE_KEY => {
-                        attrs.insert(
-                            MetaString::from_static("error.stack"),
-                            AttributeValue::String(serialized.into()),
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        }
     }
     if !attrs.contains_key("error.msg") {
         if !status.message.is_empty() {
@@ -2170,10 +2185,7 @@ fn status_to_error(
             get_first_from_attrs(attrs, &[HTTP_RESPONSE_STATUS_CODE_KEY, HTTP_STATUS_CODE_KEY])
         {
             let mut message = http_code.as_ref().to_string();
-            if let Some(http_text) = attrs.get("http.status_text").and_then(AttributeValue::as_string) {
-                message.push(' ');
-                message.push_str(http_text.as_ref());
-            } else if let Ok(status_code) = http_code.as_ref().parse::<u16>() {
+            if let Ok(status_code) = http_code.as_ref().parse::<u16>() {
                 if let Ok(status) = http::StatusCode::from_u16(status_code) {
                     if let Some(reason) = status.canonical_reason() {
                         message.push(' ');
@@ -3480,6 +3492,138 @@ mod tests {
         assert_eq!(recorder.counter(("component_spans_malformed_total", tags)), Some(1));
     }
 
+    fn http_status_code_span(code: &str) -> DdSpan {
+        let mut span = peer_service_span(&[(HTTP_STATUS_CODE_KEY, code)]);
+        span.attributes.insert(
+            MetaString::from_static("other"),
+            AttributeValue::String(MetaString::from("kept")),
+        );
+        span
+    }
+
+    #[test]
+    fn invalid_http_status_code_tag_is_deleted_and_counted() {
+        use metrics::set_default_local_recorder;
+        use saluki_core::components::ComponentContext;
+        use saluki_metrics::test::TestRecorder;
+
+        use crate::common::otlp::build_metrics;
+
+        let recorder = TestRecorder::default();
+        let _local = set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+
+        let invalid = [
+            "abc",
+            "99",
+            "600",
+            "",
+            "+200",
+            "-1",
+            "1e2",
+            " 200",
+            "99999999999999999999",
+        ];
+        for code in invalid {
+            let mut span = http_status_code_span(code);
+            normalize_http_status_code_tag(&mut span, &metrics);
+            assert!(
+                !span.attributes.contains_key(HTTP_STATUS_CODE_KEY),
+                "{code:?} should be deleted"
+            );
+            assert_eq!(meta_str(&span, "other"), Some("kept"));
+        }
+
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("tag", "http.status_code"),
+            ("reason", "invalid"),
+        ];
+        assert_eq!(
+            recorder.counter(("component_spans_malformed_total", tags)),
+            Some(invalid.len() as u64)
+        );
+    }
+
+    #[test]
+    fn valid_http_status_code_tag_is_kept_and_not_counted() {
+        use metrics::set_default_local_recorder;
+        use saluki_core::components::ComponentContext;
+        use saluki_metrics::test::TestRecorder;
+
+        use crate::common::otlp::build_metrics;
+
+        let recorder = TestRecorder::default();
+        let _local = set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+
+        for code in ["100", "404", "599"] {
+            let mut span = http_status_code_span(code);
+            normalize_http_status_code_tag(&mut span, &metrics);
+            assert_eq!(meta_str(&span, HTTP_STATUS_CODE_KEY), Some(code));
+        }
+
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("tag", "http.status_code"),
+            ("reason", "invalid"),
+        ];
+        assert_eq!(recorder.counter(("component_spans_malformed_total", tags)), Some(0));
+    }
+
+    #[test]
+    fn invalid_http_response_status_code_string_is_deleted_and_counted() {
+        use metrics::set_default_local_recorder;
+        use saluki_core::components::ComponentContext;
+        use saluki_metrics::test::TestRecorder;
+
+        use crate::common::otlp::build_metrics;
+
+        let recorder = TestRecorder::default();
+        let _local = set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+
+        let mut span = build_dd_span(
+            SpanKind::Server,
+            vec![kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "abc")],
+            None,
+            vec![],
+        );
+        // The conversion maps `http.response.status_code` to `http.status_code` before the validation runs.
+        assert_eq!(meta_str(&span, HTTP_STATUS_CODE_KEY), Some("abc"));
+
+        normalize_http_status_code_tag(&mut span, &metrics);
+
+        assert!(!span.attributes.contains_key(HTTP_STATUS_CODE_KEY));
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("tag", "http.status_code"),
+            ("reason", "invalid"),
+        ];
+        assert_eq!(recorder.counter(("component_spans_malformed_total", tags)), Some(1));
+    }
+
+    #[test]
+    fn numeric_http_status_code_is_left_alone() {
+        let mut span = peer_service_span(&[]);
+        span.attributes.insert(
+            MetaString::from_static(HTTP_STATUS_CODE_KEY),
+            AttributeValue::Float(99.0),
+        );
+
+        normalize_http_status_code_tag(&mut span, &Metrics::for_tests());
+
+        assert_eq!(
+            span.attributes
+                .get(HTTP_STATUS_CODE_KEY)
+                .and_then(AttributeValue::as_num),
+            Some(99.0)
+        );
+    }
+
     #[test]
     fn absent_peer_service_tags_are_left_unset() {
         let mut span = peer_service_span(&[("http.url", "/pay")]);
@@ -3532,9 +3676,13 @@ mod tests {
     }
 
     fn operation_name_for(kind: SpanKind, span_attrs: &[KeyValue]) -> String {
+        operation_name_for_raw_kind(kind as i32, span_attrs)
+    }
+
+    fn operation_name_for_raw_kind(kind: i32, span_attrs: &[KeyValue]) -> String {
         let (interner, mut sb) = extraction_env();
         let span = OtlpSpan {
-            kind: kind as i32,
+            kind,
             ..Default::default()
         };
         get_otel_operation_name_v2(&span, span_attrs, &[], &interner, &mut sb)
@@ -3613,6 +3761,24 @@ mod tests {
                 kind: SpanKind::Client,
                 attrs: vec![kv_str("db.system", "postgresql")],
                 expected: "postgresql.query",
+            },
+            Case {
+                name: "database client with db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "postgresql")],
+                expected: "postgresql.query",
+            },
+            Case {
+                name: "database client prefers db.system.name over db.system",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "postgresql"), kv_str("db.system", "mysql")],
+                expected: "postgresql.query",
+            },
+            Case {
+                name: "database server is not named after its database",
+                kind: SpanKind::Server,
+                attrs: vec![kv_str("db.system.name", "postgresql")],
+                expected: "server.request",
             },
             Case {
                 name: "messaging producer",
@@ -3706,6 +3872,28 @@ mod tests {
     }
 
     #[test]
+    fn get_otel_operation_name_v2_names_an_unknown_span_kind_unnamed_operation() {
+        // A kind that OTLP does not define gets no kind-based name.
+        assert_eq!(operation_name_for_raw_kind(99, &[]), "unnamed_operation");
+        assert_eq!(operation_name_for_raw_kind(-1, &[]), "unnamed_operation");
+
+        // The kinds that OTLP defines keep their names.
+        assert_eq!(
+            operation_name_for_raw_kind(SpanKind::Unspecified as i32, &[]),
+            "Internal"
+        );
+        assert_eq!(operation_name_for_raw_kind(SpanKind::Internal as i32, &[]), "Internal");
+        assert_eq!(operation_name_for_raw_kind(SpanKind::Producer as i32, &[]), "Producer");
+        assert_eq!(operation_name_for_raw_kind(SpanKind::Consumer as i32, &[]), "Consumer");
+
+        // An attribute-based name still wins over the unknown kind.
+        assert_eq!(
+            operation_name_for_raw_kind(99, &[kv_str("operation.name", "custom.op")]),
+            "custom.op"
+        );
+    }
+
+    #[test]
     fn get_otel_resource_v2_covers_semantic_convention_branches() {
         struct Case {
             name: &'static str,
@@ -3736,6 +3924,51 @@ mod tests {
                 span_name: "span-name",
                 attrs: vec![kv_str("http.request.method", "POST")],
                 expected: "POST",
+            },
+            Case {
+                name: "http client with url template",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("http.request.method", "POST"),
+                    kv_str("url.template", "/conv/{id}/client"),
+                ],
+                expected: "POST /conv/{id}/client",
+            },
+            Case {
+                name: "http client with an empty url template",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![kv_str("http.request.method", "POST"), kv_str("url.template", "")],
+                expected: "POST",
+            },
+            Case {
+                name: "http client ignores the route",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![kv_str("http.request.method", "GET"), kv_str("http.route", "/users/:id")],
+                expected: "GET",
+            },
+            Case {
+                name: "http server ignores the url template",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("http.request.method", "GET"),
+                    kv_str("url.template", "/conv/{id}/client"),
+                ],
+                expected: "GET",
+            },
+            Case {
+                name: "http server prefers the route over the url template",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("http.request.method", "GET"),
+                    kv_str("http.route", "/users/:id"),
+                    kv_str("url.template", "/conv/{id}/client"),
+                ],
+                expected: "GET /users/:id",
             },
             Case {
                 name: "http _OTHER method",
@@ -3769,6 +4002,71 @@ mod tests {
                 expected: "SELECT 1",
             },
             Case {
+                name: "graphql keeps the case of the operation type and name",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("graphql.operation.type", "query"),
+                    kv_str("graphql.operation.name", "GetConv"),
+                ],
+                expected: "query GetConv",
+            },
+            Case {
+                name: "graphql keeps a lowercase operation name",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("graphql.operation.type", "query"),
+                    kv_str("graphql.operation.name", "getconv"),
+                ],
+                expected: "query getconv",
+            },
+            Case {
+                name: "graphql keeps an uppercase operation type without a name",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![kv_str("graphql.operation.type", "Query")],
+                expected: "Query",
+            },
+            Case {
+                name: "database query text with db.system.name",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("db.system.name", "postgresql"),
+                    kv_str("db.query.text", "SELECT id FROM conv_modern"),
+                ],
+                expected: "SELECT id FROM conv_modern",
+            },
+            Case {
+                name: "database query text with db.system",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("db.system", "postgresql"),
+                    kv_str("db.query.text", "SELECT id FROM conv_legacy"),
+                ],
+                expected: "SELECT id FROM conv_legacy",
+            },
+            Case {
+                name: "database statement wins over query text with db.system.name",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("db.system.name", "postgresql"),
+                    kv_str("db.statement", "SELECT 1"),
+                    kv_str("db.query.text", "SELECT 2"),
+                ],
+                expected: "SELECT 1",
+            },
+            Case {
+                name: "database query text without a database system is ignored",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![kv_str("db.query.text", "SELECT 1")],
+                expected: "span-name",
+            },
+            Case {
                 name: "falls back to span name",
                 kind: SpanKind::Internal,
                 span_name: "my-span",
@@ -3785,6 +4083,20 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    #[test]
+    fn get_url_template_reads_the_span_then_the_resource() {
+        let span = [kv_str("url.template", "/span/{id}")];
+        let resource = [kv_str("url.template", "/resource/{id}")];
+
+        assert_eq!(get_url_template(&span, &resource), Some("/span/{id}"));
+        assert_eq!(get_url_template(&[], &resource), Some("/resource/{id}"));
+        assert_eq!(get_url_template(&[], &[]), None);
+        assert_eq!(
+            get_url_template(&[kv_str("url.template", "")], &resource),
+            Some("/resource/{id}")
+        );
     }
 
     #[test]
@@ -3828,6 +4140,51 @@ mod tests {
                 expected: "sql",
             },
             Case {
+                name: "client sql-family db with db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "postgresql")],
+                expected: "sql",
+            },
+            Case {
+                name: "client mssql with db.system and the modern db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![
+                    kv_str("db.system", "mssql"),
+                    kv_str("db.system.name", "microsoft.sql_server"),
+                ],
+                expected: "sql",
+            },
+            Case {
+                name: "client db2 with db.system and the modern db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system", "db2"), kv_str("db.system.name", "ibm.db2")],
+                expected: "sql",
+            },
+            Case {
+                name: "client with a modern-only sql db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "oracle.db")],
+                expected: "sql",
+            },
+            Case {
+                name: "client with a modern non-sql db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "azure.cosmosdb")],
+                expected: "db",
+            },
+            Case {
+                name: "client redis with db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "redis")],
+                expected: "redis",
+            },
+            Case {
+                name: "client prefers db.system.name over db.system",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "redis"), kv_str("db.system", "postgresql")],
+                expected: "redis",
+            },
+            Case {
                 name: "client unknown db defaults to db",
                 kind: SpanKind::Client,
                 attrs: vec![kv_str("db.system", "some-unknown-store")],
@@ -3851,15 +4208,13 @@ mod tests {
         }
     }
 
-    fn error_from_status(
-        code: StatusCode, message: &str, events: &[OtlpSpanEvent],
-    ) -> (i32, FastHashMap<MetaString, AttributeValue>) {
+    fn error_from_status(code: StatusCode, message: &str) -> (i32, FastHashMap<MetaString, AttributeValue>) {
         let status = OtlpStatus {
             code: code as i32,
             message: message.to_string(),
         };
         let mut attrs = FastHashMap::default();
-        let error = status_to_error(Some(&status), events, &mut attrs);
+        let error = status_to_error(Some(&status), &mut attrs);
         (error, attrs)
     }
 
@@ -3869,13 +4224,13 @@ mod tests {
 
     #[test]
     fn status_to_error_ignores_non_error_status() {
-        let (error, attrs) = error_from_status(StatusCode::Unset, "", &[]);
+        let (error, attrs) = error_from_status(StatusCode::Unset, "");
         assert_eq!(error, 0);
         assert!(attrs.is_empty());
     }
 
     #[test]
-    fn status_to_error_extracts_exception_event_fields() {
+    fn exception_event_sets_no_error_tags_and_stays_a_span_event() {
         let exception = OtlpSpanEvent {
             name: "exception".to_string(),
             attributes: vec![
@@ -3886,24 +4241,40 @@ mod tests {
             ..Default::default()
         };
 
-        let (error, attrs) = error_from_status(StatusCode::Error, "", std::slice::from_ref(&exception));
-        assert_eq!(error, 1);
-        assert_eq!(error_attr(&attrs, "error.msg"), Some("boom"));
-        assert_eq!(error_attr(&attrs, "error.type"), Some("RuntimeError"));
-        assert_eq!(error_attr(&attrs, "error.stack"), Some("at main()"));
+        let dd_span = build_dd_span(
+            SpanKind::Internal,
+            vec![],
+            Some(OtlpStatus {
+                code: StatusCode::Error as i32,
+                message: String::new(),
+            }),
+            vec![exception],
+        );
+
+        assert_eq!(dd_span.error(), 1);
+        assert_eq!(meta_str(&dd_span, "error.msg"), None);
+        assert_eq!(meta_str(&dd_span, "error.type"), None);
+        assert_eq!(meta_str(&dd_span, "error.stack"), None);
+        assert_eq!(meta_str(&dd_span, "_dd.span_events.has_exception"), Some("true"));
+        // The event stays a span event, unless the legacy mode moves it into the `events` tag.
+        if LEGACY_TAG_LINKS_AND_EVENTS {
+            assert!(dd_span.span_events().is_empty());
+        } else {
+            assert!(!dd_span.span_events().is_empty());
+        }
     }
 
     #[test]
     fn status_to_error_falls_back_to_status_message() {
-        // No exception event, so the status message becomes error.msg.
-        let (error, attrs) = error_from_status(StatusCode::Error, "db failed", &[]);
+        // The status message becomes error.msg.
+        let (error, attrs) = error_from_status(StatusCode::Error, "db failed");
         assert_eq!(error, 1);
         assert_eq!(error_attr(&attrs, "error.msg"), Some("db failed"));
     }
 
     #[test]
     fn status_to_error_sets_error_without_message_when_none_available() {
-        let (error, attrs) = error_from_status(StatusCode::Error, "", &[]);
+        let (error, attrs) = error_from_status(StatusCode::Error, "");
         assert_eq!(error, 1);
         assert_eq!(error_attr(&attrs, "error.msg"), None);
     }
@@ -3955,19 +4326,14 @@ mod tests {
 
     #[test]
     fn otel_span_to_dd_span_assembles_db_client_error_span() {
-        let exception = OtlpSpanEvent {
-            name: "exception".to_string(),
-            attributes: vec![kv_str("exception.message", "deadlock")],
-            ..Default::default()
-        };
         let dd_span = build_dd_span(
             SpanKind::Client,
             vec![kv_str("db.system", "postgresql"), kv_str("db.statement", "SELECT 1")],
             Some(OtlpStatus {
                 code: StatusCode::Error as i32,
-                message: String::new(),
+                message: "deadlock".to_string(),
             }),
-            vec![exception],
+            vec![],
         );
 
         // No service attribute => documented default service name.
@@ -4824,34 +5190,39 @@ mod tests {
         );
     }
 
-    /// The error-message fallback in `status_to_error` still derives `error.msg` from the HTTP
-    /// status code now that it is stored numerically (regression guard for lading-style string
-    /// status codes on error spans).
-    #[test]
-    fn status_to_error_builds_error_msg_from_numeric_http_status_code() {
+    fn error_message_for_http_status(status_attrs: Vec<KeyValue>) -> Option<String> {
         let dd_span = build_dd_span(
             SpanKind::Server,
-            vec![
-                kv_str(SERVICE_NAME, "checkout"),
-                kv_str("http.request.method", "GET"),
-                kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "500"),
-            ],
+            status_attrs,
             Some(OtlpStatus {
                 code: StatusCode::Error as i32,
                 message: String::new(),
             }),
             vec![],
         );
+        meta_str(&dd_span, "error.msg").map(str::to_string)
+    }
 
-        assert_eq!(dd_span.error(), 1);
-        assert_eq!(
-            dd_span
-                .attributes
-                .get("error.msg")
-                .and_then(AttributeValue::as_string)
-                .map(|s| s.as_ref()),
-            Some("500 Internal Server Error")
-        );
+    #[test]
+    fn error_message_uses_the_standard_reason_phrase_and_ignores_http_status_text() {
+        for code in [
+            kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 503),
+            kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "503"),
+        ] {
+            let message = error_message_for_http_status(vec![code, kv_str("http.status_text", "Custom Text")]);
+            assert_eq!(message.as_deref(), Some("503 Service Unavailable"));
+        }
+    }
+
+    #[test]
+    fn error_message_derives_from_an_integer_or_a_string_status_code() {
+        for attribute in [
+            kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 503),
+            kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "503"),
+        ] {
+            let message = error_message_for_http_status(vec![attribute]);
+            assert_eq!(message.as_deref(), Some("503 Service Unavailable"));
+        }
     }
 
     /// An end time before the start time must yield a zero duration, not a wrapped `u64` near
