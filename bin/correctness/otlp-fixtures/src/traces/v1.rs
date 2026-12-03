@@ -10,7 +10,7 @@
 //!   With the remapping alone, the other receive path keeps the `otel.scope.*` tags and remaps that name.
 //!
 //! Every resource has a deployment environment. Without one, the older receive path of the Agent takes the environment
-//! of the payload from its default environment, and ADP leaves it empty.
+//! of the payload from its default environment, and ADP leaves it empty (DataDog/saluki#2458).
 
 use otlp_protos::opentelemetry::proto::trace::v1::span::SpanKind;
 
