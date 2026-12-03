@@ -44,7 +44,7 @@ use saluki_components::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
         ChainedConfiguration, DogStatsDMapperConfiguration, DogStatsDMapperProfile, DogStatsDMetricMapping,
         HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration,
-        MetricAggregationInterval, TraceObfuscationConfiguration,
+        TraceObfuscationConfiguration,
     },
 };
 use saluki_core::{
@@ -60,11 +60,11 @@ use tracing::{debug, error, info, warn};
 use crate::{
     component_inputs::{
         apm_relay_configuration, apm_stats_configuration, datadog_metrics_configuration, forwarder_configuration,
-        logs_processing_rules, metric_mirroring, metric_name_filter, mrf_configuration, obfuscation_configuration,
-        origin_tag_cardinality, otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings,
-        otlp_receiver, otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries,
-        tag_value_allowlist, trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
-        traces_forwarder_configuration,
+        logs_processing_rules, metric_aggregation_intervals, metric_mirroring, metric_name_filter, mrf_configuration,
+        obfuscation_configuration, origin_tag_cardinality, otlp_context_settings, otlp_debug_verbosity,
+        otlp_logs_settings, otlp_metrics_settings, otlp_receiver, otlp_traces_settings, ottl_error_mode,
+        resolve_static_tags, tag_filter_entries, tag_value_allowlist, trace_configuration, trace_sampler_configuration,
+        trace_tag_replacer_configuration, traces_forwarder_configuration,
     },
     components::{
         apm_onboarding::ApmOnboardingConfiguration, dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
@@ -918,14 +918,9 @@ async fn add_dsd_pipeline_to_blueprint(
     let (dsd_context_snapshot_handle, dsd_context_snapshot_receiver) = aggregate_context_snapshot_channel();
     let dsd_agg_config = AggregateConfiguration {
         window_duration_seconds: aggregation.window_duration_seconds,
-        metric_intervals: aggregation
-            .metric_intervals
-            .iter()
-            .map(|rule| MetricAggregationInterval {
-                metric_prefix: rule.metric_prefix.clone(),
-                interval_seconds: rule.interval_seconds,
-            })
-            .collect(),
+        metric_intervals: config_system
+            .live(|config| &config.domains.dogstatsd.aggregation.metric_intervals)
+            .map(|rules| metric_aggregation_intervals(rules)),
         primary_flush_interval: aggregation.flush_interval,
         context_limit: aggregation.context_limit,
         flush_open_windows: aggregation.flush_open_windows,
