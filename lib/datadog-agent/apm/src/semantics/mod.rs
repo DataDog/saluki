@@ -10,7 +10,7 @@ mod remote_config;
 pub mod test_util;
 
 pub use accessor::Accessor;
-pub use lookup::{lookup_float64, lookup_int64, lookup_string};
+pub use lookup::{lookup_float64, lookup_int64, lookup_string, lookup_value, LookupValue};
 pub use provider::SemanticRegistryProvider;
 pub use registry::{Condition, Provider, Registry, TagInfo, ValueType, EMBEDDED_REGISTRY};
 

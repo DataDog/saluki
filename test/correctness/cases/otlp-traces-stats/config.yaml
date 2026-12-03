@@ -203,16 +203,10 @@ procedure:
               reason: The Agent keeps `datadog.resource` as a tag. ADP does not.
             - gap: gap/otlp-grpc-status-code-tag
               issue: 3418
-              paths: [span.meta.rpc.grpc.status_code]
-              kinds: [value]
-              when: {name: [otlpprobe.tstat.grpc]}
-              reason: ADP writes the gRPC status code as a name. The Agent keeps it as sent.
-            - gap: gap/otlp-grpc-status-code-tag
-              issue: 3418
               paths: [span.metrics.rpc.grpc.status_code]
               kinds: [missing]
               when: {name: [otlpprobe.tstat.grpc]}
-              reason: ADP drops the number of a gRPC status code that it writes as a name. The Agent keeps it.
+              reason: ADP does not write the numeric metric copy of an integer gRPC status code, because a span attribute holds one value per key. The tag keeps the value as sent, and stats grouping reads the tag, so it is unaffected.
             - gap: gap/otlp-sampling-span-tags
               issue: 3419
               paths: [span.metrics._dd1.sr.rcusr]

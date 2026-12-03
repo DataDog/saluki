@@ -618,6 +618,49 @@ mod tests {
     }
 
     #[test]
+    fn grpc_status_name_and_number_share_one_stats_group() {
+        let bucket_key_for = |code: AV| {
+            let mut attrs: FastHashMap<MetaString, AV> = FastHashMap::default();
+            attrs.insert(MetaString::from("span.kind"), AV::String(MetaString::from("client")));
+            attrs.insert(MetaString::from("_dd.measured"), AV::Float(1.0));
+            attrs.insert(MetaString::from("rpc.grpc.status_code"), code);
+            let span = Span::default().with_service("a").with_attributes(attrs);
+
+            let concentrator = SpanConcentrator::new(true, false, &[], Default::default(), 0);
+            let stat_span = concentrator
+                .new_stat_span_from_span(&span)
+                .expect("measured span should produce a stat span");
+            new_aggregation_from_span(&stat_span, "", PayloadAggregationKey::default()).bucket_key
+        };
+
+        let by_name = bucket_key_for(AV::String(MetaString::from("UNAVAILABLE")));
+        let by_pascal_name = bucket_key_for(AV::String(MetaString::from("Unavailable")));
+        let by_decimal_string = bucket_key_for(AV::String(MetaString::from("14")));
+        let by_number = bucket_key_for(AV::Float(14.0));
+
+        assert_eq!(by_name.grpc_status_code, GrpcStatusCode::Unavailable);
+        assert_eq!(by_name, by_pascal_name);
+        assert_eq!(by_name, by_decimal_string);
+        assert_eq!(by_name, by_number);
+    }
+
+    #[test]
+    fn grpc_status_decimal_with_fraction_is_not_grouped() {
+        // A fractional spelling such as "14.0" is neither an integer nor a status name, so it carries no gRPC status
+        // dimension. A numeric attribute with the same value does.
+        let mut attrs: FastHashMap<MetaString, AV> = FastHashMap::default();
+        attrs.insert(
+            MetaString::from("rpc.grpc.status_code"),
+            AV::String(MetaString::from("14.0")),
+        );
+        assert_eq!(get_grpc_status_code(&attrs), GrpcStatusCode::Unset);
+
+        let mut attrs: FastHashMap<MetaString, AV> = FastHashMap::default();
+        attrs.insert(MetaString::from("rpc.grpc.status_code"), AV::Float(14.0));
+        assert_eq!(get_grpc_status_code(&attrs), GrpcStatusCode::Unavailable);
+    }
+
+    #[test]
     fn new_aggregation() {
         // Helper to create a span with given service, meta, and metrics
         let make_span = |service: &str,
