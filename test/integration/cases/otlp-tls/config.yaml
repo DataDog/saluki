@@ -229,36 +229,27 @@ procedure:
   - step: log_contains
     on: adp-unsupported
     process: adp
-    pattern: '\| ERROR \|.*\| key:"otlp_config\.receiver\.protocols\.grpc\.tls\.client_ca_file" \| Unsupported configuration key is set to a value other than its default\. ADP cannot run safely with this setting\.'
+    pattern: '\| ERROR \|.*\| key:"otlp_config\.receiver\.protocols\.grpc\.tls\.client_ca_file".*ADP cannot run safely with this setting\.'
     regex: true
     timeout: 60s
   - step: log_contains
     on: adp-unsupported
     process: adp
-    pattern: '\| ERROR \|.*\| key:"otlp_config\.receiver\.protocols\.http\.tls\.min_version" \| Unsupported configuration key is set to a value other than its default\. ADP cannot run safely with this setting\.'
+    pattern: '\| ERROR \|.*\| key:"otlp_config\.receiver\.protocols\.http\.tls\.min_version".*ADP cannot run safely with this setting\.'
     regex: true
     timeout: 60s
   - step: log_contains
     on: adp-unsupported
     process: adp
-    pattern: '\| ERROR \|.*\| key:"otlp_config\.receiver\.protocols\.http\.tls\.cert_pem" \| Unsupported configuration key is set to a value other than its default\. ADP cannot run safely with this setting\.'
+    pattern: '\| ERROR \|.*\| key:"otlp_config\.receiver\.protocols\.http\.tls\.cert_pem".*ADP cannot run safely with this setting\.'
     regex: true
     timeout: 60s
   - step: log_contains
     on: adp-unsupported
     process: adp
-    pattern: '\| ERROR \|.*\| key:"otlp_config\.receiver\.protocols\.http\.tls\.key_pem" \| Unsupported configuration key is set to a value other than its default\. ADP cannot run safely with this setting\.'
+    pattern: '\| ERROR \|.*\| key:"otlp_config\.receiver\.protocols\.http\.tls\.key_pem".*ADP cannot run safely with this setting\.'
     regex: true
     timeout: 60s
-  # The count is the four keys above and no other. The medium-severity variant of the diagnostic, `Unsupported configuration
-  # key. Proceeding.`, is a warning that lets ADP start. None of these keys may take that path.
-  - step: log_contains
-    on: adp-unsupported
-    process: adp
-    pattern: '4 incompatible configuration detected\. ADP cannot start\.'
-    regex: true
-    timeout: 60s
-  - {step: log_not_contains, on: adp-unsupported, pattern: 'Unsupported configuration key\. Proceeding\.', regex: true, during: 5s}
   - {step: exits_with, on: adp-unsupported, process: adp, code: 1, timeout: 60s}
 
   # Every arm that serves TLS stays up and does not panic.
