@@ -8,8 +8,7 @@
 //!
 //! # Architecture
 //!
-//! The design starts from the 4-byte ID and extends outward. Read the sections below in order: each builds on the
-//! previous one.
+//! The design starts from the 4-byte ID and extends outward.
 //!
 //! ## 1. Shards, chunks, records, and lock-free reads
 //!
