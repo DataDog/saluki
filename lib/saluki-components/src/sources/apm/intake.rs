@@ -7,19 +7,22 @@
 //!
 //! Status codes, in the order a request can meet them:
 //!
-//! | Condition                                                                                     | Status                                    |
-//! |-----------------------------------------------------------------------------------------------|-------------------------------------------|
-//! | A MessagePack body sent to `/v0.1/spans`, `/spans` or `/v0.2/traces`                          | 415                                       |
-//! | `Sec-Fetch-Site: cross-site`                                                                  | 403                                       |
-//! | `receiver_timeout` elapses waiting for a decoder                                              | 429, no body                              |
-//! | `decoder_timeout` elapses waiting for a decoder                                               | 200, or 429 when opted in                 |
-//! | `Content-Length` over `max_request_bytes`                                                     | 413                                       |
-//! | Body reaches `max_request_bytes`                                                              | 413                                       |
-//! | `receiver_timeout` elapses reading the body                                                   | 408                                       |
-//! | The body ends early, or ends before its JSON value does                                       | 400 `unexpected-eof`                      |
-//! | The payload doesn't decode                                                                    | 400                                       |
-//! | The strings every trace carries, times the traces, exceed 512 times the body (at least 1 MiB) | 400, a limit the trace-agent doesn't have |
-//! | Accepted                                                                                      | 200                                       |
+//! | Condition                                                             | Status                    |
+//! |-----------------------------------------------------------------------|---------------------------|
+//! | A MessagePack body sent to `/v0.1/spans`, `/spans` or `/v0.2/traces`  | 415                       |
+//! | `Sec-Fetch-Site: cross-site`                                          | 403                       |
+//! | `receiver_timeout` elapses waiting for a decoder                      | 429, no body              |
+//! | `decoder_timeout` elapses waiting for a decoder                       | 200, or 429 when opted in |
+//! | `Content-Length` over `max_request_bytes`                             | 413                       |
+//! | Body reaches `max_request_bytes`                                      | 413                       |
+//! | `receiver_timeout` elapses reading the body                           | 408                       |
+//! | The body ends early, or ends before its JSON value does               | 400 `unexpected-eof`      |
+//! | The payload doesn't decode                                            | 400                       |
+//! | The strings every trace carries, times the traces, exceed their limit | 400                       |
+//! | Accepted                                                              | 200                       |
+//!
+//! The limit on the strings every trace carries, 512 times the body and at least 1 MiB, is one the trace-agent doesn't
+//! have.
 //!
 //! A request opts in to 429 with the `429` APM feature or the `Datadog-Send-Real-Http-Status` header. Either way, the
 //! body is drained first.
