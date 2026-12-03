@@ -1,6 +1,6 @@
 //! One independent shard of a symbol table.
 //!
-//! This module depends on `layout` and `storage`. A [`Shard`] owns its chunk pointers, its inline `resident` bloom
+//! This module depends on `storage`. A [`Shard`] owns its chunk pointers, its inline `resident` bloom
 //! filter, and its lock-protected [`ShardState`] (hash index, [`FreeSpans`], and [`BumpCursor`]). Readers load chunk
 //! pointers and check the bloom filter atomically without taking the shard lock.
 
@@ -18,8 +18,8 @@ use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 
 use super::{
-    layout::{CHUNK_BYTES, CHUNK_INDEX_BITS, FILTER_WORDS, LAYOUT, MIN_FILTER_REFRESH_REMOVALS, RECORD_ALIGN},
     storage::{Addr, BumpCursor, FreeSpan, FreeSpans, Record},
+    CHUNK_BYTES, CHUNK_INDEX_BITS, FILTER_WORDS, MAX_SHARD_BYTES, MIN_FILTER_REFRESH_REMOVALS, RECORD_ALIGN,
 };
 
 /// One independent partition of a symbol table.
@@ -71,7 +71,7 @@ impl Shard {
     /// Creates an empty shard with `capacity` record bytes and no allocated chunks.
     pub(super) fn new(capacity: usize) -> Self {
         debug_assert!(capacity.is_multiple_of(RECORD_ALIGN));
-        debug_assert!(capacity <= LAYOUT.max_shard_bytes);
+        debug_assert!(capacity <= MAX_SHARD_BYTES);
         let chunk_count = capacity.div_ceil(CHUNK_BYTES);
         let bump = if chunk_count == 0 {
             BumpCursor::Exhausted
@@ -96,7 +96,7 @@ impl Shard {
     ///
     /// Every chunk has `CHUNK_UNITS` units, except that the last chunk ends at the shard capacity.
     #[inline]
-    fn chunk_units(&self, index: usize) -> u16 {
+    pub(super) fn chunk_units(&self, index: usize) -> u16 {
         ((self.capacity - index * CHUNK_BYTES).min(CHUNK_BYTES) / RECORD_ALIGN) as u16
     }
 
@@ -241,6 +241,11 @@ impl Shard {
     #[cfg(test)]
     pub(super) fn all_chunks_unallocated(&self) -> bool {
         self.chunks.iter().all(|slot| slot.load(Ordering::Relaxed).is_null())
+    }
+
+    #[cfg(test)]
+    pub(super) fn chunk_count(&self) -> usize {
+        self.chunks.len()
     }
 
     #[cfg(test)]

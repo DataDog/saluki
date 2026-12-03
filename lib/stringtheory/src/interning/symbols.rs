@@ -84,29 +84,43 @@
 //! enough removals accumulate, the shard rebuilds its bloom filter from live entries. Freed IDs can be reused by later
 //! admissions, while chunks stay allocated until the table drops.
 //!
+//! ## 4. Memory and density
+//!
+//! The point of the layout is high handle density without wasted chunk space:
+//!
+//! - **Handle density:** A packed context stores one 4-byte `u32` ID per tag instead of a 24-byte `MetaString` (6x
+//!   smaller per tag occurrence).
+//! - **Zero chunk-gap waste:** Chunks allocate tightly at 16 KiB (or the final partial shard length) with no unbacked
+//!   gaps between chunks. Records pack back-to-back at 4-byte alignment, using `8 + len + (0..=3)` bytes per live
+//!   string. Leftover tails move into `FreeSpans` (6 bytes per span) so smaller strings pack into them. A released
+//!   span right before the active tail combines with that tail in place instead of spilling a new chunk.
+//! - **Per-symbol index overhead:** Each live string adds one 4-byte `Addr` and one 1-byte control tag to
+//!   `HashTable<Addr>`, or about 4.6 bytes at 87.5% load.
+//! - **Fixed and lazy overhead:** Each table keeps 8 KiB of inline `resident` filters (`16 * 512` bytes) and 8 bytes
+//!   per 16 KiB chunk in its chunk pointer directory (4 KiB for an 8 MiB budget, or 0.05%). Empty tables allocate 0
+//!   bytes of chunks; touching all 16 shards allocates at most 256 KiB of chunks, which stay allocated until drop.
+//!   Each interning thread lazily allocates one 64 KiB witness array on its first miss and frees it on exit.
+//! - **Bit budget:** `4` shard bits and `12` in-chunk 4-byte unit bits (`4,096 * 4 = 16 KiB`) leave `16` chunk-index
+//!   bits (`65,536 * 16 KiB = 1 GiB` per shard, `16 GiB` across 16 shards).
+//!
 //! # Submodules
 //!
-//! Submodules sit in acyclic dependency order under `symbols/`:
+//! Submodules live under `symbols/`:
 //!
-//! - `layout`: primary input fields (`TableParams`) and compile-time `TableLayout` derivation; depends on nothing.
-//! - `storage`: `Record`, `Addr`, `FreeSpan`, `FreeSpans`, and `BumpCursor`; depends on `layout`.
-//! - `witness`: thread-local `Witness` table for two-hit admission; depends on `layout`.
-//! - `shard`: one `Shard` partition combining chunks, bloom filter, hash index, and allocator; depends on `layout` and
-//!   `storage`.
-//! - `tests`: unit and concurrency tests (under `#[cfg(test)]`).
+//! - `storage`: `Record`, `Addr`, `FreeSpan`, `FreeSpans`, and `BumpCursor`.
+//! - `witness`: thread-local `Witness` table for two-hit admission.
+//! - `shard`: one `Shard` partition combining chunks, bloom filter, hash index, and allocator; depends on `storage`.
+//! - `tests`: property-based and concurrency tests (under `#[cfg(test)]`).
 
 use std::{
     array,
     hash::BuildHasher,
     mem,
     ops::Deref,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicU32, AtomicU64, Ordering},
 };
 
 use foldhash::fast::RandomState;
-
-mod layout;
-use self::layout::{table_hash, MAX_SYMBOL_BYTES, MAX_TABLE_UNITS, RECORD_ALIGN, SHARD_BITS, SHARD_COUNT};
 
 mod storage;
 use self::storage::{Addr, FreeSpan, Record};
@@ -119,6 +133,75 @@ use self::shard::Shard;
 
 #[cfg(test)]
 mod tests;
+
+/// Alignment of every stored record, in bytes.
+const RECORD_ALIGN: usize = 4;
+
+/// Size of a record header (4-byte atomic reference count and 4-byte length), in bytes.
+const HEADER_BYTES: usize = 8;
+
+/// Number of ID and hash bits that select a shard (4 bits for 16 shards).
+const SHARD_BITS: u32 = 4;
+
+/// Number of shards in each table (16).
+const SHARD_COUNT: usize = 1 << SHARD_BITS;
+
+/// Number of address bits for a record's 4-byte unit offset inside its chunk (12 bits).
+const CHUNK_UNIT_BITS: u32 = 12;
+
+/// Number of 4-byte units in one full chunk (4,096).
+const CHUNK_UNITS: usize = 1 << CHUNK_UNIT_BITS;
+
+/// Number of usable record bytes in one full chunk (16 KiB).
+const CHUNK_BYTES: usize = CHUNK_UNITS * RECORD_ALIGN;
+
+/// Remaining bits of the 32-bit ID address chunks within one shard (16 bits).
+const CHUNK_INDEX_BITS: u32 = u32::BITS - SHARD_BITS - CHUNK_UNIT_BITS;
+
+/// Maximum record bytes in one shard (1 GiB).
+const MAX_SHARD_BYTES: usize = (1usize << CHUNK_INDEX_BITS) * CHUNK_BYTES;
+
+/// Maximum total capacity across all shards, in 4-byte units (16 GiB of record bytes).
+const MAX_TABLE_UNITS: u64 = ((MAX_SHARD_BYTES / RECORD_ALIGN) as u64) * (SHARD_COUNT as u64);
+
+/// Maximum length of an admitted string, in bytes (256).
+const MAX_SYMBOL_BYTES: usize = 256;
+
+/// Number of 8-byte witness slots per interning thread (8,192 slots, 64 KiB).
+const WITNESS_COUNT: usize = 8 * 1024;
+
+/// Number of 64-bit words in each shard's inline bloom filter (64 words, 512 bytes).
+const FILTER_WORDS: usize = 64;
+
+/// Minimum number of removals between two rebuilds of a shard's bloom filter.
+const MIN_FILTER_REFRESH_REMOVALS: usize = 64;
+
+/// Number of top hash bits that HashBrown reserves for its per-entry SIMD control tag.
+const HASH_CONTROL_TAG_BITS: u32 = 7;
+
+const _: () = {
+    assert!(SHARD_BITS < u32::BITS);
+    assert!(CHUNK_UNITS <= u16::MAX as usize);
+    assert!(CHUNK_INDEX_BITS <= u16::BITS);
+    assert!((HEADER_BYTES + MAX_SYMBOL_BYTES).next_multiple_of(RECORD_ALIGN) <= CHUNK_BYTES);
+    assert!(WITNESS_COUNT.is_power_of_two());
+    assert!(WITNESS_COUNT.trailing_zeros() <= u64::BITS - SHARD_BITS);
+    assert!(FILTER_WORDS.is_power_of_two());
+    assert!(mem::size_of::<AtomicU64>() == 8);
+    assert!(32 + FILTER_WORDS.trailing_zeros() <= u64::BITS - SHARD_BITS);
+    assert!(MIN_FILTER_REFRESH_REMOVALS > 0);
+    assert!(u64::BITS - HASH_CONTROL_TAG_BITS - SHARD_BITS >= u32::BITS - SHARD_BITS);
+};
+
+/// Rotates a string hash right by [`HASH_CONTROL_TAG_BITS`] for the per-shard hash index.
+///
+/// Within one shard, the top [`SHARD_BITS`] of the raw hash are constant. HashBrown uses the top 7 bits of a hash as
+/// its SIMD control tag and the low bits as the bucket index. Rotating right by 7 moves the shard bits into bits 53 to
+/// 56. Both the 7-bit control tag and the low 53 bucket-index bits stay uniformly distributed.
+#[inline]
+fn table_hash(hash: u64) -> u64 {
+    hash.rotate_right(HASH_CONTROL_TAG_BITS)
+}
 
 /// A bounded string table with two-hit admission and lock-free ID reads.
 ///

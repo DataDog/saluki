@@ -1,6 +1,6 @@
 //! Thread-local two-hit admission witness.
 //!
-//! This module depends only on `layout`. Each thread allocates one direct-mapped array of [`WITNESS_COUNT`] 8-byte
+//! Each thread allocates one direct-mapped array of [`WITNESS_COUNT`] 8-byte
 //! fingerprints on its first [`Witness::seen`] call and frees it on thread exit. A first sighting writes its
 //! fingerprint and returns `None` without taking a shard write lock, keeping one-off strings out of shared storage.
 
@@ -10,10 +10,10 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use super::layout::{WITNESS_COUNT, WITNESS_SLOT_BYTES};
+use super::WITNESS_COUNT;
 
 const _: () = {
-    assert!(mem::size_of::<Witness>() == WITNESS_SLOT_BYTES);
+    assert!(mem::size_of::<Witness>() == 8);
 };
 
 /// Counter that hands out a unique ID to each symbol table instance.

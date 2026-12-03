@@ -1,6 +1,6 @@
 //! Record layout, chunk-local addressing, free spans, and bump allocation state.
 //!
-//! This module depends only on `layout` and builds four primitives in reading order:
+//! This module builds four primitives in reading order:
 //!
 //! 1. [`Record`] defines the bytes stored inside a chunk for one string.
 //! 2. [`Addr`] packs a record's `(chunk, 4-byte unit)` coordinates into 4 bytes.
@@ -9,9 +9,9 @@
 
 use std::{collections::BTreeSet, mem, slice, str, sync::atomic::AtomicU32};
 
-use super::layout::{CHUNK_UNITS, CHUNK_UNIT_BITS, HEADER_BYTES, RECORD_ALIGN, SHARD_BITS, SHARD_COUNT};
+use super::{CHUNK_UNITS, CHUNK_UNIT_BITS, HEADER_BYTES, RECORD_ALIGN, SHARD_BITS, SHARD_COUNT};
 
-// Verify that concrete storage types match the ABI sizes in `layout` and stay compact.
+// Verify that concrete storage types match the layout ABI sizes and stay compact.
 // `BumpCursor` stays 8 bytes, matching the size of a `usize` on 64-bit targets.
 const _: () = {
     assert!(mem::align_of::<Record>() == RECORD_ALIGN);
@@ -159,6 +159,16 @@ impl FreeSpan {
     pub(super) fn unit(self) -> u16 {
         self.unit
     }
+
+    #[cfg(test)]
+    pub(super) fn chunk(self) -> u16 {
+        self.chunk
+    }
+
+    #[cfg(test)]
+    pub(super) fn units(self) -> u16 {
+        self.units
+    }
 }
 
 /// The per-shard set of freed record spans and spilled chunk tails.
@@ -236,13 +246,8 @@ impl FreeSpans {
     }
 
     #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.spans.len()
-    }
-
-    #[cfg(test)]
-    pub(super) fn is_empty(&self) -> bool {
-        self.spans.is_empty()
+    pub(super) fn iter(&self) -> impl Iterator<Item = FreeSpan> + '_ {
+        self.spans.iter().copied()
     }
 }
 
