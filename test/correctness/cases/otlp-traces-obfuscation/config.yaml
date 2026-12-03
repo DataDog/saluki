@@ -154,10 +154,10 @@ procedure:
             - {service: probe-obf-card-double, name: Internal}
             - {side: comparison, service: probe-obf-card-double, meta: {payment.card: "?"}}
             - {service: probe-obf-card-integer, meta: {payment.valid: "true"}}
-            # The core agent skips the keys of an account ID, and ADP skips two of the five.
+            # Both sides skip the keys of an account ID.
             - {service: probe-obf-card-exempt-keys, name: Internal, meta: {account_id: "411111111111"}}
             - {service: probe-obf-card-exempt-keys, meta: {_obf_hidden: "4111111111111111"}}
-            - {side: baseline, service: probe-obf-card-exempt-keys, meta: {aws.account.id: "411111111111", aws.target.account.id: "411111111111", cloud.account.id: "411111111111"}}
+            - {service: probe-obf-card-exempt-keys, meta: {aws.account.id: "411111111111", aws.target.account.id: "411111111111", cloud.account.id: "411111111111"}}
           # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference of a span, so
           # that each side's part of a difference goes stale on its own.
           known_differences:
