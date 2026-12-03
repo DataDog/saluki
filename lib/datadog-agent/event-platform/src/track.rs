@@ -78,7 +78,7 @@ pub struct Track {
     pub event_type: &'static str,
 
     /// The category that the Datadog Agent reports the track in, if the track has one.
-    pub category: Option<&'static str>,
+    pub category: &'static str,
 
     /// The content type of the events.
     pub content_type: ContentType,
@@ -159,7 +159,7 @@ impl Track {
 pub static TRACKS: &[Track] = &[
     Track {
         event_type: "dbm-samples",
-        category: Some("DBM"),
+        category: "DBM",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "databasequery",
@@ -174,7 +174,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "dbm-metrics",
-        category: Some("DBM"),
+        category: "DBM",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "dbmmetrics",
@@ -189,7 +189,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "dbm-metadata",
-        category: None,
+        category: "DBM",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "dbmmetadata",
@@ -204,7 +204,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "dbm-activity",
-        category: Some("DBM"),
+        category: "DBM",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "dbmactivity",
@@ -219,7 +219,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "dbm-health",
-        category: None,
+        category: "DBM",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "dbmhealth",
@@ -234,7 +234,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "dbm-column-statistics",
-        category: None,
+        category: "DBM",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "dbmcolumnstatistics",
@@ -249,7 +249,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "network-devices-metadata",
-        category: Some("NDM"),
+        category: "NDM",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "ndm",
@@ -264,7 +264,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "network-devices-snmp-traps",
-        category: Some("NDM"),
+        category: "NDM",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "ndmtraps",
@@ -279,7 +279,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "network-devices-netflow",
-        category: Some("NDM"),
+        category: "NDM",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "ndmflow",
@@ -294,7 +294,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "ndmconfig",
-        category: Some("Network Config Management"),
+        category: "Network Config Management",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "ndmconfig",
@@ -309,7 +309,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "network-path",
-        category: Some("Network Path"),
+        category: "Network Path",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "netpath",
@@ -324,7 +324,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "container-lifecycle",
-        category: Some("Container"),
+        category: "Container",
         content_type: ContentType::Protobuf,
         strategy: Strategy::Stream,
         intake_track_type: "contlcycle",
@@ -339,7 +339,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "container-images",
-        category: Some("Container"),
+        category: "Container",
         content_type: ContentType::Protobuf,
         strategy: Strategy::Stream,
         intake_track_type: "contimage",
@@ -354,7 +354,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "kube-actions",
-        category: Some("Kubernetes Actions"),
+        category: "Kubernetes Actions",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "kubeactions",
@@ -369,7 +369,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "container-sbom",
-        category: Some("SBOM"),
+        category: "SBOM",
         content_type: ContentType::Protobuf,
         strategy: Strategy::Stream,
         intake_track_type: "sbom",
@@ -384,7 +384,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "genresources",
-        category: Some("Generic Resources"),
+        category: "Generic Resources",
         content_type: ContentType::Protobuf,
         strategy: Strategy::Stream,
         intake_track_type: "genresources",
@@ -399,7 +399,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "synthetics",
-        category: Some("Synthetics"),
+        category: "Synthetics",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "synthetics",
@@ -414,7 +414,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "event-management",
-        category: Some("Event Management"),
+        category: "Event Management",
         content_type: ContentType::Json,
         // The intake of this track doesn't accept a JSON array.
         strategy: Strategy::Stream,
@@ -430,7 +430,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "data-streams-message",
-        category: Some("Data Streams"),
+        category: "Data Streams",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "data_streams_messages",
@@ -445,7 +445,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "do-query-results",
-        category: Some("DO"),
+        category: "DO",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "query-actions",
@@ -460,7 +460,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "software-inventory",
-        category: Some("EUDM"),
+        category: "EUDM",
         content_type: ContentType::Json,
         strategy: Strategy::Batch,
         intake_track_type: "softinv",
@@ -475,7 +475,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "agentdiscovery",
-        category: Some("Agent Discovery"),
+        category: "Agent Discovery",
         content_type: ContentType::Protobuf,
         strategy: Strategy::Stream,
         intake_track_type: "agentdiscovery",
@@ -490,7 +490,7 @@ pub static TRACKS: &[Track] = &[
     },
     Track {
         event_type: "sds-result",
-        category: Some("Data Security"),
+        category: "Data Security",
         content_type: ContentType::Protobuf,
         strategy: Strategy::Stream,
         intake_track_type: "sdsresult",
