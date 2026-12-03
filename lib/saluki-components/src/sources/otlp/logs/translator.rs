@@ -423,6 +423,85 @@ mod tests {
         assert!(log.tags().has_tag("kube_node:node-1"));
     }
 
+    /// Ports the container ID detection cases of `TestInfraAttributesLogProcessor`
+    /// (<https://github.com/DataDog/datadog-agent/blob/d22eedcd06ef9fcedad3d43bcab45795068b8ecc/comp/otelcol/otlp/components/processor/infraattributesprocessor/logs_test.go#L103-L161>).
+    ///
+    /// The detected `container.id` becomes a content property and the `container_id` tag. The container has no tags of
+    /// its own, so the cases also show that detection doesn't depend on tags.
+    #[test]
+    fn detects_container_id_as_the_infra_attributes_processor_does() {
+        use otlp_common::any_value::Value::{BoolValue, IntValue};
+
+        let attribute = |key: &str, value| otlp_common::KeyValue {
+            key: key.to_string(),
+            value: Some(otlp_common::AnyValue { value: Some(value) }),
+        };
+        let cases = [
+            ("from PID", vec![attribute("process.pid", IntValue(12345))]),
+            (
+                "from cgroup inode",
+                vec![attribute("datadog.container.cgroup_inode", IntValue(12345))],
+            ),
+            (
+                "from pod UID + container name",
+                vec![
+                    attribute(
+                        "k8s.pod.uid",
+                        StringValue("01234567-89ab-cdef-0123-456789abcdef".into()),
+                    ),
+                    attribute("k8s.container.name", StringValue("mycontainer".into())),
+                    attribute("datadog.container.is_init", BoolValue(true)),
+                ],
+            ),
+        ];
+
+        for (name, attributes) in cases {
+            let mut provider = TestWorkloadProvider::new();
+            provider
+                .add_process_container(12345, "test")
+                .add_inode_container(12345, "test")
+                .add_external_data_container("01234567-89ab-cdef-0123-456789abcdef", "mycontainer", "test");
+            let resource = otlp_resource_v1::Resource {
+                attributes,
+                ..Default::default()
+            };
+
+            let log = translate_log_with_provider(otlp_logs_v1::LogRecord::default(), resource, None, provider);
+            assert_eq!(
+                log.additional_properties().get("container.id"),
+                Some(&JsonValue::String("test".into())),
+                "case: {name}"
+            );
+            assert!(log.tags().has_tag("container_id:test"), "case: {name}");
+        }
+    }
+
+    #[test]
+    fn keeps_an_existing_container_id() {
+        let mut provider = TestWorkloadProvider::new();
+        provider.add_process_container(42, "detected");
+        let resource = otlp_resource_v1::Resource {
+            attributes: vec![
+                key_value_string_to_otlp_common_key_value("container.id", "given"),
+                otlp_common::KeyValue {
+                    key: "process.pid".into(),
+                    value: Some(otlp_common::AnyValue {
+                        value: Some(otlp_common::any_value::Value::IntValue(42)),
+                    }),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let log = translate_log_with_provider(otlp_logs_v1::LogRecord::default(), resource, None, provider);
+        assert_eq!(
+            log.additional_properties().get("container.id"),
+            Some(&JsonValue::String("given".into()))
+        );
+        assert!(log.tags().has_tag("container_id:given"));
+        assert!(!log.tags().has_tag("container_id:detected"));
+    }
+
     /// Infra attributes become resource attributes, so the translator places them as it places any resource
     /// attribute: known keys become tags and every key becomes a content property.
     #[test]

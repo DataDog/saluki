@@ -43,6 +43,7 @@ members = [
   "lib/saluki-metrics",
   "lib/saluki-metrics-macros",
   "lib/saluki-tls",
+  "lib/saluki-transform-kernels",
   "lib/stringtheory",
   "test/antithesis/harness",
   "test/antithesis/intake",
@@ -88,6 +89,7 @@ saluki-env = { path = "lib/saluki-env" }
 saluki-error = { path = "lib/saluki-error" }
 saluki-io = { path = "lib/saluki-io" }
 saluki-metadata = { path = "lib/saluki-metadata" }
+saluki-transform-kernels = { path = "lib/saluki-transform-kernels" }
 saluki-metrics = { path = "lib/saluki-metrics" }
 saluki-metrics-macros = { path = "lib/saluki-metrics-macros" }
 saluki-tls = { path = "lib/saluki-tls" }
@@ -279,6 +281,7 @@ dtoa = { version = "1", default-features = false }
 itoa = { version = "1", default-features = false }
 vergen-gix = { version = "10", default-features = false }
 ryu = { version = "1", default-features = false }
+ryu-js = { version = "1.0.4", default-features = false }
 colored = { version = "3", default-features = false }
 tracing-appender = { version = "0.2", default-features = false }
 base64 = { version = "0.23.0", default-features = false, features = ["std"] }

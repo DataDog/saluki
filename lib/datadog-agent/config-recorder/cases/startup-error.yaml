@@ -1,5 +1,6 @@
 # Supplies malformed YAML for logs_enabled.
-# Shows that parsing fails startup with a misleading "file not found" wrapper; nothing streams.
+# Shows that parsing fails startup with a misleading "file not found" wrapper, and that the Agent
+# logs the file and the offending lines; nothing streams.
 name: startup-error
 group: behavior
 why: [yaml-malformed-file-startup-error]

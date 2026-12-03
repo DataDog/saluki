@@ -12,7 +12,7 @@
 use std::fmt;
 
 /// The Agent commit these lists were last checked against.
-pub const REVIEWED_AT_AGENT_COMMIT: &str = "72cc7f34878cff03a4cc37be298d8902e0e492d1";
+pub const REVIEWED_AT_AGENT_COMMIT: &str = "9d24022b7be1969f301f96d6c72deb97a26c9ca3";
 
 /// Declares a string enum with its full list and its string forms.
 macro_rules! string_enum {
@@ -52,7 +52,7 @@ macro_rules! string_enum {
 }
 
 string_enum! {
-    /// A `model.Source` string (`pkg/config/model/types.go:41-71` at the pin).
+    /// A `model.Source` string (`pkg/config/model/types.go:51-81` at the pin).
     Source, ALL {
         /// `schema`.
         Schema => "schema",
@@ -89,7 +89,7 @@ string_enum! {
 }
 
 impl Source {
-    /// The sources a case update may write or clear (case.md §5; `pkg/config/model/types.go:49-69`).
+    /// The sources a case update may write or clear (case.md §5; `pkg/config/model/types.go:59-79`).
     pub const UPDATE: &'static [Source] = &[
         Source::InfraMode,
         Source::File,

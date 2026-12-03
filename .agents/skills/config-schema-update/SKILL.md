@@ -99,7 +99,7 @@ are the steps and what to look for.
    layers for breakage that has not happened.
 3. Review the corpus diff. A changed record usually means changed Agent behavior; summarize the
    changes for the user by key and by behavior. Not behavior changes:
-   - A section crossing the 40-key split renames its batches and redistributes its keys; every
+   - A section crossing the batch size threshold renames its batches and redistributes its keys; every
      check's origin is stable across those renames and splits.
    - A depth row changes only when the pinned representative's class is actually affected by the
      schema change, not because a new key sorts earlier. A pin that no longer matches the schema
