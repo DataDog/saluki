@@ -28,6 +28,7 @@ traces) service=opentelemetry.proto.collector.trace.v1.TraceService ;;
 esac
 
 length=$(wc -c <"$body")
+[ "$length" -le 255 ] || { echo "body $body is $length bytes, more than 255" >&2; exit 2; }
 headers=$({
     printf "\\000\\000\\000\\000\\$(printf %03o "$length")"
     cat "$body"

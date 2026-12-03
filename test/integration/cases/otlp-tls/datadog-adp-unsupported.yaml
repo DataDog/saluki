@@ -1,6 +1,6 @@
 # Each receiver sets a TLS key that ADP does not support. ADP classes each of them as incompatible with high severity.
 # The gRPC receiver has a valid certificate and key, so `client_ca_file` is the only reason that it can fail. The HTTP
-# receiver takes inline PEM text, which ADP does not read, and a minimum TLS version, which it ignores.
+# receiver takes inline PEM text, which ADP does not read, and a minimum TLS version, which it does not apply.
 otlp_config:
   receiver:
     protocols:
