@@ -1,0 +1,418 @@
+description: >-
+  Each arm of this case configures OTLP ingest in ADP and in the Agent alone, and sends the same requests to both. An arm
+  that turns a signal off must get `UNIMPLEMENTED` over gRPC and 404 over HTTP for that signal, and answer the other
+  signal in the same arm. That answer must reach the intake of its sender. An arm that sets only the gRPC receiver, and
+  an arm that turns every signal off, have listeners missing. The case reads the listening sockets in the network
+  namespace of each process, so that a receiver on a default loopback port would show. The read follows proof that the
+  process runs: a log line for the missing receiver, and a listener of the same arm. It names ports, so it does not
+  rule out a receiver on a port that the case does not name. The bodies are the generated fixtures of `otlp-rcv-http`.
+timeout: 8m
+subject_os: [linux]
+
+participants:
+  # Arm `metrics-off`: `otlp_config.metrics.enabled` is false and traces stay on.
+  adp-metrics-off:
+    type: agent-adp
+    subject: true
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-rcv-gates-adp-metrics-off"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_METRICS_ENABLED: "false"
+      # ADP and the Agent read these. The endpoints are the harness's, not the default ones.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    connect: {intake: intake-adp.api}
+  agent-metrics-off:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-rcv-gates-agent-metrics-off"
+      DD_OTLP_CONFIG_METRICS_ENABLED: "false"
+    connect: {intake: intake-agent.api}
+  # Arm `traces-off`: `otlp_config.traces.enabled` is false and metrics stay on.
+  adp-traces-off:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-rcv-gates-adp-traces-off"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_TRACES_ENABLED: "false"
+      # ADP and the Agent read these. The endpoints are the harness's, not the default ones.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    connect: {intake: intake-adp.api}
+  agent-traces-off:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-rcv-gates-agent-traces-off"
+      DD_OTLP_CONFIG_TRACES_ENABLED: "false"
+    connect: {intake: intake-agent.api}
+  # Arm `grpc-only`: Only the gRPC receiver has an endpoint. Neither process has an HTTP listener.
+  adp-grpc-only:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-rcv-gates-adp-grpc-only"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP and the Agent read these. The endpoints are the harness's, not the default ones.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+    # An empty endpoint in the file is no listener for ADP. The same endpoint in the environment is unset, and ADP then
+    # listens on its default.
+    files:
+      datadog.yaml: {from: datadog-grpc-only.yaml, template: true}
+      /probe/listeners.py: listeners.py
+    connect: {intake: intake-adp.api}
+  agent-grpc-only:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-rcv-gates-agent-grpc-only"
+      # An empty variable is unset for the Agent, so it has no HTTP key, and the receiver starts no HTTP server.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: ""
+    files:
+      /probe/listeners.py: listeners.py
+    connect: {intake: intake-agent.api}
+  # Arm `all-off`: `otlp_config.metrics.enabled` and `otlp_config.traces.enabled` are false, and logs are off by default. Neither process has an OTLP listener.
+  adp-all-off:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-rcv-gates-adp-all-off"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP exits when it has no pipeline, so DogStatsD keeps it up.
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_OTLP_CONFIG_METRICS_ENABLED: "false"
+      DD_OTLP_CONFIG_TRACES_ENABLED: "false"
+      # ADP and the Agent read these. The endpoints are the harness's, not the default ones.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      /probe/listeners.py: listeners.py
+    connect: {intake: intake-adp.api}
+  agent-all-off:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-rcv-gates-agent-all-off"
+      DD_OTLP_CONFIG_METRICS_ENABLED: "false"
+      DD_OTLP_CONFIG_TRACES_ENABLED: "false"
+    files:
+      /probe/listeners.py: listeners.py
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+  # The sender waits idle. The procedure runs the gRPC probes, and the probes of a missing listener, in it.
+  probe:
+    image: saluki-images/correctness-tools:latest
+    command: [sleep, infinity]
+    files:
+      /probe/probe.sh: probe.sh
+      /probe/targets.env: {from: targets.env, template: true}
+      /probe/metrics_protobuf.pb: ../otlp-rcv-http/bodies/metrics_protobuf.pb
+      /probe/metrics_protobuf_charset.pb: ../otlp-rcv-http/bodies/metrics_protobuf_charset.pb
+      /probe/metrics_br.pb: ../otlp-rcv-http/bodies/metrics_br.pb
+      /probe/traces.pb: ../otlp-rcv-http/bodies/traces.pb
+    connect:
+      adp_metrics_off_grpc: adp-metrics-off.otlp_grpc
+      agent_metrics_off_grpc: agent-metrics-off.agent_otlp_grpc
+      adp_traces_off_grpc: adp-traces-off.otlp_grpc
+      agent_traces_off_grpc: agent-traces-off.agent_otlp_grpc
+      adp_grpc_only_grpc: adp-grpc-only.otlp_grpc
+      agent_grpc_only_grpc: agent-grpc-only.agent_otlp_grpc
+
+procedure:
+  # Every listener that should exist is up, and the Agent of each arm that has one has started its OTLP pipeline. ADP
+  # logs a line for each protocol that it serves. The requests go out only after all of these hold.
+  - parallel:
+      - step: log_contains
+        on: adp-metrics-off
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-metrics-off.endpoints.otlp_grpc.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp-metrics-off
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-metrics-off.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: agent-metrics-off
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+      - step: log_contains
+        on: adp-traces-off
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-traces-off.endpoints.otlp_grpc.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp-traces-off
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-traces-off.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: agent-traces-off
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+      - step: log_contains
+        on: adp-grpc-only
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-grpc-only.endpoints.otlp_grpc.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: agent-grpc-only
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+      # The check of a missing listener must follow proof that the process is up. ADP logs why it starts no
+      # OTLP ingest, and the Agent logs why its OTLP pipeline failed. Both then run on DogStatsD.
+      - step: log_contains
+        on: adp-all-off
+        process: adp
+        pattern: "ADP won't start OTLP ingest."
+        timeout: 60s
+      - step: log_contains
+        on: adp-all-off
+        process: adp
+        pattern: "DogStatsD listener started."
+        timeout: 60s
+      - step: log_contains
+        on: agent-all-off
+        process: agent
+        pattern: "at least one OTLP signal needs to be enabled"
+        timeout: 60s
+      - step: log_contains
+        on: agent-all-off
+        process: agent
+        pattern: "dogstatsd-udp: starting to listen on"
+        timeout: 60s
+  # metrics-off and traces-off: the signal that is off is not served, and the signal that is on answers in the same arm.
+  # A receiver answers 404 to a route that it does not serve, and `UNIMPLEMENTED` to a service that it does not serve.
+  - step: http_request
+    on: adp-metrics-off
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: ../otlp-rcv-http/bodies/metrics_protobuf.pb}
+    expect: {status: 404}
+    timeout: 10s
+  - step: http_request
+    on: adp-metrics-off
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: ../otlp-rcv-http/bodies/traces.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - step: http_request
+    on: agent-metrics-off
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: ../otlp-rcv-http/bodies/metrics_protobuf.pb}
+    expect: {status: 404}
+    timeout: 10s
+  - step: http_request
+    on: agent-metrics-off
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: ../otlp-rcv-http/bodies/traces.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - step: http_request
+    on: adp-traces-off
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: ../otlp-rcv-http/bodies/traces.pb}
+    expect: {status: 404}
+    timeout: 10s
+  - step: http_request
+    on: adp-traces-off
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: ../otlp-rcv-http/bodies/metrics_protobuf.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - step: http_request
+    on: agent-traces-off
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: ../otlp-rcv-http/bodies/traces.pb}
+    expect: {status: 404}
+    timeout: 10s
+  - step: http_request
+    on: agent-traces-off
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: ../otlp-rcv-http/bodies/metrics_protobuf.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - step: exec
+    on: probe
+    command: [sh, /probe/probe.sh, ADP_METRICS_OFF_GRPC, metrics, /probe/metrics_protobuf_charset.pb, "12"]
+    timeout: 30s
+  - step: exec
+    on: probe
+    command: [sh, /probe/probe.sh, ADP_METRICS_OFF_GRPC, traces, /probe/traces.pb, "0"]
+    timeout: 30s
+  - step: exec
+    on: probe
+    command: [sh, /probe/probe.sh, AGENT_METRICS_OFF_GRPC, metrics, /probe/metrics_protobuf_charset.pb, "12"]
+    timeout: 30s
+  - step: exec
+    on: probe
+    command: [sh, /probe/probe.sh, AGENT_METRICS_OFF_GRPC, traces, /probe/traces.pb, "0"]
+    timeout: 30s
+  - step: exec
+    on: probe
+    command: [sh, /probe/probe.sh, ADP_TRACES_OFF_GRPC, traces, /probe/traces.pb, "12"]
+    timeout: 30s
+  - step: exec
+    on: probe
+    command: [sh, /probe/probe.sh, ADP_TRACES_OFF_GRPC, metrics, /probe/metrics_protobuf_charset.pb, "0"]
+    timeout: 30s
+  - step: exec
+    on: probe
+    command: [sh, /probe/probe.sh, AGENT_TRACES_OFF_GRPC, traces, /probe/traces.pb, "12"]
+    timeout: 30s
+  - step: exec
+    on: probe
+    command: [sh, /probe/probe.sh, AGENT_TRACES_OFF_GRPC, metrics, /probe/metrics_protobuf_charset.pb, "0"]
+    timeout: 30s
+  # grpc-only: gRPC answers.
+  - step: exec
+    on: probe
+    command: [sh, /probe/probe.sh, ADP_GRPC_ONLY_GRPC, metrics, /probe/metrics_br.pb, "0"]
+    timeout: 30s
+  - step: exec
+    on: probe
+    command: [sh, /probe/probe.sh, AGENT_GRPC_ONLY_GRPC, metrics, /probe/metrics_br.pb, "0"]
+    timeout: 30s
+  # The listeners of the arms with a missing listener are read in the network namespace of each process, so a receiver on
+  # a default loopback address would show. Each check first waits for a listener that must exist in the same arm, and
+  # then requires that none of the ports that the missing receivers would use is listening.
+  # grpc-only: the gRPC port listens, and the HTTP ports of the default and of the harness do not.
+  - step: exec
+    on: adp-grpc-only
+    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ adp-grpc-only.endpoints.otlp_grpc.port }}", "--absent", "4318,46318"]
+    timeout: 60s
+  - step: exec
+    on: agent-grpc-only
+    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ agent-grpc-only.endpoints.agent_otlp_grpc.port }}", "--absent", "4318,44318"]
+    timeout: 60s
+  # all-off: the API port of ADP and the APM port of the Agent listen, and no OTLP port does.
+  - step: exec
+    on: adp-all-off
+    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ adp-all-off.endpoints.api.port }}", "--absent", "4317,4318,46317,46318"]
+    timeout: 60s
+  - step: exec
+    on: agent-all-off
+    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ agent-all-off.endpoints.apm_tcp.port }}", "--absent", "4317,4318,44317,44318"]
+    timeout: 60s
+  # What each side accepts reaches the intake from its own sender. Each metrics body has a name of its own, and the
+  # exact count of each metric shows that the request that a receiver refused did not deliver. The metrics-off arm sends
+  # the bodies of the traces-off arm to routes that it does not serve. Spans of the traces body have no exact count,
+  # because one arm sends the same trace over both protocols.
+  - parallel:
+      - step: intake_from
+        on: intake-adp
+        telemetry: spans
+        select: {service: otlp-rcv-http}
+        sender: adp
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_protobuf."}
+        sender: adp
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_protobuf_charset."}
+        sender: adp
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_br."}
+        sender: adp
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent
+        telemetry: spans
+        select: {service: otlp-rcv-http}
+        sender: trace-agent
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_protobuf."}
+        sender: agent
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_protobuf_charset."}
+        sender: agent
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_br."}
+        sender: agent
+        count: 1
+        timeout: 2m
+  - parallel:
+      - {step: process_stable_for, on: adp-metrics-off, process: adp, duration: 10s}
+      - {step: process_stable_for, on: agent-metrics-off, process: agent, duration: 10s}
+      - {step: process_stable_for, on: adp-traces-off, process: adp, duration: 10s}
+      - {step: process_stable_for, on: agent-traces-off, process: agent, duration: 10s}
+      - {step: process_stable_for, on: adp-grpc-only, process: adp, duration: 10s}
+      - {step: process_stable_for, on: agent-grpc-only, process: agent, duration: 10s}
+      - {step: process_stable_for, on: adp-all-off, process: adp, duration: 10s}
+      - {step: process_stable_for, on: agent-all-off, process: agent, duration: 10s}
+      - {step: log_not_contains, on: adp-metrics-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent-metrics-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-traces-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent-traces-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-grpc-only, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent-grpc-only, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-all-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent-all-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}

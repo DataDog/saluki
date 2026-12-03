@@ -1,8 +1,13 @@
-description: "Verifies OTLP receiver serves TLS over gRPC and HTTP with cert_file and key_file"
-timeout: 120s
+description: >-
+  The OTLP receivers of ADP and of the Agent serve TLS from the files that `cert_file` and `key_file` name, and an ADP
+  receiver with TLS answers GET and PUT on a signal path with 405 and refuses plaintext. A `ca_file` makes ADP verify the
+  client certificates that it is shown, and the Agent ignores it. ADP refuses to start on `client_ca_file`,
+  `min_version` and inline PEM text, which the Agent honors.
+timeout: 5m
 subject_os: [linux]
 
 participants:
+  # The subject of the case. It serves TLS on both receivers from the certificate and key of `server.pem`.
   adp:
     type: agent-adp
     subject: true
@@ -22,11 +27,137 @@ participants:
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_TLS_KEY_FILE: "/tmp/otlp-tls/server.pem"
     files:
       /tmp/otlp-tls/server.pem: server.pem
+      /tmp/otlp-tls/ca.pem: ca.pem
+      /tmp/otlp-tls/client.pem: client.pem
+      /tmp/otlp-tls/other-client.pem: other-client.pem
+      /tmp/otlp-tls/probe.sh: probe.sh
+  # ADP with a `ca_file`, which it reads as the CA of the client certificates.
+  adp-ca:
+    type: agent-adp
+    env:
+      DD_API_KEY: "test-api-key"
+      DD_HOSTNAME: "integration-test-otlp-tls-adp-ca"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # Bind ADP to the harness's OTLP endpoints, reachable through the container port mapping.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_TLS_CERT_FILE: "/tmp/otlp-tls/server.pem"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_TLS_KEY_FILE: "/tmp/otlp-tls/server.pem"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_TLS_CA_FILE: "/tmp/otlp-tls/ca.pem"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_TLS_CERT_FILE: "/tmp/otlp-tls/server.pem"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_TLS_KEY_FILE: "/tmp/otlp-tls/server.pem"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_TLS_CA_FILE: "/tmp/otlp-tls/ca.pem"
+    files:
+      /tmp/otlp-tls/server.pem: server.pem
+      /tmp/otlp-tls/ca.pem: ca.pem
+      /tmp/otlp-tls/client.pem: client.pem
+      /tmp/otlp-tls/other-client.pem: other-client.pem
+      /tmp/otlp-tls/probe.sh: probe.sh
+  # ADP with TLS keys that it does not support. The Agent reads only `datadog.yaml` for them, and so does ADP.
+  adp-unsupported:
+    type: agent-adp
+    env:
+      DD_API_KEY: "test-api-key"
+      DD_HOSTNAME: "integration-test-otlp-tls-adp-unsupported"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+    files:
+      datadog.yaml: datadog-adp-unsupported.yaml
+      /tmp/otlp-tls/server.pem: server.pem
+      /tmp/otlp-tls/ca.pem: ca.pem
+  # The Agent on its own, with each receiver at its `agent_otlp_*` endpoint. The Agent has no environment variable for
+  # a TLS key, so each arm sets them in `datadog.yaml`.
+  # `ca_file` next to a certificate and key.
+  agent-ca:
+    type: agent
+    env:
+      DD_API_KEY: "test-api-key"
+      DD_HOSTNAME: "integration-test-otlp-tls-agent-ca"
+    files:
+      datadog.yaml: datadog-agent-ca.yaml
+      /tmp/otlp-tls/server.pem: server.pem
+      /tmp/otlp-tls/ca.pem: ca.pem
+      /tmp/otlp-tls/client.pem: client.pem
+      /tmp/otlp-tls/other-client.pem: other-client.pem
+      /tmp/otlp-tls/probe.sh: probe.sh
+  # `client_ca_file` on HTTP and `min_version` on gRPC.
+  agent-policy:
+    type: agent
+    env:
+      DD_API_KEY: "test-api-key"
+      DD_HOSTNAME: "integration-test-otlp-tls-agent-policy"
+    files:
+      datadog.yaml: datadog-agent-policy.yaml
+      /tmp/otlp-tls/server.pem: server.pem
+      /tmp/otlp-tls/ca.pem: ca.pem
+      /tmp/otlp-tls/client.pem: client.pem
+      /tmp/otlp-tls/other-client.pem: other-client.pem
+      /tmp/otlp-tls/probe.sh: probe.sh
+  # Inline PEM text in place of file paths.
+  agent-pem:
+    type: agent
+    env:
+      DD_API_KEY: "test-api-key"
+      DD_HOSTNAME: "integration-test-otlp-tls-agent-pem"
+    files:
+      datadog.yaml: datadog-agent-pem.yaml
+      /tmp/otlp-tls/server.pem: server.pem
+      /tmp/otlp-tls/ca.pem: ca.pem
+      /tmp/otlp-tls/client.pem: client.pem
+      /tmp/otlp-tls/other-client.pem: other-client.pem
+      /tmp/otlp-tls/probe.sh: probe.sh
 
 procedure:
-  # HTTP succeeds over TLS. Certificate verification is intentionally skipped because the mounted
-  # test certificate is self-signed. A 405 response confirms the TLS handshake completed and the
-  # server responded (GET is not allowed on /v1/metrics, only POST).
+  # Every arm waits for its receivers before any probe. ADP logs `tls_enabled:true` for a listener that serves TLS, and
+  # the Agent logs that its pipeline runs. The probes run inside each container, on the loopback address, because a
+  # connection from the host can end at Docker's proxy.
+  - parallel:
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp.endpoints.otlp_grpc.port }}",tls_enabled:true | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp.endpoints.otlp_http.port }}",tls_enabled:true | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp-ca
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-ca.endpoints.otlp_grpc.port }}",tls_enabled:true | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp-ca
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-ca.endpoints.otlp_http.port }}",tls_enabled:true | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: agent-ca
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+      - step: log_contains
+        on: agent-policy
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+      - step: log_contains
+        on: agent-pem
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+      # ADP does not support these keys, so it must stop before its receivers listen. It logs each key and exits.
+      - step: log_contains
+        on: adp-unsupported
+        process: adp
+        pattern: "incompatible configuration detected"
+        timeout: 60s
+
+  # ADP. HTTP: the existing check shows that TLS works and that GET on a signal path is 405.
   - step: http_check
     on: adp
     endpoint: otlp_http
@@ -35,8 +166,8 @@ procedure:
       equal: 405
     insecure_skip_verify: true
     timeout: 60s
-  # gRPC completes a TLS handshake. We use openssl s_client to verify the server's certificate
-  # chain and confirm the handshake succeeds.
+  # The check of the certificate chain of the gRPC receiver. `handshake` also requires that the handshake completes: a
+  # failed handshake prints the same `Verify return code` line.
   - step: exec
     on: adp
     command:
@@ -47,7 +178,89 @@ procedure:
         -CAfile /tmp/otlp-tls/server.pem -verify_return_error 2>&1 |
         grep -q 'Verify return code: 0 (ok)'
     timeout: 30s
-  # Ensure the process stays healthy and doesn't panic.
+  # Both receivers complete a TLS 1.3 and a TLS 1.2 handshake: the minimum is TLS 1.2.
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp.endpoints.otlp_grpc.port }}", "1.3"], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp.endpoints.otlp_grpc.port }}", "1.2"], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp.endpoints.otlp_http.port }}", "1.3"], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp.endpoints.otlp_http.port }}", "1.2"], timeout: 30s}
+  # A method that the signal path does not take gets 405 over TLS. The paths are those of the enabled signals:
+  # the Agent answers the path of a disabled signal with 404, and ADP with 405.
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp.endpoints.otlp_http.port }}", "405", "GET", "/v1/traces"], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp.endpoints.otlp_http.port }}", "405", "PUT", "/v1/metrics"], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp.endpoints.otlp_http.port }}", "405", "PUT", "/v1/traces"], timeout: 30s}
+  # Plaintext does not reach a TLS receiver. The positive control sends the same plaintext request to the APM
+  # receiver of the same container, which answers it.
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "plain-status", "{{ adp.endpoints.apm_tcp.port }}", "200", "/info"], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "plain-silent", "{{ adp.endpoints.otlp_http.port }}", "/v1/metrics"], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, "/tmp/otlp-tls/probe.sh", "plain-silent", "{{ adp.endpoints.otlp_grpc.port }}", "/v1/metrics"], timeout: 30s}
+
+  # ADP: `ca_file` is the CA of the client certificates. ADP asks for one, accepts a request without one,
+  # accepts one that `ca.pem` signed, and drops a request with one that it did not sign. The first two requests are the
+  # positive controls of the third.
+  - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp-ca.endpoints.otlp_http.port }}", "405", "GET", "/v1/metrics"], timeout: 30s}
+  - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp-ca.endpoints.otlp_http.port }}", "405", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/client.pem"], timeout: 30s}
+  - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-silent", "{{ adp-ca.endpoints.otlp_http.port }}", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/other-client.pem"], timeout: 30s}
+  - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ adp-ca.endpoints.otlp_grpc.port }}", "1.3"], timeout: 30s}
+  # the Agent: `ca_file` does not make the receiver verify a client. The same three requests all get 405.
+  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-ca.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics"], timeout: 30s}
+  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-ca.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/client.pem"], timeout: 30s}
+  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-ca.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/other-client.pem"], timeout: 30s}
+  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ agent-ca.endpoints.agent_otlp_grpc.port }}", "1.3"], timeout: 30s}
+
+  # the Agent: `client_ca_file` on HTTP requires a client certificate that `ca.pem` signed. The request with
+  # that certificate is the positive control. `min_version: "1.3"` on gRPC refuses a TLS 1.2 client, and a TLS
+  # 1.3 client is the positive control.
+  - {step: exec, on: agent-policy, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-policy.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/client.pem"], timeout: 30s}
+  - {step: exec, on: agent-policy, command: [bash, "/tmp/otlp-tls/probe.sh", "https-silent", "{{ agent-policy.endpoints.agent_otlp_http.port }}", "GET", "/v1/metrics"], timeout: 30s}
+  - {step: exec, on: agent-policy, command: [bash, "/tmp/otlp-tls/probe.sh", "https-silent", "{{ agent-policy.endpoints.agent_otlp_http.port }}", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/other-client.pem"], timeout: 30s}
+  - {step: exec, on: agent-policy, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ agent-policy.endpoints.agent_otlp_grpc.port }}", "1.3"], timeout: 30s}
+  - {step: exec, on: agent-policy, command: [bash, "/tmp/otlp-tls/probe.sh", "no-handshake", "{{ agent-policy.endpoints.agent_otlp_grpc.port }}", "1.2"], timeout: 30s}
+
+  # the Agent: inline PEM text turns TLS on, as `cert_file` and `key_file` do.
+  - {step: exec, on: agent-pem, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-pem.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics"], timeout: 30s}
+  - {step: exec, on: agent-pem, command: [bash, "/tmp/otlp-tls/probe.sh", "handshake", "{{ agent-pem.endpoints.agent_otlp_grpc.port }}", "1.3"], timeout: 30s}
+  - {step: exec, on: agent-pem, command: [bash, "/tmp/otlp-tls/probe.sh", "plain-refused", "{{ agent-pem.endpoints.agent_otlp_http.port }}", "/v1/metrics"], timeout: 30s}
+
+  # On ADP: `client_ca_file`, `min_version`, `cert_pem` and `key_pem` are incompatible keys of high
+  # severity while the OTLP pipeline is active. ADP logs each of them and exits with code 1 before it opens a receiver,
+  # and does not keep running with a receiver that is open to clients that the operator meant to refuse. The Agent arms
+  # above are the same settings, running.
+  - step: log_contains
+    on: adp-unsupported
+    process: adp
+    pattern: 'otlp_config\.receiver\.protocols\.grpc\.tls\.client_ca_file.*Unsupported configuration key|Unsupported configuration key.*otlp_config\.receiver\.protocols\.grpc\.tls\.client_ca_file'
+    regex: true
+    timeout: 60s
+  - step: log_contains
+    on: adp-unsupported
+    process: adp
+    pattern: 'otlp_config\.receiver\.protocols\.http\.tls\.min_version.*Unsupported configuration key|Unsupported configuration key.*otlp_config\.receiver\.protocols\.http\.tls\.min_version'
+    regex: true
+    timeout: 60s
+  - step: log_contains
+    on: adp-unsupported
+    process: adp
+    pattern: 'otlp_config\.receiver\.protocols\.http\.tls\.cert_pem.*Unsupported configuration key|Unsupported configuration key.*otlp_config\.receiver\.protocols\.http\.tls\.cert_pem'
+    regex: true
+    timeout: 60s
+  - step: log_contains
+    on: adp-unsupported
+    process: adp
+    pattern: 'otlp_config\.receiver\.protocols\.http\.tls\.key_pem.*Unsupported configuration key|Unsupported configuration key.*otlp_config\.receiver\.protocols\.http\.tls\.key_pem'
+    regex: true
+    timeout: 60s
+  - {step: exits_with, on: adp-unsupported, process: adp, code: 1, timeout: 60s}
+
+  # Every arm that serves TLS stays up and does not panic.
   - parallel:
       - {step: process_stable_for, on: adp, process: adp, duration: 10s}
       - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: process_stable_for, on: adp-ca, process: adp, duration: 10s}
+      - {step: log_not_contains, on: adp-ca, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: process_stable_for, on: agent-ca, process: agent, duration: 10s}
+      - {step: log_not_contains, on: agent-ca, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: process_stable_for, on: agent-policy, process: agent, duration: 10s}
+      - {step: log_not_contains, on: agent-policy, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: process_stable_for, on: agent-pem, process: agent, duration: 10s}
+      - {step: log_not_contains, on: agent-pem, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-unsupported, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}

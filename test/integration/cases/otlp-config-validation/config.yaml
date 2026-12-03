@@ -1,0 +1,201 @@
+description: >-
+  Three invalid or unusual OTLP settings, each started on the Agent on its own and on ADP. A rejection must show as the
+  error line of the process before the case reads a closed port as evidence, because a closed port has many causes. An
+  Agent that rejects a setting runs on without OTLP, and a DogStatsD gauge at its intake proves it. The third setting
+  is accepted by both and serves traces, which makes it the control for the other two: the same receivers, the same
+  endpoints, no fault. The case does not assert what an ADP process does after it rejects a setting.
+timeout: 4m
+subject_os: [linux]
+
+participants:
+  # A gRPC endpoint that is not an address.
+  agent-endpoint:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-config-validation-agent-endpoint"
+      DD_DOGSTATSD_NON_LOCAL_TRAFFIC: "true"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "not-an-address"
+    files:
+      /cfgval/refused.py: refused.py
+    connect: {intake: intake-agent.api}
+  adp-endpoint:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-config-validation-adp-endpoint"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "not-an-address"
+  # `nobuckets` histograms without aggregation metrics, with OTLP metrics on. Both products refuse the combination.
+  agent-nobuckets:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-config-validation-agent-nobuckets"
+      DD_DOGSTATSD_NON_LOCAL_TRAFFIC: "true"
+      DD_OTLP_CONFIG_METRICS_HISTOGRAMS_MODE: "nobuckets"
+    files:
+      /cfgval/refused.py: refused.py
+    connect: {intake: intake-agent.api}
+  adp-nobuckets:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-config-validation-adp-nobuckets"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_METRICS_HISTOGRAMS_MODE: "nobuckets"
+  # The same setting with OTLP metrics off. The Agent builds no metrics exporter, and ADP builds no metrics translator
+  # for a disabled signal, so neither checks the setting and both serve traces.
+  agent-nobuckets-off:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-config-validation-agent-nobuckets-off"
+      DD_OTLP_CONFIG_METRICS_ENABLED: "false"
+      DD_OTLP_CONFIG_METRICS_HISTOGRAMS_MODE: "nobuckets"
+  adp-nobuckets-off:
+    type: agent-adp
+    subject: true
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-config-validation-adp-nobuckets-off"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+      DD_OTLP_CONFIG_METRICS_ENABLED: "false"
+      DD_OTLP_CONFIG_METRICS_HISTOGRAMS_MODE: "nobuckets"
+  intake-agent: {type: datadog-intake}
+
+procedure:
+  # Every process is ready before anything else is asserted. The Agent logs this line when it runs. ADP logs the line
+  # of its HTTP server once it binds.
+  - parallel:
+      - step: log_contains
+        on: agent-endpoint
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 120s
+      - step: log_contains
+        on: agent-nobuckets
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 120s
+      - step: log_contains
+        on: agent-nobuckets-off
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 120s
+      - step: log_contains
+        on: adp-nobuckets-off
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-nobuckets-off.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 120s
+
+  # Each process names the rejection itself. The Agent logs `Error creating` or `Error running the OTLP ingest
+  # pipeline`, and the error of the setting (`nobuckets` is checked by the exporter, so the text is the Agent's own).
+  # ADP names the invalid address, or the failed validation of its metrics translator. These lines come before the
+  # refusals below, so a closed port cannot stand for a receiver that never started.
+  - parallel:
+      - step: log_contains
+        on: agent-endpoint
+        process: agent
+        pattern: "Error (creating|running) the OTLP ingest pipeline"
+        regex: true
+        timeout: 120s
+      - step: log_contains
+        on: agent-nobuckets
+        process: agent
+        pattern: "will send no histogram metrics"
+        timeout: 120s
+      - step: log_contains
+        on: adp-endpoint
+        process: adp
+        pattern: "Invalid OTLP/gRPC listen address"
+        timeout: 120s
+      - step: log_contains
+        on: adp-nobuckets
+        process: adp
+        pattern: "Failed to validate OTLP metrics translator configuration"
+        timeout: 120s
+
+  # No OTLP listener is left on an Agent that rejected its settings. The script first connects to the trace receiver of
+  # the same Agent, which must accept, and then requires a refusal, not a timeout, on the OTLP HTTP port. A bad gRPC
+  # endpoint stops the HTTP receiver too, because the collector starts as a whole.
+  - step: exec
+    on: agent-endpoint
+    command:
+      - /opt/datadog-agent/embedded/bin/python3
+      - /cfgval/refused.py
+      - "{{ agent-endpoint.endpoints.agent_otlp_http.port }}"
+      - "{{ agent-endpoint.endpoints.apm_tcp.port }}"
+    timeout: 30s
+  - step: exec
+    on: agent-nobuckets
+    command:
+      - /opt/datadog-agent/embedded/bin/python3
+      - /cfgval/refused.py
+      - "{{ agent-nobuckets.endpoints.agent_otlp_http.port }}"
+      - "{{ agent-nobuckets.endpoints.apm_tcp.port }}"
+    timeout: 30s
+
+  # Same-arm health of each rejecting Agent: it still runs, and its DogStatsD pipeline delivers a gauge.
+  - step: send
+    on: agent-endpoint
+    endpoint: dogstatsd_udp
+    payload: "otlpprobe.cfgval.agent.endpoint:1|g"
+    repeat: 5
+    timeout: 10s
+  - step: send
+    on: agent-nobuckets
+    endpoint: dogstatsd_udp
+    payload: "otlpprobe.cfgval.agent.nobuckets:1|g"
+    repeat: 5
+    timeout: 10s
+  - parallel:
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.cfgval.agent.endpoint, metric_type: gauge, value: 1, timeout: 120s}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.cfgval.agent.nobuckets, metric_type: gauge, value: 1, timeout: 120s}
+
+  # The control: with metrics off, both products start with the `nobuckets` setting and serve traces. A GET is no OTLP
+  # request, so the 405 comes from the receiver and carries no data.
+  - step: port_listening
+    on: agent-nobuckets-off
+    endpoint: agent_otlp_http
+    timeout: 60s
+  - step: http_request
+    on: agent-nobuckets-off
+    endpoint: agent_otlp_http
+    request: {method: GET, path: /v1/traces}
+    expect: {status: 405}
+    timeout: 10s
+  - step: http_request
+    on: adp-nobuckets-off
+    endpoint: otlp_http
+    request: {method: GET, path: /v1/traces}
+    expect: {status: 405}
+    timeout: 10s
+  # ADP serves no metrics here: the route is off, which is why nothing builds a translator. Without this step, the arm
+  # would also pass if ADP ignored the switch.
+  - step: http_request
+    on: adp-nobuckets-off
+    endpoint: otlp_http
+    request: {method: GET, path: /v1/metrics}
+    expect: {status: 404}
+    timeout: 10s
+
+  # The processes that must run stay up and do not panic.
+  - parallel:
+      - {step: process_stable_for, on: agent-endpoint, process: agent, duration: 10s}
+      - {step: process_stable_for, on: agent-nobuckets, process: agent, duration: 10s}
+      - {step: process_stable_for, on: agent-nobuckets-off, process: agent, duration: 10s}
+      - {step: process_stable_for, on: adp-nobuckets-off, process: adp, duration: 10s}
+      - {step: log_not_contains, on: agent-endpoint, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent-nobuckets, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent-nobuckets-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-endpoint, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-nobuckets, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-nobuckets-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}

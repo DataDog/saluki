@@ -18,9 +18,11 @@ participants:
       # OTLP -- Datadog schema keys
       DD_OTLP_CONFIG_LOGS_ENABLED: "true"
       DD_OTLP_CONFIG_METRICS_ENABLED: "false"
+      DD_OTLP_CONFIG_METRICS_DELTA_TTL: "7200"
       DD_OTLP_CONFIG_METRICS_HISTOGRAMS_MODE: "counters"
       DD_OTLP_CONFIG_METRICS_HISTOGRAMS_SEND_AGGREGATION_METRICS: "true"
       DD_OTLP_CONFIG_METRICS_RESOURCE_ATTRIBUTES_AS_TAGS: "true"
+      DD_OTLP_CONFIG_METRICS_SUMMARIES_MODE: "noquantiles"
       DD_OTLP_CONFIG_METRICS_SUMS_CUMULATIVE_MONOTONIC_MODE: "raw_value"
       DD_OTLP_CONFIG_METRICS_SUMS_INITIAL_CUMULATIVE_MONOTONIC_VALUE: "drop"
       DD_OTLP_CONFIG_METRICS_TAGS: "env:integration-otlp,team:agent-dataplane"
@@ -70,6 +72,25 @@ procedure:
     view: runtime
     key: domains.otlp.receiver.metrics_enabled
     value: false
+    timeout: 60s
+  # The time to live is a duration that the runtime view writes as seconds and nanoseconds.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.delta_ttl.secs
+    value: 7200
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.delta_ttl.nanos
+    value: 0
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.summaries.mode
+    value: "NoQuantiles"
     timeout: 60s
   - step: config_key_equals
     on: adp
