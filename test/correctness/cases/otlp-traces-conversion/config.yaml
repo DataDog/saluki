@@ -96,9 +96,11 @@ procedure:
             - {service: probe-conv, name: client.request, resource: otlpprobe.conv.naming.kind_client}
             - {service: probe-conv, name: conv.http.operation, resource: GET /conv/override-http}
             - {service: probe-conv, name: conv.operation, resource: conv resource}
+            - {service: probe-conv, name: graphql.server.request, resource: query GetConv}
             - {service: probe-conv, name: grpc.client.request, resource: Ping}
             - {service: probe-conv, name: grpc.server.request, resource: GetUser conv.Users}
             - {service: probe-conv, name: http.client.request, resource: GET}
+            - {service: probe-conv, name: http.client.request, resource: "POST /conv/{id}/client"}
             - {service: probe-conv, name: http.server.request, resource: GET /conv/datadog-status}
             - {service: probe-conv, name: http.server.request, resource: GET /conv/http-server}
             - {service: probe-conv, name: http.server.request, resource: GET /conv/status/both_keys}
@@ -115,10 +117,12 @@ procedure:
             - {service: probe-conv, name: kafka.receive, resource: receive}
             - {service: probe-conv, name: mysql.query, resource: SELECT id FROM conv_namespace}
             - {service: probe-conv, name: postgresql.query, resource: SELECT id FROM conv_legacy}
+            - {service: probe-conv, name: postgresql.query, resource: SELECT id FROM conv_modern}
             - {service: probe-conv, name: postgresql.query, resource: SELECT id FROM conv_statement}
             - {service: probe-conv, name: pubsub.invoke, resource: otlpprobe.conv.naming.faas_server}
             - {service: probe-conv, name: server.request, resource: otlpprobe.conv.kind.server_child}
             - {service: probe-conv, name: server.request, resource: otlpprobe.conv.naming.kind_server}
+            - {service: probe-conv, name: unnamed_operation, resource: otlpprobe.conv.naming.kind_unknown}
             - {service: probe-conv-dd-env, name: Internal, resource: otlpprobe.conv.resource.datadog_env_version}
             - {service: probe-conv-dd-host, name: Internal, resource: otlpprobe.conv.resource.datadog_host_name}
             - {service: probe-conv-fargate, name: Internal, resource: otlpprobe.conv.resource.fargate}
@@ -140,31 +144,6 @@ procedure:
           # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference of a span, so
           # that each side's part of a difference goes stale on its own.
           known_differences:
-            # The names and the resources of four conventions.
-            - gap: gap/otlp-span-naming
-              issue: 3442
-              paths: [span.resource]
-              kinds: [value]
-              when: {service: [probe-conv], resource: ["POST /conv/{id}/client"]}
-              reason: The Agent appends the `url.template` of a client HTTP span to its resource. ADP does not.
-            - gap: gap/otlp-span-naming
-              issue: 3442
-              paths: [span.name, span.resource, span.type_]
-              kinds: [value]
-              when: {service: [probe-conv], resource: [SELECT id FROM conv_modern]}
-              reason: The Agent names a span with `db.system.name` and `db.query.text` after its database and gives it the type `sql` and the query as its resource. ADP reads `db.system` only.
-            - gap: gap/otlp-span-naming
-              issue: 3442
-              paths: [span.resource]
-              kinds: [value]
-              when: {service: [probe-conv], resource: [query GetConv]}
-              reason: ADP lowercases the resource of a GraphQL span. The Agent does not.
-            - gap: gap/otlp-span-naming
-              issue: 3442
-              paths: [span.name]
-              kinds: [value]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.naming.kind_unknown]}
-              reason: The Agent names a span of an unknown kind `unnamed_operation`. ADP names it `Internal`.
             # Attributes that are not scalars.
             - gap: gap/otlp-typed-attributes
               issue: 3443
@@ -233,7 +212,7 @@ procedure:
               issue: 3388
               paths: [span.meta.sql.query]
               kinds: [extra]
-              when: {service: [probe-conv], resource: [SELECT id FROM conv_legacy, SELECT id FROM conv_statement, SELECT id FROM conv_namespace]}
+              when: {service: [probe-conv], resource: [SELECT id FROM conv_legacy, SELECT id FROM conv_modern, SELECT id FROM conv_statement, SELECT id FROM conv_namespace]}
               reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
             # The `datadog.*` attributes. ADP applies them and does not keep the tag.
             - gap: gap/otlp-datadog-attribute-overrides
