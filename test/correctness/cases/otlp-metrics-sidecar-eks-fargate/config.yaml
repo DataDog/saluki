@@ -109,7 +109,7 @@ procedure:
           - kube_distribution:eks
           - otlpaws_team:eks
         timeout: 1m
-      # ADP also sends the cluster name as written.
+      # ADP also sends the cluster name as written (#3692). Remove the raw tag when the gap closes.
       - step: intake_has_metric
         on: intake-adp
         name: otlpaws.fallback
