@@ -5,7 +5,7 @@ use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 use saluki_common::hash::hash_single_fast;
 use saluki_core::{
     cache::{Cache, CacheBuilder},
-    data_model::origin::{OriginTagCardinality, RawLocalData, RawOrigin},
+    data_model::origin::{OriginTagCardinality, RawExternalData, RawLocalData, RawOrigin},
 };
 use tracing::trace;
 
@@ -208,13 +208,33 @@ impl OriginResolver {
         )
     }
 
+    /// Resolves the External Data of `cached`, an origin from the cache, again, and caches the origin again if the
+    /// result changed.
+    ///
+    /// The container that External Data names can appear after the first lookup. It can also change when the container
+    /// restarts. An unchanged result is not cloned.
+    fn refresh_external_data(
+        &self, origin_key: u64, cached: ResolvedOrigin, raw_ed: &RawExternalData<'_>,
+    ) -> ResolvedOrigin {
+        let refreshed = self.ed_resolver.with_resolved(raw_ed, |latest| {
+            (latest != cached.resolved_external_data())
+                .then(|| cached.clone().with_resolved_external_data(latest.cloned()))
+        });
+        match refreshed {
+            Some(refreshed) => {
+                self.origin_cache.insert(origin_key, refreshed.clone());
+                refreshed
+            }
+            None => cached,
+        }
+    }
+
     /// Returns the resolved origin for the given raw origin.
     ///
     /// If the raw origin is "empty" -- no origin information is available -- then `None` is returned.
     ///
     /// The resolved origin may be cached for speeding up future lookups. Its External Data is resolved again on each
-    /// lookup, because the container that External Data names can appear after the first lookup. It can also change
-    /// when the container restarts.
+    /// lookup.
     pub fn get_resolved_origin(&self, origin: RawOrigin<'_>) -> Option<ResolvedOrigin> {
         // If there's no origin information at all, then there's nothing to key off of.
         if origin.is_empty() {
@@ -226,18 +246,10 @@ impl OriginResolver {
         match self.origin_cache.get(&origin_key) {
             Some(resolved_origin) => {
                 trace!(?origin_key, "Found origin in cache.");
-                let Some(raw_ed) = origin.external_data() else {
-                    return Some(resolved_origin);
-                };
-                let Some(resolved_external_data) = self
-                    .ed_resolver
-                    .resolve_if_changed(raw_ed, resolved_origin.resolved_external_data())
-                else {
-                    return Some(resolved_origin);
-                };
-                let resolved_origin = resolved_origin.with_resolved_external_data(resolved_external_data);
-                self.origin_cache.insert(origin_key, resolved_origin.clone());
-                Some(resolved_origin)
+                Some(match origin.external_data() {
+                    Some(raw_ed) => self.refresh_external_data(origin_key, resolved_origin, raw_ed),
+                    None => resolved_origin,
+                })
             }
             None => {
                 trace!(?origin_key, "Origin not found in cache. Resolving.");
