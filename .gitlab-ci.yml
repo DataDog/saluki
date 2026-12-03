@@ -1,14 +1,23 @@
 include:
-  # An image pipeline (`BUILD_HELPER_IMAGES=true`) holds only the CI image jobs. The `*` doesn't match subfolders.
-  # The Workspaces campaigner's devcontainer branches get `.gitlab/devcontainer/pipeline.yml` instead of the full
-  # suite. See docs/development/devcontainer-updates.md.
+  # CI base container image update pipeline.
+  #
+  # Only runs on a schedule / manual invocation for building/promotion of updated base container images
+  # used in our CI jobs.
   - local: .gitlab/images/ci-images.yml
-  - local: .gitlab/*.yml
-    rules:
-      - if: $BUILD_HELPER_IMAGES != "true" && $CI_COMMIT_REF_NAME !~ /^engraver-auto-(bump-feature|workspaces-devcontainer-update)-/
+  # Devcontainer update pipeline.
+  #
+  # Only runs on branches/PRs related to updating our devcontainer configuration.
   - local: .gitlab/devcontainer/pipeline.yml
     rules:
       - if: $BUILD_HELPER_IMAGES != "true" && $CI_COMMIT_REF_NAME =~ /^engraver-auto-(bump-feature|workspaces-devcontainer-update)-/
+  # Baseline pipeline for Saluki / Agent Data Plane.
+  #
+  # Our wildcard usage doesn't include subdirectories in `.gitlab`, which lets us avoid including the above
+  # pipelines as part of this include.
+  - local: .gitlab/*.yml
+    rules:
+      - if: $BUILD_HELPER_IMAGES != "true" && $CI_COMMIT_REF_NAME !~ /^engraver-auto-(bump-feature|workspaces-devcontainer-update)-/
+  # Configures Slack notifications for pipeline failures.
   - 'https://gitlab-templates.ddbuild.io/slack-notifier/v3-sdm/template.yml'
 
 stages:
