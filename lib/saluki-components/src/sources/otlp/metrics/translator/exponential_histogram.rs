@@ -17,19 +17,19 @@ impl OtlpMetricsTranslator {
     ) -> Vec<Event> {
         let mut events = Vec::new();
         for dp in data_points.iter() {
-            // One sketch holds every observation of the point, so the limit is on their total. Like the Agent, this
-            // drops the whole point, with its aggregations. An `f64` sum does not overflow, and is exact at the limit.
-            // https://github.com/DataDog/datadog-agent/blob/6ad3575/pkg/opentelemetry-mapping-go/otlp/metrics/validation.go#L35-L52
+            // One sketch holds every observation of the point, so the limit is on their total, and a point over it is
+            // dropped whole, with its aggregations. The total is summed as an `f64` because a `u64` sum of the
+            // sender's counts can overflow. The limit is far below 2^53, so the sum is exact up to the limit, and a
+            // total at the limit is kept while one above it is dropped.
             let observations = [dp.positive.as_ref(), dp.negative.as_ref()]
                 .into_iter()
                 .flatten()
                 .flat_map(|buckets| buckets.bucket_counts.iter())
                 .fold(dp.zero_count as f64, |total, &count| total + count as f64);
             if observations > DDSketch::max_observation_count() as f64 {
-                // The Agent warns once per metric name for this drop (`warnDroppedDataPoint` in
-                // `otlp/metrics/validation.go`): the whole point disappears, with its aggregations, not only its
-                // sketch. The names come from the sender, so the warning is rate-limited, and the counter below
-                // counts every drop.
+                // The whole point disappears, with its aggregations, not only its sketch, so the drop is a warning
+                // and not a debug log. The names come from the sender, so the warning is rate-limited, and the
+                // counter below counts every drop.
                 if self.exphist_observation_limit_warns.allow() {
                     warn!(
                         metric_name = base_dims.name,
@@ -454,7 +454,6 @@ mod tests {
     // Like the Agent's, the translator does not check the minimum of an exponential histogram point for a non-finite
     // value before it emits the minimum as the gauge `.min`. The encoder drops the non-finite gauge, so it does not
     // reach the wire. This test pins the parity with the Agent. A fix in the translator changes these assertions.
-    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L285-L298
     #[test]
     fn delta_exponential_histogram_emits_a_nan_minimum_next_to_finite_count_sum_and_maximum() {
         let metrics = Metrics::for_tests();

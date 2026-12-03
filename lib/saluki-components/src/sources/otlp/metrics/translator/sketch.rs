@@ -63,8 +63,8 @@ pub(super) fn exponential_histogram_to_ddsketch(
 /// Returns an error if a populated bucket of `store` has a bound that is not finite.
 ///
 /// The remapping reads the bounds of each populated bucket. The bound of an index grows with the index, so only the
-/// lowest index and the index after the highest one need a check. This mirrors the Agent:
-/// https://github.com/DataDog/datadog-agent/blob/6ad3575/pkg/util/quantile/ddsketch.go#L24-L81
+/// lowest index and the index after the highest one need a check. A bucket with a bound that is not finite cannot be
+/// remapped, so the conversion fails. The Agent rejects such a sketch too.
 fn check_bucket_boundaries(mapping: &LogarithmicMapping, store: &DenseStore) -> Result<(), GenericError> {
     let (Some(lowest), Some(highest)) = (store.min_index(), store.max_index()) else {
         return Ok(());
@@ -100,9 +100,9 @@ fn remap_store_bins_to_agent_space(
         }
 
         let input_lower_bound = source_mapping.lower_bound(index);
-        // The lower bound rounds to zero, which has no index. The Agent skips this bucket and loses its
-        // observations: its index of zero wraps to the largest index, so its remapping loop does not run.
-        // https://github.com/DataDog/datadog-agent/blob/6ad3575/pkg/util/quantile/ddsketch.go#L44-L48
+        // The lower bound rounds to zero, which has no index: the index of zero is the lowest index, so a bucket that
+        // straddles the underflow would remap from there through about 2^31 output indexes. The bucket is skipped,
+        // and its observations are lost, as they are in the Agent.
         if input_lower_bound == 0.0 {
             continue;
         }
