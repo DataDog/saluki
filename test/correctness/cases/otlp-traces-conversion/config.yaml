@@ -46,8 +46,7 @@ procedure:
         baseline: intake-agent
         otlp_direct_analysis_mode: true
         traces:
-          # The fixture holds 92 spans. The Agent drops four of them, and ADP drops four more. At least 84 spans in 78
-          # traces reach each side.
+          # The fixture holds 88 spans. Both sides drop four of them. At least 84 spans in 78 traces reach each side.
           min_traces: 78
           min_spans: 84
           # The spans that both sides send with the same service, name and resource. A span whose service, name or
@@ -228,13 +227,6 @@ procedure:
               kinds: [value]
               when: {service: [probe-conv-fargate], resource: [otlpprobe.conv.resource.fargate]}
               reason: ADP writes the `task_arn` container tag of a Fargate task twice. The Agent writes it once.
-            # The spans of a trace whose spans have different high halves of the trace ID.
-            - gap: gap/otlp-high-trace-id-group
-              issue: 3445
-              paths: [spans]
-              kinds: [missing]
-              when: {service: [probe-conv-high], resource: [otlpprobe.conv.high.mixed_a, otlpprobe.conv.high.mixed_b, otlpprobe.conv.high.zero_half_a, otlpprobe.conv.high.zero_half_b]}
-              reason: The Agent groups spans by the low half of the trace ID and keeps them. ADP drops the group.
       - step: intake_from
         on: intake-adp
         telemetry: spans
