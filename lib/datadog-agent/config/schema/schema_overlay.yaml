@@ -146,28 +146,6 @@ inventory:
       aggregation windows are included is controlled by `dogstatsd_flush_incomplete_buckets`.
     issue: "#1681"
 
-  aggregator_use_tags_store:
-    support: none
-    severity: low
-    planned: false
-    pipelines: [dogstatsd]
-    description: "Enable shared tag deduplication store"
-    documentation: |-
-      The core Agent uses `aggregator_use_tags_store` to enable an aggregator-local, ref-counted
-      tag store. The store deduplicates repeated tag slices across aggregator contexts: contexts
-      retain shared tag entries while active, release them when they expire, and periodic shrinking
-      removes entries that are no longer referenced.
-
-      ADP does not have an aggregator-local tag store and does not need this toggle. Metrics reach
-      the aggregate transform with Saluki `Context` values that already carry ADP-native tag
-      structures. Tag reuse is handled before aggregation by the context resolver, the tags resolver,
-      and `SharedTagSet` structural sharing.
-
-      Related ADP-specific tuning is exposed through context/tag-set resolver settings such as
-      `dogstatsd_cached_tagsets_limit`, not through `aggregator_use_tags_store`. Setting
-      `aggregator_use_tags_store` has no effect in ADP.
-    issue: "#1681"
-
   allow_arbitrary_tags:
     support: full
     pipelines: [cross_cutting]
@@ -2124,19 +2102,30 @@ inventory:
     severity: low
     planned: true
     issue: "#3090"
-    pipelines: [otlp]
+    pipelines: [logs]
     description: "Pre-intake endpoint routing"
     documentation: |-
       The Agent can ask the Datadog platform whether to send data to a different variant of an endpoint. Only
-      the core logs agent uses it. ADP does not query intake routing: its OTLP logs, and all its other
-      payloads, use the configured endpoints.
+      the core logs agent uses it. ADP does not query intake routing: its native OTLP logs and check logs use
+      the configured endpoints.
+
+  intake_routing.preflight_path:
+    support: none
+    severity: low
+    planned: true
+    issue: "#3090"
+    pipelines: [logs]
+    description: "Path used to check an intake routing override"
+    documentation: |-
+      The core Agent checks this path on an override host before it sends logs there. ADP does not
+      query intake routing or send preflight requests. See `intake_routing.enabled`.
 
   intake_routing.refresh_interval:
     support: none
     severity: low
     planned: true
     issue: "#3090"
-    pipelines: [otlp]
+    pipelines: [logs]
     description: "Intake routing refresh interval"
     documentation: "ADP does not query intake routing. See `intake_routing.enabled`."
 
@@ -2145,7 +2134,7 @@ inventory:
     severity: low
     planned: true
     issue: "#3090"
-    pipelines: [otlp]
+    pipelines: [logs]
     description: "Intake routing startup grace period"
     documentation: "ADP does not query intake routing. See `intake_routing.enabled`."
 
@@ -4782,8 +4771,10 @@ excluded:
   allow_python_path_heuristics_failure: "ignored in initial audit 2026-04-23"
   allowed_additional_checks: "ignored in initial audit 2026-04-23"
   anomaly_detection.anomaly_scorer.alpha: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
+  anomaly_detection.anomaly_scorer.anomaly_reordering_window: "2026-12-02: ADP does not currently support Observer anomaly detection."
   anomaly_detection.anomaly_scorer.dry_run.enabled: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.anomaly_scorer.high_threshold: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
+  anomaly_detection.anomaly_scorer.late_anomaly_behavior: "2026-12-02: ADP does not currently support Observer anomaly detection."
   anomaly_detection.anomaly_scorer.low_threshold: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.anomaly_scorer.margin_pct: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.anomaly_scorer.output.cooldown: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
@@ -4808,7 +4799,10 @@ excluded:
   anomaly_detection.detectors.holt_residual.enabled: "2026-06-10 Standalone Agent anomaly-detection subsystem (comp/anomalydetection); ADP has no anomaly-detection role."
   anomaly_detection.detectors.holt_residual.residual_window: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.detectors.holt_residual.warmup_points: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
+  anomaly_detection.detectors.log_failure.enabled: "2026-12-02: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.detectors.log_failure.failure_weight: "2026-12-02: ADP does not currently support Observer anomaly detection."
   anomaly_detection.detectors.log_metrics_extractor.enabled: "2026-06-10 Standalone Agent anomaly-detection subsystem (comp/anomalydetection); ADP has no anomaly-detection role."
+  anomaly_detection.detectors.log_metrics_extractor.min_token_match_ratio: "2026-12-02: ADP does not currently support Observer anomaly detection."
   anomaly_detection.detectors.log_pattern_extractor.enabled: "2026-06-10 Standalone Agent anomaly-detection subsystem (comp/anomalydetection); ADP has no anomaly-detection role."
   anomaly_detection.detectors.log_pattern_extractor.max_patterns: "2026-11-05: ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.detectors.scanmw.enabled: "2026-06-10 Standalone Agent anomaly-detection subsystem (comp/anomalydetection); ADP has no anomaly-detection role."
@@ -4845,6 +4839,15 @@ excluded:
   anomaly_detection.logs.time_buckets.retention: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.metric_pipeline.anomaly_cutoff: "2026-11-13: ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.metric_pipeline.enabled: "2026-11-13: ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
+  anomaly_detection.metric_pipeline.stable.bocpd.max_run_length: "2026-12-02: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.stable.bocpd.warmup_points: "2026-12-02: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.stable.min_relative_change: "2026-12-02: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.stable.scanmw.max_points: "2026-12-02: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.stable.scanmw.min_points: "2026-12-02: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.stable.scanmw.min_segment: "2026-12-02: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.stable.scanwelch.max_points: "2026-12-02: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.stable.scanwelch.min_points: "2026-12-02: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.stable.scanwelch.min_segment: "2026-12-02: ADP does not currently support Observer anomaly detection."
   anomaly_detection.metrics.allowed_types: "2026-11-05: ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.metrics.enabled: "2026-06-10 Standalone Agent anomaly-detection subsystem (comp/anomalydetection); ADP has no anomaly-detection role."
   anomaly_detection.metrics.processing_rules: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
@@ -4969,8 +4972,6 @@ excluded:
   azure_metadata_timeout: "ignored in initial audit 2026-04-23"
   azure_use_dmi: "2026-11-05: ADP does not currently detect the hostname itself."
   bosh_id: "ignored in initial audit 2026-04-23"
-  c_core_dump: "ignored in initial audit 2026-04-23"
-  c_stacktrace_collection: "ignored in initial audit 2026-04-23"
   cel_workload_exclude: "ignored in initial audit 2026-04-23"
   cf_os_hostname_aliasing: "ignored in initial audit 2026-04-23"
   check_cancel_timeout: "ignored in initial audit 2026-04-23"
@@ -5037,12 +5038,14 @@ excluded:
   cluster_agent.collect_kubernetes_tags: "ignored in initial audit 2026-04-23"
   cluster_agent.isolation_segments_tags: "ignored in initial audit 2026-04-23"
   cluster_agent.kai_scheduler.enabled: "2026-11-05: ADP is not currently responsible for collecting KAI Scheduler metadata."
+  cluster_agent.kai_scheduler.events.enabled: "2026-12-02: ADP does not currently support Cluster Agent job scheduler event checks."
   cluster_agent.kube_metadata_collection.enabled: "ignored in initial audit 2026-04-23"
   cluster_agent.kube_metadata_collection.resource_annotations_exclude: "ignored in initial audit 2026-04-23"
   cluster_agent.kube_metadata_collection.resources: "ignored in initial audit 2026-04-23"
   cluster_agent.kubernetes_resources_collection.deployment_annotations_exclude: "ignored in initial audit 2026-04-23"
   cluster_agent.kubernetes_resources_collection.pod_annotations_exclude: "ignored in initial audit 2026-04-23"
   cluster_agent.kueue.enabled: "2026-09-08 ADP is not currently responsible for collecting Kubernetes Kueue metadata."
+  cluster_agent.kueue.events.enabled: "2026-12-02: ADP does not currently support Cluster Agent job scheduler event checks."
   cluster_agent.kueue.pod_template_tags: "2026-11-05: ADP is not currently responsible for collecting Kubernetes Kueue metadata."
   cluster_agent.language_detection.cleanup.language_ttl: "ignored in initial audit 2026-04-23"
   cluster_agent.language_detection.cleanup.period: "ignored in initial audit 2026-04-23"
@@ -5433,6 +5436,7 @@ excluded:
   external_metrics_provider.enable_datadogmetric_autogen: "ignored in initial audit 2026-04-23"
   external_metrics_provider.enabled: "ignored in initial audit 2026-04-23"
   external_metrics_provider.endpoint: "ignored in initial audit 2026-04-23"
+  external_metrics_provider.endpoint_timeout: "2026-12-02: ADP does not currently support the Cluster Agent external metrics provider."
   external_metrics_provider.endpoints: "ignored in initial audit 2026-04-23"
   external_metrics_provider.local_copy_refresh_rate: "ignored in initial audit 2026-04-23"
   external_metrics_provider.max_age: "ignored in initial audit 2026-04-23"
@@ -5501,6 +5505,7 @@ excluded:
   gpu.jobs.run.key: "2026-11-05: ADP does not currently collect GPU telemetry."
   gpu.jobs.run.type: "2026-11-05: ADP does not currently collect GPU telemetry."
   gpu.kai_scheduler.enabled: "2026-11-05: ADP does not currently collect GPU telemetry."
+  gpu.legacy_host_metadata: "2026-12-02: ADP does not currently support GPU inventory publication."
   gpu.legacy_sm_active: "2026-09-08 ADP does not currently collect GPU telemetry."
   gpu.nccl.enabled: "2026-06-10 NCCL GPU core check; runs in Go Agent collector, ADP has no core checks."
   gpu.nccl.host_socket_path: "2026-06-10 NCCL GPU core check; runs in Go Agent collector, ADP has no core checks."
@@ -5510,8 +5515,11 @@ excluded:
   gpu.parallel_collectors: "2026-09-08 ADP does not currently collect GPU telemetry."
   gpu.prefer_gr_engine_sm_active: "2026-11-05: ADP does not currently collect GPU telemetry."
   gpu.readiness_timeout: "2026-11-05: ADP does not currently collect GPU telemetry."
+  gpu.resources.enabled: "2026-12-02: ADP does not currently support GPU inventory publication."
+  gpu.resources.ttl: "2026-12-02: ADP does not currently support GPU inventory publication."
   gpu.sp_process_metrics_request_timeout: "ignored in initial audit 2026-04-23"
   gpu.static_metrics_reporting_interval: "2026-11-05: ADP does not currently collect GPU telemetry."
+  gpu.tpu.enabled: "2026-12-02: ADP does not currently support TPU monitoring."
   gpu.tracing.enabled: "2026-11-05: ADP is not currently responsible for running the Kubernetes admission controller."
   gpu.tracing.tracer_versions: "2026-11-05: ADP is not currently responsible for running the Kubernetes admission controller."
   gpu.unschedulable_nodes.conditions: "2026-11-05: ADP does not currently collect GPU telemetry."
@@ -5602,11 +5610,13 @@ excluded:
   internal_profiling.profile_dd_url: "ignored in initial audit 2026-04-23"
   internal_profiling.unix_socket: "ignored in initial audit 2026-04-23"
   inventories_checks_configuration_enabled: "ignored in initial audit 2026-04-23"
+  inventories_checks_max_logs_metadata_entries: "2026-12-02: ADP does not currently support check inventory metadata collection."
   inventories_collect_cloud_provider_account_id: "ignored in initial audit 2026-04-23"
   inventories_configuration_enabled: "ignored in initial audit 2026-04-23"
   inventories_diagnostics_enabled: "ignored in initial audit 2026-04-23"
   inventories_enabled: "ignored in initial audit 2026-04-23"
   inventories_first_run_delay: "ignored in initial audit 2026-04-23"
+  inventories_full_configuration_enabled: "2026-12-02: ADP does not currently support Agent configuration inventory publication."
   inventories_max_interval: "ignored in initial audit 2026-04-23"
   inventories_min_interval: "ignored in initial audit 2026-04-23"
   iot_host: "ignored in initial audit 2026-04-23"
@@ -5902,6 +5912,14 @@ excluded:
   network_devices.netflow.aggregator_port_rollup_threshold: "ignored in initial audit 2026-04-23"
   network_devices.netflow.aggregator_rollup_tracker_refresh_interval: "ignored in initial audit 2026-04-23"
   network_devices.netflow.enabled: "ignored in initial audit 2026-04-23"
+  network_devices.netflow.entropy.enabled: "2026-12-02: ADP does not currently support NetFlow collection."
+  network_devices.netflow.entropy.interval: "2026-12-02: ADP does not currently support NetFlow collection."
+  network_devices.netflow.entropy.max_exporters: "2026-12-02: ADP does not currently support NetFlow collection."
+  network_devices.netflow.entropy.max_interfaces_per_exporter: "2026-12-02: ADP does not currently support NetFlow collection."
+  network_devices.netflow.entropy.max_peers_per_interface: "2026-12-02: ADP does not currently support NetFlow collection."
+  network_devices.netflow.entropy.max_total_entries: "2026-12-02: ADP does not currently support NetFlow collection."
+  network_devices.netflow.entropy.min_bytes: "2026-12-02: ADP does not currently support NetFlow collection."
+  network_devices.netflow.entropy.min_records: "2026-12-02: ADP does not currently support NetFlow collection."
   network_devices.netflow.forwarder.additional_endpoints: "ignored in initial audit 2026-04-23"
   network_devices.netflow.forwarder.batch_max_concurrent_send: "ignored in initial audit 2026-04-23"
   network_devices.netflow.forwarder.batch_max_content_size: "ignored in initial audit 2026-04-23"
@@ -5926,6 +5944,7 @@ excluded:
   network_devices.netflow.listeners: "ignored in initial audit 2026-04-23"
   network_devices.netflow.reverse_dns_enrichment_enabled: "ignored in initial audit 2026-04-23"
   network_devices.netflow.stop_timeout: "ignored in initial audit 2026-04-23"
+  network_devices.netflow.template_cache_max_size: "2026-12-02: ADP does not currently support NetFlow collection."
   network_devices.remote_config.dev_config_file: "2026-11-13: ADP does not currently support Network Device Monitoring Remote Configuration."
   network_devices.remote_config.enabled: "2026-11-05: ADP does not currently scan SNMP devices."
   network_devices.snmp_traps.bind_host: "ignored in initial audit 2026-04-23"
@@ -6085,9 +6104,11 @@ excluded:
   podman_db_path: "ignored in initial audit 2026-04-23"
   prioritize_go_check_loader: "ignored in initial audit 2026-04-23"
   private_action_runner.actions_allowlist: "ignored in initial audit 2026-04-23"
+  private_action_runner.api_key: "2026-12-02: ADP does not currently support the Private Action Runner."
   private_action_runner.api_key_only_enrollment: "2026-06-10 Private Action Runner is a standalone Go Agent component; no ADP integration."
   private_action_runner.credentials.values: "2026-11-05: ADP does not currently run or configure the Private Action Runner."
   private_action_runner.default_actions_enabled: "2026-06-10 Private Action Runner is a standalone Go Agent component; no ADP integration."
+  private_action_runner.domain_allowlist: "2026-12-02: ADP does not currently support the Private Action Runner."
   private_action_runner.enabled: "ignored in initial audit 2026-04-23"
   private_action_runner.executor.socket_path: "2026-09-08 ADP does not currently run or configure the Private Action Runner."
   private_action_runner.http_allow_imds_endpoint: "ignored in initial audit 2026-04-23"
@@ -6098,6 +6119,7 @@ excluded:
   private_action_runner.identity_use_k8s_secret: "ignored in second bulk edit 2026-05-06"
   private_action_runner.idle_timeout_seconds: "2026-09-08 ADP does not currently run or configure the Private Action Runner."
   private_action_runner.kubernetes_allowed_custom_resources: "2026-11-05: ADP does not currently run or configure the Private Action Runner."
+  private_action_runner.kubernetes_remediations_enabled: "2026-12-02: ADP does not currently support the Private Action Runner."
   private_action_runner.log_file: "ignored in second bulk edit 2026-05-06"
   private_action_runner.opms_extra_headers: "2026-06-10 Private Action Runner is a standalone Go Agent component; no ADP integration."
   private_action_runner.par_dd_url: "2026-11-05: ADP does not currently run or configure the Private Action Runner."
@@ -6110,6 +6132,7 @@ excluded:
   private_action_runner.restricted_shell.privileged.enabled: "2026-09-08 ADP does not currently run or configure the Private Action Runner."
   private_action_runner.restricted_shell.privileged.socket: "2026-09-08 ADP does not currently run or configure the Private Action Runner."
   private_action_runner.self_enroll: "ignored in initial audit 2026-04-23"
+  private_action_runner.site: "2026-12-02: ADP does not currently support the Private Action Runner."
   private_action_runner.skip_connection_creation: "2026-06-10 Private Action Runner is a standalone Go Agent component; no ADP integration."
   private_action_runner.split_enabled: "2026-09-08 ADP does not currently run or configure the Private Action Runner."
   private_action_runner.task_concurrency: "ignored in initial audit 2026-04-23"
@@ -6126,6 +6149,7 @@ excluded:
   process_config.dd_agent_env: "ignored in initial audit 2026-04-23"
   process_config.disable_realtime_checks: "ignored in initial audit 2026-04-23"
   process_config.drop_check_payloads: "ignored in initial audit 2026-04-23"
+  process_config.enable_all_zombie_processes: "2026-12-02: ADP does not currently support live process collection."
   process_config.enabled: "ignored in initial audit 2026-04-23"
   process_config.expvar_port: "ignored in initial audit 2026-04-23"
   process_config.grpc_connection_timeout_secs: "ignored in initial audit 2026-04-23"

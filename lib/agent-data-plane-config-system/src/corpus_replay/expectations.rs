@@ -59,10 +59,11 @@ use serde_json::Value as JsonValue;
 use super::bootstrap::corpus_bootstrap;
 use super::compare::{Reason, Verdict};
 use super::derived::corpus_derived_rows;
-use super::driver::{case_updates, replay_case, Commit, Stage, StepRecord, Validation};
-use super::leaf_replay::{corpus_rows, fold_case, lookup, Checkpoint, Fault, Isolator, RowResult};
+use super::driver::{case_updates, replay_updates, Commit, Stage, StepRecord, Validation};
+use super::leaf_replay::{corpus_rows, lookup, Checkpoint, Fault, Isolator, RowResult};
 use super::platform_defaults::PlatformDefaults;
-use super::Panicked;
+use super::{guard, Panicked};
+use crate::source::SourceTree;
 
 /// The directory of the handwritten case files, relative to the repository root.
 const CASES_DIR: &str = "lib/datadog-agent/config-recorder/cases";
@@ -736,13 +737,6 @@ fn collect_translation(corpus: &Corpus, case: &Case, out: &mut Collected) {
             .collect(),
         Outcome::StartupError(_) => return,
     };
-    let steps = match replay_case(corpus, &case.name, Commit::Translated) {
-        Ok(steps) => steps,
-        Err(error) => {
-            out.faults.push(format!("case {:?}: {error}", case.name));
-            return;
-        }
-    };
     let updates = match case_updates(corpus, &case.name) {
         Ok(updates) => updates,
         Err(error) => {
@@ -750,8 +744,21 @@ fn collect_translation(corpus: &Corpus, case: &Case, out: &mut Collected) {
             return;
         }
     };
-    let snapshot_tree = fold_case(corpus, &case.name).ok().map(|f| f.snapshot);
-    let mut isolator = Isolator::new();
+    let steps = replay_updates(&updates, Commit::Translated);
+    let Some(ConfigUpdate::Snapshot(settings)) = updates.first() else {
+        unreachable!("case_updates requires a first snapshot")
+    };
+    let snapshot_tree = match guard("fold snapshot", || SourceTree::from_settings(settings).to_value()) {
+        Ok(tree) => tree,
+        Err(panic) => {
+            out.faults.push(format!(
+                "case {:?}: fold snapshot panicked: {}",
+                case.name, panic.message
+            ));
+            return;
+        }
+    };
+    let mut isolator = None;
     for (step, update) in steps.iter().zip(&updates) {
         let at = match &step.key {
             None => "snapshot".to_string(),
@@ -760,10 +767,9 @@ fn collect_translation(corpus: &Corpus, case: &Case, out: &mut Collected) {
         // What the step's stream held for a key: the update's value, or the snapshot's value for it.
         let streamed_of = |key: &str| match update {
             ConfigUpdate::Partial(setting) => setting.value.to_string(),
-            ConfigUpdate::Snapshot(_) => snapshot_tree
-                .as_ref()
-                .and_then(|tree| lookup(tree, key))
-                .map_or("<absent>".to_string(), ToString::to_string),
+            ConfigUpdate::Snapshot(_) => {
+                lookup(&snapshot_tree, key).map_or_else(|| "<absent>".to_string(), ToString::to_string)
+            }
         };
         let operations: BTreeSet<String> = match update {
             ConfigUpdate::Snapshot(settings) => settings
@@ -776,9 +782,9 @@ fn collect_translation(corpus: &Corpus, case: &Case, out: &mut Collected) {
         };
         let operations: Vec<String> = operations.into_iter().collect();
         let mut isolate = |key: &str| {
-            let tree = snapshot_tree.as_ref()?;
+            let isolator = isolator.get_or_insert_with(Isolator::new);
             let index = isolator.leaf_index(key)?;
-            match &*isolator.isolate(index, tree) {
+            match &*isolator.isolate(index, &snapshot_tree) {
                 Ok(_) => None,
                 Err(Fault::Error(error)) => Some(Adp::Error(error.clone())),
                 Err(Fault::Panic(Panicked { operation, message })) => {
@@ -1385,7 +1391,8 @@ mod tests {
         let mut problems = Vec::new();
         let (mut rejected, mut accepted) = (0, 0);
         for case in corpus.cases.iter().filter(|c| matches!(c.outcome, Outcome::Started(_))) {
-            let steps = replay_case(corpus, &case.name, Commit::Accepted).expect("the case replays");
+            let updates = case_updates(corpus, &case.name).expect("the case loads");
+            let steps = replay_updates(&updates, Commit::Accepted);
             let first = &steps[0];
             let Some(validation) = &first.validation else {
                 continue;

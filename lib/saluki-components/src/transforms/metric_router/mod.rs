@@ -48,7 +48,7 @@ impl MetricRouter {
     ///
     /// Returns true if the metric name exactly matches one of the configured metric names, false otherwise.
     fn should_route_to_matched(&self, metric: &Metric) -> bool {
-        self.metric_names.contains(metric.context().name().as_ref())
+        self.metric_names.contains(metric.context().name())
     }
 
     /// Processes a batch of events by routing them to matched or unmatched outputs.

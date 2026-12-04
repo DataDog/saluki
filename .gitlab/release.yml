@@ -121,11 +121,10 @@ check-release-agent-version:
       allow_failure: true
       variables:
         TARGET_BUCKET_PATH: "s3://binaries-ddbuild-io-prod/saluki/dev/"
-  image: ${DOCKER_BUILD_IMAGE}
+  image: ${SALUKI_GENERAL_CI_IMAGE}
   variables:
     TARBALL_NAME: "agent-data-plane-${SOURCE_IMAGE_VERSION}-${TARGET_OS}-${TARGET_ARCH}.tar.gz"
   script:
-    - apt-get update && DEBIAN_FRONTEND=noninteractive apt install -yy --no-install-recommends awscli >/dev/null
     - mkdir /tmp/image && mkdir /tmp/tarball
     - crane export ${SOURCE_IMAGE} - --platform ${TARGET_OS}/${TARGET_ARCH} | tar -C /tmp/image -xf -
     - mkdir -p /tmp/tarball/opt/datadog /tmp/tarball/opt/datadog-agent/embedded/bin
@@ -193,11 +192,10 @@ push-release-tarball-linux-arm64-fips:
       allow_failure: true
       variables:
         TARGET_BUCKET_PATH: "s3://binaries-ddbuild-io-prod/saluki/dev/"
-  image: ${DOCKER_BUILD_IMAGE}
+  image: ${SALUKI_GENERAL_CI_IMAGE}
   variables:
     TARBALL_NAME: "agent-data-plane-${ADP_IMAGE_VERSION}-darwin-${TARGET_ARCH}.tar.gz"
   script:
-    - apt-get update && DEBIAN_FRONTEND=noninteractive apt install -yy --no-install-recommends awscli >/dev/null
     - sha256sum ${TARBALL_NAME}
     - aws s3 cp ${TARBALL_NAME} ${TARGET_BUCKET_PATH}
 
@@ -224,13 +222,12 @@ push-release-tarball-darwin-arm64:
       allow_failure: true
       variables:
         TARGET_BUCKET_PATH: "s3://binaries-ddbuild-io-prod/saluki/dev/"
-  image: ${DOCKER_BUILD_IMAGE}
+  image: ${SALUKI_GENERAL_CI_IMAGE}
   variables:
     TARGET_ARCH: "amd64"
     FIPS_SUFFIX: ""
     ZIP_NAME: "agent-data-plane-${ADP_IMAGE_VERSION}-windows-${TARGET_ARCH}${FIPS_SUFFIX}.zip"
   script:
-    - apt-get update && DEBIAN_FRONTEND=noninteractive apt install -yy --no-install-recommends awscli >/dev/null
     - sha256sum ${ZIP_NAME}
     - aws s3 cp ${ZIP_NAME} ${TARGET_BUCKET_PATH}
 
