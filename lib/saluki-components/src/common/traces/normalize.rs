@@ -591,7 +591,7 @@ pub fn needs_name_normalization(name: &str) -> bool {
     name.is_empty() || name.len() > MAX_NAME_LEN || !is_valid_metric_name(name)
 }
 
-fn truncate_utf8_str(s: &str, max_len: usize) -> &str {
+pub(crate) fn truncate_utf8_str(s: &str, max_len: usize) -> &str {
     if s.len() <= max_len {
         return s;
     }
