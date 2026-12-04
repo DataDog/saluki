@@ -749,6 +749,8 @@ ADP recognizes these values:
 - `disable-convert-traces` makes the trace-agent decode trace payloads into its legacy span
   model. The native trace intake has no such model, so ADP ignores the feature for the traces
   it serves, with a warning at startup, and processes them as the trace-agent does by default.
+- `big_resource` raises the span resource limit from `apm_config.max_resource_len` to 15,000
+  bytes, as in the trace-agent. It doesn't change the resource limit of the OTLP translation.
 - `sqllexer` selects the `sqllexer` SQL obfuscator when `apm_config.sql_obfuscation_mode` isn't set.
 - `quantize_sql_tables` and `replace_sql_digits` replace digits in SQL table names and
   identifiers.
