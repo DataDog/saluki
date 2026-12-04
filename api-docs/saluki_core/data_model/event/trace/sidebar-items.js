@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["SalukiValues","TraceIngestInfo"],"struct":["PayloadFields","Span","SpanEvent","SpanLink","Trace"],"trait":["AttributeValueExt"],"type":["AttributeValue","KeyValueList"]};
+window.SIDEBAR_ITEMS = {"enum":["SalukiValues","TraceIngestInfo"],"struct":["PayloadFields","ReceiverMetadata","Span","SpanEvent","SpanLink","Trace"],"trait":["AttributeValueExt"],"type":["AttributeValue","KeyValueList"]};

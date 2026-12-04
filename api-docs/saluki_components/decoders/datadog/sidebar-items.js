@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["DecodeError"],"fn":["decode_v1_payload"]};
+window.SIDEBAR_ITEMS = {"enum":["DecodeError"],"fn":["decode_v1_payload","first_span","resolve_process_tags","resolve_sdk_otlp_export"],"struct":["DecodedV1"]};
