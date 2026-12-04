@@ -1,0 +1,207 @@
+description: >-
+  ADP and the Agent each receive three OTLP trace requests: from the Go SDK 1.30.0 (1 trace, 3 spans), the Python SDK
+  1.2.3 (2 traces, 5 spans) and a resource with no SDK (1 trace, 1 span). Each side must deliver all 9 spans to its
+  intake first. ADP must then count the spans of each client on `/metrics` (#3255). The Agent must report totals for its
+  trace-agent and trace writer at its intake, and the same totals again after another flush. Each side logs a basic debug
+  summary with the spans of each request. ADP has no such intake series (#3014), and the case does not assert that.
+timeout: 8m
+subject_os: [linux]
+
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-traces-telemetry-adp"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP and the Agent read this. The endpoint is the harness's, not the default one. ADP handles OTLP traces itself,
+      # because it proxies none of them to the Agent by default.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      datadog.yaml: datadog-debug.yaml
+    connect: {intake: intake-adp.api}
+  # The Agent on its own, with the receiver that its default environment binds at `agent_otlp_http`.
+  agent:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-traces-telemetry-agent"
+    files:
+      datadog.yaml: datadog-debug.yaml
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+
+procedure:
+  # ADP listens, and its Agent leaves OTLP to ADP. The independent Agent starts its own OTLP pipeline. No request goes
+  # out before all three hold.
+  - parallel:
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 60s
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+  # Each receiver accepts one request from each client. The answer is not the subject here: `otlp-rcv-http` checks it.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/go.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/go.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/python.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/python.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/nosdk.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/nosdk.pb}
+    expect: {status: 200}
+    timeout: 10s
+  # Each side delivers all 9 spans, so its flush has happened before the counters are read.
+  - parallel:
+      - {step: intake_from, on: intake-adp, telemetry: spans, select: {service: otlp-traces-telemetry}, sender: adp, count: 9, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: spans, select: {service: otlp-traces-telemetry}, sender: trace-agent, count: 9, timeout: 2m}
+  # ADP counts the spans of each client exactly. A resource with no SDK has no `lang` label and the version `otlp-`.
+  - parallel:
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",endpoint_version=\"opentelemetry_grpc_v1\",lang=\"go\",message_type=\"otlp_spans\",tracer_version=\"otlp-1.30.0\"} 3\n"}
+        timeout: 2m
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",endpoint_version=\"opentelemetry_grpc_v1\",lang=\"python\",message_type=\"otlp_spans\",tracer_version=\"otlp-1.2.3\"} 5\n"}
+        timeout: 2m
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",endpoint_version=\"opentelemetry_grpc_v1\",message_type=\"otlp_spans\",tracer_version=\"otlp-\"} 1\n"}
+        timeout: 2m
+  # The Agent sends each count through DogStatsD as a rate: the count over the 10 s bucket. The three requests can land in
+  # different buckets or writer ticks, so each value is the total of its series, which the step sums across flushes.
+  # Tags are those of the trace-agent at 34beb40. `otlp.payload` has only `endpoint_version`, because the collector sets
+  # no Datadog-Meta headers. The writer counts the chunks (4) and spans (9) that it sent, which the delivery above shows.
+  - parallel: &agent_totals
+      - {step: intake_has_metric, on: intake-agent, name: datadog.trace_agent.otlp.spans, metric_type: rate, value: 0.3, tags: [lang:go, tracer_version:otlp-1.30.0, endpoint_version:opentelemetry_grpc_v1], timeout: 3m}
+      - {step: intake_has_metric, on: intake-agent, name: datadog.trace_agent.otlp.spans, metric_type: rate, value: 0.5, tags: [lang:python, tracer_version:otlp-1.2.3, endpoint_version:opentelemetry_grpc_v1], timeout: 3m}
+      - {step: intake_has_metric, on: intake-agent, name: datadog.trace_agent.otlp.spans, metric_type: rate, value: 0.1, tags: [tracer_version:otlp-, endpoint_version:opentelemetry_grpc_v1], timeout: 3m}
+      - {step: intake_has_metric, on: intake-agent, name: datadog.trace_agent.otlp.traces, metric_type: rate, value: 0.1, tags: [lang:go, tracer_version:otlp-1.30.0, endpoint_version:opentelemetry_grpc_v1], timeout: 3m}
+      - {step: intake_has_metric, on: intake-agent, name: datadog.trace_agent.otlp.traces, metric_type: rate, value: 0.2, tags: [lang:python, tracer_version:otlp-1.2.3, endpoint_version:opentelemetry_grpc_v1], timeout: 3m}
+      - {step: intake_has_metric, on: intake-agent, name: datadog.trace_agent.otlp.traces, metric_type: rate, value: 0.1, tags: [tracer_version:otlp-, endpoint_version:opentelemetry_grpc_v1], timeout: 3m}
+      - {step: intake_has_metric, on: intake-agent, name: datadog.trace_agent.otlp.payload, metric_type: rate, value: 0.3, timeout: 3m}
+      - {step: intake_has_metric, on: intake-agent, name: datadog.trace_agent.trace_writer.traces, metric_type: rate, value: 0.4, timeout: 3m}
+      - {step: intake_has_metric, on: intake-agent, name: datadog.trace_agent.trace_writer.spans, metric_type: rate, value: 0.9, timeout: 3m}
+  # Each request is logged once at each side, with its own count of spans.
+  - parallel:
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'resource spans\W+1\W+spans\W+3\b'
+        regex: true
+        timeout: 2m
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'resource spans\W+1\W+spans\W+5\b'
+        regex: true
+        timeout: 2m
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'resource spans\W+1\W+spans\W+1\b'
+        regex: true
+        timeout: 2m
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: 'resource spans\W+1\W+spans\W+3\b'
+        regex: true
+        timeout: 2m
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: 'resource spans\W+1\W+spans\W+5\b'
+        regex: true
+        timeout: 2m
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: 'resource spans\W+1\W+spans\W+1\b'
+        regex: true
+        timeout: 2m
+  # Neither process crashes, and neither intake fails to decode a payload. The 30 s window outlasts a DogStatsD bucket
+  # (10 s) and a writer tick (5 s), so a repeated count or flush would still reach the intake before the recheck.
+  - parallel:
+      - {step: process_stable_for, on: adp, duration: 30s}
+      - {step: process_stable_for, on: agent, duration: 30s}
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 30s}
+      - {step: log_not_contains, on: agent, pattern: "panicked at|panic: |PANIC", regex: true, during: 30s}
+      - {step: log_not_contains, on: intake-adp, pattern: "Failed to (parse|merge)", regex: true, during: 30s}
+      - {step: log_not_contains, on: intake-agent, pattern: "Failed to (parse|merge)", regex: true, during: 30s}
+  # The Agent totals must still be exact. A total that grew after its first match no longer equals its value.
+  - parallel: *agent_totals

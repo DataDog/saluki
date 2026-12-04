@@ -14,26 +14,22 @@
 //!
 //! Each signal's translator then turns the resource attributes into tags, as it does for any resource attribute.
 
+use opentelemetry_semantic_conventions::resource::{
+    AWS_ECS_TASK_ARN, CONTAINER_ID, K8S_DEPLOYMENT_NAME, K8S_NAMESPACE_NAME, K8S_NODE_NAME, K8S_POD_UID,
+    OCI_MANIFEST_DIGEST, PROCESS_PID,
+};
 use otlp_protos::opentelemetry::proto::common::v1::KeyValue;
 use saluki_core::data_model::{origin::OriginTagCardinality, tags::Tag};
 use saluki_env::workload::EntityId;
 
 use super::attributes::is_kubernetes_dd_tag;
+use super::container_id::inject_container_id;
 use super::origin::OtlpOriginTagResolver;
 use super::util::{
     first_attribute, is_custom_container_tag_key, is_known_convention_key, put_str_attribute,
     CUSTOM_CONTAINER_TAG_PREFIX,
 };
 use super::value::otlp_value_as_string;
-
-const CONTAINER_ID: &str = "container.id";
-const OCI_MANIFEST_DIGEST: &str = "oci.manifest.digest";
-const ECS_TASK_ARN: &str = "aws.ecs.task.arn";
-const K8S_DEPLOYMENT_NAME: &str = "k8s.deployment.name";
-const K8S_NAMESPACE_NAME: &str = "k8s.namespace.name";
-const K8S_NODE_NAME: &str = "k8s.node.name";
-const K8S_POD_UID: &str = "k8s.pod.uid";
-const PROCESS_PID: &str = "process.pid";
 
 /// The OpenTelemetry attributes of each unified service tag (`unifiedServiceTagMap`).
 ///
@@ -76,22 +72,14 @@ pub enum CustomTags {
 /// Returns the custom tags that [`CustomTags::DdTags`] keeps out of the attributes, in resolution order. The result is
 /// empty for [`CustomTags::Attributes`].
 ///
-/// When the resource has no `container.id`, the container that the origin attributes identify comes first.
-/// TODO: detect `container.id` and write it into the attributes, as the Agent does.
+/// When the resource has no `container.id`, [`inject_container_id`] first detects the container and writes its ID, as
+/// the Agent does.
 pub fn process_tags(
     attributes: &mut Vec<KeyValue>, resolver: &OtlpOriginTagResolver, cardinality: OriginTagCardinality,
     custom_tags: CustomTags,
 ) -> Vec<Tag> {
-    // As in the Agent, any `container.id` attribute stops the origin lookup, even an empty or unknown one. The Agent
-    // detects the container ID only when `Map.Get` finds no `container.id`.
-    let origin_container = match first_attribute(attributes, CONTAINER_ID) {
-        Some(_) => None,
-        None => resolver.container_entity_from_origin_attributes(attributes, cardinality),
-    };
-    let entity_ids = origin_container
-        .into_iter()
-        .chain(entity_ids_from_attributes(attributes));
-    let tags = resolver.resolve_ordered_tags(entity_ids, cardinality);
+    inject_container_id(attributes, resolver);
+    let tags = resolver.resolve_ordered_tags(entity_ids_from_attributes(attributes), cardinality);
     let mut ddtags = Vec::new();
 
     for tag in tags {
@@ -165,7 +153,7 @@ fn entity_ids_from_attributes(attributes: &[KeyValue]) -> impl Iterator<Item = E
             let (_, digest) = digest.split_once("@sha256:")?;
             Some(EntityId::ContainerImageMetadata(format!("sha256:{digest}").into()))
         }),
-        value(ECS_TASK_ARN).map(|ecs_task_arn| EntityId::EcsTask(ecs_task_arn.as_ref().into())),
+        value(AWS_ECS_TASK_ARN).map(|ecs_task_arn| EntityId::EcsTask(ecs_task_arn.as_ref().into())),
         deployment,
         namespace.map(|namespace| EntityId::KubernetesMetadata(format!("/namespaces//{namespace}").into())),
         value(K8S_NODE_NAME).map(|node_name| EntityId::KubernetesNode(node_name.as_ref().into())),
@@ -229,22 +217,27 @@ mod tests {
 
     /// Ports `standardLogTests` from `TestInfraAttributesLogProcessor`
     /// (<https://github.com/DataDog/datadog-agent/blob/d22eedcd06ef9fcedad3d43bcab45795068b8ecc/comp/otelcol/otlp/components/processor/infraattributesprocessor/logs_test.go#L37-L231>).
-    ///
-    /// The detection cases find the container from the origin attributes, but don't write `container.id`
-    /// (`gap/origin-detection`). The External Data case is in the tests of `OtlpOriginTagResolver`.
     #[test]
     fn standard_log_tests() {
         let mut provider = TestWorkloadProvider::new();
         provider
             .add_entity(EntityId::Container("test".into()), &["container:id"])
-            .add_entity(EntityId::ContainerPid(12345), &["container:id"])
-            .add_entity(EntityId::ContainerInode(12345), &["container:id"])
+            .add_process_container(12345, "test")
+            .add_inode_container(12345, "test")
+            .add_external_data_container("01234567-89ab-cdef-0123-456789abcdef", "mycontainer", "test")
             .add_entity(
                 EntityId::KubernetesDeployment("namespace/deployment".into()),
                 &["deployment:name"],
             )
             .add_entity(EntityId::Global, &["global:tag"]);
         let origin_tag_resolver = OtlpOriginTagResolver::new(Arc::new(provider));
+        let pod_attributes = || {
+            vec![
+                string("k8s.pod.uid", "01234567-89ab-cdef-0123-456789abcdef"),
+                string("k8s.container.name", "mycontainer"),
+                attribute("datadog.container.is_init", Value::BoolValue(true)),
+            ]
+        };
 
         let cases: Vec<(&str, Vec<KeyValue>, Vec<KeyValue>)> = vec![
             (
@@ -282,20 +275,29 @@ mod tests {
                 ]),
             ),
             (
-                "detect container from PID",
+                "detect container.id from PID",
                 vec![attribute("process.pid", Value::IntValue(12345))],
                 [
                     vec![attribute("process.pid", Value::IntValue(12345))],
-                    strings(&[("global", "tag"), ("container", "id")]),
+                    strings(&[("global", "tag"), ("container.id", "test"), ("container", "id")]),
                 ]
                 .concat(),
             ),
             (
-                "detect container from cgroup inode",
+                "detect container.id from cgroup inode",
                 vec![attribute("datadog.container.cgroup_inode", Value::IntValue(12345))],
                 [
                     vec![attribute("datadog.container.cgroup_inode", Value::IntValue(12345))],
-                    strings(&[("global", "tag"), ("container", "id")]),
+                    strings(&[("global", "tag"), ("container.id", "test"), ("container", "id")]),
+                ]
+                .concat(),
+            ),
+            (
+                "detect container.id from pod UID + container name",
+                pod_attributes(),
+                [
+                    pod_attributes(),
+                    strings(&[("global", "tag"), ("container.id", "test"), ("container", "id")]),
                 ]
                 .concat(),
             ),
@@ -312,21 +314,25 @@ mod tests {
         }
     }
 
-    /// A `container.id` attribute stops the origin lookup, even when it's empty, as it stops the Agent's container ID
-    /// detection.
+    /// A `container.id` attribute stops container ID detection, even when it's empty, as in the Agent.
     #[test]
-    fn container_id_attribute_skips_the_origin_container() {
+    fn container_id_attribute_stops_detection() {
         for container_id in ["", "other"] {
-            let provider = TestWorkloadProvider::with_entity(EntityId::ContainerPid(12345), &["origin:container"]);
+            let mut provider = TestWorkloadProvider::new();
+            provider
+                .add_process_container(12345, "detected")
+                .add_entity(EntityId::Container("detected".into()), &["detected:container"]);
             let attributes = vec![
                 string("container.id", container_id),
                 attribute("process.pid", Value::IntValue(12345)),
             ];
-            let attributes = apply(provider, attributes);
-            assert!(
-                !as_map(&attributes).contains_key("origin"),
+            let attributes = as_map(&apply(provider, attributes));
+            assert_eq!(
+                attributes.get("container.id"),
+                Some(&Some(Value::StringValue(container_id.into()))),
                 "container.id: {container_id:?}"
             );
+            assert!(!attributes.contains_key("detected"), "container.id: {container_id:?}");
         }
     }
 

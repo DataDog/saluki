@@ -3,8 +3,11 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use datadog_agent_runtime::remote_agent::{StatusBuilder, StatusSectionProvider, StatusSectionWriter};
-use saluki_core::observability::metrics::{
-    get_shared_metrics_state, AggregatedMetricValue, AggregatedMetricsProcessor, AggregatedMetricsState, Reflector,
+use saluki_core::{
+    data_model::tags::BorrowedTag,
+    observability::metrics::{
+        get_shared_metrics_state, AggregatedMetricValue, AggregatedMetricsProcessor, AggregatedMetricsState, Reflector,
+    },
 };
 
 use crate::state::metrics::API_KEY_VALIDATION_TAG;
@@ -242,14 +245,22 @@ fn write_forwarder_section(builder: &mut StatusBuilder, metrics: &AggregatedMetr
             if context.name() == HTTP_REQUESTS_SUCCESS && !context.tags().has_tag(API_KEY_VALIDATION_TAG) =>
         {
             success += value;
-            if let Some(endpoint) = context.tags().get_single_tag("endpoint").and_then(|tag| tag.value()) {
+            if let Some(endpoint) = context
+                .tags()
+                .get_single_tag("endpoint")
+                .and_then(|tag| BorrowedTag::from(tag).value())
+            {
                 add_to_breakdown(&mut success_by_endpoint, endpoint, *value);
             }
         }
         AggregatedMetricValue::Counter(value)
             if context.name() == HTTP_REQUESTS_ERRORS && !context.tags().has_tag(API_KEY_VALIDATION_TAG) =>
         {
-            let Some(error_type) = context.tags().get_single_tag("error_type").and_then(|tag| tag.value()) else {
+            let Some(error_type) = context
+                .tags()
+                .get_single_tag("error_type")
+                .and_then(|tag| BorrowedTag::from(tag).value())
+            else {
                 return;
             };
 
@@ -263,7 +274,11 @@ fn write_forwarder_section(builder: &mut StatusBuilder, metrics: &AggregatedMetr
             }
             if error_type == ERROR_TYPE_CLIENT {
                 http_errors += value;
-                if let Some(code) = context.tags().get_single_tag("code").and_then(|tag| tag.value()) {
+                if let Some(code) = context
+                    .tags()
+                    .get_single_tag("code")
+                    .and_then(|tag| BorrowedTag::from(tag).value())
+                {
                     add_to_breakdown(&mut http_errors_by_code, code, *value);
                 }
             }
@@ -441,6 +456,23 @@ mod tests {
         assert_eq!(field("Uds Bytes"), Some("120"));
         assert_eq!(field("Uds Packets"), Some("7"));
         assert_eq!(field("Udp Bytes"), Some("0"));
+    }
+
+    #[test]
+    fn forwarder_section_uses_the_first_endpoint_tag() {
+        const CASES: &[(&[&str], Option<&str>)] = &[(&["endpoint", "endpoint:x"], None), (&["endpoint:x"], Some("x"))];
+
+        for &(tags, expected) in CASES {
+            let fields = forwarder_status_fields(vec![counter(HTTP_REQUESTS_SUCCESS, tags, 1.0)]);
+            assert!(
+                fields.iter().any(|(name, value)| name == "Success" && value == "1"),
+                "{fields:?}"
+            );
+            let endpoint = fields
+                .iter()
+                .find_map(|(name, _)| name.strip_prefix("Success by Endpoint: "));
+            assert_eq!(endpoint, expected, "tags={tags:?}");
+        }
     }
 
     #[test]

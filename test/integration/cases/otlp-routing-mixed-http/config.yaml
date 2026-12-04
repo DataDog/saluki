@@ -73,6 +73,25 @@ procedure:
         process: agent
         pattern: "Everything is ready. Begin running and processing data."
         timeout: 60s
+  # ADP reads the same proxy settings as the Agent: it proxies metrics, and it handles traces and logs itself. The Agent
+  # relocated its receivers to the addresses that `agent_receiver_*` name.
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.proxy.metrics_enabled, value: true, timeout: 60s}
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.proxy.traces_enabled, value: false, timeout: 60s}
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.proxy.logs_enabled, value: false, timeout: 60s}
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.proxy.grpc_endpoint, value: "127.0.0.1:34319", timeout: 60s}
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.proxy.http_endpoint, value: "127.0.0.1:34320", timeout: 60s}
+  # The probes run inside the container, on the loopback address, because a connection from the host can end at Docker's
+  # proxy. The Agent's receivers listen at the addresses that the keys name and not at the defaults, which are the control
+  # of the keys. The trace-agent listens on its internal OTLP port too, though ADP handles traces here: the
+  # Agent opens the port while it has any proxied signal, whatever the signal is.
+  - {step: exec, on: adp, command: [bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/34319'], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/34320'], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, -c, 'if (exec 3<>/dev/tcp/127.0.0.1/4319) 2>/dev/null; then echo "127.0.0.1/4319 accepts connections"; exit 1; fi'], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, -c, 'if (exec 3<>/dev/tcp/127.0.0.1/4320) 2>/dev/null; then echo "127.0.0.1/4320 accepts connections"; exit 1; fi'], timeout: 30s}
+  - {step: exec, on: adp, command: [bash, -c, 'exec 3<>/dev/tcp/localhost/5003'], timeout: 30s}
+  # The Agent's own status has an OTLP section: its collector runs, because ADP proxies metrics to it. ADP's
+  # status adds nothing about OTLP.
+  - {step: exec, on: adp, command: agent, args: [status], output_contains: "Collector status: Running", timeout: 60s}
   - {step: exec, on: send-metrics-http, command: [/usr/local/bin/millstone, /etc/millstone/sender.yaml], timeout: 2m}
   - {step: exec, on: send-traces-http, command: [/usr/local/bin/millstone, /etc/millstone/sender.yaml], timeout: 2m}
   - {step: exec, on: send-logs-http, command: [/usr/local/bin/millstone, /etc/millstone/sender.yaml], timeout: 2m}

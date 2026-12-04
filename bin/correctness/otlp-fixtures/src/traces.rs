@@ -6,7 +6,7 @@
 
 use otlp_protos::opentelemetry::proto::{
     collector::trace::v1::ExportTraceServiceRequest,
-    common::v1::{AnyValue, KeyValue},
+    common::v1::{AnyValue, InstrumentationScope, KeyValue},
     resource::v1::Resource,
     trace::v1::{
         span::{Event, Link, SpanKind},
@@ -19,14 +19,23 @@ use prost::Message as _;
 use crate::common::{double, int, kv, string};
 
 mod conversion;
+mod features;
+mod filters;
 mod hazards;
 mod obfuscation;
+mod ottl;
 mod sampling;
+pub mod telemetry;
+mod toplevel;
 
 pub use self::conversion::conversion_fixture;
+pub use self::features::obfuscation_features_fixture;
+pub use self::filters::filters_replacement_fixture;
 pub use self::hazards::{control_fixture, sql_fixture};
 pub use self::obfuscation::obfuscation_fixture;
+pub use self::ottl::{ottl_filtering_fixture, ottl_transform_fixture};
 pub use self::sampling::{ets_fixture, sampling_fixture};
+pub use self::toplevel::toplevel_off_fixture;
 
 /// 2023-11-14T22:13:20Z, in nanoseconds.
 const BASE_TIME_NANOS: u64 = 1_700_000_000_000_000_000;
@@ -272,6 +281,9 @@ impl ProbeSpan {
 struct ProbeResource {
     service: &'static str,
     attributes: Vec<KeyValue>,
+
+    /// The instrumentation scope of the spans of the resource.
+    scope: Option<InstrumentationScope>,
 }
 
 impl ProbeResource {
@@ -280,6 +292,7 @@ impl ProbeResource {
         Self {
             service,
             attributes: vec![kv("service.name", string(service))],
+            scope: None,
         }
     }
 
@@ -288,11 +301,22 @@ impl ProbeResource {
         Self {
             service: id,
             attributes: Vec::new(),
+            scope: None,
         }
     }
 
     fn with_attribute(mut self, key: &str, value: AnyValue) -> Self {
         self.attributes.push(kv(key, value));
+        self
+    }
+
+    /// Gives the spans of the resource the instrumentation scope with the name `name` and the version `version`.
+    fn with_scope(mut self, name: &str, version: &str) -> Self {
+        self.scope = Some(InstrumentationScope {
+            name: name.to_string(),
+            version: version.to_string(),
+            ..Default::default()
+        });
         self
     }
 }
@@ -333,6 +357,7 @@ fn probe_request_with_seeds(resources: &[ProbeResource], seeds: &[u32], traces: 
                     ..Default::default()
                 }),
                 scope_spans: vec![ScopeSpans {
+                    scope: resource.scope.clone(),
                     spans,
                     ..Default::default()
                 }],
@@ -341,6 +366,76 @@ fn probe_request_with_seeds(resources: &[ProbeResource], seeds: &[u32], traces: 
             .collect(),
     }
     .encode_to_vec()
+}
+
+/// A span of `service` with the name `name`, which is also its operation name.
+fn span_in(service: &'static str, name: &'static str, kind: SpanKind) -> ProbeSpan {
+    ProbeSpan::new(service, name, kind).with_attribute("operation.name", string(name))
+}
+
+/// The sampling rate of the OTLP receiver in a case that uses [`Probes`], which is a sampling percentage of 50.
+const RECEIVER_RATE: f64 = 0.5;
+
+/// Returns whether the receiver keeps a trace with the low 64 bits `low` of its ID, at `rate`.
+///
+/// This is `SampleByRate` of the Agent in `pkg/trace/sampler/sampler.go`, which the OTLP receiver and the error sampler
+/// both use.
+fn sample_by_rate(low: u64, rate: f64) -> bool {
+    if rate < 1.0 {
+        low.wrapping_mul(1_111_111_111_111_111_111) < (rate * u64::MAX as f64) as u64
+    } else {
+        true
+    }
+}
+
+/// The traces of a fixture, and the seed that fixes the sampling decision of the receiver for each.
+struct Probes {
+    /// The last seed that a probe took.
+    last_seed: u32,
+    seeds: Vec<u32>,
+    traces: Vec<Vec<ProbeSpan>>,
+
+    /// The rate and the decision that each seed was picked for.
+    decisions: Vec<(f64, bool)>,
+}
+
+impl Probes {
+    /// Starts a fixture whose seeds come after `seed_base`.
+    fn new(seed_base: u32) -> Self {
+        Self {
+            last_seed: seed_base,
+            seeds: Vec::new(),
+            traces: Vec::new(),
+            decisions: Vec::new(),
+        }
+    }
+
+    /// Adds a trace with the next seed for which `sample_by_rate` at `rate` gives `keeps`.
+    fn add(&mut self, rate: f64, keeps: bool, trace: Vec<ProbeSpan>) {
+        let seed = (self.last_seed + 1..)
+            .find(|&seed| sample_by_rate(u64::from(seed), rate) == keeps)
+            .expect("a seed has each decision");
+        self.last_seed = seed;
+        self.seeds.push(seed);
+        self.traces.push(trace);
+        self.decisions.push((rate, keeps));
+    }
+
+    /// Adds a trace in the keep range: the receiver keeps it at `RECEIVER_RATE`.
+    fn in_keep_range(&mut self, trace: Vec<ProbeSpan>) {
+        self.add(RECEIVER_RATE, true, trace);
+    }
+
+    /// Adds a trace in the drop range: the receiver drops it at `RECEIVER_RATE`.
+    fn in_drop_range(&mut self, trace: Vec<ProbeSpan>) {
+        self.add(RECEIVER_RATE, false, trace);
+    }
+
+    /// Builds the request, with one resource for each of `services`.
+    fn request(&self, services: &[&'static str]) -> Vec<u8> {
+        let resources: Vec<ProbeResource> = services.iter().map(|&service| ProbeResource::new(service)).collect();
+        probe_request_with_seeds(&resources, &self.seeds, &self.traces)
+    }
 }
 
 /// The seed of the traces of `defaults_fixture`: trace `n`, counted from 1, has the seed `DEFAULTS_SEED + n`.
@@ -777,6 +872,15 @@ mod tests {
             .map(|span| span.2.clone())
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(ids.len(), spans.len());
+    }
+
+    #[test]
+    fn sample_by_rate_matches_the_vectors_of_the_agent() {
+        // The Agent's `TestCreateChunks` expects the receiver to keep the first trace ID and drop the second at 50 %.
+        assert!(sample_by_rate(123, 0.5));
+        assert!(!sample_by_rate(1_237_892_138_897, 0.5));
+        // A rate of 1 keeps every trace.
+        assert!(sample_by_rate(1_237_892_138_897, 1.0));
     }
 
     #[test]

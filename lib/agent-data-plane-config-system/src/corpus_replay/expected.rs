@@ -11,6 +11,7 @@
 //!   also rejects.
 //! - `wire-number-loss`: the wire format loses numeric precision.
 //! - `nil-map-element`: ADP cannot represent nil maps.
+//! - `absent-processing-rules`: ADP leaves the raw rules unset before the Agent stream arrives.
 //! - `numeric-map-representation`: ADP reads numeric map values as floats instead of integers.
 //! - `schema-enforce-unsupported`: ADP does not revert values that fail schema validation.
 //!
@@ -34,6 +35,15 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "api_key",
             adp: Adp::value("\" cr-key \""),
             cause: AGENT_LOAD_WRITE,
+        }),
+        intentional(Entry {
+            origin: "baseline-default",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "Get",
+            key: "logs_config.processing_rules",
+            adp: Adp::value("null"),
+            cause: ABSENT_PROCESSING_RULES,
         }),
         known_bug(Entry {
             origin: "baseline-default",
@@ -1565,15 +1575,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             adp: Adp::value("{\"cr_a\": 1.0}"),
             cause: NUMERIC_MAP_REPRESENTATION,
         }),
-        known_bug(Entry {
-            origin: "depth-yaml-map-int-values",
-            tier: Leaf,
-            at: "snapshot",
-            getter: "GetStringMapStringSlice",
-            key: "additional_endpoints",
-            adp: Adp::error("data did not match any variant of untagged enum ScalarOrSeq"),
-            cause: NON_STRING_MAP_VALUE,
-        }),
         intentional(Entry {
             origin: "depth-yaml-map-int-values",
             tier: Bootstrap,
@@ -1590,17 +1591,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "GetStringMapStringSlice",
             key: "additional_endpoints",
             adp: Adp::error("data did not match any variant of untagged enum ScalarOrSeq"),
-            cause: NON_STRING_MAP_VALUE,
-        }),
-        known_bug(Entry {
-            origin: "depth-yaml-map-int-values",
-            tier: Deserialize,
-            at: "snapshot",
-            getter: "-",
-            key: "additional_endpoints",
-            adp: Adp::error(
-                "data did not match any variant of untagged enum ScalarOrSeq",
-            ),
             cause: NON_STRING_MAP_VALUE,
         }),
         known_bug(Entry {
@@ -2213,6 +2203,24 @@ pub(crate) fn expectations() -> Vec<Expectation> {
         }),
         known_bug(Entry {
             origin: "logs-enabled-yes-yaml",
+            tier: Leaf,
+            at: "snapshot",
+            getter: "GetBool",
+            key: "logs_enabled",
+            adp: Adp::error("invalid value: string \"yes\", expected a boolean, a boolean string, or a number"),
+            cause: UNPARSEABLE_SCALAR_STRING,
+        }),
+        known_bug(Entry {
+            origin: "logs-enabled-yes-yaml",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "GetBool",
+            key: "logs_enabled",
+            adp: Adp::error("invalid value: string \"yes\", expected a boolean, a boolean string, or a number"),
+            cause: UNPARSEABLE_SCALAR_STRING,
+        }),
+        known_bug(Entry {
+            origin: "logs-enabled-yes-yaml",
             tier: Deserialize,
             at: "snapshot",
             getter: "-",
@@ -2263,6 +2271,15 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "GetInt",
             key: "log_file_max_rolls",
             adp: Adp::value("2000"),
+            cause: SCHEMA_ENFORCE_UNSUPPORTED,
+        }),
+        intentional(Entry {
+            origin: "schema-enforce-yaml-reverts-invalid",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "GetString",
+            key: "dd_url",
+            adp: Adp::value("\"https://example.test/a b\""),
             cause: SCHEMA_ENFORCE_UNSUPPORTED,
         }),
         intentional(Entry {
@@ -2323,15 +2340,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             adp: Adp::value("9007199254740992"),
             cause: WIRE_NUMBER_LOSS,
         }),
-        intentional(Entry {
-            origin: "yaml-int-above-2-53",
-            tier: Leaf,
-            at: "snapshot",
-            getter: "GetStringMapString",
-            key: "use_v3_api.series.endpoints",
-            adp: Adp::value("{\"cr_a\": \"9007199254740992\"}"),
-            cause: WIRE_NUMBER_LOSS,
-        }),
         known_bug(Entry {
             origin: "yaml-map-for-string-key",
             tier: Leaf,
@@ -2361,8 +2369,23 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             ),
             cause: SCALAR_GIVEN_COLLECTION,
         }),
+        known_bug(Entry {
+            origin: "yaml-noncanonical-map-keys",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "GetStringMapStringSlice",
+            key: "additional_endpoints",
+            adp: Adp::error("data did not match any variant of untagged enum ScalarOrSeq"),
+            cause: NON_STRING_MAP_VALUE,
+        }),
     ]
 }
+const ABSENT_PROCESSING_RULES: Cause = Cause {
+    name: "absent-processing-rules",
+    why: "ADP's raw source model represents an absent setting as null; the Agent supplies an empty list. Both mean no logs processing rules",
+    issue: None,
+};
+
 const AGENT_LOAD_WRITE: Cause = Cause {
     name: "agent-load-write",
     why: "the Agent writes the value while loading (proxy from env, FIPS endpoints, payload switches, api_key trim, stop timeout); only the stream carries it",

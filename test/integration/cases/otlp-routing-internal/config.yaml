@@ -76,6 +76,32 @@ procedure:
         process: agent
         pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
         timeout: 60s
+  # ADP proxies no signal. It handles every one itself.
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.proxy.metrics_enabled, value: false, timeout: 60s}
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.proxy.traces_enabled, value: false, timeout: 60s}
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.proxy.logs_enabled, value: false, timeout: 60s}
+  # The probes run inside the container, on the loopback address, because a connection from the host can end at Docker's
+  # proxy. The Agent has no proxied signal, so it opens no OTLP receiver: the trace-agent leaves its
+  # internal port closed, and so are the relocation addresses that a proxy would use. The APM receiver of the same
+  # container is the control of the probe and the readiness gate: the trace-agent runs and the probe sees a listener.
+  # Then each closed port gets five tries over ten seconds.
+  - {step: exec, on: adp, command: [bash, -c, 'for i in $(seq 1 30); do (exec 3<>/dev/tcp/localhost/{{ adp.endpoints.apm_tcp.port }}) 2>/dev/null && exit 0; sleep 2; done; echo "the APM receiver does not listen"; exit 1'], timeout: 90s}
+  - step: exec
+    on: adp
+    command:
+      - bash
+      - -c
+      - |-
+        for i in 1 2 3 4 5; do
+          for target in localhost/5003 127.0.0.1/4319 127.0.0.1/4320; do
+            if (exec 3<>/dev/tcp/$target) 2>/dev/null; then echo "$target accepts connections"; exit 1; fi
+          done
+          sleep 2
+        done
+    timeout: 60s
+  # The Agent's own status has an OTLP section. The OTLP receiver is configured, and the Agent runs no collector because ADP
+  # handles OTLP ingest. ADP's status adds nothing about OTLP.
+  - {step: exec, on: adp, command: agent, args: [status], output_contains: "Collector status: Not running, the data plane handles OTLP ingest", timeout: 60s}
   - parallel:
       - {step: log_contains, on: send-metrics-grpc, pattern: "Millstone finished sending", timeout: 2m}
       - {step: log_contains, on: send-traces-grpc, pattern: "Millstone finished sending", timeout: 2m}

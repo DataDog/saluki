@@ -31,7 +31,7 @@ pub struct Corpus {
     pub cases: Vec<Case>,
 }
 
-/// The header line (record.md §2). The reader accepts only `format` 1, so it is not kept.
+/// The header line (record.md §2). The reader accepts only `format` 2, so it is not kept.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Header {
