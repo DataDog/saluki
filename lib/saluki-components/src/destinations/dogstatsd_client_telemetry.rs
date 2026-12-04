@@ -2,9 +2,12 @@ use async_trait::async_trait;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     components::{destinations::*, BuildContext, ComponentContext},
-    data_model::event::{
-        metric::{Metric, MetricValues},
-        EventType,
+    data_model::{
+        event::{
+            metric::{Metric, MetricValues},
+            EventType,
+        },
+        tags::BorrowedTag,
     },
 };
 use saluki_error::GenericError;
@@ -25,9 +28,9 @@ impl ClientTelemetryTags {
             client_transport: "unknown",
         };
         for tag in metric.context().tags() {
-            match tag.name() {
-                "client" => tags.client = normalize_client_library(tag.value()),
-                "client_transport" => tags.client_transport = normalize_client_transport(tag.value()),
+            match BorrowedTag::from(tag).name_and_value() {
+                ("client", value) => tags.client = normalize_client_library(value),
+                ("client_transport", value) => tags.client_transport = normalize_client_transport(value),
                 _ => {}
             }
             if tags.client != "unknown" && tags.client_transport != "unknown" {
@@ -125,7 +128,7 @@ impl DogStatsDClientTelemetry {
     }
 
     pub(super) fn record_metric(&self, metric: &Metric) {
-        let metric_kind = match metric.context().name().as_ref() {
+        let metric_kind = match metric.context().name() {
             "datadog.dogstatsd.client.bytes_sent" => ClientTelemetryMetric::Sent,
             "datadog.dogstatsd.client.bytes_dropped" => ClientTelemetryMetric::Dropped,
             "datadog.dogstatsd.client.bytes_dropped_queue" => ClientTelemetryMetric::DroppedQueue,
@@ -179,5 +182,31 @@ impl Destination for DogStatsDClientTelemetry {
 
         debug!("DogStatsD client telemetry destination stopped.");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use saluki_core::data_model::event::metric::{context::Context, Metric};
+
+    use super::ClientTelemetryTags;
+
+    #[test]
+    fn bare_client_tags_overwrite_recognized_values() {
+        let from_tags = |tags: &[&'static str]| {
+            let context = Context::from_static_parts("datadog.dogstatsd.client.bytes_sent", tags);
+            ClientTelemetryTags::from_metric(&Metric::rate(context, 1.0, Duration::from_secs(1)))
+        };
+
+        let recognized = from_tags(&["client:go", "client_transport:udp"]);
+        assert_eq!((recognized.client, recognized.client_transport), ("go", "udp"));
+
+        let overwritten = from_tags(&["client:go", "client", "client_transport:udp", "client_transport"]);
+        assert_eq!(
+            (overwritten.client, overwritten.client_transport),
+            ("unknown", "unknown")
+        );
     }
 }

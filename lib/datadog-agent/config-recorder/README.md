@@ -64,10 +64,11 @@ subcommand. It reads the merged Agent schema and saluki's `schema_overlay.yaml`,
 records both directories.
 
 - `baseline` is one case with no inputs, holding every modeled key.
-- Other groups batch keys by top-level schema section. Top-level leaves (no dot) are batched by
-  first character, as section `top-<c>`. A section with more than 40 keys is split by its second
+- Other groups batch keys by top-level schema section, except `excluded`: its few keys form one
+  case per source. Top-level leaves (no dot) are batched by
+  first character, as section `top-<c>`. A section with more than 80 keys is split by its second
   path component. A case name depends only on key paths, so an added or removed key usually
-  changes only its own batch, except when it moves a section across the 40-key split threshold,
+  changes only its own batch, except when it moves a section across the 80-key split threshold,
   which redistributes that section's other keys into new batch names too.
 - Every value comes from a fixed rule on the key's schema type, default and format, so two runs
   write the same cases.

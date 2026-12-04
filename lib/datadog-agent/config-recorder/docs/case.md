@@ -132,11 +132,13 @@ work, never for an edit to a key's support.
   failure.
 - Batches are split by top-level schema section (the first path component). Top-level leaves
   (keys without a dot) are not sections: they are batched by first character, as section
-  `top-<c>`. A section with more than 40 keys is split by its second path component: its direct
+  `top-<c>`. A section with more than 80 keys is split by its second path component: its direct
   leaves stay in `<section>`, and each sub-section becomes `<section>-<sub>`. There is no
   further splitting and no count-based chunking, so a batch name depends only on key paths.
+- The `excluded` group does not batch by section: its few keys (one per Go default type) form one
+  case per source, `excluded-env` and `excluded-yaml`.
 - A generated case is named `<group>-<source>-<section>` (the baseline case is
-  `baseline-default`). Names never depend on run order.
+  `baseline-default`; an `excluded` case is `excluded-<source>`). Names never depend on run order.
 - Overlay keys that are not schema keys are not a generated group: the Agent reads them, if at
   all, as part of a section. A hand-written `behavior` case covers them.
 - Generated values are chosen by rule from the key's schema type and default, never at random. A
@@ -224,19 +226,19 @@ var, and the byte-first deprecated name (`renamed_from`) of a modeled key, set i
 - Each case must run in its own harness process. Nothing may be shared between cases.
 - Before any case, the driver must run one baseline process: a case with no inputs, whose first
   snapshot is the reference for `side_effects` and the header (record.md §2, §3.2).
-- Regeneration must run in the digest-pinned `golang:1.26.10` Linux container.
+- Regeneration must run in the digest-pinned `golang:1.26.11` Linux container.
 - The harness must build the config through the Agent's production `fx` path:
   `fxutil.OneShot` with `fx.Supply(config.NewAgentParams(path,
   opts...))`, `config.Module()`, `comp/core/secrets/fx-noop`, `comp/core/delegatedauth/fx-noop`,
   `comp/core/schema/fx`, `comp/core/telemetry/fx-noop`, `logimpl.NewTemporaryLoggerWithoutInit()`
   and `configstreamfx.Module()`. It must not call `SetTestOnlyDynamicSchema` or any test-only API.
   This runs `LoadDatadog`, `MergeFleetPolicy`, the data-plane fix-ups and the CLI overrides
-  (`comp/core/config/setup.go:53-94`).
+  (`comp/core/config/setup.go:55-100`).
 - The schema module is the real validator `agent run` uses, not `comp/core/schema/fx-noop`, so
   loading validates the file and env settings against the schema and, with `schema.enforce`,
   reverts invalid ones to their default in the `config-post-init` layer
-  (`pkg/config/setup/config.go:415-420` and `pkg/config/nodetreemodel/validation.go` at
-  `72cc7f34878`). It reads the compressed schemas that `regenerate.sh` writes into the checkout
+  (`pkg/config/setup/config.go:410-418` and `pkg/config/nodetreemodel/validation.go` at
+  `9d24022b7be1`). It reads the compressed schemas that `regenerate.sh` writes into the checkout
   before building.
 - Before anything logs, the harness must route the Agent's global logger into an in-process
   recorder with `pkglog.SetupLogger(ddslog.NewWrapper(handler), "debug")`
@@ -257,7 +259,7 @@ var, and the byte-first deprecated name (`renamed_from`) of a modeled key, set i
 
 - The harness must write `yaml` byte-for-byte to `<workdir>/datadog.yaml` and pass that path to
   `NewAgentParams`. When `yaml` is absent it must write an empty file, so `LoadDatadog` always
-  takes its full path (`pkg/config/setup/config.go:411-416`, `:527`).
+  takes its full path (`pkg/config/setup/config.go:410-418`).
 - `<workdir>` must be a fresh directory per case. The file name must be `datadog.yaml`, because
   the stream's `origin` is its base name (`comp/core/configstream/impl/configstream.go:352-358`).
 - Invalid YAML is a legal input. A startup failure is an outcome (record.md §4.1).
@@ -265,17 +267,17 @@ var, and the byte-first deprecated name (`renamed_from`) of a modeled key, set i
 ### 4.4 `fleet_policy`
 
 - When present, the harness must write it byte-for-byte to `<workdir>/fleet/datadog.yaml` and
-  pass `config.WithFleetPoliciesDirPath("<workdir>/fleet")` (`comp/core/config/params.go:136`).
-  The Agent merges it after `LoadDatadog` (`comp/core/config/setup.go:70-89`).
+  pass `config.WithFleetPoliciesDirPath("<workdir>/fleet")` (`comp/core/config/params.go:148`).
+  The Agent merges it after `LoadDatadog` (`comp/core/config/setup.go:70-95`).
 - When absent, the harness must not pass `WithFleetPoliciesDirPath`; the Agent then falls back to
   the `fleet_policies_dir` setting (`setup.go:70-72`).
 
 ### 4.5 `cli`
 
 - Each entry is `{key: string, value: <typed value>}`. The harness must pass
-  `config.WithCLIOverride(key, v)` (`comp/core/config/params.go:144`), with `v` decoded by §7.
+  `config.WithCLIOverride(key, v)` (`comp/core/config/params.go:156`), with `v` decoded by §7.
 - Keys must be unique within `cli`. The Agent stores overrides in a map and applies them in map
-  order (`params.go:146`, `setup.go:92`), so the case must not depend on their relative order.
+  order (`params.go:158`, `setup.go:97`), so the case must not depend on their relative order.
 
 ### 4.6 `secrets` (optional)
 
@@ -296,11 +298,11 @@ for its events (record.md §4.2), then apply update *i+1*.
 | `value`  | typed value (§7)           | `set` only  | Must be absent for `unset`.       |
 | `source` | `model.Source` string      | yes         | Layer written or cleared.         |
 
-- `set` must call `cfg.Set(key, v, model.Source(source))` (`pkg/config/model/types.go:229`),
+- `set` must call `cfg.Set(key, v, model.Source(source))` (`pkg/config/model/types.go:271`),
   with `v` decoded by §7. A string `value` models the CLI `config set` path; a typed value models
   remote-config and other in-process writers.
-- `unset` must call `cfg.UnsetForSource(key, model.Source(source))` (`types.go:231`).
-- `source` must be one of these `model.Source` strings (`types.go:37-57`): `infra-mode`, `file`,
+- `unset` must call `cfg.UnsetForSource(key, model.Source(source))` (`types.go:286`).
+- `source` must be one of these `model.Source` strings (`types.go:51-81`): `infra-mode`, `file`,
   `environment-variable`, `fleet-policies`, `config-post-init`, `secret`, `local-config-process`,
   `agent-runtime`, `remote-config`, `cli`. `default`, `schema`, `unknown` and `provided` must be
   rejected.

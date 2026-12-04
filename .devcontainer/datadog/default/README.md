@@ -48,7 +48,9 @@ creation timeout. For more information, see the
 Any branch push that touches `prebuild-devcontainer.json` triggers the
 Workspaces campaigner to build a new image and open a follow-up PR on that
 branch updating the SHA in `devcontainer.json`. Merge the campaigner PR before
-merging the branch. Monitor `#workspaces-ops` for build failures.
+merging the branch: the `devcontainer/image-updated` label gates the merge. See
+[Devcontainer updates](../../../docs/development/devcontainer-updates.md).
+Monitor `#workspaces-ops` for build failures.
 
 #### Testing prebuilt devcontainer changes
 

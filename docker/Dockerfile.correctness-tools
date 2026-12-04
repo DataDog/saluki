@@ -11,8 +11,12 @@ ARG APP_IMAGE=ubuntu:26.04
 FROM ${BUILD_IMAGE} AS builder
 
 ARG RUST_VERSION=1.96.0
+# CI sets this to `true` so that apt falls back to a second mirror when the default mirror is down.
+ARG CI
 
-RUN apt-get update && \
+RUN --mount=type=bind,source=ci/tooling/harden-apt-mirrors.sh,target=/tmp/harden-apt-mirrors.sh \
+    sh /tmp/harden-apt-mirrors.sh && \
+    apt-get update && \
     apt-get install --no-install-recommends -y \
     build-essential ca-certificates make cmake gcc g++ perl protobuf-compiler curl rustup
 RUN rustup set profile minimal

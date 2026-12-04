@@ -323,6 +323,8 @@ pub(super) struct TestClient {
 
 impl TestClient {
     pub(super) fn new(protocol: HttpProtocol) -> Self {
+        // A FIPS build refuses to build a client without the crypto provider, so install it before the client builds.
+        init_crypto_provider();
         let client = HttpClient::builder()
             .with_tls_config(|builder| builder.with_root_cert_store(RootCertStore::empty()))
             .with_http_protocol(protocol)

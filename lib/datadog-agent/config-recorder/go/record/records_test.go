@@ -10,16 +10,17 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
 
 // goldenLines are the record format's example lines, one line each.
-const goldenLines = `{"agent_commit":"281d921619d52ce7b99aef40607285992c9c2e89","container_image":"golang@sha256:e30143be198ab04cf7ba25fba83ab3a692ca584c994aad0bf131fa0eb32dd8c1","containerized":false,"features":[],"format":1,"go_version":"go1.26.7","goarch":"arm64","goos":"linux","inputs_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","type":"header"}
+const goldenLines = `{"agent_commit":"281d921619d52ce7b99aef40607285992c9c2e89","container_image":"golang@sha256:e30143be198ab04cf7ba25fba83ab3a692ca584c994aad0bf131fa0eb32dd8c1","containerized":false,"features":[],"format":2,"go_version":"go1.26.7","goarch":"arm64","goos":"linux","inputs_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","type":"header"}
 {"case":"additional-endpoints-env","group":"behavior","inputs":{"env":{"DD_ADDITIONAL_ENDPOINTS":"{\"https://x.test\": [\"k\"]}"}},"origin":"datadog.yaml","type":"case","why":["env-map-raw-string"]}
-{"case":"additional-endpoints-env","key":"additional_endpoints","reads":{"snapshot":{"getters":[{"getter":"GetStringMapStringSlice","result":{"https://x.test":["k"]}}],"go_type":"string"}},"snapshot":{"source":"environment-variable","value":"{\"https://x.test\": [\"k\"]}"},"type":"key"}
+{"key":"additional_endpoints","reads":{"snapshot":{"getters":[{"getter":"GetStringMapStringSlice","result":{"https://x.test":["k"]}}],"go_type":"string"}},"snapshot":{"source":"environment-variable","value":"{\"https://x.test\": [\"k\"]}"},"type":"key"}
 {"case":"logs-enabled-yes-yaml","group":"behavior","inputs":{"yaml":"logs_enabled: \"yes\"\n"},"origin":"datadog.yaml","type":"case","why":["getter-bool-string-strict-parsebool","yaml-type-mismatch-scalar-leaf-keeps-raw"]}
-{"case":"logs-enabled-yes-yaml","key":"logs_enabled","reads":{"snapshot":{"getters":[{"getter":"GetBool","result":false,"warnings":[{"level":"WARN","message":"failed to get configuration value for key \"logs_enabled\": strconv.ParseBool: parsing \"yes\": invalid syntax"}]}],"go_type":"string"}},"snapshot":{"source":"file","value":"yes"},"type":"key"}
+{"key":"logs_enabled","reads":{"snapshot":{"getters":[{"getter":"GetBool","result":false,"warnings":[{"level":"WARN","message":"failed to get configuration value for key \"logs_enabled\": strconv.ParseBool: parsing \"yes\": invalid syntax"}]}],"go_type":"string"}},"snapshot":{"source":"file","value":"yes"},"type":"key"}
 `
 
 func mustResult(t *testing.T, v interface{}) json.RawMessage {
@@ -97,7 +98,7 @@ func TestLineDetails(t *testing.T) {
 			Inputs: c, StartupError: strp("a <b> & c"),
 		},
 		// Final source compared with the last event; snapshot null forces source; update implied.
-		`{"case":"k","events":[{"seq":1,"source":"remote-config","value":8131}],"key":"x","reads":{"final":{"getters":[],"go_type":"<nil>","source":"default"},"snapshot":{"getters":[{"getter":"Get","result":null}],"go_type":"<nil>","source":"default"}},"snapshot":null,"type":"key"}`: &KeyLine{
+		`{"events":[{"seq":1,"source":"remote-config","value":8131}],"key":"x","reads":{"final":{"getters":[],"go_type":"<nil>","source":"default"},"snapshot":{"getters":[{"getter":"Get","result":null}],"go_type":"<nil>","source":"default"}},"snapshot":null,"type":"key"}`: &KeyLine{
 			Case: "k", Key: "x",
 			Events: []Event{
 				{Setting: Setting{Source: "remote-config", Value: json.RawMessage(`8131`)}, Seq: 1, Update: 0},
@@ -217,6 +218,112 @@ func TestEncodeResult(t *testing.T) {
 		t.Run("fail "+name, func(t *testing.T) {
 			if _, err := EncodeResult(in); !errors.Is(err, ErrResultEncoding) {
 				t.Fatalf("got %v, want ErrResultEncoding", err)
+			}
+		})
+	}
+}
+
+// TestBareGetterNames checks which getter results the writer shortens to a bare name (record.md
+// §5.3): only a warning-free result whose bytes equal the compared streamed value.
+func TestBareGetterNames(t *testing.T) {
+	updates := []Update{{Op: "set", Key: "x", Source: "remote-config"}}
+	tests := []struct {
+		name     string
+		snapshot *Setting
+		events   []Event
+		snapRead []GetterResult
+		finRead  []GetterResult
+		want     string
+	}{
+		{
+			name:     "equal int",
+			snapshot: &Setting{Source: "file", Value: json.RawMessage(`5`)},
+			snapRead: []GetterResult{{Getter: "GetInt", Result: json.RawMessage(`5`)}},
+			want:     `"getters":["GetInt"]`,
+		},
+		{
+			// protojson writes the float 1 as `1`; the getter result is `1.0`. Not equal.
+			name:     "float result against integer-looking value",
+			snapshot: &Setting{Source: "file", Value: json.RawMessage(`1`)},
+			snapRead: []GetterResult{{Getter: "GetFloat64", Result: json.RawMessage(`1.0`)}},
+			want:     `"getters":[{"getter":"GetFloat64","result":1.0}]`,
+		},
+		{
+			name:     "mismatch keeps the result",
+			snapshot: &Setting{Source: "file", Value: json.RawMessage(`"yes"`)},
+			snapRead: []GetterResult{{Getter: "GetBool", Result: json.RawMessage(`false`)}},
+			want:     `"getters":[{"getter":"GetBool","result":false}]`,
+		},
+		{
+			name:     "equal result with a warning stays explicit",
+			snapshot: &Setting{Source: "file", Value: json.RawMessage(`1`)},
+			snapRead: []GetterResult{{Getter: "GetInt", Result: json.RawMessage(`1`), Warnings: []Warning{{Level: "WARN", Message: "w"}}}},
+			want:     `"getters":[{"getter":"GetInt","result":1,"warnings":[{"level":"WARN","message":"w"}]}]`,
+		},
+		{
+			name:     "null snapshot",
+			snapRead: []GetterResult{{Getter: "Get", Result: json.RawMessage(`null`)}},
+			want:     `"getters":[{"getter":"Get","result":null}]`,
+		},
+		{
+			name:     "setting without a value",
+			snapshot: &Setting{Source: "default"},
+			snapRead: []GetterResult{{Getter: "Get", Result: json.RawMessage(`null`)}},
+			want:     `"getters":[{"getter":"Get","result":null}]`,
+		},
+		{
+			name:     "value null equals result null",
+			snapshot: &Setting{Source: "default", Value: json.RawMessage(`null`)},
+			snapRead: []GetterResult{{Getter: "Get", Result: json.RawMessage(`null`)}},
+			want:     `"getters":["Get"]`,
+		},
+		{
+			name:     "escaping differs",
+			snapshot: &Setting{Source: "file", Value: json.RawMessage("\"a\u2028b\"")},
+			snapRead: []GetterResult{{Getter: "GetString", Result: json.RawMessage(`"a\u2028b"`)}},
+			want:     `"getters":[{"getter":"GetString","result":"a\u2028b"}]`,
+		},
+		{
+			// The final read is compared with the last event, not with the snapshot.
+			name:     "final compared with last event",
+			snapshot: &Setting{Source: "file", Value: json.RawMessage(`1`)},
+			events:   []Event{{Setting: Setting{Source: "remote-config", Value: json.RawMessage(`2`)}, Seq: 1}},
+			snapRead: []GetterResult{{Getter: "GetInt", Result: json.RawMessage(`1`)}},
+			finRead:  []GetterResult{{Getter: "GetInt", Result: json.RawMessage(`2`)}},
+			want:     `"final":{"getters":["GetInt"],"go_type":"int"},"snapshot":{"getters":["GetInt"],"go_type":"int"}`,
+		},
+		{
+			name:     "final against an event without a value",
+			snapshot: &Setting{Source: "file", Value: json.RawMessage(`1`)},
+			events:   []Event{{Setting: Setting{Source: "default"}, Seq: 1}},
+			snapRead: []GetterResult{{Getter: "GetInt", Result: json.RawMessage(`1`)}},
+			finRead:  []GetterResult{{Getter: "GetInt", Result: json.RawMessage(`1`)}},
+			want:     `"final":{"getters":[{"getter":"GetInt","result":1}],"go_type":"int"}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			k := &KeyLine{Case: "c", Key: "x", Snapshot: tc.snapshot, Events: tc.events,
+				SnapshotRead: Read{Getters: tc.snapRead, GoType: "int", Source: "file"}}
+			if tc.snapshot == nil {
+				k.SnapshotRead.Source = "default"
+			}
+			if tc.finRead != nil {
+				k.FinalRead = &Read{Getters: tc.finRead, GoType: "int", Source: "remote-config"}
+				if len(tc.events) > 0 {
+					k.FinalRead.Source = tc.events[len(tc.events)-1].Source
+				}
+			}
+			k.BindCase(updates)
+			got, err := MarshalLine(k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(got), tc.want) {
+				t.Fatalf("line lacks %s:\n%s", tc.want, got)
+			}
+			if strings.Contains(string(got), `"case"`) {
+				t.Fatalf("key line names its case: %s", got)
 			}
 		})
 	}

@@ -61,3 +61,5 @@ procedure:
       series:
         - {name: external_data.init_false, tags: [probe:external-data, kube_container_name:load]}
         - {name: external_data.init_true, tags: [probe:external-data, kube_container_name:load]}
+        # A pod-level tag shows that the waterfall fell back to the pod.
+        - {name: external_data.unknown_container, tags: [probe:external-data, pod_phase:running]}

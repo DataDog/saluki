@@ -254,6 +254,25 @@ pub fn attributes_fixture() -> Vec<u8> {
         ),
     ]);
 
+    // Doubles in Go's layout, as `3` and `-0` for `3.0` and `-0.0`. The comparison parses the content, so it tells `3`
+    // from `3.0` in attributes, and a body becomes the message through `AsString`, which it compares as text.
+    let mut doubles = record(
+        36,
+        "go-doubles",
+        vec![
+            kv("attr_whole_double", double(3.0)),
+            kv("attr_negative_zero", double(-0.0)),
+            kv("attr_tiny_double", double(1e-7)),
+        ],
+    );
+    doubles.body = Some(map(vec![
+        kv("whole", double(1.0)),
+        kv("big", double(1e20)),
+        kv("tiny", double(1e-7)),
+        kv("doubles", array(vec![double(2.0), double(2.5), double(-0.0)])),
+    ]));
+    records.push(doubles);
+
     let resource_attributes = |extra: Vec<KeyValue>| {
         let mut attributes = vec![
             kv("service.name", string("fixture-attributes")),
@@ -522,7 +541,8 @@ pub fn resource_host_fixture() -> Vec<u8> {
                 vec![record(0, "resource-types", vec![])],
             )],
         ),
-        // A resource map with an absent value and empty bytes, which `AsString` writes as `null`.
+        // Resource maps with an absent value and empty bytes, which `AsString` writes as `null`, and with a whole double,
+        // which it writes as `1`.
         resource_logs(
             vec![
                 kv("service.name", string("fixture-resource")),
@@ -531,6 +551,7 @@ pub fn resource_host_fixture() -> Vec<u8> {
                     "res_map_nulls",
                     map(vec![kv("absent", empty()), kv("eb", bytes(b"")), kv("s", string("x"))]),
                 ),
+                kv("res_map_double", map(vec![kv("w", double(1.0))])),
             ],
             vec![scope_logs(no_scope(), vec![record(68, "resource-map-nulls", vec![])])],
         ),
