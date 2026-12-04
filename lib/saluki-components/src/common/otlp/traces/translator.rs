@@ -215,12 +215,10 @@ struct TraceEntry {
     spans: Vec<DdSpan>,
     priority: Option<i32>,
     trace_id_hex: Option<MetaString>,
-    /// High 8 bytes of the 128-bit trace ID (captured from the first span).
-    trace_id_high: u64,
     /// Set when any span in the trace has a span ID of zero. Mirrors `normalizeV1`
     /// (`pkg/trace/agent/normalizer.go`), which drops such a span along with the chunk containing it.
     dropped: bool,
-    /// Whether the group failed the full trace ID consistency check and must be dropped whole.
+    /// Whether the group has an invalid trace ID and must be dropped whole.
     rejected: bool,
 }
 
@@ -379,7 +377,9 @@ impl OtlpTracesTranslator {
             std::mem::take(&mut resource_meta.span_attributes),
         );
 
-        let mut traces_by_id: FastHashMap<u64, TraceEntry> = FastHashMap::default();
+        // Spans group by the full 128-bit trace ID, as a (high, low) pair. Spans whose IDs differ in either half belong
+        // to different traces.
+        let mut traces_by_id: FastHashMap<(u64, u64), TraceEntry> = FastHashMap::default();
         let trace_count_hint = resource_spans.scope_spans.len();
         traces_by_id.reserve(trace_count_hint);
 
@@ -395,14 +395,15 @@ impl OtlpTracesTranslator {
             for span in scope_spans.spans {
                 let trace_id = convert_trace_id(&span.trace_id);
                 let trace_id_high = convert_trace_id_high(&span.trace_id);
-                let entry = traces_by_id.entry(trace_id).or_insert_with(|| TraceEntry {
-                    spans: Vec::new(),
-                    priority: None,
-                    trace_id_hex: None,
-                    trace_id_high,
-                    dropped: false,
-                    rejected: false,
-                });
+                let entry = traces_by_id
+                    .entry((trace_id_high, trace_id))
+                    .or_insert_with(|| TraceEntry {
+                        spans: Vec::new(),
+                        priority: None,
+                        trace_id_hex: None,
+                        dropped: false,
+                        rejected: false,
+                    });
 
                 // Once a trace is headed for the drop bin, skip the remaining spans entirely rather
                 // than paying for their conversion only to discard the results at emit time.
@@ -414,12 +415,6 @@ impl OtlpTracesTranslator {
                 // Trace ID validity: a trace ID is either empty or exactly 16 bytes, and its
                 // low half must be nonzero. An invalid ID rejects the whole group.
                 if (!span.trace_id.is_empty() && span.trace_id.len() != 16) || trace_id == 0 {
-                    entry.rejected = true;
-                }
-
-                // Full trace ID consistency: spans in a group must carry the same full trace ID
-                // as the group's first span.
-                if entry.trace_id_high != trace_id_high {
                     entry.rejected = true;
                 }
 
@@ -517,7 +512,7 @@ struct OtlpTraceEventsIter {
     ingest_info: TraceIngestInfo,
     receiver: Arc<ReceiverMetadata>,
     resource_meta: OtlpResourceMeta,
-    entries: IntoIter<u64, TraceEntry>,
+    entries: IntoIter<(u64, u64), TraceEntry>,
     metrics: Metrics,
 }
 
@@ -525,13 +520,13 @@ impl Iterator for OtlpTraceEventsIter {
     type Item = Event;
 
     fn next(&mut self) -> Option<Self::Item> {
-        for (trace_id_low, entry) in self.entries.by_ref() {
+        for ((trace_id_high, trace_id_low), entry) in self.entries.by_ref() {
             if entry.dropped {
                 continue;
             }
 
             if entry.rejected {
-                // Two different traces glued together by a shared low half: drop the group whole.
+                // An invalid trace ID: drop the group whole.
                 self.metrics
                     .spans_dropped_foreign_trace()
                     .increment(entry.spans.len() as u64);
@@ -549,7 +544,7 @@ impl Iterator for OtlpTraceEventsIter {
             // picture is available for a single trace. Resource metadata is shared across all
             // traces in a ResourceSpans batch, so it lives on the iterator rather than per-entry.
             trace.trace_id_low = trace_id_low;
-            trace.trace_id_high = entry.trace_id_high;
+            trace.trace_id_high = trace_id_high;
             trace.priority = entry.priority;
             trace.payload.env = self.resource_meta.env.clone();
             trace.payload.hostname = self.resource_meta.hostname.clone();
@@ -1928,8 +1923,8 @@ mod tests {
     }
 
     #[test]
-    fn convert_trace_id_uses_agent_grouping_key() {
-        // Pins the grouping key we derive from the upstream OTLP ingest: the low 8 bytes of the
+    fn convert_trace_id_splits_the_grouping_key_into_halves() {
+        // Pins the two halves of the grouping key: the low 8 bytes and the high 8 bytes of the
         // 16-byte big-endian trace ID.
         let id: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
         assert_eq!(
@@ -1947,8 +1942,14 @@ mod tests {
         assert_eq!(convert_trace_id_high(&[0xAA; 8]), 0);
     }
 
+    /// Returns the traces sorted by high half, so that assertions do not depend on emission order.
+    fn sorted_by_high_half(mut traces: Vec<Trace>) -> Vec<Trace> {
+        traces.sort_by_key(|trace| trace.trace_id_high);
+        traces
+    }
+
     #[test]
-    fn translate_spans_rejects_groups_with_mixed_full_trace_ids() {
+    fn translate_spans_splits_traces_with_same_low_half_and_different_high_halves() {
         let low = u64::from_be_bytes([0xAA; 8]);
         let rs = build_resource_spans(
             vec![],
@@ -1959,40 +1960,103 @@ mod tests {
             ],
         );
 
-        let traces = translate(rs);
-        assert_eq!(
-            traces.len(),
-            1,
-            "the mixed group is dropped; the unrelated trace survives"
-        );
+        let traces = sorted_by_high_half(translate(rs));
+        assert_eq!(traces.len(), 3, "each full trace ID is its own trace");
+
+        assert_eq!(traces[0].trace_id_high, 0);
         assert_eq!(traces[0].trace_id_low, 0x0BBB_BBBB_BBBB_BBBB);
+        assert_eq!(traces[0].spans().len(), 1);
+        assert_eq!(traces[0].spans()[0].span_id(), u64::from_be_bytes([3u8; 8]));
+
+        assert_eq!(traces[1].trace_id_high, 0x0101_0101_0101_0101);
+        assert_eq!(traces[1].trace_id_low, low);
+        assert_eq!(traces[1].spans().len(), 1);
+        assert_eq!(traces[1].spans()[0].span_id(), u64::from_be_bytes([1u8; 8]));
+
+        assert_eq!(traces[2].trace_id_high, 0x0202_0202_0202_0202);
+        assert_eq!(traces[2].trace_id_low, low);
+        assert_eq!(traces[2].spans().len(), 1);
+        assert_eq!(traces[2].spans()[0].span_id(), u64::from_be_bytes([2u8; 8]));
     }
 
     #[test]
-    fn translate_spans_rejects_mixed_zero_and_nonzero_high_halves() {
+    fn translate_spans_splits_zero_and_nonzero_high_halves() {
         // A zero high half and a nonzero high half are different full trace IDs, in either span
-        // order. Both IDs are canonical 16-byte OTLP IDs here; the OTLP spans always carry the
-        // full 128-bit ID, so unlike legacy tracer chunks the high halves are always compared.
-        let id_zero_high = trace_id16(0, u64::from_be_bytes([0xAA; 8])).to_vec();
-        let id_full = trace_id16(0x0101_0101_0101_0101, u64::from_be_bytes([0xAA; 8])).to_vec();
+        // order. Each one becomes its own trace.
+        let low = u64::from_be_bytes([0xAA; 8]);
+        let id_zero_high = trace_id16(0, low).to_vec();
+        let id_full = trace_id16(0x0101_0101_0101_0101, low).to_vec();
 
-        let zero_high_first = build_resource_spans(
+        for (first, second) in [
+            (id_zero_high.clone(), id_full.clone()),
+            (id_full.clone(), id_zero_high.clone()),
+        ] {
+            let rs = build_resource_spans(
+                vec![],
+                vec![span_raw(first, [1u8; 8], vec![]), span_raw(second, [2u8; 8], vec![])],
+            );
+            let traces = sorted_by_high_half(translate(rs));
+            assert_eq!(traces.len(), 2);
+            assert_eq!(traces[0].trace_id_high, 0);
+            assert_eq!(traces[1].trace_id_high, 0x0101_0101_0101_0101);
+            assert!(traces.iter().all(|trace| trace.trace_id_low == low));
+            assert!(traces.iter().all(|trace| trace.spans().len() == 1));
+        }
+    }
+
+    #[test]
+    fn translate_spans_groups_spans_with_same_full_trace_id() {
+        let id = trace_id16(0x0101_0101_0101_0101, u64::from_be_bytes([0xAA; 8]));
+        let rs = build_resource_spans(vec![], vec![span(id, [1u8; 8], vec![]), span(id, [2u8; 8], vec![])]);
+
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].spans().len(), 2);
+        assert_eq!(traces[0].trace_id_high, 0x0101_0101_0101_0101);
+        assert_eq!(traces[0].trace_id_low, u64::from_be_bytes([0xAA; 8]));
+    }
+
+    #[test]
+    fn translate_spans_splits_traces_across_scope_spans() {
+        // Grouping covers every scope of one ResourceSpans: equal full IDs share a trace, and
+        // different full IDs do not.
+        let low = u64::from_be_bytes([0xAA; 8]);
+        let scope = |spans| ScopeSpans {
+            spans,
+            ..Default::default()
+        };
+        let rs = ResourceSpans {
+            scope_spans: vec![
+                scope(vec![
+                    span(trace_id16(1, low), [1u8; 8], vec![]),
+                    span(trace_id16(2, low), [2u8; 8], vec![]),
+                ]),
+                scope(vec![span(trace_id16(1, low), [3u8; 8], vec![])]),
+            ],
+            ..Default::default()
+        };
+
+        let traces = sorted_by_high_half(translate(rs));
+        assert_eq!(traces.len(), 2);
+        assert_eq!((traces[0].trace_id_high, traces[0].spans().len()), (1, 2));
+        assert_eq!((traces[1].trace_id_high, traces[1].spans().len()), (2, 1));
+    }
+
+    #[test]
+    fn translate_spans_drops_only_the_zero_span_id_trace_among_same_low_half_traces() {
+        // The span ID zero rule applies to one full trace ID, not to every trace with the same low half.
+        let low = u64::from_be_bytes([0xAA; 8]);
+        let rs = build_resource_spans(
             vec![],
             vec![
-                span_raw(id_zero_high.clone(), [1u8; 8], vec![]),
-                span_raw(id_full.clone(), [2u8; 8], vec![]),
+                span(trace_id16(1, low), [0u8; 8], vec![]),
+                span(trace_id16(2, low), [2u8; 8], vec![]),
             ],
         );
-        assert_eq!(translate(zero_high_first).len(), 0);
 
-        let full_first = build_resource_spans(
-            vec![],
-            vec![
-                span_raw(id_full, [1u8; 8], vec![]),
-                span_raw(id_zero_high, [2u8; 8], vec![]),
-            ],
-        );
-        assert_eq!(translate(full_first).len(), 0);
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].trace_id_high, 2);
     }
 
     #[test]

@@ -150,8 +150,7 @@ impl Metrics {
         &self.traces_errors_bad_request
     }
 
-    /// Spans dropped because their trace group mixed spans from different full trace IDs (two
-    /// traces sharing a low 64-bit half).
+    /// Spans dropped because their trace group has an invalid trace ID.
     pub fn spans_dropped_foreign_trace(&self) -> &Counter {
         &self.spans_dropped_foreign_trace
     }
