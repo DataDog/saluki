@@ -420,13 +420,13 @@ fn write_dogsketch<S: ScratchBuffer>(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, sync::Arc, time::Duration};
+    use std::{collections::BTreeSet, num::NonZeroU64, sync::Arc, time::Duration};
 
     use datadog_protos::metrics::{Dogsketch, MetricPayload, MetricSeries, MetricType, Sketch, SketchPayload};
     use ddsketch::DDSketch;
     use protobuf::Message as _;
     use saluki_core::data_model::{
-        event::metric::{context::Context, Metric, MetricMetadata, MetricOrigin, MetricValues},
+        event::metric::{context::Context, Metric, MetricMetadata, MetricOrigin, MetricValues, SketchPoints},
         tags::{SharedTagSet, Tag, TagSet},
     };
     use saluki_io::compression::CompressionScheme;
@@ -835,11 +835,11 @@ mod tests {
             Context::from_static_parts("my.distribution", &[]),
             MetricValues::distribution(
                 [
-                    (std::num::NonZeroU64::new(100), DDSketch::default()),
-                    (std::num::NonZeroU64::new(110), ddsketch),
+                    (NonZeroU64::new(100), DDSketch::default()),
+                    (NonZeroU64::new(110), ddsketch),
                 ]
                 .into_iter()
-                .collect::<saluki_core::data_model::event::metric::SketchPoints>(),
+                .collect::<SketchPoints>(),
             ),
             MetricMetadata::default(),
         );
