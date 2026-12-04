@@ -954,7 +954,8 @@ pub fn resource_host_fixture() -> Vec<u8> {
 /// drops it first. The `attr-include` record matches through a separate property. Only string values are used, so
 /// that no other gap changes the content.
 ///
-/// The last records are masked differently by the Agent and ADP, through gaps of the processing rules themselves.
+/// Only `keep-json-encoding` still differs between the Agent and ADP: the Agent's JSON encoding escapes `<` and `>` as
+/// `\u003c` and `\u003e`, while ADP keeps them literal.
 fn processing_rule_records(start_index: u64) -> Vec<LogRecord> {
     let record = |index: u64, id: &str, attributes: Vec<KeyValue>| record(start_index + index, id, attributes);
     let with_body = |index: u64, id: &str, body: &str, attributes: Vec<KeyValue>| LogRecord {
@@ -976,7 +977,7 @@ fn processing_rule_records(start_index: u64) -> Vec<LogRecord> {
         record(6, "keep-attr-exclude", vec![kv("probe", string("healthcheck"))]),
         // Dropped by the include rule.
         record(7, "drop-no-marker", vec![]),
-        // Go dialect: `\w` matches only ASCII letters, so both the Agent and ADP leave the `é` unmasked.
+        // Go dialect: `\w` doesn't match `é`, so both the Agent and ADP leave it unmasked.
         with_body(8, "keep-regex-dialect", "ordered word=café today", vec![]),
         // Go placeholder expansion: `$01` expands to nothing in both the Agent and ADP.
         with_body(9, "keep-placeholder-expansion", "linked ref=abc today", vec![]),
