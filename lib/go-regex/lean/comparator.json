@@ -1,0 +1,13 @@
+{
+  "challenge_module": "GoRegexSpec.Challenge",
+  "solution_module": "GoRegexSpec.Solution",
+  "theorem_names": [
+    "GoRegexSpec.compile_valid_targets",
+    "GoRegexSpec.pikevm_bounded_steps",
+    "GoRegexSpec.pikevm_captures_well_formed",
+    "GoRegexSpec.zero_count_rewrite_sound",
+    "GoRegexSpec.expand_no_dollar_identity",
+    "GoRegexSpec.expand_double_dollar_sound"
+  ],
+  "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]
+}

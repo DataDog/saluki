@@ -1,0 +1,10 @@
+name = "go_regex_spec"
+version = "0.1.0"
+defaultTargets = ["GoRegexSpec", "go_regex_oracle"]
+
+[[lean_lib]]
+name = "GoRegexSpec"
+
+[[lean_exe]]
+name = "go_regex_oracle"
+root = "GoRegexSpec.OracleMain"
