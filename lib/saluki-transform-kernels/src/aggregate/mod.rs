@@ -64,6 +64,30 @@ impl AggregateMetricType {
     }
 }
 
+/// Ordered metric-type label values corresponding to indices in [`AggregateContextStats`].
+pub const AGGREGATE_METRIC_TYPE_LABELS: [&str; 6] = ["counter", "gauge", "rate", "set", "histogram", "distribution"];
+
+/// Snapshot of active context counts and estimated context byte sizes grouped by metric type.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AggregateContextStats {
+    /// Active retained context count indexed by [`AGGREGATE_METRIC_TYPE_LABELS`].
+    pub by_type: [usize; 6],
+
+    /// Estimated retained context byte size indexed by [`AGGREGATE_METRIC_TYPE_LABELS`].
+    pub bytes_by_type: [usize; 6],
+}
+
+fn aggregate_metric_type_stats_index(kind: AggregateMetricType) -> usize {
+    match kind {
+        AggregateMetricType::Counter => 0,
+        AggregateMetricType::Gauge => 1,
+        AggregateMetricType::Rate => 2,
+        AggregateMetricType::Set => 3,
+        AggregateMetricType::Histogram => 4,
+        AggregateMetricType::Distribution => 5,
+    }
+}
+
 impl From<&MetricValues> for AggregateMetricType {
     fn from(values: &MetricValues) -> Self {
         match values {
@@ -282,6 +306,17 @@ impl<M> AggregateCore<M> {
     /// Returns `true` if `context` is currently retained.
     pub fn contains_context(&self, context: &Context) -> bool {
         self.contexts.find(context).is_some()
+    }
+
+    /// Returns a snapshot of active context counts and estimated byte sizes grouped by metric type.
+    pub fn context_stats(&self) -> AggregateContextStats {
+        let mut stats = AggregateContextStats::default();
+        for slot in self.contexts.slots() {
+            let idx = aggregate_metric_type_stats_index(slot.kind());
+            stats.by_type[idx] += 1;
+            stats.bytes_by_type[idx] += self.contexts.header(slot).context.size_of();
+        }
+        stats
     }
 
     /// Returns a snapshot of all currently retained contexts and their metric types.
