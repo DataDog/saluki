@@ -188,14 +188,12 @@ mod tests {
     #[test]
     fn the_scope_probe_has_an_operation_name_that_the_remapping_leaves_alone() {
         let (service, scope, span) = span_named("v1.scope");
+        let operation_name = string_attribute(&span.attributes, "operation.name");
 
         assert_eq!(service, SCOPE_SERVICE);
         assert_eq!((scope.0.as_str(), scope.1.as_str()), SCOPE);
-        assert_eq!(
-            string_attribute(&span.attributes, "operation.name").as_deref(),
-            Some("v1.scope")
-        );
-        assert_ne!(scope.0, REMAP_SCOPE.0);
+        assert_eq!(operation_name.as_deref(), Some("v1.scope"));
+        assert_ne!(operation_name.as_deref(), Some(REMAPPED_NAME));
     }
 
     #[test]
