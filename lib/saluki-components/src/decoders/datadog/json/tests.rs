@@ -169,7 +169,7 @@ fn case_body(case: &Case) -> Vec<u8> {
 }
 
 /// A decoded payload, or an error as [`classify`] classifies it.
-type Outcome = Result<(), (&'static str, &'static str)>;
+pub(in crate::decoders::datadog) type Outcome = Result<(), (&'static str, &'static str)>;
 
 /// The fixture cases this decoder decodes differently from the trace-agent, and what it decodes them to.
 ///
@@ -211,7 +211,7 @@ const V01_DIFFERENCES: &[(&str, Outcome)] = &[(
 
 /// Checks that each fixture case decodes, with `decode`, as the trace-agent decoded it, or as `differences` lists. With
 /// `any_chunk_order`, the chunks are compared in any order, as the trace-agent's own order is random.
-fn check_fixture(
+pub(in crate::decoders::datadog) fn check_fixture(
     fixture: &str, decode: impl Fn(&str, &[u8]) -> Result<DecodedV1, DecodeError>, differences: &[(&str, Outcome)],
     any_chunk_order: bool,
 ) {
