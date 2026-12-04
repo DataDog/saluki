@@ -610,7 +610,10 @@ test-kind: ## Runs the unit tests that need a kind cluster
 test-property: check-rust-build-tools cargo-install-cargo-nextest
 test-property: ## Runs all property tests
 	@echo "[*] Running property tests..."
-	cargo nextest run --lib --bins --no-fail-fast --release -E 'test(/property_test_*/)'
+	@set -eu; \
+		targets=$$(./ci/tooling/property-test-targets.sh); \
+		set -x; \
+		cargo nextest run --no-fail-fast --release $$targets -E 'test(/property_test_*/)'
 
 # The crates that have FIPS-specific code, or that build TLS configurations and check them for FIPS compliance.
 FIPS_TEST_PACKAGES := saluki-tls saluki-io saluki-app saluki-components datadog-agent-commons
@@ -1013,6 +1016,10 @@ render-release-notes: ## Renders VERSION=X.Y.Z Reno notes as GitHub-flavored Mar
 test-agent-version: ## Runs unit tests for the Agent version tooling
 	@$(PYTHON) -m unittest ci/tooling/test_agent_version.py ci/tooling/update-agent-version/test_discover_agent_version.py \
 		ci/tooling/update-agent-version/test_propose_agent_version.py ci/tooling/test_install_macos_agent.py
+
+.PHONY: test-devcontainer-updates
+test-devcontainer-updates: ## Runs unit tests for the devcontainer update pull request tooling
+	@$(PYTHON) -m unittest ci/tooling/devcontainer-updates/test_devcontainer_updates.py -v
 
 .PHONY: check-agent-version
 check-agent-version: ## Validates .datadog-agent-version.json and .datadog-agent-release-lines.jsonl
