@@ -714,7 +714,8 @@ build-integration-harness-host: $(if $(filter true,$(CI)),cargo-install-cargo-au
 build-integration-harness-host: ## Builds panoramic, datadog-intake and millstone for the current host, where the macOS integration cases run them
 	@echo "[*] Building panoramic, datadog-intake and millstone (release, host target)..."
 # One invocation with --bin resolves features across the workspace, as build-adp-host does. With the same cargo
-# subcommand as build-adp-host, the ADP build then reuses the crates that this build compiles.
+# subcommand as build-adp-host, the two builds share the crates that both compile.
+# The harness cache key in ci/tooling/harness_cache.py doesn't cover this recipe. Bump its SALT when you change it.
 	@cargo $(ADP_CARGO_BUILD_SUBCMD) --profile release --bin panoramic --bin datadog-intake --bin millstone $(CARGO_TIMINGS_ARG)
 
 .PHONY: build-adp-aix
@@ -792,9 +793,11 @@ provision-macos-test-env: ## Installs the macOS Datadog Agent named in .datadog-
 	@echo "[*] Agent binary: $(MACOS_TEST_AGENT_INSTALL_DIR)/bin/agent/agent"
 
 .PHONY: test-integration-macos-ci
-# CI runs these prerequisites one per script line in .gitlab/e2e.yml, so that the log timestamps show the duration of
-# each, and it provisions in the background while the builds run. Keep the two lists the same.
-test-integration-macos-ci: build-integration-harness-host build-adp-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
+# CI runs these prerequisites as separate script lines in .gitlab/e2e.yml, so that the log timestamps show the duration
+# of each.
+# There, helper scripts under ci/tooling/ wrap some of them: the harness cache and the persistent amd64 build
+# directory. When the prerequisites change, change the job script too.
+test-integration-macos-ci: build-adp-host build-integration-harness-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
 
 # Installs the Rust toolchain $(1) with the components $(2), unless rustup already has all of them. `rustup toolchain
 # install` downloads the channel manifest even when nothing is missing, so this check lets a machine or an image that
@@ -1050,6 +1053,14 @@ test-agent-version: ## Runs unit tests for the Agent version tooling
 .PHONY: test-devcontainer-updates
 test-devcontainer-updates: ## Runs unit tests for the devcontainer update pull request tooling
 	@$(PYTHON) -m unittest ci/tooling/devcontainer-updates/test_devcontainer_updates.py -v
+
+.PHONY: test-harness-cache
+test-harness-cache: ## Runs unit tests for the macOS integration harness cache
+	@$(PYTHON) -m unittest ci/tooling/test_harness_cache.py -v
+
+.PHONY: test-macos-target-dir
+test-macos-target-dir: ## Runs unit tests for the persistent target directory of the amd64 macOS CI jobs
+	@$(PYTHON) -m unittest ci/tooling/test_macos_target_dir.py -v
 
 .PHONY: check-agent-version
 check-agent-version: ## Validates .datadog-agent-version.json and .datadog-agent-release-lines.jsonl

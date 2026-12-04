@@ -221,6 +221,18 @@ pub struct RunCommand {
     /// `timeout` is, with one whole number and a unit (ms, s, m or h), such as `90m`
     #[arg(long, default_value = "30m", value_parser = parse_kind_setup_timeout, verbatim_doc_comment)]
     pub kind_setup_timeout: Duration,
+
+    /// Revision that `run.json` reports as `build_revision`: a commit SHA, with an
+    /// optional `-dirty` suffix. A value that is not a SHA reports `unknown`. When this
+    /// is unset, panoramic uses `--ci-commit-sha`, then the Git checkout that holds
+    /// the first test directory
+    #[arg(long, value_name = "SHA", env = "PANORAMIC_REVISION", verbatim_doc_comment)]
+    pub revision: Option<String>,
+
+    /// Commit SHA of the CI pipeline, which GitLab CI sets. `--revision` takes
+    /// precedence
+    #[arg(long, value_name = "SHA", env = "CI_COMMIT_SHA", verbatim_doc_comment)]
+    pub ci_commit_sha: Option<String>,
 }
 
 /// Parses `--kind-setup-timeout` the way a case's `timeout` is parsed.
@@ -345,7 +357,12 @@ mod tests {
         ("log_dir", "PANORAMIC_LOG_DIR"),
         ("set", "PANORAMIC_SET"),
         ("host_slots", "PANORAMIC_HOST_SLOTS"),
+        ("revision", "PANORAMIC_REVISION"),
     ];
+
+    /// Settings that panoramic shares with the CI environment, each an argument on `run` whose
+    /// fallback has no `PANORAMIC_` prefix.
+    const SHARED_ENV_FALLBACKS: &[(&str, &str)] = &[("ci_commit_sha", "CI_COMMIT_SHA")];
 
     fn run_command_of(cli: &Cli) -> &RunCommand {
         match &cli.command {
@@ -409,7 +426,7 @@ mod tests {
     fn help_footer_covers_only_the_external_environment_variables() {
         // The footer is hand-written prose, so it's the one place a Panoramic-owned setting could be
         // documented twice: once by clap next to its flag, once here. Keep it to the exceptions.
-        for (_, var) in PANORAMIC_ENV_FALLBACKS {
+        for (_, var) in PANORAMIC_ENV_FALLBACKS.iter().chain(SHARED_ENV_FALLBACKS) {
             assert!(
                 !ENV_HELP.contains(var),
                 "the help footer should not re-document {}",
@@ -438,7 +455,7 @@ mod tests {
         let command = Cli::command();
         let run = command.find_subcommand("run").expect("run subcommand should exist");
 
-        for (id, var) in PANORAMIC_ENV_FALLBACKS {
+        for (id, var) in PANORAMIC_ENV_FALLBACKS.iter().chain(SHARED_ENV_FALLBACKS) {
             let arg = run
                 .get_arguments()
                 .find(|arg| arg.get_id() == id)
@@ -453,7 +470,7 @@ mod tests {
         let command = Cli::command();
         let list = command.find_subcommand("list").expect("list subcommand should exist");
 
-        for (id, _) in PANORAMIC_ENV_FALLBACKS {
+        for (id, _) in PANORAMIC_ENV_FALLBACKS.iter().chain(SHARED_ENV_FALLBACKS) {
             assert!(
                 !list.get_arguments().any(|arg| arg.get_id() == id),
                 "'{}' should not be defined on `list`",

@@ -266,9 +266,12 @@ regular CI builds. The relevant build arguments are all prefixed with `APP_` and
 - `APP_BUILD_TIME`: the time the build was performed (set to the creation time of the GitLab CI pipeline)
 - `APP_DEV_BUILD`: whether this is a development build (set to `false` only for tag pipelines)
 
-Note that `APP_DEV_BUILD` also acts as a safety check: when it is `false`, `saluki-metadata`'s build script fails the
-build if any of the values above are missing or still hold their placeholder defaults. This keeps a release binary from
-silently shipping metadata that reports `unknown`.
+The `declare_app_details!` macro from `saluki-metadata` captures these values when the `agent-data-plane` crate
+compiles. A new value rebuilds only that crate, and not the shared crates that it depends on.
+
+`APP_DEV_BUILD` also acts as a safety check: when it is `false`, the `agent-data-plane` crate fails to compile if any of
+the preceding values are missing or still hold their placeholder defaults. This keeps a release binary from silently
+shipping metadata that reports `unknown`.
 
 This build metadata shouldn't need to be manually changed on a per-release basis, and so this section is mostly
 informational and not relevant to the release process itself.

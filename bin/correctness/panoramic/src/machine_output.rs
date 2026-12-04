@@ -17,9 +17,6 @@ use crate::core::result::{
     TimeoutAttribution,
 };
 
-/// Reported when the build could not read a repository to get a revision from.
-const UNKNOWN_REVISION: &str = "unknown";
-
 /// File name of the run-level report, written directly under the run's log directory.
 pub const RUN_REPORT_FILE_NAME: &str = "run.json";
 
@@ -72,8 +69,8 @@ pub struct RunReport {
     pub state: RunState,
     /// First interruption reason, set when `state` becomes `interrupted`.
     pub interrupted_reason: Option<InterruptReason>,
-    /// Revision of the repository this binary was built from: a commit SHA, `-dirty` suffixed when
-    /// the checkout had uncommitted changes, or `unknown` when the build could not read a repository.
+    /// Revision that the run tests: a commit SHA, `-dirty` suffixed when the checkout has changes
+    /// that are not committed, or `unknown`. [`crate::revision`] says where it comes from.
     pub build_revision: String,
     /// Test-case directories the run discovered from.
     pub suite_dirs: Vec<PathBuf>,
@@ -328,14 +325,14 @@ pub struct AssertionReport {
 impl RunReport {
     /// Creates a report in the `running` state that lists every selected test as not run.
     pub fn new(
-        suite_dirs: Vec<PathBuf>, runtime: String, parallelism: usize, host_slots: usize, log_dir: PathBuf,
-        selected: Vec<String>,
+        build_revision: String, suite_dirs: Vec<PathBuf>, runtime: String, parallelism: usize, host_slots: usize,
+        log_dir: PathBuf, selected: Vec<String>,
     ) -> Self {
         Self {
             schema_version: REPORT_SCHEMA_VERSION,
             state: RunState::Running,
             interrupted_reason: None,
-            build_revision: build_revision(),
+            build_revision,
             suite_dirs,
             runtime,
             set: BTreeMap::new(),
@@ -435,27 +432,6 @@ impl TestReport {
             diagnostic_lines_truncated,
             assertions,
         }
-    }
-}
-
-/// Revision of the repository this binary was built from, as recorded by the build script.
-fn build_revision() -> String {
-    revision(env!("VERGEN_GIT_SHA"), env!("VERGEN_GIT_DIRTY"))
-}
-
-/// Formats the build script's SHA and dirty flag as a revision string.
-///
-/// A value that is not a SHA collapses to `unknown` on its own, with no `-dirty` suffix to read as
-/// provenance the build never had.
-fn revision(sha: &str, dirty: &str) -> String {
-    if sha.is_empty() || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
-        return UNKNOWN_REVISION.to_string();
-    }
-
-    if dirty == "true" {
-        format!("{}-dirty", sha)
-    } else {
-        sha.to_string()
     }
 }
 
@@ -640,6 +616,7 @@ mod tests {
     use crate::core::result::{ErrorKind, TestOutcome, TimeoutAttribution};
     use crate::events::TestEvent;
     use crate::reporter::test_support::step;
+    use crate::revision::UNKNOWN_REVISION;
 
     #[test]
     fn test_report_pins_the_contract_field_names() {
@@ -974,40 +951,19 @@ mod tests {
     }
 
     #[test]
-    fn run_report_records_the_revision_it_was_built_from() {
+    fn run_report_records_its_parallelism_and_host_slots() {
         let report = RunReport::new(
-            vec![PathBuf::from("/cases")],
-            "linux".to_string(),
-            1,
-            1,
+            UNKNOWN_REVISION.to_string(),
+            Vec::new(),
+            "mac".to_string(),
+            4,
+            2,
             PathBuf::from("/logs"),
             Vec::new(),
         );
-
-        // A build outside a checkout reports `unknown`; inside one it is a SHA, optionally dirty.
-        let revision = report.build_revision.trim_end_matches("-dirty");
-        assert!(
-            revision == UNKNOWN_REVISION || revision.chars().all(|c| c.is_ascii_hexdigit()),
-            "revision was: {}",
-            report.build_revision
-        );
-        assert!(!revision.is_empty());
-    }
-
-    #[test]
-    fn run_report_records_its_parallelism_and_host_slots() {
-        let report = RunReport::new(Vec::new(), "mac".to_string(), 4, 2, PathBuf::from("/logs"), Vec::new());
         let json = serde_json::to_value(&report).expect("the run report should serialize");
         assert_eq!(json["parallelism"], 4);
         assert_eq!(json["host_slots"], 2);
-    }
-
-    #[test]
-    fn revision_collapses_to_unknown_without_a_sha() {
-        assert_eq!(revision("", "true"), UNKNOWN_REVISION);
-        assert_eq!(revision("VERGEN_IDEMPOTENT_OUTPUT", "true"), UNKNOWN_REVISION);
-        assert_eq!(revision("abc123", "true"), "abc123-dirty");
-        assert_eq!(revision("abc123", "false"), "abc123");
     }
 
     #[test]
@@ -1045,6 +1001,7 @@ mod tests {
         let log_dir = tempfile::tempdir().expect("temp dir should be creatable");
         let selected = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         let report = RunReport::new(
+            "abc123-dirty".to_string(),
             Vec::new(),
             "linux".to_string(),
             1,
@@ -1069,6 +1026,7 @@ mod tests {
         let json = serde_json::to_value(collector.report()).expect("run report should serialize");
 
         assert_eq!(json["schema_version"], 2);
+        assert_eq!(json["build_revision"], "abc123-dirty");
         assert_eq!(json["state"], "interrupted");
         assert_eq!(json["interrupted_reason"]["kind"], "signal");
         assert_eq!(json["interrupted_reason"]["source"], "SIGTERM");
@@ -1096,6 +1054,7 @@ mod tests {
         };
 
         let mut report = RunReport::new(
+            UNKNOWN_REVISION.to_string(),
             Vec::new(),
             "linux".to_string(),
             1,

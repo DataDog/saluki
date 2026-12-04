@@ -334,6 +334,7 @@ mod tests {
     use crate::machine_output::RUN_REPORT_FILE_NAME;
     use crate::reporter::test_support::step;
     use crate::reporter::OutputFormat;
+    use crate::revision::UNKNOWN_REVISION;
     use crate::runner::test_support::{test_runner_settings, Behavior, ScriptedTest};
     use crate::runner::{RunArgs, Runner};
 
@@ -355,6 +356,7 @@ mod tests {
             let log_dir = tempfile::tempdir().expect("temp dir should be creatable");
             let selected = tests.iter().map(|t| t.name.clone()).collect();
             let report = RunReport::new(
+                UNKNOWN_REVISION.to_string(),
                 Vec::new(),
                 "linux".to_string(),
                 1,
@@ -668,6 +670,7 @@ mod tests {
         let log_dir = tempfile::tempdir().expect("temp dir should be creatable");
         let selected = vec!["a".to_string(), "b".to_string()];
         let report = RunReport::new(
+            UNKNOWN_REVISION.to_string(),
             Vec::new(),
             "linux".to_string(),
             1,
@@ -736,6 +739,7 @@ mod tests {
         for (case, results, interrupted, expected) in cases {
             let log_dir = tempfile::tempdir().expect("temp dir should be creatable");
             let report = RunReport::new(
+                UNKNOWN_REVISION.to_string(),
                 Vec::new(),
                 "linux".to_string(),
                 1,
@@ -762,6 +766,7 @@ mod tests {
         // cluster may remain.
         let log_dir = tempfile::tempdir().expect("temp dir should be creatable");
         let report = RunReport::new(
+            UNKNOWN_REVISION.to_string(),
             Vec::new(),
             "linux".to_string(),
             1,

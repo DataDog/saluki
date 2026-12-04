@@ -11,6 +11,8 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import yaml
+
 
 TOOLING = Path(__file__).parent
 sys.path.insert(0, str(TOOLING))
@@ -146,6 +148,54 @@ class ProvisionTest(unittest.TestCase):
         with self.assertRaisesRegex(subject.InstallError, "failed to attach"):
             self.provision(newer_package_version_file(newer), self.fetch(newer), FakeInstaller(attach_failures=3))
         self.assertFalse((self.install_dir / subject.MARKER_NAME).exists())
+
+
+class DownloadTest(unittest.TestCase):
+    def download(self, returncode, status):
+        def curl(command, **_):
+            return subprocess.CompletedProcess(command, returncode, stdout=status)
+
+        subject.download("https://example.test/agent.dmg", "/nonexistent/agent.dmg", curl)
+
+    def test_a_successful_download_raises_nothing(self):
+        self.download(0, "200")
+
+    def test_network_and_server_errors_are_temporary(self):
+        # A refused connection, a timeout, a server error, statuses that curl retries, and a transfer cut after the
+        # headers.
+        failures = ((7, "000"), (28, "000"), (22, "503"), (22, "429"), (22, "408"), (56, "200"), (7, ""))
+        for returncode, status in failures:
+            with self.subTest(returncode=returncode, status=status):
+                with self.assertRaises(subject.TemporaryDownloadError):
+                    self.download(returncode, status)
+
+    def test_other_client_errors_are_not_temporary(self):
+        for status in ("403", "404"):
+            with self.subTest(status=status):
+                with self.assertRaisesRegex(subject.InstallError, f"HTTP status {status}") as raised:
+                    self.download(22, status)
+                self.assertNotIsInstance(raised.exception, subject.TemporaryDownloadError)
+
+
+class MainTest(unittest.TestCase):
+    def main(self, error):
+        patch = unittest.mock.patch.object
+        with patch(subject.platform, "machine", return_value="arm64"), \
+                patch(subject.agent_version, "load_version_file", return_value=version_file_for()), \
+                patch(subject, "provision", side_effect=error), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return subject.main(["--install-dir", "unused", "--cache-dir", "unused"])
+
+    def test_exit_codes(self):
+        self.assertEqual(self.main(None), 0)
+        self.assertEqual(self.main(subject.TemporaryDownloadError("could not download")), os.EX_TEMPFAIL)
+        self.assertEqual(self.main(subject.InstallError("bad checksum")), 1)
+
+    def test_the_macos_integration_jobs_retry_a_temporary_download_failure(self):
+        jobs = yaml.safe_load((TOOLING.parents[1] / ".gitlab/e2e.yml").read_text(encoding="utf-8"))
+        retry = jobs[".test-integration-macos-base"]["retry"]
+        self.assertIn(os.EX_TEMPFAIL, retry["exit_codes"])
+        self.assertNotIn("script_failure", retry["when"])
 
 
 if __name__ == "__main__":

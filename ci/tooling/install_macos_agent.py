@@ -7,6 +7,10 @@ It isn't part of the workflows that update the version file.
 The DMG for the host architecture is verified against its recorded SHA-256 before it is mounted, whether it was just
 downloaded or found in the cache. A marker recording the version, URL and checksum is written only after a successful
 install, and an installation is reused only when its marker matches the version file and the Agent executable exists.
+
+The script exits with 75 (`EX_TEMPFAIL`) when the download fails because of the network or the server, and the macOS
+integration jobs retry that exit code. It exits with 1 on any other error, including an HTTP 4xx status other than 408
+and 429, because that error happens again on each run.
 """
 
 import argparse
@@ -29,10 +33,16 @@ import agent_version  # noqa: E402
 MARKER_NAME = ".saluki-agent-version.json"
 AGENT_EXECUTABLE = Path("bin/agent/agent")
 CLEANUP_SCRIPT = Path(__file__).resolve().with_name("cleanup-macos-dda-mounts.sh")
+# `curl --retry` treats these statuses as transient, like server errors.
+TEMPORARY_CLIENT_STATUSES = (408, 429)
 
 
 class InstallError(Exception):
     """The macOS Agent could not be fetched, verified or installed."""
+
+
+class TemporaryDownloadError(InstallError):
+    """The download failed because of the network or the server, so a later run can succeed."""
 
 
 def sha256_file(path):
@@ -43,11 +53,21 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def download(url, destination):
+def download(url, destination, run=subprocess.run):
     """Download `url` to `destination`, failing on any HTTP error."""
-    result = subprocess.run(["curl", "-fL", "--retry", "3", "--connect-timeout", "30", "-o", str(destination), url])
-    if result.returncode != 0:
-        raise InstallError(f"could not download {url} (curl exit code {result.returncode})")
+    result = run(
+        ["curl", "-fL", "--retry", "3", "--connect-timeout", "30", "--write-out", "%{http_code}", "-o",
+         str(destination), url],
+        stdout=subprocess.PIPE, text=True,
+    )
+    if result.returncode == 0:
+        return
+    # curl writes 000 when it gets no HTTP response.
+    status = result.stdout.strip()
+    message = f"could not download {url} (curl exit code {result.returncode}, HTTP status {status or 'unknown'})"
+    if status.isdigit() and 400 <= int(status) < 500 and int(status) not in TEMPORARY_CLIENT_STATUSES:
+        raise InstallError(message)
+    raise TemporaryDownloadError(message)
 
 
 def fetch_verified(url, sha256, cache_dir, fetch=download):
@@ -168,6 +188,9 @@ def main(argv=None):
     try:
         version_file = agent_version.load_version_file(arguments.file)
         provision(version_file, arch, Path(arguments.install_dir), Path(arguments.cache_dir))
+    except TemporaryDownloadError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return os.EX_TEMPFAIL
     except (agent_version.VersionFileError, InstallError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

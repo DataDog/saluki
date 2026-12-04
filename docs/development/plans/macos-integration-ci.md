@@ -59,7 +59,10 @@ data for more than 2,600 arm64 runs and 1,900 amd64 runs since 2026-11-10. Refer
 - **Build topology:** build the harness (panoramic, datadog-intake, millstone) in a parallel job, and cache it by a hash
   of its inputs. ADP builds in the test job.
 - **ADP profile:** always test the shipped ADP profile. ADP keeps `--profile $BUILD_PROFILE` and cargo-auditable.
-- **Compile cache:** use `buildcache` with the S3 bucket that the Linux Docker builds use.
+- **Compile cache:** none on the macOS jobs. PR 1's timings showed that each build ends with about 2 minutes on one
+  core, in the thin LTO and the link of the binary, which a compile cache can't shorten. buildcache could save at most
+  about a minute of the ADP build, for an S3 credentials check, a build of buildcache on the VM and CMake and Ninja on
+  the image.
 - **Intel unit tests:** `unit-tests-macos-amd64` stays pre-merge. Queueing on the Intel pool at the pipeline level is
   out of scope.
 - **Stability windows:** shorten them in cases that aren't about lasting behavior.
@@ -99,23 +102,24 @@ The effort lands as four stacked pull requests. Each one ticks its box and adds 
     open.
   - Check the `adp-config-otlp` keys against one configuration snapshot.
   - ADP retries its first IPC connect with exponential backoff.
-- [ ] **4. Build caches.**
+- [x] **4. Build caches.**
   - Panoramic reads its revision at run time, so a cached binary reports the right revision.
-  - A job builds or fetches the harness, keyed by a hash of its inputs and stored in the GitLab generic package
-    registry. The test job builds only ADP and fetches the harness.
+  - `build-macos-harness-arm64` builds the harness when the cache doesn't have it, keyed by a hash of its inputs and
+    stored in the GitLab generic package registry. The arm64 test job builds only ADP and takes the harness from the
+    cache.
   - Build metadata moves into the binary crate, so the shared crates stop rebuilding on every commit.
-  - buildcache on the Tart VMs.
-  - A persistent target directory on amd64.
-  - Retry only infrastructure failures.
+  - The amd64 job keeps its target directory between jobs, with a size cap.
+  - The jobs retry only infrastructure failures. A failed download exits with 75, which is retried.
 
 ## Follow-ups
 
 - Turn on host slots on amd64, after a check of `dogstatsd-replay-unix` there.
 - Remove the listener sampler once the first runs with host slots show no undeclared listeners.
 - Lower the job timeouts once the new p99 is known.
+- Confirm that `CI_JOB_TOKEN` can upload to the generic package registry with the `JOB-TOKEN` header. The registry is
+  enabled. The first run sent the token as a basic-auth password, and the registry answered 401.
 - Ask CI-platform to:
-  - bake the toolchain, cargo-binstall, cargo-auditable, cargo-nextest and `buildcache` into the Tart image;
-  - confirm that the Tart IAM role can read and write the build cache bucket;
+  - bake the toolchain, cargo-binstall, cargo-auditable and cargo-nextest into the Tart image;
   - place saluki's compile jobs one VM per host, or use larger VMs.
 
 ## Expected outcome
@@ -126,8 +130,8 @@ The effort lands as four stacked pull requests. Each one ticks its box and adds 
 | PR 1 | ~15.5 min | ~19 min |
 | PR 2 | ~10.5 min | ~13.5 min |
 | PR 3 | ~10 min | ~12.5 min |
-| PR 4 | ~6–6.5 min (p90 ~8) | ~6–7.5 min |
-| Follow-ups | ~5.5–6 min (p90 ~7) | ~6–7 min |
+| PR 4 | ~7–7.5 min (p90 ~9) | ~6–7.5 min |
+| Follow-ups | ~6.5–7 min (p90 ~8) | ~6–7 min |
 
 ## Results
 
