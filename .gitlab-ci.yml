@@ -182,6 +182,14 @@ default:
     BUILD_ARCH: arm64
     BUILD_TARGET: aarch64-unknown-linux-gnu
 
+# A test job that runs its build through ci/tooling/with-buildcache.sh, on the shared compiler cache of the ADP image
+# builds. buildcache caches only `cargo build`, `cargo test`, and `cargo nextest` builds of library crates, so don't use
+# it for `cargo check` or `cargo clippy` jobs.
+.buildcache-test-job:
+  extends: .buildcache-variables
+  variables:
+    BUILDCACHE_REMOTE: "s3://s3.${BUILDCACHE_S3_REGION}.amazonaws.com/${BUILDCACHE_S3_BUCKET}"
+
 .linux-test-job:
   image: "${SALUKI_BUILD_CI_IMAGE}"
 
