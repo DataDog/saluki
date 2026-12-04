@@ -133,3 +133,7 @@ harness = false
 name = "dd_trace_normalizer_allocations"
 path = "tests/dd_trace_normalizer_allocations.rs"
 harness = false
+
+[[bench]]
+name = "v04_decoder"
+harness = false
