@@ -1,9 +1,11 @@
-use std::{fmt, num::NonZeroU64};
+use std::{fmt, io, num::NonZeroU64};
 
-use datadog_protos::metrics as proto;
+use datadog_protos::metrics::builders::{
+    MetadataBuilder, MetricPayloadBuilder, MetricSeriesBuilder, MetricType, SketchBuilder, SketchPayloadBuilder,
+};
 use ddsketch::DDSketch;
 use http::{uri::PathAndQuery, HeaderValue, Method, Uri};
-use protobuf::{rt::WireType, CodedOutputStream, Enum};
+use piecemeal::{ScratchBuffer, ScratchWriter};
 use saluki_common::iter::ReusableDeduplicator;
 use saluki_core::data_model::{
     event::metric::{Metric, MetricOrigin, MetricValues},
@@ -53,9 +55,7 @@ pub async fn create_v2_request_builder(
 #[derive(Debug)]
 pub struct MetricsEndpointEncoder {
     endpoint: MetricsEndpoint,
-    primary_scratch_buf: Vec<u8>,
-    secondary_scratch_buf: Vec<u8>,
-    packed_scratch_buf: Vec<u8>,
+    scratch: ScratchWriter<Vec<u8>>,
     additional_tags: SharedTagSet,
     tags_deduplicator: ReusableDeduplicator<str>,
 }
@@ -65,9 +65,7 @@ impl MetricsEndpointEncoder {
     pub fn from_endpoint(endpoint: MetricsEndpoint) -> Self {
         Self {
             endpoint,
-            primary_scratch_buf: Vec::new(),
-            secondary_scratch_buf: Vec::new(),
-            packed_scratch_buf: Vec::new(),
+            scratch: ScratchWriter::default(),
             additional_tags: SharedTagSet::default(),
             tags_deduplicator: ReusableDeduplicator::new(),
         }
@@ -88,7 +86,7 @@ impl MetricsEndpointEncoder {
 #[derive(Debug)]
 pub enum MetricsEncodeError {
     /// Protobuf encoding failed.
-    Protobuf(protobuf::Error),
+    Protobuf(io::Error),
 
     /// JSON encoding failed.
     Json(serde_json::Error),
@@ -112,8 +110,8 @@ impl std::error::Error for MetricsEncodeError {
     }
 }
 
-impl From<protobuf::Error> for MetricsEncodeError {
-    fn from(value: protobuf::Error) -> Self {
+impl From<io::Error> for MetricsEncodeError {
+    fn from(value: io::Error) -> Self {
         Self::Protobuf(value)
     }
 }
@@ -189,23 +187,29 @@ impl EndpointEncoder for MetricsEndpointEncoder {
         match self.endpoint {
             MetricsEndpoint::SeriesV1 => {
                 v1::encode_series_metric(input, &self.additional_tags, buffer, &mut self.tags_deduplicator)?;
-                Ok(())
             }
-            MetricsEndpoint::SeriesV2 | MetricsEndpoint::Sketches => {
-                // NOTE: We're passing _four_ buffers to `encode_single_metric`, which is a lot, but with good reason.
-                encode_single_metric(
-                    input,
-                    &self.additional_tags,
-                    buffer,
-                    &mut self.primary_scratch_buf,
-                    &mut self.secondary_scratch_buf,
-                    &mut self.packed_scratch_buf,
-                    &mut self.tags_deduplicator,
-                )?;
-
-                Ok(())
-            }
+            MetricsEndpoint::SeriesV2 | MetricsEndpoint::Sketches => match input.values() {
+                MetricValues::Counter(..)
+                | MetricValues::Rate(..)
+                | MetricValues::Gauge(..)
+                | MetricValues::Set(..) => {
+                    let mut payload = MetricPayloadBuilder::new(&mut self.scratch);
+                    payload.add_series(|series| {
+                        encode_series_metric(series, input, &self.additional_tags, &mut self.tags_deduplicator)
+                    })?;
+                    payload.finish(buffer)?;
+                }
+                MetricValues::Histogram(..) | MetricValues::Distribution(..) => {
+                    let mut payload = SketchPayloadBuilder::new(&mut self.scratch);
+                    payload.add_sketches(|sketch| {
+                        encode_sketch_metric(sketch, input, &self.additional_tags, &mut self.tags_deduplicator)
+                    })?;
+                    payload.finish(buffer)?;
+                }
+            },
         }
+
+        Ok(())
     }
 
     fn endpoint_uri(&self) -> Uri {
@@ -229,108 +233,60 @@ impl EndpointEncoder for MetricsEndpointEncoder {
     }
 }
 
-fn field_number_for_metric_type(metric: &Metric) -> u32 {
-    match metric.values() {
-        MetricValues::Counter(..) | MetricValues::Rate(..) | MetricValues::Gauge(..) | MetricValues::Set(..) => 1,
-        MetricValues::Histogram(..) | MetricValues::Distribution(..) => 1,
-    }
-}
-
-fn get_message_size(raw_msg_size: usize) -> Result<u32, protobuf::Error> {
-    const MAX_MESSAGE_SIZE: u64 = i32::MAX as u64;
-
-    // Individual messages cannot be larger than `i32::MAX`, so check that here before proceeding.
-    if raw_msg_size as u64 > MAX_MESSAGE_SIZE {
-        return Err(std::io::Error::other("message size exceeds limit (2147483648 bytes)").into());
-    }
-
-    Ok(raw_msg_size as u32)
-}
-
-fn get_message_size_from_buffer(buf: &[u8]) -> Result<u32, protobuf::Error> {
-    get_message_size(buf.len())
-}
-
-fn encode_single_metric(
-    metric: &Metric, additional_tags: &SharedTagSet, output_buf: &mut Vec<u8>, primary_scratch_buf: &mut Vec<u8>,
-    secondary_scratch_buf: &mut Vec<u8>, packed_scratch_buf: &mut Vec<u8>,
+fn encode_series_metric<S: ScratchBuffer>(
+    series: &mut MetricSeriesBuilder<'_, S>, metric: &Metric, additional_tags: &SharedTagSet,
     tags_deduplicator: &mut ReusableDeduplicator<str>,
-) -> Result<(), protobuf::Error> {
-    let mut output_stream = CodedOutputStream::vec(output_buf);
-    let field_number = field_number_for_metric_type(metric);
-
-    write_nested_message(&mut output_stream, primary_scratch_buf, field_number, |os| {
-        // Depending on the metric type, we write out the appropriate fields.
-        match metric.values() {
-            MetricValues::Counter(..) | MetricValues::Rate(..) | MetricValues::Gauge(..) | MetricValues::Set(..) => {
-                encode_series_metric(metric, additional_tags, os, secondary_scratch_buf, tags_deduplicator)
-            }
-            MetricValues::Histogram(..) | MetricValues::Distribution(..) => encode_sketch_metric(
-                metric,
-                additional_tags,
-                os,
-                secondary_scratch_buf,
-                packed_scratch_buf,
-                tags_deduplicator,
-            ),
-        }
-    })
-}
-
-fn encode_series_metric(
-    metric: &Metric, additional_tags: &SharedTagSet, output_stream: &mut CodedOutputStream<'_>,
-    scratch_buf: &mut Vec<u8>, tags_deduplicator: &mut ReusableDeduplicator<str>,
-) -> Result<(), protobuf::Error> {
+) -> io::Result<()> {
     // Write the metric name and tags.
-    output_stream.write_string(constants::SERIES_METRIC_FIELD_NUMBER, metric.context().name())?;
+    series.metric(metric.context().name())?;
 
-    let deduplicated_tags = tags_deduplicator.deduplicated(metric_tags(metric, additional_tags));
-    write_series_tags(deduplicated_tags, output_stream, scratch_buf)?;
+    for tag in tags_deduplicator.deduplicated(metric_tags(metric, additional_tags)) {
+        // If this is a resource tag, we'll convert it directly to a resource entry.
+        match BorrowedTag::from(tag).name_and_value() {
+            ("dd.internal.resource", value) => {
+                if let Some((resource_type, resource_name)) = value.and_then(|value| value.split_once(':')) {
+                    write_resource(series, resource_type, resource_name)?;
+                }
+            }
+            // We're dealing with a normal tag.
+            _ => {
+                series.tags(|tags| tags.add(tag))?;
+            }
+        }
+    }
 
     // Set the host resource.
-    write_resource(
-        output_stream,
-        scratch_buf,
-        "host",
-        metric.context().host().unwrap_or_default(),
-    )?;
+    write_resource(series, "host", metric.context().host().unwrap_or_default())?;
 
     // Write the origin metadata, if it exists.
     if let Some(origin) = metric.metadata().origin() {
         match origin {
             MetricOrigin::SourceType(source_type) => {
-                output_stream.write_string(constants::SERIES_SOURCE_TYPE_NAME_FIELD_NUMBER, source_type.as_ref())?;
+                series.source_type_name(source_type)?;
             }
             MetricOrigin::OriginMetadata {
                 product,
                 subproduct,
                 product_detail,
             } => {
-                write_origin_metadata(
-                    output_stream,
-                    scratch_buf,
-                    constants::SERIES_METADATA_FIELD_NUMBER,
-                    *product,
-                    *subproduct,
-                    *product_detail,
-                )?;
+                series.metadata(|metadata| write_origin_metadata(metadata, *product, *subproduct, *product_detail))?;
             }
         }
     }
 
     // Now write out our metric type, points, and interval (if applicable).
     let (metric_type, points, maybe_interval) = match metric.values() {
-        MetricValues::Counter(points) => (proto::MetricType::COUNT, points.into_iter(), None),
-        MetricValues::Rate(points, interval) => (proto::MetricType::RATE, points.into_iter(), Some(interval)),
-        MetricValues::Gauge(points) => (proto::MetricType::GAUGE, points.into_iter(), None),
-        MetricValues::Set(points) => (proto::MetricType::GAUGE, points.into_iter(), None),
+        MetricValues::Counter(points) => (MetricType::COUNT, points.into_iter(), None),
+        MetricValues::Rate(points, interval) => (MetricType::RATE, points.into_iter(), Some(interval)),
+        MetricValues::Gauge(points) => (MetricType::GAUGE, points.into_iter(), None),
+        MetricValues::Set(points) => (MetricType::GAUGE, points.into_iter(), None),
         _ => unreachable!(),
     };
 
-    output_stream.write_enum(constants::SERIES_TYPE_FIELD_NUMBER, metric_type.value())?;
+    series.r#type(metric_type)?;
 
     if let Some(unit) = metric.metadata().unit() {
-        output_stream.write_string(constants::SERIES_UNIT_FIELD_NUMBER, unit)?;
+        series.unit(unit)?;
     }
 
     for (timestamp, value) in points {
@@ -346,11 +302,14 @@ fn encode_series_metric(
 
         let timestamp = timestamp.map(|ts| ts.get()).unwrap_or(0) as i64;
 
-        write_point(output_stream, scratch_buf, value, timestamp)?;
+        series.add_points(|point| {
+            point.value(value)?.timestamp(timestamp)?;
+            Ok(())
+        })?;
     }
 
     if let Some(interval) = maybe_interval {
-        output_stream.write_int64(constants::SERIES_INTERVAL_FIELD_NUMBER, interval.as_secs() as i64)?;
+        series.interval(interval.as_secs() as i64)?;
     }
 
     Ok(())
@@ -361,21 +320,19 @@ fn emittable(point: f64) -> bool {
     point.is_finite()
 }
 
-fn encode_sketch_metric(
-    metric: &Metric, additional_tags: &SharedTagSet, output_stream: &mut CodedOutputStream<'_>,
-    scratch_buf: &mut Vec<u8>, packed_scratch_buf: &mut Vec<u8>, tags_deduplicator: &mut ReusableDeduplicator<str>,
-) -> Result<(), protobuf::Error> {
+fn encode_sketch_metric<S: ScratchBuffer>(
+    sketch: &mut SketchBuilder<'_, S>, metric: &Metric, additional_tags: &SharedTagSet,
+    tags_deduplicator: &mut ReusableDeduplicator<str>,
+) -> io::Result<()> {
     // Write the metric name and tags.
-    output_stream.write_string(constants::SKETCH_METRIC_FIELD_NUMBER, metric.context().name())?;
+    sketch.metric(metric.context().name())?;
 
+    // We always write the tags as-is, without any special handling for resource tags.
     let deduplicated_tags = tags_deduplicator.deduplicated(metric_tags(metric, additional_tags));
-    write_sketch_tags(deduplicated_tags, output_stream, scratch_buf)?;
+    sketch.tags(|tags| tags.add_many(deduplicated_tags))?;
 
     // Write the host.
-    output_stream.write_string(
-        constants::SKETCH_HOST_FIELD_NUMBER,
-        metric.context().host().unwrap_or_default(),
-    )?;
+    sketch.host(metric.context().host().unwrap_or_default())?;
 
     // Set the origin metadata, if it exists.
     if let Some(MetricOrigin::OriginMetadata {
@@ -384,21 +341,14 @@ fn encode_sketch_metric(
         product_detail,
     }) = metric.metadata().origin()
     {
-        write_origin_metadata(
-            output_stream,
-            scratch_buf,
-            constants::SKETCH_METADATA_FIELD_NUMBER,
-            *product,
-            *subproduct,
-            *product_detail,
-        )?;
+        sketch.metadata(|metadata| write_origin_metadata(metadata, *product, *subproduct, *product_detail))?;
     }
 
     // Write out our sketches.
     match metric.values() {
         MetricValues::Distribution(sketches) => {
             for (timestamp, value) in sketches {
-                write_dogsketch(output_stream, scratch_buf, packed_scratch_buf, timestamp, value)?;
+                write_dogsketch(sketch, timestamp, value)?;
             }
         }
         MetricValues::Histogram(points) => {
@@ -409,7 +359,7 @@ fn encode_sketch_metric(
                     ddsketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
                 }
 
-                write_dogsketch(output_stream, scratch_buf, packed_scratch_buf, timestamp, &ddsketch)?;
+                write_dogsketch(sketch, timestamp, &ddsketch)?;
             }
         }
         _ => unreachable!(),
@@ -418,235 +368,157 @@ fn encode_sketch_metric(
     Ok(())
 }
 
-fn write_resource(
-    output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>, resource_type: &str, resource_name: &str,
-) -> Result<(), protobuf::Error> {
-    write_nested_message(
-        output_stream,
-        scratch_buf,
-        constants::SERIES_RESOURCES_FIELD_NUMBER,
-        |os| {
-            os.write_string(constants::RESOURCES_TYPE_FIELD_NUMBER, resource_type)?;
-            os.write_string(constants::RESOURCES_NAME_FIELD_NUMBER, resource_name)
-        },
-    )
-}
-
-fn write_origin_metadata(
-    output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>, field_number: u32, origin_product: u32,
-    origin_category: u32, origin_service: u32,
-) -> Result<(), protobuf::Error> {
-    // TODO: Figure out how to cleanly use `write_nested_message` here.
-
-    scratch_buf.clear();
-
-    {
-        let mut origin_output_stream = CodedOutputStream::vec(scratch_buf);
-        origin_output_stream.write_uint32(constants::ORIGIN_ORIGIN_PRODUCT_FIELD_NUMBER, origin_product)?;
-        origin_output_stream.write_uint32(constants::ORIGIN_ORIGIN_CATEGORY_FIELD_NUMBER, origin_category)?;
-        origin_output_stream.write_uint32(constants::ORIGIN_ORIGIN_SERVICE_FIELD_NUMBER, origin_service)?;
-        origin_output_stream.flush()?;
-    }
-
-    // We do a little song and dance here because the `Origin` message is embedded inside of `Metadata`, so we need to
-    // write out field numbers/length delimiters in order: `Metadata`, and then `Origin`... but we write out origin
-    // message to the scratch buffer first... so we write out our `Metadata` preamble stuff to get its length, and then
-    // use that in conjunction with the `Origin` message size to write out the full `Metadata` message.
-    let origin_message_size = get_message_size_from_buffer(scratch_buf)?;
-
-    let mut metadata_preamble_buf = [0; 64];
-    let metadata_preamble_len = {
-        let mut metadata_output_stream = CodedOutputStream::bytes(&mut metadata_preamble_buf[..]);
-        metadata_output_stream.write_tag(constants::METADATA_ORIGIN_FIELD_NUMBER, WireType::LengthDelimited)?;
-        metadata_output_stream.write_raw_varint32(origin_message_size)?;
-        metadata_output_stream.flush()?;
-        metadata_output_stream.total_bytes_written() as usize
-    };
-
-    let metadata_message_size = get_message_size(scratch_buf.len() + metadata_preamble_len)?;
-
-    output_stream.write_tag(field_number, WireType::LengthDelimited)?;
-    output_stream.write_raw_varint32(metadata_message_size)?;
-    output_stream.write_raw_bytes(&metadata_preamble_buf[..metadata_preamble_len])?;
-    output_stream.write_raw_bytes(scratch_buf)
-}
-
-fn write_point(
-    output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>, value: f64, timestamp: i64,
-) -> Result<(), protobuf::Error> {
-    write_nested_message(
-        output_stream,
-        scratch_buf,
-        constants::SERIES_POINTS_FIELD_NUMBER,
-        |os| {
-            os.write_double(constants::METRIC_POINT_VALUE_FIELD_NUMBER, value)?;
-            os.write_int64(constants::METRIC_POINT_TIMESTAMP_FIELD_NUMBER, timestamp)
-        },
-    )
-}
-
-fn write_dogsketch(
-    output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>, packed_scratch_buf: &mut Vec<u8>,
-    timestamp: Option<NonZeroU64>, sketch: &DDSketch,
-) -> Result<(), protobuf::Error> {
-    if !sketch_has_emittable_values(sketch) {
-        warn!("Attempted to write an empty sketch to sketches payload, skipping.");
-        return Ok(());
-    }
-
-    write_nested_message(
-        output_stream,
-        scratch_buf,
-        constants::SKETCH_DOGSKETCHES_FIELD_NUMBER,
-        |os| {
-            os.write_int64(
-                constants::DOGSKETCH_TS_FIELD_NUMBER,
-                timestamp.map_or(0, |ts| ts.get() as i64),
-            )?;
-            os.write_int64(constants::DOGSKETCH_CNT_FIELD_NUMBER, sketch.count() as i64)?;
-            os.write_double(constants::DOGSKETCH_MIN_FIELD_NUMBER, sketch.stored_min())?;
-            os.write_double(constants::DOGSKETCH_MAX_FIELD_NUMBER, sketch.stored_max())?;
-            os.write_double(constants::DOGSKETCH_AVG_FIELD_NUMBER, sketch.stored_avg())?;
-            os.write_double(constants::DOGSKETCH_SUM_FIELD_NUMBER, sketch.stored_sum())?;
-
-            let bin_keys = sketch.bins().iter().map(|bin| bin.key());
-            write_repeated_packed_from_iter(
-                os,
-                packed_scratch_buf,
-                constants::DOGSKETCH_K_FIELD_NUMBER,
-                bin_keys,
-                |inner_os, value| inner_os.write_sint32_no_tag(value),
-            )?;
-
-            let bin_counts = sketch.bins().iter().map(|bin| bin.count());
-            write_repeated_packed_from_iter(
-                os,
-                packed_scratch_buf,
-                constants::DOGSKETCH_N_FIELD_NUMBER,
-                bin_counts,
-                |inner_os, value| inner_os.write_uint32_no_tag(value),
-            )
-        },
-    )
-}
-
-fn write_tags<'a, I, F>(
-    tags: I, output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>, tag_encoder: F,
-) -> Result<(), protobuf::Error>
-where
-    I: Iterator<Item = &'a str>,
-    F: Fn(&str, &mut CodedOutputStream<'_>, &mut Vec<u8>) -> Result<(), protobuf::Error>,
-{
-    for tag in tags {
-        tag_encoder(tag, output_stream, scratch_buf)?;
-    }
+fn write_resource<S: ScratchBuffer>(
+    series: &mut MetricSeriesBuilder<'_, S>, resource_type: &str, resource_name: &str,
+) -> io::Result<()> {
+    series.add_resources(|resource| {
+        resource.r#type(resource_type)?.name(resource_name)?;
+        Ok(())
+    })?;
 
     Ok(())
 }
 
-fn write_series_tags<'a, I>(
-    tags: I, output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>,
-) -> Result<(), protobuf::Error>
-where
-    I: Iterator<Item = &'a str>,
-{
-    write_tags(tags, output_stream, scratch_buf, |tag, os, buf| {
-        // If this is a resource tag, we'll convert it directly to a resource entry.
-        match BorrowedTag::from(tag).name_and_value() {
-            ("dd.internal.resource", value) => {
-                if let Some((resource_type, resource_name)) = value.and_then(|value| value.split_once(':')) {
-                    write_resource(os, buf, resource_type, resource_name)
-                } else {
-                    Ok(())
-                }
-            }
-            // We're dealing with a normal tag.
-            _ => os.write_string(constants::SERIES_TAGS_FIELD_NUMBER, tag),
-        }
-    })
+fn write_origin_metadata<S: ScratchBuffer>(
+    metadata: &mut MetadataBuilder<'_, S>, origin_product: u32, origin_category: u32, origin_service: u32,
+) -> io::Result<()> {
+    metadata.origin(|origin| {
+        origin
+            .origin_product(origin_product)?
+            .origin_category(origin_category)?
+            .origin_service(origin_service)?;
+        Ok(())
+    })?;
+
+    Ok(())
 }
 
-fn write_sketch_tags<'a, I>(
-    tags: I, output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>,
-) -> Result<(), protobuf::Error>
-where
-    I: Iterator<Item = &'a str>,
-{
-    write_tags(tags, output_stream, scratch_buf, |tag, os, _buf| {
-        // We always write the tags as-is, without any special handling for resource tags.
-        os.write_string(constants::SKETCH_TAGS_FIELD_NUMBER, tag)
-    })
-}
-
-fn write_nested_message<F>(
-    output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>, field_number: u32, writer: F,
-) -> Result<(), protobuf::Error>
-where
-    F: FnOnce(&mut CodedOutputStream<'_>) -> Result<(), protobuf::Error>,
-{
-    scratch_buf.clear();
-
-    {
-        let mut nested_output_stream = CodedOutputStream::vec(scratch_buf);
-        writer(&mut nested_output_stream)?;
-        nested_output_stream.flush()?;
+fn write_dogsketch<S: ScratchBuffer>(
+    sketch: &mut SketchBuilder<'_, S>, timestamp: Option<NonZeroU64>, ddsketch: &DDSketch,
+) -> io::Result<()> {
+    // This check comes before `add_dogsketches`, which always writes an entry, even an empty one.
+    if !sketch_has_emittable_values(ddsketch) {
+        warn!("Attempted to write an empty sketch to sketches payload, skipping.");
+        return Ok(());
     }
 
-    output_stream.write_tag(field_number, WireType::LengthDelimited)?;
+    sketch.add_dogsketches(|dogsketch| {
+        dogsketch
+            .ts(timestamp.map_or(0, |ts| ts.get() as i64))?
+            .cnt(ddsketch.count() as i64)?
+            .min(ddsketch.stored_min())?
+            .max(ddsketch.stored_max())?
+            .avg(ddsketch.stored_avg())?
+            .sum(ddsketch.stored_sum())?
+            .k(|keys| keys.add_many_mapped(ddsketch.bins(), |bin| bin.key()))?
+            .n(|counts| counts.add_many_mapped(ddsketch.bins(), |bin| bin.count()))?;
+        Ok(())
+    })?;
 
-    let nested_message_size = get_message_size_from_buffer(scratch_buf)?;
-    output_stream.write_raw_varint32(nested_message_size)?;
-    output_stream.write_raw_bytes(scratch_buf)
-}
-
-fn write_repeated_packed_from_iter<I, T, F>(
-    output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>, field_number: u32, values: I, writer: F,
-) -> Result<(), protobuf::Error>
-where
-    I: Iterator<Item = T>,
-    F: Fn(&mut CodedOutputStream<'_>, T) -> Result<(), protobuf::Error>,
-{
-    // This is a helper function that lets us write out a packed repeated field from an iterator of values.
-    // `CodedOutputStream` has similar functions to handle this, but they require a slice of values, which would mean we
-    // need to either allocate a new vector each time to hold the values, or thread through two additional vectors (one
-    // for `i32`, one for `u32`) to reuse the allocation... both of which are not great options.
-    //
-    // We've simply opted to pass through a _single_ vector that we can reuse, and write the packed values directly to
-    // that, almost identically to how `CodedOutputStream::write_repeated_packed_*` methods would do it.
-
-    scratch_buf.clear();
-
-    {
-        let mut packed_output_stream = CodedOutputStream::vec(scratch_buf);
-        for value in values {
-            writer(&mut packed_output_stream, value)?;
-        }
-        packed_output_stream.flush()?;
-    }
-
-    let data_size = get_message_size_from_buffer(scratch_buf)?;
-
-    output_stream.write_tag(field_number, WireType::LengthDelimited)?;
-    output_stream.write_raw_varint32(data_size)?;
-    output_stream.write_raw_bytes(scratch_buf)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{collections::BTreeSet, num::NonZeroU64, sync::Arc, time::Duration};
 
-    use datadog_protos::metrics::Sketch;
+    use datadog_protos::metrics::{Dogsketch, MetricPayload, MetricSeries, MetricType, Sketch, SketchPayload};
     use ddsketch::DDSketch;
-    use protobuf::{CodedOutputStream, Message};
-    use saluki_common::iter::ReusableDeduplicator;
+    use protobuf::Message as _;
     use saluki_core::data_model::{
-        event::metric::{context::Context, Metric, MetricMetadata, MetricValues},
-        tags::SharedTagSet,
+        event::metric::{context::Context, Metric, MetricMetadata, MetricOrigin, MetricValues, SketchPoints},
+        tags::{SharedTagSet, Tag, TagSet},
     };
+    use saluki_io::compression::CompressionScheme;
     use stringtheory::MetaString;
 
-    use super::{encode_series_metric, encode_sketch_metric, v1, MetricsEndpoint, MetricsEndpointEncoder};
-    use crate::common::datadog::request_builder::EndpointEncoder as _;
+    use super::{v1, MetricsEndpoint, MetricsEndpointEncoder};
+    use crate::common::datadog::{
+        io::RB_BUFFER_CHUNK_SIZE,
+        request_builder::{EndpointEncoder as _, RequestBuilder},
+        DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
+    };
+
+    fn tag_set<const N: usize>(tags: [&'static str; N]) -> TagSet {
+        tags.into_iter().map(Tag::from_static).collect()
+    }
+
+    fn encode_with(encoder: &mut MetricsEndpointEncoder, metric: &Metric) -> Vec<u8> {
+        let mut buffer = Vec::new();
+        encoder.encode(metric, &mut buffer).expect("metric should encode");
+        buffer
+    }
+
+    fn encode(endpoint: MetricsEndpoint, metric: &Metric) -> Vec<u8> {
+        encode_with(&mut MetricsEndpointEncoder::from_endpoint(endpoint), metric)
+    }
+
+    fn decode_series(buffer: &[u8]) -> MetricSeries {
+        let mut payload = MetricPayload::parse_from_bytes(buffer).expect("payload should decode");
+        assert_eq!(
+            1,
+            payload.series.len(),
+            "each encoded input should hold exactly one series"
+        );
+        payload.series.remove(0)
+    }
+
+    fn decode_sketch(buffer: &[u8]) -> Sketch {
+        let mut payload = SketchPayload::parse_from_bytes(buffer).expect("payload should decode");
+        assert_eq!(
+            1,
+            payload.sketches.len(),
+            "each encoded input should hold exactly one sketch"
+        );
+        payload.sketches.remove(0)
+    }
+
+    fn encode_series(metric: &Metric) -> MetricSeries {
+        decode_series(&encode(MetricsEndpoint::SeriesV2, metric))
+    }
+
+    fn encode_sketch(metric: &Metric) -> Sketch {
+        decode_sketch(&encode(MetricsEndpoint::Sketches, metric))
+    }
+
+    /// Encodes the metrics into one payload, makes the request builder split it in two, and returns both bodies.
+    async fn encode_split_payload_bodies(endpoint: MetricsEndpoint, metrics: &[Metric]) -> Vec<Vec<u8>> {
+        let mut request_builder = RequestBuilder::new(
+            MetricsEndpointEncoder::from_endpoint(endpoint),
+            CompressionScheme::noop(),
+            RB_BUFFER_CHUNK_SIZE,
+        )
+        .await
+        .expect("request builder should be created");
+        for metric in metrics {
+            let result = request_builder
+                .encode(metric.clone())
+                .await
+                .expect("metric should encode");
+            assert!(result.is_none(), "every metric should fit in the first payload");
+        }
+
+        // Without compression, the payload is as large as the encoded metrics, so this limit makes the request builder
+        // split the payload in two, and encode each metric again.
+        let mut encoder = MetricsEndpointEncoder::from_endpoint(endpoint);
+        let payload_len = metrics
+            .iter()
+            .map(|metric| encode_with(&mut encoder, metric).len())
+            .sum::<usize>();
+        request_builder
+            .with_len_limits(DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, payload_len - 1)
+            .expect("limits should be valid");
+
+        let requests = request_builder.flush().await;
+        assert_eq!(2, requests.len(), "the payload should be split in two");
+        requests
+            .into_iter()
+            .map(|request| {
+                let (_, _, _, request) = request.expect("request should be built");
+                request.into_body().into_bytes().to_vec()
+            })
+            .collect()
+    }
 
     #[test]
     fn histogram_vs_sketch_identical_payload() {
@@ -658,39 +530,9 @@ mod tests {
         let samples = &[1.0, 2.0, 3.0, 4.0, 5.0];
         let histogram = Metric::histogram("simple_samples", samples);
         let distribution = Metric::distribution("simple_samples", samples);
-        let host_tags = SharedTagSet::default();
 
-        let mut buf1 = Vec::new();
-        let mut buf2 = Vec::new();
-        let mut tags_deduplicator = ReusableDeduplicator::new();
-
-        let mut histogram_payload = Vec::new();
-        {
-            let mut histogram_writer = CodedOutputStream::vec(&mut histogram_payload);
-            encode_sketch_metric(
-                &histogram,
-                &host_tags,
-                &mut histogram_writer,
-                &mut buf1,
-                &mut buf2,
-                &mut tags_deduplicator,
-            )
-            .expect("Failed to encode histogram as sketch");
-        }
-
-        let mut distribution_payload = Vec::new();
-        {
-            let mut distribution_writer = CodedOutputStream::vec(&mut distribution_payload);
-            encode_sketch_metric(
-                &distribution,
-                &host_tags,
-                &mut distribution_writer,
-                &mut buf1,
-                &mut buf2,
-                &mut tags_deduplicator,
-            )
-            .expect("Failed to encode distribution as sketch");
-        }
+        let histogram_payload = encode(MetricsEndpoint::Sketches, &histogram);
+        let distribution_payload = encode(MetricsEndpoint::Sketches, &distribution);
 
         assert_eq!(histogram_payload, distribution_payload);
     }
@@ -711,26 +553,7 @@ mod tests {
             MetricMetadata::default(),
         );
 
-        let host_tags = SharedTagSet::default();
-        let mut scratch_buf = Vec::new();
-        let mut packed_scratch_buf = Vec::new();
-        let mut tags_deduplicator = ReusableDeduplicator::new();
-        let mut payload = Vec::new();
-        {
-            let mut writer = CodedOutputStream::vec(&mut payload);
-            encode_sketch_metric(
-                &metric,
-                &host_tags,
-                &mut writer,
-                &mut scratch_buf,
-                &mut packed_scratch_buf,
-                &mut tags_deduplicator,
-            )
-            .expect("zero-count distribution should encode");
-            writer.flush().expect("payload should flush");
-        }
-
-        let sketch_payload = Sketch::parse_from_bytes(&payload).expect("payload should decode");
+        let sketch_payload = encode_sketch(&metric);
         let dogsketch = sketch_payload
             .dogsketches()
             .first()
@@ -797,25 +620,7 @@ mod tests {
             MetricMetadata::default(),
         );
 
-        let host_tags = SharedTagSet::default();
-        let mut scratch_buf = Vec::new();
-        let mut tags_deduplicator = ReusableDeduplicator::new();
-
-        let mut payload = Vec::new();
-        {
-            let mut writer = CodedOutputStream::vec(&mut payload);
-            encode_series_metric(
-                &gauge,
-                &host_tags,
-                &mut writer,
-                &mut scratch_buf,
-                &mut tags_deduplicator,
-            )
-            .expect("Failed to encode gauge as series metric");
-            writer.flush().expect("Failed to flush");
-        }
-
-        let series = datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
+        let series = encode_series(&gauge);
         let values: Vec<f64> = series.points.iter().map(|point| point.value).collect();
         assert_eq!(values, vec![1.0, 2.0]);
     }
@@ -832,42 +637,15 @@ mod tests {
             MetricMetadata::default(),
         );
 
-        let host_tags = SharedTagSet::default();
-        let mut scratch_buf = Vec::new();
-        let mut tags_deduplicator = ReusableDeduplicator::new();
-        let mut payload = Vec::new();
-        {
-            let mut writer = CodedOutputStream::vec(&mut payload);
-            encode_series_metric(
-                &non_finite,
-                &host_tags,
-                &mut writer,
-                &mut scratch_buf,
-                &mut tags_deduplicator,
-            )
-            .expect("series metric should encode");
-            writer.flush().expect("payload should flush");
-        }
-
-        let series = datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
+        let series = encode_series(&non_finite);
         assert!(series.points.is_empty());
     }
 
     #[test]
     fn encodes_zero_interval_rate_without_scaling() {
         let rate = Metric::rate("my.unnormalized.rate", 42.0, Duration::ZERO);
-        let host_tags = SharedTagSet::default();
-        let mut scratch_buf = Vec::new();
-        let mut tags_deduplicator = ReusableDeduplicator::new();
-        let mut payload = Vec::new();
-        {
-            let mut writer = CodedOutputStream::vec(&mut payload);
-            encode_series_metric(&rate, &host_tags, &mut writer, &mut scratch_buf, &mut tags_deduplicator)
-                .expect("zero-interval rate should encode");
-            writer.flush().expect("payload should flush");
-        }
 
-        let series = datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
+        let series = encode_series(&rate);
         assert_eq!(series.points.len(), 1);
         assert_eq!(series.points[0].value, 42.0);
     }
@@ -892,38 +670,214 @@ mod tests {
         let metadata = MetricMetadata::default().with_unit(MetaString::from_static("millisecond"));
         let gauge = Metric::from_parts(context, MetricValues::gauge([1.0_f64]), metadata);
 
-        let host_tags = SharedTagSet::default();
-        let mut scratch_buf = Vec::new();
-        let mut tags_deduplicator = ReusableDeduplicator::new();
+        let series = encode_series(&gauge);
+        assert_eq!(series.unit(), "millisecond");
+    }
 
-        let mut payload = Vec::new();
-        {
-            let mut writer = CodedOutputStream::vec(&mut payload);
-            encode_series_metric(
-                &gauge,
-                &host_tags,
-                &mut writer,
-                &mut scratch_buf,
-                &mut tags_deduplicator,
-            )
-            .expect("Failed to encode gauge as series metric");
-            writer.flush().expect("Failed to flush");
+    #[test]
+    fn series_encoding_writes_every_field() {
+        let context = Context::from_parts(
+            "my.rate",
+            tag_set([
+                "env:prod",
+                "dd.internal.resource:aws_instance:i-1",
+                "dd.internal.resource:malformed",
+                "dd.internal.resource",
+            ]),
+        )
+        .with_origin_tags(tag_set(["env:prod", "dd.internal.resource:a:b:c"]))
+        .with_host(MetaString::from_static("host-a"));
+        let metadata = MetricMetadata::default()
+            .with_source_type(Some("my-check".into()))
+            .with_unit(MetaString::from_static("second"));
+        let rate = Metric::from_parts(
+            context,
+            MetricValues::rate([(100, 20.0), (110, f64::NAN)], Duration::from_secs(10)),
+            metadata,
+        );
+
+        let mut encoder = MetricsEndpointEncoder::from_endpoint(MetricsEndpoint::SeriesV2)
+            .with_additional_tags(tag_set(["team:core", "env:prod"]).into_iter().collect::<SharedTagSet>());
+        let series = decode_series(&encode_with(&mut encoder, &rate));
+
+        assert_eq!("my.rate", series.metric());
+        let tags = series.tags.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(
+            BTreeSet::from(["env:prod", "team:core"]),
+            tags.iter().copied().collect::<BTreeSet<_>>()
+        );
+        assert_eq!(2, tags.len(), "the overlapping `env:prod` tag should be written once");
+
+        // Resource tags with a type and a name become resources, and the host resource comes last.
+        let resources = series
+            .resources
+            .iter()
+            .map(|resource| (resource.type_(), resource.name()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            3,
+            resources.len(),
+            "malformed resource tags should be dropped: {resources:?}"
+        );
+        assert_eq!(
+            BTreeSet::from([("aws_instance", "i-1"), ("a", "b:c")]),
+            resources[..2].iter().copied().collect::<BTreeSet<_>>()
+        );
+        assert_eq!(("host", "host-a"), resources[2]);
+
+        assert_eq!("my-check", series.source_type_name());
+        assert!(series.metadata.is_none());
+        assert_eq!(MetricType::RATE, series.type_());
+        assert_eq!("second", series.unit());
+        let points = series
+            .points
+            .iter()
+            .map(|point| (point.timestamp, point.value))
+            .collect::<Vec<_>>();
+        assert_eq!(vec![(100, 2.0)], points, "rate values should be scaled by the interval");
+        assert_eq!(10, series.interval());
+    }
+
+    #[test]
+    fn series_encoding_writes_origin_metadata() {
+        let metadata = MetricMetadata::default().with_origin(MetricOrigin::OriginMetadata {
+            product: 10,
+            subproduct: 11,
+            product_detail: 12,
+        });
+        let gauge = Metric::from_parts(
+            Context::from_static_parts("my.gauge", &[]),
+            MetricValues::gauge([1.0_f64]),
+            metadata,
+        );
+
+        let series = encode_series(&gauge);
+
+        let origin = &series.metadata.origin;
+        assert_eq!(10, origin.origin_product);
+        assert_eq!(11, origin.origin_category);
+        assert_eq!(12, origin.origin_service);
+        assert_eq!("", series.source_type_name());
+        assert_eq!(
+            vec![("host", "")],
+            series
+                .resources
+                .iter()
+                .map(|r| (r.type_(), r.name()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(MetricType::GAUGE, series.type_());
+        assert_eq!(0, series.interval());
+    }
+
+    #[test]
+    fn sketch_encoding_writes_every_field() {
+        let context = Context::from_parts("my.distribution", tag_set(["env:prod", "dd.internal.resource:a:b"]))
+            .with_origin_tags(tag_set(["env:prod", "region:us"]))
+            .with_host(MetaString::from_static("host-a"));
+        let metadata = MetricMetadata::default().with_origin(MetricOrigin::OriginMetadata {
+            product: 10,
+            subproduct: 11,
+            product_detail: 12,
+        });
+        let mut ddsketch = DDSketch::default();
+        ddsketch.insert_many(&[1.0, 2.0, 2.0, 50.0]);
+        let distribution = Metric::from_parts(
+            context,
+            MetricValues::distribution((100_u64, ddsketch.clone())),
+            metadata,
+        );
+
+        let sketch = encode_sketch(&distribution);
+
+        assert_eq!("my.distribution", sketch.metric());
+        assert_eq!("host-a", sketch.host());
+        // Resource tags are written as plain tags.
+        let tags = sketch.tags.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        assert_eq!(
+            BTreeSet::from(["env:prod", "dd.internal.resource:a:b", "region:us"]),
+            tags
+        );
+        assert_eq!(
+            3,
+            sketch.tags.len(),
+            "the overlapping `env:prod` tag should be written once"
+        );
+
+        let origin = &sketch.metadata.origin;
+        assert_eq!(10, origin.origin_product);
+        assert_eq!(11, origin.origin_category);
+        assert_eq!(12, origin.origin_service);
+
+        assert_eq!(1, sketch.dogsketches.len());
+        let dogsketch: &Dogsketch = &sketch.dogsketches[0];
+        assert_eq!(100, dogsketch.ts);
+        assert_eq!(4, dogsketch.cnt);
+        assert_eq!(ddsketch.stored_min(), dogsketch.min);
+        assert_eq!(ddsketch.stored_max(), dogsketch.max);
+        assert_eq!(ddsketch.stored_avg(), dogsketch.avg);
+        assert_eq!(ddsketch.stored_sum(), dogsketch.sum);
+        assert_eq!(
+            ddsketch.bins().iter().map(|bin| bin.key()).collect::<Vec<_>>(),
+            dogsketch.k
+        );
+        assert_eq!(
+            ddsketch.bins().iter().map(|bin| bin.count()).collect::<Vec<_>>(),
+            dogsketch.n
+        );
+    }
+
+    #[test]
+    fn sketch_encoding_skips_empty_sketches() {
+        let mut ddsketch = DDSketch::default();
+        ddsketch.insert(1.0);
+        let distribution = Metric::from_parts(
+            Context::from_static_parts("my.distribution", &[]),
+            MetricValues::distribution(
+                [
+                    (NonZeroU64::new(100), DDSketch::default()),
+                    (NonZeroU64::new(110), ddsketch),
+                ]
+                .into_iter()
+                .collect::<SketchPoints>(),
+            ),
+            MetricMetadata::default(),
+        );
+
+        let sketch = encode_sketch(&distribution);
+
+        assert_eq!(vec![110], sketch.dogsketches.iter().map(|d| d.ts).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn split_series_payloads_decode_to_every_metric_in_order() {
+        let names = ["first", "second", "third", "fourth"];
+        let metrics = names.iter().map(|name| Metric::gauge(*name, 1.0)).collect::<Vec<_>>();
+
+        let mut decoded_names = Vec::new();
+        for body in encode_split_payload_bodies(MetricsEndpoint::SeriesV2, &metrics).await {
+            let payload = MetricPayload::parse_from_bytes(&body).expect("payload should decode");
+            decoded_names.extend(payload.series.iter().map(|series| series.metric().to_string()));
         }
 
-        // In the protobuf wire format, a string field with field number 6 has tag byte 0x32 ((6 << 3) | 2).
-        // The tag is followed by a varint length and then the UTF-8 bytes of the string.
-        let expected_tag: u8 = (6 << 3) | 2; // 0x32
-        let expected_value = b"millisecond";
+        assert_eq!(names.as_slice(), decoded_names.as_slice());
+    }
 
-        let tag_pos = payload
-            .windows(1 + 1 + expected_value.len())
-            .position(|w| w[0] == expected_tag && w[1] == expected_value.len() as u8 && &w[2..] == expected_value);
+    #[tokio::test]
+    async fn split_sketch_payloads_decode_to_every_metric_in_order() {
+        let names = ["first", "second", "third", "fourth"];
+        let metrics = names
+            .iter()
+            .map(|name| Metric::distribution(*name, [1.0, 2.0]))
+            .collect::<Vec<_>>();
 
-        assert!(
-            tag_pos.is_some(),
-            "series payload should contain unit field (field 6 = 'millisecond'), got bytes: {:?}",
-            payload
-        );
+        let mut decoded_names = Vec::new();
+        for body in encode_split_payload_bodies(MetricsEndpoint::Sketches, &metrics).await {
+            let payload = SketchPayload::parse_from_bytes(&body).expect("payload should decode");
+            decoded_names.extend(payload.sketches.iter().map(|sketch| sketch.metric().to_string()));
+        }
+
+        assert_eq!(names.as_slice(), decoded_names.as_slice());
     }
 
     // The OTLP translator gives a usage beacon the source type `System`, and its own tests check that. This test starts
@@ -937,24 +891,7 @@ mod tests {
             MetricMetadata::default().with_source_type(Some(Arc::from("System"))),
         );
 
-        let host_tags = SharedTagSet::default();
-        let mut scratch_buf = Vec::new();
-        let mut tags_deduplicator = ReusableDeduplicator::new();
-        let mut payload = Vec::new();
-        {
-            let mut writer = CodedOutputStream::vec(&mut payload);
-            encode_series_metric(
-                &beacon,
-                &host_tags,
-                &mut writer,
-                &mut scratch_buf,
-                &mut tags_deduplicator,
-            )
-            .expect("beacon should encode");
-            writer.flush().expect("payload should flush");
-        }
-
-        let series = datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
+        let series = encode_series(&beacon);
         assert_eq!(series.source_type_name, "System");
         assert_eq!(series.points.len(), 1);
         assert_eq!(series.points[0].value, 1.0);
