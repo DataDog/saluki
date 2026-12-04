@@ -23,6 +23,8 @@
 //!
 //! A type error ends decoding, where Go carries on and reports it at the end: either way the payload is rejected.
 
+use std::any::type_name;
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::fmt;
@@ -49,9 +51,10 @@ const STD_ENCODING: GeneralPurpose = GeneralPurpose::new(
         .with_decode_padding_mode(DecodePaddingMode::RequireCanonical),
 );
 
-/// Decodes a JSON `pb.Traces` value into one chunk per trace.
+/// Decodes the first JSON value of `json`, a `pb.Traces` value, into one chunk per trace.
 ///
-/// The input must be one syntactically valid JSON value in valid UTF-8, so that any error is a type error.
+/// The bytes after the first value are ignored. The input must be valid UTF-8, so that a lone surrogate escape is the
+/// only invalid UTF-8 a decoded string can hold.
 pub(super) fn decode_traces(json: &[u8]) -> Result<Vec<TraceChunk>, serde_json::Error> {
     let mut deserializer = serde_json::Deserializer::from_slice(json);
     deserializer.deserialize_option(TracesVisitor)
@@ -96,7 +99,7 @@ impl<'de> Visitor<'de> for TracesVisitor {
 /// order in the list, and each chunk gets no priority and no tags. The trace-agent builds the chunks from a map, so
 /// their order varies from one request to the next; here they come in the order their trace IDs first appear.
 ///
-/// The input must be one syntactically valid JSON value in valid UTF-8, so that any error is a type error.
+/// As for [`decode_traces`], the bytes after the first value are ignored, and the input must be valid UTF-8.
 pub(super) fn decode_spans(json: &[u8]) -> Result<Vec<TraceChunk>, serde_json::Error> {
     let mut deserializer = serde_json::Deserializer::from_slice(json);
     let spans = deserializer.deserialize_option(TraceSeed)?;
@@ -523,7 +526,15 @@ impl<'de> Visitor<'de> for BytesInto<'_> {
 
     fn visit_bytes<E: de::Error>(self, text: &[u8]) -> Result<(), E> {
         // `base64.StdEncoding` skips line breaks wherever they are.
-        let text: Vec<u8> = text.iter().copied().filter(|c| !matches!(c, b'\r' | b'\n')).collect();
+        let text: Cow<[u8]> = if text.iter().any(|c| matches!(c, b'\r' | b'\n')) {
+            text.iter()
+                .copied()
+                .filter(|c| !matches!(c, b'\r' | b'\n'))
+                .collect::<Vec<u8>>()
+                .into()
+        } else {
+            text.into()
+        };
         *self.0 = STD_ENCODING.decode(&text).map_err(E::custom)?;
         Ok(())
     }
@@ -542,16 +553,12 @@ impl<'de> Visitor<'de> for BytesInto<'_> {
 
 /// A Go number type, parsed from a JSON number literal as `encoding/json` parses it.
 trait GoNumber: Sized {
-    const NAME: &'static str;
-
     fn parse(literal: &str) -> Option<Self>;
 }
 
 macro_rules! go_integer {
-    ($($ty:ty => $name:literal),*) => {
+    ($($ty:ty),*) => {
         $(impl GoNumber for $ty {
-            const NAME: &'static str = $name;
-
             // `strconv.ParseInt` or `ParseUint` in base 10; a JSON literal never has the `+` that `from_str` allows.
             fn parse(literal: &str) -> Option<Self> {
                 literal.parse().ok()
@@ -560,11 +567,9 @@ macro_rules! go_integer {
     };
 }
 
-go_integer!(u8 => "uint8", i32 => "int32", u32 => "uint32", i64 => "int64", u64 => "uint64");
+go_integer!(u8, i32, u32, i64, u64);
 
 impl GoNumber for f64 {
-    const NAME: &'static str = "float64";
-
     // `strconv.ParseFloat`, which rounds to the nearest value and fails on overflow.
     fn parse(literal: &str) -> Option<Self> {
         literal.parse::<f64>().ok().filter(|value| value.is_finite())
@@ -584,11 +589,14 @@ impl<'de, T: GoNumber> DeserializeSeed<'de> for NumberInto<'_, T> {
             "null" => Ok(()),
             literal if literal.starts_with(['-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9']) => {
                 *self.0 = T::parse(literal).ok_or_else(|| {
-                    D::Error::custom(format_args!("cannot unmarshal number {literal} into a {}", T::NAME))
+                    D::Error::custom(format_args!(
+                        "cannot decode number {literal} into a {}",
+                        type_name::<T>()
+                    ))
                 })?;
                 Ok(())
             }
-            other => Err(type_error::<D::Error>(other, T::NAME)),
+            other => Err(type_error::<D::Error>(other, type_name::<T>())),
         }
     }
 }
@@ -610,7 +618,7 @@ impl<'de> DeserializeSeed<'de> for BoolInto<'_> {
     }
 }
 
-/// The error for a JSON value of the wrong type, as `encoding/json`'s `UnmarshalTypeError` describes it.
+/// The error for a JSON value of the wrong type.
 fn type_error<E: de::Error>(raw: &str, into: &str) -> E {
     let kind = match raw.as_bytes().first() {
         Some(b'"') => "string",
@@ -619,7 +627,7 @@ fn type_error<E: de::Error>(raw: &str, into: &str) -> E {
         Some(b't' | b'f') => "bool",
         _ => "number",
     };
-    E::custom(format_args!("cannot unmarshal {kind} into a {into}"))
+    E::custom(format_args!("cannot decode {kind} into a {into}"))
 }
 
 /// `pb.Span`, with its span links and events kept as pointers until the span is finished.

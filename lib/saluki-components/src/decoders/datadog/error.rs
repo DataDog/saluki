@@ -23,10 +23,10 @@ pub enum DecodeError {
     UnexpectedEof,
 
     /// A JSON body isn't valid JSON, or isn't a list of lists of spans.
-    #[snafu(display("failed to decode JSON: {detail}"))]
+    #[snafu(display("failed to decode JSON: {source}"))]
     Json {
-        /// What was wrong with the body.
-        detail: String,
+        /// What was wrong with the body, and where.
+        source: serde_json::Error,
     },
 
     /// A low-level MessagePack read failed (wrong marker type, invalid UTF-8, out-of-range number, and so on).
