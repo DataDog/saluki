@@ -137,7 +137,7 @@ fn all_http_tls_paths_enforce_distrust() {
                         "expected explicit certificate distrust through {proxy_scheme:?}, got {error:#}"
                     );
                 } else {
-                    assert_eq!(result.expect("control handshake succeeds").status(), 200);
+                    assert_eq!(result.expect("control handshake succeeds").status(), 201);
                 }
                 origin_task.abort();
                 if let Some(task) = proxy_task {
