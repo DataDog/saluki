@@ -1,0 +1,5 @@
+# ADP and the Agent read this file. Each logs a summary of each metrics request that it receives. The core Agent
+# attaches its debug exporter when the section sets a verbosity, and ADP logs for it at the same level (#3268).
+otlp_config:
+  debug:
+    verbosity: basic

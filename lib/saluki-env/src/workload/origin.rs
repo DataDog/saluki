@@ -5,7 +5,7 @@ use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 use saluki_common::hash::hash_single_fast;
 use saluki_core::{
     cache::{Cache, CacheBuilder},
-    data_model::origin::{OriginTagCardinality, RawLocalData, RawOrigin},
+    data_model::origin::{OriginTagCardinality, RawExternalData, RawLocalData, RawOrigin},
 };
 use tracing::trace;
 
@@ -83,13 +83,14 @@ impl LocalData {
     }
 }
 
-#[derive(Debug, Hash, Eq, PartialEq)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq)]
 struct ResolvedOriginInner {
     cardinality: Option<OriginTagCardinality>,
     process_id: Option<EntityId>,
     local_data: Option<LocalData>,
     pod_uid: Option<EntityId>,
     resolved_external_data: Option<ResolvedExternalData>,
+    external_data_pod_uid: Option<EntityId>,
 }
 
 /// An resolved representation of `RawOrigin<'a>`
@@ -116,8 +117,16 @@ impl ResolvedOrigin {
                 local_data,
                 pod_uid,
                 resolved_external_data,
+                external_data_pod_uid: None,
             }),
         }
+    }
+
+    /// Sets the pod that the origin's External Data names, which is known even when the External Data does not
+    /// resolve to a container.
+    pub fn with_external_data_pod_uid(mut self, external_data_pod_uid: Option<EntityId>) -> Self {
+        Arc::make_mut(&mut self.inner).external_data_pod_uid = external_data_pod_uid;
+        self
     }
 
     /// Returns the cardinality of the origin.
@@ -144,6 +153,22 @@ impl ResolvedOrigin {
     pub fn resolved_external_data(&self) -> Option<&ResolvedExternalData> {
         self.inner.resolved_external_data.as_ref()
     }
+
+    /// Returns the pod that the origin's External Data names: the pod of the resolved External Data, or else the pod
+    /// UID in the External Data itself.
+    pub fn external_data_pod_uid(&self) -> Option<&EntityId> {
+        self.inner
+            .resolved_external_data
+            .as_ref()
+            .map(ResolvedExternalData::pod_entity_id)
+            .or(self.inner.external_data_pod_uid.as_ref())
+    }
+
+    /// Replaces the resolved External Data of the origin.
+    fn with_resolved_external_data(mut self, resolved_external_data: Option<ResolvedExternalData>) -> Self {
+        Arc::make_mut(&mut self.inner).resolved_external_data = resolved_external_data;
+        self
+    }
 }
 
 /// Resolves and tracks origins.
@@ -167,22 +192,49 @@ impl OriginResolver {
     }
 
     fn build_resolved_origin(&self, origin: RawOrigin<'_>) -> ResolvedOrigin {
+        let external_data = origin.external_data();
         ResolvedOrigin::from_parts(
             origin.cardinality(),
             origin.process_id().map(EntityId::ContainerPid),
             LocalData::from_raw(origin.local_data()),
             origin.pod_uid().and_then(EntityId::from_pod_uid),
-            origin
-                .external_data()
-                .and_then(|raw_ed| self.ed_resolver.resolve(raw_ed)),
+            external_data.and_then(|raw_ed| self.ed_resolver.resolve(raw_ed)),
         )
+        .with_external_data_pod_uid(
+            external_data
+                .map(|raw_ed| raw_ed.pod_uid())
+                .filter(|pod_uid| !pod_uid.is_empty())
+                .and_then(EntityId::from_pod_uid),
+        )
+    }
+
+    /// Resolves the External Data of `cached`, an origin from the cache, again, and caches the origin again if the
+    /// result changed.
+    ///
+    /// The container that External Data names can appear after the first lookup. It can also change when the container
+    /// restarts. An unchanged result is not cloned.
+    fn refresh_external_data(
+        &self, origin_key: u64, cached: ResolvedOrigin, raw_ed: &RawExternalData<'_>,
+    ) -> ResolvedOrigin {
+        let refreshed = self.ed_resolver.with_resolved(raw_ed, |latest| {
+            (latest != cached.resolved_external_data())
+                .then(|| cached.clone().with_resolved_external_data(latest.cloned()))
+        });
+        match refreshed {
+            Some(refreshed) => {
+                self.origin_cache.insert(origin_key, refreshed.clone());
+                refreshed
+            }
+            None => cached,
+        }
     }
 
     /// Returns the resolved origin for the given raw origin.
     ///
     /// If the raw origin is "empty" -- no origin information is available -- then `None` is returned.
     ///
-    /// The resolved origin may be cached for speeding up future lookups.
+    /// The resolved origin may be cached for speeding up future lookups. Its External Data is resolved again on each
+    /// lookup.
     pub fn get_resolved_origin(&self, origin: RawOrigin<'_>) -> Option<ResolvedOrigin> {
         // If there's no origin information at all, then there's nothing to key off of.
         if origin.is_empty() {
@@ -194,7 +246,10 @@ impl OriginResolver {
         match self.origin_cache.get(&origin_key) {
             Some(resolved_origin) => {
                 trace!(?origin_key, "Found origin in cache.");
-                Some(resolved_origin)
+                Some(match origin.external_data() {
+                    Some(raw_ed) => self.refresh_external_data(origin_key, resolved_origin, raw_ed),
+                    None => resolved_origin,
+                })
             }
             None => {
                 trace!(?origin_key, "Origin not found in cache. Resolving.");
@@ -217,8 +272,10 @@ mod tests {
     // current documented contract of `OriginResolver`: field-to-entity resolution and its caching behavior.
     use std::num::NonZeroUsize;
 
+    use saluki_core::data_model::origin::ExternalData;
+
     use super::*;
-    use crate::workload::stores::ExternalDataStore;
+    use crate::workload::{aggregator::MetadataStore as _, stores::ExternalDataStore, MetadataOperation};
 
     fn origin_resolver() -> OriginResolver {
         let external_data_store = ExternalDataStore::with_entity_limit(NonZeroUsize::new(usize::MAX).unwrap());
@@ -290,6 +347,117 @@ mod tests {
             Arc::ptr_eq(&first.inner, &second.inner),
             "identical raw origins should resolve to the same cached instance"
         );
+    }
+
+    #[tokio::test]
+    async fn get_resolved_origin_keeps_the_pod_of_unresolved_external_data() {
+        // External Data whose container does not resolve still names its pod.
+        let resolver = origin_resolver();
+        let external_data = |raw: &'static str| {
+            let mut origin = RawOrigin::default();
+            origin.set_external_data(Some(raw));
+            resolver
+                .get_resolved_origin(origin)
+                .expect("non-empty origin should resolve")
+        };
+
+        let unknown_container = external_data("pu-1234,cn-no-such-container,it-false");
+        assert!(unknown_container.resolved_external_data().is_none());
+        assert_eq!(
+            unknown_container.external_data_pod_uid(),
+            Some(&EntityId::PodUid("1234".into()))
+        );
+
+        // With no pod UID, External Data names no pod.
+        assert_eq!(external_data("cn-redis").external_data_pod_uid(), None);
+    }
+
+    #[tokio::test]
+    async fn get_resolved_origin_resolves_external_data_attached_after_a_miss() {
+        // A sender can send External Data before the store has its container, for example while its pod starts. A miss
+        // must not stay cached while the sender keeps sending.
+        let mut store = ExternalDataStore::with_entity_limit(NonZeroUsize::new(usize::MAX).unwrap());
+        let resolver = OriginResolver::new(store.resolver());
+        let mut origin = RawOrigin::default();
+        origin.set_external_data(Some("pu-1234,cn-redis,it-false"));
+
+        let before = resolver
+            .get_resolved_origin(origin.clone())
+            .expect("non-empty origin should resolve");
+        assert!(before.resolved_external_data().is_none());
+
+        let container = EntityId::Container("abcdef".into());
+        store.process_operation(MetadataOperation::attach_external_data(
+            container.clone(),
+            ExternalData::new("1234".into(), "redis".into()),
+        ));
+
+        let after = resolver
+            .get_resolved_origin(origin)
+            .expect("non-empty origin should resolve");
+        assert_eq!(
+            after
+                .resolved_external_data()
+                .map(ResolvedExternalData::container_entity_id),
+            Some(&container),
+            "the container attached after the first lookup should resolve"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_resolved_origin_follows_a_restarted_container() {
+        // A restarted container has a new container ID, and the same pod UID and container name. External Data names the
+        // new container once the store has it.
+        let mut store = ExternalDataStore::with_entity_limit(NonZeroUsize::new(usize::MAX).unwrap());
+        let resolver = OriginResolver::new(store.resolver());
+        let mut origin = RawOrigin::default();
+        origin.set_external_data(Some("pu-1234,cn-redis,it-false"));
+        let external_data = || ExternalData::new("1234".into(), "redis".into());
+        let container = |origin: &ResolvedOrigin| {
+            origin
+                .resolved_external_data()
+                .map(|red| red.container_entity_id().clone())
+        };
+
+        let first = EntityId::Container("abcdef".into());
+        store.process_operation(MetadataOperation::attach_external_data(first.clone(), external_data()));
+        let before = resolver.get_resolved_origin(origin.clone()).expect("should resolve");
+        assert_eq!(container(&before), Some(first.clone()));
+
+        // While External Data resolves to the same container, the cached instance is returned.
+        let again = resolver.get_resolved_origin(origin.clone()).expect("should resolve");
+        assert!(Arc::ptr_eq(&before.inner, &again.inner));
+
+        let second = EntityId::Container("bcdefg".into());
+        store.process_operation(MetadataOperation::delete(first));
+        store.process_operation(MetadataOperation::attach_external_data(second.clone(), external_data()));
+        let after = resolver.get_resolved_origin(origin).expect("should resolve");
+        assert_eq!(container(&after), Some(second));
+    }
+
+    #[tokio::test]
+    async fn get_resolved_origin_keeps_the_pod_while_a_container_restarts() {
+        // A restarting container is deleted before its replacement exists. External Data then names no container, and
+        // still names its pod.
+        let mut store = ExternalDataStore::with_entity_limit(NonZeroUsize::new(usize::MAX).unwrap());
+        let resolver = OriginResolver::new(store.resolver());
+        let mut origin = RawOrigin::default();
+        origin.set_external_data(Some("pu-1234,cn-redis,it-false"));
+        let pod = EntityId::PodUid("1234".into());
+
+        let container = EntityId::Container("abcdef".into());
+        store.process_operation(MetadataOperation::attach_external_data(
+            container.clone(),
+            ExternalData::new("1234".into(), "redis".into()),
+        ));
+        let before = resolver.get_resolved_origin(origin.clone()).expect("should resolve");
+        assert!(before.resolved_external_data().is_some());
+        assert_eq!(before.external_data_pod_uid(), Some(&pod));
+
+        store.process_operation(MetadataOperation::delete(container));
+        let during = resolver.get_resolved_origin(origin).expect("should resolve");
+        assert!(during.resolved_external_data().is_none());
+        assert_eq!(during.external_data_pod_uid(), Some(&pod));
     }
 
     #[tokio::test]

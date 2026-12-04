@@ -171,7 +171,7 @@ fn sql_traces() -> Vec<Vec<ProbeSpan>> {
 }
 
 /// The probes of the commands of a cache.
-fn cache_traces() -> Vec<Vec<ProbeSpan>> {
+pub(super) fn cache_traces() -> Vec<Vec<ProbeSpan>> {
     vec![
         legacy_database("probe-obf-redis-statement", "redis", &format!("SET obf_key {CANARY}")),
         current_database("probe-obf-redis-query-text", "redis", &format!("SET obf_key {CANARY}")),
@@ -219,7 +219,7 @@ fn cache_traces() -> Vec<Vec<ProbeSpan>> {
 }
 
 /// The probes of the JSON bodies of document stores.
-fn json_traces() -> Vec<Vec<ProbeSpan>> {
+pub(super) fn json_traces() -> Vec<Vec<ProbeSpan>> {
     vec![
         database(
             "probe-obf-mongodb-query",
@@ -315,7 +315,7 @@ fn url_traces() -> Vec<Vec<ProbeSpan>> {
 }
 
 /// A span event named `name`, with the attributes `attributes`.
-fn event(name: &str, attributes: Vec<KeyValue>) -> Event {
+pub(super) fn event(name: &str, attributes: Vec<KeyValue>) -> Event {
     Event {
         time_unix_nano: BASE_TIME_NANOS + 1_000_000,
         name: name.to_string(),
@@ -325,7 +325,7 @@ fn event(name: &str, attributes: Vec<KeyValue>) -> Event {
 }
 
 /// The probes of values that look like a card number.
-fn card_traces() -> Vec<Vec<ProbeSpan>> {
+pub(super) fn card_traces() -> Vec<Vec<ProbeSpan>> {
     vec![
         card_strings("probe-obf-card-sixteen", &[("payment.card", CARD)]),
         card_strings("probe-obf-card-spaced", &[("payment.card", "4111 1111 1111 1111")]),
@@ -374,7 +374,7 @@ fn card_traces() -> Vec<Vec<ProbeSpan>> {
 }
 
 /// The resources of the fixture: one for each service of a probe, with only a `service.name`.
-fn resources(traces: &[Vec<ProbeSpan>]) -> Vec<ProbeResource> {
+pub(super) fn resources(traces: &[Vec<ProbeSpan>]) -> Vec<ProbeResource> {
     let mut services: Vec<&'static str> = Vec::new();
     for span in traces.iter().flatten() {
         if !services.contains(&span.service) {

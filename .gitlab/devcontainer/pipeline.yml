@@ -1,0 +1,25 @@
+# The pipeline for the Workspaces campaigner's devcontainer branches. `.gitlab-ci.yml` includes this file instead of
+# `.gitlab/*.yml` for them. See docs/development/devcontainer-updates.md.
+
+# Branch names alone don't skip the full suite: this job fails when the branch changes anything outside
+# `.devcontainer/`.
+check-devcontainer-only:
+  extends: .linux-arm64-test-job
+  stage: test
+  needs: []
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - bash ci/tooling/check-devcontainer-only.sh
+
+# The counterpart of the full pipeline's job in `.gitlab/required-checks.yml`.
+required-checks:
+  stage: test
+  image: "${PUBLIC_BASE_IMAGE}"
+  variables:
+    GIT_STRATEGY: none
+  needs:
+    - job: check-devcontainer-only
+      artifacts: false
+  script:
+    - echo "The branch changes only devcontainer files."
