@@ -2,11 +2,13 @@ use std::collections::HashMap;
 
 use metrics::Counter;
 use saluki_core::{
+    accounting::ComponentRegistry,
     components::test_util::TestComponentDriver,
     data_model::{
         event::{log::Log, metric::Metric, Event},
         tags::{Tag, TagSet},
     },
+    support::SubsystemIdentifier,
 };
 use saluki_metrics::test::TestRecorder;
 use serde_json::json;
@@ -396,6 +398,22 @@ fn supports_advanced_go_dialect_rules() {
     assert_cases(
         &[mask("a+(?i)*b", "MASK")],
         &[("b", Some("MASK")), ("aaB", Some("MASK"))],
+    );
+}
+
+#[test]
+fn memory_bounds_include_compiled_patterns() {
+    let pattern = r"(?i)(error|warn|fatal)\s+\p{L}+";
+    let placeholder = "[$1]";
+    let config =
+        LogsProcessingRulesConfiguration::new(vec![exclude(pattern), include(pattern), mask(pattern, placeholder)]);
+    let registry = ComponentRegistry::default();
+    config.specify_bounds(&mut registry.bounds_builder(&SubsystemIdentifier::from_dotted("logs_process")));
+
+    let regex_bytes = Regex::new(pattern).unwrap().memory_usage();
+    assert_eq!(
+        registry.as_bounds().total_minimum_required_bytes(),
+        size_of::<LogsProcessingRules>() + 3 * (size_of::<CompiledRule>() + regex_bytes) + placeholder.len(),
     );
 }
 

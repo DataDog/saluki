@@ -340,6 +340,11 @@ impl MemoryBoundsBuilder<'static> {
 }
 
 impl MemoryBoundsBuilder<'_> {
+    /// Returns the group's token for tracking allocations made while specifying these bounds.
+    pub fn resource_group_token(&self) -> ResourceGroupToken {
+        self.node.lock().unwrap().token()
+    }
+
     /// Resets the bounds of the current component to a default state.
     ///
     /// This can be used in scenarios where the bounds of a component need to be redefined after they have been

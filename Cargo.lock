@@ -3079,8 +3079,7 @@ version = "0.1.0"
 name = "go-regex"
 version = "0.1.0"
 dependencies = [
- "regex",
- "regex-syntax",
+ "memchr",
  "serde",
  "serde_json",
  "zstd",

@@ -1,14 +1,22 @@
 //! Go-compatible replacement template expansion (`regexp.Regexp.Expand`).
 
-use std::borrow::Cow;
-use std::cmp::Ordering;
-use std::sync::LazyLock;
+use std::{borrow::Cow, cell::RefCell};
 
-use regex::{Captures, Replacer};
-use regex_syntax::hir::{Class, ClassUnicode, HirKind};
+use memchr::memchr;
+
+use crate::{
+    exec::{self, UNMATCHED},
+    prog::Prog,
+    unicode_tables::is_unicode_letter_or_digit,
+    CaptureView, Captures, INLINE_SLOT_COUNT,
+};
 
 /// Maximum numeric group index prefix before Go treats the reference as a group name.
 const MAX_GROUP_INDEX_PREFIX: usize = 100_000_000;
+
+thread_local! {
+    static REPLACEMENT_SLOTS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
 
 /// Replacement template following Go's `regexp.Regexp.ReplaceAll` expansion rules.
 ///
@@ -24,158 +32,365 @@ const MAX_GROUP_INDEX_PREFIX: usize = 100_000_000;
 #[derive(Clone, Copy, Debug)]
 pub struct GoReplacement<'a> {
     template: &'a str,
-    subexp_names: Option<&'a [String]>,
 }
 
 impl<'a> GoReplacement<'a> {
     /// Creates a Go replacement template from `template`.
     pub const fn new(template: &'a str) -> Self {
-        Self {
-            template,
-            subexp_names: None,
-        }
+        Self { template }
     }
 
-    /// Creates a Go replacement template backed by Go's full subexpression name table.
-    ///
-    /// Resolves duplicate and digit-leading capture names using Go's `Regexp.expand` rule: pick the first
-    /// participating capture group whose name matches.
-    pub(crate) const fn with_subexp_names(template: &'a str, subexp_names: &'a [String]) -> Self {
-        Self {
-            template,
-            subexp_names: Some(subexp_names),
-        }
+    /// Appends the expanded template for `captures` to `dst`.
+    pub fn replace_append(&mut self, captures: &Captures<'_>, dst: &mut String) {
+        self.append(captures.view(), dst);
     }
-}
 
-impl<'a> Replacer for GoReplacement<'a> {
-    fn replace_append(&mut self, caps: &Captures<'_>, dst: &mut String) {
+    fn append(self, caps: CaptureView<'_, '_>, dst: &mut String) {
+        self.expand(caps, |piece| dst.push_str(piece));
+    }
+
+    fn initial_capacity(self, caps: CaptureView<'_, '_>) -> usize {
+        let haystack_len = caps.haystack.len();
+        let matched_len = caps.slots[1] - caps.slots[0];
+        if self.template.len() >= matched_len {
+            return haystack_len;
+        }
+
+        // Capture references can be much longer than their spelling in the template.
+        let mut capacity = haystack_len - matched_len;
+        self.expand(caps, |piece| capacity = capacity.saturating_add(piece.len()));
+        capacity.min(haystack_len)
+    }
+
+    fn expand(self, caps: CaptureView<'_, '_>, mut emit: impl FnMut(&str)) {
         let mut rest = self.template;
 
-        while let Some((before, after)) = rest.split_once('$') {
-            dst.push_str(before);
-            rest = after;
+        while let Some(dollar) = memchr(b'$', rest.as_bytes()) {
+            let (next, prefix) = after_dollar(rest.as_bytes(), dollar);
+            emit(&rest[..dollar]);
+            rest = &rest[next..];
 
-            if let Some(after_dollar) = rest.strip_prefix('$') {
-                dst.push('$');
-                rest = after_dollar;
-                continue;
-            }
+            let (body, braced) = match prefix {
+                DollarPrefix::Escaped => {
+                    emit("$");
+                    rest = &rest[1..];
+                    continue;
+                }
+                DollarPrefix::Braced => (&rest[1..], true),
+                DollarPrefix::Bare => (rest, false),
+            };
 
-            let Some((name, num, remaining)) = extract(rest) else {
-                dst.push('$');
+            let Some((name, num, remaining)) = extract(body, braced) else {
+                emit("$");
                 continue;
             };
             rest = remaining;
 
-            match num {
-                Some(index) => {
-                    if let Some(matched) = caps.get(index) {
-                        dst.push_str(matched.as_str());
-                    }
-                }
-                None => {
-                    if let Some(names) = self.subexp_names {
-                        for (idx, subexp_name) in names.iter().enumerate().skip(1) {
-                            if subexp_name == name {
-                                if let Some(matched) = caps.get(idx) {
-                                    dst.push_str(matched.as_str());
-                                    break;
-                                }
-                            }
-                        }
-                    } else if let Some(matched) = caps.name(name) {
-                        dst.push_str(matched.as_str());
-                    }
-                }
+            if let Some((start, end)) = lookup_capture(caps.slots, caps.names, num, |candidate| candidate == name) {
+                emit(&caps.haystack[start..end]);
             }
         }
 
-        dst.push_str(rest);
-    }
-
-    fn no_expansion<'r>(&'r mut self) -> Option<Cow<'r, str>> {
-        if self.template.contains('$') {
-            None
-        } else {
-            Some(Cow::Borrowed(self.template))
-        }
+        emit(rest);
     }
 }
 
-/// Parses a Go replacement reference immediately after `$`.
+#[inline]
+fn capture_range(slots: &[usize], index: usize) -> Option<(usize, usize)> {
+    if index >= slots.len() / 2 {
+        return None;
+    }
+    let offset = 2 * index;
+    let start = slots[offset];
+    if start == UNMATCHED {
+        return None;
+    }
+    Some((start, slots[offset + 1]))
+}
+
+#[inline]
+fn lookup_capture(
+    slots: &[usize], names: &[String], index: Option<usize>, name_matches: impl Fn(&String) -> bool,
+) -> Option<(usize, usize)> {
+    if let Some(index) = index {
+        return capture_range(slots, index);
+    }
+    // The named path receives a nonempty name from `extract`. Group zero has no name.
+    let mut i = 1;
+    while i < names.len() {
+        if name_matches(&names[i]) {
+            if let Some(range) = capture_range(slots, i) {
+                return Some(range);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(crate) fn replace_all<'h>(
+    prog: &Prog, names: &[String], haystack: &'h str, replacement: GoReplacement<'_>,
+) -> Cow<'h, str> {
+    if haystack.len() < prog.min_input_len {
+        return Cow::Borrowed(haystack);
+    }
+    let template = replacement.template;
+    let literal = memchr(b'$', template.as_bytes()).is_none();
+    if prog.is_unconditionally_empty() {
+        return Cow::Owned(replace_empty(haystack, replacement, literal));
+    }
+
+    if literal {
+        return replace_matches::<true>(prog, haystack, replacement);
+    }
+    if prog.slots == 2 {
+        return replace_matches::<false>(prog, haystack, replacement);
+    }
+
+    if prog.slots <= INLINE_SLOT_COUNT {
+        let mut slots = [UNMATCHED; INLINE_SLOT_COUNT];
+        replace_captures(prog, names, haystack, replacement, &mut slots[..prog.slots])
+    } else {
+        REPLACEMENT_SLOTS.with_borrow_mut(|slots| {
+            // Do not grow the capture buffer until we know there is a match.
+            if slots.capacity() < prog.slots && exec::find(prog, haystack, 0).is_none() {
+                return Cow::Borrowed(haystack);
+            }
+            slots.resize(prog.slots, UNMATCHED);
+            replace_captures(prog, names, haystack, replacement, slots)
+        })
+    }
+}
+
+fn replace_matches<'h, const LITERAL: bool>(
+    prog: &Prog, haystack: &'h str, replacement: GoReplacement<'_>,
+) -> Cow<'h, str> {
+    let mut matches = exec::find_all(prog, haystack);
+    let Some((mut start, mut end)) = matches.next_match() else {
+        return Cow::Borrowed(haystack);
+    };
+
+    let template = replacement.template;
+    let capacity = if LITERAL {
+        if template.len() < end - start {
+            start + template.len()
+        } else {
+            (haystack.len() - (end - start)).saturating_add(template.len())
+        }
+    } else {
+        replacement.initial_capacity(CaptureView {
+            haystack,
+            slots: &[start, end],
+            names: &[],
+        })
+    };
+    let mut dst = String::with_capacity(capacity);
+    let mut last_end = 0;
+    loop {
+        dst.push_str(&haystack[last_end..start]);
+        if LITERAL {
+            dst.push_str(template);
+        } else {
+            replacement.append(
+                CaptureView {
+                    haystack,
+                    slots: &[start, end],
+                    names: &[],
+                },
+                &mut dst,
+            );
+        }
+        last_end = end;
+        let Some(next) = matches.next_match() else { break };
+        (start, end) = next;
+    }
+    dst.push_str(&haystack[last_end..]);
+    Cow::Owned(dst)
+}
+
+fn replace_captures<'h>(
+    prog: &Prog, names: &[String], haystack: &'h str, replacement: GoReplacement<'_>, slots: &mut [usize],
+) -> Cow<'h, str> {
+    let mut matches = exec::find_all(prog, haystack);
+    if !matches.next_captures(slots) {
+        return Cow::Borrowed(haystack);
+    }
+
+    let capacity = replacement.initial_capacity(CaptureView { haystack, slots, names });
+    let mut dst = String::with_capacity(capacity);
+    let mut last_end = 0;
+    loop {
+        dst.push_str(&haystack[last_end..slots[0]]);
+        replacement.append(CaptureView { haystack, slots, names }, &mut dst);
+        last_end = slots[1];
+        if !matches.next_captures(slots) {
+            break;
+        }
+    }
+    dst.push_str(&haystack[last_end..]);
+    Cow::Owned(dst)
+}
+
+// Each byte accounts for at most one rune boundary. Use this bound to avoid a rune-counting pass.
+fn empty_capacity(haystack: &str, replacement_len: usize) -> usize {
+    (haystack.len() + 1)
+        .checked_mul(replacement_len)
+        .and_then(|bytes| haystack.len().checked_add(bytes))
+        .filter(|&total| total <= isize::MAX as usize)
+        .unwrap_or(haystack.len())
+}
+
+fn replace_empty(haystack: &str, replacement: GoReplacement<'_>, literal: bool) -> String {
+    if literal {
+        let template = replacement.template;
+        if template.is_empty() {
+            return haystack.to_owned();
+        }
+        let mut dst = String::with_capacity(empty_capacity(haystack, template.len()));
+        dst.push_str(template);
+        for ch in haystack.chars() {
+            dst.push(ch);
+            dst.push_str(template);
+        }
+        dst
+    } else {
+        let mut dst = String::new();
+        replacement.append(
+            CaptureView {
+                haystack,
+                slots: &[0, 0],
+                names: &[],
+            },
+            &mut dst,
+        );
+        let len = dst.len();
+        if len == 0 {
+            return haystack.to_owned();
+        }
+        dst.reserve_exact(empty_capacity(haystack, len).saturating_sub(len));
+        for ch in haystack.chars() {
+            dst.push(ch);
+            dst.extend_from_within(..len);
+        }
+        dst
+    }
+}
+
+enum DollarPrefix {
+    Escaped,
+    Braced,
+    Bare,
+}
+
+#[inline]
+fn dollar_prefix(next: Option<u8>) -> DollarPrefix {
+    match next {
+        Some(b'$') => DollarPrefix::Escaped,
+        Some(b'{') => DollarPrefix::Braced,
+        _ => DollarPrefix::Bare,
+    }
+}
+
+#[inline]
+fn after_dollar(bytes: &[u8], dollar: usize) -> (usize, DollarPrefix) {
+    let next = dollar + 1;
+    let byte = if next < bytes.len() { Some(bytes[next]) } else { None };
+    (next, dollar_prefix(byte))
+}
+
+/// Parses a Go replacement reference after `$` and any opening brace.
 ///
 /// Returns `Some((name, parsed_index, rest))` on a valid reference, or `None` when the `$` must be emitted
 /// literally.
-fn extract(after_dollar: &str) -> Option<(&str, Option<usize>, &str)> {
-    let (braced, body) = match after_dollar.strip_prefix('{') {
-        Some(inner) => (true, inner),
-        None => (false, after_dollar),
-    };
-
-    let mut name_end = 0;
-    for (idx, ch) in body.char_indices() {
-        if !is_name_char(ch) {
-            break;
+fn extract(body: &str, braced: bool) -> Option<(&str, Option<usize>, &str)> {
+    let chars = body.char_indices().map(|(idx, ch)| {
+        if ch == '_' || is_unicode_letter_or_digit(ch) {
+            Some((idx, ch.len_utf8()))
+        } else {
+            None
         }
-        name_end = idx + ch.len_utf8();
-    }
-
-    if name_end == 0 {
-        return None;
-    }
-
+    });
+    let (name_end, rest_start) = reference_bounds(body.as_bytes(), chars, braced)?;
     let name = &body[..name_end];
-    let rest = if braced {
-        body[name_end..].strip_prefix('}')?
-    } else {
-        &body[name_end..]
-    };
-
-    let num = parse_group_index(name);
-    Some((name, num, rest))
+    let num = parse_group_index(name.as_bytes());
+    Some((name, num, &body[rest_start..]))
 }
 
-fn parse_group_index(name: &str) -> Option<usize> {
-    if name.len() > 1 && name.as_bytes()[0] == b'0' {
+// Each iterator item records an accepted rune's byte offset and width, or a rejected rune.
+#[inline]
+fn reference_bounds(
+    bytes: &[u8], mut chars: impl Iterator<Item = Option<(usize, usize)>>, braced: bool,
+) -> Option<(usize, usize)> {
+    let mut end = 0;
+    while let Some(Some((idx, width))) = chars.next() {
+        end = idx + width;
+    }
+    if end == 0 {
+        None
+    } else if braced {
+        match bytes.get(end) {
+            Some(b'}') => Some((end, end + 1)),
+            _ => None,
+        }
+    } else {
+        Some((end, end))
+    }
+}
+
+fn parse_group_index(name: &[u8]) -> Option<usize> {
+    if name.len() > 1 && name[0] == b'0' {
         return None;
     }
 
     let mut num = 0usize;
-    for byte in name.bytes() {
-        if !byte.is_ascii_digit() || num >= MAX_GROUP_INDEX_PREFIX {
-            return None;
+    let mut valid = true;
+    let mut i = 0;
+    while i < name.len() {
+        let digit = name[i].wrapping_sub(b'0');
+        if digit > 9 || num >= MAX_GROUP_INDEX_PREFIX {
+            valid = false;
+            break;
         }
-        num = num * 10 + usize::from(byte - b'0');
+        num = num * 10 + usize::from(digit);
+        i += 1;
     }
 
-    Some(num)
+    if valid {
+        Some(num)
+    } else {
+        None
+    }
 }
 
-/// Returns `true` if `ch` is a valid Go replacement reference name character (Unicode `L`, `Nd`, or `_`).
-fn is_name_char(ch: char) -> bool {
-    if ch.is_ascii() {
-        return ch.is_ascii_alphanumeric() || ch == '_';
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use crate::Regex;
+
+    #[test]
+    fn empty_pattern_replaces_at_utf8_boundaries() {
+        let regex = Regex::new("").unwrap();
+        assert_eq!(regex.replace_all("é😀", "x"), "xéx😀x");
+        assert_eq!(regex.replace_all("é😀", "${0}$$${1}"), "$é$😀$");
+        assert_eq!(regex.replace_all("", "${0}$$"), "$");
     }
 
-    static UNICODE_NAME_CHARS: LazyLock<ClassUnicode> = LazyLock::new(|| {
-        let hir = regex_syntax::parse(r"[\p{L}\p{Nd}]").expect("constant Unicode class parses");
-        match hir.into_kind() {
-            HirKind::Class(Class::Unicode(class)) => class,
-            _ => unreachable!("constant Unicode class produces Class::Unicode"),
-        }
-    });
+    #[test]
+    fn replacement_keeps_the_first_participating_duplicate_name() {
+        let regex = Regex::new("(?<x>a*)(?<x>b)").unwrap();
+        assert_eq!(regex.replace_all("b ab", "[$x|$2]"), "[|b] [a|b]");
 
-    UNICODE_NAME_CHARS
-        .ranges()
-        .binary_search_by(|range| {
-            if ch < range.start() {
-                Ordering::Greater
-            } else if ch > range.end() {
-                Ordering::Less
-            } else {
-                Ordering::Equal
-            }
-        })
-        .is_ok()
+        let regex = Regex::new("(?<x>a)|(?<x>b)").unwrap();
+        assert_eq!(regex.replace_all("b", "[$x|$1]"), "[b|]");
+    }
+
+    #[test]
+    fn large_capture_sets_expand_across_matches() {
+        let regex = Regex::new(&format!("{}(?<last>b)", "(a)".repeat(16))).unwrap();
+        assert!(matches!(regex.replace_all("clean", "$last"), Cow::Borrowed("clean")));
+        let starts = "a".repeat(16);
+        let input = format!("{starts}b {starts}b");
+        assert_eq!(regex.replace_all(&input, "${17}:$last"), "b:b b:b");
+    }
 }

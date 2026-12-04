@@ -1,52 +1,124 @@
-//! Go-compatible regular expressions backed by Rust's `regex` crate.
+//! Go-compatible regular expressions for valid UTF-8 strings.
 //!
-//! Compiles patterns written in Go's `regexp/syntax` Perl-mode dialect into standard `regex::Regex` instances and
-//! expands replacement templates with Go's `regexp.Regexp.ReplaceAll` rules.
+//! This crate implements the Perl-mode dialect of Go 1.27.3 `regexp` natively in Rust. It uses leftmost-first
+//! matching, Go replacement expansion, and Unicode 17.0.0 tables. The only runtime dependency is `memchr`.
 //!
-//! # Scope and Boundaries
+//! # Scope
 //!
-//! - **Unicode version**: Unicode property tables and case-folding tables come from the Rust `regex` crate
-//!   (`regex-syntax 0.8.12` ships Unicode 16.0, whereas Go 1.26 ships Unicode 17.0 with 4 newer scripts and newly
-//!   assigned code points).
-//! - **UTF-8 strings**: Matching operates on valid UTF-8 `&str` inputs. Matching raw Go `[]byte` slices that
-//!   contain invalid UTF-8 bytes decoded as `U+FFFD` is out of scope.
-//! - **Leftmost-first matching**: Matches Go's default Perl leftmost-first semantics (`regexp.Compile`). Go's POSIX
-//!   leftmost-longest mode (`regexp.CompilePOSIX` / `Regexp.Longest`) is out of scope.
-//! - **Default nesting limit**: `Limits::nesting` uses Go's expression-height metric (non-capturing groups add zero
-//!   height) and defaults to `250` to prevent stack overflows in `regex-automata`'s recursive Thompson NFA compiler
-//!   on 2 MiB stacks. Callers with larger stacks can raise `Limits::nesting` up to Go's `1000` via
-//!   `RegexBuilder::limits`.
+//! The crate matches Go on these observable results:
+//!
+//! - compile admission of a pattern (`regexp.Compile`),
+//! - `NumSubexp`, `SubexpNames`, and `SubexpIndex`,
+//! - match and capture-group byte offsets (`FindAllStringSubmatchIndex`),
+//! - `ReplaceAllString` and `ExpandString` output.
+//!
+//! These Go features are outside the API:
+//!
+//! - POSIX syntax and leftmost-longest matching (`CompilePOSIX`, `Longest`),
+//! - byte-slice inputs that contain invalid UTF-8,
+//! - rune readers.
+//!
+//! `lib/go-regex/lean/source-departures.md` lists every permitted difference from Go.
+//!
+//! # Examples
+//!
+//! ```
+//! use go_regex::Regex;
+//!
+//! let re = Regex::new(r"(?P<key>\w+)=(\d+)").unwrap();
+//! assert_eq!(re.num_subexp(), 2);
+//! assert_eq!(re.subexp_names(), ["", "key", ""]);
+//!
+//! let caps = re.captures("a=1 b=2").unwrap();
+//! assert_eq!(caps.name("key").unwrap().as_str(), "a");
+//! assert_eq!(caps.get(2).unwrap().range(), 2..3);
+//!
+//! // Go reads `$2x` as the group named `2x`, which does not exist, so it expands to "".
+//! assert_eq!(re.replace_all("a=1 b=2", "${key}:$2 [$2x]"), "a:1 [] b:2 []");
+//! ```
+//!
+//! # Design
+//!
+//! [`RegexBuilder::build`] runs this pipeline:
+//!
+//! 1. A literal-only pattern skips the parser and compiles to a complete literal prefix.
+//! 2. The iterative parser builds an arena AST and enforces [`Limits`] and Go's size and height limits.
+//! 3. `simplify` lowers counted repeats. An exact-zero repeat such as `(a){0}` becomes an empty match, but its
+//!    capture groups keep their indices and names.
+//! 4. The compiler emits 16-byte instructions that share one flat rune pool. It also derives a literal prefix and,
+//!    if the program is one-pass, a dispatch table.
+//!
+//! A search uses the cheapest tier that applies: a `memchr` literal scan, the anchored straight-line runner, the
+//! one-pass runner, a bounded backtracking runner (BitState), or the PikeVM. All tiers return the same results as the
+//! PikeVM. The search state lives in thread-local scratch, so a search does not allocate in the common case.
+//!
+//! `lib/go-regex/docs/architecture.md` describes the engine in detail. `lib/go-regex/docs/methodology.md` describes
+//! how the engine is checked against Go.
 #![deny(warnings)]
 #![deny(missing_docs)]
 
-mod ast;
-mod lexer;
-mod properties;
+use std::{borrow::Cow, fmt, iter::FusedIterator, ops::Range, sync::Arc};
+
+/// Compiler from the simplified AST to rune bytecode, literal prefix, and one-pass tables.
+mod compile;
+/// Execution tiers: literal scan, straight-line runner, one-pass runner, BitState, and PikeVM.
+mod exec;
+/// The packed 16-byte instruction, the compiled program, and rune-matching kernels.
+mod prog;
+/// Go `$`-template expansion and `ReplaceAll` loops.
 mod replace;
+/// Iterative Go Perl-mode parser, resource limit checks, and counted-repeat lowering.
+mod syntax;
+/// Generated Unicode 17.0.0 property and simple case-folding tables in static memory.
+mod unicode_tables;
 
-use std::borrow::Cow;
-use std::fmt;
-use std::ops::Range;
+use self::exec::{FindAll, UNMATCHED};
+use self::prog::Prog;
+pub use self::replace::GoReplacement;
 
-use regex_syntax::ast::parse::ParserBuilder;
-
-pub use crate::replace::GoReplacement;
+const INLINE_SLOT_COUNT: usize = 32;
 
 /// Resource limits enforced while compiling a Go regular expression.
+///
+/// Each limit bounds one compile stage, so an untrusted pattern cannot use unbounded CPU or memory. A pattern that
+/// exceeds a limit fails with [`ErrorKind::ResourceLimit`]. Go's fixed parser limits also apply:
+///
+/// - A repeat count above 1,000 or a nested repeat product above 1,000 fails with [`ErrorKind::InvalidSyntax`].
+/// - An expression height above 1,000 or a Go size estimate above Go's maximum fails with
+///   [`ErrorKind::ResourceLimit`].
+///
+/// # Examples
+///
+/// ```
+/// use go_regex::{ErrorKind, Limits, RegexBuilder};
+///
+/// let limits = Limits { compiled_bytes: 64, ..Limits::default() };
+/// let err = RegexBuilder::new(r"\pL+\d+").limits(limits).build().unwrap_err();
+/// assert_eq!(err.kind(), ErrorKind::ResourceLimit);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Maximum length in bytes of the input pattern.
+    ///
+    /// Defaults to 1 MiB.
     pub input_bytes: usize,
-    /// Maximum length in bytes of the translated pattern emitted to `regex`.
+    /// Maximum length in bytes of the pattern text that the parser prepares and normalizes.
+    ///
+    /// The parser charges this budget for literals, escapes, classes, group openers, and expanded Unicode
+    /// properties. Defaults to 8 MiB.
     pub emitted_bytes: usize,
     /// Maximum number of AST nodes allowed in the parsed pattern.
-    pub ast_nodes: usize,
-    /// Maximum expression tree height (default: 250; non-capturing groups add zero height, matching Go).
     ///
-    /// Go's `maxHeight` is `1000`, but `regex-automata`'s Thompson NFA compiler recurses on the call stack, so the
-    /// default stays at `250` for stack safety on 2 MiB threads. Callers with larger stacks can raise this to `1000`.
+    /// Defaults to 1,000,000.
+    pub ast_nodes: usize,
+    /// Maximum expression tree height.
+    ///
+    /// Non-capturing groups add zero height, as in Go. Defaults to 250.
     pub nesting: u32,
-    /// Maximum compiled NFA size in bytes passed to `regex::RegexBuilder::size_limit`.
+    /// Maximum compiled program size in bytes.
+    ///
+    /// The compiler charges 16 bytes for each instruction, the rune pool, and the literal prefix. The one-pass tables
+    /// use only the budget that remains; if they do not fit, the program uses another tier. Defaults to 10 MiB.
     pub compiled_bytes: usize,
 }
 
@@ -67,9 +139,7 @@ impl Default for Limits {
 pub enum ErrorKind {
     /// The input is not valid Go regular expression syntax.
     InvalidSyntax,
-    /// The input uses a valid Go feature that cannot be preserved faithfully on Rust's `regex` engine.
-    ///
-    /// Kept for API stability; no valid Go Perl-mode syntax construct currently triggers this variant.
+    /// An unsupported feature. Kept for API stability; no Go Perl-mode construct triggers this variant.
     UnsupportedFeature,
     /// The input exceeded a configured [`Limits`] bound.
     ResourceLimit,
@@ -120,10 +190,37 @@ pub(crate) fn error(kind: ErrorKind, message: impl Into<String>, start: usize, e
 }
 
 /// A compiled Go-compatible regular expression.
-#[derive(Clone, Debug)]
+///
+/// A `Regex` is immutable after compilation. Cloning it increments a reference count, and clones share one compiled
+/// program. A `Regex` is `Send` and `Sync`. Each thread keeps its own search scratch, so threads can search with
+/// the same `Regex` at the same time.
+#[derive(Clone)]
 pub struct Regex {
-    inner: regex::Regex,
+    inner: Arc<SharedRegex>,
+}
+
+struct SharedRegex {
+    prog: Prog,
     subexp_names: Box<[String]>,
+}
+
+impl SharedRegex {
+    fn names(&self) -> &[String] {
+        static WHOLE_MATCH: [String; 1] = [String::new()];
+        if self.subexp_names.is_empty() {
+            &WHOLE_MATCH
+        } else {
+            &self.subexp_names
+        }
+    }
+}
+
+impl fmt::Debug for Regex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Regex")
+            .field("subexp_names", &self.subexp_names())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Regex {
@@ -137,40 +234,56 @@ impl Regex {
     }
 
     /// Returns `true` if `haystack` matches this regular expression.
+    #[inline]
     pub fn is_match(&self, haystack: &str) -> bool {
-        self.inner.is_match(haystack)
+        exec::is_match(&self.inner.prog, haystack)
     }
 
     /// Returns the leftmost-first match in `haystack`, if any.
-    pub fn find<'h>(&self, haystack: &'h str) -> Option<regex::Match<'h>> {
-        self.inner.find(haystack)
+    pub fn find<'h>(&self, haystack: &'h str) -> Option<Match<'h>> {
+        let (start, end) = exec::find(&self.inner.prog, haystack, 0)?;
+        Some(Match { haystack, start, end })
     }
 
     /// Returns an iterator over all non-overlapping matches in `haystack`.
-    pub fn find_iter<'r, 'h>(&'r self, haystack: &'h str) -> regex::Matches<'r, 'h> {
-        self.inner.find_iter(haystack)
+    pub fn find_iter<'r, 'h>(&'r self, haystack: &'h str) -> Matches<'r, 'h> {
+        Matches {
+            haystack,
+            inner: exec::find_all(&self.inner.prog, haystack),
+        }
     }
 
     /// Returns the capture groups for the leftmost-first match in `haystack`, if any.
-    pub fn captures<'h>(&self, haystack: &'h str) -> Option<regex::Captures<'h>> {
-        self.inner.captures(haystack)
+    pub fn captures<'h>(&self, haystack: &'h str) -> Option<Captures<'h>> {
+        let prog = &self.inner.prog;
+        let mut slots = CaptureSlots::new(prog.slots);
+        exec::captures_read(prog, haystack, 0, slots.as_mut_slice(prog.slots)).then(|| Captures {
+            haystack,
+            slots,
+            shared: Arc::clone(&self.inner),
+        })
     }
 
     /// Returns an iterator over all non-overlapping capture matches in `haystack`.
-    pub fn captures_iter<'r, 'h>(&'r self, haystack: &'h str) -> regex::CaptureMatches<'r, 'h> {
-        self.inner.captures_iter(haystack)
+    pub fn captures_iter<'r, 'h>(&'r self, haystack: &'h str) -> CaptureMatches<'r, 'h> {
+        CaptureMatches {
+            regex: self,
+            haystack,
+            inner: exec::find_all(&self.inner.prog, haystack),
+            done: false,
+        }
     }
 
     /// Returns the number of parenthesized subexpressions in this regular expression, matching Go's `NumSubexp`.
     pub fn num_subexp(&self) -> usize {
-        self.subexp_names.len().saturating_sub(1)
+        self.subexp_names().len() - 1
     }
 
     /// Returns the names of the parenthesized subexpressions in this regular expression, matching Go's `SubexpNames`.
     ///
     /// Index 0 is always `""` (the entire expression), and unnamed capture groups have `""`.
     pub fn subexp_names(&self) -> &[String] {
-        &self.subexp_names
+        self.inner.names()
     }
 
     /// Returns the index of the first subexpression with the given `name`, or `None` if `name` is empty or absent,
@@ -179,28 +292,253 @@ impl Regex {
         if name.is_empty() {
             return None;
         }
-        self.subexp_names
-            .iter()
-            .enumerate()
-            .skip(1)
-            .find_map(|(idx, candidate)| (candidate == name).then_some(idx))
+        self.subexp_names().iter().position(|candidate| candidate == name)
     }
 
     /// Replaces all non-overlapping matches in `haystack` using Go's replacement template rules.
     ///
     /// Returns `Cow::Borrowed(haystack)` when `haystack` has no match.
     pub fn replace_all<'h>(&self, haystack: &'h str, replacement: &str) -> Cow<'h, str> {
-        self.inner.replace_all(
-            haystack,
-            GoReplacement::with_subexp_names(replacement, &self.subexp_names),
-        )
+        self.replace_all_with(haystack, GoReplacement::new(replacement))
     }
 
-    /// Returns a reference to the underlying `regex::Regex`.
-    pub fn as_regex(&self) -> &regex::Regex {
-        &self.inner
+    /// Replaces all non-overlapping matches using the given Go replacement template.
+    pub fn replace_all_with<'h>(&self, haystack: &'h str, replacement: GoReplacement<'_>) -> Cow<'h, str> {
+        replace::replace_all(&self.inner.prog, &self.inner.subexp_names, haystack, replacement)
+    }
+
+    /// Returns the retained heap payload in bytes for this compiled regular expression.
+    ///
+    /// Clones share this allocation. The count excludes the `Regex` value and temporary search state. Components
+    /// that hold a `Regex` add this value to their memory bounds.
+    pub fn memory_usage(&self) -> usize {
+        size_of::<SharedRegex>()
+            + self.inner.prog.memory_usage()
+            + size_of_val(&*self.inner.subexp_names)
+            + self.inner.subexp_names.iter().map(String::capacity).sum::<usize>()
     }
 }
+
+/// A match at a UTF-8 byte range in the searched string.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Match<'h> {
+    haystack: &'h str,
+    start: usize,
+    end: usize,
+}
+
+impl fmt::Debug for Match<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Match")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("string", &self.as_str())
+            .finish()
+    }
+}
+
+impl<'h> Match<'h> {
+    /// Returns the byte offset at the start of the match.
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    /// Returns the byte offset after the end of the match.
+    pub fn end(&self) -> usize {
+        self.end
+    }
+
+    /// Returns the length of the match in bytes.
+    pub fn len(&self) -> usize {
+        self.end - self.start
+    }
+
+    /// Returns `true` if the match contains no bytes.
+    pub fn is_empty(&self) -> bool {
+        self.start == self.end
+    }
+
+    /// Returns the byte range of the match.
+    pub fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
+
+    /// Returns the matched substring.
+    pub fn as_str(&self) -> &'h str {
+        &self.haystack[self.range()]
+    }
+}
+
+impl<'h> From<Match<'h>> for &'h str {
+    fn from(matched: Match<'h>) -> Self {
+        matched.as_str()
+    }
+}
+
+impl From<Match<'_>> for Range<usize> {
+    fn from(matched: Match<'_>) -> Self {
+        matched.range()
+    }
+}
+
+/// Capture groups for one match of a Go regular expression.
+pub struct Captures<'h> {
+    haystack: &'h str,
+    slots: CaptureSlots,
+    shared: Arc<SharedRegex>,
+}
+
+impl<'h> Captures<'h> {
+    /// Returns the capture at index `i` if that group participated. Index zero is the entire match.
+    pub fn get(&self, i: usize) -> Option<Match<'h>> {
+        self.view().get(i)
+    }
+
+    /// Returns the entire match.
+    pub fn get_match(&self) -> Match<'h> {
+        self.get(0).expect("group zero contains the entire match")
+    }
+
+    /// Returns the first participating capture group with the given nonempty name.
+    pub fn name(&self, name: &str) -> Option<Match<'h>> {
+        self.view().name(name)
+    }
+
+    /// Returns the number of declared groups, including the entire match at index zero.
+    pub fn len(&self) -> usize {
+        self.shared.names().len()
+    }
+
+    /// Returns `true` if there are no groups. The entire match is always present.
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    fn view(&self) -> CaptureView<'_, 'h> {
+        let slots = match &self.slots {
+            CaptureSlots::Inline(slots) => &slots[..self.shared.prog.slots],
+            CaptureSlots::Heap(slots) => slots,
+        };
+        CaptureView {
+            haystack: self.haystack,
+            slots,
+            names: self.shared.names(),
+        }
+    }
+
+    /// Returns an iterator over all capture group matches, starting with group 0 (the full match).
+    pub fn iter(&self) -> impl Iterator<Item = Option<Match<'h>>> + '_ {
+        (0..self.len()).map(|i| self.get(i))
+    }
+}
+
+struct CaptureView<'a, 'h> {
+    haystack: &'h str,
+    slots: &'a [usize],
+    names: &'a [String],
+}
+
+impl<'h> CaptureView<'_, 'h> {
+    fn get(&self, i: usize) -> Option<Match<'h>> {
+        let offset = i.checked_mul(2)?;
+        let &[start, end] = self.slots.get(offset..=offset + 1)? else {
+            return None;
+        };
+        (start != UNMATCHED).then_some(Match {
+            haystack: self.haystack,
+            start,
+            end,
+        })
+    }
+
+    fn name(&self, name: &str) -> Option<Match<'h>> {
+        if name.is_empty() {
+            return None;
+        }
+        self.names
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, candidate)| candidate.as_str() == name)
+            .find_map(|(i, _)| self.get(i))
+    }
+}
+
+// Box only the large result so typical capture searches do not allocate.
+#[allow(clippy::large_enum_variant)]
+enum CaptureSlots {
+    Inline([usize; INLINE_SLOT_COUNT]),
+    Heap(Box<[usize]>),
+}
+
+impl CaptureSlots {
+    fn new(len: usize) -> Self {
+        if len <= INLINE_SLOT_COUNT {
+            Self::Inline([UNMATCHED; INLINE_SLOT_COUNT])
+        } else {
+            Self::Heap(vec![UNMATCHED; len].into_boxed_slice())
+        }
+    }
+
+    fn as_mut_slice(&mut self, len: usize) -> &mut [usize] {
+        match self {
+            Self::Inline(slots) => &mut slots[..len],
+            Self::Heap(slots) => slots,
+        }
+    }
+}
+
+/// An iterator over non-overlapping matches in a string.
+pub struct Matches<'r, 'h> {
+    haystack: &'h str,
+    inner: FindAll<'r, 'h>,
+}
+
+impl<'h> Iterator for Matches<'_, 'h> {
+    type Item = Match<'h>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (start, end) = self.inner.next_match()?;
+        Some(Match {
+            haystack: self.haystack,
+            start,
+            end,
+        })
+    }
+}
+
+impl FusedIterator for Matches<'_, '_> {}
+
+/// An iterator over the capture groups of non-overlapping matches in a string.
+pub struct CaptureMatches<'r, 'h> {
+    regex: &'r Regex,
+    haystack: &'h str,
+    inner: FindAll<'r, 'h>,
+    done: bool,
+}
+
+impl<'h> Iterator for CaptureMatches<'_, 'h> {
+    type Item = Captures<'h>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let len = self.regex.inner.prog.slots;
+        let mut slots = CaptureSlots::new(len);
+        if !self.inner.next_captures(slots.as_mut_slice(len)) {
+            self.done = true;
+            return None;
+        }
+        Some(Captures {
+            haystack: self.haystack,
+            slots,
+            shared: Arc::clone(&self.regex.inner),
+        })
+    }
+}
+
+impl FusedIterator for CaptureMatches<'_, '_> {}
 
 /// Configurable builder for a [`Regex`].
 #[derive(Clone, Copy, Debug)]
@@ -230,22 +568,18 @@ impl<'a> RegexBuilder<'a> {
     ///
     /// Returns an [`Error`] if the pattern is invalid Go syntax or exceeds a resource limit.
     pub fn build(&self) -> Result<Regex, Error> {
-        let normalized = normalize_pattern(self.pattern, self.limits)?;
-        let parser_nest_limit = parser_nest_limit(self.limits.nesting);
-        let inner = regex::RegexBuilder::new(&normalized.pattern)
-            .nest_limit(parser_nest_limit)
-            .size_limit(self.limits.compiled_bytes)
-            .build()
-            .map_err(|err| match err {
-                regex::Error::CompiledTooBig(_) => {
-                    error(ErrorKind::ResourceLimit, err.to_string(), 0, self.pattern.len())
-                }
-                _ => error(ErrorKind::UnsupportedFeature, err.to_string(), 0, self.pattern.len()),
-            })?;
-
+        let (prog, subexp_names) = if let Some(literal) = syntax::simple_literal(self.pattern, self.limits) {
+            (
+                compile::literal(literal?, self.pattern.len(), self.limits)?,
+                Box::default(),
+            )
+        } else {
+            let mut parsed = syntax::parse_perl(self.pattern, self.limits)?;
+            syntax::simplify(&mut parsed.regexp);
+            compile::compile(parsed, self.limits)?
+        };
         Ok(Regex {
-            inner,
-            subexp_names: normalized.subexp_names,
+            inner: Arc::new(SharedRegex { prog, subexp_names }),
         })
     }
 }
@@ -267,118 +601,46 @@ pub fn validate_multiline_pattern(pattern: &str) -> Result<(), Error> {
     Ok(())
 }
 
-struct Normalized {
-    pattern: String,
-    subexp_names: Box<[String]>,
-}
-
-fn parser_nest_limit(nesting: u32) -> u32 {
-    nesting.saturating_mul(2).saturating_add(16)
-}
-
-fn normalize_pattern(pattern: &str, limits: Limits) -> Result<Normalized, Error> {
-    let prepared = lexer::prepare(pattern, limits)?;
-
-    let mut parser = ParserBuilder::new();
-    parser.octal(false).nest_limit(parser_nest_limit(limits.nesting));
-
-    let mut parsed_ast = parser.build().parse(&prepared.pattern).map_err(|err| {
-        let span = err.span();
-        let mapped = lexer::map_prepared_span(pattern, limits, span.start.offset..span.end.offset);
-        let kind = match err.kind() {
-            regex_syntax::ast::ErrorKind::NestLimitExceeded(_) => ErrorKind::ResourceLimit,
-            _ => ErrorKind::InvalidSyntax,
-        };
-        error(kind, err.kind().to_string(), mapped.start, mapped.end)
-    })?;
-
-    if let Err(err) = ast::validate(&parsed_ast, limits) {
-        return Err(match err {
-            ast::ValidationError::AstNodes => error(
-                ErrorKind::ResourceLimit,
-                "AST node count exceeds limit",
-                0,
-                pattern.len(),
-            ),
-            ast::ValidationError::Nesting => error(
-                ErrorKind::ResourceLimit,
-                "expression nesting depth exceeds limit",
-                0,
-                pattern.len(),
-            ),
-            ast::ValidationError::Repeat(span) => {
-                let mapped = lexer::map_prepared_span(pattern, limits, span);
-                error(
-                    ErrorKind::InvalidSyntax,
-                    "repeat count or nested repeat product exceeds 1000",
-                    mapped.start,
-                    mapped.end,
-                )
-            }
-        });
-    }
-
-    ast::normalize(&mut parsed_ast);
-
-    let normalized = parsed_ast.to_string();
-    if normalized.len() > limits.emitted_bytes {
-        return Err(error(
-            ErrorKind::ResourceLimit,
-            "normalized pattern exceeds byte limit",
-            0,
-            pattern.len(),
-        ));
-    }
-
-    Ok(Normalized {
-        pattern: normalized,
-        subexp_names: prepared.subexp_names,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn minimal_readable_escaping_keeps_ordinary_characters() {
-        let normalized = normalize_pattern(r"\<ERROR\> foo/bar=123 é", Limits::default()).unwrap();
-        assert_eq!(normalized.pattern, "<ERROR> foo/bar=123 é");
-
-        let quoted = normalize_pattern(r"\Q[\w]{...}\E", Limits::default()).unwrap();
-        assert_eq!(quoted.pattern, r"\[\\w\]\{\.\.\.\}");
-
-        let octal = normalize_pattern(r"\033\[3[0-9]m", Limits::default()).unwrap();
-        assert_eq!(octal.pattern, r"\x1B\[3[0-9]m");
+    fn captures_outlive_the_regex() {
+        let captures = Regex::new("(?<letter>é)").unwrap().captures("!é!").unwrap();
+        assert_eq!(Range::from(captures.get_match()), 1..3);
+        assert_eq!(<&str>::from(captures.name("letter").unwrap()), "é");
     }
 
     #[test]
-    fn direct_ast_rewrite_matches_expected_ascii_forms() {
-        assert_eq!(normalize_pattern(r"\d", Limits::default()).unwrap().pattern, "[0-9]");
-        assert_eq!(normalize_pattern(r"\D", Limits::default()).unwrap().pattern, "[^0-9]");
-        assert_eq!(
-            normalize_pattern(r"\w", Limits::default()).unwrap().pattern,
-            "[A-Za-z0-9_]"
-        );
-        assert_eq!(
-            normalize_pattern(r"\W", Limits::default()).unwrap().pattern,
-            "[^A-Za-z0-9_]"
-        );
-        assert_eq!(
-            normalize_pattern(r"\s", Limits::default()).unwrap().pattern,
-            r"[\t\n\f\r ]"
-        );
-        assert_eq!(
-            normalize_pattern(r"\S", Limits::default()).unwrap().pattern,
-            r"[^\t\n\f\r ]"
-        );
-        assert_eq!(
-            normalize_pattern(r"\b", Limits::default()).unwrap().pattern,
-            r"(?-u:\b)"
-        );
-        assert_eq!(
-            normalize_pattern(r"\B", Limits::default()).unwrap().pattern,
-            r"(?-u:\B)"
-        );
+    fn literal_fast_path_preserves_resource_boundaries() {
+        let pattern = r"İ\$";
+        let limits = Limits {
+            compiled_bytes: 67,
+            ..Limits::default()
+        };
+        let re = RegexBuilder::new(pattern).limits(limits).build().unwrap();
+        assert_eq!(re.find("İİ&İ$!").map(|matched| matched.range()), Some(5..8));
+        assert_eq!(re.subexp_names(), &[""]);
+
+        let err = RegexBuilder::new(pattern)
+            .limits(Limits {
+                compiled_bytes: 66,
+                ..limits
+            })
+            .build()
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ResourceLimit);
+        assert_eq!(err.span(), Some(0..4));
+
+        let err = RegexBuilder::new(pattern)
+            .limits(Limits {
+                emitted_bytes: 3,
+                ..limits
+            })
+            .build()
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ResourceLimit);
+        assert_eq!(err.span(), Some(2..4));
     }
 }
