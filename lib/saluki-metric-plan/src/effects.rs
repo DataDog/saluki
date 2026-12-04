@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::ir::{Op, RouteFilterKind, DEFAULT_OUT_PORT, SPLIT_AGGREGATE_PORT, SPLIT_PASSTHROUGH_PORT};
+use crate::ir::{Op, RouteFilterKind, DEFAULT_OUT_PORT, SPLIT_TIMESTAMPED_PORT, SPLIT_UNTIMESTAMPED_PORT};
 
 /// Allowed incoming edge count for an operator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,10 +38,8 @@ impl EffectFlags {
     pub const TIMESTAMPS: Self = Self(1 << 3);
     /// Metric metadata (such as unit).
     pub const METADATA: Self = Self(1 << 4);
-    /// Runtime host-tags binding.
-    pub const HOST_TAGS_BINDING: Self = Self(1 << 5);
-    /// Runtime mirroring signal binding.
-    pub const MIRRORING_SIGNAL: Self = Self(1 << 6);
+    /// Runtime binding (host facts or dynamic operational signals).
+    pub const RUNTIME_BINDING: Self = Self(1 << 5);
 
     /// Combines two flag sets.
     pub const fn union(self, other: Self) -> Self {
@@ -81,11 +79,8 @@ impl fmt::Display for EffectFlags {
         if self.contains(Self::METADATA) {
             parts.push("metadata");
         }
-        if self.contains(Self::HOST_TAGS_BINDING) {
-            parts.push("binding:host_tags");
-        }
-        if self.contains(Self::MIRRORING_SIGNAL) {
-            parts.push("binding:mirroring");
+        if self.contains(Self::RUNTIME_BINDING) {
+            parts.push("binding");
         }
         f.write_str(&parts.join(","))
     }
@@ -120,7 +115,7 @@ pub struct OperatorSpec {
 }
 
 static OUT_ONLY: &[&str] = &[DEFAULT_OUT_PORT];
-static SPLIT_PORTS: &[&str] = &[SPLIT_AGGREGATE_PORT, SPLIT_PASSTHROUGH_PORT];
+static SPLIT_PORTS: &[&str] = &[SPLIT_UNTIMESTAMPED_PORT, SPLIT_TIMESTAMPED_PORT];
 static NO_PORTS: &[&str] = &[];
 
 /// Returns the static [`OperatorSpec`] for `op`.
@@ -193,8 +188,8 @@ pub fn operator_spec(op: &Op) -> OperatorSpec {
             may_drop: true,
             stateful: true,
         },
-        Op::PostAggregateFilter { .. } => OperatorSpec {
-            name: "post_aggregate_filter",
+        Op::HistogramSuffixFilter { .. } => OperatorSpec {
+            name: "histogram_suffix_filter",
             input_arity: PortArity::One,
             output_ports: OUT_ONLY,
             allows_fanout: false,
@@ -208,7 +203,7 @@ pub fn operator_spec(op: &Op) -> OperatorSpec {
             input_arity: PortArity::One,
             output_ports: OUT_ONLY,
             allows_fanout: false,
-            reads: EffectFlags::HOST_TAGS_BINDING,
+            reads: EffectFlags::RUNTIME_BINDING,
             writes: EffectFlags::TAGS,
             may_drop: false,
             stateful: false,
@@ -218,7 +213,7 @@ pub fn operator_spec(op: &Op) -> OperatorSpec {
                 RouteFilterKind::Mirroring {
                     signal_binding: Some(_),
                     ..
-                } => EffectFlags::NAME.union(EffectFlags::MIRRORING_SIGNAL),
+                } => EffectFlags::NAME.union(EffectFlags::RUNTIME_BINDING),
                 RouteFilterKind::SeriesAllowlist { .. } => EffectFlags::NAME.union(EffectFlags::VALUES),
                 _ => EffectFlags::NAME,
             };

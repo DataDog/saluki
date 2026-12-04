@@ -1,4 +1,9 @@
 //! Whole-program metric pipeline intermediate representation (IR).
+//!
+//! The IR defines a generic, composable data-flow DAG over the pure kernels in `saluki-transform-kernels`. It has no
+//! built-in knowledge of any specific ingress protocol (such as DogStatsD or OTLP) or deployment topology; concrete
+//! pipelines are expressed as programs built from these operators. Fan-out (`Tee`) and fan-in (`Merge`) are explicit
+//! nodes so cloning and merging are visible in the graph.
 
 use std::{fmt, num::NonZeroU64};
 
@@ -49,10 +54,10 @@ impl fmt::Display for NodeId {
 pub const DEFAULT_OUT_PORT: &str = "out";
 
 /// Output port carrying non-timestamped metrics out of [`Op::TimestampSplit`].
-pub const SPLIT_AGGREGATE_PORT: &str = "aggregate";
+pub const SPLIT_UNTIMESTAMPED_PORT: &str = "untimestamped";
 
 /// Output port carrying timestamped metrics out of [`Op::TimestampSplit`].
-pub const SPLIT_PASSTHROUGH_PORT: &str = "passthrough";
+pub const SPLIT_TIMESTAMPED_PORT: &str = "timestamped";
 
 /// A directed connection from an operator output port to a downstream node input.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -119,19 +124,19 @@ pub enum RouteFilterKind {
 /// (`RouteFilterKind::Mirroring::signal_binding`) are resolved from runtime bindings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Op {
-    /// Named input stream entering the metric plan (for example, `"dogstatsd"` or `"otlp"`).
+    /// Named input stream entering the metric plan (for example, `"ingress"` or `"metrics"`).
     Source {
         /// Logical stream name.
         stream: String,
     },
 
-    /// DogStatsD metric-name mapper rewriting matching metric names and extracting tags.
+    /// Metric-name mapper rewriting matching metric names and extracting tags.
     Map {
         /// Mapping profiles evaluated in order.
         profiles: Vec<DogStatsDMapperProfile>,
     },
 
-    /// Applies a namespace prefix (respecting `metric_prefix_blocklist`) and listener-side metric filterlist.
+    /// Applies a namespace prefix (respecting `metric_prefix_blocklist`) and metric-name blocklist filter.
     PrefixFilter {
         /// Prefix prepended to matching metrics. Empty disables prefixing.
         metric_prefix: String,
@@ -141,13 +146,13 @@ pub enum Op {
         filter: MetricNameFilter,
     },
 
-    /// Splits metrics by per-sample timestamp presence.
+    /// Partitions metrics by per-sample timestamp presence.
     ///
-    /// Non-timestamped values leave on `"aggregate"`. Supported timestamped values (gauges, counters converted to
-    /// 10-second rates, rates) leave on `"passthrough"`. Unsupported timestamped types are dropped.
+    /// Non-timestamped values leave on `"untimestamped"`. Supported timestamped values (gauges, counters converted to
+    /// 10-second rates, rates) leave on `"timestamped"`. Unsupported timestamped types are dropped.
     TimestampSplit,
 
-    /// Filters or rewrites tags on counter and sketch-backed metrics before aggregation.
+    /// Filters or rewrites tags on counter and sketch-backed metrics.
     TagFilter {
         /// Whole-tag include/exclude rules.
         entries: Vec<MetricTagFilterEntry>,
@@ -171,8 +176,8 @@ pub enum Op {
         histogram: HistogramConfiguration,
     },
 
-    /// Drops post-aggregation scalar metrics whose generated histogram names match the filterlist.
-    PostAggregateFilter {
+    /// Exact-name metric filter scoped to configured histogram aggregate and percentile suffixes.
+    HistogramSuffixFilter {
         /// Blocklist filter policy.
         filter: MetricNameFilter,
         /// Configured histogram aggregate names (such as `"avg"`, `"max"`).
@@ -201,7 +206,7 @@ pub enum Op {
 
     /// Terminal sink delivering metrics to a named downstream output (encoder or destination).
     Emit {
-        /// Logical output target name (for example, `"primary"`, `"routing_0"`, `"mrf"`).
+        /// Logical output target name (for example, `"primary"`, `"secondary"`, `"mirror"`).
         target: String,
     },
 

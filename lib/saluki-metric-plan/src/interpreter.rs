@@ -22,7 +22,7 @@ use saluki_transform_kernels::{
 };
 
 use crate::{
-    ir::{NodeId, Op, RouteFilterKind, DEFAULT_OUT_PORT, SPLIT_AGGREGATE_PORT, SPLIT_PASSTHROUGH_PORT},
+    ir::{NodeId, Op, RouteFilterKind, DEFAULT_OUT_PORT, SPLIT_TIMESTAMPED_PORT, SPLIT_UNTIMESTAMPED_PORT},
     validate::ValidatedPlan,
 };
 
@@ -64,7 +64,7 @@ enum RuntimeNode {
         flush_open_windows: bool,
         rebucket_timestamped: bool,
     },
-    PostAggregateFilter(PostAggregateFilterKernel),
+    HistogramSuffixFilter(PostAggregateFilterKernel),
     EnrichHostTags {
         binding: String,
     },
@@ -135,11 +135,11 @@ impl ReferenceInterpreter {
                         rebucket_timestamped: validated.has_upstream_aggregate(&node.id),
                     }
                 }
-                Op::PostAggregateFilter {
+                Op::HistogramSuffixFilter {
                     filter,
                     histogram_aggregates,
                     histogram_percentiles,
-                } => RuntimeNode::PostAggregateFilter(PostAggregateFilterKernel::new(
+                } => RuntimeNode::HistogramSuffixFilter(PostAggregateFilterKernel::new(
                     filter,
                     histogram_aggregates,
                     histogram_percentiles,
@@ -320,22 +320,22 @@ impl ReferenceInterpreter {
                 self.route_out(node_id, DEFAULT_OUT_PORT, out, inboxes);
             }
             RuntimeNode::TimestampSplit => {
-                let mut agg = Vec::new();
-                let mut passthrough = Vec::new();
+                let mut untimestamped = Vec::new();
+                let mut timestamped = Vec::new();
                 for metric in incoming {
                     let outcome = split_for_no_aggregation(metric);
                     if let Some(m) = outcome.aggregate {
-                        agg.push(m);
+                        untimestamped.push(m);
                     }
                     if let Some(m) = outcome.passthrough {
-                        passthrough.push(m);
+                        timestamped.push(m);
                     }
                 }
-                if !agg.is_empty() {
-                    self.route_out(node_id, SPLIT_AGGREGATE_PORT, agg, inboxes);
+                if !untimestamped.is_empty() {
+                    self.route_out(node_id, SPLIT_UNTIMESTAMPED_PORT, untimestamped, inboxes);
                 }
-                if !passthrough.is_empty() {
-                    self.route_out(node_id, SPLIT_PASSTHROUGH_PORT, passthrough, inboxes);
+                if !timestamped.is_empty() {
+                    self.route_out(node_id, SPLIT_TIMESTAMPED_PORT, timestamped, inboxes);
                 }
             }
             RuntimeNode::TagFilter(kernel) => {
@@ -360,7 +360,7 @@ impl ReferenceInterpreter {
                     *self.dropped_by_context_limit.entry(node_id.clone()).or_insert(0) += dropped;
                 }
             }
-            RuntimeNode::PostAggregateFilter(kernel) => {
+            RuntimeNode::HistogramSuffixFilter(kernel) => {
                 let mut out = incoming;
                 out.retain(|metric| kernel.should_keep(metric));
                 self.route_out(node_id, DEFAULT_OUT_PORT, out, inboxes);
@@ -593,10 +593,10 @@ mod tests {
             )
             .edge("dsd_in", "prefix")
             .edge("prefix", "split")
-            .edge_port("split", SPLIT_AGGREGATE_PORT, "tag_filter")
+            .edge_port("split", SPLIT_UNTIMESTAMPED_PORT, "tag_filter")
             .edge("tag_filter", "agg")
             .edge("agg", "rejoin")
-            .edge_port("split", SPLIT_PASSTHROUGH_PORT, "rejoin")
+            .edge_port("split", SPLIT_TIMESTAMPED_PORT, "rejoin")
             .edge("rejoin", "host_tags")
             .edge("host_tags", "fanout")
             .edge("fanout", "primary")

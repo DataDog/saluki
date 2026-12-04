@@ -436,7 +436,7 @@ mod tests {
             .node(
                 "src",
                 Op::Source {
-                    stream: "dogstatsd".to_string(),
+                    stream: "ingress".to_string(),
                 },
             )
             .node(
@@ -524,11 +524,11 @@ mod tests {
 
     #[test]
     fn rejects_unconnected_output_port() {
-        let missing_passthrough = MetricPlan::builder()
+        let missing_timestamped = MetricPlan::builder()
             .node(
                 "src",
                 Op::Source {
-                    stream: "dsd".to_string(),
+                    stream: "ingress".to_string(),
                 },
             )
             .node("split", Op::TimestampSplit)
@@ -539,16 +539,16 @@ mod tests {
                 },
             )
             .edge("src", "split")
-            .edge_port("split", crate::ir::SPLIT_AGGREGATE_PORT, "out")
+            .edge_port("split", crate::ir::SPLIT_UNTIMESTAMPED_PORT, "out")
             .build();
 
-        let errs = validate_plan(&missing_passthrough).expect_err("unconnected passthrough port must fail");
+        let errs = validate_plan(&missing_timestamped).expect_err("unconnected timestamped port must fail");
         assert!(errs.iter().any(|e| matches!(
             e,
             ValidationError::UnconnectedOutputPort {
                 port,
                 ..
-            } if *port == crate::ir::SPLIT_PASSTHROUGH_PORT
+            } if *port == crate::ir::SPLIT_TIMESTAMPED_PORT
         )));
     }
 }

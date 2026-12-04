@@ -172,7 +172,7 @@ pub fn analyze_telemetry_contracts(
                     }
                 }
             }
-            Op::PostAggregateFilter {
+            Op::HistogramSuffixFilter {
                 filter,
                 histogram_aggregates,
                 histogram_percentiles,
@@ -252,7 +252,7 @@ mod tests {
             .node(
                 "src",
                 Op::Source {
-                    stream: "dogstatsd".to_string(),
+                    stream: "ingress".to_string(),
                 },
             )
             .node(
@@ -295,17 +295,17 @@ mod tests {
     }
 
     #[test]
-    fn post_aggregate_filter_uses_kernel_histogram_suffix_restrictions() {
+    fn histogram_suffix_filter_uses_kernel_histogram_suffix_restrictions() {
         let plan = MetricPlan::builder()
             .node(
                 "src",
                 Op::Source {
-                    stream: "dogstatsd".to_string(),
+                    stream: "ingress".to_string(),
                 },
             )
             .node(
-                "post",
-                Op::PostAggregateFilter {
+                "hist_filter",
+                Op::HistogramSuffixFilter {
                     filter: MetricNameFilter {
                         values: vec!["aggregator.processed".to_string(), "aggregator.latency.avg".to_string()],
                         match_prefix: false,
@@ -321,8 +321,8 @@ mod tests {
                     target: "primary".to_string(),
                 },
             )
-            .edge("src", "post")
-            .edge("post", "out")
+            .edge("src", "hist_filter")
+            .edge("hist_filter", "out")
             .build();
 
         let validated = validate_plan(&plan).expect("plan should be valid");
