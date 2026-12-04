@@ -11,7 +11,6 @@ use saluki_common::strings::StringBuilder;
 use saluki_core::data_model::event::trace::{AttributeValue, ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo};
 use saluki_core::data_model::event::Event;
 use saluki_core::data_model::origin::OriginTagCardinality;
-use smallvec::SmallVec;
 use stringtheory::interning::GenericMapInterner;
 use stringtheory::MetaString;
 
@@ -218,8 +217,9 @@ struct TraceEntry {
     trace_id_high: u64,
     spans: Vec<DdSpan>,
     priority: Option<i32>,
-    /// The hex form of a trace ID, and the high half of the ID it came from.
-    trace_id_hex: Option<(u64, MetaString)>,
+    /// The hex form of the trace ID, for the spans with a zero high half (first) and for the spans with a non-zero one
+    /// (second). A trace has at most one non-zero high half, so these two cover all of its spans.
+    trace_id_hex: [Option<MetaString>; 2],
     /// Set when any span in the trace has a span ID of zero. Mirrors `normalizeV1`
     /// (`pkg/trace/agent/normalizer.go`), which drops such a span along with the chunk containing it.
     dropped: bool,
@@ -233,15 +233,14 @@ impl TraceEntry {
     /// Spans of the same ID share one string. A span of the trace with another high half gets the hex form of its own
     /// ID, so that each span names its own trace ID.
     fn trace_id_hex(&mut self, trace_id: &[u8], trace_id_high: u64) -> Option<MetaString> {
-        match &self.trace_id_hex {
-            Some((cached_high, hex)) if *cached_high == trace_id_high => Some(hex.clone()),
-            Some(_) => trace_id_hex_meta(trace_id),
-            None => {
-                let hex = trace_id_hex_meta(trace_id)?;
-                self.trace_id_hex = Some((trace_id_high, hex.clone()));
-                Some(hex)
-            }
+        let cached = &mut self.trace_id_hex[usize::from(trace_id_high != 0)];
+        if let Some(hex) = cached {
+            return Some(hex.clone());
         }
+
+        let hex = trace_id_hex_meta(trace_id)?;
+        *cached = Some(hex.clone());
+        Some(hex)
     }
 
     fn new(trace_id_high: u64, trace_id_low: u64) -> Self {
@@ -250,7 +249,7 @@ impl TraceEntry {
             trace_id_high,
             spans: Vec::new(),
             priority: None,
-            trace_id_hex: None,
+            trace_id_hex: [None, None],
             dropped: false,
             rejected: false,
         }
@@ -268,49 +267,59 @@ impl TraceEntry {
 #[derive(Default)]
 struct TraceGroups {
     traces: Vec<TraceEntry>,
-    /// Indexes into `traces` of the traces that share a low half, in order of first appearance. A trace with a zero high
-    /// half is only ever alone in its list: any later span with the same low half joins it and, when it carries a high
-    /// half, gives it one.
-    traces_by_low_half: FastHashMap<u64, SmallVec<[usize; 1]>>,
+    /// The first trace of each low half, by order of first appearance. A span with a zero high half joins it. Its high
+    /// half is zero until a span that carries one joins it.
+    first_trace_by_low_half: FastHashMap<u64, usize>,
+    /// The traces that have a non-zero high half, by their full trace ID. A span with a non-zero high half finds its
+    /// trace here, so many traces that share a low half cost no more than one trace does.
+    traces_by_full_id: FastHashMap<(u64, u64), usize>,
 }
 
 impl TraceGroups {
     fn with_capacity(capacity: usize) -> Self {
-        let mut traces_by_low_half = FastHashMap::default();
-        traces_by_low_half.reserve(capacity);
+        let mut first_trace_by_low_half = FastHashMap::default();
+        first_trace_by_low_half.reserve(capacity);
         Self {
             traces: Vec::with_capacity(capacity),
-            traces_by_low_half,
+            first_trace_by_low_half,
+            traces_by_full_id: FastHashMap::default(),
         }
     }
 
     /// Returns the trace that a span with the given halves of its trace ID belongs to, creating it if needed.
     fn trace_for(&mut self, trace_id_high: u64, trace_id_low: u64) -> &mut TraceEntry {
-        let candidates = self.traces_by_low_half.entry(trace_id_low).or_default();
-        let existing = candidates
-            .iter()
-            .copied()
-            .find(|&index| high_halves_are_compatible(self.traces[index].trace_id_high, trace_id_high));
+        let index = if trace_id_high == 0 {
+            // A zero high half is absent, so the span joins the first trace of its low half.
+            match self.first_trace_by_low_half.get(&trace_id_low) {
+                Some(&index) => index,
+                None => self.push_trace(0, trace_id_low),
+            }
+        } else if let Some(&index) = self.traces_by_full_id.get(&(trace_id_high, trace_id_low)) {
+            index
+        } else {
+            let index = match self.first_trace_by_low_half.get(&trace_id_low) {
+                // The first trace of this low half has no high half yet, so this span gives it one.
+                Some(&index) if self.traces[index].trace_id_high == 0 => {
+                    self.traces[index].trace_id_high = trace_id_high;
+                    index
+                }
+                // Any other trace of this low half has a different non-zero high half, so this span starts a new one.
+                _ => self.push_trace(trace_id_high, trace_id_low),
+            };
+            self.traces_by_full_id.insert((trace_id_high, trace_id_low), index);
+            index
+        };
 
-        let index = existing.unwrap_or_else(|| {
-            self.traces.push(TraceEntry::new(trace_id_high, trace_id_low));
-            candidates.push(self.traces.len() - 1);
-            self.traces.len() - 1
-        });
-
-        let trace = &mut self.traces[index];
-        if trace.trace_id_high == 0 {
-            trace.trace_id_high = trace_id_high;
-        }
-        trace
+        &mut self.traces[index]
     }
-}
 
-/// Whether two spans with the same low half of their trace ID can belong to the same trace.
-///
-/// A zero high half is absent, so it is compatible with any high half. Two non-zero high halves must be equal.
-fn high_halves_are_compatible(left: u64, right: u64) -> bool {
-    left == 0 || right == 0 || left == right
+    /// Adds a trace and returns its index.
+    fn push_trace(&mut self, trace_id_high: u64, trace_id_low: u64) -> usize {
+        let index = self.traces.len();
+        self.traces.push(TraceEntry::new(trace_id_high, trace_id_low));
+        self.first_trace_by_low_half.entry(trace_id_low).or_insert(index);
+        index
+    }
 }
 
 /// Settings of OTLP trace translation.
@@ -2075,6 +2084,66 @@ mod tests {
             (0, 0x0BBB_BBBB_BBBB_BBBB)
         );
         assert_eq!(span_id_bytes(&traces[2]), vec![3]);
+    }
+
+    // A request can carry many spans whose trace IDs share a low half and differ in a non-zero high half. Each span must
+    // find its trace directly, not by scanning the traces before it, or one request could make grouping quadratic.
+    #[test]
+    fn trace_groups_find_each_of_many_high_halves_of_one_low_half_directly() {
+        let count = 20_000u64;
+        let mut groups = TraceGroups::with_capacity(0);
+
+        for high in 1..=count {
+            assert_eq!(groups.trace_for(high, LOW_HALF).trace_id_high, high);
+        }
+        for high in (1..=count).rev() {
+            assert_eq!(groups.trace_for(high, LOW_HALF).trace_id_high, high);
+        }
+
+        assert_eq!(groups.traces.len(), count as usize);
+    }
+
+    #[test]
+    fn trace_groups_apply_the_zero_high_half_rule() {
+        let mut groups = TraceGroups::with_capacity(0);
+
+        // A zero high half creates a trace, and a later non-zero one joins it and gives it its high half.
+        assert_eq!(groups.trace_for(0, LOW_HALF).trace_id_high, 0);
+        assert_eq!(groups.trace_for(5, LOW_HALF).trace_id_high, 5);
+        assert_eq!(groups.traces.len(), 1);
+
+        // A different non-zero high half is another trace, and each is found again by its own high half.
+        assert_eq!(groups.trace_for(6, LOW_HALF).trace_id_high, 6);
+        assert_eq!(groups.traces.len(), 2);
+        assert_eq!(groups.trace_for(5, LOW_HALF).trace_id_high, 5);
+        assert_eq!(groups.trace_for(6, LOW_HALF).trace_id_high, 6);
+        assert_eq!(groups.traces.len(), 2);
+
+        // A zero high half joins the first trace of its low half by order of appearance.
+        assert_eq!(groups.trace_for(0, LOW_HALF).trace_id_high, 5);
+        assert_eq!(groups.traces.len(), 2);
+
+        // Another low half is independent.
+        assert_eq!(groups.trace_for(0, LOW_HALF + 1).trace_id_high, 0);
+        assert_eq!(groups.traces.len(), 3);
+    }
+
+    // The hex form of a trace ID is shared by the spans that have the same ID, also in a trace whose spans do not all
+    // carry the same high half.
+    #[test]
+    fn trace_entries_share_one_hex_string_for_each_high_half_of_a_mixed_trace() {
+        let mut entry = TraceEntry::new(0, LOW_HALF);
+        let without_high = trace_id16(0, LOW_HALF);
+        let with_high = trace_id16(5, LOW_HALF);
+
+        let first_without_high = entry.trace_id_hex(&without_high, 0).unwrap();
+        let first_with_high = entry.trace_id_hex(&with_high, 5).unwrap();
+        let second_with_high = entry.trace_id_hex(&with_high, 5).unwrap();
+        let second_without_high = entry.trace_id_hex(&without_high, 0).unwrap();
+
+        assert_ne!(first_without_high, first_with_high, "each span names its own trace ID");
+        assert_eq!(first_with_high.as_ptr(), second_with_high.as_ptr());
+        assert_eq!(first_without_high.as_ptr(), second_without_high.as_ptr());
     }
 
     #[test]
