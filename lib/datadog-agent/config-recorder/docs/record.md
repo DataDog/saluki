@@ -26,7 +26,9 @@ Agent citations are at `281d921619d`. Value encodings for getter results are in 
 - Every line has a `type` member: `header`, `case` or `key`.
 - Order: the header line must be first. All other lines must be sorted by the tuple
   (`case`, rank, `key`), where rank is 0 for a case line and 1 for a key line, and strings
-  compare in byte order. So each case line directly precedes its key lines.
+  compare in byte order. So each case line directly precedes its key lines. A key line has no
+  `case` member: it belongs to the case line before it, and its `case` in the tuple is that
+  case line's `case`. A key line before the first case line is invalid.
 - A field this contract marks optional must be omitted when it has no value, never written as
   `null`, unless the field's text says `null` is meaningful.
 - Readers must reject a corpus whose header `format` they do not know, and must reject unknown
@@ -39,10 +41,10 @@ Agent citations are at `281d921619d`. Value encodings for getter results are in 
 | Member             | JSON type        | Meaning                                                              |
 |--------------------|------------------|----------------------------------------------------------------------|
 | `type`             | `"header"`       |                                                                      |
-| `format`           | integer          | Contract version; this document is `1`.                              |
+| `format`           | integer          | Contract version; this document is `2`.                              |
 | `agent_commit`     | string           | Full 40-hex datadog-agent commit the harness built against.          |
 | `goos`, `goarch`   | string           | `runtime.GOOS`, `runtime.GOARCH` of the harness processes.           |
-| `go_version`       | string           | `runtime.Version()`, for example `go1.26.10`.                               |
+| `go_version`       | string           | `runtime.Version()`, for example `go1.26.11`.                               |
 | `container_image`  | string           | Digest-pinned reference of the image the harness processes ran in (the Go image; codegen runs in a separate pinned image). |
 | `containerized`    | boolean          | `env.IsContainerized()` in the baseline process (§3.2).              |
 | `features`         | array of string  | Sorted detected features in the baseline process (§6).               |
@@ -158,7 +160,7 @@ event, which must be a snapshot.
 ### 4.2 Updates
 
 `base` is the first snapshot's `sequence_id`. For each update *i* the harness must read
-`before = cfg.GetSequenceID()` (`pkg/config/model/types.go:165`), apply it (case.md §5), and read
+`before = cfg.GetSequenceID()` (`pkg/config/model/types.go:187`), apply it (case.md §5), and read
 `after = cfg.GetSequenceID()`.
 
 - If `after == before`, the harness must not wait and moves to update *i+1*.
@@ -175,7 +177,7 @@ Events are attributed by sequence range, not by arrival time:
   `DirectBulkSet` and `UnsetForSource` move the sequence ID (`nodetreemodel/config.go:302,392,502`).
 - An event whose `seq` is in no update's range, or an update event whose `key` is on no key
   line, is a harness failure (exit non-zero, no records).
-- A re-sync `ConfigSnapshot` after the first snapshot is a harness failure in format 1. It needs a
+- A re-sync `ConfigSnapshot` after the first snapshot is a harness failure. It needs a
   sequence gap: an update that fails to encode (no case.md §7 value does) or a full subscriber
   channel (one update at a time never fills it) (`configstream.go:145-175`). Re-syncs belong to
   the protocol tier.
@@ -192,12 +194,12 @@ Each element of the case line's `updates`, one per case update in order (element
 
 ## 5. Key line
 
-One per entry of the case's `keys`, unless startup failed.
+One per entry of the case's `keys`, unless startup failed. The line belongs to the case line
+before it (§1) and does not name the case.
 
 | Member     | JSON type                  | Meaning                                                   |
 |------------|----------------------------|-----------------------------------------------------------|
 | `type`     | `"key"`                    |                                                           |
-| `case`     | string                     | Case name.                                                |
 | `key`      | string                     | The key, as written in `keys`.                            |
 | `snapshot` | streamed setting or `null` | The first snapshot's setting whose `key` equals this key; `null` means absent from the snapshot. |
 | `events`   | array of event             | Optional; omitted when empty. Later stream events carrying this key, in arrival order. |
@@ -268,8 +270,25 @@ setting: the stream sends leaves only. So its key line's `snapshot` is `null`, a
 `source` is what `GetSource` returns for an inner node (`unknown` at the pin). The section's leaves
 appear in the case's `side_effects` (§3.2) when they differ from the baseline.
 
-A result is `{"getter": name, "result": <getter-map.md §3 encoding>, "warnings": [warning]}`;
-`warnings` is omitted when empty.
+A result is one of two forms.
+
+- The explicit form is `{"getter": name, "result": <getter-map.md §3 encoding>, "warnings":
+  [warning]}`. `warnings` is omitted when empty.
+- The bare form is the getter's name as a JSON string, for example `"GetInt"`. It means the call
+  logged no warning and its result is exactly the value of the streamed setting the read is
+  compared with, which is the setting §5.3 uses for `source`: `snapshot` for `reads.snapshot`, and
+  for `reads.final` the last event, or `snapshot` if there are no events. A reader must give the
+  getter that setting's `value` as its result.
+
+A writer must use the bare form exactly when the call has no warning and the result's encoded
+bytes equal that setting's compact `value` bytes. Equal bytes mean the same number text, so an
+integer result never stands for a float and a float result never stands for an integer: a
+`GetFloat64` result `1.0` against a streamed `1` stays explicit. A result that differs, a call that
+logged a warning, and a compared setting that is `null` or has no `value` all stay explicit. A
+reader must reject an explicit result that has no warning and equals the compared `value`, and a
+bare name with no compared `value`. The two escaping styles (§1) differ for U+2028 and U+2029, so a
+string with either stays explicit. A reader must parse both sides and compare number text, string
+text and string escaping style; it must also reject a bare name whose value is not Go-escaped.
 
 Call order at a checkpoint must be: for each key in `keys` order, each getter in list order, then
 `Get`, then `GetSource`. Only the getter calls' warnings are recorded; the Agent warns once per
@@ -312,22 +331,22 @@ first snapshot. On startup failure the harness must not call it (§3.3).
 ## 8. Example
 
 The two S1/S1b outputs, as their own cases (lines wrapped here for reading; in the corpus each is
-one line). Header values other than the commit and Go version are placeholders. Fields that were not
+one line). A key line has no `case`; it follows its case line. Header values other than the commit and Go version are placeholders. Fields that were not
 captured in S1/S1b (`features`, `construction_warnings`, `side_effects`, the
 `additional_endpoints` getter's warnings) are shown as empty, which means omitted.
 
 ```json
-{"agent_commit":"281d921619d52ce7b99aef40607285992c9c2e89","container_image":"golang@sha256:e30143be198ab04cf7ba25fba83ab3a692ca584c994aad0bf131fa0eb32dd8c1","containerized":false,"features":[],"format":1,"go_version":"go1.26.7","goarch":"arm64","goos":"linux","inputs_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","type":"header"}
+{"agent_commit":"281d921619d52ce7b99aef40607285992c9c2e89","container_image":"golang@sha256:e30143be198ab04cf7ba25fba83ab3a692ca584c994aad0bf131fa0eb32dd8c1","containerized":false,"features":[],"format":2,"go_version":"go1.26.7","goarch":"arm64","goos":"linux","inputs_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","type":"header"}
 {"case":"additional-endpoints-env","group":"behavior",
  "inputs":{"env":{"DD_ADDITIONAL_ENDPOINTS":"{\"https://x.test\": [\"k\"]}"}},
  "origin":"datadog.yaml","type":"case","why":["env-map-raw-string"]}
-{"case":"additional-endpoints-env","key":"additional_endpoints",
+{"key":"additional_endpoints",
  "reads":{"snapshot":{"getters":[{"getter":"GetStringMapStringSlice","result":{"https://x.test":["k"]}}],"go_type":"string"}},
  "snapshot":{"source":"environment-variable","value":"{\"https://x.test\": [\"k\"]}"},"type":"key"}
 {"case":"logs-enabled-yes-yaml","group":"behavior",
  "inputs":{"yaml":"logs_enabled: \"yes\"\n"},
  "origin":"datadog.yaml","type":"case","why":["getter-bool-string-strict-parsebool","yaml-type-mismatch-scalar-leaf-keeps-raw"]}
-{"case":"logs-enabled-yes-yaml","key":"logs_enabled",
+{"key":"logs_enabled",
  "reads":{"snapshot":{"getters":[{"getter":"GetBool","result":false,"warnings":[{"level":"WARN","message":"failed to get configuration value for key \"logs_enabled\": strconv.ParseBool: parsing \"yes\": invalid syntax"}]}],"go_type":"string"}},
  "snapshot":{"source":"file","value":"yes"},"type":"key"}
 ```
@@ -335,7 +354,9 @@ captured in S1/S1b (`features`, `construction_warnings`, `side_effects`, the
 Provenance: streamed values and sources are the S1 and S1b output lines. Both reads omit
 `source` (§5.3): `GetSource` for `additional_endpoints` is S1's, `environment-variable`, equal
 to the snapshot's; for `logs_enabled` it is the stream's source, which the stream takes from
-`GetSource` (`configstream.go:329`). `go_type` `string` follows from the streamed
+`GetSource` (`configstream.go:329`). Both getter results are explicit: the first is a map against
+a streamed string, and the second differs from `"yes"` and logged a warning. A key whose getter
+returned its streamed value would write the name alone, such as `"getters":["GetInt"]`. `go_type` `string` follows from the streamed
 string value, which `sanitizeValue` would not produce from a map (`configstream.go:396-409`).
 
 ## 8a. Readings settled during implementation
@@ -366,3 +387,6 @@ string value, which `sanitizeValue` would not produce from a map (`configstream.
    and `excluded` keys are not among them. The keys the baseline case recorded and each case's
    group are facts fixed at recording time. They change only when the corpus is re-recorded,
    so an edit to ADP's support for a key needs no regeneration.
+6. Space: a key line omits its case name, and a getter whose result is its streamed value writes
+   its name alone (§5.3). Equality is byte equality, so a reader needs no knowledge of the Agent or
+   ADP to restore the result, and a getter that differs from the stream is never hidden.

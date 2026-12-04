@@ -1,0 +1,40 @@
+# Using a fixed hostname is both required to avoid errors, and also will ensure consistent tags.
+hostname: "correctness-testing"
+
+# Dummy API key.
+api_key: dummy-api-key-correctness-testing
+
+# We have to specifically configure the health port to use.
+health_port: 5555
+
+log_level: debug
+
+# Disable process and container collection.
+process_config:
+  process_collection:
+    enabled: false
+  container_collection:
+    enabled: false
+
+# Keep every trace. The case leaves out the `enable_otlp_compute_top_level_by_span_kind` feature, which turns the
+# marking by span kind on in the core agent. It turns off the stats by span kind and the peer tags, and it turns on the
+# rare sampler. The scope feature stops the `otel.scope.*` tags.
+apm_config:
+  enabled: true
+  target_traces_per_second: 1000000
+  compute_stats_by_span_kind: false
+  peer_tags_aggregation: false
+  enable_rare_sampler: true
+  features: ["disable_otel_scope_convention"]
+
+# Enable OTLP receiver on gRPC. Only ADP reads the key of the marking by span kind. The infra attributes would add the
+# `provider_kind` tag to the spans.
+otlp_config:
+  receiver:
+    protocols:
+      grpc:
+        endpoint: "0.0.0.0:{{ self.endpoints.agent_otlp_grpc.port }}"
+  traces:
+    enable_otlp_compute_top_level_by_span_kind: false
+    infra_attributes:
+      enabled: false

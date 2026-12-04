@@ -22,8 +22,15 @@ pub(crate) fn gauge(value: f64) -> Value {
 
 /// A sketch point with one observation and the average `avg`, as the mock intake writes it.
 pub(crate) fn sketch(avg: f64) -> Value {
+    sketch_of(1, &[(1, 1)], avg)
+}
+
+/// A sketch point with the count `count`, the bins `bins` as keys and populations, and the average `avg`, as the mock
+/// intake writes it.
+pub(crate) fn sketch_of(count: u64, bins: &[(i16, u32)], avg: f64) -> Value {
+    let bins: Vec<Value> = bins.iter().map(|(k, n)| json!({"k": k, "n": n})).collect();
     json!({"mtype": "Sketch", "sketch": {
-        "bins": [{"k": 1, "n": 1}], "count": 1, "min": 1.0, "max": 1.0, "sum": 1.0, "avg": gauge(avg)["value"],
+        "bins": bins, "count": count, "min": 1.0, "max": 1.0, "sum": 1.0, "avg": gauge(avg)["value"],
     }})
 }
 

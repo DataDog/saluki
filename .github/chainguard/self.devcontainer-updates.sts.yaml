@@ -1,0 +1,15 @@
+# Docs: https://datadoghq.atlassian.net/wiki/spaces/SECENG/pages/5138645099/User+guide+dd-octo-sts
+issuer: https://token.actions.githubusercontent.com
+
+subject: repo:DataDog/saluki:pull_request
+
+claim_pattern:
+  event_name: pull_request_target
+  ref: refs/heads/main
+  ref_protected: "true"
+  job_workflow_ref: DataDog/saluki/\.github/workflows/devcontainer-updates\.yml@refs/heads/main
+
+# `contents: write` deletes the branches of superseded pull requests.
+permissions:
+  contents: write
+  pull_requests: write
