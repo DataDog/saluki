@@ -592,7 +592,7 @@ sync-docs-config: ## Synchronizes the Vale configuration, updating configured st
 test: check-rust-build-tools cargo-install-cargo-nextest
 test: ## Runs all unit tests
 	@echo "[*] Running unit tests..."
-	cargo nextest run --lib --bins --no-fail-fast -E 'not test(/property_test_*/)'
+	cargo nextest run --lib --bins --tests --no-fail-fast -E 'not test(/property_test_*/)'
 
 .PHONY: test-container-daemon
 test-container-daemon: check-rust-build-tools cargo-install-cargo-nextest build-courier
@@ -622,7 +622,7 @@ FIPS_TEST_PACKAGES := saluki-tls saluki-io saluki-app saluki-components datadog-
 test-fips: check-rust-build-tools cargo-install-cargo-nextest
 test-fips: ## Runs the unit tests of crates with FIPS-specific behavior in a FIPS build (needs Go and CMake)
 	@echo "[*] Running unit tests of FIPS-specific crates in a FIPS build..."
-	cargo nextest run --lib --no-fail-fast $(addprefix -p ,$(FIPS_TEST_PACKAGES)) \
+	cargo nextest run --lib --tests --no-fail-fast $(addprefix -p ,$(FIPS_TEST_PACKAGES)) \
 		--features saluki-tls/fips,saluki-components/fips -E 'not test(/property_test_*/)'
 
 .PHONY: test-docs
