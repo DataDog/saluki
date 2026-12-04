@@ -185,3 +185,56 @@ check-agent-version:
   script:
     - make test-agent-version
     - make check-agent-version
+
+# Differential and symbolic verification of lib/go-regex against Go's regexp. Runs automatically only when
+# lib/go-regex changes (the verification crates are standalone and not part of `make test`); otherwise manual.
+verify-go-regex-linux-amd64:
+  extends: .linux-amd64-test-job-heavy
+  stage: test
+  rules:
+    - changes:
+        - lib/go-regex/**/*
+        - Makefile
+        - .gitlab/test.yml
+    - when: manual
+      allow_failure: true
+  script:
+    - make verify-go-regex-diff
+    - make verify-go-regex-symbolic
+# Checks the Lean model of lib/go-regex. The CI image has no Lean toolchain, so this installs elan on demand and is
+# manual until a dedicated image carries it.
+verify-go-regex-lean-linux-amd64:
+  extends: .linux-amd64-test-job
+  stage: test
+  rules:
+    - when: manual
+      allow_failure: true
+  script:
+    - command -v lake >/dev/null || (curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none)
+    - export PATH="$HOME/.elan/bin:$PATH"
+    - make verify-go-regex-lean
+
+# Checks that the Rust MIR export is current and that its refinement proofs build.
+verify-go-regex-aeneas-linux-amd64:
+  extends: .linux-amd64-test-job-heavy
+  stage: test
+  rules:
+    - when: manual
+      allow_failure: true
+  script:
+    - command -v lake >/dev/null || (curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none)
+    - export PATH="$HOME/.elan/bin:$PATH"
+    - command -v npm >/dev/null || (apt-get update && apt-get install -y --no-install-recommends npm)
+    - |
+      # The release bundles the Charon revision that matches the pinned Aeneas Lean backend.
+      tools=$(mktemp -d)
+      trap 'rm -rf -- "$tools"' EXIT
+      curl -fsSL --retry 3 -o "$tools/aeneas.tar.gz" \
+        https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.11.09-5a392f4/aeneas-linux-x86_64.tar.gz
+      echo "54982f0f6bb8ec7080ef9d2a23932aebe6e3c032f32015963bbccc43103f723a  $tools/aeneas.tar.gz" | sha256sum --check
+      tar -xzf "$tools/aeneas.tar.gz" -C "$tools"
+      export PATH="$tools:$PATH"
+    - export RUSTUP_TOOLCHAIN="$(charon toolchain-version)"
+    - rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustc-dev --component rust-src
+    - (cd lib/go-regex/lean/aeneas-proofs && lake exe cache get)
+    - make verify-go-regex-aeneas
