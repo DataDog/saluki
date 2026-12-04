@@ -1,4 +1,4 @@
-description: "Verifies DogStatsD pipeline starts and listens on UDP port, and that a fatal OTLP TLS config does not crash ADP when OTLP is disabled"
+description: "Verifies DogStatsD pipeline starts and listens on UDP port, and that a fatal OTLP TLS config does not crash ADP or start its OTLP ingest when OTLP is disabled"
 timeout: 120s
 subject_os: [linux, macos, windows]
 
@@ -23,6 +23,14 @@ participants:
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_TLS_TPM_OWNER_AUTH: "unused-test-value"
 
 procedure:
+  # ADP reads `data_plane.otlp.enabled` as false, the default. The Agent has an OTLP receiver configured, so it keeps
+  # OTLP ingest to itself.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: control.otlp
+    value: false
+    timeout: 60s
   # Make sure the process becomes healthy, and stays up without errors, listening for DSD (UDP),
   # for ~10 seconds after.
   - parallel:
@@ -38,5 +46,12 @@ procedure:
       - step: log_not_contains
         on: adp
         pattern: "panicked at|panic: |PANIC"
+        regex: true
+        during: 10s
+      # ADP builds no OTLP pipeline, and does not log that it is blocked, even though the TLS keys above would block or
+      # fail one. The DogStatsD listener that starts in the same run is the control: ADP got as far as its pipelines.
+      - step: log_not_contains
+        on: adp
+        pattern: "Starting OTLP ingest|won't start OTLP ingest|OTLP ingest is enabled"
         regex: true
         during: 10s

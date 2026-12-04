@@ -437,7 +437,7 @@ mod tests {
         let Event::Metric(metric) = event else {
             panic!("expected Metric event");
         };
-        assert_eq!(metric.context().name().as_ref(), "my_counter");
+        assert_eq!(metric.context().name(), "my_counter");
         assert!(metric.context().tags().has_tag("tag1:value1"));
         assert!(metric.context().tags().has_tag("tag2:value2"));
         assert!(matches!(metric.values(), MetricValues::Counter(_)));

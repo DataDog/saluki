@@ -8,8 +8,9 @@
 //! A JSON body is the OTLP JSON form of the request that the protobuf body of the same signal holds.
 //!
 //! An ID body is a protobuf traces request with an identifier of the wrong length, which OTLP does not allow. Its
-//! spans are from a service of its own, so the intake shows which spans each receiver kept of each body. The service
-//! is `otlp-rcv-http`, a hyphen, and the name of the probe in kebab case.
+//! spans are from the service `otlp-rcv-http`, like the spans of the `traces` bodies. A receiver that refuses the body
+//! delivers none of its spans, so the exact count of spans of that service at an intake shows that no span of an ID
+//! body arrived.
 
 use otlp_protos::opentelemetry::proto::{
     collector::{metrics::v1::ExportMetricsServiceRequest, trace::v1::ExportTraceServiceRequest},
@@ -32,8 +33,8 @@ const SERVICE: &str = "otlp-rcv-http";
 /// The seed of the trace of the `traces` bodies.
 const TRACE_SEED: u32 = 1;
 
-/// Builds the request of an ID probe, whose spans are from `service`.
-type IdRequest = fn(&str) -> ExportTraceServiceRequest;
+/// Builds the request of an ID probe.
+type IdRequest = fn() -> ExportTraceServiceRequest;
 
 /// The probes whose body is a protobuf traces request with an identifier of the wrong length, each with the function
 /// that builds its request. A probe is named for the file of its body.
@@ -82,11 +83,6 @@ fn traces_request() -> ExportTraceServiceRequest {
     traces::trace_request(TRACE_SEED, SERVICE, 1)
 }
 
-/// The service of the spans of the body of `probe`: the service of the case, and the name of the probe in kebab case.
-fn id_service(probe: &str) -> String {
-    format!("{}-{}", SERVICE, probe.replace('_', "-"))
-}
-
 /// The spans of a request that has one resource and one scope, as `trace_request` builds it.
 fn spans_mut(request: &mut ExportTraceServiceRequest) -> &mut Vec<Span> {
     &mut request.resource_spans[0].scope_spans[0].spans
@@ -94,16 +90,16 @@ fn spans_mut(request: &mut ExportTraceServiceRequest) -> &mut Vec<Span> {
 
 /// Span `index`, counted from 0, of the trace of `span_count` spans that `trace_request` builds for `seed`. It is named
 /// `name`.
-fn named_span(seed: u32, service: &str, index: usize, span_count: u32, name: &str) -> Span {
-    let mut request = traces::trace_request(seed, service, span_count);
+fn named_span(seed: u32, index: usize, span_count: u32, name: &str) -> Span {
+    let mut request = traces::trace_request(seed, SERVICE, span_count);
     let mut span = spans_mut(&mut request).remove(index);
     span.name = name.to_string();
     span
 }
 
-/// A request that holds `spans` in the resource of `service`, which is the resource that `trace_request` builds.
-fn spans_request(service: &str, spans: Vec<Span>) -> ExportTraceServiceRequest {
-    let mut request = traces::trace_request(TRACE_SEED, service, 1);
+/// A request that holds `spans` in the resource of [`SERVICE`], which is the resource that `trace_request` builds.
+fn spans_request(spans: Vec<Span>) -> ExportTraceServiceRequest {
+    let mut request = traces::trace_request(TRACE_SEED, SERVICE, 1);
     *spans_mut(&mut request) = spans;
     request
 }
@@ -112,32 +108,32 @@ fn spans_request(service: &str, spans: Vec<Span>) -> ExportTraceServiceRequest {
 ///
 /// ADP groups spans by the low half of the trace ID. The two traces have different low halves, so that a shared half
 /// does not make ADP reject the valid trace as well.
-fn short_trace_id_request(service: &str) -> ExportTraceServiceRequest {
+fn short_trace_id_request() -> ExportTraceServiceRequest {
     let [valid_seed, short_seed] = SHORT_TRACE_ID_SEEDS;
-    let valid = named_span(valid_seed, service, 0, 1, "valid");
-    let mut short = named_span(short_seed, service, 0, 1, "short");
+    let valid = named_span(valid_seed, 0, 1, "valid");
+    let mut short = named_span(short_seed, 0, 1, "short");
     short.trace_id = short.trace_id[8..].to_vec();
-    spans_request(service, vec![valid, short])
+    spans_request(vec![valid, short])
 }
 
 /// A valid trace, and a span of another trace whose span ID has 4 bytes.
-fn short_span_id_request(service: &str) -> ExportTraceServiceRequest {
+fn short_span_id_request() -> ExportTraceServiceRequest {
     let [valid_seed, short_seed] = SHORT_SPAN_ID_SEEDS;
-    let valid = named_span(valid_seed, service, 0, 1, "valid");
-    let mut short = named_span(short_seed, service, 0, 1, "short");
+    let valid = named_span(valid_seed, 0, 1, "valid");
+    let mut short = named_span(short_seed, 0, 1, "short");
     short.span_id.truncate(4);
-    spans_request(service, vec![valid, short])
+    spans_request(vec![valid, short])
 }
 
 /// A root, and two children of it in the same trace: one whose parent ID has 4 bytes, and one whose parent ID has 9
 /// bytes.
-fn short_parent_id_request(service: &str) -> ExportTraceServiceRequest {
-    let root = named_span(SHORT_PARENT_ID_SEED, service, 0, 3, "root");
-    let mut short = named_span(SHORT_PARENT_ID_SEED, service, 1, 3, "short");
+fn short_parent_id_request() -> ExportTraceServiceRequest {
+    let root = named_span(SHORT_PARENT_ID_SEED, 0, 3, "root");
+    let mut short = named_span(SHORT_PARENT_ID_SEED, 1, 3, "short");
     short.parent_span_id.truncate(4);
-    let mut long = named_span(SHORT_PARENT_ID_SEED, service, 2, 3, "long");
+    let mut long = named_span(SHORT_PARENT_ID_SEED, 2, 3, "long");
     long.parent_span_id.push(0xff);
-    spans_request(service, vec![root, short, long])
+    spans_request(vec![root, short, long])
 }
 
 /// Every body file of the case: its name, relative to [`BODIES_DIR`], and its bytes.
@@ -162,10 +158,7 @@ pub fn bodies() -> Vec<(String, Vec<u8>)> {
 
 /// The name and the request of each probe of [`ID_PROBES`].
 fn id_requests() -> Vec<(&'static str, ExportTraceServiceRequest)> {
-    ID_PROBES
-        .iter()
-        .map(|(probe, build)| (*probe, build(&id_service(probe))))
-        .collect()
+    ID_PROBES.iter().map(|(probe, build)| (*probe, build())).collect()
 }
 
 /// The bytes of a JSON file: indented, with a final newline.
@@ -365,7 +358,7 @@ mod tests {
         let (service, spans) = decoded_traces("traces_short_trace_id.pb");
         let [valid, short] = <[_; 2]>::try_from(spans).expect("two spans");
 
-        assert_eq!(service, "otlp-rcv-http-traces-short-trace-id");
+        assert_eq!(service, "otlp-rcv-http");
         assert_eq!((valid.trace_id.len(), short.trace_id.len()), (16, 8));
         assert_eq!((valid.span_id.len(), short.span_id.len()), (8, 8));
         assert!(valid.parent_span_id.is_empty() && short.parent_span_id.is_empty());
@@ -387,7 +380,7 @@ mod tests {
         let (service, spans) = decoded_traces("traces_short_span_id.pb");
         let [valid, short] = <[_; 2]>::try_from(spans).expect("two spans");
 
-        assert_eq!(service, "otlp-rcv-http-traces-short-span-id");
+        assert_eq!(service, "otlp-rcv-http");
         assert_eq!((valid.span_id.len(), short.span_id.len()), (8, 4));
         assert_eq!((valid.trace_id.len(), short.trace_id.len()), (16, 16));
         assert!(valid.parent_span_id.is_empty() && short.parent_span_id.is_empty());
@@ -409,7 +402,7 @@ mod tests {
         let (service, spans) = decoded_traces("traces_short_parent_id.pb");
         let [root, short, long] = <[_; 3]>::try_from(spans).expect("three spans");
 
-        assert_eq!(service, "otlp-rcv-http-traces-short-parent-id");
+        assert_eq!(service, "otlp-rcv-http");
         assert_eq!(short.trace_id, root.trace_id, "one trace");
         assert_eq!(long.trace_id, root.trace_id, "one trace");
         assert_eq!(root.trace_id.len(), 16);
@@ -436,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn each_id_body_has_a_service_of_its_own_and_spans_that_no_other_body_shares() {
+    fn each_id_body_has_the_service_of_the_case_and_spans_that_no_other_body_shares() {
         let files = [
             "traces.pb",
             "traces_short_trace_id.pb",
@@ -450,15 +443,7 @@ mod tests {
             .flat_map(|(_, spans)| spans.iter().map(|span| low_half(&span.trace_id)))
             .collect();
 
-        assert_eq!(
-            services,
-            [
-                "otlp-rcv-http",
-                "otlp-rcv-http-traces-short-trace-id",
-                "otlp-rcv-http-traces-short-span-id",
-                "otlp-rcv-http-traces-short-parent-id",
-            ]
-        );
+        assert_eq!(services, ["otlp-rcv-http"; 4]);
         assert_eq!(halves.len(), 8, "spans");
         halves.sort_unstable();
         halves.dedup();

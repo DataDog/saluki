@@ -1,0 +1,86 @@
+# OTLP correctness test configuration for Agent Data Plane
+# Using a fixed hostname is both required to avoid errors, and also will ensure consistent tags.
+hostname: "correctness-testing"
+
+# Dummy API key.
+api_key: dummy-api-key-correctness-testing
+
+# We have to specifically configure the health port to use.
+health_port: 5555
+
+log_level: debug
+
+# Disable process and container collection.
+process_config:
+  process_collection:
+    enabled: false
+  container_collection:
+    enabled: false
+
+# Adjust our APM configuration to ensure we don't do any sampling of traces.
+apm_config:
+  enabled: true
+  target_traces_per_second: 1000000
+  features: ["enable_otlp_compute_top_level_by_span_kind"]
+
+  # The Agent checks the root span of a trace against the first four rules, and drops the trace when one fails. The
+  # resource rule runs on the resource that the Agent derives from the span, before obfuscation.
+  ignore_resources: ["^GET /health$"]
+  filter_tags:
+    require: ["probe.tier:gold"]
+    reject: ["probe.block:yes"]
+  filter_tags_regex:
+    require: ["probe.region:^eu-"]
+    reject: ["probe.user:^bot-"]
+
+  # The rules run in order, after obfuscation. The `*` rule skips the keys that start with `_`.
+  replace_tags:
+    - name: "resource.name"
+      pattern: "^GET /rpl/[^/]+/profile$"
+      repl: "GET /rpl/?/profile"
+    - name: "probe.secret"
+      pattern: "^canary-[0-9a-f]+-(.*)$"
+      repl: "?-${1}"
+    - name: "http.url"
+      pattern: "token=[^&]*"
+      repl: "token=?"
+    - name: "probe.order"
+      pattern: "^(\\w+)-(\\w+)$"
+      repl: "${2}-${1}"
+    - name: "*"
+      pattern: "star-7f3a"
+      repl: "?"
+
+  peer_tags: ["custom.peer"]
+
+  # The normalizer rewrites a query and keeps its literals.
+  sql_obfuscation_mode: normalize_only
+
+  # Each obfuscator that has a switch is off, so a command or a body that a probe holds reaches the intake as it was
+  # sent.
+  obfuscation:
+    redis:
+      enabled: false
+    valkey:
+      enabled: false
+    memcached:
+      enabled: false
+    mongodb:
+      enabled: false
+    elasticsearch:
+      enabled: false
+    opensearch:
+      enabled: false
+    credit_cards:
+      enabled: false
+
+# Enable OTLP receiver on gRPC
+otlp_config:
+  receiver:
+    protocols:
+      grpc:
+        endpoint: "0.0.0.0:{{ self.endpoints.agent_otlp_grpc.port }}"
+  traces:
+    enable_otlp_compute_top_level_by_span_kind: true
+    infra_attributes:
+      container_tag_promotion: duplicate
