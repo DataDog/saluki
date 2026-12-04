@@ -303,6 +303,10 @@ async fn create_topology(
             semantic_registry,
         )
         .await?;
+        if dp.native_trace_intake_enabled() {
+            // The normalizer emits its telemetry on a dedicated output. Send those metrics through the metrics pipeline.
+            metrics_inputs.push("dd_traces_normalize.metrics");
+        }
     }
 
     // The shared back end routes and encodes metrics for all enabled producers.
@@ -1096,9 +1100,7 @@ async fn add_apm_pipeline_to_blueprint(
             .with_component2name(traces.features.contains(&ApmFeature::Component2Name));
         blueprint
             .add_transform("dd_traces_normalize", dd_traces_normalize_config)?
-            .connect_components_in_order(["dd_traces_in.traces", "dd_traces_normalize", "traces_process"])?
-            // The normalizer reports its telemetry as metric events, as the sampler does.
-            .connect_components("dd_traces_normalize.metrics", "metrics_enrich")?;
+            .connect_components_in_order(["dd_traces_in.traces", "dd_traces_normalize", "traces_process"])?;
     } else {
         // Without native intake the source proxies trace payloads and emits nothing on its traces output. A topology
         // can't hold an unconnected output, and the trace pipeline may not exist, so the output goes to a blackhole.
