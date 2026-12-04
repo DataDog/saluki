@@ -1,7 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use agent_data_plane_config::{
@@ -40,8 +40,8 @@ use saluki_components::{
     forwarders::{ClusterAgentForwarderConfiguration, DatadogForwarderConfiguration, RoutingTargetCatalog},
     sources::{
         ChecksIPCConfiguration, DogStatsDCaptureAPIHandler, DogStatsDCaptureControl, DogStatsDConfiguration,
-        DogStatsDReplayAPIHandler, DogStatsDReplayControl, EnablePayloadsConfiguration, ListenerRequirement,
-        OriginEnrichmentConfiguration, OtlpConfiguration, OtlpRoute, OtlpRoutes,
+        DogStatsDListening, DogStatsDReplayAPIHandler, DogStatsDReplayControl, EnablePayloadsConfiguration,
+        ListenerRequirement, OriginEnrichmentConfiguration, OtlpConfiguration, OtlpRoute, OtlpRoutes,
     },
     transforms::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
@@ -74,8 +74,8 @@ use crate::{
         dogstatsd_post_aggregate_filter::DogStatsDPostAggregateFilterConfiguration,
         dogstatsd_prefix_filter::DogStatsDPrefixFilterConfiguration, host_tags::HostTagsConfiguration,
         liveness::LivenessConfiguration, metric_filter::MetricFilterConfiguration,
-        ottl_filter_processor::OttlFilterConfiguration, ottl_transform_processor::OttlTransformConfiguration,
-        tag_filterlist::TagFilterlistConfiguration,
+        offline_reporter::OfflineReporterConfiguration, ottl_filter_processor::OttlFilterConfiguration,
+        ottl_transform_processor::OttlTransformConfiguration, tag_filterlist::TagFilterlistConfiguration,
     },
     config::{DataPlaneConfiguration, OtlpPlan},
     dogstatsd_contexts::DogStatsDContextDumpAPIHandler,
@@ -727,7 +727,7 @@ fn dogstatsd_capture_path(capture_path: &Path, run_path: &Option<PathBuf>) -> Pa
 /// how the capture and replay API surfaces reach the running source.
 fn dogstatsd_source_configuration(
     config: &SalukiConfiguration, env_provider: &RemoteAgentEnvironmentProvider, default_hostname: MetaString,
-    capture_control: DogStatsDCaptureControl, replay_control: DogStatsDReplayControl,
+    capture_control: DogStatsDCaptureControl, replay_control: DogStatsDReplayControl, listening: DogStatsDListening,
 ) -> DogStatsDConfiguration {
     let dogstatsd = &config.domains.dogstatsd;
     let listeners = &dogstatsd.listeners;
@@ -801,7 +801,34 @@ fn dogstatsd_source_configuration(
         capture_depth: listeners.capture_depth,
         capture_control,
         replay_control,
+        listening,
     }
+}
+
+/// Returns the directory of the offline reporter's heartbeat file and the heartbeat interval, if the reporter runs.
+///
+/// The reporter runs when `telemetry.offlinereporter.enabled` is set, with a non-zero heartbeat interval and a
+/// `run_path`. Otherwise, this logs why the reporter doesn't run when it is enabled.
+fn offline_reporter_settings(config: &SalukiConfiguration) -> Option<(&Path, Duration)> {
+    let reporter = &config.domains.dogstatsd.telemetry.offline_reporter;
+    if !reporter.enabled {
+        return None;
+    }
+
+    if reporter.heartbeat_interval.is_zero() {
+        warn!(
+            "`telemetry.offlinereporter.heartbeat_interval` must be greater than zero. The DogStatsD offline reporter \
+             is disabled."
+        );
+        return None;
+    }
+
+    let Some(run_path) = config.shared.run_path.as_deref() else {
+        warn!("`run_path` isn't set, so ADP can't write a heartbeat file. The DogStatsD offline reporter is disabled.");
+        return None;
+    };
+
+    Some((run_path, reporter.heartbeat_interval))
 }
 
 async fn add_dsd_pipeline_to_blueprint(
@@ -851,12 +878,22 @@ async fn add_dsd_pipeline_to_blueprint(
     let typed = config_system.config();
     let dsd_capture_control = DogStatsDCaptureControl::default();
     let dsd_replay_control = DogStatsDReplayControl::default();
+    let dsd_listening = DogStatsDListening::default();
+    let offline_reporter_config = offline_reporter_settings(&typed).map(|(run_path, heartbeat_interval)| {
+        OfflineReporterConfiguration::new(
+            default_hostname.clone().into(),
+            run_path,
+            heartbeat_interval,
+            dsd_listening.clone(),
+        )
+    });
     let dsd_config = dogstatsd_source_configuration(
         &typed,
         env_provider,
         default_hostname.into(),
         dsd_capture_control.clone(),
         dsd_replay_control.clone(),
+        dsd_listening,
     );
     let prefix_filter = &typed.domains.dogstatsd.prefix_filter;
     let dsd_prefix_filter_configuration = DogStatsDPrefixFilterConfiguration::new(
@@ -1034,6 +1071,15 @@ async fn add_dsd_pipeline_to_blueprint(
     blueprint
         .add_destination("dsd_debug_log_out", dsd_debug_log_config)?
         .connect_components_when("dsd_in.metrics", "dsd_debug_log_out", debug_log_condition)?;
+
+    // The offline duration is ADP's own telemetry, like liveness, so it skips the DogStatsD-specific processing and
+    // aggregation, and joins the metrics pipeline where DogStatsD metrics leave it.
+    if let Some(offline_reporter_config) = offline_reporter_config {
+        blueprint
+            .add_source("dsd_offline_reporter_in", offline_reporter_config)?
+            .connect_components("dsd_offline_reporter_in", "metrics_enrich")?;
+    }
+
     Ok(DogStatsDAPIWorker {
         stats_api_handler,
         capture_api_handler,
@@ -1236,6 +1282,29 @@ mod tests {
 
     const CONTEXT_DUMP_FILENAME: &str = "dogstatsd_contexts.json.zstd";
     const CONTEXT_DUMP_ROUTE: &str = crate::dogstatsd_contexts::CONTEXT_DUMP_ROUTE;
+
+    #[test]
+    fn offline_reporter_runs_only_when_enabled_with_an_interval_and_a_run_path() {
+        let run_path = Some("/opt/datadog-agent/run");
+        let five = Duration::from_secs(5);
+        let cases = [
+            (true, five, run_path, Some((Path::new("/opt/datadog-agent/run"), five))),
+            (false, five, run_path, None),
+            (true, Duration::ZERO, run_path, None),
+            (true, five, None, None),
+        ];
+
+        for (enabled, interval, run_path, expected) in cases {
+            let mut config = SalukiConfiguration::default();
+            let reporter = &mut config.domains.dogstatsd.telemetry.offline_reporter;
+            reporter.enabled = enabled;
+            reporter.heartbeat_interval = interval;
+            config.shared.run_path = run_path.map(PathBuf::from);
+
+            let case = format!("enabled {enabled}, interval {interval:?}, run_path {run_path:?}");
+            assert_eq!(offline_reporter_settings(&config), expected, "{case}");
+        }
+    }
 
     #[test]
     fn dogstatsd_capture_path_falls_back_to_run_path() {
