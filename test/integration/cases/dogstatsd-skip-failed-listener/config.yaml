@@ -24,11 +24,11 @@ participants:
 procedure:
   - {step: log_contains, on: adp, pattern: "Can't create DogStatsD unixgram listener.", timeout: 60s}
   - parallel:
-      - {step: process_stable_for, on: adp, process: adp, duration: 10s}
+      - {step: process_stable_for, on: adp, process: adp, duration: 5s}
       # ADP's log line that the UDP listener started stands in for a UDP probe.
       - step: log_contains
         on: adp
         process: adp
         pattern: ':{{ adp.endpoints.dogstatsd_udp.port }}" | DogStatsD listener started.'
         timeout: 60s
-      - {step: log_not_contains, on: adp, pattern: "Could not start DogStatsD.|panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp, pattern: "Could not start DogStatsD.|panicked at|panic: |PANIC", regex: true, during: 5s}

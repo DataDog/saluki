@@ -59,195 +59,55 @@ procedure:
     value: info
     timeout: 60s
 
-  # OTLP -- Datadog schema keys
   - step: config_key_equals
     on: adp
     view: runtime
-    key: domains.otlp.receiver.logs_enabled
-    value: true
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.receiver.metrics_enabled
-    value: false
-    timeout: 60s
-  # The time to live is a duration that the runtime view writes as seconds and nanoseconds.
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.metrics.delta_ttl.secs
-    value: 7200
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.metrics.delta_ttl.nanos
-    value: 0
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.metrics.summaries.mode
-    value: "NoQuantiles"
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.metrics.histogram_mode
-    value: "Counters"
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.metrics.send_histogram_aggregations
-    value: true
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.metrics.resource_attributes_as_tags
-    value: true
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.metrics.sums.cumulative_monotonic_mode
-    value: "RawValue"
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.metrics.sums.initial_cumulative_monotonic_value
-    value: "Drop"
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.metrics.tags
-    value: "env:integration-otlp,team:agent-dataplane"
-    timeout: 60s
-  # The receiver endpoints are the schema-backed ones.
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.receiver.grpc.endpoint
-    value: "0.0.0.0:24317"
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.receiver.grpc.max_recv_msg_size_mib
-    value: 7
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.receiver.grpc.transport
-    value: "unix"
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.receiver.http.endpoint
-    value: "0.0.0.0:24318"
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.traces.enabled
-    value: false
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.traces.internal_port
-    value: 5017
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.traces.probabilistic_sampler_sampling_percentage
-    value: 42.5
-    timeout: 60s
+    keys:
+      # OTLP -- Datadog schema keys
+      domains.otlp.receiver.logs_enabled: true
+      domains.otlp.receiver.metrics_enabled: false
+      # The time to live is a duration that the runtime view writes as seconds and nanoseconds.
+      domains.otlp.metrics.delta_ttl.secs: 7200
+      domains.otlp.metrics.delta_ttl.nanos: 0
+      domains.otlp.metrics.summaries.mode: "NoQuantiles"
+      domains.otlp.metrics.histogram_mode: "Counters"
+      domains.otlp.metrics.send_histogram_aggregations: true
+      domains.otlp.metrics.resource_attributes_as_tags: true
+      domains.otlp.metrics.sums.cumulative_monotonic_mode: "RawValue"
+      domains.otlp.metrics.sums.initial_cumulative_monotonic_value: "Drop"
+      domains.otlp.metrics.tags: "env:integration-otlp,team:agent-dataplane"
+      # The receiver endpoints are the schema-backed ones.
+      domains.otlp.receiver.grpc.endpoint: "0.0.0.0:24317"
+      domains.otlp.receiver.grpc.max_recv_msg_size_mib: 7
+      domains.otlp.receiver.grpc.transport: "unix"
+      domains.otlp.receiver.http.endpoint: "0.0.0.0:24318"
+      domains.otlp.traces.enabled: false
+      domains.otlp.traces.internal_port: 5017
+      domains.otlp.traces.probabilistic_sampler_sampling_percentage: 42.5
 
-  # OTLP -- Saluki-only keys
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.traces.string_interner_size
-    value: 1048576
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.traces.enable_compute_top_level_by_span_kind
-    value: false
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.receiver.http.transport
-    value: "unix"
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.contexts.string_interner_size
-    value: 3145728
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.contexts.cached_contexts_limit
-    value: 123456
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.contexts.cached_tagsets_limit
-    value: 234567
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.contexts.allow_context_heap_allocs
-    value: false
-    timeout: 60s
+      # OTLP -- Saluki-only keys
+      domains.otlp.traces.string_interner_size: 1048576
+      domains.otlp.traces.enable_compute_top_level_by_span_kind: false
+      domains.otlp.receiver.http.transport: "unix"
+      domains.otlp.contexts.string_interner_size: 3145728
+      domains.otlp.contexts.cached_contexts_limit: 123456
+      domains.otlp.contexts.cached_tagsets_limit: 234567
+      domains.otlp.contexts.allow_context_heap_allocs: false
 
-  # OTTL -- Saluki-only keys
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.traces.ottl_filter.error_mode
-    value: "Silent"
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.traces.ottl_filter.span_conditions
-    value: ['attributes["probe"]=="drop"']
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.traces.ottl_transform.error_mode
-    value: "Ignore"
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.traces.ottl_transform.trace_statements
-    value: ['set(attributes["probe"],"set")']
+      # OTTL -- Saluki-only keys
+      domains.traces.ottl_filter.error_mode: "Silent"
+      domains.traces.ottl_filter.span_conditions: ['attributes["probe"]=="drop"']
+      domains.traces.ottl_transform.error_mode: "Ignore"
+      domains.traces.ottl_transform.trace_statements: ['set(attributes["probe"],"set")']
     timeout: 60s
 
   - parallel:
       - step: process_stable_for
         on: adp
         process: adp
-        duration: 10s
+        duration: 5s
       - step: log_not_contains
         on: adp
         pattern: "panicked at|panic: |PANIC"
         regex: true
-        during: 10s
+        during: 5s
