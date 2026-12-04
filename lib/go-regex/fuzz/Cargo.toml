@@ -1,0 +1,39 @@
+[package]
+name = "go-regex-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+rust-version = "1.96"
+build = "build.rs"
+
+[package.metadata]
+cargo-fuzz = true
+
+[features]
+default = []
+# Builds and links the Go cgo regexp oracle in go_oracle/ for differential fuzzing.
+go-oracle = []
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+go-regex = { path = ".." }
+libfuzzer-sys = "0.4"
+
+# Prevent this from interfering with the root Cargo workspace.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "compile_and_match"
+path = "fuzz_targets/compile_and_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "diff_go"
+path = "fuzz_targets/diff_go.rs"
+required-features = ["go-oracle"]
+test = false
+doc = false
+bench = false
