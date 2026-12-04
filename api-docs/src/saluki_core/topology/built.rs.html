@@ -554,7 +554,7 @@
 <a href=#554 id=554 data-nosnippet>554</a>            ComponentType::Source | ComponentType::Decoder | ComponentType::Transform =&gt; <span class="self">self
 <a href=#555 id=555 data-nosnippet>555</a>                </span>.events_dispatchers
 <a href=#556 id=556 data-nosnippet>556</a>                .entry(component_context.clone())
-<a href=#557 id=557 data-nosnippet>557</a>                .or_insert_with(|| EventsDispatcher::new(component_context)),
+<a href=#557 id=557 data-nosnippet>557</a>                .or_insert_with(|| EventsDispatcher::with_event_buffer_pool(component_context)),
 <a href=#558 id=558 data-nosnippet>558</a>            <span class="kw">_ </span>=&gt; {
 <a href=#559 id=559 data-nosnippet>559</a>                <span class="macro">panic!</span>(<span class="string">"Only sources, decoders, and transforms can dispatch events to downstream components."</span>)
 <a href=#560 id=560 data-nosnippet>560</a>            }

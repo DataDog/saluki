@@ -140,15 +140,15 @@
 <a href=#140 id=140 data-nosnippet>140</a>    /// Returns the drop reason when the chunk is invalid beyond repair. Spans before the offending one have already
 <a href=#141 id=141 data-nosnippet>141</a>    /// been normalized and counted by then, as in the trace-agent.
 <a href=#142 id=142 data-nosnippet>142</a>    </span><span class="kw">fn </span>normalize_trace(<span class="kw-2">&amp;mut </span><span class="self">self</span>, trace: <span class="kw-2">&amp;mut </span>Trace, counts: <span class="kw-2">&amp;mut </span>ReasonCounts) -&gt; <span class="prelude-ty">Result</span>&lt;(), DropReason&gt; {
-<a href=#143 id=143 data-nosnippet>143</a>        <span class="comment">// The options borrow the language while the normalizer borrows the trace mutably. Taking the language out
-<a href=#144 id=144 data-nosnippet>144</a>        // for the call doesn't copy it.
-<a href=#145 id=145 data-nosnippet>145</a>        </span><span class="kw">let </span>lang = std::mem::take(<span class="kw-2">&amp;mut </span>trace.payload.language_name);
-<a href=#146 id=146 data-nosnippet>146</a>        <span class="kw">let </span>opts = NormalizeOptions {
-<a href=#147 id=147 data-nosnippet>147</a>            lang: <span class="kw-2">&amp;</span>lang,
-<a href=#148 id=148 data-nosnippet>148</a>            component2name: <span class="self">self</span>.component2name,
-<a href=#149 id=149 data-nosnippet>149</a>        };
-<a href=#150 id=150 data-nosnippet>150</a>        <span class="kw">let </span>result = normalize_chunk_with(trace, <span class="kw-2">&amp;</span>opts, counts);
-<a href=#151 id=151 data-nosnippet>151</a>        trace.payload.language_name = lang;
+<a href=#143 id=143 data-nosnippet>143</a>        <span class="comment">// The fallback service name uses the request's language header, as the trace-agent's `ts.Lang`, not the
+<a href=#144 id=144 data-nosnippet>144</a>        // payload's language. The options borrow the language while the normalizer borrows the trace mutably, so the
+<a href=#145 id=145 data-nosnippet>145</a>        // receiver metadata is held through a cloned `Arc`, which doesn't copy the language.
+<a href=#146 id=146 data-nosnippet>146</a>        </span><span class="kw">let </span>receiver = trace.payload.receiver.clone();
+<a href=#147 id=147 data-nosnippet>147</a>        <span class="kw">let </span>opts = NormalizeOptions {
+<a href=#148 id=148 data-nosnippet>148</a>            lang: receiver.as_deref().map_or(<span class="string">""</span>, |receiver| receiver.lang.as_ref()),
+<a href=#149 id=149 data-nosnippet>149</a>            component2name: <span class="self">self</span>.component2name,
+<a href=#150 id=150 data-nosnippet>150</a>        };
+<a href=#151 id=151 data-nosnippet>151</a>        <span class="kw">let </span>result = normalize_chunk_with(trace, <span class="kw-2">&amp;</span>opts, counts);
 <a href=#152 id=152 data-nosnippet>152</a>
 <a href=#153 id=153 data-nosnippet>153</a>        <span class="comment">// The trace-agent counts duplicate span IDs as it normalizes each span, so only the spans that it reached.
 <a href=#154 id=154 data-nosnippet>154</a>        </span><span class="kw">if </span><span class="macro">matches!</span>(result, <span class="prelude-val">Ok</span>(()) | <span class="prelude-val">Err</span>(DropReason::SpanIdZero)) {

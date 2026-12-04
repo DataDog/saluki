@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["BufferedDispatcher","Consumer","Dispatcher","EventBufferManager","FixedSizeEventBuffer"],"trait":["Dispatchable"]};
+window.SIDEBAR_ITEMS = {"struct":["BufferedDispatcher","Consumer","Dispatcher","EventBufferIntoIter","EventBufferManager","FixedSizeEventBuffer"],"trait":["Dispatchable"]};
