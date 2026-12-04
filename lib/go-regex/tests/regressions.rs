@@ -5,6 +5,7 @@
 //! provenance stays strictly separated.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use go_regex::{ErrorKind, GoReplacement, Limits, Regex, RegexBuilder};
 
@@ -383,4 +384,233 @@ fn nullable_named_capture_alternation_preserves_nonempty_matches() {
     let matches: Vec<_> = re.find_iter(input).map(|m| (m.start(), m.end())).collect();
     assert_eq!(matches, [(0, 1), (2, 4)]);
     assert_eq!(re.replace_all(input, "<$me>"), "<a>\n<}}>");
+}
+
+/// One line of `verify/corpus-feedback.jsonl`, the closed-loop corpus that diff-verify, its performance fuzzing harness and
+/// symbolic-equiv replay first and extend with every minimized counterexample they find.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedbackEntry {
+    pattern: String,
+    input: String,
+    replacement: String,
+    kind: String,
+    origin: String,
+    note: String,
+}
+
+/// Session-discovered counterexamples the corpus was seeded with; none may leave it.
+const FEEDBACK_SESSION_SEEDS: usize = 31;
+
+#[test]
+fn feedback_corpus_patterns_compile_and_execute() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/verify/corpus-feedback.jsonl");
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => panic!("read {path}: {err}"),
+    };
+    let entries: Vec<FeedbackEntry> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| serde_json::from_str(line).unwrap_or_else(|err| panic!("{path}:{}: {err}", index + 1)))
+        .collect();
+    let mut keys = HashSet::new();
+    for entry in &entries {
+        assert!(
+            matches!(entry.kind.as_str(), "semantic" | "perf"),
+            "unknown kind {:?}",
+            entry.kind
+        );
+        assert!(
+            matches!(
+                entry.origin.as_str(),
+                "diff-verify" | "smallcheck" | "perf-fuzz" | "symbolic-equiv" | "session-seed"
+            ),
+            "unknown origin {:?}",
+            entry.origin
+        );
+        assert!(
+            !entry.note.is_empty(),
+            "{:?}: every entry explains its counterexample",
+            entry.pattern
+        );
+        assert!(
+            keys.insert((&entry.pattern, &entry.input, &entry.replacement)),
+            "duplicate feedback entry {:?} on {:?} / {:?}",
+            entry.pattern,
+            entry.input,
+            entry.replacement
+        );
+    }
+    let seeds = entries.iter().filter(|entry| entry.origin == "session-seed").count();
+    assert!(
+        seeds >= FEEDBACK_SESSION_SEEDS,
+        "the feedback floor lost session seeds: {seeds} < {FEEDBACK_SESSION_SEEDS}"
+    );
+
+    // Go-depth nesting (the differential's limit) needs a deep stack.
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let name_char = Regex::new(r"\A[\p{L}\p{Nd}_]\z").unwrap();
+            let limits = Limits {
+                nesting: 1000,
+                ..Limits::default()
+            };
+            for entry in &entries {
+                let compiled = RegexBuilder::new(&entry.pattern).limits(limits).build();
+                let again = RegexBuilder::new(&entry.pattern).limits(limits).build();
+                assert_eq!(
+                    compiled.as_ref().map(|_| ()).map_err(|err| err.kind()),
+                    again.as_ref().map(|_| ()).map_err(|err| err.kind()),
+                    "{:?}: compile verdict is not deterministic",
+                    entry.pattern
+                );
+                match compiled {
+                    Ok(re) => check_feedback_entry(&re, entry, &name_char),
+                    // Compile-verdict counterexamples may be Go-invalid; diff-verify checks those against Go.
+                    Err(err) => assert_ne!(
+                        entry.origin, "session-seed",
+                        "session seed {:?} must compile: {err}",
+                        entry.pattern
+                    ),
+                }
+            }
+        })
+        .expect("spawn 16 MiB stack thread")
+        .join()
+        .expect("feedback corpus check panicked");
+}
+
+type Spans = Vec<Option<(usize, usize)>>;
+
+/// Checks one feedback entry against Go's documented match, capture and expansion semantics, which are independent of
+/// the Go oracle: `find_iter`/`captures_iter`/`is_match` agree, matches never overlap or abut an empty match, captures
+/// stay inside their match, `replace_all` equals an independent Go `Expand` of every match, a match-free haystack
+/// is returned borrowed, and a shrinking first replacement never over-allocates the output.
+fn check_feedback_entry(re: &Regex, entry: &FeedbackEntry, name_char: &Regex) {
+    let input = entry.input.as_str();
+    let ctx = format!("{:?} on {:?}", entry.pattern, input);
+    let spans: Vec<(usize, usize)> = re.find_iter(input).map(|m| (m.start(), m.end())).collect();
+    assert_eq!(re.is_match(input), !spans.is_empty(), "{ctx}: is_match vs find_iter");
+    assert_eq!(
+        re.find(input).map(|m| (m.start(), m.end())),
+        spans.first().copied(),
+        "{ctx}: find"
+    );
+    let mut prev_end = None;
+    for &(start, end) in &spans {
+        assert!(
+            start <= end && end <= input.len() && input.is_char_boundary(start) && input.is_char_boundary(end),
+            "{ctx}: invalid span {start}..{end}"
+        );
+        if let Some(prev) = prev_end {
+            assert!(start >= prev, "{ctx}: overlapping matches");
+            assert!(
+                start != end || start != prev,
+                "{ctx}: empty match abutting the previous match"
+            );
+        }
+        prev_end = Some(end);
+    }
+    assert_eq!(re.subexp_names().len(), re.num_subexp() + 1, "{ctx}: subexp names");
+    let groups: Vec<Spans> = re
+        .captures_iter(input)
+        .map(|caps| {
+            assert_eq!(caps.len(), re.num_subexp() + 1, "{ctx}: capture count");
+            caps.iter().map(|m| m.map(|m| (m.start(), m.end()))).collect()
+        })
+        .collect();
+    let whole: Vec<(usize, usize)> = groups.iter().map(|g| g[0].expect("group 0 participates")).collect();
+    assert_eq!(whole, spans, "{ctx}: captures_iter vs find_iter");
+    for group in &groups {
+        let (start, end) = group[0].unwrap();
+        for &(lo, hi) in group.iter().flatten() {
+            assert!(
+                start <= lo && lo <= hi && hi <= end && input.is_char_boundary(lo) && input.is_char_boundary(hi),
+                "{ctx}: capture {lo}..{hi} outside match {start}..{end}"
+            );
+        }
+    }
+
+    for template in [entry.replacement.as_str(), "$0", "#"] {
+        let mut expected = String::new();
+        let mut last = 0;
+        for group in &groups {
+            let (start, end) = group[0].unwrap();
+            expected.push_str(&input[last..start]);
+            go_expand(&mut expected, input, group, re.subexp_names(), template, name_char);
+            last = end;
+        }
+        expected.push_str(&input[last..]);
+        let output = re.replace_all(input, template);
+        assert_eq!(output, expected, "{ctx}: replace_all({template:?})");
+        match &output {
+            Cow::Borrowed(_) => {}
+            Cow::Owned(out) => {
+                assert!(
+                    !spans.is_empty(),
+                    "{ctx}: replace_all({template:?}) allocated without a match"
+                );
+                // A first replacement shorter than its match reserves at most the output it can prove (the literal
+                // prefix, or the whole output for a single match); doubling growth then bounds the final capacity.
+                let (start, end) = spans[0];
+                if end - start > template.len() && (!template.contains('$') || spans.len() == 1) {
+                    assert!(
+                        out.capacity() <= (2 * out.len()).max(8),
+                        "{ctx}: replace_all({template:?}) over-allocated {} bytes for a {}-byte output",
+                        out.capacity(),
+                        out.len()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Go's `Regexp.Expand` for one match: `$$`, `$name` and `${name}`, where a name is a maximal run of letters, digits
+/// and `_`; a decimal name without a leading zero is a group number; a named reference expands the leftmost
+/// participating group of that name; an invalid reference is a literal `$`.
+fn go_expand(out: &mut String, input: &str, group: &Spans, names: &[String], template: &str, name_char: &Regex) {
+    let mut rest = template;
+    while let Some(dollar) = rest.find('$') {
+        out.push_str(&rest[..dollar]);
+        rest = &rest[dollar + 1..];
+        if let Some(after) = rest.strip_prefix('$') {
+            out.push('$');
+            rest = after;
+            continue;
+        }
+        let (braced, body) = match rest.strip_prefix('{') {
+            Some(body) => (true, body),
+            None => (false, rest),
+        };
+        let len: usize = body
+            .chars()
+            .take_while(|c| name_char.is_match(c.encode_utf8(&mut [0; 4])))
+            .map(char::len_utf8)
+            .sum();
+        let name = &body[..len];
+        if name.is_empty() || (braced && !body[len..].starts_with('}')) {
+            out.push('$');
+            continue;
+        }
+        rest = &body[len + usize::from(braced)..];
+        let number =
+            (name.len() <= 9 && name.bytes().all(|b| b.is_ascii_digit()) && (name == "0" || !name.starts_with('0')))
+                .then(|| name.parse::<usize>().unwrap());
+        let span = match number {
+            Some(index) => group.get(index).copied().flatten(),
+            None => names
+                .iter()
+                .zip(group)
+                .find_map(|(candidate, span)| span.filter(|_| candidate == name)),
+        };
+        if let Some((lo, hi)) = span {
+            out.push_str(&input[lo..hi]);
+        }
+    }
+    out.push_str(rest);
 }
