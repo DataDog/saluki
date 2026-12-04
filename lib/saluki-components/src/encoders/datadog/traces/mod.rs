@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt, fmt::Write, sync::Arc, time::Duration};
+use std::{borrow::Cow, fmt::Write, future::Future, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use datadog_protos::traces::builders::{idx::SpanKind, AgentPayloadBuilder};
@@ -15,16 +15,15 @@ use saluki_core::{
             trace::{AttributeValue, Trace, TraceIngestInfo},
             EventType,
         },
-        origin::OriginTagCardinality,
         payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
         tags::{SharedTagSet, TagSet},
     },
     observability::ComponentMetricsExt as _,
     runtime,
-    topology::{EventsBuffer, PayloadsBuffer},
+    topology::PayloadsBuffer,
 };
 use saluki_env::host::providers::BoxedHostProvider;
-use saluki_env::{workload::EntityId, EnvironmentProvider, HostProvider, WorkloadProvider};
+use saluki_env::{EnvironmentProvider, HostProvider, WorkloadProvider};
 use saluki_error::generic_error;
 use saluki_error::{ErrorContext as _, GenericError};
 use saluki_io::compression::CompressionScheme;
@@ -34,11 +33,12 @@ use tokio::pin;
 use tokio::{
     select,
     sync::mpsc::{self, Receiver, Sender},
-    time::sleep,
+    time::{interval, sleep, Instant, MissedTickBehavior},
 };
 use tracing::{debug, error};
 
 use crate::common::datadog::{
+    container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL},
     get_tracer_hostname,
     io::RB_BUFFER_CHUNK_SIZE,
     request_builder::{EndpointEncoder, RequestBuilder},
@@ -52,14 +52,12 @@ use crate::common::otlp::util::{
 };
 use crate::common::traces::normalize::{is_normalized_tag_value, normalize_tag_value_into_unchecked};
 use crate::common::traces::{TAG_PROCESS_TAGS, TAG_SDK_OTLP_EXPORT};
-use crate::config::AgentEnv;
+use crate::config::{AgentEnv, ContainerTagsBuffer};
+
+mod size;
+use self::size::estimated_size;
 
 const CONTAINER_TAGS_META_KEY: &str = "_dd.tags.container";
-
-/// Cardinality of the container tags looked up to fill in a missing application version.
-///
-/// The version data tags are low cardinality, so a low cardinality lookup finds them.
-const VERSION_DATA_TAG_CARDINALITY: OriginTagCardinality = OriginTagCardinality::Low;
 
 const MAX_TRACES_PER_PAYLOAD: usize = 10000;
 static CONTENT_TYPE_PROTOBUF: HeaderValue = HeaderValue::from_static("application/x-protobuf");
@@ -149,9 +147,21 @@ pub struct DatadogTraceConfiguration {
 
     /// Workload provider used to look up container tags, if any.
     ///
-    /// When a trace carries no application version, the `version` tag of its container fills it in. The lookup never
-    /// waits: if the container's tags aren't known yet, the version stays empty.
+    /// The tags of a trace's container fill in the container tags of a trace that carries none. When a trace carries
+    /// no application version, the `version` tag of its container fills it in. Without a provider, a trace keeps the
+    /// container tags that it carries.
     pub workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
+
+    /// Buffer that holds traces until their container has tags, if any.
+    ///
+    /// Without a buffer, the encoder looks a container up once and never waits for its tags. With a buffer, the
+    /// encoder holds the traces of a container that has no `kube_` tag yet. It sends them when the container has one,
+    /// or after 12 seconds, and the container's tags replace the container tags that a trace carries. The buffer has
+    /// no effect without a workload provider.
+    ///
+    /// The stats transform shares this buffer and its cap. This encoder declares the cap in its memory bounds, which
+    /// bounds the pending bytes of both components.
+    pub container_tags_buffer: Option<ContainerTagsBuffer>,
 }
 
 impl DatadogTraceConfiguration {
@@ -176,7 +186,6 @@ impl DatadogTraceConfiguration {
             self.errors_per_second,
             self.error_tracking_standalone,
         )
-        .with_container_tag_lookup(ContainerTagLookup(self.workload_provider.clone()))
     }
 }
 
@@ -194,6 +203,11 @@ impl EncoderBuilder for DatadogTraceConfiguration {
         let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
         let telemetry = ComponentTelemetry::from_builder(&metrics_builder);
         let payload_telemetry = TracePayloadTelemetry::new(context.component_id(), context.component_type().as_str());
+        let tag_resolver = container_tags::resolver(
+            self.workload_provider.clone(),
+            self.container_tags_buffer.as_ref(),
+            &metrics_builder,
+        );
         let compression_scheme = CompressionScheme::new(&self.compressor_kind, self.zstd_compressor_level);
 
         // Create request builder for traces which is used to generate HTTP requests.
@@ -213,6 +227,8 @@ impl EncoderBuilder for DatadogTraceConfiguration {
             trace_rb,
             telemetry,
             payload_telemetry,
+            tag_resolver,
+            replaces_container_tags: self.workload_provider.is_some() && self.container_tags_buffer.is_some(),
             flush_timeout,
         }))
     }
@@ -224,12 +240,18 @@ impl MemoryBounds for DatadogTraceConfiguration {
         builder
             .minimum()
             .with_single_value::<DatadogTrace>("component struct")
-            .with_array::<EventsBuffer>("request builder events channel", 8)
+            .with_array::<Vec<Trace>>("request builder events channel", 8)
             .with_array::<PayloadsBuffer>("request builder payloads channel", 8);
 
         builder
             .firm()
             .with_array::<Trace>("traces split re-encode buffer", MAX_TRACES_PER_PAYLOAD);
+
+        if let Some(buffer) = &self.container_tags_buffer {
+            builder
+                .firm()
+                .with_fixed_amount("container tags buffer", buffer.max_pending_bytes());
+        }
     }
 }
 
@@ -237,6 +259,8 @@ pub struct DatadogTrace {
     trace_rb: RequestBuilder<TraceEndpointEncoder>,
     telemetry: ComponentTelemetry,
     payload_telemetry: TracePayloadTelemetry,
+    tag_resolver: Box<dyn ContainerTagsResolver<Trace>>,
+    replaces_container_tags: bool,
     flush_timeout: Duration,
 }
 
@@ -311,6 +335,8 @@ impl Encoder for DatadogTrace {
             trace_rb,
             telemetry,
             payload_telemetry,
+            mut tag_resolver,
+            replaces_container_tags,
             flush_timeout,
         } = *self;
 
@@ -339,36 +365,64 @@ impl Encoder for DatadogTrace {
         health.mark_ready();
         debug!("Datadog Trace encoder started.");
 
+        // Traces wait here for the tags of their container. The resolver returns them in `released`.
+        let mut released = Vec::new();
+        let mut retry_ticker = interval(RETRY_INTERVAL);
+        retry_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
         loop {
             select! {
                 biased; // makes the branches of the select statement be evaluated in order.
 
                 _ = health.live() => continue,
                 maybe_payload = payloads_rx.recv() => match maybe_payload {
-                    Some(payload) => {
-                        // Dispatch an HTTP payload to the dispatcher.
-                        if let Err(e) = context.dispatcher().dispatch(payload).await {
-                            error!("Failed to dispatch payload: {}", e);
-                        }
-                    }
+                    Some(payload) => dispatch_payload(&context, payload).await,
                     None => break,
                 },
+                _ = retry_ticker.tick() => {
+                    tag_resolver.tick(Instant::now().into_std(), &mut released);
+                    let traces = resolved_traces(&mut released, Vec::new(), replaces_container_tags);
+                    send_traces(&events_tx, traces, &mut payloads_rx, |payload| dispatch_payload(&context, payload)).await?;
+                },
                 maybe_event_buffer = context.events().next() => match maybe_event_buffer {
-                    Some(event_buffer) => events_tx.send(event_buffer).await
-                        .error_context("Failed to send event buffer to request builder task.")?,
+                    Some(event_buffer) => {
+                        let was_pending = tag_resolver.has_pending();
+                        let now = Instant::now().into_std();
+                        let mut ready = Vec::new();
+                        for trace in event_buffer.into_events::<Trace>() {
+                            if trace.payload.container_id.is_empty() {
+                                ready.push(trace);
+                                continue;
+                            }
+                            let container_id = trace.payload.container_id.clone();
+                            tag_resolver.submit(&container_id, trace, &estimated_size, now, &mut released);
+                        }
+                        if !was_pending && tag_resolver.has_pending() {
+                            // The first retry comes one interval after the trace started to wait.
+                            retry_ticker.reset();
+                        }
+                        let traces = resolved_traces(&mut released, ready, replaces_container_tags);
+                        send_traces(&events_tx, traces, &mut payloads_rx, |payload| dispatch_payload(&context, payload)).await?;
+                    }
                     None => break,
                 },
             }
         }
+
+        // The input is closed, so no trace waits any longer. Send the held traces with the tags known now.
+        tag_resolver.flush_all(&mut released);
+        let traces = resolved_traces(&mut released, Vec::new(), replaces_container_tags);
+        send_traces(&events_tx, traces, &mut payloads_rx, |payload| {
+            dispatch_payload(&context, payload)
+        })
+        .await?;
 
         // Drop the events sender, which signals the request builder task to stop.
         drop(events_tx);
 
         // Continue draining the payloads receiver until it is closed.
         while let Some(payload) = payloads_rx.recv().await {
-            if let Err(e) = context.dispatcher().dispatch(payload).await {
-                error!("Failed to dispatch payload: {}", e);
-            }
+            dispatch_payload(&context, payload).await;
         }
 
         // Draining `payloads_rx` to completion already implies the request builder finished: it owns the only sender,
@@ -379,10 +433,97 @@ impl Encoder for DatadogTrace {
     }
 }
 
+/// Dispatches an HTTP payload to the next component.
+async fn dispatch_payload(context: &EncoderContext, payload: PayloadsBuffer) {
+    if let Err(e) = context.dispatcher().dispatch(payload).await {
+        error!("Failed to dispatch payload: {}", e);
+    }
+}
+
+/// Sends traces to the request builder task. An empty batch sends nothing.
+///
+/// The request builder can wait for room in the payloads channel before it reads the next batch. While this function
+/// waits for room in the events channel, it passes the payloads that arrive to `dispatch`, so that neither task blocks
+/// the other.
+async fn send_traces<P, D, Fut>(
+    events_tx: &Sender<Vec<Trace>>, traces: Vec<Trace>, payloads_rx: &mut Receiver<P>, mut dispatch: D,
+) -> Result<(), GenericError>
+where
+    D: FnMut(P) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    if traces.is_empty() {
+        return Ok(());
+    }
+
+    let reserve = events_tx.reserve();
+    pin!(reserve);
+    let permit = loop {
+        select! {
+            permit = &mut reserve => break permit.error_context("Failed to send traces to request builder task.")?,
+            Some(payload) = payloads_rx.recv() => dispatch(payload).await,
+        }
+    };
+    permit.send(traces);
+    Ok(())
+}
+
+/// Appends the released traces to `ready`, with the tags of their containers added.
+fn resolved_traces(released: &mut Vec<Released<Trace>>, mut ready: Vec<Trace>, replace: bool) -> Vec<Trace> {
+    ready.extend(released.drain(..).map(|Released { mut item, tags }| {
+        apply_resolved_container_tags(&mut item, &tags, replace);
+        item
+    }));
+    ready
+}
+
+/// Applies the tags that the workload provider knows to a trace.
+///
+/// The `version` tag among the carried and provider tags fills in an application version that the trace leaves empty.
+/// A provider tag wins over a carried one, as it does for stats. The container tags don't change that.
+///
+/// With `replace`, the provider's tags replace the container tags that the trace carries. Without it, the provider's
+/// tags apply only to a trace that carries none. A container that has no tags, which includes a container that the
+/// provider doesn't know, leaves the container tags alone.
+fn apply_resolved_container_tags(trace: &mut Trace, provider_tags: &SharedTagSet, replace: bool) {
+    if provider_tags.is_empty() {
+        return;
+    }
+
+    let fills_version = trace.payload.app_version.is_empty();
+    let mut carried = TagSet::default();
+    if fills_version || !replace {
+        extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut carried);
+    }
+    // An OTLP trace derives its container tags from its resource. A Datadog trace carries the ones its receiver resolved.
+    let carries_tags = if matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. }) {
+        !carried.is_empty()
+    } else {
+        !trace.payload.receiver().container_tags.is_empty()
+    };
+
+    if fills_version {
+        carried.merge_shared(provider_tags);
+        let version = ContainerVersionData::from_tags(&carried).app_version;
+        if !version.is_empty() {
+            trace.payload.app_version = MetaString::from(version);
+        }
+    }
+
+    if !replace && carries_tags {
+        return;
+    }
+
+    let mut tags: Vec<MetaString> = provider_tags.into_iter().map(|tag| tag.clone().into_inner()).collect();
+    tags.sort_unstable();
+    tags.dedup();
+    trace.payload.container_tags = Some(Arc::new(tags));
+}
+
 async fn run_request_builder(
     mut trace_request_builder: RequestBuilder<TraceEndpointEncoder>, telemetry: ComponentTelemetry,
-    payload_telemetry: TracePayloadTelemetry, mut events_rx: Receiver<EventsBuffer>,
-    payloads_tx: Sender<PayloadsBuffer>, flush_timeout: std::time::Duration,
+    payload_telemetry: TracePayloadTelemetry, mut events_rx: Receiver<Vec<Trace>>, payloads_tx: Sender<PayloadsBuffer>,
+    flush_timeout: std::time::Duration,
 ) -> Result<(), GenericError> {
     let mut pending_flush = false;
     let pending_flush_timeout = sleep(flush_timeout);
@@ -390,8 +531,8 @@ async fn run_request_builder(
 
     loop {
         select! {
-            Some(event_buffer) = events_rx.recv() => {
-                for trace in event_buffer.into_events::<Trace>() {
+            Some(traces) = events_rx.recv() => {
+                for trace in traces {
                     // Encode the trace. If we get it back, that means the current request is full, and we need to
                     // flush it before we can try to encode the trace again.
                     let trace_counts = TraceCounts::from_trace(&trace);
@@ -493,31 +634,6 @@ async fn run_request_builder(
     Ok(())
 }
 
-/// One-shot lookup of a container's tags.
-///
-/// The lookup doesn't wait for the container to become known, and doesn't retry.
-#[derive(Clone, Default)]
-struct ContainerTagLookup(Option<Arc<dyn WorkloadProvider + Send + Sync>>);
-
-impl ContainerTagLookup {
-    /// Returns the tags of the container with the given ID, if the container is known.
-    fn get(&self, container_id: &MetaString) -> Option<SharedTagSet> {
-        if container_id.is_empty() {
-            return None;
-        }
-        let provider = self.0.as_ref()?;
-        provider.get_tags_for_entity(&EntityId::Container(container_id.clone()), VERSION_DATA_TAG_CARDINALITY)
-    }
-}
-
-impl fmt::Debug for ContainerTagLookup {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ContainerTagLookup")
-            .field("enabled", &self.0.is_some())
-            .finish()
-    }
-}
-
 #[derive(Debug)]
 struct TraceEndpointEncoder {
     scratch: ScratchWriter<Vec<u8>>,
@@ -532,7 +648,6 @@ struct TraceEndpointEncoder {
     string_table: StringTable,
     error_tracking_standalone: bool,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
-    container_tags: ContainerTagLookup,
 }
 
 impl TraceEndpointEncoder {
@@ -561,14 +676,7 @@ impl TraceEndpointEncoder {
             string_table: StringTable::new(),
             error_tracking_standalone,
             extra_headers,
-            container_tags: ContainerTagLookup::default(),
         }
-    }
-
-    /// Sets the lookup used to fill in a missing application version from container tags.
-    fn with_container_tag_lookup(mut self, container_tags: ContainerTagLookup) -> Self {
-        self.container_tags = container_tags;
-        self
     }
 
     fn encode_tracer_payload(&mut self, trace: &Trace, output_buffer: &mut Vec<u8>) -> std::io::Result<()> {
@@ -616,6 +724,15 @@ impl TraceEndpointEncoder {
                 )
             })
             .flatten();
+        // The tags that the workload provider resolved for the trace's container replace the receiver's, which is the
+        // case when the container tags buffer is on, or when the receiver resolved none.
+        let datadog_container_tags = (!is_otlp && !trace.payload.resolved_container_tags().is_empty()).then(|| {
+            let mut flattened = String::new();
+            for tag in trace.payload.resolved_container_tags() {
+                append_tags(&mut flattened, tag.as_ref());
+            }
+            flattened
+        });
         let (container_tags, hostname_str): (Option<&str>, Option<&str>) = if is_otlp {
             (
                 otlp_container_tags.as_deref(),
@@ -627,19 +744,18 @@ impl TraceEndpointEncoder {
             )
         } else {
             (
-                non_empty(&trace.payload.receiver().container_tags),
+                datadog_container_tags
+                    .as_deref()
+                    .or_else(|| non_empty(&trace.payload.receiver().container_tags)),
                 non_empty(&trace.payload.hostname),
             )
         };
-        // The container's `version` tag fills in an application version that the payload leaves empty. The tags come
-        // from the trace's own container-tag attributes and from the container's known tags, as they do for stats. They
-        // are gathered only when the version is missing.
+        // The container's `version` tag fills in an application version that the payload leaves empty. The tags are the
+        // trace's container tags. The resolver has already filled in the version that the workload provider knows. The
+        // tags are gathered only when the version is missing.
         let version_tags = if trace.payload.app_version.is_empty() && !trace.payload.container_id.is_empty() {
             let mut tags = TagSet::default();
             extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut tags);
-            if let Some(provider_tags) = self.container_tags.get(&trace.payload.container_id) {
-                tags.merge_shared(&provider_tags);
-            }
             Some(tags)
         } else {
             None
@@ -1045,6 +1161,9 @@ fn append_tags(target: &mut String, tags: &str) {
 }
 
 #[cfg(test)]
+mod buffered_container_tags;
+
+#[cfg(test)]
 mod sampling_round_trip;
 
 /// Returns trace encoder settings carrying the configuration defaults.
@@ -1060,6 +1179,7 @@ fn trace_configuration(agent_env: AgentEnv) -> DatadogTraceConfiguration {
         error_tracking_standalone: false,
         default_hostname: None,
         workload_provider: None,
+        container_tags_buffer: None,
     }
 }
 
@@ -1073,6 +1193,7 @@ mod tests {
         trace::{ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo},
         Event,
     };
+    use saluki_core::data_model::tags::Tag;
     use saluki_env::workload::providers::TestWorkloadProvider;
     use saluki_metrics::test::TestRecorder;
     use stringtheory::MetaString;
@@ -2210,11 +2331,7 @@ mod tests {
         let (events_tx, events_rx) = mpsc::channel(1);
         let (payloads_tx, mut payloads_rx) = mpsc::channel(8);
 
-        let mut events = EventsBuffer::default();
-        for trace in traces {
-            assert!(events.try_push(Event::Trace(trace)).is_none());
-        }
-        events_tx.send(events).await.expect("events should be sent");
+        events_tx.send(traces).await.expect("traces should be sent");
         drop(events_tx);
 
         run_request_builder(
@@ -2277,37 +2394,56 @@ mod tests {
             .collect()
     }
 
-    fn encoder_with_container(container_id: &str, tags: &[&str]) -> TraceEndpointEncoder {
-        let provider = TestWorkloadProvider::with_entity(EntityId::Container(MetaString::from(container_id)), tags);
-        make_encoder(false).with_container_tag_lookup(ContainerTagLookup(Some(Arc::new(provider))))
+    /// Applies the tags of a container that the workload provider knows to a trace, as the encoder does before it
+    /// encodes. `replace` is `true` when the container tags buffer is on.
+    fn with_provider_tags(mut trace: Trace, provider_tags: &[&str], replace: bool) -> Trace {
+        let tags: SharedTagSet = provider_tags.iter().copied().map(Tag::from).collect();
+        apply_resolved_container_tags(&mut trace, &tags, replace);
+        trace
+    }
+
+    fn encoded_container_tags(trace: &Trace) -> Option<String> {
+        let mut buf = Vec::new();
+        make_encoder(false)
+            .encode(trace, &mut buf)
+            .expect("encode should succeed");
+        let payload = AgentPayload::parse_from_bytes(&buf).expect("AgentPayload should decode");
+        let tracer_payload = &payload.idxTracerPayloads[0];
+        string_attrs(tracer_payload.attributes(), tracer_payload.strings()).remove(CONTAINER_TAGS_META_KEY)
     }
 
     #[test]
     fn app_version_falls_back_to_container_version_tag() {
-        let mut encoder = encoder_with_container("cid-1", &["image_tag:1.2.3", "version:container-v"]);
-        let encode = |encoder: &mut TraceEndpointEncoder, trace: &Trace| {
+        let encode = |trace: &Trace| {
             let mut buf = Vec::new();
-            encoder.encode(trace, &mut buf).expect("encode should succeed");
+            make_encoder(false)
+                .encode(trace, &mut buf)
+                .expect("encode should succeed");
             decode_etp_env_and_app_versions(&buf)[0].1.clone()
         };
+        let container_tags = ["image_tag:1.2.3", "version:container-v"];
 
         // A payload with no version takes the container's.
         let mut trace = make_trace(TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from("cid-1");
-        assert_eq!(encode(&mut encoder, &trace), "container-v");
+        assert_eq!(
+            encode(&with_provider_tags(trace.clone(), &container_tags, false)),
+            "container-v"
+        );
 
         // The payload's own version wins.
         trace.payload.app_version = MetaString::from("payload-v");
-        assert_eq!(encode(&mut encoder, &trace), "payload-v");
+        assert_eq!(encode(&with_provider_tags(trace, &container_tags, false)), "payload-v");
 
-        // A container the provider doesn't know yet supplies nothing.
+        // A container the provider doesn't know supplies nothing.
         let mut trace = make_trace(TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from("cid-unknown");
-        assert_eq!(encode(&mut encoder, &trace), "");
+        apply_resolved_container_tags(&mut trace, &SharedTagSet::default(), false);
+        assert_eq!(encode(&trace), "");
 
         // Neither does a payload without a container ID.
         let trace = make_trace(TraceIngestInfo::Datadog);
-        assert_eq!(encode(&mut encoder, &trace), "");
+        assert_eq!(encode(&trace), "");
     }
 
     #[test]
@@ -2333,17 +2469,151 @@ mod tests {
     }
 
     #[test]
-    fn container_version_lookup_leaves_container_tags_untouched() {
-        let mut encoder = encoder_with_container("cid-1", &["version:container-v", "kube_namespace:default"]);
+    fn the_container_tags_of_the_workload_provider_reach_the_payload() {
         let mut trace = make_trace(TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from("cid-1");
+        assert_eq!(encoded_container_tags(&trace), None);
 
+        let trace = with_provider_tags(trace, &["kube_namespace:default", "version:container-v"], false);
+
+        assert_eq!(
+            encoded_container_tags(&trace).as_deref(),
+            Some("kube_namespace:default,version:container-v")
+        );
+    }
+
+    /// A Datadog trace whose receiver resolved the container tags `team:<team>`.
+    fn trace_carrying_team_tag(team: &str) -> Trace {
+        let mut trace = make_trace(TraceIngestInfo::Datadog);
+        trace.payload.container_id = MetaString::from("cid-1");
+        trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
+            container_tags: MetaString::from(format!("team:{team}")),
+            ..ReceiverMetadata::new()
+        }));
+        trace
+    }
+
+    /// An OTLP trace whose resource carries the container tag `team:<team>`.
+    fn otlp_trace_carrying_team_tag(team: &str) -> Trace {
+        let mut trace = make_trace(TraceIngestInfo::Otlp {
+            receiver_sampling_rate: 1.0,
+        });
+        trace.payload.container_id = MetaString::from("cid-1");
+        trace.attributes = Arc::new(FastHashMap::from_iter([(
+            MetaString::from("datadog.container.tag.team"),
+            AttributeValue::String(MetaString::from(team)),
+        )]));
+        trace
+    }
+
+    #[test]
+    fn an_otlp_trace_keeps_its_resource_tags_without_the_buffer_and_loses_them_with_it() {
+        let provider_tags = ["team:new", "kube_namespace:default"];
+
+        let kept = with_provider_tags(otlp_trace_carrying_team_tag("old"), &provider_tags, false);
+        assert_eq!(kept.payload.container_tags, None);
+        assert_eq!(encoded_container_tags(&kept).as_deref(), Some("team:old"));
+
+        let replaced = with_provider_tags(otlp_trace_carrying_team_tag("old"), &provider_tags, true);
+        assert_eq!(
+            encoded_container_tags(&replaced).as_deref(),
+            Some("kube_namespace:default,team:new")
+        );
+    }
+
+    #[test]
+    fn without_the_buffer_the_tags_a_trace_carries_win_over_the_workload_provider() {
+        let trace = with_provider_tags(
+            trace_carrying_team_tag("old"),
+            &["team:new", "kube_namespace:default"],
+            false,
+        );
+
+        assert_eq!(trace.payload.container_tags, None);
+        assert_eq!(encoded_container_tags(&trace).as_deref(), Some("team:old"));
+    }
+
+    #[test]
+    fn with_the_buffer_the_tags_of_the_workload_provider_replace_the_tags_a_trace_carries() {
+        let trace = with_provider_tags(
+            trace_carrying_team_tag("old"),
+            &["team:new", "kube_namespace:default"],
+            true,
+        );
+
+        // The provider's tags come out sorted, and nothing of the trace's own tags remains.
+        assert_eq!(
+            encoded_container_tags(&trace).as_deref(),
+            Some("kube_namespace:default,team:new")
+        );
+    }
+
+    fn encoded_app_version(trace: &Trace) -> String {
         let mut buf = Vec::new();
-        encoder.encode(&trace, &mut buf).expect("encode should succeed");
-        let payload = AgentPayload::parse_from_bytes(&buf).expect("AgentPayload should decode");
-        let tracer_payload = &payload.idxTracerPayloads[0];
-        let attrs = string_attrs(tracer_payload.attributes(), tracer_payload.strings());
-        assert!(!attrs.contains_key(CONTAINER_TAGS_META_KEY));
+        make_encoder(false)
+            .encode(trace, &mut buf)
+            .expect("encode should succeed");
+        decode_etp_env_and_app_versions(&buf)[0].1.clone()
+    }
+
+    #[test]
+    fn the_providers_version_fills_a_trace_that_carries_tags_without_one() {
+        for replace in [false, true] {
+            let trace = with_provider_tags(
+                trace_carrying_team_tag("core"),
+                &["version:v1", "kube_namespace:default"],
+                replace,
+            );
+
+            assert_eq!(encoded_app_version(&trace), "v1", "replace: {replace}");
+        }
+
+        // Without the buffer the carried tags stay, so the version doesn't change them.
+        let trace = with_provider_tags(trace_carrying_team_tag("core"), &["version:v1"], false);
+        assert_eq!(encoded_container_tags(&trace).as_deref(), Some("team:core"));
+    }
+
+    #[test]
+    fn the_providers_version_wins_over_the_version_among_the_tags_a_trace_carries() {
+        for replace in [false, true] {
+            let mut trace = trace_carrying_team_tag("core");
+            trace.attributes = Arc::new(FastHashMap::from_iter([
+                (
+                    MetaString::from("datadog.container.tag.team"),
+                    AttributeValue::String(MetaString::from("core")),
+                ),
+                (
+                    MetaString::from("datadog.container.tag.version"),
+                    AttributeValue::String(MetaString::from("carried-v")),
+                ),
+            ]));
+            let trace = with_provider_tags(trace, &["version:provider-v"], replace);
+
+            assert_eq!(encoded_app_version(&trace), "provider-v", "replace: {replace}");
+        }
+    }
+
+    #[test]
+    fn the_payloads_own_version_wins_over_the_providers() {
+        for replace in [false, true] {
+            let mut trace = trace_carrying_team_tag("core");
+            trace.payload.app_version = MetaString::from("payload-v");
+            let trace = with_provider_tags(trace, &["version:provider-v"], replace);
+
+            assert_eq!(encoded_app_version(&trace), "payload-v", "replace: {replace}");
+        }
+    }
+
+    #[test]
+    fn a_container_without_tags_leaves_the_container_tags_alone() {
+        let trace = trace_carrying_team_tag("core");
+
+        for replace in [false, true] {
+            let mut resolved = trace.clone();
+            apply_resolved_container_tags(&mut resolved, &SharedTagSet::default(), replace);
+            assert_eq!(resolved.payload.container_tags, None);
+            assert_eq!(encoded_container_tags(&resolved).as_deref(), Some("team:core"));
+        }
     }
 
     #[test]
@@ -2365,5 +2635,67 @@ mod tests {
                 .expect("encode should succeed");
             assert_eq!(decode_etp_env_and_app_versions(&buf)[0].0, expected, "env {env:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod send_traces_tests {
+    use saluki_core::data_model::event::trace::{Trace, TraceIngestInfo};
+    use tokio::{sync::mpsc, time::timeout};
+
+    use super::*;
+
+    fn batch() -> Vec<Trace> {
+        vec![Trace::new(Vec::new(), TraceIngestInfo::Datadog)]
+    }
+
+    #[tokio::test]
+    async fn sending_traces_drains_payloads_while_the_request_builder_waits_for_room() {
+        // The stand-in request builder sends a payload before it reads the next batch. With one slot in each channel,
+        // a send that doesn't drain payloads fills both channels and waits forever.
+        let (events_tx, mut events_rx) = mpsc::channel::<Vec<Trace>>(1);
+        let (payloads_tx, mut payloads_rx) = mpsc::channel::<u32>(1);
+        let builder = tokio::spawn(async move {
+            let mut next = 0;
+            while events_rx.recv().await.is_some() {
+                if payloads_tx.send(next).await.is_err() {
+                    break;
+                }
+                next += 1;
+            }
+        });
+
+        let mut dispatched = Vec::new();
+        let sent = timeout(Duration::from_secs(10), async {
+            for _ in 0..8 {
+                let result = send_traces(&events_tx, batch(), &mut payloads_rx, |payload| {
+                    dispatched.push(payload);
+                    async {}
+                })
+                .await;
+                result.expect("the traces should be sent");
+            }
+        })
+        .await;
+
+        assert!(sent.is_ok(), "sending traces blocked the request builder");
+        drop(events_tx);
+        while let Some(payload) = payloads_rx.recv().await {
+            dispatched.push(payload);
+        }
+        builder.await.expect("the request builder should stop");
+        assert_eq!((0..8).collect::<Vec<u32>>(), dispatched);
+    }
+
+    #[tokio::test]
+    async fn sending_an_empty_batch_sends_nothing() {
+        let (events_tx, mut events_rx) = mpsc::channel::<Vec<Trace>>(1);
+        let (_payloads_tx, mut payloads_rx) = mpsc::channel::<u32>(1);
+
+        send_traces(&events_tx, Vec::new(), &mut payloads_rx, |_| async {})
+            .await
+            .expect("an empty batch should succeed");
+
+        assert!(events_rx.try_recv().is_err());
     }
 }
