@@ -18,8 +18,8 @@ logs_config:
   logs_dd_url: "{{ self.connections.intake.host }}:{{ self.connections.intake.port }}"
   logs_no_ssl: true
   force_use_http: true
-  # The rules apply to the rendered content of each log, in order. The last three masks match differently in the
-  # Agent and ADP, and their differences are listed in the case's known differences.
+  # The rules apply to the rendered content of each log, in order. The last mask matches differently in the Agent
+  # and ADP, and its difference is listed in the case's known differences.
   processing_rules:
     - type: exclude_at_match
       name: exclude_healthchecks

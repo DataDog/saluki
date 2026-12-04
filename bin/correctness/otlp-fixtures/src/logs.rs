@@ -976,9 +976,9 @@ fn processing_rule_records(start_index: u64) -> Vec<LogRecord> {
         record(6, "keep-attr-exclude", vec![kv("probe", string("healthcheck"))]),
         // Dropped by the include rule.
         record(7, "drop-no-marker", vec![]),
-        // gap/regex-dialect: `\w` matches only ASCII letters in Go, so the Agent leaves the `é` unmasked.
+        // Go dialect: `\w` matches only ASCII letters, so both the Agent and ADP leave the `é` unmasked.
         with_body(8, "keep-regex-dialect", "ordered word=café today", vec![]),
-        // gap/placeholder-expansion: Go expands `$01` to nothing, where ADP expands it to the first group.
+        // Go placeholder expansion: `$01` expands to nothing in both the Agent and ADP.
         with_body(9, "keep-placeholder-expansion", "linked ref=abc today", vec![]),
         // gap/json-encoding: the Agent's content escapes `<` and `>` as `\u003c` and `\u003e`, which the pattern
         // matches, while ADP's content holds them as they are.
