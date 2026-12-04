@@ -954,7 +954,7 @@ pub fn resource_host_fixture() -> Vec<u8> {
 /// drops it first. The `attr-include` record matches through a separate property. Only string values are used, so
 /// that no other gap changes the content.
 ///
-/// Only `keep-json-encoding` still differs between the Agent and ADP: the Agent's JSON encoding escapes `<` and `>` as
+/// Only `keep-json-encoding` differs between the Agent and ADP: the Agent's JSON encoding escapes `<` and `>` as
 /// `\u003c` and `\u003e`, while ADP keeps them literal.
 fn processing_rule_records(start_index: u64) -> Vec<LogRecord> {
     let record = |index: u64, id: &str, attributes: Vec<KeyValue>| record(start_index + index, id, attributes);
