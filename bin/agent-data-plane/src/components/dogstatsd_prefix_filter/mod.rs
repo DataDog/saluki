@@ -193,7 +193,9 @@ impl Transform for DogStatsDPrefixFilter {
                 _ = health.live() => continue,
                 maybe_events = context.events().next() => match maybe_events {
                     Some(mut events) => {
-                        events.retain_events::<Metric, _>(|metric| self.process_metric(metric));
+                        if !self.kernel.is_noop() {
+                            events.retain_events::<Metric, _>(|metric| self.process_metric(metric));
+                        }
 
                         if let Err(e) = context.dispatcher().dispatch(events).await {
                             error!(error = %e, "Failed to dispatch events.");
