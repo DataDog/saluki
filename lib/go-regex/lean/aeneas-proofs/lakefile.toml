@@ -1,0 +1,15 @@
+name = "go_regex_rust_mir"
+version = "0.1.0"
+defaultTargets = ["GoRegexRustMir"]
+
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas"
+rev = "5a392f4b80a4d0d05abc240eb2a7fa70622a9a35"
+subDir = "backends/lean"
+
+[[lean_lib]]
+name = "GoRegexRustMir"
+srcDir = ".."
+roots = ["GoRegexSpec"]
+globs = ["GoRegexSpec.UnicodeData", "GoRegexSpec.CharClass", "GoRegexSpec.Syntax", "GoRegexSpec.PikeVM", "GoRegexSpec.Expand", "GoRegexSpec.Aeneas.+", "GoRegexSpec.GoExtract.+"]
