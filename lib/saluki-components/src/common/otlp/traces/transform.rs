@@ -1699,7 +1699,7 @@ fn map_attribute_generic(
                 string_builder,
             );
         }
-        OtlpValue::BytesValue(_) => {
+        OtlpValue::BytesValue(_) | OtlpValue::ArrayValue(_) => {
             conditionally_map_otlp_attribute(
                 attribute.key.as_str(),
                 string_attribute_value(Some(value), interner),
@@ -2625,6 +2625,31 @@ mod tests {
             mapped_span_attribute(Some(OtlpValue::BytesValue(Vec::new()))),
             Some(AttributeValue::String(MetaString::from("")))
         );
+    }
+
+    #[test]
+    fn an_array_span_attribute_is_a_json_string_tag() {
+        let array = |values: Vec<Option<OtlpValue>>| {
+            OtlpValue::ArrayValue(ArrayValue {
+                values: values.into_iter().map(|value| AnyValue { value }).collect(),
+            })
+        };
+        let json = |text: &str| Some(AttributeValue::String(MetaString::from(text)));
+
+        let strings = array(vec![
+            Some(OtlpValue::StringValue("a".to_string())),
+            Some(OtlpValue::StringValue("b".to_string())),
+        ]);
+        assert_eq!(mapped_span_attribute(Some(strings)), json(r#"["a","b"]"#));
+
+        let mixed = array(vec![
+            Some(OtlpValue::IntValue(1)),
+            Some(OtlpValue::StringValue("x".to_string())),
+            Some(OtlpValue::BoolValue(true)),
+        ]);
+        assert_eq!(mapped_span_attribute(Some(mixed)), json(r#"[1,"x",true]"#));
+
+        assert_eq!(mapped_span_attribute(Some(array(Vec::new()))), json("[]"));
     }
 
     #[test]
