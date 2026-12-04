@@ -84,6 +84,9 @@ body, then run the decoder tests:
 cargo nextest run -p saluki-components -E 'test(/decoders::datadog::/)'
 ```
 
+The trace-agent groups v0.1 spans into chunks through a map, so their order is random: the test compares them in any
+order.
+
 ## Correctness tests (panoramic)
 
 These tests serve to answer the question: *Does ADP produce the same output as the Datadog Agent for a given workload?*
