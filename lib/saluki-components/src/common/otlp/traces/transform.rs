@@ -1677,6 +1677,13 @@ fn map_attribute_generic(
     }
 
     let Some(value) = attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) else {
+        conditionally_map_otlp_attribute(
+            attribute.key.as_str(),
+            string_attribute_value(None, interner),
+            attrs,
+            interner,
+            string_builder,
+        );
         return;
     };
 
@@ -2665,6 +2672,72 @@ mod tests {
         assert_eq!(mapped_span_attribute(Some(nested)), json(r#"{"a":1,"b":{"c":"d"}}"#));
 
         assert_eq!(mapped_span_attribute(Some(list(Vec::new()))), json("{}"));
+    }
+
+    #[test]
+    fn a_span_attribute_with_no_value_is_an_empty_string_tag() {
+        let empty = Some(AttributeValue::String(MetaString::from("")));
+        assert_eq!(mapped_span_attribute(None), empty);
+
+        let mut attrs: FastHashMap<MetaString, AttributeValue> = FastHashMap::default();
+        let interner = test_interner();
+        let mut string_builder = StringBuilder::new().with_interner(interner.clone());
+        let no_wrapper = KeyValue {
+            key: "conv.value".to_string(),
+            value: None,
+        };
+        map_attribute_generic(&no_wrapper, &mut attrs, &interner, &mut string_builder);
+        assert_eq!(attrs.get("conv.value").cloned(), empty);
+
+        let no_key = KeyValue {
+            key: String::new(),
+            value: None,
+        };
+        map_attribute_generic(&no_key, &mut attrs, &interner, &mut string_builder);
+        assert_eq!(attrs.len(), 1);
+    }
+
+    #[test]
+    fn both_receive_paths_tag_the_attributes_that_are_not_scalars_alike() {
+        let attribute = |key: &str, value: Option<OtlpValue>| KeyValue {
+            key: key.to_string(),
+            value: Some(AnyValue { value }),
+        };
+        let span = OtlpSpan {
+            name: "typed".to_string(),
+            attributes: vec![
+                attribute("conv.bytes", Some(OtlpValue::BytesValue(vec![0, 1, 2, 255]))),
+                attribute(
+                    "conv.strings",
+                    Some(OtlpValue::ArrayValue(ArrayValue {
+                        values: vec![AnyValue {
+                            value: Some(OtlpValue::StringValue("a".to_string())),
+                        }],
+                    })),
+                ),
+                attribute(
+                    "conv.map",
+                    Some(OtlpValue::KvlistValue(KeyValueList {
+                        values: vec![attribute("a", Some(OtlpValue::IntValue(1)))],
+                    })),
+                ),
+                attribute("conv.no_value", None),
+            ],
+            ..Default::default()
+        };
+
+        let resource = Resource::default();
+        let v1 = convert_v1(&span, &resource, None, &conversion());
+        let v2 = convert_v2(&span, &resource, None, &conversion());
+        for (key, expected) in [
+            ("conv.bytes", "AAEC/w=="),
+            ("conv.strings", r#"["a"]"#),
+            ("conv.map", r#"{"a":1}"#),
+            ("conv.no_value", ""),
+        ] {
+            assert_eq!(meta_str(&v1, key), Some(expected), "V1 {key}");
+            assert_eq!(meta_str(&v2, key), Some(expected), "V2 {key}");
+        }
     }
 
     #[test]
