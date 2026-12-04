@@ -148,18 +148,6 @@ procedure:
             # Attributes that are not scalars.
             - gap: gap/otlp-typed-attributes
               issue: 3443
-              paths: [span.meta.conv.bytes]
-              kinds: [missing]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.typed.bytes]}
-              reason: The Agent keeps a bytes attribute as a base64 string in `meta`. ADP does not.
-            - gap: gap/otlp-typed-attributes
-              issue: 3443
-              paths: [span.meta_struct.conv.bytes]
-              kinds: [extra]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.typed.bytes]}
-              reason: ADP keeps a bytes attribute as raw bytes in `meta_struct`. The Agent does not.
-            - gap: gap/otlp-typed-attributes
-              issue: 3443
               paths: [span.meta.conv.strings, span.meta.conv.mixed, span.meta.conv.empty_array]
               kinds: [missing]
               when: {service: [probe-conv], resource: [otlpprobe.conv.typed.arrays]}

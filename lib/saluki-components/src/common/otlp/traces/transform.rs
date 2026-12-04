@@ -1699,10 +1699,10 @@ fn map_attribute_generic(
                 string_builder,
             );
         }
-        OtlpValue::BytesValue(bytes) => {
+        OtlpValue::BytesValue(_) => {
             conditionally_map_otlp_attribute(
                 attribute.key.as_str(),
-                AttributeValue::Bytes(bytes.clone()),
+                string_attribute_value(Some(value), interner),
                 attrs,
                 interner,
                 string_builder,
@@ -1730,6 +1730,13 @@ fn map_attribute_generic(
             // Skip complex values for now.
         }
     }
+}
+
+/// Renders an OTLP value that has no numeric or boolean form in a span as a string attribute.
+///
+/// Bytes become base64 and an absent value becomes the empty string. Arrays and key-value lists become JSON.
+fn string_attribute_value(value: Option<&OtlpValue>, interner: &GenericMapInterner) -> AttributeValue {
+    AttributeValue::String(MetaString::from_interner(&otlp_value_as_string(value), interner))
 }
 
 fn instrumentation_scope_attributes_to_attrs(
@@ -2595,6 +2602,31 @@ mod tests {
     }
 
     /// TestGetOTelVersion - Tests GetOTelVersion function
+    /// Maps one span attribute with `map_attribute_generic` and returns the value stored under `conv.value`.
+    fn mapped_span_attribute(value: Option<OtlpValue>) -> Option<AttributeValue> {
+        let mut attrs: FastHashMap<MetaString, AttributeValue> = FastHashMap::default();
+        let interner = test_interner();
+        let mut string_builder = StringBuilder::new().with_interner(interner.clone());
+        let attribute = KeyValue {
+            key: "conv.value".to_string(),
+            value: Some(AnyValue { value }),
+        };
+        map_attribute_generic(&attribute, &mut attrs, &interner, &mut string_builder);
+        attrs.get("conv.value").cloned()
+    }
+
+    #[test]
+    fn a_bytes_span_attribute_is_a_base64_string_tag() {
+        assert_eq!(
+            mapped_span_attribute(Some(OtlpValue::BytesValue(vec![0, 1, 2, 255]))),
+            Some(AttributeValue::String(MetaString::from("AAEC/w==")))
+        );
+        assert_eq!(
+            mapped_span_attribute(Some(OtlpValue::BytesValue(Vec::new()))),
+            Some(AttributeValue::String(MetaString::from("")))
+        );
+    }
+
     #[test]
     fn test_get_otel_version() {
         let test_cases = vec![
