@@ -28,9 +28,10 @@ if [[ -n "${CI_COMMIT_TAG:-}" ]]; then
 fi
 
 case "$(uname -s)-$(uname -m)" in
-    Linux-x86_64)
+    Linux-x86_64 | Linux-aarch64)
         platform=linux
         arch=x64
+        if [[ "$(uname -m)" == aarch64 ]]; then arch=arm64; fi
         channel=pinned
         if [[ "${AGENT_NIGHTLY:-}" == true ]]; then channel=nightly; fi
         ;;

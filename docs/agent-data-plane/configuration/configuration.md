@@ -45,6 +45,7 @@ tracking.
 | `forwarder.dynamic_concurrency.num_workers`                     | Dynamic concurrency worker count                  | [#3089] |
 | `forwarder_concurrency_policy`                                  | Forwarder concurrency policy                      | [#3089] |
 | `intake_routing.enabled`                                        | Pre-intake endpoint routing                       | [#3090] |
+| `intake_routing.preflight_path`                                 | Path used to check an intake routing override     | [#3090] |
 | `intake_routing.refresh_interval`                               | Intake routing refresh interval                   | [#3090] |
 | `intake_routing.startup_grace_period`                           | Intake routing startup grace period               | [#3090] |
 | `logs_config.additional_endpoints`                              | Extra logs intake endpoints (host, key, options)  | [#2973] |
@@ -120,7 +121,6 @@ architecture is fundamentally different or the feature is platform-specific.
 | `aggregator_buffer_size`                                                                 | Channel buffer depth for aggregator queues         | See below                                                                                                                                                                                                                                                                 |
 | `aggregator_flush_metrics_and_serialize_in_parallel_buffer_size`                         | Parallel flush: series/sketch buffer size          | See below                                                                                                                                                                                                                                                                 |
 | `aggregator_flush_metrics_and_serialize_in_parallel_chan_size`                           | Parallel flush: channel size                       | See below                                                                                                                                                                                                                                                                 |
-| `aggregator_use_tags_store`                                                              | Enable shared tag deduplication store              | See below                                                                                                                                                                                                                                                                 |
 | `apm_config.bucket_size_seconds`                                                         | APM stats bucket size in seconds                   | See below                                                                                                                                                                                                                                                                 |
 | `apm_config.disable_rare_sampler`                                                        | Disable the APM rare-span sampler                  | See below                                                                                                                                                                                                                                                                 |
 | `apm_config.max_sender_retries`                                                          | Failed sends before a payload is dropped           | See below                                                                                                                                                                                                                                                                 |
@@ -259,22 +259,6 @@ The closest internal ADP buffering is topology-wide: `EventsBuffer` can hold up 
 and event interconnects default to 128 buffers. These are not configured through
 `aggregator_flush_metrics_and_serialize_in_parallel_chan_size`, and setting this key has no
 effect in ADP.
-
-### `aggregator_use_tags_store`
-
-The core Agent uses `aggregator_use_tags_store` to enable an aggregator-local, ref-counted
-tag store. The store deduplicates repeated tag slices across aggregator contexts: contexts
-retain shared tag entries while active, release them when they expire, and periodic shrinking
-removes entries that are no longer referenced.
-
-ADP does not have an aggregator-local tag store and does not need this toggle. Metrics reach
-the aggregate transform with Saluki `Context` values that already carry ADP-native tag
-structures. Tag reuse is handled before aggregation by the context resolver, the tags resolver,
-and `SharedTagSet` structural sharing.
-
-Related ADP-specific tuning is exposed through context/tag-set resolver settings such as
-`dogstatsd_cached_tagsets_limit`, not through `aggregator_use_tags_store`. Setting
-`aggregator_use_tags_store` has no effect in ADP.
 
 ### `apm_config.bucket_size_seconds`
 
@@ -723,19 +707,22 @@ value reads as `0`, with a warning. The APM relay's own connections to the trace
 
 ### `apm_config.decoder_timeout`
 
-ADP reads this key for its experimental native trace intake
-(`data_plane.experimental.apm.native_trace_intake`), which doesn't serve trace endpoints
-yet. Until it does, the trace-agent behind the APM relay applies the timeout to the requests
-ADP forwards to it.
+With the experimental native trace intake
+(`data_plane.experimental.apm.native_trace_intake`), ADP applies the timeout to the trace
+endpoints it serves, `/v1.0/traces`, as the trace-agent does: a payload that waits longer for
+a free decoder is read, dropped, and answered with `200 OK`, or with `429 Too Many Requests`
+when `apm_config.features` contains `429` or the tracer sends `Datadog-Send-Real-Http-Status`.
+The trace-agent behind the APM relay applies the timeout to the trace endpoints ADP forwards
+to it.
 
 ### `apm_config.decoders`
 
-ADP reads this key for its experimental native trace intake
-(`data_plane.experimental.apm.native_trace_intake`), which doesn't serve trace endpoints
-yet. Until it does, the trace-agent behind the APM relay applies the limit to the requests
-ADP forwards to it. As in the trace-agent, `0` means half the available parallelism, and at
-least one. ADP reads a negative value as `0`, with a warning, where the trace-agent fails to
-start.
+With the experimental native trace intake
+(`data_plane.experimental.apm.native_trace_intake`), ADP decodes at most this many payloads
+at once on the trace endpoints it serves, `/v1.0/traces`. The trace-agent behind the APM
+relay applies the limit to the trace endpoints ADP forwards to it. As in the trace-agent, `0`
+means half the available parallelism, and at least one. ADP reads a negative value as `0`,
+with a warning, where the trace-agent fails to start.
 
 ### `apm_config.enable_container_tags_buffer`
 
@@ -772,6 +759,14 @@ ADP recognizes these values:
 - `disable_receive_resource_spans_v2` converts OTLP spans the way the Agent's V1 receive path
   does.
 - `disable_otel_scope_convention` stops emitting the `otel.scope.*` tags on OTLP spans.
+- `429`: with the experimental native trace intake
+  (`data_plane.experimental.apm.native_trace_intake`), a payload that waits longer than
+  `apm_config.decoder_timeout` for a free decoder is answered with `429 Too Many Requests`
+  instead of `200 OK`. A tracer can ask for the same on a single request with the
+  `Datadog-Send-Real-Http-Status` header.
+- `component2name`: with the experimental native trace intake, trace normalization replaces
+  the operation name of a span that has a `component` tag with that tag. Unlike the
+  trace-agent, ADP doesn't apply it to OTLP traces.
 - `sqllexer` selects the `sqllexer` SQL obfuscator when `apm_config.sql_obfuscation_mode` isn't set.
 - `quantize_sql_tables` and `replace_sql_digits` replace digits in SQL table names and
   identifiers.
@@ -780,8 +775,11 @@ ADP recognizes these values:
 - `table_names` is ignored with a warning: ADP can't collect SQL table names, so it doesn't set
   the `sql.tables` tag.
 
-Every other value is ignored, without a warning: the flag inventory is not stable across agent
-versions, so unrecognized entries are inert rather than errors.
+The trace-agent behind the APM relay applies every feature to the trace endpoints ADP forwards
+to it.
+
+Every other value is ignored by ADP, without a warning: the flag inventory is not stable across
+agent versions, so unrecognized entries are inert rather than errors.
 
 ### `apm_config.filter_tags.reject`
 
@@ -828,8 +826,11 @@ trace-agent, the limit defaults to `0` in a container when the key is unset.
 ### `apm_config.max_payload_size`
 
 ADP reads this key to describe the trace-agent's configuration to tracers in the APM relay's
-`/info` response. The trace-agent behind the relay enforces the limit on the requests ADP
-forwards to it; ADP doesn't enforce it on the requests it handles itself.
+`/info` response. With the experimental native trace intake
+(`data_plane.experimental.apm.native_trace_intake`), ADP also rejects a payload on the trace
+endpoints it serves, `/v1.0/traces`, with `413 Payload Too Large` once it reaches the limit,
+as the trace-agent does. The trace-agent behind the relay enforces the limit on the requests
+ADP forwards to it.
 
 ### `apm_config.obfuscation.sql_exec_plan.enabled`
 
@@ -846,8 +847,12 @@ relay; ADP doesn't apply it to the traces it receives over OTLP.
 ### `apm_config.receiver_timeout`
 
 ADP reads this key to describe the trace-agent's configuration to tracers in the APM relay's
-`/info` response. ADP doesn't apply the timeout to the relay's listeners: the trace-agent
-behind the relay applies it to the requests ADP forwards to it.
+`/info` response. With the experimental native trace intake
+(`data_plane.experimental.apm.native_trace_intake`), ADP applies the timeout to the trace
+endpoints it serves, `/v1.0/traces`, as the trace-agent does: a request still waiting for a
+decoder is answered with `429 Too Many Requests`, and a body not read in time with
+`408 Request Timeout`. The trace-agent behind the relay applies it to the requests ADP
+forwards to it.
 
 ### `apm_config.sql_obfuscation_mode`
 
@@ -1354,7 +1359,6 @@ The following settings are specific to ADP and have no equivalent in the core ag
 | `otlp_cached_tagsets_limit`                                     | Max cached OTLP tagsets                                    |                       |
 | `otlp_config.receiver.protocols.http.transport`                 | OTLP HTTP receiver transport                               |                       |
 | `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind` | Enable OTLP top-level-by-span-kind                         |                       |
-| `otlp_config.traces.ignore_missing_datadog_fields`              | Ignore missing Datadog fields in OTLP                      |                       |
 | `otlp_config.traces.string_interner_size`                       | OTLP trace string interner capacity                        |                       |
 | `otlp_string_interner_size`                                     | OTLP context interner capacity                             |                       |
 | `serializer_max_metrics_per_payload`                            | Max metrics per payload                                    |                       |

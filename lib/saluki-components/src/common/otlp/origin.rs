@@ -1,5 +1,9 @@
 use std::sync::Arc;
 
+use opentelemetry_semantic_conventions::resource::{
+    AWS_ECS_TASK_ARN, CONTAINER_ID, K8S_CONTAINER_NAME, K8S_DEPLOYMENT_NAME, K8S_NAMESPACE_NAME, K8S_NODE_NAME,
+    K8S_POD_UID, OCI_MANIFEST_DIGEST, PROCESS_PID,
+};
 use otlp_protos::opentelemetry::proto::common::v1::{self as otlp_common, any_value::Value};
 use saluki_common::collections::FastHashSet;
 use saluki_core::data_model::{
@@ -10,17 +14,7 @@ use saluki_env::{workload::EntityId, WorkloadProvider};
 use stringtheory::MetaString;
 use tracing::trace;
 
-const CONTAINER_ID: &str = "container.id";
-const OCI_MANIFEST_DIGEST: &str = "oci.manifest.digest";
-const ECS_TASK_ARN: &str = "aws.ecs.task.arn";
-const K8S_CONTAINER_NAME: &str = "k8s.container.name";
-const K8S_DEPLOYMENT_NAME: &str = "k8s.deployment.name";
-const K8S_NAMESPACE_NAME: &str = "k8s.namespace.name";
-const K8S_NODE_NAME: &str = "k8s.node.name";
-const K8S_POD_UID: &str = "k8s.pod.uid";
-const PROCESS_PID: &str = "process.pid";
-const CGROUP_INODE: &str = "datadog.container.cgroup_inode";
-const DATADOG_CONTAINER_ID: &str = "datadog.container_id";
+use super::util::{KEY_DATADOG_CONTAINER_CGROUP_INODE, KEY_DATADOG_CONTAINER_ID};
 
 /// Recognized OTLP resource attributes used for entity tag resolution.
 #[derive(Default)]
@@ -39,7 +33,10 @@ struct OtlpResourceAttributes<'a> {
 }
 
 impl<'a> OtlpResourceAttributes<'a> {
-    fn from_attributes(attributes: &'a [otlp_common::KeyValue]) -> Self {
+    /// Extracts the recognized attributes.
+    ///
+    /// `honor_datadog_container_id` sets whether a non-empty `datadog.container_id` replaces `container.id`.
+    fn from_attributes(attributes: &'a [otlp_common::KeyValue], honor_datadog_container_id: bool) -> Self {
         let mut extracted = Self::default();
 
         for attribute in attributes {
@@ -49,24 +46,26 @@ impl<'a> OtlpResourceAttributes<'a> {
 
             match (attribute.key.as_str(), value) {
                 (CONTAINER_ID, Value::StringValue(value)) => extracted.container_id = Some(value),
-                (DATADOG_CONTAINER_ID, Value::StringValue(value)) => extracted.datadog_container_id = Some(value),
+                (KEY_DATADOG_CONTAINER_ID, Value::StringValue(value)) => extracted.datadog_container_id = Some(value),
                 (OCI_MANIFEST_DIGEST, Value::StringValue(value)) => extracted.oci_manifest_digest = Some(value),
-                (ECS_TASK_ARN, Value::StringValue(value)) => extracted.ecs_task_arn = Some(value),
+                (AWS_ECS_TASK_ARN, Value::StringValue(value)) => extracted.ecs_task_arn = Some(value),
                 (K8S_CONTAINER_NAME, Value::StringValue(value)) => extracted.k8s_container_name = Some(value),
                 (K8S_DEPLOYMENT_NAME, Value::StringValue(value)) => extracted.k8s_deployment_name = Some(value),
                 (K8S_NAMESPACE_NAME, Value::StringValue(value)) => extracted.k8s_namespace_name = Some(value),
                 (K8S_NODE_NAME, Value::StringValue(value)) => extracted.k8s_node_name = Some(value),
                 (K8S_POD_UID, Value::StringValue(value)) => extracted.k8s_pod_uid = Some(value),
                 (PROCESS_PID, Value::IntValue(value)) => extracted.process_pid = Some(*value),
-                (CGROUP_INODE, Value::IntValue(value)) => extracted.cgroup_inode = Some(*value),
+                (KEY_DATADOG_CONTAINER_CGROUP_INODE, Value::IntValue(value)) => extracted.cgroup_inode = Some(*value),
                 _ => {}
             }
         }
 
-        // A non-empty Datadog alias wins over the semantic convention, matching the container ID resolution
-        // the trace translator already uses. An empty alias must not shadow a valid `container.id`.
-        if let Some(alias) = extracted.datadog_container_id.filter(|value| !value.is_empty()) {
-            extracted.container_id = Some(alias);
+        // A non-empty Datadog alias wins over the semantic convention. An empty alias must not shadow a valid
+        // `container.id`.
+        if honor_datadog_container_id {
+            if let Some(alias) = extracted.datadog_container_id.filter(|value| !value.is_empty()) {
+                extracted.container_id = Some(alias);
+            }
         }
 
         extracted
@@ -84,14 +83,33 @@ impl OtlpOriginTagResolver {
     }
 
     /// Resolves entity and global tags for one OTLP metrics resource by entity precedence.
+    ///
+    /// A non-empty `datadog.container_id` attribute replaces `container.id`.
     pub fn resolve_resource_tags(
         &self, attributes: &[otlp_common::KeyValue], tag_cardinality: OriginTagCardinality,
+    ) -> SharedTagSet {
+        self.resolve_resource_tags_inner(attributes, tag_cardinality, true)
+    }
+
+    /// Resolves entity and global tags for one OTLP traces resource by entity precedence.
+    ///
+    /// Unlike [`resolve_resource_tags`](Self::resolve_resource_tags), this method ignores `datadog.container_id` and
+    /// identifies the container by `container.id` only, as the trace payload does.
+    pub fn resolve_trace_resource_tags(
+        &self, attributes: &[otlp_common::KeyValue], tag_cardinality: OriginTagCardinality,
+    ) -> SharedTagSet {
+        self.resolve_resource_tags_inner(attributes, tag_cardinality, false)
+    }
+
+    fn resolve_resource_tags_inner(
+        &self, attributes: &[otlp_common::KeyValue], tag_cardinality: OriginTagCardinality,
+        honor_datadog_container_id: bool,
     ) -> SharedTagSet {
         if tag_cardinality == OriginTagCardinality::None {
             return SharedTagSet::default();
         }
 
-        let attributes = OtlpResourceAttributes::from_attributes(attributes);
+        let attributes = OtlpResourceAttributes::from_attributes(attributes, honor_datadog_container_id);
         let container_entity = self.container_entity_from_attributes(&attributes, tag_cardinality);
         let entity_ids = container_entity
             .into_iter()
@@ -122,16 +140,13 @@ impl OtlpOriginTagResolver {
         self.container_entity_from_origin(attributes, tag_cardinality)
     }
 
-    /// Finds the container of an OTLP resource from its origin attributes, without `container.id`.
-    ///
-    /// The attributes are, in order: the process ID, the cgroup inode, and the pod UID with the container name. The
-    /// first container with tags at `tag_cardinality` wins.
-    pub fn container_entity_from_origin_attributes(
-        &self, attributes: &[otlp_common::KeyValue], tag_cardinality: OriginTagCardinality,
-    ) -> Option<EntityId> {
-        self.container_entity_from_origin(&OtlpResourceAttributes::from_attributes(attributes), tag_cardinality)
+    /// Gets the container ID of a raw origin from the workload provider.
+    pub fn container_id_for_origin(&self, origin: &RawOrigin<'_>) -> Option<MetaString> {
+        self.workload_provider.get_container_id_for_origin(origin)
     }
 
+    // TODO(#3637, #3638): traces and metrics still find the container here, only when it has tags, and never write
+    // `container.id`. Logs detect it with `inject_container_id`, as the Agent does for every signal.
     fn container_entity_from_origin(
         &self, attributes: &OtlpResourceAttributes<'_>, tag_cardinality: OriginTagCardinality,
     ) -> Option<EntityId> {
@@ -272,7 +287,7 @@ mod tests {
                 saluki_env::workload::origin::ResolvedOrigin::from_parts(
                     origin.cardinality(),
                     origin.process_id().map(EntityId::ContainerPid),
-                    origin.local_data().and_then(EntityId::from_local_data),
+                    saluki_env::workload::origin::LocalData::from_raw(origin.local_data()),
                     origin.pod_uid().and_then(EntityId::from_pod_uid),
                     Some(saluki_env::workload::origin::ResolvedExternalData::new(
                         EntityId::PodUid("pod-1".into()),
@@ -288,12 +303,12 @@ mod tests {
         // The alias wins over the semantic convention regardless of attribute order.
         for resource in [
             vec![
-                attribute(DATADOG_CONTAINER_ID, Value::StringValue("alias-id".into())),
+                attribute(KEY_DATADOG_CONTAINER_ID, Value::StringValue("alias-id".into())),
                 attribute(CONTAINER_ID, Value::StringValue("semconv-id".into())),
             ],
             vec![
                 attribute(CONTAINER_ID, Value::StringValue("semconv-id".into())),
-                attribute(DATADOG_CONTAINER_ID, Value::StringValue("alias-id".into())),
+                attribute(KEY_DATADOG_CONTAINER_ID, Value::StringValue("alias-id".into())),
             ],
         ] {
             let mut provider = TestWorkloadProvider::new();
@@ -310,15 +325,57 @@ mod tests {
     }
 
     #[test]
+    fn trace_resource_tags_ignore_the_datadog_container_id_alias() {
+        let mut provider = TestWorkloadProvider::new();
+        provider
+            .add_entity(EntityId::Container("container-a".into()), &["container:a"])
+            .add_entity(EntityId::Container("container-b".into()), &["container:b"]);
+        let resolver = OtlpOriginTagResolver::new(Arc::new(provider));
+
+        // With conflicting ids, `container.id` wins regardless of attribute order.
+        for resource in [
+            vec![
+                attribute(CONTAINER_ID, Value::StringValue("container-a".into())),
+                attribute(KEY_DATADOG_CONTAINER_ID, Value::StringValue("container-b".into())),
+            ],
+            vec![
+                attribute(KEY_DATADOG_CONTAINER_ID, Value::StringValue("container-b".into())),
+                attribute(CONTAINER_ID, Value::StringValue("container-a".into())),
+            ],
+        ] {
+            assert_eq!(
+                tags(resolver.resolve_trace_resource_tags(&resource, OriginTagCardinality::Low)),
+                vec!["container:a"]
+            );
+            // Metrics and logs keep honoring the alias for the same resource.
+            assert_eq!(
+                tags(resolver.resolve_resource_tags(&resource, OriginTagCardinality::Low)),
+                vec!["container:b"]
+            );
+        }
+
+        // The alias alone doesn't identify a container for traces.
+        let alias_only = vec![attribute(
+            KEY_DATADOG_CONTAINER_ID,
+            Value::StringValue("container-b".into()),
+        )];
+        assert!(tags(resolver.resolve_trace_resource_tags(&alias_only, OriginTagCardinality::Low)).is_empty());
+        assert_eq!(
+            tags(resolver.resolve_resource_tags(&alias_only, OriginTagCardinality::Low)),
+            vec!["container:b"]
+        );
+    }
+
+    #[test]
     fn an_empty_datadog_container_id_alias_does_not_shadow_the_semantic_convention() {
         for resource in [
             vec![
-                attribute(DATADOG_CONTAINER_ID, Value::StringValue(String::new())),
+                attribute(KEY_DATADOG_CONTAINER_ID, Value::StringValue(String::new())),
                 attribute(CONTAINER_ID, Value::StringValue("semconv-id".into())),
             ],
             vec![
                 attribute(CONTAINER_ID, Value::StringValue("semconv-id".into())),
-                attribute(DATADOG_CONTAINER_ID, Value::StringValue(String::new())),
+                attribute(KEY_DATADOG_CONTAINER_ID, Value::StringValue(String::new())),
             ],
         ] {
             let mut provider = TestWorkloadProvider::new();
@@ -362,7 +419,7 @@ mod tests {
         let resource = vec![
             attribute(CONTAINER_ID, Value::StringValue("container-id".into())),
             attribute(OCI_MANIFEST_DIGEST, Value::StringValue("image@sha256:digest".into())),
-            attribute(ECS_TASK_ARN, Value::StringValue("task-arn".into())),
+            attribute(AWS_ECS_TASK_ARN, Value::StringValue("task-arn".into())),
             attribute(K8S_DEPLOYMENT_NAME, Value::StringValue("api".into())),
             attribute(K8S_NAMESPACE_NAME, Value::StringValue("default".into())),
             attribute(K8S_NODE_NAME, Value::StringValue("node-1".into())),
@@ -409,7 +466,7 @@ mod tests {
             &["service:container", "container:present"],
         );
         let resolver = OtlpOriginTagResolver::new(Arc::new(provider));
-        let resource = vec![attribute(CGROUP_INODE, Value::IntValue(123))];
+        let resource = vec![attribute(KEY_DATADOG_CONTAINER_CGROUP_INODE, Value::IntValue(123))];
 
         assert_eq!(
             tags(resolver.resolve_resource_tags(&resource, OriginTagCardinality::Low)),

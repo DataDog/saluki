@@ -6,23 +6,24 @@ use std::{
 };
 
 use async_trait::async_trait;
-use ddsketch::DDSketch;
-use hashbrown::{hash_map::Entry, HashMap};
 use saluki_common::time::get_unix_timestamp;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder, UsageExpr},
     components::{transforms::*, BuildContext},
-    data_model::event::{
-        metric::{context::Context, *},
-        Event, EventType,
-    },
+    data_model::event::{metric::*, Event, EventType},
+    health::Health,
     observability::ComponentMetricsExt as _,
-    topology::{interconnect::BufferedDispatcher, EventsBuffer, OutputDefinition},
+    topology::{
+        interconnect::EventBufferManager, EventsBuffer, EventsConsumer, EventsDispatcher, OutputDefinition,
+        DEFAULT_EVENTS_BUFFER_CAPACITY,
+    },
 };
 use saluki_error::{generic_error, GenericError};
-use saluki_metrics::MetricsBuilder;
-use smallvec::SmallVec;
-use stringtheory::MetaString;
+use saluki_metrics::{Histogram, MetricsBuilder};
+#[cfg(test)]
+use saluki_transform_kernels::aggregate::align_to_bucket_start;
+use saluki_transform_kernels::aggregate::{expand_flushed_metric, AggregateCore, FlushCursor};
+pub use saluki_transform_kernels::aggregate::{AggregateContextSnapshotEntry, AggregateMetricType};
 use tokio::{
     select,
     sync::{mpsc, oneshot},
@@ -35,71 +36,8 @@ use self::telemetry::{origin_telemetry_bytes, FlushCounts, OriginContextId, Tele
 
 mod config;
 pub use self::config::HistogramConfiguration;
-use self::config::HistogramStatistic;
 
 const CONTEXT_SNAPSHOT_REQUEST_CHANNEL_CAPACITY: usize = 1;
-
-/// The shape of metric values retained by the aggregate transform.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AggregateMetricType {
-    /// Counter values.
-    Counter,
-
-    /// Rate values.
-    Rate,
-
-    /// Gauge values.
-    Gauge,
-
-    /// Set values.
-    Set,
-
-    /// Histogram values.
-    Histogram,
-
-    /// Distribution values.
-    Distribution,
-}
-
-impl From<&MetricValues> for AggregateMetricType {
-    fn from(values: &MetricValues) -> Self {
-        match values {
-            MetricValues::Counter(_) => Self::Counter,
-            MetricValues::Rate(_, _) => Self::Rate,
-            MetricValues::Gauge(_) => Self::Gauge,
-            MetricValues::Set(_) => Self::Set,
-            MetricValues::Histogram(_) => Self::Histogram,
-            MetricValues::Distribution(_) => Self::Distribution,
-        }
-    }
-}
-
-/// A retained metric context and its small aggregation metadata.
-///
-/// Cloning an entry shares the underlying context name and tags rather than copying their contents.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AggregateContextSnapshotEntry {
-    context: Context,
-    metric_type: AggregateMetricType,
-}
-
-impl AggregateContextSnapshotEntry {
-    /// Returns the retained metric context.
-    pub fn context(&self) -> &Context {
-        &self.context
-    }
-
-    /// Returns the shape of the retained metric values.
-    pub fn metric_type(&self) -> AggregateMetricType {
-        self.metric_type
-    }
-
-    /// Creates a snapshot entry for downstream test and benchmark fixtures.
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn for_test(context: Context, metric_type: AggregateMetricType) -> Self {
-        Self { context, metric_type }
-    }
-}
 
 type AggregateContextSnapshot = Vec<AggregateContextSnapshotEntry>;
 type AggregateContextSnapshotRequest = oneshot::Sender<AggregateContextSnapshot>;
@@ -385,9 +323,12 @@ impl TransformBuilder for AggregateConfiguration {
             telemetry.clone(),
         );
 
+        let flush_duration = metrics_builder.register_histogram("aggregate_flush_duration_seconds");
+
         Ok(Box::new(Aggregate {
             state,
             telemetry,
+            flush_duration,
             primary_flush_interval: self.primary_flush_interval,
             flush_open_windows: self.flush_open_windows,
             context_snapshot_requests: Some(context_snapshot_requests),
@@ -405,28 +346,24 @@ impl TransformBuilder for AggregateConfiguration {
 }
 
 impl MemoryBounds for AggregateConfiguration {
+    /// Bounds dense rows and their index by the context limit. This excludes side-store pages and heap storage
+    /// owned by contexts or inline set buckets.
     fn specify_bounds(&self, builder: &mut MemoryBoundsBuilder) {
-        // TODO: While we account for the aggregation state map accurately, what we don't currently account for is the
-        // fact that a metric could have multiple distinct values. For the common pipeline of metrics in via DogStatsD,
-        // this generally shouldn't be a problem because the values don't have a timestamp, so they get aggregated into
-        // the same bucket, leading to two values per `MetricValues` at most, which is already baked into the size of
-        // `MetricValues` due to using `SmallVec`.
-        //
-        // However, there could be many more values in a single metric, and we don't account for that.
-
         builder
             .minimum()
             // Capture the size of the heap allocation when the component is built.
             .with_single_value::<Aggregate>("component struct");
         builder
             .firm()
-            // Account for the aggregation state map, where we map contexts to the merged metric.
+            .with_fixed_amount(
+                "partially filled and spare aggregation pages",
+                AggregateCore::<OriginContextId>::page_overhead_bytes(),
+            )
             .with_expr(UsageExpr::product(
-                "aggregation state map",
-                UsageExpr::sum(
-                    "context map entry",
-                    UsageExpr::struct_size::<Context>("context"),
-                    UsageExpr::struct_size::<AggregatedMetric>("aggregated metric"),
+                "aggregation storage",
+                UsageExpr::constant(
+                    "dense row and index slot",
+                    AggregateCore::<OriginContextId>::entry_size_bytes(),
                 ),
                 UsageExpr::config("aggregate_context_limit", self.context_limit),
             ))
@@ -451,6 +388,7 @@ impl MemoryBounds for AggregateConfiguration {
 pub struct Aggregate {
     state: AggregationState,
     telemetry: Telemetry,
+    flush_duration: Histogram,
     primary_flush_interval: Duration,
     flush_open_windows: bool,
     context_snapshot_requests: Option<AggregateContextSnapshotRequestReceiver>,
@@ -460,6 +398,7 @@ pub struct Aggregate {
 impl Transform for Aggregate {
     async fn run(mut self: Box<Self>, mut context: TransformContext) -> Result<(), GenericError> {
         let mut health = context.take_health_handle();
+        let (events, dispatcher) = context.interconnect();
 
         let mut primary_flush = interval_at(
             tokio::time::Instant::now() + self.primary_flush_interval,
@@ -473,51 +412,27 @@ impl Transform for Aggregate {
         loop {
             select! {
                 _ = health.live() => continue,
-                _ = primary_flush.tick() => {
-                    // We've reached the end of the current window. Flush our aggregation state and forward the metrics
-                    // onwards. Regardless of whether any metrics were aggregated, we always update the aggregation
-                    // state to track the start time of the current aggregation window.
+                tick = primary_flush.tick() => {
                     if !self.state.is_empty() {
-                        debug!("Flushing aggregated metrics...");
-
-                        let should_flush_open_windows = final_primary_flush && self.flush_open_windows;
-
-                        // Remember if the context limit had been surpassed before this flush.
+                        debug!(?tick, final_primary_flush, "Flushing aggregated metrics...");
+                        let flush_start = Instant::now();
                         let was_breached = self.state.context_limit_breached();
+                        let was_final = final_primary_flush;
+                        final_primary_flush = self.flush_period(was_final, &mut health, events, dispatcher).await;
 
-                        let mut dispatcher = context.dispatcher().buffered().expect("default output should always exist");
-                        let flush = async {
-                            let flush_start = Instant::now();
+                        self.telemetry.increment_flushes();
+                        let elapsed = flush_start.elapsed();
+                        self.flush_duration.record(elapsed);
+                        self.telemetry.record_last_flush_duration(elapsed);
+                        debug!(?tick, final_primary_flush = was_final, duration_ns = elapsed.as_nanos(), "Finished aggregate flush.");
 
-                            if let Err(e) = self.state.flush(get_unix_timestamp(), should_flush_open_windows, &mut dispatcher).await {
-                                error!(error = %e, "Failed to flush aggregation state.");
-                            }
-
-                            self.telemetry.increment_flushes();
-
-                            // If flush recovered us from a breach, log the recovery.
-                            if was_breached && !self.state.context_limit_breached() {
-                                info!("Context limit no longer exceeded, metrics are being accepted again.");
-                            }
-
-                            match dispatcher.flush().await {
-                                Ok(aggregated_events) => debug!(aggregated_events, "Dispatched events."),
-                                Err(e) => error!(error = %e, "Failed to flush aggregated events."),
-                            }
-
-                            self.telemetry.record_last_flush_duration(flush_start.elapsed());
-                        };
-                        tokio::pin!(flush);
-
-                        // A flush can wait a long time for space in a full downstream channel. Keep answering liveness
-                        // probes while it waits. Probes go first so that a waiting probe is seen on every wakeup, even
-                        // when the flush would use up the task's cooperative budget.
-                        loop {
-                            select! {
-                                biased;
-                                _ = health.live() => {},
-                                _ = &mut flush => break,
-                            }
+                        if was_breached && !self.state.context_limit_breached() {
+                            info!("Context limit no longer exceeded, metrics are being accepted again.");
+                        }
+                        // EOF during a regular flush still needs its own configured final pass.
+                        if !was_final && final_primary_flush {
+                            primary_flush.reset_immediately();
+                            continue;
                         }
                     }
 
@@ -528,32 +443,10 @@ impl Transform for Aggregate {
                     }
                 },
                 snapshot_request = receive_context_snapshot_request(&mut self.context_snapshot_requests) => {
-                    match snapshot_request {
-                        Some(response) => {
-                            send_context_snapshot_if_open(response, || self.state.snapshot_contexts());
-                        }
-                        None => self.context_snapshot_requests = None,
-                    }
+                    self.answer_snapshot(snapshot_request);
                 },
-                maybe_events = context.events().next(), if !final_primary_flush => match maybe_events {
-                    Some(events) => {
-                        trace!(events_len = events.len(), "Received events.");
-
-                        let current_time = get_unix_timestamp();
-
-                        for metric in events.into_events::<Metric>() {
-                            let was_breached = self.state.context_limit_breached();
-                            if !self.state.insert(current_time, metric) {
-                                trace!("Dropping metric due to context limit.");
-                                if !was_breached {
-                                    // First drop since the last recovery — emit a single warning.
-                                    warn!(context_limit = self.state.context_limit, "Context limit reached, \
-                                    dropping metrics. Consider increasing `aggregate_context_limit`.");
-                                }
-                                self.telemetry.increment_events_dropped();
-                            }
-                        }
-                    },
+                maybe_events = events.next(), if !final_primary_flush => match maybe_events {
+                    Some(events) => self.ingest_batch(get_unix_timestamp(), events.into_events::<Metric>()),
                     None => {
                         // We've reached the end of our input stream, so mark ourselves for a final flush and reset the
                         // interval so it ticks immediately on the next loop iteration.
@@ -572,6 +465,119 @@ impl Transform for Aggregate {
     }
 }
 
+impl Aggregate {
+    fn answer_snapshot(&mut self, request: Option<AggregateContextSnapshotRequest>) {
+        if let Some(response) = request {
+            send_context_snapshot_if_open(response, || self.state.snapshot_contexts());
+        } else {
+            self.context_snapshot_requests = None;
+        }
+    }
+
+    fn ingest_batch(&mut self, timestamp: u64, metrics: impl Iterator<Item = Metric>) {
+        for metric in metrics {
+            let was_breached = self.state.context_limit_breached();
+            if !self.state.insert(timestamp, metric) {
+                self.record_rejected_metric(was_breached);
+            }
+        }
+    }
+
+    fn record_rejected_metric(&self, was_breached: bool) {
+        trace!("Dropping metric due to context limit.");
+        if !was_breached {
+            warn!(
+                context_limit = self.state.context_limit(),
+                "Context limit reached, dropping metrics. Consider increasing `aggregate_context_limit`."
+            );
+        }
+        self.telemetry.increment_events_dropped();
+    }
+
+    fn ingest_during_flush(
+        &mut self, cursor: &mut FlushCursor, counts: &mut FlushCounts, timestamp: u64,
+        mut metrics: impl Iterator<Item = Metric>, retry: Option<Metric>,
+    ) -> Option<Metric> {
+        for metric in retry.into_iter().chain(&mut metrics) {
+            let was_breached = self.state.context_limit_breached();
+            match self.state.insert_during_flush(cursor, counts, timestamp, metric) {
+                Ok(true) => {}
+                Ok(false) => self.record_rejected_metric(was_breached),
+                Err(metric) => return Some(metric),
+            }
+        }
+        None
+    }
+
+    async fn flush_period(
+        &mut self, mut input_closed: bool, health: &mut Health, events: &mut EventsConsumer,
+        dispatcher: &EventsDispatcher,
+    ) -> bool {
+        let mut cursor = self
+            .state
+            .core
+            .begin_flush(get_unix_timestamp(), input_closed && self.flush_open_windows);
+        let bucket_width = self.state.core.bucket_width_secs();
+        let hist_config = self.state.core.shared_hist_config();
+        let mut buffers = dispatcher.event_buffer_manager();
+        let mut counts = FlushCounts::default();
+        let mut ingress = None::<(u64, _)>;
+        let mut retry = None;
+        let mut failed = false;
+        let mut aggregated_events = 0;
+
+        while (!failed && !cursor.is_done()) || cursor.has_deferred() {
+            let chunk = self
+                .state
+                .next_flush_chunk(&mut cursor, &mut counts, &mut buffers, !failed);
+            // Retain the pending send when input, a snapshot, or a probe wins.
+            let dispatch = dispatch_flush_chunk(dispatcher, chunk, bucket_width, &hist_config);
+            tokio::pin!(dispatch);
+            let mut blocked = false;
+
+            let result = loop {
+                if !failed && !blocked {
+                    if let Some((timestamp, metrics)) = ingress.as_mut() {
+                        retry = self.ingest_during_flush(&mut cursor, &mut counts, *timestamp, metrics, retry);
+                        blocked = retry.is_some();
+                        if !blocked {
+                            ingress = None;
+                        }
+                    }
+                }
+
+                select! {
+                    _ = health.live() => {},
+                    result = &mut dispatch => break result,
+                    request = receive_context_snapshot_request(&mut self.context_snapshot_requests) => {
+                        self.answer_snapshot(request);
+                    },
+                    next = events.next(), if !input_closed && !failed && ingress.is_none() => match next {
+                        Some(events) => ingress = Some((get_unix_timestamp(), events.into_events::<Metric>())),
+                        None => input_closed = true,
+                    },
+                }
+            };
+
+            match result {
+                Ok(count) => aggregated_events += count,
+                Err(error) => {
+                    error!(%error, "Failed to flush aggregated events.");
+                    // Stop scanning live rows, but try to send any detached metric in the cursor.
+                    failed = true;
+                }
+            }
+        }
+
+        self.state.complete_flush(cursor, &counts, !failed);
+        if let Some((timestamp, metrics)) = ingress {
+            self.ingest_batch(timestamp, retry.into_iter().chain(metrics));
+        }
+        debug!(aggregated_events, "Dispatched events.");
+        input_closed
+    }
+}
+
 async fn receive_context_snapshot_request(
     receiver: &mut Option<AggregateContextSnapshotRequestReceiver>,
 ) -> Option<AggregateContextSnapshotRequest> {
@@ -581,40 +587,9 @@ async fn receive_context_snapshot_request(
     }
 }
 
-#[derive(Clone)]
-struct AggregatedMetric {
-    values: MetricValues,
-    metadata: MetricMetadata,
-    last_seen: u64,
-    origin_id: OriginContextId,
-}
-
-impl AggregatedMetric {
-    fn merge(&mut self, timestamp: u64, values: MetricValues, metadata: MetricMetadata) {
-        // Other metadata changes within a flush interval are ignored to keep things simple.
-        self.last_seen = timestamp;
-        self.values.merge(values);
-
-        // The first non-empty unit wins and persists until the entry is removed; non-counters are removed once all
-        // values are flushed, so a stale unit outlives its samples by at most one flush.
-        if self.metadata.unit.is_empty() {
-            self.metadata.unit = metadata.unit;
-        }
-    }
-}
-
 struct AggregationState {
-    contexts: HashMap<Context, AggregatedMetric, foldhash::quality::RandomState>,
-    contexts_remove_buf: Vec<Context>,
-    context_limit: usize,
-    bucket_width_secs: NonZeroU64,
-    counter_expire_secs: Option<NonZeroU64>,
-    last_flush: u64,
-    hist_config: HistogramConfiguration,
+    core: AggregateCore<OriginContextId>,
     telemetry: Telemetry,
-    /// Tracks whether the context limit has been breached. Starts out as `false`. Set to `true` on the first dropped
-    /// metric. Reset to `false` when the context count drops below the limit during flush.
-    context_limit_breached: bool,
 }
 
 impl AggregationState {
@@ -622,370 +597,126 @@ impl AggregationState {
         bucket_width_secs: NonZeroU64, context_limit: usize, counter_expiration: Option<Duration>,
         hist_config: HistogramConfiguration, telemetry: Telemetry,
     ) -> Self {
-        let counter_expire_secs = counter_expiration.map(|d| d.as_secs()).and_then(NonZeroU64::new);
-
         Self {
-            contexts: HashMap::default(),
-            contexts_remove_buf: Vec::new(),
-            context_limit,
-            bucket_width_secs,
-            counter_expire_secs,
-            last_flush: 0,
-            hist_config,
+            core: AggregateCore::new(bucket_width_secs, context_limit, counter_expiration, hist_config),
             telemetry,
-            context_limit_breached: false,
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.contexts.is_empty()
+        self.core.is_empty()
+    }
+
+    fn context_limit(&self) -> usize {
+        self.core.context_limit()
     }
 
     fn snapshot_contexts(&self) -> Vec<AggregateContextSnapshotEntry> {
-        let mut snapshot = Vec::with_capacity(self.contexts.len());
-        for (context, aggregated) in &self.contexts {
-            snapshot.push(AggregateContextSnapshotEntry {
-                context: context.clone(),
-                metric_type: AggregateMetricType::from(&aggregated.values),
-            });
-        }
-        snapshot
+        self.core.snapshot_contexts()
     }
 
     fn insert(&mut self, timestamp: u64, metric: Metric) -> bool {
-        // If we haven't seen this context yet, and it would put us over the limit to insert it, then return early.
-        if !self.contexts.contains_key(metric.context()) && self.contexts.len() >= self.context_limit {
-            self.context_limit_breached = true;
-            return false;
-        }
-
-        // An empty state has no counters to keep alive. The owner skips flushing an empty state, so its last flush can
-        // be arbitrarily old; carrying that timestamp into a newly inserted counter would synthesize zero buckets from
-        // before the counter existed.
-        if self.contexts.is_empty() {
-            self.last_flush = 0;
-        }
-
-        let (context, mut values, metadata) = metric.into_parts();
-
-        // Collapse all non-timestamped values into a single timestamped value.
-        //
-        // We do this pre-aggregation step because unless we're merging into an existing context, we'll end up with
-        // however many values were in the original metric instead of full aggregated values.
-        let bucket_ts = align_to_bucket_start(timestamp, self.bucket_width_secs);
-        values.collapse_non_timestamped(bucket_ts);
-
-        trace!(
-            bucket_ts,
-            kind = values.as_str(),
-            "Inserting metric into aggregation state."
-        );
-
-        // If we're already tracking this context, update the last seen time and merge the new values into the existing
-        // values. Otherwise, create a new entry.
-        match self.contexts.entry(context) {
-            Entry::Occupied(mut entry) => entry.get_mut().merge(timestamp, values, metadata),
-            Entry::Vacant(entry) => {
-                let origin_id = self.telemetry.increment_contexts(entry.key(), &values);
-
-                entry.insert(AggregatedMetric {
-                    values,
-                    metadata,
-                    last_seen: timestamp,
-                    origin_id,
-                });
-
-                saluki_antithesis::always_le!(
-                    self.contexts.len(),
-                    self.context_limit,
-                    "aggregate context map within context_limit",
-                    { "len": self.contexts.len(), "limit": self.context_limit }
-                );
-            }
-        }
-
-        true
+        let telemetry = &self.telemetry;
+        self.core.insert_with(
+            timestamp,
+            metric,
+            |context, kind| telemetry.increment_contexts(context, kind),
+            |context, old, new| telemetry.change_context_type(context, old, new),
+        )
     }
 
-    async fn flush(
-        &mut self, current_time: u64, flush_open_buckets: bool, dispatcher: &mut BufferedDispatcher<'_, EventsBuffer>,
-    ) -> Result<(), GenericError> {
-        // A previous flush may have failed after marking some contexts for removal. Re-evaluate them:
-        // ingestion may have added values since then, and their telemetry admission is still live.
-        self.contexts_remove_buf.clear();
-        let bucket_width_secs = self.bucket_width_secs;
-        let counter_expire_secs = self.counter_expire_secs.map(|d| d.get()).unwrap_or(0);
+    #[allow(clippy::result_large_err)]
+    fn insert_during_flush(
+        &mut self, cursor: &mut FlushCursor, counts: &mut FlushCounts, timestamp: u64, metric: Metric,
+    ) -> Result<bool, Metric> {
+        let telemetry = &self.telemetry;
+        self.core.insert_during_flush(
+            cursor,
+            timestamp,
+            metric,
+            |context, kind| telemetry.increment_contexts(context, kind),
+            |context, old, new| telemetry.change_context_type(context, old, new),
+            |values| telemetry.increment_flushed(values, counts),
+            |context, kind, origin| telemetry.decrement_contexts(context, kind, origin),
+        )
+    }
 
-        // Values with a timestamp less than or equal to `split_timestamp` are flushed. Normally that's just before the
-        // start of the current bucket, so only closed buckets are flushed. When flushing open buckets, it's every value.
-        let split_timestamp = if flush_open_buckets {
-            u64::MAX
-        } else {
-            align_to_bucket_start(current_time, bucket_width_secs).saturating_sub(1)
+    fn next_flush_chunk(
+        &mut self, cursor: &mut FlushCursor, counts: &mut FlushCounts,
+        buffers: &mut EventBufferManager<DEFAULT_EVENTS_BUFFER_CAPACITY>, scan: bool,
+    ) -> Option<(EventsBuffer, bool)> {
+        let mut push = |metric| {
+            let overflow = buffers.try_push(Event::Metric(metric));
+            assert!(
+                overflow.is_none(),
+                "chunk budget should keep the buffer within capacity"
+            );
+            None
         };
+        let has_histograms = if scan {
+            let telemetry = &self.telemetry;
+            self.core.flush_chunk(
+                cursor,
+                DEFAULT_EVENTS_BUFFER_CAPACITY,
+                |values| telemetry.increment_flushed(values, counts),
+                |context, kind, origin| telemetry.decrement_contexts(context, kind, origin),
+                push,
+            )
+        } else {
+            let metric = cursor.take_deferred()?;
+            let histogram = matches!(metric.values(), MetricValues::Histogram(_));
+            push(metric);
+            histogram
+        };
+        buffers.consume().map(|buffer| (buffer, has_histograms))
+    }
 
-        // Calculate the buckets we need to potentially generate zero-value counters for.
-        //
-        // We only need to do this if we've flushed before, since we won't have any knowledge of which counters are idle
-        // or not until that happens.
-        let mut zero_value_buckets = SmallVec::<[(u64, MetricValues); 4]>::new();
-        if self.last_flush != 0 {
-            let start = align_to_bucket_start(self.last_flush, bucket_width_secs);
-
-            // Clock-skew guards. Bucketing reads the wall clock while the flush cadence is monotonic, so a wall-clock
-            // jump is not bounded by the flush interval. A backward jump empties the zero-value range (a silent counter
-            // gap); a forward jump makes the loop below run once per bucket across the whole jumped span — O(jump) work
-            // and allocation. Assert before the loop so a flood fails fast rather than after the damage is done.
-            saluki_antithesis::always_ge!(
-                current_time,
-                self.last_flush,
-                "aggregate flush wall-clock did not move backward",
-                { "current_time": current_time, "last_flush": self.last_flush }
-            );
-            // The 10_000 bound is generous. A default 15s flush over a 10s bucket yields one or two buckets. The bound
-            // trips only on a multi-hour wall-clock jump, never on a slow-but-sane flush.
-            saluki_antithesis::always_le!(
-                current_time.saturating_sub(self.last_flush) / bucket_width_secs.get(),
-                10_000,
-                "aggregate zero-value bucket span bounded across a flush",
-                {
-                    "current_time": current_time,
-                    "last_flush": self.last_flush,
-                    "bucket_width_secs": bucket_width_secs.get()
-                }
-            );
-
-            for bucket_start in (start..current_time).step_by(bucket_width_secs.get() as usize) {
-                if is_bucket_closed(current_time, bucket_start, bucket_width_secs, flush_open_buckets) {
-                    zero_value_buckets.push((bucket_start, MetricValues::counter((bucket_start, 0.0))));
-                }
-            }
-
-            // Anti-vacuity anchor: prove the idle-counter zero-value path actually runs in some timeline.
-            saluki_antithesis::sometimes!(
-                !zero_value_buckets.is_empty(),
-                "aggregate flush generated zero-value counter buckets",
-                { "count": zero_value_buckets.len() }
-            );
+    fn complete_flush(&mut self, cursor: FlushCursor, counts: &FlushCounts, success: bool) {
+        if success {
+            self.core.finish_flush(cursor);
+            self.telemetry.record_last_flush_counts(counts);
+        } else {
+            self.core.abort_flush(cursor);
         }
-
-        // Iterate over each context we're tracking, and flush any values that are in buckets which are now closed.
-        debug!(timestamp = current_time, "Flushing buckets.");
-
-        let mut flush_counts = FlushCounts::default();
-
-        for (context, am) in self.contexts.iter_mut() {
-            // Figure out if we should remove this metric or not if it has no values in open buckets.
-            //
-            // We have a special carve-out for counters here, which we have the ability to keep alive after they are
-            // flushed, based on a configured expiration period. This allows us to continue emitting a zero value for
-            // counters when they're idle, which can make them appear "live" in downstream systems, even when they're
-            // not.
-            //
-            // This is useful for sparsely-updated counters.
-            let should_expire_if_empty = match &am.values {
-                MetricValues::Counter(..) => {
-                    saluki_antithesis::always_le!(
-                        am.last_seen,
-                        u64::MAX - counter_expire_secs,
-                        "aggregate counter expiry add does not overflow",
-                        { "last_seen": am.last_seen, "counter_expire_secs": counter_expire_secs }
-                    );
-                    counter_expire_secs == 0 || am.last_seen.saturating_add(counter_expire_secs) < current_time
-                }
-                _ => true,
-            };
-
-            // If we're dealing with a counter, we'll merge in our calculated set of zero values. We only merge in the
-            // values that represent now-closed buckets.
-            //
-            // This is also safe to do even when there are real values in those buckets since adding zero to anything is
-            // a no-op from the perspective of what we end up flushing, and it doesn't mess with the "last seen" time.
-            if let MetricValues::Counter(..) = &mut am.values {
-                let expires_at = am.last_seen.saturating_add(counter_expire_secs);
-                for (zv_bucket_start, zero_value) in &zero_value_buckets {
-                    if expires_at > *zv_bucket_start {
-                        am.values.merge(zero_value.clone());
-                    } else {
-                        // Since zero-value buckets are in order, we can break early if this bucket is past the
-                        // expiration cutoff of the counter. No other bucket will be within the expiration range.
-                        break;
-                    }
-                }
-            }
-
-            // Finally, figure out if the current metric can be removed.
-            //
-            // For any metric with values that are in open buckets, we split off the values that are in closed buckets
-            // and keep the metric alive. When all the values are in closed buckets, or there are no values, we'll
-            // remove the metric if `should_remove_if_empty` is `true`.
-            //
-            // This means we'll always remove all-closed/empty non-counter metrics, and we _may_ remove all-closed/empty
-            // counters.
-            if let Some(closed_bucket_values) = am.values.split_at_timestamp(split_timestamp) {
-                self.telemetry
-                    .increment_flushed(&closed_bucket_values, &mut flush_counts);
-
-                // We got some closed bucket values, so flush those out.
-                transform_and_push_metric(
-                    context.clone(),
-                    closed_bucket_values,
-                    am.metadata.clone(),
-                    bucket_width_secs,
-                    &self.hist_config,
-                    dispatcher,
-                )
-                .await?;
-            }
-
-            if am.values.is_empty() && should_expire_if_empty {
-                self.contexts_remove_buf.push(context.clone());
-            }
-        }
-
-        // Remove any contexts that were marked as needing to be removed.
-        let contexts_len_before = self.contexts.len();
-        for context in self.contexts_remove_buf.drain(..) {
-            if let Some(am) = self.contexts.remove(&context) {
-                self.telemetry.decrement_contexts(&context, &am.values, am.origin_id);
-            }
-        }
-        let contexts_len_after = self.contexts.len();
-
-        let contexts_delta = contexts_len_before.saturating_sub(contexts_len_after);
-        let target_contexts_capacity = contexts_len_after.saturating_add(contexts_delta / 2);
-        self.contexts.shrink_to(target_contexts_capacity);
-
-        if self.context_limit_breached && self.contexts.len() < self.context_limit {
-            self.context_limit_breached = false;
-        }
-
-        self.last_flush = current_time;
-        self.telemetry.record_last_flush_counts(&flush_counts);
-
-        Ok(())
+        self.telemetry
+            .record_overflow_stats(self.core.overflow_contexts(), self.core.overflow_capacity_bytes());
     }
 
     fn context_limit_breached(&self) -> bool {
-        self.context_limit_breached
+        self.core.context_limit_breached()
     }
 }
 
-async fn transform_and_push_metric(
-    context: Context, mut values: MetricValues, metadata: MetricMetadata, bucket_width_secs: NonZeroU64,
-    hist_config: &HistogramConfiguration, dispatcher: &mut BufferedDispatcher<'_, EventsBuffer>,
-) -> Result<(), GenericError> {
-    let bucket_width = Duration::from_secs(bucket_width_secs.get());
+async fn dispatch_flush_chunk(
+    dispatcher: &EventsDispatcher, chunk: Option<(EventsBuffer, bool)>, bucket_width: NonZeroU64,
+    hist_config: &HistogramConfiguration,
+) -> Result<usize, GenericError> {
+    tokio::task::consume_budget().await;
+    let Some((buffer, has_histograms)) = chunk else {
+        return Ok(0);
+    };
+    if !has_histograms {
+        let count = buffer.len();
+        dispatcher.dispatch(buffer).await?;
+        return Ok(count);
+    }
 
-    match values {
-        // If we're dealing with a histogram, we calculate a configured set of aggregates/percentiles from it, and emit
-        // them as individual metrics.
-        MetricValues::Histogram(ref mut points) => {
-            // Convert histogram to distribution
-            if hist_config.copy_to_distribution() {
-                let sketch_points = points
-                    .into_iter()
-                    .map(|(ts, hist)| {
-                        let mut sketch = DDSketch::default();
-                        for sample in hist.samples() {
-                            sketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
-                        }
-                        (ts, sketch)
-                    })
-                    .collect::<SketchPoints>();
-                let distribution_values = MetricValues::distribution(sketch_points);
-                let metric_context = if !hist_config.copy_to_distribution_prefix().is_empty() {
-                    context.with_name(format!(
-                        "{}{}",
-                        hist_config.copy_to_distribution_prefix(),
-                        context.name()
-                    ))
-                } else {
-                    context.clone()
-                };
-                let new_metric = Metric::from_parts(metric_context, distribution_values, metadata.clone());
-                dispatcher.push(Event::Metric(new_metric)).await?;
+    let mut buffered = dispatcher.buffered()?;
+    let mut expanded = Vec::new();
+    for metric in buffer.into_events::<Metric>() {
+        if matches!(metric.values(), MetricValues::Histogram(_)) {
+            let (context, values, metadata) = metric.into_parts();
+            expand_flushed_metric(context, values, metadata, bucket_width, hist_config, |metric| {
+                expanded.push(metric);
+            });
+            for metric in expanded.drain(..) {
+                buffered.push(Event::Metric(metric)).await?;
             }
-            // We collect our histogram points in their "summary" view, which sorts the underlying samples allowing
-            // proper quantile queries to be answered, hence our "sorted" points. We do it this way because rather than
-            // sort every time we insert, or cloning the points, we only sort when a summary view is constructed, which
-            // requires mutable access to sort the samples in-place.
-            let mut sorted_points = Vec::new();
-            for (ts, h) in points {
-                sorted_points.push((ts, h.summary_view()));
-            }
-
-            for statistic in hist_config.statistics() {
-                let new_points = sorted_points
-                    .iter()
-                    .map(|(ts, hs)| (*ts, statistic.value_from_histogram(hs)))
-                    .collect::<ScalarPoints>();
-
-                let new_values = if statistic.is_rate_statistic() {
-                    MetricValues::rate(new_points, bucket_width)
-                } else {
-                    MetricValues::gauge(new_points)
-                };
-
-                // Counts are dimensionless, so clear any unit inherited from the input histogram.
-                let new_metadata = if matches!(statistic, HistogramStatistic::Count) {
-                    metadata.clone().with_unit(MetaString::empty())
-                } else {
-                    metadata.clone()
-                };
-
-                let new_context = context.with_name(format!("{}.{}", context.name(), statistic.suffix()));
-                let new_metric = Metric::from_parts(new_context, new_values, new_metadata);
-                dispatcher.push(Event::Metric(new_metric)).await?;
-            }
-
-            Ok(())
-        }
-
-        // If we're not dealing with a histogram, then all we need to worry about is converting counters to rates before
-        // forwarding our single, aggregated metric.
-        values => {
-            let adjusted_values = counter_values_to_rate(values, bucket_width_secs);
-
-            let metric = Metric::from_parts(context, adjusted_values, metadata);
-            dispatcher.push(Event::Metric(metric)).await
+        } else {
+            buffered.push(Event::Metric(metric)).await?;
         }
     }
-}
-
-fn counter_values_to_rate(values: MetricValues, interval_secs: NonZeroU64) -> MetricValues {
-    match values {
-        MetricValues::Counter(points) => MetricValues::rate(points, Duration::from_secs(interval_secs.get())),
-        values => values,
-    }
-}
-
-const fn align_to_bucket_start(timestamp: u64, bucket_width_secs: NonZeroU64) -> u64 {
-    timestamp - (timestamp % bucket_width_secs.get())
-}
-
-const fn is_bucket_closed(
-    current_time: u64, bucket_start: u64, bucket_width_secs: NonZeroU64, flush_open_buckets: bool,
-) -> bool {
-    // A bucket is considered "closed" if the current time is greater than the end of the bucket, or if
-    // `flush_open_buckets` is `true`.
-    //
-    // Buckets represent a half-open interval, where the start is inclusive and the end is exclusive. This means that
-    // for a bucket start of 10, and a width of 10, the bucket is 10 seconds "wide", and its start and end are 10 and
-    // 20, with the 20 excluded, or [10, 20) in interval notation. Simply put, if we have a timestamp of 10, or anything
-    // smaller than 20, we would consider it to fall within the bucket... but 20 or more would be outside of the bucket.
-    //
-    // We can also represent this visually:
-    //
-    // <--------- bucket 1 ----------> <--------- bucket 2 ----------> <--------- bucket 3 ---------->
-    // [10 11 12 13 14 15 16 17 18 19] [20 21 22 23 24 25 26 27 28 29] [30 31 32 33 34 35 36 37 38 39]
-    //
-    // We can see that each bucket is 10 seconds wide (10 elements, one for each second), and that their ends are
-    // effectively `start + width - 1`. This means that for any of these buckets to be considered "closed", the current
-    // time has to be _greater_ than `start + width - 1`. For example, if the current time is 19, then no buckets are
-    // closed, and if the current time is 29, then bucket 1 is closed but buckets 2 and 3 are still open, and if the
-    // current time is 30, then both buckets 1 and 2 are closed, but bucket 3 is still open.
-    (bucket_start + bucket_width_secs.get() - 1) < current_time || flush_open_buckets
+    buffered.flush().await
 }
 
 // TODO: One thing we ought to consider is a property test, specifically a state machine property test, where we
@@ -993,21 +724,25 @@ const fn is_bucket_closed(
 // then we run it to make sure that we are always generating sequential timestamps for data points, etc.
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, mem::size_of};
+    use std::{cell::Cell, mem::size_of, num::NonZeroUsize};
 
     use float_cmp::ApproxEqRatio as _;
     use saluki_core::{
         accounting::ComponentRegistry,
         components::{test_util::TestComponentDriver, ComponentContext},
-        data_model::tags::{Tag, TagSet},
+        data_model::{
+            event::metric::context::Context,
+            tags::{Tag, TagSet},
+        },
+        health::HealthRegistry,
         support::SubsystemIdentifier,
         topology::{interconnect::Dispatcher, EventsDispatcher, OutputName},
     };
     use saluki_metrics::test::TestRecorder;
+    use saluki_transform_kernels::histogram::HistogramStatistic;
     use stringtheory::MetaString;
     use tokio::sync::{mpsc, oneshot};
 
-    use super::config::HistogramStatistic;
     use super::*;
 
     const BUCKET_WIDTH_SECS: NonZeroU64 = NonZeroU64::new(10).expect("not zero");
@@ -1030,29 +765,8 @@ mod tests {
         BUCKET_WIDTH_SECS.get() * (step + 1)
     }
 
-    struct DispatcherReceiver {
-        receiver: mpsc::Receiver<EventsBuffer>,
-    }
-
-    impl DispatcherReceiver {
-        fn collect_next(&mut self) -> Vec<Metric> {
-            match self.receiver.try_recv() {
-                Ok(event_buffer) => {
-                    let mut metrics = event_buffer
-                        .into_iter()
-                        .filter_map(|event| event.try_into_metric())
-                        .collect::<Vec<Metric>>();
-
-                    metrics.sort_by(|a, b| a.context().name().cmp(b.context().name()));
-                    metrics
-                }
-                Err(_) => Vec::new(),
-            }
-        }
-    }
-
     /// Constructs a basic `Dispatcher` with a fixed-size event buffer.
-    fn build_basic_dispatcher() -> (EventsDispatcher, DispatcherReceiver) {
+    fn build_basic_dispatcher() -> (EventsDispatcher, mpsc::Receiver<EventsBuffer>) {
         let context = ComponentContext::test_transform("test");
         let mut dispatcher = Dispatcher::new(context);
 
@@ -1062,7 +776,7 @@ mod tests {
             .attach_sender_to_output(&OutputName::Default, buffer_tx)
             .unwrap();
 
-        (dispatcher, DispatcherReceiver { receiver: buffer_rx })
+        (dispatcher, buffer_rx)
     }
 
     async fn get_flushed_metrics(timestamp: u64, state: &mut AggregationState) -> Vec<Metric> {
@@ -1072,23 +786,46 @@ mod tests {
     async fn get_flushed_metrics_with_open_windows(
         timestamp: u64, flush_open_buckets: bool, state: &mut AggregationState,
     ) -> Vec<Metric> {
-        let (dispatcher, mut dispatcher_receiver) = build_basic_dispatcher();
-        let mut buffered_dispatcher = dispatcher.buffered().expect("default output should always exist");
+        let (dispatcher, mut receiver) = build_basic_dispatcher();
+        let send = async move { flush_state(timestamp, flush_open_buckets, state, &dispatcher).await };
+        // Drain concurrently so a full receiver cannot block the flush.
+        let receive = async {
+            let mut metrics = Vec::new();
+            while let Some(buffer) = receiver.recv().await {
+                metrics.extend(buffer.into_events::<Metric>());
+            }
+            metrics
+        };
+        let (result, mut metrics) = tokio::join!(send, receive);
+        result.expect("should dispatch each flush chunk");
+        metrics.sort_by(|a, b| a.context().name().cmp(b.context().name()));
+        metrics
+    }
 
-        // Flush the metrics to an event buffer.
-        state
-            .flush(timestamp, flush_open_buckets, &mut buffered_dispatcher)
+    async fn flush_state(
+        timestamp: u64, flush_open_buckets: bool, state: &mut AggregationState, dispatcher: &EventsDispatcher,
+    ) -> Result<(), GenericError> {
+        let mut cursor = state.core.begin_flush(timestamp, flush_open_buckets);
+        let mut buffers = dispatcher.event_buffer_manager();
+        let mut counts = FlushCounts::default();
+        let result = loop {
+            if cursor.is_done() && !cursor.has_deferred() {
+                break Ok(());
+            }
+            let chunk = state.next_flush_chunk(&mut cursor, &mut counts, &mut buffers, true);
+            if let Err(error) = dispatch_flush_chunk(
+                dispatcher,
+                chunk,
+                state.core.bucket_width_secs(),
+                state.core.hist_config(),
+            )
             .await
-            .expect("should not fail to flush aggregation state");
-
-        // Flush our buffered dispatcher, which should ensure that the event buffer is sent out, and then read it from the
-        // receiver:
-        buffered_dispatcher
-            .flush()
-            .await
-            .expect("should not fail to flush buffered sender");
-
-        dispatcher_receiver.collect_next()
+            {
+                break Err(error);
+            }
+        };
+        state.complete_flush(cursor, &counts, result.is_ok());
+        result
     }
 
     macro_rules! compare_points {
@@ -1195,6 +932,186 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn aggregate_flush_records_one_duration_sample() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let config = AggregateConfiguration {
+            flush_open_windows: true,
+            ..AggregateConfiguration::for_test()
+        };
+        let (control, _outputs) = TestComponentDriver::options()
+            .with_component_id("aggregate")
+            .transform(config)
+            .await
+            .expect("aggregate transform should build");
+
+        control
+            .send_event(Event::Metric(Metric::counter("timed_flush", 1.0)))
+            .await;
+        control
+            .shutdown()
+            .await
+            .expect("aggregate should finish the final flush");
+
+        let labels = &[("component_id", "aggregate"), ("component_type", "transform")];
+        assert_eq!(recorder.counter(("aggregate_flushes_total", labels)), Some(1));
+        let samples = recorder
+            .histogram(("aggregate_flush_duration_seconds", labels))
+            .unwrap();
+        let elapsed_ns = recorder
+            .gauge(("aggregate_last_flush_duration_nanoseconds", labels))
+            .unwrap();
+        assert_eq!(samples.len(), 1);
+        assert!((samples[0] * 1e9 - elapsed_ns).abs() < 1.0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn owner_ingests_while_downstream_is_full_and_finishes_shutdown() {
+        const UNVISITED_ROWS: usize = 900;
+        const PRE_CUTOFF_COUNT: usize = 2 * DEFAULT_EVENTS_BUFFER_CAPACITY + UNVISITED_ROWS;
+        let (handle, context_snapshot_receiver) = aggregate_context_snapshot_channel();
+        let config = AggregateConfiguration {
+            primary_flush_interval: Duration::from_secs(60),
+            context_limit: PRE_CUTOFF_COUNT + 1,
+            flush_open_windows: true,
+            context_snapshot_receiver,
+            ..AggregateConfiguration::for_test()
+        };
+        let (mut control, mut outputs) = TestComponentDriver::options()
+            .with_interconnect_capacity(NonZeroUsize::new(1).unwrap())
+            .transform(config)
+            .await
+            .unwrap();
+        let mut output = outputs.take_default_output();
+        control
+            .send_events((0..PRE_CUTOFF_COUNT).map(|i| {
+                let context = Context::from_parts(format!("flush.pre.{i}"), TagSet::default());
+                let metric = if i == 0 {
+                    Metric::gauge(context, [(10, 1.0), (u64::MAX, 99.0)])
+                } else {
+                    Metric::gauge(context, (10, 1.0))
+                };
+                Event::Metric(metric)
+            }))
+            .await;
+        control.wait_until_input_drained().await;
+        assert_eq!(handle.snapshot().await.unwrap().len(), PRE_CUTOFF_COUNT);
+
+        tokio::time::advance(Duration::from_secs(60)).await;
+        // Snapshot round trips can keep the runtime runnable. Resume time so a stalled owner fails the deadline.
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            // The first chunk fills the channel; the second is blocked with the last group still unvisited.
+            while handle.snapshot().await.unwrap().len() != UNVISITED_ROWS {}
+        })
+        .await
+        .expect("the second chunk should be pending on a full downstream channel");
+
+        let existing = Context::from_parts("flush.pre.0", TagSet::default());
+        let fresh = Context::from_static_name("flush.post");
+        control
+            .send_events([
+                Event::Metric(Metric::set(existing.clone(), (10, "late"))),
+                Event::Metric(Metric::gauge(fresh.clone(), [(10, 2.0), (11, 2.0)])),
+                Event::Metric(Metric::gauge(fresh.clone(), (10, 3.0))),
+            ])
+            .await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let entries = handle.snapshot().await.unwrap();
+                if entries
+                    .iter()
+                    .any(|entry| entry.context() == &existing && entry.metric_type() == AggregateMetricType::Set)
+                {
+                    // Claiming the old gauge filled the deferred slot. Neither following metric can pass it.
+                    assert!(!entries.iter().any(|entry| entry.context() == &fresh));
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the owner should ingest while the second chunk is still blocked");
+
+        control.signal_shutdown();
+        let (shutdown, buffers) = tokio::join!(control.wait(), output.collect());
+        shutdown.unwrap();
+        let (last, earlier) = buffers.split_last().unwrap();
+        let old = earlier
+            .iter()
+            .flat_map(|buffer| buffer.events::<Metric>())
+            .collect::<Vec<_>>();
+        assert_eq!(old.len(), PRE_CUTOFF_COUNT);
+        assert!(old
+            .iter()
+            .all(|metric| metric.values() == &MetricValues::gauge((10, 1.0))));
+        assert_eq!(old.iter().filter(|metric| metric.context() == &existing).count(), 1);
+        let late = last.events::<Metric>().collect::<Vec<_>>();
+        assert_eq!(late.len(), 2);
+        assert!(late
+            .iter()
+            .any(|metric| metric.context() == &existing && metric.values() == &MetricValues::set((10, "late"))));
+        assert!(late.iter().any(
+            |metric| metric.context() == &fresh && metric.values() == &MetricValues::gauge([(10, 3.0), (11, 2.0)])
+        ));
+    }
+
+    #[tokio::test]
+    async fn cutoff_detaches_closed_values_before_same_type_update() {
+        let mut state = AggregationState::new(
+            BUCKET_WIDTH_SECS,
+            2,
+            None,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+        let context = Context::from_static_name("cutoff.updated");
+        let other = Context::from_static_name("cutoff.other");
+        let fresh = Context::from_static_name("cutoff.new");
+        assert!(state.insert(20, Metric::gauge(context.clone(), [(10, 1.0), (40, 4.0)])));
+        assert!(state.insert(20, Metric::gauge(other.clone(), (10, 5.0))));
+        let mut cursor = state.core.begin_flush(30, false);
+        let mut counts = FlushCounts::default();
+        let new_metric = Metric::gauge(fresh.clone(), (10, 3.0));
+        let retry = state
+            .insert_during_flush(&mut cursor, &mut counts, 30, new_metric.clone())
+            .unwrap_err();
+        assert_eq!(retry, new_metric);
+
+        let metadata = MetricMetadata::default().with_unit("bytes");
+        let update = Metric::from_parts(context.clone(), MetricValues::gauge((10, 9.0)), metadata.clone());
+        assert_eq!(
+            state.insert_during_flush(&mut cursor, &mut counts, 30, update),
+            Ok(true)
+        );
+        let retry = state
+            .insert_during_flush(&mut cursor, &mut counts, 30, retry)
+            .unwrap_err();
+
+        let mut buffers = EventBufferManager::default();
+        let (buffer, has_histograms) = state
+            .next_flush_chunk(&mut cursor, &mut counts, &mut buffers, true)
+            .unwrap();
+        assert!(!has_histograms);
+        assert_eq!(
+            buffer.into_events::<Metric>().collect::<Vec<_>>(),
+            [
+                Metric::gauge(context.clone(), (10, 1.0)),
+                Metric::gauge(other, (10, 5.0))
+            ]
+        );
+        assert_eq!(state.insert_during_flush(&mut cursor, &mut counts, 30, retry), Ok(true));
+        state.complete_flush(cursor, &counts, true);
+
+        assert_eq!(
+            get_flushed_metrics(40, &mut state).await,
+            [
+                new_metric,
+                Metric::from_parts(context, MetricValues::gauge([(10, 9.0), (40, 4.0)]), metadata)
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn flush_records_last_flush_counts() {
         let recorder = TestRecorder::default();
         let _local = metrics::set_default_local_recorder(&recorder);
@@ -1264,7 +1181,7 @@ mod tests {
 
         let mut snapshot = state.snapshot_contexts();
         assert_eq!(snapshot.len(), 2);
-        assert!(snapshot.capacity() >= state.contexts.len());
+        assert!(snapshot.capacity() >= state.core.len());
         snapshot.sort_by(|a, b| a.context().host().cmp(&b.context().host()));
 
         assert_eq!(snapshot[0].context(), &histogram_context);
@@ -1361,10 +1278,7 @@ mod tests {
         );
         let context = Context::from_static_name("open.snapshot");
         assert!(state.insert(insert_ts(1), Metric::gauge(context.clone(), 1.0)));
-        let expected = vec![AggregateContextSnapshotEntry {
-            context,
-            metric_type: AggregateMetricType::Gauge,
-        }];
+        let expected = vec![AggregateContextSnapshotEntry::new(context, AggregateMetricType::Gauge)];
         let (response, mut receiver) = oneshot::channel();
         let snapshot_calls = Cell::new(0);
 
@@ -1392,7 +1306,8 @@ mod tests {
         let bounds = registry.as_bounds();
 
         let expected_minimum = size_of::<Aggregate>();
-        let aggregation_state_bytes = context_limit * (size_of::<Context>() + size_of::<AggregatedMetric>());
+        let aggregation_state_bytes = context_limit * AggregateCore::<OriginContextId>::entry_size_bytes()
+            + AggregateCore::<OriginContextId>::page_overhead_bytes();
         let context_snapshot_bytes = context_limit * size_of::<AggregateContextSnapshotEntry>();
 
         assert_eq!(bounds.total_minimum_required_bytes(), expected_minimum);
@@ -1570,40 +1485,58 @@ mod tests {
         pending_response.respond(Vec::new());
     }
 
-    #[test]
-    fn bucket_is_closed() {
-        // Cases are defined as:
-        // (current time, bucket start, bucket width, flush open buckets, expected result)
-        let cases = [
-            // Bucket goes from [995, 1005), current time of 1000, so bucket is open.
-            (1000, 995, BUCKET_WIDTH_SECS, false, false),
-            (1000, 995, BUCKET_WIDTH_SECS, true, true),
-            // Bucket goes from [1000, 1010), current time of 1000, so bucket is open.
-            (1000, 1000, BUCKET_WIDTH_SECS, false, false),
-            (1000, 1000, BUCKET_WIDTH_SECS, true, true),
-            // Bucket goes from [1000, 1010), current time of 1010, so bucket is closed.
-            (1010, 1000, BUCKET_WIDTH_SECS, false, true),
-            (1010, 1000, BUCKET_WIDTH_SECS, true, true),
-        ];
+    #[tokio::test]
+    async fn cutoff_closes_only_aligned_buckets_unless_final() {
+        let mut state = AggregationState::new(
+            BUCKET_WIDTH_SECS,
+            1,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+        let context = Context::from_static_name("cutoff.boundary");
+        assert!(state.insert(999, Metric::gauge(context.clone(), [(999, 1.0), (1000, 2.0)])));
+        assert_eq!(
+            get_flushed_metrics_with_open_windows(1000, false, &mut state).await,
+            [Metric::gauge(context.clone(), (999, 1.0))]
+        );
+        assert_eq!(
+            get_flushed_metrics(1000, &mut state).await,
+            [Metric::gauge(context, (1000, 2.0))]
+        );
+    }
 
-        for (current_time, bucket_start, bucket_width_secs, flush_open_buckets, expected) in cases {
-            let expected_reason = if expected {
-                "closed, was open"
-            } else {
-                "open, was closed"
-            };
-
-            assert_eq!(
-                is_bucket_closed(current_time, bucket_start, bucket_width_secs, flush_open_buckets),
-                expected,
-                "expected bucket to be {} (current_time={}, bucket_start={}, bucket_width={}, flush_open_buckets={})",
-                expected_reason,
-                current_time,
-                bucket_start,
-                bucket_width_secs,
-                flush_open_buckets
-            );
-        }
+    #[tokio::test]
+    async fn singleton_gauges_keep_open_points_and_move_closed_metadata() {
+        let mut state = AggregationState::new(
+            BUCKET_WIDTH_SECS,
+            2,
+            None,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+        let open = Metric::from_parts(
+            Context::from_static_name("singleton.open"),
+            MetricValues::gauge((20, 2.0)),
+            MetricMetadata::default().with_unit("bytes"),
+        );
+        let closed = Metric::from_parts(
+            Context::from_static_name("singleton.closed"),
+            MetricValues::gauge((10, 1.0)),
+            MetricMetadata::default().with_unit("bytes"),
+        );
+        assert!(state.insert(12, closed.clone()));
+        assert!(state.insert(22, open.clone()));
+        assert_eq!(
+            get_flushed_metrics_with_open_windows(20, false, &mut state).await,
+            [closed]
+        );
+        assert!(state.core.contains_context(open.context()));
+        assert_eq!(
+            get_flushed_metrics_with_open_windows(30, false, &mut state).await,
+            [open]
+        );
+        assert!(state.is_empty());
     }
 
     #[tokio::test]
@@ -1789,10 +1722,7 @@ mod tests {
             }
 
             flushed.sort_by(|a, b| a.context().name().cmp(b.context().name()));
-            let names = flushed
-                .iter()
-                .map(|metric| metric.context().name().as_ref())
-                .collect::<Vec<_>>();
+            let names = flushed.iter().map(|metric| metric.context().name()).collect::<Vec<_>>();
             assert_eq!(names, ["counter", "distribution", "gauge"]);
             assert_flushed_scalar_metric!(&counter, &flushed[0], [1_000 => 2.0]);
             assert_flushed_distribution_metric!(&distribution, &flushed[1], [1_000 => &[3.0][..]]);
@@ -2139,7 +2069,7 @@ mod tests {
         let recorder = TestRecorder::default();
         let _local = metrics::set_default_local_recorder(&recorder);
         let telemetry = Telemetry::new(&MetricsBuilder::default(), true);
-        let values = MetricValues::counter((insert_ts(1), 1.0));
+        let kind = AggregateMetricType::Counter;
 
         let mut first_origin = TagSet::default();
         first_origin.insert_tag("container:one");
@@ -2151,8 +2081,8 @@ mod tests {
         let second_context =
             Context::from_static_parts("metric.two", &[]).with_origin_tags(same_origin_different_order);
 
-        let first_id = telemetry.increment_contexts(&first_context, &values);
-        let second_id = telemetry.increment_contexts(&second_context, &values);
+        let first_id = telemetry.increment_contexts(&first_context, kind);
+        let second_id = telemetry.increment_contexts(&second_context, kind);
         assert_eq!(
             recorder.gauge((
                 "aggregate_active_contexts_by_origin",
@@ -2161,7 +2091,7 @@ mod tests {
             Some(2.0)
         );
 
-        telemetry.decrement_contexts(&first_context, &values, first_id);
+        telemetry.decrement_contexts(&first_context, kind, first_id);
         assert_eq!(
             recorder.gauge((
                 "aggregate_active_contexts_by_origin",
@@ -2169,7 +2099,7 @@ mod tests {
             )),
             Some(1.0)
         );
-        telemetry.decrement_contexts(&second_context, &values, second_id);
+        telemetry.decrement_contexts(&second_context, kind, second_id);
         assert_eq!(
             recorder.gauge((
                 "aggregate_active_contexts_by_origin",
@@ -2179,12 +2109,12 @@ mod tests {
         );
 
         let unresolved_context = Context::from_static_parts("metric.unresolved", &[]);
-        telemetry.increment_contexts(&unresolved_context, &values);
+        telemetry.increment_contexts(&unresolved_context, kind);
         assert_eq!(recorder.gauge("aggregate_active_contexts_by_origin"), None);
     }
 
     #[tokio::test]
-    async fn origin_admission_survives_failed_flush_and_new_values_before_retry() {
+    async fn failed_chunk_expires_only_its_rows_and_preserves_unvisited_origin_admission() {
         let recorder = TestRecorder::default();
         let _local = metrics::set_default_local_recorder(&recorder);
         let telemetry = Telemetry::new(&MetricsBuilder::default(), true);
@@ -2197,7 +2127,7 @@ mod tests {
         );
         let mut origin = TagSet::default();
         origin.insert_tag("container:one");
-        let count = 1026;
+        let count = DEFAULT_EVENTS_BUFFER_CAPACITY + 2;
         for i in 0..count {
             let context =
                 Context::from_parts(format!("metric.{i}"), TagSet::default()).with_origin_tags(origin.clone());
@@ -2205,27 +2135,101 @@ mod tests {
         }
         let (dispatcher, receiver) = build_basic_dispatcher();
         drop(receiver);
-        let mut buffered = dispatcher.buffered().unwrap();
-        assert!(state.flush(flush_ts(1), false, &mut buffered).await.is_err());
-        assert!(
-            !state.contexts_remove_buf.is_empty(),
-            "failure must follow a pending expiry"
-        );
-        assert_eq!(state.contexts.len(), count);
+        assert!(flush_state(flush_ts(1), false, &mut state, &dispatcher).await.is_err());
+        assert_eq!(state.core.len(), 2);
         let metric = ("aggregate_active_contexts_by_origin", &[("container", "one")]);
-        assert_eq!(recorder.gauge(metric), Some(count as f64));
+        assert_eq!(recorder.gauge(metric), Some(2.0));
 
-        // A context marked for removal before the failure can receive new, still-open values.
-        let revived = state.contexts_remove_buf[0].clone();
+        // Both unvisited rows still have their old points and admission. One also gets a new open point.
+        let survivors = state.snapshot_contexts();
+        let revived = survivors[0].context().clone();
         let future_ts = flush_ts(1) + 100;
         assert!(state.insert(future_ts, Metric::gauge(revived.clone(), (future_ts, 1.0))));
-        let _ = get_flushed_metrics_with_open_windows(flush_ts(1), false, &mut state).await;
-        assert_eq!(state.contexts.len(), 1);
-        assert!(state.contexts.contains_key(&revived));
+        assert_eq!(recorder.gauge(metric), Some(2.0));
+        let retried = get_flushed_metrics_with_open_windows(flush_ts(1), false, &mut state).await;
+        assert_eq!(retried.len(), survivors.len());
+        for entry in survivors {
+            assert!(retried.contains(&Metric::gauge(entry.context().clone(), (insert_ts(1), 1.0))));
+        }
+        assert_eq!(state.core.len(), 1);
+        assert!(state.core.contains_context(&revived));
         assert_eq!(recorder.gauge(metric), Some(1.0));
         let _ = get_flushed_metrics_with_open_windows(future_ts + 100, false, &mut state).await;
-        assert!(state.contexts.is_empty());
+        assert!(state.core.is_empty());
         assert_eq!(recorder.gauge(metric), Some(0.0));
+    }
+
+    #[tokio::test]
+    async fn failed_dispatch_still_attempts_the_detached_histogram_without_scanning() {
+        let telemetry = Telemetry::noop();
+        let hist_config = HistogramConfiguration::new(&["count".into(), "max".into()], &[], false, String::new());
+        let mut state = AggregationState::new(BUCKET_WIDTH_SECS, 2048, None, hist_config, telemetry.clone());
+        let gauge_count = DEFAULT_EVENTS_BUFFER_CAPACITY - 1;
+        for i in 0..gauge_count {
+            let context = Context::from_parts(format!("gauge.{i}"), TagSet::default());
+            assert!(state.insert(12, Metric::gauge(context, (10, 1.0))));
+        }
+        let unvisited = Metric::histogram("unvisited", (10, [2.0]));
+        assert!(state.insert(12, unvisited.clone()));
+        assert!(state.insert(12, Metric::histogram("detached", (10, [3.0]))));
+
+        let component = ComponentContext::test_transform("test");
+        let mut dispatcher = Dispatcher::new(component.clone());
+        let (healthy, mut output) = mpsc::channel(3);
+        let (failed, failed_output) = mpsc::channel(1);
+        failed.try_send(EventsBuffer::default()).unwrap();
+        dispatcher.add_output(OutputName::Default).unwrap();
+        // Observe each attempted send at the first receiver before the second receiver fails it.
+        dispatcher
+            .attach_sender_to_output(&OutputName::Default, healthy)
+            .unwrap();
+        dispatcher
+            .attach_sender_to_output(&OutputName::Default, failed)
+            .unwrap();
+        let (input, receiver) = mpsc::channel(1);
+        let mut events = EventsConsumer::new(component, receiver);
+        let registry = HealthRegistry::new();
+        let mut health = registry
+            .register_component(&SubsystemIdentifier::from_dotted("test"))
+            .unwrap();
+        let mut aggregate = Aggregate {
+            state,
+            telemetry,
+            flush_duration: Histogram::noop(),
+            primary_flush_interval: Duration::from_secs(15),
+            flush_open_windows: false,
+            context_snapshot_requests: None,
+        };
+
+        {
+            let flush = aggregate.flush_period(false, &mut health, &mut events, &dispatcher);
+            tokio::pin!(flush);
+            select! {
+                biased;
+                _ = &mut flush => panic!("the first send should wait on the full output"),
+                _ = std::future::ready(()) => {},
+            }
+            assert_eq!(output.try_recv().unwrap().len(), gauge_count);
+
+            drop(input);
+            // With dispatch still pending, the flush must poll input to observe EOF before we fail the send.
+            select! {
+                biased;
+                _ = &mut flush => panic!("closing input must not cancel the pending send"),
+                _ = std::future::ready(()) => {},
+            }
+            drop(failed_output);
+            assert!(flush.await, "the regular flush should have observed EOF");
+        }
+        let detached = output.try_recv().unwrap();
+        let names: Vec<_> = detached
+            .events::<Metric>()
+            .map(|metric| metric.context().name())
+            .collect();
+        assert_eq!(names, ["detached.count", "detached.max"]);
+        assert!(output.try_recv().is_err());
+        assert_eq!(aggregate.state.core.len(), 1);
+        assert!(aggregate.state.core.contains_context(unvisited.context()));
     }
 
     #[tokio::test]
@@ -2330,6 +2334,105 @@ mod tests {
         assert_eq!(
             recorder.gauge(("aggregate_active_contexts_by_type", &[("metric_type", "gauge")])),
             Some(0.0)
+        );
+    }
+
+    #[tokio::test]
+    async fn replacing_a_gauge_with_a_counter_moves_type_telemetry_until_expiry() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let telemetry = Telemetry::new(&MetricsBuilder::default(), false);
+        let mut state = AggregationState::new(
+            BUCKET_WIDTH_SECS,
+            1,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            telemetry,
+        );
+        let context = Context::from_static_name("type_change");
+        let size = context.size_of() as f64;
+        let assert_type = |kind, count, bytes| {
+            let labels = [("metric_type", kind)];
+            assert_eq!(
+                recorder.gauge(("aggregate_active_contexts_by_type", &labels)),
+                Some(count)
+            );
+            assert_eq!(
+                recorder.gauge(("aggregate_active_contexts_bytes_by_type", &labels)),
+                Some(bytes)
+            );
+        };
+
+        assert!(state.insert(insert_ts(1), Metric::gauge(context.clone(), 1.0)));
+        assert_type("gauge", 1.0, size);
+        assert_type("counter", 0.0, 0.0);
+
+        assert!(state.insert(insert_ts(1), Metric::counter(context, 1.0)));
+        assert_type("gauge", 0.0, 0.0);
+        assert_type("counter", 1.0, size);
+
+        let _ = get_flushed_metrics(flush_ts(1), &mut state).await;
+        assert_type("counter", 1.0, size);
+        let _ = get_flushed_metrics(flush_ts(4), &mut state).await;
+        assert!(state.is_empty());
+        assert_type("counter", 0.0, 0.0);
+    }
+
+    #[tokio::test]
+    async fn overflow_telemetry_tracks_open_distributions_and_trims_empty_pages() {
+        // The overflow store retains two 32 KiB spare pages.
+        const SPARE_OVERFLOW_BYTES: f64 = (2 * 32 * 1024) as f64;
+        const CONTEXTS: usize = 1024;
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let telemetry = Telemetry::new(&MetricsBuilder::default(), false);
+        let mut state = AggregationState::new(
+            BUCKET_WIDTH_SECS,
+            CONTEXTS,
+            None,
+            HistogramConfiguration::default(),
+            telemetry,
+        );
+        for i in 0..CONTEXTS {
+            let context = Context::from_parts(format!("overflow.{i}"), TagSet::default());
+            assert!(state.insert(insert_ts(2), Metric::distribution(context, [1.0, 2.0, 4.0, 8.0, 16.0])));
+        }
+
+        let open = get_flushed_metrics_with_open_windows(flush_ts(1), false, &mut state).await;
+        assert!(open.is_empty());
+        assert_eq!(recorder.gauge("aggregate_overflow_contexts"), Some(CONTEXTS as f64));
+        let capacity = recorder.gauge("aggregate_overflow_capacity_bytes").unwrap();
+        assert!(capacity > SPARE_OVERFLOW_BYTES);
+
+        let closed = get_flushed_metrics_with_open_windows(flush_ts(2), false, &mut state).await;
+        assert_eq!(closed.len(), CONTEXTS);
+        assert!(state.is_empty());
+        assert_eq!(recorder.gauge("aggregate_overflow_contexts"), Some(0.0));
+        assert_eq!(
+            recorder.gauge("aggregate_overflow_capacity_bytes"),
+            Some(SPARE_OVERFLOW_BYTES)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_flush_updates_overflow_telemetry_after_removing_closed_rows() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let telemetry = Telemetry::new(&MetricsBuilder::default(), false);
+        let mut state = AggregationState::new(BUCKET_WIDTH_SECS, 1, None, HistogramConfiguration::default(), telemetry);
+        let metric = Metric::distribution("overflow", [1.0, 2.0, 4.0, 8.0, 16.0]);
+        assert!(state.insert(insert_ts(2), metric));
+        let _ = get_flushed_metrics_with_open_windows(flush_ts(1), false, &mut state).await;
+        assert_eq!(recorder.gauge("aggregate_overflow_contexts"), Some(1.0));
+
+        let (dispatcher, receiver) = build_basic_dispatcher();
+        drop(receiver);
+        assert!(flush_state(flush_ts(2), false, &mut state, &dispatcher).await.is_err());
+        assert!(state.is_empty());
+        assert_eq!(recorder.gauge("aggregate_overflow_contexts"), Some(0.0));
+        assert_eq!(
+            recorder.gauge("aggregate_overflow_capacity_bytes"),
+            Some(state.core.overflow_capacity_bytes() as f64)
         );
     }
 }

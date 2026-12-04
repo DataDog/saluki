@@ -1,13 +1,17 @@
 #![allow(warnings)]
 //! Metric origin.
 
-use std::{fmt, num::NonZeroU32, sync::Arc};
+use std::{
+    fmt,
+    num::{NonZeroU32, NonZeroU64},
+    sync::Arc,
+};
 
 use indexmap::Equivalent;
 use saluki_common::hash::hash_single_fast;
 use serde::{Deserialize, Serialize};
 use stringtheory::MetaString;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::data_model::tags::{SharedTagSet, Tag};
 
@@ -110,9 +114,8 @@ pub struct RawOrigin<'a> {
 
     /// Local Data of the sender.
     ///
-    /// This will typically be either the container ID, or the inode of the container's cgroups controller, or both. It
-    /// may or may not have a special prefix that indicates which of the two it's.
-    local_data: Option<&'a str>,
+    /// See [`RawLocalData`] for more information.
+    local_data: RawLocalData<'a>,
 
     /// Pod UID of the sender.
     ///
@@ -134,7 +137,7 @@ impl<'a> RawOrigin<'a> {
     /// Returns `true` if the origin information is empty.
     pub fn is_empty(&self) -> bool {
         self.process_id.is_none()
-            && self.local_data.is_none()
+            && self.local_data.is_empty()
             && self.pod_uid.is_none()
             && self.cardinality.is_none()
             && self.external_data.is_none()
@@ -157,13 +160,20 @@ impl<'a> RawOrigin<'a> {
         self.process_id.map(NonZeroU32::get)
     }
 
-    /// Sets the Local Data of the sender.
+    /// Sets the Local Data of the sender from its string form.
+    ///
+    /// See [`RawLocalData::parse`] for the format.
     pub fn set_local_data(&mut self, local_data: impl Into<Option<&'a str>>) {
-        self.local_data = local_data.into();
+        self.local_data = local_data.into().map(RawLocalData::parse).unwrap_or_default();
+    }
+
+    /// Sets the Local Data of the sender from its parsed form.
+    pub fn set_raw_local_data(&mut self, local_data: RawLocalData<'a>) {
+        self.local_data = local_data;
     }
 
     /// Returns the Local Data of the sender.
-    pub fn local_data(&self) -> Option<&str> {
+    pub fn local_data(&self) -> RawLocalData<'a> {
         self.local_data
     }
 
@@ -192,6 +202,11 @@ impl<'a> RawOrigin<'a> {
         self.external_data = external_data.into().and_then(RawExternalData::try_from_str);
     }
 
+    /// Sets the External Data of the sender from its parsed form.
+    pub fn set_raw_external_data(&mut self, external_data: RawExternalData<'a>) {
+        self.external_data = Some(external_data);
+    }
+
     /// Returns the External Data of the sender.
     pub fn external_data(&self) -> Option<&RawExternalData<'a>> {
         self.external_data.as_ref()
@@ -208,7 +223,8 @@ impl fmt::Display for RawOrigin<'_> {
             write!(f, "process_id={}", process_id)?;
         }
 
-        if let Some(local_data) = self.local_data {
+        if !self.local_data.is_empty() {
+            let local_data = self.local_data;
             if has_written {
                 write!(f, " ")?;
             } else {
@@ -243,6 +259,116 @@ impl fmt::Display for RawOrigin<'_> {
         }
 
         write!(f, ")")
+    }
+}
+
+/// Local Data of an origin.
+///
+/// "Local Data" is what a client finds out about its own container and sends with its payloads: the container ID, the
+/// inode of the container's cgroup controller, or both. Either one identifies the container of the client.
+///
+/// Each field holds a value only when it's usable: an empty container ID and a zero inode count as not given.
+///
+/// # Format
+///
+/// The string form of Local Data is one of:
+///
+/// - `ci-<container_id>`: a container ID.
+/// - `in-<inode>`: a cgroup controller inode, in decimal.
+/// - `cid-<container_id>`: a container ID, in a legacy format.
+/// - `<container_id>`: a container ID, in a legacy format.
+/// - A comma-separated list of `ci-` and `in-` items, such as `ci-<container_id>,in-<inode>`. The parser ignores other
+///   items, `cid-` items included, and the last item of each kind wins.
+///
+/// This follows `ParseLocalData` in the Datadog Agent:
+/// <https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/comp/core/tagger/origindetection/origindetection.go#L94-L129>
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct RawLocalData<'a> {
+    container_id: Option<&'a str>,
+    inode: Option<NonZeroU64>,
+}
+
+impl<'a> RawLocalData<'a> {
+    /// Parses Local Data from its string form.
+    ///
+    /// A value that isn't valid, such as an inode that isn't a number, is ignored.
+    pub fn parse(raw: &'a str) -> Self {
+        let mut local_data = Self::default();
+        if raw.is_empty() {
+            return local_data;
+        }
+
+        if raw.contains(',') {
+            for item in raw.split(',') {
+                local_data.parse_prefixed(item);
+            }
+        } else if !local_data.parse_prefixed(raw) {
+            local_data.set_container_id(raw.strip_prefix("cid-").unwrap_or(raw));
+        }
+
+        local_data
+    }
+
+    /// Parses one `ci-` or `in-` item into `self`, and returns `true` if it has one of those prefixes.
+    fn parse_prefixed(&mut self, item: &'a str) -> bool {
+        if let Some(container_id) = item.strip_prefix("ci-") {
+            self.set_container_id(container_id);
+        } else if let Some(inode) = item.strip_prefix("in-") {
+            match inode.parse::<u64>() {
+                Ok(inode) => self.set_inode(inode),
+                Err(_) => debug!(local_data_item = item, "Ignoring Local Data inode that isn't a number."),
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Returns `true` if the Local Data has neither a container ID nor an inode.
+    pub fn is_empty(&self) -> bool {
+        self.container_id.is_none() && self.inode.is_none()
+    }
+
+    /// Sets the container ID.
+    ///
+    /// An empty container ID unsets it.
+    pub fn set_container_id(&mut self, container_id: impl Into<Option<&'a str>>) {
+        let container_id = container_id.into();
+        if container_id == Some("") {
+            debug!("Ignoring empty Local Data container ID.");
+        }
+        self.container_id = container_id.filter(|container_id| !container_id.is_empty());
+    }
+
+    /// Returns the container ID.
+    pub fn container_id(&self) -> Option<&'a str> {
+        self.container_id
+    }
+
+    /// Sets the inode of the container's cgroup controller.
+    ///
+    /// An inode of zero unsets it.
+    pub fn set_inode(&mut self, inode: u64) {
+        self.inode = NonZeroU64::new(inode);
+        if self.inode.is_none() {
+            debug!("Ignoring zero Local Data inode.");
+        }
+    }
+
+    /// Returns the inode of the container's cgroup controller.
+    pub fn inode(&self) -> Option<u64> {
+        self.inode.map(NonZeroU64::get)
+    }
+}
+
+impl fmt::Display for RawLocalData<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.container_id, self.inode) {
+            (Some(container_id), Some(inode)) => write!(f, "ci-{},in-{}", container_id, inode),
+            (Some(container_id), None) => write!(f, "ci-{}", container_id),
+            (None, Some(inode)) => write!(f, "in-{}", inode),
+            (None, None) => Ok(()),
+        }
     }
 }
 
@@ -349,6 +475,14 @@ pub struct RawExternalData<'a> {
 }
 
 impl<'a> RawExternalData<'a> {
+    /// Creates a new `RawExternalData` from a pod UID and a container name.
+    pub fn new(pod_uid: &'a str, container_name: &'a str) -> Self {
+        Self {
+            pod_uid,
+            container_name,
+        }
+    }
+
     /// Creates a new `RawExternalData` from a raw string.
     ///
     /// If the external data isn't valid, `None` is returned.
@@ -387,6 +521,11 @@ impl<'a> RawExternalData<'a> {
         }
 
         Some(data)
+    }
+
+    /// Returns the pod UID, which is empty when the External Data names none.
+    pub fn pod_uid(&self) -> &'a str {
+        self.pod_uid
     }
 }
 
@@ -477,6 +616,68 @@ mod tests {
         }
     }
 
+    /// Parses `raw` and projects the result into a comparable tuple of its fields.
+    fn parsed_local_data(raw: &str) -> (Option<&str>, Option<u64>) {
+        let local_data = RawLocalData::parse(raw);
+        (local_data.container_id(), local_data.inode())
+    }
+
+    #[test]
+    fn local_data_parses_each_form() {
+        let cases: &[(&str, (Option<&str>, Option<u64>))] = &[
+            ("", (None, None)),
+            // Single values, prefixed or not.
+            ("ci-abc", (Some("abc"), None)),
+            ("cid-abc", (Some("abc"), None)),
+            ("in-42", (None, Some(42))),
+            ("abc", (Some("abc"), None)),
+            // Lists keep both kinds, in any order, and ignore unknown items.
+            ("ci-abc,in-42", (Some("abc"), Some(42))),
+            ("in-42,ci-abc", (Some("abc"), Some(42))),
+            ("ci-abc,other", (Some("abc"), None)),
+            ("other,more", (None, None)),
+            ("ci-first,ci-second", (Some("second"), None)),
+            // Lists don't accept the legacy `cid-` prefix.
+            ("in-42,cid-abc", (None, Some(42))),
+            ("ci-abc,cid-xyz", (Some("abc"), None)),
+            // Empty and invalid values count as not given, and don't fall back to a legacy container ID.
+            ("ci-", (None, None)),
+            ("in-0", (None, None)),
+            ("in-notanumber", (None, None)),
+            ("in-18446744073709551616", (None, None)),
+            ("ci-,in-42", (None, Some(42))),
+            ("ci-abc,in-notanumber", (Some("abc"), None)),
+        ];
+
+        for (raw, expected) in cases {
+            assert_eq!(parsed_local_data(raw), *expected, "input: {raw:?}");
+        }
+    }
+
+    #[test]
+    fn local_data_setters_ignore_empty_values() {
+        let mut local_data = RawLocalData::parse("ci-abc,in-42");
+        local_data.set_container_id("");
+        local_data.set_inode(0);
+        assert!(local_data.is_empty());
+
+        local_data.set_container_id("abc");
+        local_data.set_inode(42);
+        assert_eq!((local_data.container_id(), local_data.inode()), (Some("abc"), Some(42)));
+    }
+
+    #[test]
+    fn local_data_display_round_trips_through_parser() {
+        for raw in ["ci-abc", "in-42", "ci-abc,in-42", "in-42,abc", "abc", ""] {
+            let local_data = RawLocalData::parse(raw);
+            assert_eq!(
+                RawLocalData::parse(&local_data.to_string()),
+                local_data,
+                "input: {raw:?}"
+            );
+        }
+    }
+
     #[test]
     fn init_flag_does_not_change_external_data_identity() {
         let stored = ExternalData::new("podid".into(), "web".into());
@@ -531,7 +732,7 @@ mod tests {
 
         let mut local_data = RawOrigin::default();
         local_data.set_local_data("abc");
-        assert_eq!(local_data.to_string(), "RawOrigin(local_data=abc)");
+        assert_eq!(local_data.to_string(), "RawOrigin(local_data=ci-abc)");
 
         let mut pod_uid = RawOrigin::default();
         pod_uid.set_pod_uid("pod-1");
@@ -559,7 +760,7 @@ mod tests {
         // the current (buggy) spacing so a future fix has to update the expectation deliberately.
         assert_eq!(
             origin.to_string(),
-            "RawOrigin(process_id=1234local_data=abc pod_uid=pod-1 cardinality=low)"
+            "RawOrigin(process_id=1234local_data=ci-abc pod_uid=pod-1 cardinality=low)"
         );
     }
 }

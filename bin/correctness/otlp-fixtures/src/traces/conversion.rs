@@ -54,7 +54,7 @@ const ZERO_SERVICE: &str = "probe-conv-zero";
 /// The service that a `service.name` span attribute gives a span of `SERVICE`.
 const SPAN_ATTRIBUTE_SERVICE: &str = "probe-conv-span-service";
 
-/// The service that a `datadog.service` span attribute gives a span of `SERVICE`.
+/// The value of the `datadog.service` span attribute of a span of `SERVICE`.
 const DATADOG_SPAN_SERVICE: &str = "probe-conv-dd-span-service";
 
 /// The low half of the trace IDs of `high_traces`, and the first of the low halves of its other traces.
@@ -369,6 +369,12 @@ fn error_traces() -> Vec<Vec<ProbeSpan>> {
         vec![probe("otlpprobe.conv.error.http_status_string")
             .with_status(StatusCode::Error, "")
             .with_attribute("http.response.status_code", string("503"))],
+        // The message comes from the status code and its standard reason phrase. A custom `http.status_text` attribute
+        // does not contribute to it.
+        vec![probe("otlpprobe.conv.error.http_status_text")
+            .with_status(StatusCode::Error, "")
+            .with_attribute("http.response.status_code", string("503"))
+            .with_attribute("http.status_text", string("Custom Text"))],
         vec![probe("otlpprobe.conv.error.exception_event")
             .with_status(StatusCode::Error, "")
             .with_event(event(
@@ -728,7 +734,7 @@ mod tests {
     #[test]
     fn every_span_has_a_distinct_name_of_the_conversion_family() {
         let spans = spans();
-        assert_eq!(spans.len(), 91);
+        assert_eq!(spans.len(), 92);
 
         let names: HashSet<&str> = spans.iter().map(|(_, span)| span.name.as_str()).collect();
         assert_eq!(names.len(), spans.len(), "a span name is not unique");

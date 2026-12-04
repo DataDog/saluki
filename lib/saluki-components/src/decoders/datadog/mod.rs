@@ -31,6 +31,7 @@ mod tests;
 
 pub use self::error::DecodeError;
 use self::string_table::StringTable;
+use crate::common::traces::{attribute_as_string, TAG_PROCESS_TAGS, TAG_SDK_OTLP_EXPORT};
 
 /// Plausible minimum average wire size of a trace chunk containing a span list and 16-byte trace ID.
 const MIN_BYTES_PER_TRACE_CHUNK: u32 = 22;
@@ -38,17 +39,28 @@ const MIN_BYTES_PER_TRACE_CHUNK: u32 = 22;
 /// Plausible minimum average wire size of a span containing a random span ID and epoch-nanosecond start time.
 const MIN_BYTES_PER_SPAN: u32 = 21;
 
+/// A decoded v1.0 tracer payload.
+#[derive(Debug)]
+pub struct DecodedV1 {
+    /// One trace per trace chunk. Each trace's attributes are its chunk's attributes only.
+    pub traces: Vec<Trace>,
+    /// The tracer payload's own attributes, kept apart from the chunk attributes so that payload-level values win
+    /// where the trace-agent's receiver reads only the payload (process tags, SDK export mode), and so that
+    /// they can be written back on the tracer payload rather than on every chunk.
+    pub payload_attributes: FastHashMap<MetaString, AttributeValue>,
+}
+
 /// Decodes a single v1.0 tracer payload into unified trace events.
 ///
 /// Each trace chunk in the payload becomes one [`Trace`]. Payload-level metadata (container ID,
-/// tracer language, environment, and so on) is cloned onto every trace, and payload-level
-/// attributes are merged into each trace's attributes with per-chunk attributes taking precedence.
+/// tracer language, environment, and so on) is cloned onto every trace. Payload-level attributes
+/// are returned separately, in [`DecodedV1::payload_attributes`].
 ///
 /// # Errors
 ///
 /// Returns a [`DecodeError`] if the input is not a well-formed v1.0 tracer payload (truncated,
 /// malformed MessagePack, oversized headers, out-of-range string references, and so on).
-pub fn decode_v1_payload(bytes: &[u8]) -> Result<Vec<Trace>, DecodeError> {
+pub fn decode_v1_payload(bytes: &[u8]) -> Result<DecodedV1, DecodeError> {
     let mut reader = bytes;
     let payload = decode_tracer_payload(&mut reader)?;
     if !reader.is_empty() {
@@ -64,29 +76,73 @@ pub fn decode_v1_payload(bytes: &[u8]) -> Result<Vec<Trace>, DecodeError> {
         env: payload.env,
         hostname: payload.hostname,
         app_version: payload.app_version,
-        container_tags: None,
-        client_dropped_p0s_weight: 0.0,
+        ..PayloadFields::default()
     };
 
     let mut traces = Vec::with_capacity(payload.chunks.len());
     for chunk in payload.chunks {
-        // Payload-level attributes form the base; per-chunk attributes override on key conflict.
-        let mut attributes = payload.attributes.clone();
-        attributes.extend(chunk.attributes);
-
         let mut trace = Trace::new(chunk.spans, TraceIngestInfo::Datadog);
         trace.trace_id_high = chunk.trace_id_high;
         trace.trace_id_low = chunk.trace_id_low;
         trace.origin = chunk.origin;
         trace.payload = payload_fields.clone();
-        trace.attributes = Arc::new(attributes);
-        trace.priority = chunk.priority;
+        trace.attributes = Arc::new(chunk.attributes);
+        // The trace-agent keeps the chunk priority as it is, -128 (`PriorityNone`) included, and its samplers read
+        // -128 as no priority. The priority is always set, so that the sampler does not fall back to the
+        // `_sampling_priority_v1` metric of the spans, which the trace-agent does not read for a v1.0 chunk.
+        trace.priority = Some(chunk.priority);
         trace.dropped_trace = chunk.dropped_trace;
         trace.sampling_mechanism = chunk.sampling_mechanism;
         traces.push(trace);
     }
 
-    Ok(traces)
+    Ok(DecodedV1 {
+        traces,
+        payload_attributes: payload.attributes,
+    })
+}
+
+/// Returns the first span of the first non-empty trace, as the trace-agent's receiver picks it.
+pub fn first_span(traces: &[Trace]) -> Option<&Span> {
+    traces.iter().find_map(|trace| trace.spans().first())
+}
+
+/// Resolves a payload's process tags for
+/// [`ReceiverMetadata::process_tags`](saluki_core::data_model::event::trace::ReceiverMetadata::process_tags).
+///
+/// As in the trace-agent's receiver, the payload attribute wins, then the first span's attribute, then the
+/// `X-Datadog-Process-Tags` header. An attribute that is present but empty still wins.
+pub fn resolve_process_tags(
+    payload_attributes: &FastHashMap<MetaString, AttributeValue>, first_span: Option<&Span>, header: Option<&str>,
+) -> MetaString {
+    payload_attributes
+        .get(TAG_PROCESS_TAGS)
+        .or_else(|| first_span.and_then(|span| span.attributes.get(TAG_PROCESS_TAGS)))
+        .map(attribute_to_meta_string)
+        .unwrap_or_else(|| header.map(MetaString::from).unwrap_or_default())
+}
+
+/// Resolves a payload's SDK export mode for
+/// [`ReceiverMetadata::sdk_otlp_export`](saluki_core::data_model::event::trace::ReceiverMetadata::sdk_otlp_export).
+///
+/// As in the trace-agent's receiver, the payload attribute wins, then the first span's attribute. The span attribute
+/// is left in place.
+pub fn resolve_sdk_otlp_export(
+    payload_attributes: &FastHashMap<MetaString, AttributeValue>, first_span: Option<&Span>,
+) -> MetaString {
+    payload_attributes
+        .get(TAG_SDK_OTLP_EXPORT)
+        .or_else(|| first_span.and_then(|span| span.attributes.get(TAG_SDK_OTLP_EXPORT)))
+        .map(attribute_to_meta_string)
+        .unwrap_or_default()
+}
+
+/// Renders an attribute as a string, keeping string values shared rather than copying them.
+fn attribute_to_meta_string(value: &AttributeValue) -> MetaString {
+    match value {
+        AttributeValue::String(s) => s.clone(),
+        other => MetaString::from(attribute_as_string(other).into_owned()),
+    }
 }
 
 /// Intermediate representation of a decoded tracer payload before chunks are lifted into `Trace`s.
@@ -105,7 +161,8 @@ struct DecodedPayload {
 
 /// Intermediate representation of a decoded trace chunk.
 struct DecodedChunk {
-    priority: Option<i32>,
+    /// Zero when the payload omits it, as the reference's chunk keeps its zero value.
+    priority: i32,
     origin: MetaString,
     attributes: FastHashMap<MetaString, AttributeValue>,
     spans: Vec<Span>,
@@ -204,7 +261,7 @@ fn decode_chunk_list(r: &mut &[u8], strings: &mut StringTable) -> Result<Vec<Dec
 
 /// Decodes a single `TraceChunk` map.
 fn decode_chunk(r: &mut &[u8], strings: &mut StringTable) -> Result<DecodedChunk, DecodeError> {
-    let mut priority = None;
+    let mut priority = 0;
     let mut origin = MetaString::empty();
     let mut attributes = FastHashMap::default();
     let mut spans = Vec::new();
@@ -217,7 +274,7 @@ fn decode_chunk(r: &mut &[u8], strings: &mut StringTable) -> Result<DecodedChunk
     for _ in 0..num_fields {
         let field = read::read_u32(r, "trace chunk field")?;
         match field {
-            1 => priority = Some(read::read_i32(r, "trace chunk priority")?),
+            1 => priority = read::read_i32(r, "trace chunk priority")?,
             2 => origin = value::read_streaming_string(r, strings, "trace chunk origin")?,
             3 => attributes = value::read_attributes_map(r, strings, "trace chunk attributes")?,
             4 => spans = decode_span_list(r, strings)?,

@@ -1,0 +1,131 @@
+description: >-
+  ADP's OTLP receiver and the Agent's each receive OTLP sums over gRPC with the setting that drops the first value of a
+  cumulative monotonic sum, and their intakes must hold the same metrics. A series that starts after the receiver
+  started loses its first value too. Both sides add the host tags that `expected_tags_duration` configures.
+timeout: 8m
+subject_os: [linux]
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_AGGREGATE_CONTEXT_LIMIT: "500000"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api}
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+  load:
+    type: millstone
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
+procedure:
+  - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
+  - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
+  # lets the Agent and ADP flush.
+  - {step: process_stable_for, on: load, duration: 32s}
+  # ADP uses the setting and the host tags that it gets from the Agent.
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.metrics.sums.initial_cumulative_monotonic_value, value: Drop, timeout: 60s}
+  - {step: config_key_equals, on: adp, view: runtime, key: shared.tags.expected_tags_duration.secs, value: 900, timeout: 60s}
+  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
+  - parallel:
+      - step: compare
+        telemetry: metrics
+        comparison: intake-adp
+        baseline: intake-agent
+        # Each probe sets a total that fails if a receiver reports a first value that it must drop, or a point that it
+        # must drop. A total is the sum of the differences of the points, so the totals are the ones of the default
+        # setting, except for `first.future`. Every series holds the host tag of the configuration. Both sides add it
+        # during `expected_tags_duration`, so a side that adds no host tag fails here.
+        #
+        # The series are the 18 probes of the sums and gauges, the 14 sums that become a gauge of their rate, the 5
+        # series of the summary (`.count`, `.sum` and 3 quantiles), and the sketch of the histogram: 18 + 14 + 5 + 1 =
+        # 38. The sum with an unspecified temporality has no series on either side.
+        metrics:
+          min_series: 38
+          series:
+            # The differences 1, 2 and 4.
+            - {name: otlpprobe.msum.cum.basic, metric_type: count, value: 7, tags: ["otlpprobe_team:053"]}
+            # The fall to 4 is a reset. The differences are 8 and 16.
+            - {name: otlpprobe.msum.cum.reset_value, metric_type: count, value: 24, tags: ["otlpprobe_team:053"]}
+            # A new start time is a reset, although the value rises. The differences are 32 and 64.
+            - {name: otlpprobe.msum.cum.reset_start, metric_type: count, value: 96, tags: ["otlpprobe_team:053"]}
+            # A point that starts at its own time is a reset, although its start time is the same as before. The one
+            # difference is 32.
+            - {name: otlpprobe.msum.cum.start_eq_time, metric_type: count, value: 32, tags: ["otlpprobe_team:053"]}
+            # A point with no start time continues the sequence, and only a fall in the value is a reset. The
+            # differences are 1, 2 and 8.
+            - {name: otlpprobe.msum.cum.zero_start, metric_type: count, value: 11, tags: ["otlpprobe_team:053"]}
+            # A point older than the last one is dropped. The differences are 2 and 4.
+            - {name: otlpprobe.msum.cum.out_of_order, metric_type: count, value: 6, tags: ["otlpprobe_team:053"]}
+            # A point with the time of the last one is dropped. The differences are 16 and 32.
+            - {name: otlpprobe.msum.cum.dup_ts, metric_type: count, value: 48, tags: ["otlpprobe_team:053"]}
+            - {name: otlpprobe.msum.cum.int, metric_type: count, value: 64, tags: ["otlpprobe_team:053"]}
+            # Two pods send one series each, 4 and 8. The tags do not hold the pod, so the intake holds one series.
+            - {name: otlpprobe.msum.cum.pods, metric_type: count, value: 12, tags: ["otlpprobe_team:053"]}
+            # The setting drops the first value of every series, so `first.past` and `first.future` hold their
+            # differences, 3 and 5. The default setting reports the first value 2000 of `first.future`, and its total
+            # is 2005.
+            - {name: otlpprobe.msum.first.past, metric_type: count, value: 3, tags: ["otlpprobe_team:053"]}
+            - {name: otlpprobe.msum.first.future, metric_type: count, value: 5, tags: ["otlpprobe_team:053"]}
+            # A non-monotonic cumulative sum is a gauge, and a gauge holds its latest value.
+            - {name: otlpprobe.msum.cum.nonmono, metric_type: gauge, value: 3, tags: ["otlpprobe_team:053"]}
+            # A delta sum is a count, monotonic or not. A point that records no value reports nothing.
+            - {name: otlpprobe.msum.delta.mono, metric_type: count, value: 7, tags: ["otlpprobe_team:053"]}
+            - {name: otlpprobe.msum.delta.nonmono, metric_type: count, value: 6, tags: ["otlpprobe_team:053"]}
+            - {name: otlpprobe.msum.delta.no_recorded, metric_type: count, value: 3, tags: ["otlpprobe_team:053"]}
+            - {name: otlpprobe.msum.delta.exemplar, metric_type: count, value: 16, tags: ["otlpprobe_team:053"]}
+            - {name: otlpprobe.msum.gauge.no_value, metric_type: gauge, value: 0, tags: ["otlpprobe_team:053"]}
+            - {name: otlpprobe.msum.gauge.last, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            # The rates of the points are 1 and 2 per second, and the series holds the latest.
+            - {name: kafka.net.bytes_out.rate, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: kafka.net.bytes_in.rate, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: kafka.replication.isr_shrinks.rate, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: kafka.replication.isr_expands.rate, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: kafka.replication.leader_elections.rate, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: jvm.gc.minor_collection_count, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: jvm.gc.major_collection_count, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: jvm.gc.minor_collection_time, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: jvm.gc.major_collection_time, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: kafka.messages_in.rate, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: kafka.request.produce.failed.rate, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: kafka.request.fetch.failed.rate, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: kafka.replication.unclean_leader_elections.rate, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            - {name: kafka.log.flush_rate.rate, metric_type: gauge, value: 2, tags: ["otlpprobe_team:053"]}
+            # The summary counts and sums are cumulative, so each series holds the difference of the two points. Each
+            # quantile is a gauge with the value of the second point.
+            - {name: otlpprobe.msum.summary.count, metric_type: count, value: 15, tags: ["otlpprobe_team:053"]}
+            - {name: otlpprobe.msum.summary.sum, metric_type: count, value: 160, tags: ["otlpprobe_team:053"]}
+            - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 14, tags: ["otlpprobe_team:053", "quantile:0.5"]}
+            - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 30, tags: ["otlpprobe_team:053", "quantile:0.99"]}
+            - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 31, tags: ["otlpprobe_team:053", "quantile:1.0"]}
+            # The default mode sends the sketch of a delta histogram, and no `.count` or `.sum` series.
+            - {name: otlpprobe.msum.histogram, metric_type: sketch, tags: ["otlpprobe_team:053"]}
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.msum."}
+        sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.msum."}
+        sender: agent
+        timeout: 1m

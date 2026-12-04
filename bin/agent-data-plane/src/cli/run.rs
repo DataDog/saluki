@@ -6,7 +6,10 @@ use std::{
 
 use agent_data_plane_config::{
     defaults::DEFAULT_ENCODER_FLUSH_TIMEOUT,
-    domains::{logs, multi_region_failover},
+    domains::{
+        logs, multi_region_failover,
+        traces::{ApmFeature, Domain as TracesDomain},
+    },
     shared::{Secrets, SharedConfiguration},
     SalukiConfiguration,
 };
@@ -42,9 +45,9 @@ use saluki_components::{
     },
     transforms::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
-        ChainedConfiguration, DogStatsDMapperConfiguration, DogStatsDMapperProfile, DogStatsDMetricMapping,
-        HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration,
-        TraceObfuscationConfiguration,
+        ChainedConfiguration, DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration,
+        DogStatsDMapperProfile, DogStatsDMetricMapping, HistogramConfiguration, HostEnrichmentConfiguration,
+        LogsProcessingRulesConfiguration, TraceObfuscationConfiguration,
     },
 };
 use saluki_core::{
@@ -59,7 +62,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     component_inputs::{
-        apm_relay_configuration, apm_stats_configuration, container_tags_buffer, datadog_metrics_configuration,
+        apm_source_configuration, apm_stats_configuration, container_tags_buffer, datadog_metrics_configuration,
         forwarder_configuration, logs_processing_rules, metric_mirroring, metric_name_filter, mrf_configuration,
         obfuscation_configuration, origin_tag_cardinality, otlp_context_settings, otlp_debug_verbosity,
         otlp_logs_settings, otlp_metrics_settings, otlp_receiver, otlp_traces_settings, ottl_error_mode,
@@ -640,14 +643,9 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     // The trace encoder and the stats transform look up container tags to fill in missing version data. Stats also
     // carry those tags as infra tags.
     let workload_provider = Arc::new(env_provider.workload().clone());
-    let mut dd_traces_config = trace_configuration(
-        &config.domains.traces,
-        &config.domains.otlp.traces,
-        &config.shared,
-        agent_env.clone(),
-    )
-    .with_environment_provider(env_provider.clone())
-    .await?;
+    let mut dd_traces_config = trace_configuration(&config.domains.traces, &config.shared, agent_env.clone())
+        .with_environment_provider(env_provider.clone())
+        .await?;
     dd_traces_config.workload_provider = Some(workload_provider.clone());
     // The trace encoder and the stats transform share one buffer, so they share its cap and its deny list.
     let container_tags_buffer = container_tags_buffer(
@@ -660,7 +658,6 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     dd_traces_config.container_tags_buffer = container_tags_buffer.clone();
     let trace_sampler_config = trace_sampler_configuration(
         &config.domains.traces,
-        &config.domains.otlp.traces,
         agent_env.clone(),
         trace_sampling.unwrap_or_default(),
     );
@@ -671,21 +668,8 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     );
     let trace_tag_replacer_config = trace_tag_replacer_configuration(&config.domains.traces);
 
-    let ottl_filter = &config.domains.traces.ottl_filter;
-    let ottl_filter_config = OttlFilterConfiguration::new(
-        ottl_error_mode(ottl_filter.error_mode),
-        ottl_filter.span_conditions.clone(),
-    );
-
-    let ottl_transform = &config.domains.traces.ottl_transform;
-    let ottl_transform_config = OttlTransformConfiguration::new(
-        ottl_error_mode(ottl_transform.error_mode),
-        ottl_transform.trace_statements.clone(),
-    );
-
-    let dd_traces_enrich_config = ChainedConfiguration::default()
-        .with_transform_builder("ottl_filter", ottl_filter_config)
-        .with_transform_builder("ottl_transform", ottl_transform_config)
+    // Both trace branches, OTLP and Datadog, merge here.
+    let traces_process_config = ChainedConfiguration::default()
         .with_transform_builder("trace_obfuscation", trace_obfuscation_config)
         .with_transform_builder("trace_tag_replacer", trace_tag_replacer_config);
     let apm_onboarding_config =
@@ -696,20 +680,19 @@ async fn add_baseline_traces_pipeline_to_blueprint(
             .await?;
     apm_stats_transform_config.workload_provider = Some(workload_provider);
     apm_stats_transform_config.container_tags_buffer = container_tags_buffer;
-    let dd_apm_stats_encoder =
-        DatadogApmStatsEncoderConfiguration::new(config.shared.metrics_encoding.flush_timeout, agent_env)
-            .with_environment_provider(env_provider.clone())
-            .await?;
+    let dd_apm_stats_encoder = DatadogApmStatsEncoderConfiguration::new(agent_env)
+        .with_environment_provider(env_provider.clone())
+        .await?;
 
     blueprint
-        .add_transform("traces_enrich", dd_traces_enrich_config)?
+        .add_transform("traces_process", traces_process_config)?
         .add_transform("trace_sampler", trace_sampler_config)?
         .add_transform("apm_onboarding", apm_onboarding_config)?
         .add_transform("dd_apm_stats", apm_stats_transform_config)?
         .add_encoder("dd_stats_encode", dd_apm_stats_encoder)?
         .add_encoder("dd_traces_encode", dd_traces_config)?
         // Onboarding runs after sampling, so a service is only recorded as seen once one of its traces is kept.
-        .connect_components_in_order(["traces_enrich", "trace_sampler", "apm_onboarding"])?
+        .connect_components_in_order(["traces_process", "trace_sampler", "apm_onboarding"])?
         .connect_components("apm_onboarding", ["dd_apm_stats", "dd_traces_encode"])?
         // The sampler reports its sampling telemetry as metric events through this dedicated
         // output, delivering the metrics through the metrics pipeline to the backend.
@@ -762,10 +745,6 @@ fn dogstatsd_source_configuration(
         &config.shared.tags,
         features::is_ecs_fargate(),
     ));
-
-    // One provider serves both roles: the full workload lookup used for origin enrichment, and the narrow live-PID
-    // lookup used to pin a sender entity before packet processing is deferred.
-    let workload_provider = Arc::new(env_provider.workload().clone());
 
     DogStatsDConfiguration {
         default_hostname,
@@ -821,8 +800,7 @@ fn dogstatsd_source_configuration(
             origin_detection_client: origin.detection_client,
         },
         origin_telemetry_enabled: dogstatsd.telemetry.origin_breakdown,
-        workload_provider: Some(workload_provider.clone()),
-        capture_entity_resolver: Some(workload_provider),
+        workload_provider: Some(Arc::new(env_provider.workload().clone())),
         additional_tags,
         capture_path: dogstatsd_capture_path(&listeners.capture_path, &config.shared.run_path),
         capture_depth: listeners.capture_depth,
@@ -1075,24 +1053,57 @@ async fn add_apm_pipeline_to_blueprint(
     semantic_registry: SemanticRegistryProvider,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
-    // In standalone mode there is no workload provider, so the resolver finds nothing and the relay forwards requests
+    // In standalone mode there is no workload provider, so the provider finds nothing and the source forwards requests
     // without a container ID
     let workload = Arc::new(env_provider.workload().clone());
-    let dd_traces_relay = apm_relay_configuration(
+    let dd_traces_in = apm_source_configuration(
         &config,
         datadog_agent_config::is_containerized(),
-        Some(workload.clone()),
         Some(workload),
         config_system.live(|config| &config.shared.endpoints.api_key),
         agent_client.cloned(),
         semantic_registry,
     );
-    blueprint
-        .add_relay("dd_traces_relay", dd_traces_relay)?
-        // The relay has no output path of its own, but a topology can't hold a component with no connections, so it
-        // connects to the traces forwarder, which is always created when APM is enabled.
-        .connect_components("dd_traces_relay.traces", "dd_traces_out")?;
+    blueprint.add_source("dd_traces_in", dd_traces_in)?;
+
+    if DataPlaneConfiguration::from_configuration(&config).native_trace_intake_enabled() {
+        // Datadog traces are normalized, then join the shared trace pipeline that OTLP traces also feed.
+        let traces = &config.domains.traces;
+        let dd_traces_normalize_config = DatadogTraceNormalizerConfiguration::new()
+            .with_component2name(traces.features.contains(&ApmFeature::Component2Name));
+        blueprint
+            .add_transform("dd_traces_normalize", dd_traces_normalize_config)?
+            .connect_components_in_order(["dd_traces_in.traces", "dd_traces_normalize", "traces_process"])?
+            // The normalizer reports its telemetry as metric events, as the sampler does.
+            .connect_components("dd_traces_normalize.metrics", "metrics_enrich")?;
+    } else {
+        // Without native intake the source proxies trace payloads and emits nothing on its traces output. A topology
+        // can't hold an unconnected output, and the trace pipeline may not exist, so the output goes to a blackhole.
+        blueprint
+            .add_destination("dd_traces_in_blackhole", BlackholeConfiguration)?
+            .connect_components("dd_traces_in.traces", "dd_traces_in_blackhole")?;
+    }
     Ok(())
+}
+
+/// Builds the transforms that only OTLP traces go through before they join the shared trace pipeline at
+/// `traces_process`.
+fn otlp_traces_enrich_configuration(traces: &TracesDomain) -> ChainedConfiguration {
+    let ottl_filter = &traces.ottl_filter;
+    let ottl_filter_config = OttlFilterConfiguration::new(
+        ottl_error_mode(ottl_filter.error_mode),
+        ottl_filter.span_conditions.clone(),
+    );
+
+    let ottl_transform = &traces.ottl_transform;
+    let ottl_transform_config = OttlTransformConfiguration::new(
+        ottl_error_mode(ottl_transform.error_mode),
+        ottl_transform.trace_statements.clone(),
+    );
+
+    ChainedConfiguration::default()
+        .with_transform_builder("ottl_filter", ottl_filter_config)
+        .with_transform_builder("ottl_transform", ottl_transform_config)
 }
 
 async fn add_otlp_pipeline_to_blueprint(
@@ -1143,6 +1154,16 @@ async fn add_otlp_pipeline_to_blueprint(
     .with_static_metric_tags(static_tags);
 
     blueprint.add_source("otlp_in", otlp_config)?;
+    if routes.traces == OtlpRoute::Internal {
+        // OTLP traces go through OTTL processing, then join the shared trace pipeline: obfuscation, sampling, stats,
+        // encoding, forwarding.
+        blueprint
+            .add_transform(
+                OTLP_TRACES_ENRICH,
+                otlp_traces_enrich_configuration(&config.domains.traces),
+            )?
+            .connect_components(OTLP_TRACES_ENRICH, "traces_process")?;
+    }
 
     let edges = otlp_source_edges(routes, logs_pipeline_input(&config.domains.logs));
     if edges.iter().any(|(_, to)| *to == OTLP_BLACKHOLE) {
@@ -1157,6 +1178,9 @@ async fn add_otlp_pipeline_to_blueprint(
 /// Destination that drops what the OTLP source sends it.
 const OTLP_BLACKHOLE: &str = "otlp_out_blackhole";
 
+/// Transform that applies OTTL processing to OTLP traces before they join the shared trace pipeline.
+const OTLP_TRACES_ENRICH: &str = "otlp_traces_enrich";
+
 /// Returns the topology edges, as `(output, component)` pairs, that connect the OTLP source for `routes`.
 ///
 /// Each internal signal goes to its pipeline, which the pipeline predicates build for the same routes. OTLP metrics go
@@ -1168,7 +1192,7 @@ fn otlp_source_edges(routes: OtlpRoutes, logs_input: &'static str) -> Vec<(&'sta
     let edges = [
         (routes.metrics, "otlp_in.metrics", "metrics_enrich"),
         (routes.logs, "otlp_in.logs", logs_input),
-        (routes.traces, "otlp_in.traces", "traces_enrich"),
+        (routes.traces, "otlp_in.traces", OTLP_TRACES_ENRICH),
     ]
     .into_iter()
     .filter(|(route, _, _)| *route == OtlpRoute::Internal)
@@ -1323,13 +1347,13 @@ mod tests {
                 vec![
                     ("otlp_in.metrics", "metrics_enrich"),
                     ("otlp_in.logs", "dd_logs_encode"),
-                    ("otlp_in.traces", "traces_enrich"),
+                    ("otlp_in.traces", OTLP_TRACES_ENRICH),
                 ],
             ),
             (
                 "mixed",
                 routes(Proxied, Disabled, Internal),
-                vec![("otlp_in.traces", "traces_enrich")],
+                vec![("otlp_in.traces", OTLP_TRACES_ENRICH)],
             ),
             (
                 "metrics and logs internal",
@@ -1393,7 +1417,7 @@ mod tests {
                     let built = match component {
                         "metrics_enrich" => dp.metrics_pipeline_required(&otlp),
                         "dd_logs_encode" | LOGS_PROCESS => dp.logs_pipeline_required(&otlp),
-                        "traces_enrich" => dp.traces_pipeline_required(&otlp),
+                        OTLP_TRACES_ENRICH => dp.traces_pipeline_required(&otlp),
                         // The OTLP pipeline adds the blackhole itself.
                         OTLP_BLACKHOLE => true,
                         _ => false,

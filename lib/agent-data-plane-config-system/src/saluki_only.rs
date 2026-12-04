@@ -410,8 +410,6 @@ pub struct OtlpConfigTraces {
     /// Compute top-level spans by span kind
     /// (`otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`).
     pub enable_otlp_compute_top_level_by_span_kind: Option<bool>,
-    /// Ignore missing Datadog fields on OTLP spans (`otlp_config.traces.ignore_missing_datadog_fields`).
-    pub ignore_missing_datadog_fields: Option<bool>,
 }
 
 impl Default for OtlpConfigTraces {
@@ -419,7 +417,6 @@ impl Default for OtlpConfigTraces {
         Self {
             string_interner_size: DEFAULT_STRING_INTERNER_SIZE_BYTES,
             enable_otlp_compute_top_level_by_span_kind: None,
-            ignore_missing_datadog_fields: None,
         }
     }
 }
@@ -614,9 +611,6 @@ impl SalukiOnly {
         if let Some(v) = self.otlp_config.traces.enable_otlp_compute_top_level_by_span_kind {
             otlp.traces.enable_compute_top_level_by_span_kind = v;
         }
-        if let Some(v) = self.otlp_config.traces.ignore_missing_datadog_fields {
-            otlp.traces.ignore_missing_datadog_fields = v;
-        }
 
         // domains.traces
         let traces = &mut config.domains.traces;
@@ -768,8 +762,7 @@ mod tests {
                 "receiver": { "protocols": { "http": { "transport": "tcp" } } },
                 "traces": {
                     "string_interner_size": 777,
-                    "enable_otlp_compute_top_level_by_span_kind": true,
-                    "ignore_missing_datadog_fields": true
+                    "enable_otlp_compute_top_level_by_span_kind": true
                 }
             },
             // top-level objects
@@ -830,7 +823,6 @@ mod tests {
         assert_eq!(otlp.receiver.http.transport, "tcp");
         assert_eq!(otlp.traces.string_interner_size.get(), 777);
         assert!(otlp.traces.enable_compute_top_level_by_span_kind);
-        assert!(otlp.traces.ignore_missing_datadog_fields);
 
         // domains.traces
         let traces = &config.domains.traces;
@@ -1008,6 +1000,25 @@ mod tests {
             "dogstatsd_mapper_string_interner_size": MAX_STRING_INTERNER_SIZE_BYTES.get() + 1
         }));
         assert!(result.is_err(), "an oversized mapper string interner must be rejected");
+    }
+
+    /// A key that ADP no longer declares, such as the retired `otlp_config.traces.ignore_missing_datadog_fields`,
+    /// is an unknown key: it doesn't fail deserialization and it changes no seeded value.
+    #[test]
+    fn a_retired_otlp_traces_key_is_ignored() {
+        let seeded = |value: serde_json::Value| {
+            let saluki_only: SalukiOnly = serde_json::from_value(value).expect("an unknown key is not an error");
+            let mut config = SalukiConfiguration::default();
+            saluki_only.seed(&mut config);
+            config
+        };
+
+        let with_key = seeded(json!({ "otlp_config": { "traces": { "ignore_missing_datadog_fields": true } } }));
+        let without_key = seeded(json!({}));
+        assert_eq!(
+            format!("{:?}", with_key.domains.otlp),
+            format!("{:?}", without_key.domains.otlp)
+        );
     }
 
     /// An unknown field under `ottl_filter_config` or `ottl_transform_config` must fail

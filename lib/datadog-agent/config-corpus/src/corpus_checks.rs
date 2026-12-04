@@ -111,12 +111,23 @@ fn depth_group_within_budget() {
         .collect();
     let bytes = corpus_bytes();
     let mut per_variant: BTreeMap<String, usize> = BTreeMap::new();
+    // A key line has no `case` member: it belongs to the case line before it (record.md §5).
+    let mut open_case = String::new();
     for line in bytes.split_inclusive(|&b| b == b'\n') {
         let value: serde_json::Value =
             serde_json::from_slice(line).unwrap_or_else(|e| panic!("corpus line is not JSON: {e}"));
-        let Some(case) = value.get("case").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
+        match value.get("type").and_then(serde_json::Value::as_str) {
+            Some("case") => {
+                open_case = value
+                    .get("case")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+            }
+            Some("key") => {}
+            _ => continue,
+        }
+        let case = open_case.as_str();
         if !depth.contains(case) {
             continue;
         }

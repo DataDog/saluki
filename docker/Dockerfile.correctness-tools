@@ -3,16 +3,24 @@
 # This Dockerfile builds the "correctness tools suite" -- `datadog-intake` and `millstone` -- which together
 # support the correctness testing framework for Agent Data Plane. The resulting image contains both binaries
 # at their default paths under `/usr/local/bin`.
+#
+# The builder follows the "clean" and "prepped" stage pattern of `docker/Dockerfile.agent-data-plane`. `build-clean`, the
+# default, installs the build tools. `build-prepped` uses a `BUILD_IMAGE` that already has them, such as `build-ci`
+# in CI.
 
 ARG BUILD_IMAGE=ubuntu:26.04
+ARG BUILD_BASE=build-clean
 ARG APP_IMAGE=ubuntu:26.04
 
-# Build stage: install Rust and other build dependencies, compile correctness tools.
-FROM ${BUILD_IMAGE} AS builder
+# Build stage: install Rust and other build dependencies.
+FROM ${BUILD_IMAGE} AS build-clean
 
-ARG RUST_VERSION=1.96.0
+# CI sets this to `true` so that apt falls back to a second mirror when the default mirror is down.
+ARG CI
 
-RUN apt-get update && \
+RUN --mount=type=bind,source=ci/tooling/harden-apt-mirrors.sh,target=/tmp/harden-apt-mirrors.sh \
+    sh /tmp/harden-apt-mirrors.sh && \
+    apt-get update && \
     apt-get install --no-install-recommends -y \
     build-essential ca-certificates make cmake gcc g++ perl protobuf-compiler curl rustup
 RUN rustup set profile minimal
@@ -22,6 +30,12 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 # cache key is just that file's content -- code changes do not invalidate the toolchain install.
 RUN --mount=type=bind,source=rust-toolchain.toml,target=/tmp/rust-toolchain.toml \
     cd /tmp && rustup show active-toolchain
+
+FROM ${BUILD_IMAGE} AS build-prepped
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+# Build stage: compile the correctness tools.
+FROM ${BUILD_BASE} AS builder
 
 WORKDIR /correctness-tools
 COPY . /correctness-tools

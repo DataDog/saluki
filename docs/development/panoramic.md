@@ -16,8 +16,8 @@ in either. The directory says what a case is for.
   a mock intake. Each case runs on every OS in its `subject_os`: Linux, macOS, Windows, or more than one. See
   [Writing an integration case](#writing-an-integration-case).
 - **`test/correctness/cases`** compares ADP with the Datadog Agent. A case sends the same load to both, gives each
-  its own mock intake, and ends with a `compare` step. The cases run on Linux. See
-  [Writing a comparison case](#writing-a-comparison-case).
+  its own mock intake, and ends with a `compare` step. The cases run on Linux. A case where the two sides differ by
+  design asserts each side on its own. See [Writing a comparison case](#writing-a-comparison-case).
 
 ## What a case is
 
@@ -32,8 +32,8 @@ in either. The directory says what a case is for.
   `self`, `localhost`, names of only digits and `0x` numbers are errors. The names of endpoints, processes, commands
   and connections start with a lowercase letter and hold lowercase letters, digits and `_`.
 - **Participant types.** `type:` names a piece of software that panoramic knows: `agent-adp`, `agent`,
-  `datadog-intake` or `millstone`. The type fills in the image, the command, the environment, the endpoints and
-  the checks of the software. A participant with no type writes all of that itself.
+  `datadog-intake`, `millstone` or `millstone-sender`. The type fills in the image, the command, the environment, the
+  endpoints and the checks of the software. A participant with no type writes all of that itself.
 - **Realization.** A realization is how a participant runs: a Linux container, a Windows container, a pod, or host
   processes. The subject runs in the default of the subject OS: a Linux container on Linux, host processes on macOS,
   and a Windows container on Windows. Every other participant follows the subject. A case sets `realization` only
@@ -132,7 +132,8 @@ ports are fixed.
 
 | Job | What it runs |
 | --- | --- |
-| `test-integration` | Every integration case on Linux, with the images the pipeline built. |
+| `test-integration-linux-arm64` | Every integration case on Linux, with the images the pipeline built. |
+| `test-integration-linux-amd64` | The same cases on Intel. Pushes to development and merge queue branches skip it. |
 | `test-integration-macos-arm64` | The cases that declare macOS, as host processes. |
 | `test-integration-macos-amd64` | The same cases on Intel. Pushes to development and merge queue branches skip it. |
 | `test-integration-windows-amd64` | The cases that declare Windows, in Windows containers. |
@@ -280,8 +281,9 @@ listeners. Those fail at start, in `exec`, or at a readiness timeout, with the o
 | --- | --- | --- |
 | `agent-adp` | The Datadog Agent with ADP. | Linux container, pod, macOS host processes, Windows container |
 | `agent` | The Datadog Agent alone, as the baseline of a comparison. | Linux container, pod |
-| `datadog-intake` | The mock intake. It records what it receives. | Linux container, pod |
-| `millstone` | The load generator. | Linux container, pod |
+| `datadog-intake` | The mock intake. It records what it receives. | Linux container, pod, macOS host process, Windows container |
+| `millstone` | The load generator, as a comparison sender and a baseline sender. | Linux container, pod |
+| `millstone-sender` | The load generator, as one sender with one target. | Linux container, pod, macOS host process, Windows container |
 
 **`agent-adp` and `agent`.** The default image is `saluki-images/datadog-agent:testing-devel`, and a case writes
 another image with `image:`. Both take the default environment from `DEFAULT_ENV` in
@@ -325,29 +327,45 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   exit records, and restarts nothing. It keeps the container up after both exit, so panoramic can read what they left.
 
 **`datadog-intake`.** It takes no `with`. It has the endpoints `api` (HTTP) and `dogstatsd_forward` (UDP), and the
-operation `dump`. It runs from `saluki-images/correctness-tools:latest`. Connect an `agent-adp` or `agent` participant
-to its `api` endpoint as `intake`.
+operation `dump`. Connect an `agent-adp` or `agent` participant to its `api` endpoint as `intake`. On macOS and Windows,
+only `agent-adp` takes `intake`.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
 Panoramic derives the file of the baseline sender from it. The processes are `comparison` and `baseline`. In a
 container, the participant also collects the input capture of the baseline sender.
 
+**`millstone-sender`.** It runs one `millstone` that sends to one target and exits. Use it when a case checks that
+traffic reaches the product, and not that two products agree. The case supplies `millstone.yaml` with `template: true`.
+The `target` of the file must be one reference to a field of the `target` connection, and panoramic checks it.
+The case sets the payload and the `volume` in the file. The participant has one process, `main`, so `exits_with` on
+`main` checks that the sender finished. The `millstone` type does not fit such a case: it starts a comparison sender and
+a baseline sender, and needs two targets.
+
+**Where the tools run.** `datadog-intake` and `millstone` are the same executables on every OS, and a case names none of
+them. Each participant type picks them for the realization:
+
+| Realization | The tools are |
+| --- | --- |
+| Linux container, pod | `/usr/local/bin/datadog-intake` and `/usr/local/bin/millstone` in `saluki-images/correctness-tools:latest`, which `make build-correctness-tools-image` builds. |
+| macOS host process | `target/release/datadog-intake` and `target/release/millstone`, which `make build-correctness-tools-host` builds. Each runs as its own participant. `--set` replaces each path. |
+| Windows container | `C:\tools\datadog-intake.exe` and `C:\tools\millstone.exe` in `saluki-images/correctness-tools:testing-windows`, which `ci/tooling/windows-integration-tests.ps1` builds. One image holds both, and each participant runs in its own container. |
+
 ## Steps
 
 A case's `procedure` tells panoramic what to do after the participants start. Each `step` names either an **action**
 that changes something or an **assertion** that checks a condition. The other fields are arguments to that step.
 
-For example, `test/integration/cases/dogstatsd-intake-metric/config.yaml` waits for ADP's UDP listener to start,
-then runs these two steps:
+For example, `test/integration/cases/dogstatsd-intake-metric/config.yaml` runs a `millstone-sender` participant named
+`sender`. It starts once ADP's UDP listener is bound, because it connects to that endpoint. The case then runs these
+two steps:
 
 ```yaml
-- step: send
-  on: adp
-  endpoint: dogstatsd_udp
-  payload: "integration.intake.counter:3|c|#source:integration-test"
-  repeat: 2
-  timeout: 10s
+- step: exits_with
+  on: sender
+  process: main
+  code: 0
+  timeout: 60s
 - step: intake_has_metric
   on: intake
   name: integration.intake.counter
@@ -357,9 +375,11 @@ then runs these two steps:
   timeout: 120s
 ```
 
-The action sends two counts of 3 to the participant named `adp`. ADP exports the total as a rate: 6 counts in
-10 seconds, or 0.6 per second. The assertion polls the `intake` participant's `dump` operation until it finds the
-matching series or its time runs out. Neither step needs to know how its participant runs.
+The sender sends two counts of 3 and exits. ADP exports the total as a rate: 6 counts in 10 seconds, or 0.6 per second.
+The assertion polls the `intake` participant's `dump` operation until it finds the matching series or its time runs
+out. The gate on ADP's listener shows that ADP bound it. An exit with code 0 shows that the sender submitted its
+datagrams, and a UDP send can succeed when the datagram is dropped. The named, tagged rate at the intake is the evidence
+of delivery. Neither step needs to know how its participant runs.
 
 Panoramic runs steps in order. A `parallel` block runs assertions together and waits for them all. It cannot contain
 actions or another block. If a step does not pass, panoramic leaves later procedure entries `not_run`.
@@ -525,6 +545,147 @@ With the default `tags_match: subset`, the series can have more tags than the ca
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an
 exact match does not rule out other series. A mismatch message shows the series with that name, or other names it found.
 
+### Checking metrics with a value that is not a number
+
+The mock intake keeps a NaN or an infinity as a point value. JSON has no number for these values, so the intake writes
+them as the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, and a step reads each string back as its value. The
+summary of a sketch is written the same way. A `null` is never a value: it does not decode, and the step errors.
+
+Without `points`, `intake_has_metric` and `intake_from` read finite values only. A non-finite point in any metric of the
+dump makes such a step error at once, even if the step selects only finite metrics. So an ordinary case fails on a
+non-finite value that it did not expect. A sketch is not a point with a value of its own, so a non-finite summary does
+not make a step error.
+
+The Agent sends a non-finite value for some OTLP inputs, and ADP drops it at egress. A case can pin both behaviors if
+the steps on the intake of the Agent set `points`, and the steps on the intake of ADP don't. Then a non-finite value in
+a dump that a step of ADP reads fails that step. A step passes on the first dump that meets its criterion, so it does
+not see a value that ADP sends after that dump.
+
+`intake_has_metric` takes `points: finite`. The step then leaves out the non-finite points of the metrics that have
+the name of its criterion before it adds up the metric, and a non-finite point in another metric cannot fail it. It
+still fails when the finite points do not meet the criterion, and its message tells how many points it left out. A
+metric with only non-finite points does not exist for the step.
+
+`intake_from` takes `points` for metrics. With it, the step counts the points of one class of the selected metrics:
+
+- `finite`: the points whose value is a number.
+- `non_finite`: the points whose value is NaN or an infinity.
+- `nan`, `positive_infinity` or `negative_infinity`: the points with that one value.
+
+A selected sketch is an error and never a point of a class. Select a series by its full name, so that a sketch of the
+same metric stays out of the selection.
+
+A `count: 0` step that has a class needs an earlier step of the same class, or of a class that it holds, that expects
+points from a sender, at any intake. An absence of non-finite points then follows a delivery of non-finite points, and
+cannot pass because the fixture produced none. A delivery of `nan` points satisfies an absence of `non_finite` points,
+but a delivery of `non_finite` points does not satisfy an absence of `nan` points. An absence without `points` counts
+every point. A delivery of any class satisfies it.
+
+Without `allow_non_finite`, `compare` also reads finite values only. A non-finite point in any metric of either dump makes the step error, and
+the message names the metric and the side. A case whose sides both send non-finite values, and must send the same ones,
+sets `allow_non_finite: true`:
+
+```yaml
+- step: compare
+  telemetry: metrics
+  comparison: intake-adp
+  baseline: intake-agent
+  allow_non_finite: true
+  metrics:
+    min_series: 4
+```
+
+Then NaN matches NaN, and an infinity matches the infinity of the same sign. Neither matches a finite value or the
+other non-finite values.
+
+A case that pins a non-finite value that the Agent sends and ADP drops differs by design, so it has no `compare` step. Each side is asserted against the numbers that the fixture produces instead.
+`test/correctness/cases/otlp-metrics-nonfinite` is an example. Only the steps on the Agent set `points`. The steps on
+ADP don't, except the absences of a series that also has finite points. For a series `app.overflow` that has a point
+that overflows to infinity and a finite point of 5e307, these steps pin the Agent's point of positive infinity, the
+finite point of the same series on both sides, and the absence of any non-finite point at ADP:
+
+```yaml
+- step: intake_from
+  on: intake-agent
+  telemetry: metrics
+  select: {name_prefix: "app.overflow"}
+  points: positive_infinity
+  sender: agent
+  path: /api/v2/series
+  count: 1
+  timeout: 2m
+- step: intake_has_metric
+  on: intake-agent
+  name: app.overflow
+  metric_type: count
+  value: 5.0e307
+  points: finite
+  timeout: 2m
+- step: intake_has_metric
+  on: intake-adp
+  name: app.overflow
+  metric_type: count
+  value: 5.0e307
+  timeout: 2m
+# In a later entry of the procedure:
+- step: intake_from
+  on: intake-adp
+  telemetry: metrics
+  select: {name_prefix: "app.overflow"}
+  points: non_finite
+  count: 0
+  settle: 15s
+  timeout: 2m
+```
+
+The absence has `points`, so a non-finite value of another metric does not fail it. To fail the case on a non-finite
+value under any name that ADP sends after the dumps of the earlier steps, repeat a step without `points` on ADP in an
+entry after the settle, such as the `intake_has_metric` above. It reads the whole dump again and errors on any
+non-finite value in it.
+
+### Checking the sketches of a histogram
+
+A histogram that a case sends as a distribution reaches an intake as a sketch, next to its `.count` and `.sum` series.
+The series share the name prefix of the sketch, so a step that selects `<name>` with `name_prefix` also selects
+`<name>.count`. Two classes of `points` on `intake_from` read the sketches only:
+
+- `sketch`: the points that are sketches. A scalar point of a selected item does not count.
+- `zero_count_sketch`: the sketches that have a count of zero and at least one bin that holds an observation. The
+  Agent sends such a sketch for an OTLP histogram point that reports no observations and has populated buckets.
+
+Both classes look at the count and the bins of each sketch, and not at its summary. The average of a zero-count sketch
+of the Agent is NaN, and a sketch is not a scalar point, so it does not make a step error. A scalar class returns an
+error for a selected sketch.
+
+An absence of sketches follows the same rule as an absence of other points. It needs an earlier step with the same
+`select` that expects sketches or zero-count sketches from a sender, at any intake. A `.count` series of the same name
+does not satisfy it, because the series is not a sketch.
+
+`test/correctness/cases/otlp-metrics-zerobins` is an example. The Agent sends a zero-count sketch for each
+contradictory point of its fixture, and ADP drops the distribution and keeps the `.count` and `.sum` series. These steps
+pin both behaviors for one probe:
+
+```yaml
+- step: intake_from
+  on: intake-agent
+  telemetry: metrics
+  select: {name_prefix: "otlpprobe.zerobins.explicit.delta"}
+  points: zero_count_sketch
+  sender: agent
+  path: /api/beta/sketches
+  count: 1
+  timeout: 2m
+# In a later entry of the procedure:
+- step: intake_from
+  on: intake-adp
+  telemetry: metrics
+  select: {name_prefix: "otlpprobe.zerobins.explicit.delta"}
+  points: sketch
+  count: 0
+  settle: 15s
+  timeout: 2m
+```
+
 ### Checking the reply to an HTTP request
 
 `http_check` sends a `GET` until the reply has the status it wants. To check the reply to one exact request, use
@@ -617,7 +778,9 @@ A comparison case runs the Agent and ADP on the same load and compares what each
 - Wait for both sides to flush. A sender stays alive once it has sent everything, so the Agent and ADP can still
   resolve its identity. A `process_stable_for` on `load` for a little longer than an aggregation bucket gives them
   the time to flush.
-- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`.
+- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. A case
+  that pins a non-finite value that only the Agent sends has no `compare` step. See
+  [Checking metrics with a value that is not a number](#checking-metrics-with-a-value-that-is-not-a-number).
 
 The correctness cases have 8 or 12 minutes to run. A case with pods runs on kind: panoramic creates a missing
 cluster, with one node.
@@ -660,6 +823,9 @@ For traces, set expectations under `traces`:
 - `absent`: spans that neither intake may hold. See [Check that both sides drop a span](#check-that-both-sides-drop-a-span).
 - `min_stats_groups`: the minimum number of APM stats groups that each side is expected to hold. A group is one
   aggregation key.
+- `max_stats_groups`: the maximum number of APM stats groups that each side is expected to hold. Set it to the
+  value of `min_stats_groups` to pin the count. A setting that splits or merges groups on both sides then fails the
+  step, though the sides match. It can't be below `min_stats_groups`.
 - `require_ssi`: whether each side must hold a span with Single Step Instrumentation metadata. It defaults to `true`.
   The Agent and ADP add that metadata to the spans that they send, so the check shows that onboarding ran.
 
@@ -679,7 +845,7 @@ For traces, set expectations under `traces`:
 
 When comparing stats, set `min_stats_groups` if you set span or trace expectations or turn off `require_ssi`.
 This minimum counts the groups each intake holds. In spans-only mode (`otlp_direct_analysis_mode: true`), omit
-`min_stats_groups` and `require_ssi`.
+`min_stats_groups`, `max_stats_groups` and `require_ssi`.
 
 For example, `test/correctness/cases/otlp-traces-stats/config.yaml` requires at least 37 stats groups in each intake.
 Its `spans` entries also check that the named probe spans arrived. Neither check proves that a span counted toward
@@ -703,7 +869,22 @@ must have that `http.url`. One clean span cannot hide a second span with the pas
 and the entry, and shows which tags are missing or have a wrong value.
 
 A string in `meta` means exact equality. A map can set `equals`, `not_contains` or both. For example,
-`{not_contains: canary-7f3a}` rejects a tag that contains the fixture's secret. A missing tag fails this check too.
+`{not_contains: canary-7f3a}` rejects a tag that contains the fixture's secret. A missing tag fails this check too. To
+require that a span has no such tag, write `{absent: true}`; it takes no `equals` and no `not_contains`.
+
+An entry can also check the numeric `metrics` of a span, such as the top-level mark. A number means exact equality, and
+`{absent: true}` requires that the span has no such metric. `test/correctness/cases/otlp-traces-toplevel-off/config.yaml`
+checks that a `CLIENT` span in the service of its parent has neither mark:
+
+```yaml
+spans:
+  - service: probe-tlo-a
+    name: tlo.client
+    metrics: {_top_level: {absent: true}, _dd.measured: {absent: true}}
+```
+
+As for `meta`, every span that the entry selects must meet it, and a missing metric fails the check unless it is
+`absent`.
 
 #### Check the sampling decision of a span
 
@@ -730,6 +911,12 @@ spans:
 
 As for `meta`, every span that the entry selects must meet these fields. `side` applies to them too. An `absent` entry
 takes none of them.
+
+An entry can also set `env`, the environment that a side sends the span under. The Agent payload that holds the span
+must have it: a side fills that env from its own configuration, such as `apm_config.env`, while the env of the tracer
+payload comes from the tracer and stays empty for a relayed OTLP payload. Two sides that leave out `apm_config.env`
+send the same spans, so only this check shows that a side read the key.
+`test/correctness/cases/otlp-traces-obfuscation-features/config.yaml` checks it. An `absent` entry takes no `env`.
 
 #### When only one side meets an expectation
 
@@ -785,8 +972,8 @@ field, even with a wildcard in the known difference path.
 A correctness case compares the Agent's intake (`baseline`) with ADP's intake (`comparison`). A **gap** is a
 difference between their outputs that we intend to fix. Instead of disabling the case, describe the mismatch in a
 `known_differences` entry on its `compare` step. The case can then pass with that difference and still catch others.
-Only `logs`, `metrics` and `traces` accept `known_differences`. Metric entries cover series types. Trace entries cover
-span fields, whole spans or APM stats.
+Only `logs`, `metrics` and `traces` accept `known_differences`. Metric entries cover the type or the value of a series,
+or a series on one side only. Trace entries cover span fields, whole spans or APM stats.
 
 ### Read a known difference
 
@@ -810,7 +997,7 @@ logs:
 - **Stale:** Suppose both logs have status `info`. The status entry no longer matches a difference, so the step
   fails. Remove the entry when the gap is fixed.
 
-Logs, metrics and traces use the same ratchet to enforce this last rule. Without `when`, each path in an
+Logs and traces use the same ratchet to enforce this last rule. Without `when`, each path in an
 entry must match at least one difference. With `when`, each listed value must match a difference at each path.
 
 A test in `bin/correctness/panoramic/src/steps/analysis/ratchet.rs` shows what happens when two fixtures have a
@@ -830,6 +1017,9 @@ status gap. The entry covers `envelope.status` with
   `when` reads the baseline log's fields. A request header belongs to no log, so a rule with `when` cannot cover it.
   A log or stats entry without `when` applies to every record of that kind.
 
+A metric entry names its series and its difference in fields of its own. See
+[When a metric has a different type](#when-a-metric-has-a-different-type).
+
 ### When a metric has a different type
 
 In `test/correctness/cases/otlp-metrics-cumulative-monotonic/config.yaml`, the Agent sends
@@ -841,17 +1031,77 @@ records the type difference under `metrics`:
 known_differences:
   - gap: gap/otlp-rate-as-gauge-test-name
     issue: 3406
-    paths: [type]
-    when: {name: [raymond.test.cumulative.as.gauge]}
+    names: [raymond.test.cumulative.as.gauge]
+    difference: type
     reason: ADP reports this sum as a gauge of its rate, and the Agent reports it as a count
 ```
 
-A metric entry needs an `issue` and covers only `type` for the names in `when`. If you specify `kinds`, use `[value]`.
-Each intake must hold the same name and tags with exactly one type. If those types differ, `compare` leaves that pair
-out of the value comparison. A missing series or an extra type is not a type difference.
+A metric entry has its own fields: `gap`, `issue`, `names`, `difference` and `reason`. It takes no `paths`, `kinds`
+or `when`. `issue` is required. `names` lists the series that the entry covers. `difference` is `type`, `value`,
+`missing` or `extra`, with the values that each one pins. `compare` rejects an entry that misses a field, or sets a
+value that its difference doesn't take.
+
+An entry covers exactly one series of each name that it lists. If it matches a second series of a name, whatever
+its tags, `compare` fails and lists the series. So an entry can't hide a series that a regression adds next to the
+known one. An entry also goes stale for each name that it no longer matches.
+
+With `difference: type`, each intake must hold the same name and tags with exactly one type. If those types differ,
+`compare` leaves that pair out of the value comparison. A missing series or an extra type is not a type difference.
 
 The fixture sends another sum, `otlp.cumulative.monotonic`. Its count must still match. To check the values of the
 pair that `compare` left out, the case uses `intake_has_metric` on each intake: count 30 on one, gauge 3 on the other.
+
+### When a metric has a different value
+
+The metric comparison tests in `bin/correctness/panoramic/src/steps/analysis/metrics/mod.rs` hold `value.series` in
+both intakes, with the same type and tags. In `a_value_difference_fails_unless_a_known_difference_pins_it`, it's a
+count of 15 in the baseline and of 16 in the comparison. These are test inputs, not an open ADP gap. The entry records
+the value of each side:
+
+```yaml
+metrics:
+  known_differences:
+    - gap: gap/count-differs
+      issue: 2
+      names: [value.series]
+      difference: {value: {baseline: 15, comparison: 16}}
+      reason: the comparison counts one more
+```
+
+`compare` leaves the pair out of the value comparison only while the baseline holds 15 and the comparison holds 16.
+Copy each value from the failure, which shows `count(15)` and `count(16)`. Set both `baseline` and `comparison`, as
+numbers that differ. A value is read as the type of the series, and a rate at its own interval, as `series` reads it in
+[What each side must hold](#what-each-side-must-hold). The values must be exactly equal. If either value changes, the entry goes stale, and `compare` reports the pair with its
+new values. Update the values if the new difference is still the gap, or remove the entry when the gap is fixed. The
+entry pins both values, so the case doesn't need `intake_has_metric` to check the pair that it covers.
+
+An entry can't cover a rate whose interval differs between the intakes, or a sketch that both intakes hold. A sketch
+holds more than its count, and a pin on the count would hide a change in its bins, sum, minimum or maximum.
+
+### When only one intake receives a series
+
+Use `missing` when only the baseline holds a series, and `extra` when only the comparison holds it. The other intake
+must hold no series with the same name and tags, of any type. Pin the value on the intake that holds the series. In
+`a_known_series_on_one_side_only_is_left_out_of_the_comparison`, only the comparison holds `extra.series`, a count of 2:
+
+```yaml
+- gap: gap/extra
+  issue: 4
+  names: [extra.series]
+  difference: {extra: {comparison: 2}}
+  reason: sent by the comparison only
+```
+
+A series that only the baseline holds takes `difference: {missing: {baseline: 2}}`. The failure lists each series on
+one side only with its type and value, such as `extra.series (type: count, value: 2)`, or with its count for a sketch,
+such as `exp (type: sketch, count: 4)`. The pin of a sketch that only one intake holds is its count. If the value changes, the entry goes stale, and `compare` reports the series.
+If both intakes hold the series, the entry goes stale, and `compare` compares the values of the pair. A series with
+the same name and tags but another type on the other intake isn't on one side only.
+
+`test/correctness/cases/otlp-metrics-histogram-nobuckets/config.yaml` records real gaps this way. The Agent sends the
+`.count` and `.sum` of a malformed histogram point that ADP drops, each with a `missing` entry. ADP sends the `.count`
+and `.sum` of an exponential point flagged with no recorded value, each with an `extra` entry. The sketch of an
+exponential histogram that only the Agent sends has a `missing` entry that pins its count.
 
 ### APM stats in an OTLP trace case
 

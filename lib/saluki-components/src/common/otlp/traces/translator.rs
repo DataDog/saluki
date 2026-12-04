@@ -9,9 +9,7 @@ use otlp_protos::opentelemetry::proto::resource::v1::Resource as OtlpResource;
 use otlp_protos::opentelemetry::proto::trace::v1::ResourceSpans;
 use saluki_common::collections::FastHashMap;
 use saluki_common::strings::StringBuilder;
-use saluki_core::data_model::event::trace::{
-    AttributeValue, AttributeValueExt, Span as DdSpan, Trace, TraceIngestInfo,
-};
+use saluki_core::data_model::event::trace::{AttributeValue, ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo};
 use saluki_core::data_model::event::Event;
 use saluki_core::data_model::origin::OriginTagCardinality;
 use stringtheory::interning::GenericMapInterner;
@@ -22,8 +20,8 @@ use crate::common::otlp::infra_attributes::ContainerTagPromotion;
 use crate::common::otlp::origin::OtlpOriginTagResolver;
 use crate::common::otlp::source::resolve_source_from_attributes;
 use crate::common::otlp::traces::transform::{
-    bytes_to_hex_lowercase, get_otel_container_id, get_otel_env, get_otel_version, normalize_peer_service_tags,
-    otel_span_to_dd_span, otel_span_to_dd_span_v1, SpanConversion, SpanNaming,
+    bytes_to_hex_lowercase, get_otel_container_id, get_otel_env, get_otel_version, normalize_http_status_code_tag,
+    normalize_peer_service_tags, otel_span_to_dd_span, otel_span_to_dd_span_v1, SpanConversion, SpanNaming,
 };
 use crate::common::otlp::util::{
     get_string_attribute, is_datadog_container_tag_attribute, resolve_otlp_trace_container_tags,
@@ -32,7 +30,6 @@ use crate::common::otlp::util::{
 use crate::common::otlp::value::otlp_value_to_string;
 use crate::common::otlp::Metrics;
 
-const DATADOG_HOSTNAME_ATTR: &str = "datadog.host.name";
 const TELEMETRY_SDK_LANGUAGE: &str = "telemetry.sdk.language";
 const TELEMETRY_SDK_VERSION: &str = "telemetry.sdk.version";
 
@@ -93,18 +90,18 @@ struct OtlpResourceMeta {
 /// All known fields are also inserted into the returned `attributes` map so that downstream code
 /// can use a single map lookup regardless of whether a field is explicitly modelled on `Trace`.
 fn extract_resource_meta(
-    attributes: &[otlp_common::KeyValue], ignore_missing_fields: bool, default_hostname: &MetaString,
+    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString,
     infra_attributes: Option<(&OtlpOriginTagResolver, ContainerTagPromotion)>, interner: &GenericMapInterner,
     string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> OtlpResourceMeta {
     // Reuse the existing normalizing helpers (span_attrs = empty, resource_attrs = full).
     let empty: &[otlp_common::KeyValue] = &[];
 
-    let env = get_otel_env(attributes, empty, ignore_missing_fields, interner, string_builder);
-    let app_version = get_otel_version(attributes, empty, ignore_missing_fields, interner, string_builder);
-    let container_id = get_otel_container_id(attributes, empty, ignore_missing_fields, interner, string_builder);
+    let env = get_otel_env(attributes, empty, interner, string_builder);
+    let app_version = get_otel_version(attributes, empty, interner, string_builder);
+    let container_id = get_otel_container_id(attributes, empty, interner, string_builder);
 
-    let hostname = resolve_hostname(attributes, ignore_missing_fields, default_hostname, interner);
+    let hostname = resolve_hostname(attributes, default_hostname, interner);
 
     let language_name = get_string_attribute(attributes, TELEMETRY_SDK_LANGUAGE)
         .filter(|s| !s.is_empty())
@@ -156,7 +153,7 @@ fn extract_resource_meta(
     // span's stats buckets, and no setting raises the tier yet.
     let mut span_attributes = Vec::new();
     if let Some((resolver, promotion)) = infra_attributes {
-        let infra_tags = resolver.resolve_resource_tags(attributes, OriginTagCardinality::Low);
+        let infra_tags = resolver.resolve_trace_resource_tags(attributes, OriginTagCardinality::Low);
         span_attributes = write_infra_tag_attributes(infra_tags, promotion, interner, &mut attr_map);
     }
 
@@ -181,22 +178,36 @@ fn extract_resource_meta(
 /// Resolves the payload hostname from the resource's source.
 ///
 /// A hostname source gives its identifier, a serverless source gives no hostname, and a resource with no source gets
-/// `default_hostname`. When missing Datadog fields are ignored, only an explicit `datadog.host.name` counts.
+/// `default_hostname`.
 fn resolve_hostname(
-    attributes: &[otlp_common::KeyValue], ignore_missing_fields: bool, default_hostname: &MetaString,
-    interner: &GenericMapInterner,
+    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, interner: &GenericMapInterner,
 ) -> MetaString {
-    if ignore_missing_fields {
-        return get_string_attribute(attributes, DATADOG_HOSTNAME_ATTR)
-            .filter(|s| !s.is_empty())
-            .map(|s| MetaString::from_interner(s, interner))
-            .unwrap_or_default();
-    }
-
     match resolve_source_from_attributes(attributes) {
         Some(source) if source.kind == SourceKind::Hostname => MetaString::from_interner(&source.identifier, interner),
         Some(_) => MetaString::default(),
         None => default_hostname.clone(),
+    }
+}
+
+/// Resource attribute reporting that APM stats were already computed for the resource's spans.
+const KEY_STATS_COMPUTED: &str = "_dd.stats_computed";
+
+/// Returns whether APM stats were already computed for a resource, as the trace-agent's OTLP receiver decides it.
+///
+/// Any non-empty value other than `false`, in any case, means computed. The trace-agent falls back to the
+/// `Datadog-Client-Computed-Stats` header when the attribute is absent; the OTLP source doesn't read that header, so
+/// absence means not computed.
+fn resolve_client_computed_stats(attributes: &[otlp_common::KeyValue]) -> bool {
+    let Some(kv) = attributes.iter().find(|kv| kv.key == KEY_STATS_COMPUTED) else {
+        return false;
+    };
+    match kv.value.as_ref().and_then(|v| v.value.as_ref()) {
+        None => false,
+        Some(OtlpValue::StringValue(s)) => !s.is_empty() && !s.eq_ignore_ascii_case("false"),
+        Some(OtlpValue::BoolValue(b)) => *b,
+        Some(OtlpValue::BytesValue(b)) => !b.is_empty(),
+        // Numbers, arrays, and maps always render as a non-empty string.
+        Some(_) => true,
     }
 }
 
@@ -225,9 +236,6 @@ pub struct OtlpTracesSettings {
 
     /// Whether spans are marked top-level by their span kind.
     pub enable_compute_top_level_by_span_kind: bool,
-
-    /// Whether spans missing intake-required fields are translated rather than rejected.
-    pub ignore_missing_datadog_fields: bool,
 
     /// Whether entity and global tags from the workload metadata store are enriched onto traces.
     pub infra_attributes_enabled: bool,
@@ -262,7 +270,6 @@ pub(crate) fn traces_settings() -> OtlpTracesSettings {
         string_interner_size: NonZeroUsize::new(512 * 1024).unwrap(),
         probabilistic_sampler_sampling_percentage: 0.0,
         enable_compute_top_level_by_span_kind: true,
-        ignore_missing_datadog_fields: false,
         infra_attributes_enabled: true,
         container_tag_promotion: ContainerTagPromotion::Off,
         span_name_as_resource_name: false,
@@ -306,7 +313,6 @@ impl OtlpTracesTranslator {
         let rate = config.probabilistic_sampler_sampling_percentage / 100.0;
         let receiver_sampling_rate = if rate > 0.0 && rate < 1.0 { rate } else { 1.0 };
         let conversion = SpanConversion {
-            ignore_missing_fields: config.ignore_missing_datadog_fields,
             compute_top_level_by_span_kind: config.enable_compute_top_level_by_span_kind,
             max_resource_len,
             naming: SpanNaming::select(
@@ -338,7 +344,6 @@ impl OtlpTracesTranslator {
 
     pub fn translate_spans(&mut self, resource_spans: ResourceSpans, metrics: &Metrics) -> impl Iterator<Item = Event> {
         let mut resource: OtlpResource = resource_spans.resource.unwrap_or_default();
-        let ignore_missing_fields = self.config.ignore_missing_datadog_fields;
         let receive_v1 = self.config.disable_receive_resource_spans_v2;
         let conversion = &self.conversion;
         let interner = &self.interner;
@@ -353,7 +358,6 @@ impl OtlpTracesTranslator {
             .then_some((&self.origin_tag_resolver, self.config.container_tag_promotion));
         let mut resource_meta = extract_resource_meta(
             &resource.attributes,
-            ignore_missing_fields,
             &self.default_hostname,
             infra_attributes,
             interner,
@@ -464,7 +468,7 @@ impl OtlpTracesTranslator {
                 if let Some(priority) = dd_span
                     .attributes
                     .get(SAMPLING_PRIORITY_METRIC_KEY)
-                    .and_then(AttributeValue::as_num)
+                    .and_then(AttributeValue::as_f64)
                 {
                     entry.priority = Some(priority as i32);
                 }
@@ -486,6 +490,7 @@ impl OtlpTracesTranslator {
                 }
 
                 normalize_peer_service_tags(&mut dd_span, registry, interner, string_builder, metrics);
+                normalize_http_status_code_tag(&mut dd_span, metrics);
                 entry.spans.push(dd_span);
             }
         }
@@ -494,6 +499,13 @@ impl OtlpTracesTranslator {
             ingest_info: TraceIngestInfo::Otlp {
                 receiver_sampling_rate: self.receiver_sampling_rate,
             },
+            // The trace-agent's OTLP receiver reports top-level spans as client-computed exactly when it marks them by
+            // span kind.
+            receiver: Arc::new(ReceiverMetadata {
+                client_computed_stats: resolve_client_computed_stats(&resource.attributes),
+                client_computed_top_level: conversion.compute_top_level_by_span_kind,
+                ..ReceiverMetadata::new()
+            }),
             resource_meta,
             entries: traces_by_id.into_iter(),
             metrics: metrics.clone(),
@@ -503,6 +515,7 @@ impl OtlpTracesTranslator {
 
 struct OtlpTraceEventsIter {
     ingest_info: TraceIngestInfo,
+    receiver: Arc<ReceiverMetadata>,
     resource_meta: OtlpResourceMeta,
     entries: IntoIter<u64, TraceEntry>,
     metrics: Metrics,
@@ -544,6 +557,7 @@ impl Iterator for OtlpTraceEventsIter {
             trace.payload.app_version = self.resource_meta.app_version.clone();
             trace.payload.language_name = self.resource_meta.language_name.clone();
             trace.payload.tracer_version = self.resource_meta.tracer_version.clone();
+            trace.payload.receiver = Some(Arc::clone(&self.receiver));
             trace.payload.container_tags = self.resource_meta.container_tags.clone();
             trace.attributes = Arc::clone(&self.resource_meta.attributes);
 
@@ -601,7 +615,7 @@ pub(crate) fn translate_custom_status_code(translator: &mut OtlpTracesTranslator
     traces[0].spans()[0]
         .attributes
         .get("http.status_code")
-        .and_then(AttributeValue::as_num)
+        .and_then(AttributeValue::as_f64)
 }
 
 /// Returns a registry document that maps `http.status_code` from `custom.status_code`.
@@ -622,6 +636,7 @@ mod tests {
     use otlp_protos::opentelemetry::proto::resource::v1::Resource;
     use otlp_protos::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span as OtlpSpan};
     use saluki_core::components::ComponentContext;
+    use saluki_core::data_model::event::trace::AttributeValueExt;
     use saluki_core::data_model::tags::TagSet;
     use saluki_env::workload::{providers::TestWorkloadProvider, EntityId};
     use saluki_metrics::test::TestRecorder;
@@ -827,6 +842,37 @@ mod tests {
     }
 
     #[test]
+    fn translate_spans_deletes_an_invalid_http_status_code_tag_on_both_receive_paths() {
+        for disable_receive_resource_spans_v2 in [false, true] {
+            let mut translator = OtlpTracesTranslator::new(
+                OtlpTracesSettings {
+                    disable_receive_resource_spans_v2,
+                    ..translator_config()
+                },
+                MAX_RESOURCE_LEN,
+                SemanticRegistryProvider::default(),
+                OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
+            );
+            let spans = vec![
+                span([1; 16], [1; 8], vec![string_kv("http.status_code", "abc")]),
+                span([2; 16], [2; 8], vec![string_kv("http.status_code", "99x")]),
+            ];
+            let traces: Vec<Trace> = translator
+                .translate_spans(build_resource_spans(vec![], spans), &Metrics::for_tests())
+                .filter_map(Event::try_into_trace)
+                .collect();
+
+            assert_eq!(traces.len(), 2);
+            for trace in &traces {
+                assert!(
+                    !trace.spans()[0].attributes.contains_key("http.status_code"),
+                    "receive v2 disabled: {disable_receive_resource_spans_v2}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn translate_spans_uses_registry_published_after_construction() {
         let (publisher, provider) = TestRegistryPublisher::new();
         let mut translator = OtlpTracesTranslator::new(
@@ -851,7 +897,7 @@ mod tests {
             traces[0].spans()[0]
                 .attributes
                 .get("http.status_code")
-                .and_then(AttributeValue::as_num)
+                .and_then(AttributeValue::as_f64)
         };
 
         assert_eq!(
@@ -1059,23 +1105,6 @@ mod tests {
             string_kv("host.name", "ignored"),
         ];
         assert_eq!(translate_hostname(traces_settings(), fargate), "");
-    }
-
-    #[test]
-    fn translate_spans_honors_only_datadog_host_name_when_ignoring_missing_fields() {
-        let settings = OtlpTracesSettings {
-            ignore_missing_datadog_fields: true,
-            ..traces_settings()
-        };
-        assert_eq!(
-            translate_hostname(settings.clone(), vec![string_kv("host.name", "ignored")]),
-            ""
-        );
-        assert_eq!(translate_hostname(settings.clone(), vec![]), "");
-        assert_eq!(
-            translate_hostname(settings, vec![string_kv("datadog.host.name", "my-host")]),
-            "my-host"
-        );
     }
 
     #[test]
@@ -1339,6 +1368,40 @@ mod tests {
     }
 
     #[test]
+    fn translate_spans_enriches_from_the_container_id_and_ignores_the_datadog_alias() {
+        let provider = || {
+            let mut provider = TestWorkloadProvider::new();
+            provider
+                .add_entity(EntityId::Container("container-a".into()), &["cloud.region:region-a"])
+                .add_entity(EntityId::Container("container-b".into()), &["cloud.region:region-b"]);
+            provider
+        };
+
+        // The payload and the enrichment both identify `container-a`.
+        let rs = build_resource_spans(
+            vec![
+                string_kv("container.id", "container-a"),
+                string_kv("datadog.container_id", "container-b"),
+            ],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate_with_enrichment(provider(), ContainerTagPromotion::Off, true, rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].payload.container_id.as_ref(), "container-a");
+        assert_eq!(attr(&traces[0], "cloud.region").as_deref(), Some("region-a"));
+
+        // The alias alone identifies no container.
+        let rs = build_resource_spans(
+            vec![string_kv("datadog.container_id", "container-b")],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate_with_enrichment(provider(), ContainerTagPromotion::Off, true, rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].payload.container_id.as_ref(), "");
+        assert_eq!(attr(&traces[0], "cloud.region"), None);
+    }
+
+    #[test]
     fn translate_spans_keeps_an_enriched_image_tag_at_its_attribute_position() {
         // Enrichment replaces the value of `container.image.tag`, not its place among the sender's attributes, so
         // the first valid image tag still wins in attribute order.
@@ -1414,6 +1477,28 @@ mod tests {
             !tags.iter().any(|tag| tag.starts_with("image_tag:sender")),
             "got {tags:?}"
         );
+    }
+
+    #[test]
+    fn translate_spans_sets_client_computed_flags() {
+        let translate_stats_computed = |attrs: Vec<KeyValue>| {
+            let traces = translate(build_resource_spans(attrs, vec![span([1u8; 16], [1u8; 8], vec![])]));
+            let receiver = traces[0].payload.receiver();
+            assert!(
+                receiver.client_computed_top_level,
+                "top-level follows the span-kind setting"
+            );
+            receiver.client_computed_stats
+        };
+
+        assert!(!translate_stats_computed(vec![]));
+        assert!(translate_stats_computed(vec![string_kv("_dd.stats_computed", "true")]));
+        assert!(translate_stats_computed(vec![int_kv("_dd.stats_computed", 1)]));
+        assert!(!translate_stats_computed(vec![string_kv(
+            "_dd.stats_computed",
+            "False"
+        )]));
+        assert!(!translate_stats_computed(vec![string_kv("_dd.stats_computed", "")]));
     }
 
     /// Returns a provider holding one convention tag and one custom tag for the given container.
@@ -1998,6 +2083,114 @@ mod tests {
         let traces = translate(rs);
         assert_eq!(traces.len(), 1, "duplicate span IDs are tolerated");
         assert_eq!(traces_spans_len(&traces), 2);
+    }
+
+    /// A span ID that is not 8 bytes long decodes to zero, so its trace is dropped as for a zero span ID. A trace in the
+    /// same request survives. The Agent rejects the whole request when it decodes such an ID, so this is a known
+    /// difference of the receivers, which `otlp-rcv-http` checks.
+    #[test]
+    fn translate_spans_drops_trace_with_non_canonical_span_id() {
+        for raw_span_id in [vec![0xABu8; 4], vec![0xABu8; 9]] {
+            let recorder = TestRecorder::default();
+            let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+            let mut translator = OtlpTracesTranslator::new(
+                OtlpTracesSettings {
+                    string_interner_size: std::num::NonZeroUsize::new(64 * 1024).unwrap(),
+                    ..traces_settings()
+                },
+                5000,
+                SemanticRegistryProvider::default(),
+                OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
+            );
+            let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+
+            let bad_trace = [0xEEu8; 16];
+            let good_trace = [0xFFu8; 16];
+            let mut wrong_length = span(bad_trace, [2u8; 8], vec![]);
+            wrong_length.span_id = raw_span_id.clone();
+            let rs = build_resource_spans(
+                vec![],
+                vec![
+                    span(bad_trace, [1u8; 8], vec![]),
+                    wrong_length,
+                    span(good_trace, [3u8; 8], vec![]),
+                ],
+            );
+
+            let traces: Vec<Trace> = translator
+                .translate_spans(rs, &metrics)
+                .filter_map(Event::try_into_trace)
+                .collect();
+            let length = raw_span_id.len();
+            assert_eq!(
+                traces.len(),
+                1,
+                "span ID of {length} bytes: only the sibling trace survives"
+            );
+            assert_eq!(traces[0].trace_id_low, u64::from_be_bytes([0xFF; 8]));
+            assert_eq!(traces[0].spans().len(), 1);
+
+            // One trace is dropped. Its two spans are counted, the span that was already accepted and the one with
+            // the wrong length.
+            let trace_tags: &[(&str, &str)] = &[
+                ("component_id", "otlp_test"),
+                ("component_type", "source"),
+                ("intentional", "true"),
+                ("drop_reason", "span_id_zero"),
+            ];
+            assert_eq!(
+                recorder.counter(("component_events_dropped_total", trace_tags)),
+                Some(1),
+                "span ID of {length} bytes"
+            );
+            let span_tags: &[(&str, &str)] = &[
+                ("component_id", "otlp_test"),
+                ("component_type", "source"),
+                ("intentional", "true"),
+                ("drop_reason", "span_id_zero"),
+                ("message_type", "otlp_spans"),
+            ];
+            assert_eq!(
+                recorder.counter(("component_events_dropped_total", span_tags)),
+                Some(2),
+                "span ID of {length} bytes"
+            );
+        }
+    }
+
+    /// A parent ID that is not 8 bytes long decodes to zero, so the span becomes a root and the trace keeps it. The
+    /// Agent rejects the whole request when it decodes such an ID, so this is a known difference of the receivers,
+    /// which `otlp-rcv-http` checks.
+    #[test]
+    fn translate_spans_turns_non_canonical_parent_id_into_root() {
+        let trace = trace_id16(0, 1);
+        let root = span(trace, [1u8; 8], vec![]);
+        let child = span_with_parent(trace, [2u8; 8], [1u8; 8], vec![]);
+        let mut short_parent = span(trace, [3u8; 8], vec![]);
+        short_parent.parent_span_id = vec![1u8; 4];
+        let mut long_parent = span(trace, [4u8; 8], vec![]);
+        long_parent.parent_span_id = vec![1u8; 9];
+
+        let traces = translate(build_resource_spans(
+            vec![],
+            vec![root, child, short_parent, long_parent],
+        ));
+        assert_eq!(traces.len(), 1, "the trace is kept");
+
+        let spans = traces[0].spans();
+        assert_eq!(spans.len(), 4, "every span is kept");
+        let parent_of = |id: u8| {
+            spans
+                .iter()
+                .find(|s| s.span_id() == u64::from_be_bytes([id; 8]))
+                .expect("the span is present")
+                .parent_id()
+        };
+        assert_eq!(parent_of(1), 0);
+        assert_eq!(parent_of(2), u64::from_be_bytes([1; 8]), "a valid parent is kept");
+        assert_eq!(parent_of(3), 0, "a parent of 4 bytes becomes a root");
+        assert_eq!(parent_of(4), 0, "a parent of 9 bytes becomes a root");
     }
 
     fn traces_spans_len(traces: &[Trace]) -> usize {

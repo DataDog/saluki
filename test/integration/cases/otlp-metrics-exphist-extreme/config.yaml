@@ -1,0 +1,139 @@
+description: >-
+  ADP and the reference implementation receive delta exponential histograms with extreme scales, bucket offsets and
+  counts, and each must go on to deliver healthy metrics. One request holds a histogram with a bucket index past
+  `i32::MAX`, one with a bucket at `i32::MAX`, one with a bucket whose bound is +Inf, one with the scale `i32::MIN`, one
+  whose bucket bounds underflow to zero, one whose bucket lower bound underflows to zero but whose upper bound does not,
+  one with more observations than a sketch holds, and a valid one. Neither translator can convert the distributions of
+  the hazards, so each drops them and keeps their aggregation metrics, except for the point with too many observations,
+  which each drops whole. After the hazards, a control gauge goes to the same receiver. Each intake must hold exactly
+  the expected points, and neither process may crash.
+timeout: 5m
+subject_os: [linux]
+
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-metrics-exphist-extreme-adp"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP and its `agent` process read these. The endpoint is the harness's, not the default one. ADP handles OTLP
+      # metrics itself, because it proxies none of them to its `agent` process by default.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+      DD_OTLP_CONFIG_METRICS_HISTOGRAMS_SEND_AGGREGATION_METRICS: "true"
+    connect: {intake: intake-adp.api}
+  # The reference implementation on its own, with the receiver that its default environment binds at
+  # `agent_otlp_http`.
+  agent:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-metrics-exphist-extreme-agent"
+      DD_OTLP_CONFIG_METRICS_HISTOGRAMS_SEND_AGGREGATION_METRICS: "true"
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+  # The sender waits idle. The procedure runs millstone in it once the receivers of ADP and of the reference
+  # implementation listen.
+  sender:
+    image: saluki-images/correctness-tools:latest
+    command: [sleep, infinity]
+    files:
+      /etc/millstone/hazards-adp.yaml: {from: millstone-hazards-adp.yaml, template: true}
+      /etc/millstone/hazards-agent.yaml: {from: millstone-hazards-agent.yaml, template: true}
+      /etc/millstone/control-adp.yaml: {from: millstone-control-adp.yaml, template: true}
+      /etc/millstone/control-agent.yaml: {from: millstone-control-agent.yaml, template: true}
+    connect: {adp: adp.otlp_http, agent: agent.agent_otlp_http}
+
+procedure:
+  # ADP listens, and its `agent` process leaves OTLP to ADP. The reference implementation starts its own OTLP
+  # pipeline.
+  - parallel:
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 60s
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+  # The control goes last on each arm, after the hazards.
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/hazards-adp.yaml], timeout: 2m}
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/hazards-agent.yaml], timeout: 2m}
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/control-adp.yaml], timeout: 2m}
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/control-agent.yaml], timeout: 2m}
+  # Each intake holds the same points, with exact counts. The prefix of a hazard selects its sketch and its series, so
+  # the count of 2 shows that its `.count` and `.sum` arrived and its sketch did not. `valid` has a sketch and two
+  # series. The total under the shared prefix is 2 for each of the six hazards, 3 for `valid` and 1 for the control,
+  # so a point of `too_many` would raise it.
+  - parallel:
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.offset_max"}, sender: adp, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.offset_top"}, sender: adp, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.pos_inf"}, sender: adp, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.scale_min"}, sender: adp, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.underflow"}, sender: adp, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.straddle"}, sender: adp, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.valid"}, sender: adp, count: 3, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.control"}, sender: adp, count: 1, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp."}, sender: adp, count: 16, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.offset_max"}, sender: agent, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.offset_top"}, sender: agent, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.pos_inf"}, sender: agent, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.scale_min"}, sender: agent, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.underflow"}, sender: agent, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.straddle"}, sender: agent, count: 2, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.valid"}, sender: agent, count: 3, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp.control"}, sender: agent, count: 1, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mexp."}, sender: agent, count: 16, timeout: 2m}
+  # The values come from the data points.
+  - parallel:
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.offset_max.count, metric_type: count, value: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.offset_max.sum, metric_type: count, value: 4, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.offset_top.count, metric_type: count, value: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.offset_top.sum, metric_type: count, value: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.pos_inf.count, metric_type: count, value: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.pos_inf.sum, metric_type: count, value: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.scale_min.count, metric_type: count, value: 3, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.scale_min.sum, metric_type: count, value: 3, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.underflow.count, metric_type: count, value: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.underflow.sum, metric_type: count, value: 0, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.straddle.count, metric_type: count, value: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.straddle.sum, metric_type: count, value: 0, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.valid, metric_type: sketch, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.valid.count, metric_type: count, value: 3, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.valid.sum, metric_type: count, value: 4.5, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mexp.control, metric_type: gauge, value: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.offset_max.count, metric_type: count, value: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.offset_max.sum, metric_type: count, value: 4, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.offset_top.count, metric_type: count, value: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.offset_top.sum, metric_type: count, value: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.pos_inf.count, metric_type: count, value: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.pos_inf.sum, metric_type: count, value: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.scale_min.count, metric_type: count, value: 3, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.scale_min.sum, metric_type: count, value: 3, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.underflow.count, metric_type: count, value: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.underflow.sum, metric_type: count, value: 0, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.straddle.count, metric_type: count, value: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.straddle.sum, metric_type: count, value: 0, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.valid, metric_type: sketch, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.valid.count, metric_type: count, value: 3, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.valid.sum, metric_type: count, value: 4.5, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mexp.control, metric_type: gauge, value: 1, timeout: 2m}
+  # Neither process crashes, and neither intake fails to decode a payload, which tells that failure apart from a drop.
+  - parallel:
+      - {step: process_stable_for, on: adp, duration: 10s}
+      - {step: process_stable_for, on: agent, duration: 10s}
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: intake-adp, pattern: "Failed to (parse|merge)", regex: true, during: 10s}
+      - {step: log_not_contains, on: intake-agent, pattern: "Failed to (parse|merge)", regex: true, during: 10s}

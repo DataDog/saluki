@@ -5,6 +5,8 @@
 set -euo pipefail
 set -x
 
+readonly VERSION="2.43.1"
+
 readonly TMP_DIR="$(mktemp -d -t "awscli_XXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
@@ -19,7 +21,7 @@ install_awscli() {
             ;;
     esac
 
-    local url="https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip"
+    local url="https://awscli.amazonaws.com/awscli-exe-linux-${arch}-${VERSION}.zip"
     local download_path="${TMP_DIR}/awscliv2.zip"
 
     curl -fsSL "${url}" -o "${download_path}"

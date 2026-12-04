@@ -12,7 +12,7 @@ use protobuf::Message as _;
 use saluki_core::accounting::{ComponentRegistry, MemoryBounds as _};
 use saluki_core::components::test_util::{ComponentControl, Output, TestComponentDriver};
 use saluki_core::data_model::event::{
-    trace::{AttributeValue, Span, Trace, TraceIngestInfo},
+    trace::{AttributeValue, ReceiverMetadata, Span, Trace, TraceIngestInfo},
     Event,
 };
 use saluki_core::data_model::payload::Payload;
@@ -122,14 +122,10 @@ async fn the_buffer_replaces_the_container_tags_a_trace_carries_and_no_buffer_ke
         let Event::Trace(carrying) = &mut event else {
             unreachable!()
         };
-        carrying.attributes = Arc::new(
-            [(
-                MetaString::from_static("datadog.container.tag.team"),
-                AttributeValue::String(MetaString::from_static("old")),
-            )]
-            .into_iter()
-            .collect(),
-        );
+        carrying.payload.receiver = Some(Arc::new(ReceiverMetadata {
+            container_tags: MetaString::from_static("team:old"),
+            ..ReceiverMetadata::new()
+        }));
 
         control.send_event(event).await;
         let payload = payloads.next().await.expect("the encoder should send a payload");

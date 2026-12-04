@@ -254,6 +254,25 @@ pub fn attributes_fixture() -> Vec<u8> {
         ),
     ]);
 
+    // Doubles in Go's layout, as `3` and `-0` for `3.0` and `-0.0`. The comparison parses the content, so it tells `3`
+    // from `3.0` in attributes, and a body becomes the message through `AsString`, which it compares as text.
+    let mut doubles = record(
+        36,
+        "go-doubles",
+        vec![
+            kv("attr_whole_double", double(3.0)),
+            kv("attr_negative_zero", double(-0.0)),
+            kv("attr_tiny_double", double(1e-7)),
+        ],
+    );
+    doubles.body = Some(map(vec![
+        kv("whole", double(1.0)),
+        kv("big", double(1e20)),
+        kv("tiny", double(1e-7)),
+        kv("doubles", array(vec![double(2.0), double(2.5), double(-0.0)])),
+    ]));
+    records.push(doubles);
+
     let resource_attributes = |extra: Vec<KeyValue>| {
         let mut attributes = vec![
             kv("service.name", string("fixture-attributes")),
@@ -434,6 +453,21 @@ pub fn severity_body_fixture() -> Vec<u8> {
             array(vec![int(1), string("two"), map(vec![kv("k", boolean(false))])]),
         ),
         ("body-empty", empty()),
+        // In `AsString`, absent values and empty bytes inside an array or map are `null`. A NaN makes the whole string
+        // empty, unless a later entry with the same map key replaces it.
+        (
+            "body-map-nulls",
+            map(vec![kv("absent", empty()), kv("eb", bytes(b"")), kv("s", string("x"))]),
+        ),
+        ("body-array-nulls", array(vec![int(1), empty(), bytes(b"")])),
+        (
+            "body-map-nan",
+            map(vec![kv("a", string("x")), kv("nan", double(f64::NAN))]),
+        ),
+        (
+            "body-map-nan-overwritten",
+            map(vec![kv("k", double(f64::NAN)), kv("k", string("last wins"))]),
+        ),
     ] {
         let mut with_body = next(id.to_string(), vec![]);
         with_body.body = Some(body);
@@ -506,6 +540,20 @@ pub fn resource_host_fixture() -> Vec<u8> {
                 },
                 vec![record(0, "resource-types", vec![])],
             )],
+        ),
+        // Resource maps with an absent value and empty bytes, which `AsString` writes as `null`, and with a whole double,
+        // which it writes as `1`.
+        resource_logs(
+            vec![
+                kv("service.name", string("fixture-resource")),
+                kv("host.name", string("resource-host")),
+                kv(
+                    "res_map_nulls",
+                    map(vec![kv("absent", empty()), kv("eb", bytes(b"")), kv("s", string("x"))]),
+                ),
+                kv("res_map_double", map(vec![kv("w", double(1.0))])),
+            ],
+            vec![scope_logs(no_scope(), vec![record(68, "resource-map-nulls", vec![])])],
         ),
         // gap/as-string-coercion: a non-string `service.name` uses `AsString`.
         resource_logs(

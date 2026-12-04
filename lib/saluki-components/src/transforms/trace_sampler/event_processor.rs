@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::event::metric::context::Context;
-use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt, Span, Trace};
+use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace};
 use saluki_core::data_model::event::{metric::Metric, Event};
 use saluki_core::data_model::tags::TagSet;
 use stringtheory::MetaString;
@@ -54,12 +54,17 @@ const DECAY_FACTOR: f64 = 1.125;
 const COUNT_SCALE_FACTOR: f64 = 9.0;
 
 /// Extracted and sampled event counts for one trace.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct EventCounts {
     /// Events that passed the extraction rate flip.
     pub(super) extracted: u64,
     /// Events that also passed the events-per-second budget.
     pub(super) sampled: u64,
+    /// The positions in the trace of the spans that passed the budget, in order.
+    ///
+    /// A client can set `_dd.analyzed` on a span too, so the marker does not identify the events that the processor
+    /// chose. A dropped trace forwards only the spans at these positions.
+    pub(super) sampled_span_indices: Vec<usize>,
 }
 
 /// Extracts and samples events from traces.
@@ -154,7 +159,7 @@ impl EventProcessor {
             .unwrap_or((1.0, 1.0));
 
         let mut counts = EventCounts::default();
-        for span in trace.spans_mut() {
+        for (index, span) in trace.spans_mut().iter_mut().enumerate() {
             // The first extractor to nominate a span decides its extraction rate.
             let Some(extraction_rate) = self.inner.extractors.iter().find_map(|e| e.extract(span, priority)) else {
                 continue;
@@ -172,6 +177,7 @@ impl EventProcessor {
                 continue;
             }
             counts.sampled += 1;
+            counts.sampled_span_indices.push(index);
             mark_event_span(span, extraction_rate, eps_rate, client_rate, pre_sample_rate);
         }
 
@@ -191,7 +197,7 @@ impl EventProcessor {
 
 /// Reads a sampling-rate attribute, defaulting to 1.0.
 fn rate_attribute(span: &Span, key: &'static str) -> f64 {
-    span.attributes.get(key).and_then(AttributeValue::as_num).unwrap_or(1.0)
+    span.attributes.get(key).and_then(AttributeValue::as_f64).unwrap_or(1.0)
 }
 
 /// Marks a span as a sampled event and stamps its sampling-rate metadata.
@@ -230,7 +236,7 @@ impl Extractor {
             Self::Metric => span
                 .attributes
                 .get(KEY_EVENT_EXTRACTION_RATE)
-                .and_then(AttributeValue::as_num)
+                .and_then(AttributeValue::as_f64)
                 .map(|rate| upscale_user_keep(rate, priority)),
             Self::FixedRate(rates_by_service) => {
                 let service = span.service().to_lowercase();
@@ -246,7 +252,7 @@ impl Extractor {
                 let top_level = span
                     .attributes
                     .get(KEY_TOP_LEVEL)
-                    .and_then(AttributeValue::as_num)
+                    .and_then(AttributeValue::as_f64)
                     .is_some_and(|value| value == 1.0);
                 if !top_level {
                     return None;
@@ -538,7 +544,7 @@ mod tests {
         // The root span survived: it is marked analyzed, and no rate keys are written at 1.0.
         let root = trace.spans().first().unwrap();
         assert_eq!(
-            root.attributes.get(KEY_ANALYZED_SPANS).and_then(AttributeValue::as_num),
+            root.attributes.get(KEY_ANALYZED_SPANS).and_then(AttributeValue::as_f64),
             Some(1.0)
         );
         assert!(!root.attributes.contains_key(KEY_EVENT_EXTRACTION_RATE));

@@ -1,6 +1,6 @@
 //! Metric tags.
 
-use std::{fmt, hash, ops::Deref as _};
+use std::{fmt, hash, ops::Deref};
 
 use serde::{Deserialize, Serialize};
 use stringtheory::{CheapMetaString, MetaString};
@@ -202,11 +202,12 @@ mod tests {
             // Key/value tag: split on the first colon.
             ("service:web", "service", Some("web")),
             // Bare tag: the whole string is the name, and there is no value.
-            ("production", "production", None),
+            ("device", "device", None),
             // Empty value: the value is present but empty.
-            ("key:", "key", Some("")),
+            ("device:", "device", Some("")),
             // Multiple colons: only the first colon splits; the rest stays in the value.
             ("a:b:c", "a", Some("b:c")),
+            ("ñ:値:x", "ñ", Some("値:x")),
             // Leading colon: empty name, value is the remainder.
             (":foo", "", Some("foo")),
             // Just a colon: empty name and empty value.
@@ -217,6 +218,7 @@ mod tests {
 
         for (raw, name, value) in cases {
             let borrowed = BorrowedTag::from(*raw);
+            assert_eq!(borrowed.as_ref(), *raw, "raw text for {raw:?}");
             assert_eq!(borrowed.name(), *name, "name for {raw:?}");
             assert_eq!(borrowed.value(), *value, "value for {raw:?}");
             assert_eq!(borrowed.name_and_value(), (*name, *value), "name_and_value for {raw:?}");
@@ -224,6 +226,7 @@ mod tests {
             // `Tag` re-implements the same split independently (via `split_once`), so the two must
             // agree on every input.
             let owned = Tag::from(*raw);
+            assert_eq!(owned.as_str(), *raw, "Tag::as_str for {raw:?}");
             assert_eq!(owned.name(), *name, "Tag::name for {raw:?}");
             assert_eq!(owned.value(), *value, "Tag::value for {raw:?}");
         }
@@ -238,6 +241,17 @@ mod tests {
         let tag = BorrowedTag::from("service:web");
         assert!(!tag.is_empty());
         assert_eq!(tag.len(), "service:web".len());
+    }
+
+    #[test]
+    fn deduplicates_borrowed_tag_strings() {
+        use saluki_common::iter::ReusableDeduplicator;
+
+        let owned = [Tag::from("a:1"), Tag::from("b:2")];
+        let tags = ["a:1", owned[1].as_str(), "a:1", owned[0].as_str(), "c", "a:2"];
+        let mut deduplicator = ReusableDeduplicator::<str>::new();
+        let unique: Vec<&str> = deduplicator.deduplicated(tags.into_iter()).collect();
+        assert_eq!(unique, ["a:1", "b:2", "c", "a:2"]);
     }
 
     #[test]

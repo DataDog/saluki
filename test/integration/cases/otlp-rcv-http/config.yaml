@@ -215,12 +215,12 @@ procedure:
       gap: gap/otlp-http-content-type
       issue: 3480
       reason: >-
-        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 500. The
+        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400. The
         Agent decodes the JSON.
       expect:
-        status: 500
+        status: 400
         headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: Internal processing error}
+        body: {text: Invalid request}
     timeout: 10s
   - step: http_request
     on: agent
@@ -234,6 +234,114 @@ procedure:
       status: 200
       headers: {content-type: application/json}
       body: {text: '{"partialSuccess":{}}'}
+    timeout: 10s
+  # traces-short-trace-id: A protobuf traces request with a valid trace, and a span whose trace ID has 8 bytes.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/traces_short_trace_id.pb}
+    expect:
+      status: 400
+      headers: {content-type: application/x-protobuf}
+      body_contains: {text: "invalid TraceID length"}
+    known:
+      gap: gap/otlp-http-response-format
+      issue: 3482
+      reason: >-
+        ADP answers a request that it refuses with the plain text `Invalid request`. The OTLP specification asks for a
+        `google.rpc.Status` message in the content type of the request.
+      expect:
+        headers: {content-type: "text/plain; charset=utf-8"}
+        body: {text: Invalid request}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/traces_short_trace_id.pb}
+    expect:
+      status: 400
+      headers: {content-type: application/x-protobuf}
+      body_contains: {text: "invalid TraceID length"}
+    timeout: 10s
+  # traces-short-span-id: A protobuf traces request with a valid trace, and a span whose span ID has 4 bytes.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/traces_short_span_id.pb}
+    expect:
+      status: 400
+      headers: {content-type: application/x-protobuf}
+      body_contains: {text: "invalid SpanID length"}
+    known:
+      gap: gap/otlp-http-response-format
+      issue: 3482
+      reason: >-
+        ADP answers a request that it refuses with the plain text `Invalid request`. The OTLP specification asks for a
+        `google.rpc.Status` message in the content type of the request.
+      expect:
+        headers: {content-type: "text/plain; charset=utf-8"}
+        body: {text: Invalid request}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/traces_short_span_id.pb}
+    expect:
+      status: 400
+      headers: {content-type: application/x-protobuf}
+      body_contains: {text: "invalid SpanID length"}
+    timeout: 10s
+  # traces-short-parent-id: A protobuf traces request with a root, a child whose parent ID has 4 bytes, and a child whose parent ID has 9 bytes.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/traces_short_parent_id.pb}
+    expect:
+      status: 400
+      headers: {content-type: application/x-protobuf}
+      body_contains: {text: "invalid SpanID length"}
+    known:
+      gap: gap/otlp-http-response-format
+      issue: 3482
+      reason: >-
+        ADP answers a request that it refuses with the plain text `Invalid request`. The OTLP specification asks for a
+        `google.rpc.Status` message in the content type of the request.
+      expect:
+        headers: {content-type: "text/plain; charset=utf-8"}
+        body: {text: Invalid request}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/traces
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/traces_short_parent_id.pb}
+    expect:
+      status: 400
+      headers: {content-type: application/x-protobuf}
+      body_contains: {text: "invalid SpanID length"}
     timeout: 10s
   # metrics-gzip: A protobuf metrics request with a gzip body and the matching `Content-Encoding`.
   - step: http_request
@@ -484,8 +592,10 @@ procedure:
     timeout: 10s
   # Each request that a receiver accepts reaches the intake from its own sender, and a request that it refuses does not.
   # The metric of each metrics body has the name of the body, so each step selects one request. The exact totals show
-  # that no other request delivered. The counts follow from the known differences of ADP: when one goes stale, its count
-  # changes first.
+  # that no other request delivered. Both receivers refuse the three traces requests with an identifier of the wrong
+  # length, and each holds a valid trace with the service of the case. The exact count of spans of that service shows
+  # that no span of those requests reached an intake. The counts follow from the known differences of ADP: when one
+  # goes stale, its count changes first.
   - parallel:
       # The Agent delivers the four metrics requests that it accepts, and both traces requests.
       - step: intake_from

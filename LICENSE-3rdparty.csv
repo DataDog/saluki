@@ -88,6 +88,7 @@ core_detect,https://github.com/thomcc/core_detect,MIT OR Apache-2.0,Thom Chiovol
 cpufeatures,https://github.com/RustCrypto/utils,MIT OR Apache-2.0,RustCrypto Developers
 crc32fast,https://github.com/srijs/rust-crc32fast,MIT OR Apache-2.0,"Sam Rijs <srijs@airpost.net>, Alex Crichton <alex@alexcrichton.com>"
 criterion-plot,https://github.com/criterion-rs/criterion.rs,Apache-2.0 OR MIT,"Jorge Aparicio <japaricious@gmail.com>, Brook Heisler <brookheisler@gmail.com>"
+crossbeam,https://github.com/crossbeam-rs/crossbeam,MIT OR Apache-2.0,The crossbeam Authors
 crossbeam-channel,https://github.com/crossbeam-rs/crossbeam,MIT OR Apache-2.0,The crossbeam-channel Authors
 crossbeam-deque,https://github.com/crossbeam-rs/crossbeam,MIT OR Apache-2.0,The crossbeam-deque Authors
 crossbeam-epoch,https://github.com/crossbeam-rs/crossbeam,MIT OR Apache-2.0,The crossbeam-epoch Authors
@@ -115,6 +116,7 @@ derive_more-impl,https://github.com/JelteF/derive_more,MIT,Jelte Fennema <github
 digest,https://github.com/RustCrypto/traits,MIT OR Apache-2.0,RustCrypto Developers
 displaydoc,https://github.com/yaahc/displaydoc,MIT OR Apache-2.0,Jane Lusby <jlusby@yaah.dev>
 document-features,https://github.com/slint-ui/document-features,MIT OR Apache-2.0,Slint Developers <info@slint.dev>
+dua-core,https://github.com/Byron/dua-cli,MIT,Sebastian Thiel <sebastian.thiel@icloud.com
 dunce,https://gitlab.com/kornelski/dunce,CC0-1.0 OR MIT-0 OR Apache-2.0,Kornel <kornel@geekhood.net>
 dyn-clone,https://github.com/dtolnay/dyn-clone,MIT OR Apache-2.0,David Tolnay <dtolnay@gmail.com>
 either,https://github.com/rayon-rs/either,MIT OR Apache-2.0,bluss
@@ -165,7 +167,6 @@ gix-diff,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Th
 gix-dir,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
 gix-discover,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
 gix-error,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
-gix-features,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
 gix-filter,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
 gix-fs,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
 gix-glob,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
@@ -182,6 +183,7 @@ gix-object,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian 
 gix-odb,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
 gix-pack,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
 gix-packetline,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
+gix-parallel,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
 gix-path,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
 gix-pathspec,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
 gix-prompt,https://github.com/GitoxideLabs/gitoxide,MIT OR Apache-2.0,Sebastian Thiel <sebastian.thiel@icloud.com>
@@ -275,11 +277,9 @@ lading-payload,https://github.com/datadog/lading,MIT,"Brian L. Troutwine <brian.
 lazy_static,https://github.com/rust-lang-nursery/lazy-static.rs,MIT OR Apache-2.0,Marvin Löbel <loebel.marvin@gmail.com>
 leb128fmt,https://github.com/bluk/leb128fmt,MIT OR Apache-2.0,Bryant Luk <code@bryantluk.com>
 libc,https://github.com/rust-lang/libc,MIT OR Apache-2.0,The libc Authors
-libdd-capabilities,https://github.com/DataDog/libdatadog/tree/main/libdd-capabilities,Apache-2.0,The libdd-capabilities Authors
 libdd-common,https://github.com/DataDog/libdatadog/tree/main/datadog-common,Apache-2.0,The libdd-common Authors
 libdd-env,https://github.com/DataDog/libdatadog/tree/main/libdd-env,Apache-2.0,The libdd-env Authors
 libdd-host-identity,https://github.com/DataDog/libdatadog/tree/main/libdd-host-identity,Apache-2.0,The libdd-host-identity Authors
-libdd-networking,https://github.com/DataDog/libdatadog/tree/main/libdd-networking,Apache-2.0,The libdd-networking Authors
 libdd-regex,https://github.com/DataDog/libdatadog/tree/main/libdd-regex,Apache-2.0,The libdd-regex Authors
 libdd-tinybytes,https://github.com/DataDog/libdatadog/tree/main/libdd-tinybytes,Apache-2.0,The libdd-tinybytes Authors
 libdd-trace-model,https://github.com/DataDog/libdatadog/tree/main/libdd-trace-model,Apache-2.0,Datadog Inc. <info@datadoghq.com>
@@ -356,7 +356,7 @@ pest_derive,https://github.com/pest-parser/pest,MIT OR Apache-2.0,Dragoș Tiseli
 pest_generator,https://github.com/pest-parser/pest,MIT OR Apache-2.0,Dragoș Tiselice <dragostiselice@gmail.com>
 pest_meta,https://github.com/pest-parser/pest,MIT OR Apache-2.0,Dragoș Tiselice <dragostiselice@gmail.com>
 petgraph,https://github.com/petgraph/petgraph,MIT OR Apache-2.0,"bluss, mitchmindtree"
-piecemeal,https://github.com/tobz/piecemeal,Apache-2.0,Toby Lawrence <toby@nuclearfurnace.com>
+piecemeal,https://github.com/tobz/piecemeal,MIT OR Apache-2.0,Toby Lawrence <toby@nuclearfurnace.com>
 pin-project,https://github.com/taiki-e/pin-project,Apache-2.0 OR MIT,The pin-project Authors
 pin-project-internal,https://github.com/taiki-e/pin-project,Apache-2.0 OR MIT,The pin-project-internal Authors
 pin-project-lite,https://github.com/taiki-e/pin-project-lite,Apache-2.0 OR MIT,The pin-project-lite Authors
@@ -398,6 +398,7 @@ rawpointer,https://github.com/bluss/rawpointer,MIT OR Apache-2.0,bluss
 rayon,https://github.com/rayon-rs/rayon,MIT OR Apache-2.0,The rayon Authors
 rayon-core,https://github.com/rayon-rs/rayon,MIT OR Apache-2.0,The rayon-core Authors
 rcgen,https://github.com/rustls/rcgen,MIT OR Apache-2.0,The rcgen Authors
+redox_syscall,https://gitlab.redox-os.org/redox-os/kernel,MIT,Jeremy Soller <jackpot51@gmail.com>
 redox_syscall,https://gitlab.redox-os.org/redox-os/syscall,MIT,Jeremy Soller <jackpot51@gmail.com>
 ref-cast,https://github.com/dtolnay/ref-cast,MIT OR Apache-2.0,David Tolnay <dtolnay@gmail.com>
 ref-cast-impl,https://github.com/dtolnay/ref-cast,MIT OR Apache-2.0,David Tolnay <dtolnay@gmail.com>
@@ -427,6 +428,7 @@ rustls-platform-verifier-android,https://github.com/rustls/rustls-platform-verif
 rustls-webpki,https://github.com/rustls/webpki,ISC,The rustls-webpki Authors
 rustversion,https://github.com/dtolnay/rustversion,MIT OR Apache-2.0,David Tolnay <dtolnay@gmail.com>
 ryu,https://github.com/dtolnay/ryu,Apache-2.0 OR BSL-1.0,David Tolnay <dtolnay@gmail.com>
+ryu-js,https://github.com/boa-dev/ryu-js,Apache-2.0 OR BSL-1.0,"David Tolnay <dtolnay@gmail.com>, boa-dev"
 same-file,https://github.com/BurntSushi/same-file,Unlicense OR MIT,Andrew Gallant <jamslam@gmail.com>
 schannel,https://github.com/steffengy/schannel-rs,MIT,"Steven Fackler <sfackler@gmail.com>, Steffen Butzer <steffen.butzer@outlook.com>"
 schemars,https://github.com/GREsau/schemars,MIT,Graham Esau <gesau@hotmail.co.uk>
@@ -459,7 +461,7 @@ serde_with,https://github.com/jonasbb/serde_with,MIT OR Apache-2.0,"Jonas Bushar
 serde_with_macros,https://github.com/jonasbb/serde_with,MIT OR Apache-2.0,Jonas Bushart
 serde_yaml,https://github.com/dtolnay/serde-yaml,MIT OR Apache-2.0,David Tolnay <dtolnay@gmail.com>
 sha1,https://github.com/RustCrypto/hashes,MIT OR Apache-2.0,RustCrypto Developers
-sha1-checked,https://github.com/RustCrypto/hashes,MIT OR Apache-2.0,RustCrypto Developers
+sha1dc,https://github.com/srijs/sha1dc,MIT OR Apache-2.0,The sha1dc Authors
 sha2,https://github.com/RustCrypto/hashes,MIT OR Apache-2.0,RustCrypto Developers
 shake,https://github.com/RustCrypto/XOFs,MIT OR Apache-2.0,RustCrypto Developers
 sharded-slab,https://github.com/hawkw/sharded-slab,MIT,Eliza Weisman <eliza@buoyant.io>
@@ -605,6 +607,7 @@ windows_x86_64_gnu,https://github.com/microsoft/windows-rs,MIT OR Apache-2.0,Mic
 windows_x86_64_gnullvm,https://github.com/microsoft/windows-rs,MIT OR Apache-2.0,Microsoft
 windows_x86_64_msvc,https://github.com/microsoft/windows-rs,MIT OR Apache-2.0,Microsoft
 winnow,https://github.com/winnow-rs/winnow,MIT,The winnow Authors
+winreg,https://github.com/gentoo90/winreg-rs,MIT,Igor Shaula <gentoo90@gmail.com>
 wit-bindgen,https://github.com/bytecodealliance/wit-bindgen,Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT,Alex Crichton <alex@alexcrichton.com>
 wit-bindgen-core,https://github.com/bytecodealliance/wit-bindgen,Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT,Alex Crichton <alex@alexcrichton.com>
 wit-bindgen-rust,https://github.com/bytecodealliance/wit-bindgen,Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT,Alex Crichton <alex@alexcrichton.com>

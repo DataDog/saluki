@@ -3,6 +3,11 @@ version = 2
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
+# Report unsound and unmaintained advisories for every crate in the graph, not only for direct dependencies. Since
+# cargo-deny 0.19 (`unsound`) and 0.22 (`unmaintained`), the default scope is `workspace`. We review these advisories
+# for transitive crates too, so a new one fails the check until we fix it or add an ignore with a reason.
+unsound = "all"
+unmaintained = "all"
 ignore = [
   # These four advisories relate to bugs in `rustls` where the fixed version would bump our AWS-LC dependency to a version
   # that is not FIPS validated, which is a requirement of our build process. We've evaluated these advisories and
@@ -102,11 +107,8 @@ allow-git = [
   # while the crate is consumed from GitHub directly.
   "https://github.com/DataDog/rustls-cng-crypto",
 
-  # Yet-to-be-published version of incremental Protocol Buffers encoding library.
-  "https://github.com/tobz/piecemeal.git",
-
-  # Datadog-maintained trace obfuscation crate (`libdd-trace-obfuscation`), shared with Datadog's other trace
-  # obfuscation implementations. The version we need is not on crates.io yet, so it is consumed from GitHub and pinned
-  # to a specific revision in Cargo.toml.
+  # Datadog-maintained trace crates (`libdd-trace-model`, `libdd-trace-normalization`, and `libdd-trace-obfuscation`),
+  # shared with Datadog's other trace implementations. The versions we need are not on crates.io yet, so we consume
+  # them from GitHub and pin them to a specific revision in Cargo.toml.
   "https://github.com/DataDog/libdatadog.git",
 ]

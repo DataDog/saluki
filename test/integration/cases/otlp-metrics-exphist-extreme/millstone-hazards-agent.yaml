@@ -1,0 +1,11 @@
+seed: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131]
+target: "{{ self.connections.agent.url }}/v1/metrics"
+# Millstone needs an explicit content type for a static OTLP protobuf payload.
+content_type: "application/x-protobuf"
+volume: 1
+corpus:
+  size: 1
+  payload:
+    # ExportMetricsServiceRequest with the exponential histograms of every hazard and a valid one, built by
+    # bin/correctness/otlp-fixtures. Regenerate it with `make generate-correctness-fixtures` rather than editing it here.
+    static_base64: "CvgEEvUEElEKGW90bHBwcm9iZS5tZXhwLm9mZnNldF9tYXhSNAowEQAAKjb+nJcXGQDkNYoAnZcXIQIAAAAAAAAAKQAAAAAAABBAQgoI/v///w8SAgEBEAESUAoZb3RscHByb2JlLm1leHAub2Zmc2V0X3RvcFIzCi8RAAAqNv6clxcZAOQ1igCdlxchAQAAAAAAAAApAAAAAAAAAEBCCQj+////DxIBARABEkoKFm90bHBwcm9iZS5tZXhwLnBvc19pbmZSMAosEQAAKjb+nJcXGQDkNYoAnZcXIQEAAAAAAAAAKQAAAAAAAPA/QgYIgBASAQEQARJPChhvdGxwcHJvYmUubWV4cC5zY2FsZV9taW5SMwovEQAAKjb+nJcXGQDkNYoAnZcXIQMAAAAAAAAAKQAAAAAAAAhAMP////8PQgMSAQMQARJMChhvdGxwcHJvYmUubWV4cC51bmRlcmZsb3dSMAosEQAAKjb+nJcXGQDkNYoAnZcXIQIAAAAAAAAAKQAAAAAAAAAAQgYIlxESAQIQARJNChdvdGxwcHJvYmUubWV4cC5zdHJhZGRsZVIyCi4RAAAqNv6clxcZAOQ1igCdlxchAgAAAAAAAAApAAAAAAAAAAAwAUIGCLMIEgECEAESTAoXb3RscHByb2JlLm1leHAudG9vX21hbnlSMQotEQAAKjb+nJcXGQDkNYoAnZcXIQCj4REAAAAAKQAAAAAAAAAAOQCj4REAAAAAEAESRgoUb3RscHByb2JlLm1leHAudmFsaWRSLgoqEQAAKjb+nJcXGQDkNYoAnZcXIQMAAAAAAAAAKQAAAAAAABJAQgQSAgECEAE="

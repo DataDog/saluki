@@ -1,16 +1,23 @@
-build-correctness-tools-image:
+# Builds the correctness tools image natively for one architecture and pushes it as
+# `correctness-tools:<commit>-<arch>`. The correctness tests use the amd64 image. Each run starts a new builder with
+# empty cache mounts, so the job gets the resources and timeout of the ADP image builds.
+.build-correctness-tools-image-base:
+  extends: .build-common-variables
   stage: e2e
-  image: ${DOCKER_BUILD_IMAGE}
+  image: ${SALUKI_GENERAL_CI_IMAGE}
   needs: []
   retry: 2
-  timeout: 10m
+  timeout: 25m
   script:
+    - docker buildx create --name correctness-tools-builder --driver docker-container --use
     - docker buildx build
-      --platform linux/amd64
+      --platform linux/${TEST_ARCH}
       --file ./docker/Dockerfile.correctness-tools
-      --tag ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}
-      --build-arg BUILD_IMAGE=${PUBLIC_BASE_IMAGE}
+      --tag ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}-${TEST_ARCH}
+      --build-arg BUILD_IMAGE=${ADP_BUILD_IMAGE}
+      --build-arg BUILD_BASE=build-prepped
       --build-arg APP_IMAGE=${PUBLIC_BASE_IMAGE}
+      --build-arg CI
       --label git.repository=${CI_PROJECT_NAME}
       --label git.branch=${CI_COMMIT_REF_NAME}
       --label git.commit=${CI_COMMIT_SHA}
@@ -19,6 +26,20 @@ build-correctness-tools-image:
       --push
       .
 
+build-correctness-tools-image-amd64:
+  extends: .build-correctness-tools-image-base
+  tags: ["docker-in-docker:amd64"]
+  variables:
+    TEST_ARCH: amd64
+
+build-correctness-tools-image-arm64:
+  extends: .build-correctness-tools-image-base
+  tags: ["docker-in-docker:arm64"]
+  variables:
+    TEST_ARCH: arm64
+
+# Builds the bundled Agent and ADP image for both architectures. The Dockerfile only copies files and removes some, so
+# the build compiles nothing.
 build-bundled-agent-adp-image:
   stage: e2e
   image: ${DOCKER_BUILD_IMAGE}
@@ -42,7 +63,7 @@ build-bundled-agent-adp-image:
       echo "Building converged image on DD_AGENT_IMAGE=${DD_AGENT_IMAGE}"
     # AGENT_NIGHTLY changes the image contents; schedules sharing a commit need separate tags.
     - docker buildx build
-      --platform linux/amd64
+      --platform linux/amd64,linux/arm64
       --file ./docker/Dockerfile.datadog-agent
       --tag ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID}
       --build-arg DD_AGENT_IMAGE="${DD_AGENT_IMAGE}"
@@ -57,22 +78,36 @@ build-bundled-agent-adp-image:
       --push
       .
 
-# Compile panoramic and the static courier once. The dynamically generated child pipeline below
-# pulls this artifact instead of rebuilding per test.
-build-panoramic-binary:
+# Compiles panoramic and the static courier once for each architecture. The Linux integration jobs and the
+# dynamically generated child pipeline below pull this artifact instead of rebuilding per test. The child pipeline uses
+# the amd64 artifact.
+.build-panoramic-binary-base:
   extends: .build-common-variables
   stage: e2e
-  tags: ["arch:amd64"]
   needs: []
   retry: 2
   timeout: 30m
   image: "${SALUKI_BUILD_CI_IMAGE}"
   artifacts:
     expire_in: 1 day
-    paths: [target/release/panoramic, target/x86_64-unknown-linux-musl/release/courier]
+    paths:
+      - target/release/panoramic
+      - target/${COURIER_TARGET}/release/courier
   script:
     - make build-panoramic
-    - make build-courier COURIER_TARGET=x86_64-unknown-linux-musl
+    - make build-courier COURIER_TARGET=${COURIER_TARGET}
+
+build-panoramic-binary-amd64:
+  extends: .build-panoramic-binary-base
+  tags: ["arch:amd64"]
+  variables:
+    COURIER_TARGET: x86_64-unknown-linux-musl
+
+build-panoramic-binary-arm64:
+  extends: .build-panoramic-binary-base
+  tags: ["arch:arm64"]
+  variables:
+    COURIER_TARGET: aarch64-unknown-linux-musl
 
 # Scan test/correctness/cases/ and emit a child-pipeline YAML with one job per test
 # directory. Each emitted job extends mixins from .gitlab/correctness-mixins.yml.
@@ -81,8 +116,8 @@ generate-correctness-pipeline:
   image: "${SALUKI_BUILD_CI_IMAGE}"
   needs:
     - build-bundled-agent-adp-image
-    - build-correctness-tools-image
-    - build-panoramic-binary
+    - build-correctness-tools-image-amd64
+    - build-panoramic-binary-amd64
   script:
     - bash ci/tooling/generate-correctness-pipeline.sh > generated-correctness.yml
   artifacts:
@@ -109,13 +144,10 @@ run-correctness-tests:
     # folds child status into the parent
     strategy: depend
 
-test-integration:
+# Runs every integration case on Linux, with the images the pipeline built. Each variant sets `TEST_ARCH`, its runner,
+# and the `needs` that build its architecture.
+.test-integration-linux-base:
   stage: e2e
-  tags: ["docker-in-docker:amd64"]
-  needs:
-    - build-bundled-agent-adp-image
-    - build-correctness-tools-image
-    - build-panoramic-binary
   retry: 2
   timeout: 20m
   image: "${SALUKI_BUILD_CI_IMAGE}"
@@ -135,6 +167,7 @@ test-integration:
     RUNNER_AFTER_SCRIPT_TIMEOUT: 2m
     PANORAMIC_LOG_DIR: integration-logs/${CI_JOB_ID}
     BUNDLED_IMAGE: ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID}
+    CORRECTNESS_TOOLS_IMAGE: ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}-${TEST_ARCH}
   before_script:
     # The upload runs in a separate shell. Keep its credentials out of the test processes.
     - unset DD_STS_OIDC_TOKEN DD_API_KEY
@@ -145,13 +178,33 @@ test-integration:
     - docker pull "$BUNDLED_IMAGE"
     - docker inspect --format 'Bundled Agent image {{ index .Config.Labels "agent.image" }}' "$BUNDLED_IMAGE"
     - docker tag "$BUNDLED_IMAGE" saluki-images/datadog-agent:testing-devel
-    - docker pull ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}
-    - docker tag ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA} saluki-images/correctness-tools:latest
-    # Run the panoramic binary and the courier that build-panoramic-binary published, from the repository root.
+    - docker pull "$CORRECTNESS_TOOLS_IMAGE"
+    - docker tag "$CORRECTNESS_TOOLS_IMAGE" saluki-images/correctness-tools:latest
+    # Run the panoramic binary and the courier that build-panoramic-binary-<arch> published, from the repository root.
     - target/release/panoramic run -d $(pwd)/test/integration/cases
   after_script:
     - bash ci/tooling/report-panoramic-results.sh convert integration
     - bash ci/tooling/report-panoramic-results.sh upload
+
+test-integration-linux-arm64:
+  extends: .test-integration-linux-base
+  tags: ["docker-in-docker:arm64"]
+  needs:
+    - build-bundled-agent-adp-image
+    - build-correctness-tools-image-arm64
+    - build-panoramic-binary-arm64
+  variables:
+    TEST_ARCH: arm64
+
+test-integration-linux-amd64:
+  extends: [.test-integration-linux-base, .skip-on-development-push]
+  tags: ["docker-in-docker:amd64"]
+  needs:
+    - build-bundled-agent-adp-image
+    - build-correctness-tools-image-amd64
+    - build-panoramic-binary-amd64
+  variables:
+    TEST_ARCH: amd64
 
 # Runs the integration cases that declare macOS directly on a bare-metal macOS runner. No
 # Docker, no virtualization: panoramic spawns ADP (and the Core Agent for converged cases) as
@@ -163,7 +216,7 @@ test-integration:
   stage: e2e
   needs: []
   retry: 2
-  timeout: 38m
+  timeout: 48m
   id_tokens:
     DD_STS_OIDC_TOKEN:
       aud: dd-sts
@@ -175,7 +228,7 @@ test-integration:
       - $PANORAMIC_LOG_DIR/
     when: always
   variables:
-    RUNNER_SCRIPT_TIMEOUT: 30m
+    RUNNER_SCRIPT_TIMEOUT: 40m
     RUNNER_AFTER_SCRIPT_TIMEOUT: 5m
     PANORAMIC_LOG_DIR: integration-logs/${CI_JOB_ID}
   before_script:
@@ -190,12 +243,15 @@ test-integration:
     #     $CI_PROJECT_DIR/target/<profile>/, holds UDP 48125 / TCP 45100–45102 etc. across runs).
     #     Both profiles are swept because BUILD_PROFILE flows from .gitlab-ci.yml workflow
     #     rules: `release` on dev pipelines, `optimized-release` on tagged release pipelines.
+    #   - a stranded datadog-intake process (built into $CI_PROJECT_DIR/target/release/), which holds TCP 2049 and
+    #     UDP 9125 across runs.
     #   - stale Datadog Agent DMG mounts from interrupted installs; these runners persist across jobs.
     #   - the state directory of participant cases, which panoramic refuses to start with while it exists.
     - sudo pkill -9 -f /tmp/saluki-dda/ || true
     - bash ci/tooling/cleanup-macos-dda-mounts.sh || true
     - sudo pkill -9 -f /target/release/agent-data-plane || true
     - sudo pkill -9 -f /target/optimized-release/agent-data-plane || true
+    - sudo pkill -9 -f /target/release/datadog-intake || true
     - sudo rm -rf /tmp/panoramic
   script:
     - make test-integration-macos-ci
@@ -218,12 +274,7 @@ test-integration:
     - bash ci/tooling/report-panoramic-results.sh upload
 
 test-integration-macos-arm64:
-  extends:
-    - .macos-arm64-test-job
-    - .test-integration-macos-base
+  extends: [.macos-arm64-test-job, .test-integration-macos-base]
 
 test-integration-macos-amd64:
-  extends:
-    - .macos-amd64-test-job
-    - .test-integration-macos-base
-    - .macos-skip-on-development-push
+  extends: [.macos-amd64-test-job, .test-integration-macos-base, .skip-on-development-push]
