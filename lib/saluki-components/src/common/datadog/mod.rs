@@ -22,6 +22,12 @@ use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt, S
 use stringtheory::MetaString;
 use tracing::debug;
 
+/// Lowest valid HTTP status code.
+pub(crate) const MIN_HTTP_STATUS_CODE: u64 = 100;
+
+/// Exclusive upper bound of valid HTTP status codes.
+pub(crate) const MAX_HTTP_STATUS_CODE: u64 = 600;
+
 /// Metric key used to store Datadog sampling priority (`_sampling_priority_v1`).
 pub const SAMPLING_PRIORITY_METRIC_KEY: &str = "_sampling_priority_v1";
 

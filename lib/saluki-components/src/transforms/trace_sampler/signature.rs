@@ -7,8 +7,7 @@
 use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt, Span, Trace};
 use stringtheory::MetaString;
 
-use crate::common::datadog::get_trace_env;
-use crate::common::otlp::traces::transform::{MAX_HTTP_STATUS_CODE, MIN_HTTP_STATUS_CODE};
+use crate::common::datadog::{get_trace_env, MAX_HTTP_STATUS_CODE, MIN_HTTP_STATUS_CODE};
 
 const OFFSET_32: u32 = 2166136261;
 const PRIME_32: u32 = 16777619;
@@ -158,7 +157,7 @@ mod tests {
     use saluki_core::data_model::event::trace::{AttributeValue, Span};
     use stringtheory::MetaString;
 
-    use super::{compute_span_hash, KEY_HTTP_STATUS_CODE};
+    use super::{compute_span_hash, fnv1a_32_continue, fnv1a_32_start, KEY_HTTP_STATUS_CODE};
 
     fn span_with_code(code: Option<AttributeValue>) -> Span {
         let mut span = Span::new(
@@ -246,9 +245,9 @@ mod tests {
 
     #[test]
     fn numeric_code_hash_is_the_fnv_of_its_little_endian_bytes() {
-        let mut expected = super::fnv1a_32_start(b"");
+        let mut expected = fnv1a_32_start(b"");
         for bytes in [&b"svc"[..], b"op", &[0u8], b"res", &200u32.to_le_bytes()] {
-            expected = super::fnv1a_32_continue(expected, bytes);
+            expected = fnv1a_32_continue(expected, bytes);
         }
         assert_eq!(hash_of(Some(AttributeValue::Int(200))), expected);
     }
@@ -256,9 +255,9 @@ mod tests {
     #[test]
     fn string_code_hash_is_the_fnv_of_its_text() {
         // Hash the fields by hand: service, name, error flag, resource, then the status code text.
-        let mut expected = super::fnv1a_32_start(b"");
+        let mut expected = fnv1a_32_start(b"");
         for bytes in [&b"svc"[..], b"op", &[0u8], b"res", b"200"] {
-            expected = super::fnv1a_32_continue(expected, bytes);
+            expected = fnv1a_32_continue(expected, bytes);
         }
         assert_eq!(hash_of(Some(string_code("200"))), expected);
     }

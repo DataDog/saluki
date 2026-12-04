@@ -27,7 +27,9 @@ use stringtheory::interning::{GenericMapInterner, Interner};
 use stringtheory::MetaString;
 use tracing::error;
 
-use crate::common::datadog::{OTEL_TRACE_ID_META_KEY, SAMPLING_PRIORITY_METRIC_KEY};
+use crate::common::datadog::{
+    MAX_HTTP_STATUS_CODE, MIN_HTTP_STATUS_CODE, OTEL_TRACE_ID_META_KEY, SAMPLING_PRIORITY_METRIC_KEY,
+};
 use crate::common::otlp::attributes::HTTP_MAPPINGS;
 use crate::common::otlp::semantics::{DdSpanAccessor, OtelSpanAccessor};
 use crate::common::otlp::traces::sampling::sample_rate_from_tracestate;
@@ -80,9 +82,6 @@ const FAAS_INVOKED_NAME_KEY: &str = "faas.invoked_name";
 const FAAS_TRIGGER_KEY: &str = "faas.trigger";
 const NETWORK_PROTOCOL_NAME_KEY: &str = "network.protocol.name";
 const HTTP_STATUS_CODE_KEY: &str = "http.status_code";
-pub(crate) const MIN_HTTP_STATUS_CODE: u64 = 100;
-// Exclusive upper bound.
-pub(crate) const MAX_HTTP_STATUS_CODE: u64 = 600;
 const HTTP_RESPONSE_STATUS_CODE_KEY: &str = "http.response.status_code";
 const SPAN_KIND_META_KEY: &str = "span.kind";
 const UNNAMED_OPERATION_NAME: &str = "unnamed_operation";
