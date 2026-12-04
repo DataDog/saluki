@@ -591,7 +591,7 @@ impl Iterator for OtlpTraceEventsIter {
             if entry.rejected {
                 // An invalid trace ID: drop the group whole.
                 self.metrics
-                    .spans_dropped_foreign_trace()
+                    .spans_dropped_invalid_trace_id()
                     .increment(entry.spans.len() as u64);
                 continue;
             }
