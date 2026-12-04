@@ -313,7 +313,7 @@ fn metric_values_from_raw(
 
             // SAFETY: We've already checked above that `input` is valid UTF-8.
             let value = unsafe { std::str::from_utf8_unchecked(input) };
-            MetricValues::set(value.to_string())
+            MetricValues::set(value)
         }
         MetricType::Timer | MetricType::Histogram => MetricValues::histogram_sampled_fallible(floats, sample_rate)?,
         MetricType::Distribution => MetricValues::distribution_sampled_fallible(floats, sample_rate)?,
@@ -1016,7 +1016,6 @@ mod tests {
             // metric must satisfy both.
             if let Ok(Some(metric)) = parse_dsd_metric(&input) {
                 let name = metric.context().name();
-                let name = name.as_ref();
                 prop_assert!(!name.is_empty(), "parsed metric name must be non-empty for input {input:?}");
                 prop_assert!(
                     !name.contains(':'),

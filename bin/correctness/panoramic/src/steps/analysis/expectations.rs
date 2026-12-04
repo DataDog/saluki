@@ -116,6 +116,11 @@ pub struct TracesExpectations {
     ///
     /// It applies only when the step compares stats.
     pub min_stats_groups: Option<NonZeroUsize>,
+
+    /// The maximum number of APM stats groups that each side is expected to hold.
+    ///
+    /// It applies only when the step compares stats.
+    pub max_stats_groups: Option<NonZeroUsize>,
 }
 
 /// What one side of a trace comparison holds.
@@ -169,6 +174,12 @@ impl TracesExpectations {
         let limits = [
             ("traces", "max_traces", held.traces, self.max_traces),
             ("spans", "max_spans", held.spans.len(), self.max_spans),
+            (
+                "stats groups",
+                "max_stats_groups",
+                held.stats_groups,
+                self.max_stats_groups,
+            ),
         ];
         for (what, key, found, max) in limits {
             if let Some(max) = max.filter(|max| found > max.get()) {
@@ -222,13 +233,15 @@ impl TracesExpectations {
     }
 }
 
-/// A span that a side must hold, by its service, its operation name, its resource, its `meta` tags and its chunk.
+/// A span that a side must hold, by its service, its operation name, its resource, its `meta` tags, its `metrics` and
+/// its chunk and payload.
 ///
 /// The service, the name and the resource select the spans of a side, and the other fields say what every selected
-/// span must hold: the `meta` tags of the span, and the `priority`, the `dropped_trace` mark and the `chunk_tags` of the
-/// trace chunk that holds it. A side meets the entry when it selects at least one span and every selected span meets
-/// every one of them, so a second span that leaks what the first one scrubbed fails it. A failure names the fields
-/// that a selected span holds wrong, so a field that a side should have scrubbed shows its value.
+/// span must hold: the `meta` tags and the `metrics` of the span, the `priority`, the `dropped_trace` mark and the
+/// `chunk_tags` of the trace chunk that holds it, and the `env` of the Agent payload that holds it. A side meets the
+/// entry when it selects at least one span and every selected span meets every one of them, so a second span that
+/// leaks what the first one scrubbed fails it. A failure names the fields that a selected span holds wrong, so a field
+/// that a side should have scrubbed shows its value.
 ///
 /// An entry applies to both sides, unless it sets `side`. A side-specific entry holds one side to a value that the
 /// other side does not yet produce, while a known difference covers the gap between them. When the other side meets the
@@ -240,17 +253,19 @@ pub struct ExpectedSpan {
     name: Option<String>,
     resource: Option<String>,
     meta: BTreeMap<String, MetaExpectation>,
+    metrics: BTreeMap<String, MetricExpectation>,
     priority: Option<i32>,
     dropped_trace: Option<bool>,
     chunk_tags: BTreeMap<String, MetaExpectation>,
+    env: Option<String>,
     side: Option<Side>,
 }
 
 /// A span that neither side may hold, by its service, its operation name and its resource.
 ///
 /// A span meets the entry when it has the service, and the name and the resource if the entry sets them. The entry
-/// takes no `meta`, no chunk field and no `side`: `not_contains` would turn around, since it holds a tag that is
-/// present and lacks the value, and a span that one side drops is one that both sides drop.
+/// takes no `meta`, no `metrics`, no chunk field and no `side`: `not_contains` would turn around, since it holds a tag
+/// that is present and lacks the value, and a span that one side drops is one that both sides drop.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "ExpectedSpanFields")]
 pub struct AbsentSpan(ExpectedSpan);
@@ -259,11 +274,11 @@ impl TryFrom<ExpectedSpanFields> for AbsentSpan {
     type Error = String;
 
     fn try_from(fields: ExpectedSpanFields) -> Result<Self, Self::Error> {
-        if !fields.meta.is_empty() || fields.has_chunk_checks() || fields.side.is_some() {
+        if !fields.meta.is_empty() || !fields.metrics.is_empty() || fields.has_chunk_checks() || fields.side.is_some() {
             return Err(format!(
                 "an `absent` span of service '{}' takes a `name` and a `resource`, but no `meta`, no chunk check \
-                 (`priority`, `dropped_trace` or `chunk_tags`) and no `side`: a span that must not exist has no tags \
-                 to check, and both sides must drop it",
+                 (`priority`, `dropped_trace`, `chunk_tags` or `env`), no `metrics` and no `side`: a span that must not \
+                 exist has no tags to check, and both sides must drop it",
                 fields.service
             ));
         }
@@ -326,19 +341,23 @@ struct ExpectedSpanFields {
     #[serde(default)]
     meta: BTreeMap<String, MetaExpectation>,
     #[serde(default)]
+    metrics: BTreeMap<String, MetricExpectation>,
+    #[serde(default)]
     priority: Option<i32>,
     #[serde(default)]
     dropped_trace: Option<bool>,
     #[serde(default)]
     chunk_tags: BTreeMap<String, MetaExpectation>,
     #[serde(default)]
+    env: Option<String>,
+    #[serde(default)]
     side: Option<Side>,
 }
 
 impl ExpectedSpanFields {
-    /// Returns whether the entry checks the trace chunk of the span.
+    /// Returns whether the entry checks the trace chunk or the Agent payload of the span.
     fn has_chunk_checks(&self) -> bool {
-        self.priority.is_some() || self.dropped_trace.is_some() || !self.chunk_tags.is_empty()
+        self.priority.is_some() || self.dropped_trace.is_some() || !self.chunk_tags.is_empty() || self.env.is_some()
     }
 }
 
@@ -359,9 +378,11 @@ impl TryFrom<ExpectedSpanFields> for ExpectedSpan {
             name: fields.name,
             resource: fields.resource,
             meta: fields.meta,
+            metrics: fields.metrics,
             priority: fields.priority,
             dropped_trace: fields.dropped_trace,
             chunk_tags: fields.chunk_tags,
+            env: fields.env,
             side: fields.side,
         })
     }
@@ -400,12 +421,23 @@ impl ExpectedSpan {
 
     /// Returns whether the entry checks more of a selected span than its service, name and resource.
     fn checks_selected_spans(&self) -> bool {
-        !self.meta.is_empty() || self.priority.is_some() || self.dropped_trace.is_some() || !self.chunk_tags.is_empty()
+        !self.meta.is_empty()
+            || !self.metrics.is_empty()
+            || self.priority.is_some()
+            || self.dropped_trace.is_some()
+            || !self.chunk_tags.is_empty()
+            || self.env.is_some()
     }
 
-    /// Returns a line for each `meta` tag, and each field of the chunk, of `span` that the expectation leaves unmet.
+    /// Returns a line for each `meta` tag, each metric, and each field of the chunk, of `span` that the expectation
+    /// leaves unmet.
     fn mismatches(&self, span: &Span) -> Vec<String> {
         let mut mismatches = tag_mismatches("meta", &self.meta, |key| span.get_meta_field(key));
+        mismatches.extend(self.metrics.iter().filter_map(|(key, expected)| {
+            expected
+                .mismatch(span.get_metrics_field(key))
+                .map(|mismatch| format!("`metrics.{}` {}", key, mismatch))
+        }));
         if let Some(expected) = self.priority.filter(|expected| *expected != span.priority()) {
             mismatches.push(format!("`priority` is `{}`, not `{}`", span.priority(), expected));
         }
@@ -419,18 +451,28 @@ impl ExpectedSpan {
         mismatches.extend(tag_mismatches("chunk_tags", &self.chunk_tags, |key| {
             span.chunk_tag(key)
         }));
+        if let Some(expected) = &self.env {
+            let env = span.agent_env();
+            if env != expected {
+                mismatches.push(format!(
+                    "the `env` of the Agent payload is `{}`, not `{}`",
+                    env, expected
+                ));
+            }
+        }
         mismatches
     }
 
     /// Returns whether the spans of one side meet the expectation: it selects a span, and every selected span meets
-    /// the `meta` and chunk expectations.
+    /// the `meta`, `metrics` and chunk expectations.
     fn is_met_by_side(&self, spans: &HashMap<u64, Span>) -> bool {
         let mut selected = spans.values().filter(|span| self.selects(span)).peekable();
         selected.peek().is_some() && selected.all(|span| self.mismatches(span).is_empty())
     }
 
-    /// Writes the expectation as `service=.., name=.., resource=.., meta.<key> ..`, followed by the chunk fields as
-    /// `priority=..`, `dropped_trace=..` and `chunk_tags.<key> ..`, leaving out what it doesn't set.
+    /// Writes the expectation as `service=.., name=.., resource=.., meta.<key> .., metrics.<key> ..`, followed by the
+    /// chunk fields as `priority=..`, `dropped_trace=..` and `chunk_tags.<key> ..`, and `env=..`, leaving out what it
+    /// doesn't set.
     fn describe(&self) -> String {
         let mut parts = vec![format!("service={}", self.service)];
         if let Some(name) = &self.name {
@@ -442,6 +484,9 @@ impl ExpectedSpan {
         for (key, expected) in &self.meta {
             parts.push(format!("meta.{} {}", key, expected.describe()));
         }
+        for (key, expected) in &self.metrics {
+            parts.push(format!("metrics.{} {}", key, expected.describe()));
+        }
         if let Some(priority) = self.priority {
             parts.push(format!("priority={}", priority));
         }
@@ -451,14 +496,17 @@ impl ExpectedSpan {
         for (key, expected) in &self.chunk_tags {
             parts.push(format!("chunk_tags.{} {}", key, expected.describe()));
         }
+        if let Some(env) = &self.env {
+            parts.push(format!("env={}", env));
+        }
         parts.join(", ")
     }
 
     /// Says what the spans that the expectation selects hold, to show how close a side came.
     ///
-    /// If a span has the service, the name and the resource, it says which `meta` tags and chunk fields are wrong, for
-    /// each such span that holds one wrong. Otherwise it lists the fields that the expectation sets: the names, the
-    /// resources, or both as `name/resource` pairs.
+    /// If a span has the service, the name and the resource, it says which `meta` tags, metrics and chunk fields are
+    /// wrong, for each such span that holds one wrong. Otherwise it lists the fields that the expectation sets: the
+    /// names, the resources, or both as `name/resource` pairs.
     fn describe_held(&self, spans: &HashMap<u64, Span>) -> String {
         let selected = spans.iter().filter(|(_, span)| self.selects(span)).collect::<Vec<_>>();
         if !self.checks_selected_spans() || selected.is_empty() {
@@ -538,16 +586,23 @@ fn tag_mismatches<'a>(
         .collect()
 }
 
-/// What a span must hold in one `meta` tag, or in one tag of its trace chunk: the whole value, or a part that the value
-/// must not hold.
+/// What a span must hold in one `meta` tag, or in one tag of its trace chunk: the whole value, a part that the value
+/// must not hold, or no tag at all.
 ///
 /// A case writes a string for a value that the tag must equal, or a map of `equals` and `not_contains`, which can set
-/// both. The tag must be present. Use `not_contains` for a secret that a side must scrub, together with `equals` for the
-/// scrubbed value, so that a tag that a side drops fails the expectation instead of passing it.
+/// both, or the map `{absent: true}`. Without `absent`, the tag must be present. Use `not_contains` for a secret that a
+/// side must scrub, together with `equals` for the scrubbed value, so that a tag that a side drops fails the expectation
+/// instead of passing it. Use `absent` for a tag that a side must not write.
 #[derive(Clone, Debug)]
-pub struct MetaExpectation {
-    equals: Option<String>,
-    not_contains: Option<String>,
+pub enum MetaExpectation {
+    /// The tag is present, and its value meets `equals` and `not_contains`, whichever are set.
+    Value {
+        equals: Option<String>,
+        not_contains: Option<String>,
+    },
+
+    /// The tag is missing.
+    Absent,
 }
 
 /// The map form of [`MetaExpectation`].
@@ -558,6 +613,8 @@ struct MetaChecks {
     equals: Option<String>,
     #[serde(default)]
     not_contains: Option<String>,
+    #[serde(default)]
+    absent: bool,
 }
 
 impl<'de> Deserialize<'de> for MetaExpectation {
@@ -568,24 +625,37 @@ impl<'de> Deserialize<'de> for MetaExpectation {
             type Value = MetaExpectation;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a string, or a map of `equals` and `not_contains`")
+                formatter.write_str("a string, or a map of `equals` and `not_contains`, or `absent`")
             }
 
             fn visit_str<E: de::Error>(self, equals: &str) -> Result<Self::Value, E> {
-                Ok(MetaExpectation {
+                Ok(MetaExpectation::Value {
                     equals: Some(equals.to_string()),
                     not_contains: None,
                 })
             }
 
             fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                let MetaChecks { equals, not_contains } = MetaChecks::deserialize(MapAccessDeserializer::new(map))?;
+                let MetaChecks {
+                    equals,
+                    not_contains,
+                    absent,
+                } = MetaChecks::deserialize(MapAccessDeserializer::new(map))?;
+                if absent {
+                    if equals.is_some() || not_contains.is_some() {
+                        return Err(de::Error::custom(
+                            "a `meta` expectation with `absent` takes no `equals` and no `not_contains`: a tag that \
+                             must be missing has no value to check",
+                        ));
+                    }
+                    return Ok(MetaExpectation::Absent);
+                }
                 if equals.is_none() && not_contains.is_none() {
                     return Err(de::Error::custom(
-                        "a `meta` expectation needs `equals` or `not_contains`",
+                        "a `meta` expectation needs `equals`, `not_contains` or `absent: true`",
                     ));
                 }
-                Ok(MetaExpectation { equals, not_contains })
+                Ok(MetaExpectation::Value { equals, not_contains })
             }
         }
 
@@ -596,28 +666,115 @@ impl<'de> Deserialize<'de> for MetaExpectation {
 impl MetaExpectation {
     /// Says how `actual` fails the expectation, or returns `None` when it meets it.
     fn mismatch(&self, actual: Option<&str>) -> Option<String> {
+        let (equals, not_contains) = match self {
+            Self::Absent => return actual.map(|actual| format!("is `{}`, but must be missing", abbreviate(actual))),
+            Self::Value { equals, not_contains } => (equals, not_contains),
+        };
         let Some(actual) = actual else {
             return Some("is missing".to_string());
         };
-        if let Some(equals) = self.equals.as_deref().filter(|equals| *equals != actual) {
+        if let Some(equals) = equals.as_deref().filter(|equals| *equals != actual) {
             return Some(format!("is `{}`, not `{}`", abbreviate(actual), abbreviate(equals)));
         }
-        if let Some(part) = self.not_contains.as_deref().filter(|part| actual.contains(part)) {
+        if let Some(part) = not_contains.as_deref().filter(|part| actual.contains(part)) {
             return Some(format!("is `{}`, and holds `{}`", abbreviate(actual), abbreviate(part)));
         }
         None
     }
 
-    /// Writes the expectation as `= <value>` or `without <part>`, or both.
+    /// Writes the expectation as `= <value>` or `without <part>`, or both, or as `missing`.
     fn describe(&self) -> String {
+        let (equals, not_contains) = match self {
+            Self::Absent => return "missing".to_string(),
+            Self::Value { equals, not_contains } => (equals, not_contains),
+        };
         let mut parts = Vec::new();
-        if let Some(equals) = &self.equals {
+        if let Some(equals) = equals {
             parts.push(format!("= {}", abbreviate(equals)));
         }
-        if let Some(part) = &self.not_contains {
+        if let Some(part) = not_contains {
             parts.push(format!("without {}", abbreviate(part)));
         }
         parts.join(" ")
+    }
+}
+
+/// What a span must hold in one entry of its `metrics`: an exact number, or no entry at all.
+///
+/// A case writes a number for a value that the metric must equal, or the map `{absent: true}`. The metric must be
+/// present unless it is `absent`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MetricExpectation {
+    /// The metric is present and equals the number.
+    Equals(f64),
+
+    /// The metric is missing.
+    Absent,
+}
+
+/// The map form of [`MetricExpectation`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MetricChecks {
+    absent: bool,
+}
+
+impl<'de> Deserialize<'de> for MetricExpectation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> de::Visitor<'de> for Visitor {
+            type Value = MetricExpectation;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a number, or the map `{absent: true}`")
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(MetricExpectation::Equals(value as f64))
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(MetricExpectation::Equals(value as f64))
+            }
+
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                Ok(MetricExpectation::Equals(value))
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                match MetricChecks::deserialize(MapAccessDeserializer::new(map))? {
+                    MetricChecks { absent: true } => Ok(MetricExpectation::Absent),
+                    MetricChecks { absent: false } => Err(de::Error::custom(
+                        "a `metrics` expectation that is a map must set `absent: true`: write a number to expect a value",
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+impl MetricExpectation {
+    /// Says how `actual` fails the expectation, or returns `None` when it meets it.
+    fn mismatch(&self, actual: Option<f64>) -> Option<String> {
+        match (self, actual) {
+            (Self::Absent, None) => None,
+            (Self::Absent, Some(actual)) => Some(format!("is `{}`, but must be missing", actual)),
+            (Self::Equals(_), None) => Some("is missing".to_string()),
+            (Self::Equals(equals), Some(actual)) => {
+                (actual != *equals).then(|| format!("is `{}`, not `{}`", actual, equals))
+            }
+        }
+    }
+
+    /// Writes the expectation as `= <value>` or `missing`.
+    fn describe(&self) -> String {
+        match self {
+            Self::Equals(equals) => format!("= {}", equals),
+            Self::Absent => "missing".to_string(),
+        }
     }
 }
 

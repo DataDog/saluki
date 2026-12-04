@@ -213,21 +213,15 @@ fn keyed_errors(errors: &TranslateErrors) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Replays the started case `case_name` of `corpus` under `commit`.
+/// Replays the updates of one started case under `commit`.
 ///
 /// Under [`Commit::Accepted`] a rejected first snapshot abandons the case, as a rejected startup
 /// ends the process: the later events are not applied and get no record. A step that fails is part
 /// of the result, not an error.
-///
-/// # Errors
-///
-/// Returns an error if the loader cannot build the case's stream, the case never started, the stream
-/// does not open with a snapshot, or an event converts to no update.
-pub(crate) fn replay_case(corpus: &Corpus, case_name: &str, commit: Commit) -> Result<Vec<StepRecord>, String> {
-    let updates = case_updates(corpus, case_name)?;
+pub(crate) fn replay_updates(updates: &[ConfigUpdate], commit: Commit) -> Vec<StepRecord> {
     let mut replay = Replay::new(commit);
     let mut steps = Vec::with_capacity(updates.len());
-    for update in &updates {
+    for update in updates {
         let (record, _) = replay.apply(update);
         let abandoned = record.failure.as_ref().is_some_and(|f| f.stage == Stage::Panic)
             || (steps.is_empty() && commit == Commit::Accepted && !record.committed);
@@ -236,7 +230,7 @@ pub(crate) fn replay_case(corpus: &Corpus, case_name: &str, commit: Commit) -> R
             break;
         }
     }
-    Ok(steps)
+    steps
 }
 
 /// Converts the started case `case_name` of `corpus` into the updates the process would apply, in
@@ -327,7 +321,8 @@ mod tests {
     #[test]
     fn valid_stream_updates_case_rejects_bogus_and_recovers() {
         let corpus = corpus();
-        let steps = replay_case(corpus, "valid-stream-updates", Commit::Accepted).expect("the case replays");
+        let updates = case_updates(corpus, "valid-stream-updates").expect("the case loads");
+        let steps = replay_updates(&updates, Commit::Accepted);
         let outcome: Vec<_> = steps
             .iter()
             .map(|s| {
@@ -454,8 +449,9 @@ mod tests {
     fn every_started_case_builds_a_stream_the_driver_can_replay() {
         for case in &corpus().cases {
             if matches!(case.outcome, Outcome::Started(_)) {
-                replay_case(corpus(), &case.name, Commit::Translated)
+                let updates = case_updates(corpus(), &case.name)
                     .unwrap_or_else(|e| panic!("{} ({}): {e}", case.name, case.input_line));
+                replay_updates(&updates, Commit::Translated);
             }
         }
     }

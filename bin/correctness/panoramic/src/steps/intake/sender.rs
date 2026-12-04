@@ -73,8 +73,8 @@
 //! metric that it does not select cannot fail it. `points` also says which points of the selected metrics count: the
 //! `finite` points, whose value is a number, the `non_finite` points, whose value is NaN or an infinity, or the points
 //! of one of these values: `nan`, `positive_infinity` or `negative_infinity`. A selected sketch is not a scalar point and
-//! fails the read. Select the series by its full name, so that a sketch of the same metric stays out of the selection.
-//! Use `points` only on an intake that is known to hold a non-finite value:
+//! fails the read of these classes. Select the series by its full name, so that a sketch of the same metric stays out of
+//! the selection. Use `points` only on an intake that is known to hold a non-finite value:
 //!
 //! ```yaml
 //! - step: intake_from
@@ -84,6 +84,25 @@
 //!   sender: agent
 //!   path: /api/v2/series
 //!   points: positive_infinity
+//!   count: 1
+//!   timeout: 2m
+//! ```
+//!
+//! The other two classes read sketches, which a histogram sends next to its scalar series. `sketch` counts the sketch
+//! points of the selected items, and `zero_count_sketch` counts the sketches that have a count of zero and a bin with an
+//! observation. A scalar point of a selected item, such as the `.count` series of the sketch, is not a sketch and does
+//! not count, so a step selects the sketch by its full name and ignores the series that share its prefix. These classes
+//! look at the count and the bins of each sketch, and not at its summary, whose average is NaN when the Agent sends a
+//! sketch with a count of zero:
+//!
+//! ```yaml
+//! - step: intake_from
+//!   on: intake-agent
+//!   telemetry: metrics
+//!   select: {name_prefix: "otlpprobe.zerobins.explicit.delta"}
+//!   points: zero_count_sketch
+//!   sender: agent
+//!   path: /api/beta/sketches
 //!   count: 1
 //!   timeout: 2m
 //! ```
@@ -99,9 +118,9 @@
 //! `count: 0`. A step in the same `parallel` entry does not count, because those steps run together. So a typo in
 //! `select`, or an absence in the first entry, fails the plan. With `points`, the earlier step needs the same class or a
 //! class that it holds, because an absence of non-finite points follows only a delivery of them. A delivery of NaN
-//! points satisfies an absence of `non_finite` points, and a delivery of `non_finite` points does not satisfy an absence
-//! of `nan` points. An absence without `points` counts every point, so a delivery of any class shows that the payload
-//! went somewhere:
+//! points satisfies an absence of `non_finite` points, and a delivery of zero-count sketches satisfies an absence of
+//! sketches. A delivery of `non_finite` points does not satisfy an absence of `nan` points. An absence without `points`
+//! counts every point, so a delivery of any class shows that the payload went somewhere:
 //!
 //! ```yaml
 //! - step: intake_from
@@ -118,8 +137,8 @@
 //! - `on`: the intake participant.
 //! - `telemetry`: `metrics`, `spans`, `trace_stats` or `logs`.
 //! - `select`: `{name_prefix: <prefix>}` for `metrics`, and `{service: <name>}` for the others.
-//! - `points`: `finite`, `non_finite`, `nan`, `positive_infinity` or `negative_infinity`. Which points of the selected
-//!   metrics count, as described above. Only for `metrics`.
+//! - `points`: `finite`, `non_finite`, `nan`, `positive_infinity`, `negative_infinity`, `sketch` or
+//!   `zero_count_sketch`. Which points of the selected metrics count, as described above. Only for `metrics`.
 //! - `sender`: `adp`, `agent` or `trace-agent`. Required, except with `count: 0`, where it is not allowed.
 //! - `path`: the path of the requests that carry the selected items, such as `/api/intake/metrics/v3/series`. It starts
 //!   with `/`. Without it, the path does not matter. Not allowed with `count: 0`.
@@ -1271,7 +1290,7 @@ mod tests {
     use crate::core::observe::{Kept, Observation};
     use crate::core::participant::Os;
     use crate::core::reference::Values;
-    use crate::steps::intake::fixtures::{gauge, metric_json, sketch};
+    use crate::steps::intake::fixtures::{gauge, metric_json, sketch, sketch_of};
 
     const ADP: &str = "agent-data-plane/1.9.0";
     const AGENT: &str = "datadog-agent/7.87.0";
@@ -2107,6 +2126,81 @@ mod tests {
                 ],
             );
         }
+    }
+
+    /// A sketch item of the mock intake with one point, whose average is NaN as when the Agent sends a count of zero.
+    fn sketch_series(name: &str, count: u64, bins: &[(i16, u32)]) -> Value {
+        metric_json(name, &[], &[sketch_of(count, bins, f64::NAN)])
+    }
+
+    /// The step that selects `fx.a` and counts its points of the class `points`, expecting `count` of them from the Agent.
+    fn agent_class_step(points: &str, count: u64) -> IntakeFrom {
+        step(&format!(
+            "{{on: intake, telemetry: metrics, select: {{name_prefix: 'fx.a'}}, points: {}, sender: agent, count: {}, \
+             settle: 2s, timeout: 10s}}",
+            points, count
+        ))
+    }
+
+    /// An answer of the Agent with a sketch of a count of zero and a populated bin, a sketch with observations, a sketch
+    /// with no bins, the scalar series of the first, and a scalar of another metric whose value is NaN.
+    fn sketch_answer() -> Result<Vec<u8>, HandleError> {
+        records(vec![series_request(
+            AGENT,
+            vec![
+                sketch_series("fx.a.contradictory", 0, &[(1, 0), (2, 3)]),
+                sketch_series("fx.a.valid", 3, &[(2, 3)]),
+                sketch_series("fx.a.empty", 0, &[]),
+                gauge_series("fx.a.contradictory.count", &[0.0]),
+                gauge_series("other", &[f64::NAN]),
+            ],
+        )])
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sketch_class_counts_the_sketches_of_the_selected_series_and_never_their_scalars_or_summaries() {
+        for (points, count) in [("sketch", 3), ("zero_count_sketch", 1)] {
+            let outcome = watch(&agent_class_step(points, count), vec![sketch_answer()]).await;
+            assert_status(&outcome, StepStatus::Passed);
+            assert_eq!(outcome.elapsed, Duration::from_secs(2), "{}", points);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sketch_class_fails_when_the_series_holds_another_number_of_its_sketches() {
+        for (points, count, have) in [("sketch", 2, 3), ("zero_count_sketch", 2, 1)] {
+            let outcome = watch(&agent_class_step(points, count), vec![sketch_answer()]).await;
+            assert_status(&outcome, StepStatus::Failed);
+            assert_mentions(
+                &outcome,
+                &[
+                    &format!("{} selected item(s) reached 'intake' from agent", have),
+                    &format!("the step expects exactly {}.", count),
+                ],
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scalar_class_errors_on_a_selected_sketch_and_a_sketch_that_does_not_decode_errors() {
+        let outcome = watch(&class_step("finite", 1), vec![sketch_answer()]).await;
+        assert_status(&outcome, StepStatus::Errored);
+        assert_mentions(&outcome, &["Set `points: sketch` to read the sketches"]);
+
+        let undecodable = json!({
+            "context": {"name": "fx.a.bad", "tags": []},
+            "values": [[0, {"mtype": "Sketch", "sketch": {"bins": []}}]],
+        });
+        let answer = records(vec![series_request(AGENT, vec![undecodable])]);
+        let outcome = watch(&agent_class_step("zero_count_sketch", 1), vec![answer]).await;
+        assert_status(&outcome, StepStatus::Errored);
+        assert_mentions(
+            &outcome,
+            &[
+                "the records that 'intake' answers at /metrics/dump_requests do not decode",
+                "missing field `count`",
+            ],
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -3034,6 +3128,38 @@ procedure:
         for absent in ["finite", "non_finite"] {
             let procedure = format!("  - {}\n  - {}\n", unqualified, class_absence("there", absent));
             assert!(plan_case(&presumption_case(&procedure)).is_err(), "{}", absent);
+        }
+    }
+
+    #[test]
+    fn an_absence_of_sketches_plans_after_a_delivery_of_sketches_or_of_zero_count_sketches_and_after_no_scalar() {
+        for delivered in ["sketch", "zero_count_sketch"] {
+            let procedure = format!(
+                "  - {}\n  - {}\n",
+                class_delivery("here", delivered),
+                class_absence("there", "sketch")
+            );
+            if let Err(errors) = plan_case(&presumption_case(&procedure)) {
+                panic!("{}: {}", delivered, errors.join("\n"));
+            }
+        }
+        for (delivered, absent, claim) in [
+            ("finite", "sketch", "sketch metric data points"),
+            ("sketch", "zero_count_sketch", "zero-count sketch metric data points"),
+        ] {
+            let procedure = format!(
+                "  - {}\n  - {}\n",
+                class_delivery("here", delivered),
+                class_absence("there", absent)
+            );
+            let errors = plan_case(&presumption_case(&procedure)).unwrap_err();
+            let message = format!("the step presumes that {} with a name that starts with 'fx.'", claim);
+            assert!(
+                errors.iter().any(|error| error.contains(&message)),
+                "'{}' is not in:\n{}",
+                message,
+                errors.join("\n")
+            );
         }
     }
 
