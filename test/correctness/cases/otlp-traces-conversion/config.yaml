@@ -145,37 +145,6 @@ procedure:
           # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference of a span, so
           # that each side's part of a difference goes stale on its own.
           known_differences:
-            # Attributes that are not scalars.
-            - gap: gap/otlp-typed-attributes
-              issue: 3443
-              paths: [span.meta.conv.bytes]
-              kinds: [missing]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.typed.bytes]}
-              reason: The Agent keeps a bytes attribute as a base64 string in `meta`. ADP does not.
-            - gap: gap/otlp-typed-attributes
-              issue: 3443
-              paths: [span.meta_struct.conv.bytes]
-              kinds: [extra]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.typed.bytes]}
-              reason: ADP keeps a bytes attribute as raw bytes in `meta_struct`. The Agent does not.
-            - gap: gap/otlp-typed-attributes
-              issue: 3443
-              paths: [span.meta.conv.strings, span.meta.conv.mixed, span.meta.conv.empty_array]
-              kinds: [missing]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.typed.arrays]}
-              reason: The Agent keeps an array attribute as a JSON string in `meta`. ADP drops it.
-            - gap: gap/otlp-typed-attributes
-              issue: 3443
-              paths: [span.meta.conv.map]
-              kinds: [missing]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.typed.kvlist]}
-              reason: The Agent keeps a key-value list attribute as a JSON string in `meta`. ADP drops it.
-            - gap: gap/otlp-typed-attributes
-              issue: 3443
-              paths: [span.meta.conv.no_value]
-              kinds: [missing]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.typed.empty]}
-              reason: The Agent keeps an attribute with no value as an empty string in `meta`. ADP drops it.
             # HTTP status codes and errors.
             - gap: gap/otlp-http-status-code-string
               issue: 3433
