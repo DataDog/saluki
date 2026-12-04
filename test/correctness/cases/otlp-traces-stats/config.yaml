@@ -165,30 +165,6 @@ procedure:
                 name: [otlpprobe.tstat.peer_order]
                 peer_tags: [["messaging.destination:probe-queue", "messaging.destination.name:probe-queue"]]
               reason: ADP sorts the peer tags by key.
-            - gap: gap/otlp-datadog-attribute-overrides
-              issue: 3417
-              paths: [stats.groups]
-              kinds: [missing]
-              when: {name: [otlpprobe.tstat.override], resource: [otlpprobe.tstat.override]}
-              reason: The Agent keeps the resource that it derives, and `datadog.resource` as a tag.
-            - gap: gap/otlp-datadog-attribute-overrides
-              issue: 3417
-              paths: [stats.groups]
-              kinds: [extra]
-              when: {name: [otlpprobe.tstat.override], resource: [otlpprobe.override.resource]}
-              reason: ADP uses `datadog.resource` as the resource.
-            - gap: gap/otlp-datadog-attribute-overrides
-              issue: 3417
-              paths: [span.resource]
-              kinds: [value]
-              when: {name: [otlpprobe.tstat.override]}
-              reason: ADP uses `datadog.resource` as the resource. The Agent keeps the resource that it derives.
-            - gap: gap/otlp-datadog-attribute-overrides
-              issue: 3417
-              paths: [span.meta.datadog.resource]
-              kinds: [missing]
-              when: {name: [otlpprobe.tstat.override]}
-              reason: The Agent keeps `datadog.resource` as a tag. ADP does not.
             - gap: gap/otlp-grpc-status-code-tag
               issue: 3418
               paths: [span.metrics.rpc.grpc.status_code]

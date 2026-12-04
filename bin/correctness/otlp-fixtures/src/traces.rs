@@ -666,7 +666,7 @@ fn stats_traces() -> Vec<Vec<ProbeSpan>> {
         stats_span("otlpprobe.tstat.weight_tracestate", SpanKind::Server).with_trace_state("ot=th:8")
     ]);
 
-    // The `datadog.*` attributes override the fields of the span.
+    // A `datadog.*` attribute does not change the fields of the span.
     traces.push(vec![stats_span("otlpprobe.tstat.override", SpanKind::Server)
         .with_attribute("datadog.resource", string("otlpprobe.override.resource"))]);
 

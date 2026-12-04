@@ -643,14 +643,9 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     // The trace encoder and the stats transform look up container tags to fill in missing version data. Stats also
     // carry those tags as infra tags.
     let workload_provider = Arc::new(env_provider.workload().clone());
-    let mut dd_traces_config = trace_configuration(
-        &config.domains.traces,
-        &config.domains.otlp.traces,
-        &config.shared,
-        agent_env.clone(),
-    )
-    .with_environment_provider(env_provider.clone())
-    .await?;
+    let mut dd_traces_config = trace_configuration(&config.domains.traces, &config.shared, agent_env.clone())
+        .with_environment_provider(env_provider.clone())
+        .await?;
     dd_traces_config.workload_provider = Some(workload_provider.clone());
     let trace_sampler_config = trace_sampler_configuration(
         &config.domains.traces,
