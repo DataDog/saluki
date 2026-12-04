@@ -232,6 +232,13 @@ procedure:
               kinds: [value]
               when: {service: [probe-conv-fargate], resource: [otlpprobe.conv.resource.fargate]}
               reason: ADP writes the `task_arn` container tag of a Fargate task twice. The Agent writes it once.
+            # Spans that ADP splits into traces of their own.
+            - gap: gap/otlp-split-high-trace-ids
+              issue: 3445
+              paths: [span.meta._dd.p.dm]
+              kinds: [extra]
+              when: {service: [probe-conv-high], resource: [otlpprobe.conv.high.mixed_b]}
+              reason: ADP puts spans whose trace IDs share a low half but have two different non-zero high halves in separate traces. This is intentional. The second trace has a root span of its own, which carries the decision maker. The Agent keeps both spans in one chunk with a single root.
       - step: intake_from
         on: intake-adp
         telemetry: spans
