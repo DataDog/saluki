@@ -1017,6 +1017,10 @@ test-agent-version: ## Runs unit tests for the Agent version tooling
 	@$(PYTHON) -m unittest ci/tooling/test_agent_version.py ci/tooling/update-agent-version/test_discover_agent_version.py \
 		ci/tooling/update-agent-version/test_propose_agent_version.py ci/tooling/test_install_macos_agent.py
 
+.PHONY: test-devcontainer-updates
+test-devcontainer-updates: ## Runs unit tests for the devcontainer update pull request tooling
+	@$(PYTHON) -m unittest ci/tooling/devcontainer-updates/test_devcontainer_updates.py -v
+
 .PHONY: check-agent-version
 check-agent-version: ## Validates .datadog-agent-version.json and .datadog-agent-release-lines.jsonl
 	@$(PYTHON) ci/tooling/agent_version.py validate

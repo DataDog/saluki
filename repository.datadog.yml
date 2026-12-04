@@ -8,3 +8,15 @@ kind: adms
 auto-version-updates:
   disabled:
     reason: Existing dependency update/management tooling in place (Dependabot)
+---
+# A pull request that changes the prebuild configuration can't merge before the prebuilt image for that configuration.
+# `.github/workflows/devcontainer-updates.yml` sets the label. See docs/development/devcontainer-updates.md.
+schema-version: v1
+kind: mergegate
+name: devcontainer-image-gate
+rules:
+  - require: labels
+    source_patterns:
+      - .devcontainer/datadog/default/prebuild-devcontainer.json
+    values:
+      - devcontainer/image-updated

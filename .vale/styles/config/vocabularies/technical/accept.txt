@@ -319,3 +319,5 @@ CMake
 toolchain(s?)
 dotenv
 glibc
+[Dd]evcontainer(s?)
+ruleset(s?)
