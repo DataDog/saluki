@@ -29,7 +29,8 @@ fn main() {
         vec![libtest_mimic::Trial::test(
             "resident_set_size_does_not_allocate",
             resident_set_size_does_not_allocate,
-        )],
+        )
+        .with_ignored_flag(cfg!(target_os = "aix"))],
     )
     .exit();
 }
@@ -57,6 +58,7 @@ fn resident_set_size_does_not_allocate() -> Result<(), libtest_mimic::Failed> {
     Ok(())
 }
 
+// `dhat` isn't a dependency on AIX, so `main` marks the trial as ignored there.
 #[cfg(target_os = "aix")]
 fn resident_set_size_does_not_allocate() -> Result<(), libtest_mimic::Failed> {
     Ok(())

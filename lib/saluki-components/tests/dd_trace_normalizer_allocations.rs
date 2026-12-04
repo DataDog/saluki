@@ -63,10 +63,10 @@ fn main() {
     args.test_threads = Some(1);
     libtest_mimic::run(
         &args,
-        vec![libtest_mimic::Trial::test(
-            "normalizer_allocations",
-            normalizer_allocations,
-        )],
+        vec![
+            libtest_mimic::Trial::test("normalizer_allocations", normalizer_allocations)
+                .with_ignored_flag(cfg!(target_os = "aix")),
+        ],
     )
     .exit();
 }
@@ -137,6 +137,7 @@ fn normalizer_allocations() -> Result<(), libtest_mimic::Failed> {
     Ok(())
 }
 
+// `dhat` isn't a dependency on AIX, so `main` marks the trial as ignored there.
 #[cfg(target_os = "aix")]
 fn normalizer_allocations() -> Result<(), libtest_mimic::Failed> {
     Ok(())
