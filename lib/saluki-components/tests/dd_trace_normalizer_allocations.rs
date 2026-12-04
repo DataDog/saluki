@@ -61,14 +61,15 @@ fn main() {
     // With one thread, `libtest_mimic::run` runs the test on the main thread and starts no worker threads. Worker
     // threads allocate in the harness while dhat profiles.
     args.test_threads = Some(1);
-    libtest_mimic::run(
-        &args,
-        vec![
-            libtest_mimic::Trial::test("normalizer_allocations", normalizer_allocations)
-                .with_ignored_flag(cfg!(target_os = "aix")),
-        ],
-    )
-    .exit();
+    // `dhat` isn't a dependency on AIX, so the binary has no test there.
+    #[cfg(not(target_os = "aix"))]
+    let trials = vec![libtest_mimic::Trial::test(
+        "normalizer_allocations",
+        normalizer_allocations,
+    )];
+    #[cfg(target_os = "aix")]
+    let trials = Vec::new();
+    libtest_mimic::run(&args, trials).exit();
 }
 
 #[cfg(not(target_os = "aix"))]
@@ -134,11 +135,5 @@ fn normalizer_allocations() -> Result<(), libtest_mimic::Failed> {
     assert_eq!(normalized, (1, 0), "already normalized: (repairs, heap blocks)");
     assert_eq!(empty_resource, (4, 3), "empty resource: (repairs, heap blocks)");
     assert_eq!(component2name, (1, 3), "component2name: (repairs, heap blocks)");
-    Ok(())
-}
-
-// `dhat` isn't a dependency on AIX, so `main` marks the trial as ignored there.
-#[cfg(target_os = "aix")]
-fn normalizer_allocations() -> Result<(), libtest_mimic::Failed> {
     Ok(())
 }

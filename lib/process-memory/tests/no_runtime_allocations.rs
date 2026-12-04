@@ -24,15 +24,15 @@ fn main() {
     // With one thread, `libtest_mimic::run` runs the test on the main thread and starts no worker threads. Worker
     // threads allocate in the harness while dhat profiles.
     args.test_threads = Some(1);
-    libtest_mimic::run(
-        &args,
-        vec![libtest_mimic::Trial::test(
-            "resident_set_size_does_not_allocate",
-            resident_set_size_does_not_allocate,
-        )
-        .with_ignored_flag(cfg!(target_os = "aix"))],
-    )
-    .exit();
+    // `dhat` isn't a dependency on AIX, so the binary has no test there.
+    #[cfg(not(target_os = "aix"))]
+    let trials = vec![libtest_mimic::Trial::test(
+        "resident_set_size_does_not_allocate",
+        resident_set_size_does_not_allocate,
+    )];
+    #[cfg(target_os = "aix")]
+    let trials = Vec::new();
+    libtest_mimic::run(&args, trials).exit();
 }
 
 #[cfg(not(target_os = "aix"))]
@@ -55,11 +55,5 @@ fn resident_set_size_does_not_allocate() -> Result<(), libtest_mimic::Failed> {
     dhat::assert_eq!(stats.max_bytes, 0);
     dhat::assert_eq!(stats.curr_blocks, 0);
     dhat::assert_eq!(stats.curr_bytes, 0);
-    Ok(())
-}
-
-// `dhat` isn't a dependency on AIX, so `main` marks the trial as ignored there.
-#[cfg(target_os = "aix")]
-fn resident_set_size_does_not_allocate() -> Result<(), libtest_mimic::Failed> {
     Ok(())
 }
