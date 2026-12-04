@@ -45,7 +45,7 @@ const DATADOG_RESOURCE_SERVICE: &str = "probe-conv-dd-resource";
 /// The id of the resource with no `service.name`.
 const UNNAMED_RESOURCE: &str = "probe-conv-unnamed";
 
-/// The service of the spans with a trace ID of 128 bits.
+/// The service of the spans with trace IDs that share their low half.
 const HIGH_SERVICE: &str = "probe-conv-high";
 
 /// The service of the spans that both sides drop for a zero trace ID or span ID, and of their controls.
@@ -57,7 +57,7 @@ const SPAN_ATTRIBUTE_SERVICE: &str = "probe-conv-span-service";
 /// The value of the `datadog.service` span attribute of a span of `SERVICE`.
 const DATADOG_SPAN_SERVICE: &str = "probe-conv-dd-span-service";
 
-/// The low half of the trace ID of `high_traces`, which no other trace of the fixture has.
+/// The low half of the trace IDs of `high_traces`, and the first of the low halves of its other traces.
 const HIGH_LOW_HALF: u64 = 0x0b51;
 
 /// The length of an attribute value that the limit of 25000 bytes cuts.
@@ -564,17 +564,34 @@ fn kind_traces() -> Vec<Vec<ProbeSpan>> {
     ]]
 }
 
-/// The traces whose spans have a trace ID with a high half.
+/// The traces whose spans have trace IDs that share their low half.
 ///
-/// The two spans of the trace have the same ID, so both sides keep them in one trace.
+/// The low half of a trace ID identifies the trace, and a zero high half is absent, so spans that share a low half stay
+/// together. The two spans of the first trace have different non-zero high halves, those of the second have a zero and
+/// a non-zero high half, and those of the third have the same ID. Both sides keep every span of these traces, and the
+/// case pairs the spans on their span ID and the low half of the trace ID.
 fn high_traces() -> Vec<Vec<ProbeSpan>> {
     let span = |name| ProbeSpan::new(HIGH_SERVICE, name, SpanKind::Internal);
-    vec![vec![
-        span("otlpprobe.conv.high.same_a").with_trace_id(3, HIGH_LOW_HALF),
-        span("otlpprobe.conv.high.same_b")
-            .with_trace_id(3, HIGH_LOW_HALF)
-            .child_of(1),
-    ]]
+    vec![
+        vec![
+            span("otlpprobe.conv.high.mixed_a").with_trace_id(1, HIGH_LOW_HALF),
+            span("otlpprobe.conv.high.mixed_b")
+                .with_trace_id(2, HIGH_LOW_HALF)
+                .child_of(1),
+        ],
+        vec![
+            span("otlpprobe.conv.high.zero_half_a").with_trace_id(0, HIGH_LOW_HALF + 1),
+            span("otlpprobe.conv.high.zero_half_b")
+                .with_trace_id(5, HIGH_LOW_HALF + 1)
+                .child_of(1),
+        ],
+        vec![
+            span("otlpprobe.conv.high.same_a").with_trace_id(3, HIGH_LOW_HALF + 2),
+            span("otlpprobe.conv.high.same_b")
+                .with_trace_id(3, HIGH_LOW_HALF + 2)
+                .child_of(1),
+        ],
+    ]
 }
 
 /// The traces that both sides drop for an ID of zero, each followed by a control that both keep.
@@ -719,7 +736,7 @@ mod tests {
     #[test]
     fn every_span_has_a_distinct_name_of_the_conversion_family() {
         let spans = spans();
-        assert_eq!(spans.len(), 88);
+        assert_eq!(spans.len(), 92);
 
         let names: HashSet<&str> = spans.iter().map(|(_, span)| span.name.as_str()).collect();
         assert_eq!(names.len(), spans.len(), "a span name is not unique");
@@ -737,10 +754,20 @@ mod tests {
     }
 
     #[test]
-    fn the_high_traces_have_one_trace_id() {
+    fn the_high_traces_share_a_low_half_and_differ_in_their_high_half() {
+        let (high_a, low_a) = halves(&span_named("otlpprobe.conv.high.mixed_a"));
+        let (high_b, low_b) = halves(&span_named("otlpprobe.conv.high.mixed_b"));
+        assert_eq!(low_a, low_b);
+        assert_ne!(high_a, high_b);
+
+        let (high_a, low_a) = halves(&span_named("otlpprobe.conv.high.zero_half_a"));
+        let (high_b, low_b) = halves(&span_named("otlpprobe.conv.high.zero_half_b"));
+        assert_eq!(low_a, low_b);
+        assert_eq!(high_a, 0);
+        assert_ne!(high_b, 0);
+
         let (high_a, low_a) = halves(&span_named("otlpprobe.conv.high.same_a"));
         let (high_b, low_b) = halves(&span_named("otlpprobe.conv.high.same_b"));
-        assert_ne!(high_a, 0);
         assert_eq!((high_a, low_a), (high_b, low_b));
     }
 
