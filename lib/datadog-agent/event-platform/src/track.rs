@@ -114,7 +114,7 @@ pub struct Track {
     pub default_batch_max_size: usize,
 
     /// The number of events that can wait for the track. The Datadog Agent drops an event when this queue is full.
-    pub default_input_chan_size: usize,
+    pub default_max_pending: usize,
 }
 
 impl Track {
@@ -170,7 +170,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: 10_000_000,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: 500,
+        default_max_pending: 500,
     },
     Track {
         event_type: "dbm-metrics",
@@ -185,7 +185,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: 20_000_000,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: 500,
+        default_max_pending: 500,
     },
     Track {
         event_type: "dbm-metadata",
@@ -200,7 +200,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: 20_000_000,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: 500,
+        default_max_pending: 500,
     },
     Track {
         event_type: "dbm-activity",
@@ -215,7 +215,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: 20_000_000,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: 500,
+        default_max_pending: 500,
     },
     Track {
         event_type: "dbm-health",
@@ -230,7 +230,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: 20_000_000,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: 500,
+        default_max_pending: 500,
     },
     Track {
         event_type: "dbm-column-statistics",
@@ -245,7 +245,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: 20_000_000,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: 500,
+        default_max_pending: 500,
     },
     Track {
         event_type: "network-devices-metadata",
@@ -260,7 +260,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "network-devices-snmp-traps",
@@ -275,7 +275,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "network-devices-netflow",
@@ -290,7 +290,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: 250,
-        default_input_chan_size: 10_000,
+        default_max_pending: 10_000,
     },
     Track {
         event_type: "ndmconfig",
@@ -305,7 +305,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "network-path",
@@ -320,7 +320,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "container-lifecycle",
@@ -335,7 +335,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "container-images",
@@ -350,7 +350,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "kube-actions",
@@ -365,7 +365,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "container-sbom",
@@ -380,7 +380,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: 1000,
+        default_max_pending: 1000,
     },
     Track {
         event_type: "genresources",
@@ -395,7 +395,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "synthetics",
@@ -410,7 +410,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "event-management",
@@ -426,7 +426,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: DEFAULT_BATCH_MAX_CONCURRENT_SEND,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "data-streams-message",
@@ -441,7 +441,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: 500,
+        default_max_pending: 500,
     },
     Track {
         event_type: "do-query-results",
@@ -456,7 +456,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: 20_000_000,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: 500,
+        default_max_pending: 500,
     },
     Track {
         event_type: "software-inventory",
@@ -471,7 +471,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: DEFAULT_BATCH_MAX_CONCURRENT_SEND,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "agentdiscovery",
@@ -486,7 +486,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: DEFAULT_BATCH_MAX_CONCURRENT_SEND,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
     Track {
         event_type: "sds-result",
@@ -501,7 +501,7 @@ pub static TRACKS: &[Track] = &[
         default_batch_max_concurrent_send: 10,
         default_batch_max_content_size: DEFAULT_BATCH_MAX_CONTENT_SIZE,
         default_batch_max_size: DEFAULT_BATCH_MAX_SIZE,
-        default_input_chan_size: DEFAULT_INPUT_CHAN_SIZE,
+        default_max_pending: DEFAULT_INPUT_CHAN_SIZE,
     },
 ];
 
