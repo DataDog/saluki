@@ -163,6 +163,7 @@ where
 struct State<P> {
     policy: P,
     backoff: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    cancellation: Option<CancellationToken>,
 }
 
 impl<P> std::fmt::Debug for State<P>
@@ -174,7 +175,23 @@ where
         f.debug_struct("State")
             .field("policy", &self.policy)
             .field("backoff", &backoff)
+            .field("cancellation", &self.cancellation)
             .finish()
+    }
+}
+
+/// A handle that updates cancellation for a [`RetryCircuitBreaker`] wrapped by other middleware.
+#[derive(Debug)]
+pub struct CancellationHandle<P> {
+    state: Arc<Mutex<State<P>>>,
+}
+
+impl<P> CancellationHandle<P> {
+    /// Sets the cancellation token captured by subsequent calls to the circuit breaker.
+    ///
+    /// In-flight requests retain their original token. This does not cancel that token or change the retry policy or backoff.
+    pub fn set_cancellation(&mut self, token: CancellationToken) {
+        self.state.lock().unwrap().cancellation = Some(token);
     }
 }
 
@@ -240,7 +257,6 @@ where
 pub struct RetryCircuitBreaker<S, P> {
     inner: S,
     state: Arc<Mutex<State<P>>>,
-    cancellation: Option<CancellationToken>,
 }
 
 impl<S, P> RetryCircuitBreaker<S, P> {
@@ -248,8 +264,11 @@ impl<S, P> RetryCircuitBreaker<S, P> {
     pub fn new(inner: S, policy: P) -> Self {
         Self {
             inner,
-            state: Arc::new(Mutex::new(State { policy, backoff: None })),
-            cancellation: None,
+            state: Arc::new(Mutex::new(State {
+                policy,
+                backoff: None,
+                cancellation: None,
+            })),
         }
     }
 
@@ -259,9 +278,18 @@ impl<S, P> RetryCircuitBreaker<S, P> {
     /// future resolves to [`Error::Cancelled`] with the copy of the request made by the retry policy. The circuit
     /// breaker state is not affected. A request that the retry policy could not clone has no copy to hand back, so it
     /// is not abandoned and runs to completion.
-    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
-        self.cancellation = Some(token);
+    ///
+    /// In-flight requests retain the token captured when they were dispatched.
+    pub fn with_cancellation(self, token: CancellationToken) -> Self {
+        self.state.lock().unwrap().cancellation = Some(token);
         self
+    }
+
+    /// Returns a handle to update cancellation after other middleware wraps this circuit breaker.
+    pub fn cancellation_handle(&self) -> CancellationHandle<P> {
+        CancellationHandle {
+            state: Arc::clone(&self.state),
+        }
     }
 }
 
@@ -308,7 +336,7 @@ where
             // The circuit breaker is closed, so we can proceed with the request.
             let cloned_req = state.policy.clone_request(&req);
             let inner = self.inner.call(req);
-            let cancelled = match (&self.cancellation, &cloned_req) {
+            let cancelled = match (&state.cancellation, &cloned_req) {
                 (Some(token), Some(_)) => Some(token.clone().cancelled_owned()),
                 _ => None,
             };
@@ -332,7 +360,7 @@ mod tests {
 
     use tokio::time::Sleep;
     use tokio_test::{assert_pending, assert_ready_ok};
-    use tower::{retry::Policy, ServiceExt as _};
+    use tower::{retry::Policy, ServiceBuilder, ServiceExt as _};
 
     use super::*;
 
@@ -614,6 +642,70 @@ mod tests {
         // A cancelled request doesn't open the breaker.
         let mut svc_fut = tokio_test::task::spawn(circuit_breaker.ready());
         assert_ready_ok!(svc_fut.poll());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_update_preserves_in_flight_tokens_and_concurrency() {
+        let old_req = BasicRequest::success("before-update");
+        let new_req = BasicRequest::success("after-update");
+        let old_token = CancellationToken::new();
+        let new_token = CancellationToken::new();
+        let circuit_breaker = RetryCircuitBreakerLayer::new(CloneableTestRetryPolicy)
+            .with_cancellation(old_token.clone())
+            .layer(DelayedLoopbackService);
+        let mut cancellation = circuit_breaker.cancellation_handle();
+        let mut service = ServiceBuilder::new().concurrency_limit(1).service(circuit_breaker);
+
+        let mut old_fut = tokio_test::task::spawn(
+            service
+                .ready()
+                .await
+                .expect("service should accept the first request")
+                .call(old_req.clone()),
+        );
+        assert_pending!(old_fut.poll());
+        let mut ready_fut = tokio_test::task::spawn(service.ready());
+        assert_pending!(ready_fut.poll());
+
+        // Updating through the handle must not release the outer layer's occupied concurrency slot.
+        old_token.cancel();
+        cancellation.set_cancellation(new_token.clone());
+        assert_pending!(ready_fut.poll());
+
+        // The earlier request retains its cancelled token even after the update.
+        assert_eq!(old_fut.poll(), Poll::Ready(old_req.as_cancelled_response()));
+        drop(old_fut);
+        let svc = assert_ready_ok!(ready_fut.poll());
+        let mut new_fut = tokio_test::task::spawn(svc.call(new_req.clone()));
+        assert_pending!(new_fut.poll());
+
+        new_token.cancel();
+        assert_eq!(new_fut.poll(), Poll::Ready(new_req.as_cancelled_response()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_update_preserves_backoff() {
+        let req = BasicRequest::failure("retry");
+        let old_token = CancellationToken::new();
+        let mut circuit_breaker =
+            RetryCircuitBreaker::new(LoopbackService, CloneableTestRetryPolicy).with_cancellation(old_token.clone());
+        let mut cancellation = circuit_breaker.cancellation_handle();
+        let svc = circuit_breaker
+            .ready()
+            .await
+            .expect("service should accept the first request");
+        assert_eq!(svc.call(req.clone()).await, req.as_retry_response());
+
+        let mut ready_fut = tokio_test::task::spawn(circuit_breaker.ready());
+        assert_pending!(ready_fut.poll());
+        tokio::time::advance(BACKOFF_DUR / 2).await;
+
+        // Replacing a cancelled token must neither bypass the backoff nor restart its timer.
+        old_token.cancel();
+        cancellation.set_cancellation(CancellationToken::new());
+        assert_pending!(ready_fut.poll());
+        tokio::time::advance(BACKOFF_DUR / 2 + Duration::from_millis(1)).await;
+        assert_ready_ok!(ready_fut.poll());
     }
 
     #[tokio::test]
