@@ -342,31 +342,24 @@ impl TransformBuilder for AggregateConfiguration {
 }
 
 impl MemoryBounds for AggregateConfiguration {
+    /// Bounds dense rows and their index by the context limit. This excludes side-store pages and heap storage
+    /// owned by contexts or inline set buckets.
     fn specify_bounds(&self, builder: &mut MemoryBoundsBuilder) {
-        // TODO: While we account for the aggregation state map accurately, what we don't currently account for is the
-        // fact that a metric could have multiple distinct values. For the common pipeline of metrics in via DogStatsD,
-        // this generally shouldn't be a problem because the values don't have a timestamp, so they get aggregated into
-        // the same bucket, leading to two values per `MetricValues` at most, which is already baked into the size of
-        // `MetricValues` due to using `SmallVec`.
-        //
-        // However, there could be many more values in a single metric, and we don't account for that.
-
         builder
             .minimum()
             // Capture the size of the heap allocation when the component is built.
             .with_single_value::<Aggregate>("component struct");
         builder
             .firm()
-            // Account for the aggregation state map, where we map contexts to the merged metric.
+            .with_fixed_amount(
+                "partially filled and spare aggregation pages",
+                AggregateCore::<OriginContextId>::page_overhead_bytes(),
+            )
             .with_expr(UsageExpr::product(
-                "aggregation state map",
-                UsageExpr::sum(
-                    "context map entry",
-                    UsageExpr::struct_size::<Context>("context"),
-                    UsageExpr::constant(
-                        "aggregated metric",
-                        AggregateCore::<OriginContextId>::entry_size_bytes(),
-                    ),
+                "aggregation storage",
+                UsageExpr::constant(
+                    "dense row and index slot",
+                    AggregateCore::<OriginContextId>::entry_size_bytes(),
                 ),
                 UsageExpr::config("aggregate_context_limit", self.context_limit),
             ))
@@ -558,9 +551,12 @@ impl AggregationState {
 
     fn insert(&mut self, timestamp: u64, metric: Metric) -> bool {
         let telemetry = &self.telemetry;
-        self.core.insert_with(timestamp, metric, |context, values| {
-            telemetry.increment_contexts(context, values)
-        })
+        self.core.insert_with(
+            timestamp,
+            metric,
+            |context, kind| telemetry.increment_contexts(context, kind),
+            |context, old, new| telemetry.change_context_type(context, old, new),
+        )
     }
 
     async fn flush(
@@ -575,7 +571,7 @@ impl AggregationState {
         let mut flush_counts = FlushCounts::default();
         let mut chunk_metrics = Vec::new();
 
-        loop {
+        let result = 'dispatch: loop {
             chunk_metrics.clear();
             let telemetry = &self.telemetry;
             let has_more = self.core.flush_chunk(
@@ -586,21 +582,26 @@ impl AggregationState {
             );
 
             for metric in chunk_metrics.drain(..) {
-                dispatcher.push(Event::Metric(metric)).await?;
+                if let Err(error) = dispatcher.push(Event::Metric(metric)).await {
+                    break 'dispatch Err(error);
+                }
             }
 
             if !has_more {
-                break;
+                break Ok(());
             }
-        }
+        };
 
         let telemetry = &self.telemetry;
-        self.core.finish_flush(cursor, |context, values, origin_id| {
-            telemetry.decrement_contexts(context, values, origin_id);
-        });
-        self.telemetry.record_last_flush_counts(&flush_counts);
+        if result.is_ok() {
+            self.core.finish_flush(cursor, |context, kind, origin_id| {
+                telemetry.decrement_contexts(context, kind, origin_id);
+            });
+            telemetry.record_last_flush_counts(&flush_counts);
+        }
+        telemetry.record_overflow_stats(self.core.overflow_contexts(), self.core.overflow_capacity_bytes());
 
-        Ok(())
+        result
     }
 
     fn context_limit_breached(&self) -> bool {
@@ -1009,8 +1010,8 @@ mod tests {
         let bounds = registry.as_bounds();
 
         let expected_minimum = size_of::<Aggregate>();
-        let aggregation_state_bytes =
-            context_limit * (size_of::<Context>() + AggregateCore::<OriginContextId>::entry_size_bytes());
+        let aggregation_state_bytes = context_limit * AggregateCore::<OriginContextId>::entry_size_bytes()
+            + AggregateCore::<OriginContextId>::page_overhead_bytes();
         let flush_key_buffer_bytes = context_limit * size_of::<Context>();
         let context_snapshot_bytes = context_limit * size_of::<AggregateContextSnapshotEntry>();
 
@@ -1759,7 +1760,7 @@ mod tests {
         let recorder = TestRecorder::default();
         let _local = metrics::set_default_local_recorder(&recorder);
         let telemetry = Telemetry::new(&MetricsBuilder::default(), true);
-        let values = MetricValues::counter((insert_ts(1), 1.0));
+        let kind = AggregateMetricType::Counter;
 
         let mut first_origin = TagSet::default();
         first_origin.insert_tag("container:one");
@@ -1771,8 +1772,8 @@ mod tests {
         let second_context =
             Context::from_static_parts("metric.two", &[]).with_origin_tags(same_origin_different_order);
 
-        let first_id = telemetry.increment_contexts(&first_context, &values);
-        let second_id = telemetry.increment_contexts(&second_context, &values);
+        let first_id = telemetry.increment_contexts(&first_context, kind);
+        let second_id = telemetry.increment_contexts(&second_context, kind);
         assert_eq!(
             recorder.gauge((
                 "aggregate_active_contexts_by_origin",
@@ -1781,7 +1782,7 @@ mod tests {
             Some(2.0)
         );
 
-        telemetry.decrement_contexts(&first_context, &values, first_id);
+        telemetry.decrement_contexts(&first_context, kind, first_id);
         assert_eq!(
             recorder.gauge((
                 "aggregate_active_contexts_by_origin",
@@ -1789,7 +1790,7 @@ mod tests {
             )),
             Some(1.0)
         );
-        telemetry.decrement_contexts(&second_context, &values, second_id);
+        telemetry.decrement_contexts(&second_context, kind, second_id);
         assert_eq!(
             recorder.gauge((
                 "aggregate_active_contexts_by_origin",
@@ -1799,7 +1800,7 @@ mod tests {
         );
 
         let unresolved_context = Context::from_static_parts("metric.unresolved", &[]);
-        telemetry.increment_contexts(&unresolved_context, &values);
+        telemetry.increment_contexts(&unresolved_context, kind);
         assert_eq!(recorder.gauge("aggregate_active_contexts_by_origin"), None);
     }
 
@@ -1949,6 +1950,113 @@ mod tests {
         assert_eq!(
             recorder.gauge(("aggregate_active_contexts_by_type", &[("metric_type", "gauge")])),
             Some(0.0)
+        );
+    }
+
+    #[tokio::test]
+    async fn replacing_a_gauge_with_a_counter_moves_type_telemetry_until_expiry() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let telemetry = Telemetry::new(&MetricsBuilder::default(), false);
+        let mut state = AggregationState::new(
+            BUCKET_WIDTH_SECS,
+            1,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            telemetry,
+        );
+        let context = Context::from_static_name("type_change");
+        let size = context.size_of() as f64;
+        let assert_type = |kind, count, bytes| {
+            let labels = [("metric_type", kind)];
+            assert_eq!(
+                recorder.gauge(("aggregate_active_contexts_by_type", &labels)),
+                Some(count)
+            );
+            assert_eq!(
+                recorder.gauge(("aggregate_active_contexts_bytes_by_type", &labels)),
+                Some(bytes)
+            );
+        };
+
+        assert!(state.insert(insert_ts(1), Metric::gauge(context.clone(), 1.0)));
+        assert_type("gauge", 1.0, size);
+        assert_type("counter", 0.0, 0.0);
+
+        assert!(state.insert(insert_ts(1), Metric::counter(context, 1.0)));
+        assert_type("gauge", 0.0, 0.0);
+        assert_type("counter", 1.0, size);
+
+        let _ = get_flushed_metrics(flush_ts(1), &mut state).await;
+        assert_type("counter", 1.0, size);
+        let _ = get_flushed_metrics(flush_ts(4), &mut state).await;
+        assert!(state.is_empty());
+        assert_type("counter", 0.0, 0.0);
+    }
+
+    #[tokio::test]
+    async fn overflow_telemetry_tracks_open_distributions_and_trims_empty_pages() {
+        // The overflow store retains two 32 KiB spare pages.
+        const SPARE_OVERFLOW_BYTES: f64 = (2 * 32 * 1024) as f64;
+        const CONTEXTS: usize = 1024;
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let telemetry = Telemetry::new(&MetricsBuilder::default(), false);
+        let mut state = AggregationState::new(
+            BUCKET_WIDTH_SECS,
+            CONTEXTS,
+            None,
+            HistogramConfiguration::default(),
+            telemetry,
+        );
+        for i in 0..CONTEXTS {
+            let context = Context::from_parts(format!("overflow.{i}"), TagSet::default());
+            assert!(state.insert(insert_ts(2), Metric::distribution(context, [1.0, 2.0, 4.0, 8.0, 16.0])));
+        }
+
+        let open = get_flushed_metrics_with_open_windows(flush_ts(1), false, &mut state).await;
+        assert!(open.is_empty());
+        assert_eq!(recorder.gauge("aggregate_overflow_contexts"), Some(CONTEXTS as f64));
+        let capacity = recorder.gauge("aggregate_overflow_capacity_bytes").unwrap();
+        assert!(capacity > SPARE_OVERFLOW_BYTES);
+
+        let closed = get_flushed_metrics_with_open_windows(flush_ts(2), false, &mut state).await;
+        assert_eq!(closed.len(), CONTEXTS);
+        assert!(state.is_empty());
+        assert_eq!(recorder.gauge("aggregate_overflow_contexts"), Some(0.0));
+        assert_eq!(
+            recorder.gauge("aggregate_overflow_capacity_bytes"),
+            Some(SPARE_OVERFLOW_BYTES)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_flush_updates_overflow_telemetry_without_removing_contexts() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let telemetry = Telemetry::new(&MetricsBuilder::default(), false);
+        let mut state = AggregationState::new(BUCKET_WIDTH_SECS, 1, None, HistogramConfiguration::default(), telemetry);
+        let metric = Metric::distribution("overflow", [1.0, 2.0, 4.0, 8.0, 16.0]);
+        assert!(state.insert(insert_ts(2), metric));
+        let _ = get_flushed_metrics_with_open_windows(flush_ts(1), false, &mut state).await;
+        assert_eq!(recorder.gauge("aggregate_overflow_contexts"), Some(1.0));
+
+        let (dispatcher, receiver) = build_basic_dispatcher();
+        drop(receiver);
+        let mut buffered = dispatcher.buffered().unwrap();
+        // Fill the event buffer so the next push attempts to dispatch to the dropped receiver.
+        for _ in 0..1024 {
+            buffered
+                .push(Event::Metric(Metric::gauge("filler", 1.0)))
+                .await
+                .unwrap();
+        }
+        assert!(state.flush(flush_ts(2), false, &mut buffered).await.is_err());
+        assert_eq!(state.core.len(), 1);
+        assert_eq!(recorder.gauge("aggregate_overflow_contexts"), Some(0.0));
+        assert_eq!(
+            recorder.gauge("aggregate_overflow_capacity_bytes"),
+            Some(state.core.overflow_capacity_bytes() as f64)
         );
     }
 }

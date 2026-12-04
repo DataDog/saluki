@@ -4,10 +4,9 @@
 //! buckets for idle counters until expiration, expands histograms into configured scalar statistics and optional
 //! distributions, and converts counters to rates on flush.
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{mem, num::NonZeroU64, time::Duration};
 
 use ddsketch::DDSketch;
-use hashbrown::{hash_map::Entry, HashMap};
 use saluki_core::data_model::event::metric::{
     context::Context, Metric, MetricMetadata, MetricValues, ScalarPoints, SketchPoints,
 };
@@ -16,6 +15,9 @@ use stringtheory::MetaString;
 use tracing::{debug, trace};
 
 use crate::histogram::{HistogramConfiguration, HistogramStatistic};
+
+mod storage;
+use self::storage::{Slot, Storage};
 
 /// The shape of metric values retained by [`AggregateCore`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,6 +39,30 @@ pub enum AggregateMetricType {
 
     /// Distribution values.
     Distribution,
+}
+
+impl AggregateMetricType {
+    /// All metric kinds in dense storage order.
+    pub const ALL: [Self; 6] = [
+        Self::Gauge,
+        Self::Counter,
+        Self::Rate,
+        Self::Set,
+        Self::Histogram,
+        Self::Distribution,
+    ];
+
+    /// Returns this kind's index in [`Self::ALL`].
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Gauge => 0,
+            Self::Counter => 1,
+            Self::Rate => 2,
+            Self::Set => 3,
+            Self::Histogram => 4,
+            Self::Distribution => 5,
+        }
+    }
 }
 
 impl From<&MetricValues> for AggregateMetricType {
@@ -81,34 +107,6 @@ impl AggregateContextSnapshotEntry {
     }
 }
 
-/// One retained context entry inside [`AggregateCore`].
-#[derive(Clone)]
-struct AggregatedMetric<M = ()> {
-    /// Accumulated metric values across open and closed buckets.
-    values: MetricValues,
-
-    /// Metric metadata (such as unit and origin).
-    metadata: MetricMetadata,
-
-    /// Wall-clock timestamp of the most recent sample merged into this entry.
-    last_seen: u64,
-
-    /// Caller-defined per-context attachment (for example, an origin telemetry handle).
-    attachment: M,
-}
-
-impl<M> AggregatedMetric<M> {
-    fn merge(&mut self, timestamp: u64, values: MetricValues, metadata: MetricMetadata) {
-        self.last_seen = timestamp;
-        self.values.merge(values);
-
-        // The first non-empty unit wins and persists until the entry is removed.
-        if self.metadata.unit.is_empty() {
-            self.metadata.unit = metadata.unit;
-        }
-    }
-}
-
 /// Precomputed flush window parameters for a single flush pass.
 struct FlushWindow {
     /// Flush values with timestamp `<= split_timestamp`.
@@ -134,7 +132,7 @@ pub struct FlushCursor {
 
 /// Pure synchronous metric aggregation state machine.
 pub struct AggregateCore<M = ()> {
-    contexts: HashMap<Context, AggregatedMetric<M>, foldhash::quality::RandomState>,
+    contexts: Storage<M>,
     contexts_remove_buf: Vec<Context>,
     flush_keys_buf: Vec<Context>,
     context_limit: usize,
@@ -145,45 +143,50 @@ pub struct AggregateCore<M = ()> {
     context_limit_breached: bool,
 }
 
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<AggregateCore<()>>();
+};
+
 impl AggregateCore<()> {
     /// Inserts `metric` into the aggregation state at `timestamp`.
     ///
     /// Returns `false` if inserting a new context would exceed `context_limit`.
     pub fn insert(&mut self, timestamp: u64, metric: Metric) -> bool {
-        self.insert_with(timestamp, metric, |_, _| ())
+        self.insert_with(timestamp, metric, |_, _| (), |_, _, _| {})
     }
 
     /// Flushes all closed buckets (or all buckets when `flush_open_buckets` is `true`) into `on_metric`.
     pub fn flush_into(&mut self, current_time: u64, flush_open_buckets: bool, mut on_metric: impl FnMut(Metric)) {
         let window = self.prepare_flush(current_time, flush_open_buckets);
-        let bucket_width_secs = self.bucket_width_secs;
-        let hist_config = self.hist_config.clone();
-
-        for (context, am) in self.contexts.iter_mut() {
-            let (closed_values, should_remove) = extract_closed_values(am, &window);
-            if let Some(closed_values) = closed_values {
-                expand_flushed_metric(
-                    context.clone(),
-                    closed_values,
-                    am.metadata.clone(),
-                    bucket_width_secs,
-                    &hist_config,
-                    &mut on_metric,
-                );
-            }
-            if should_remove {
-                self.contexts_remove_buf.push(context.clone());
-            }
+        for slot in self.contexts.slots() {
+            self.flush_slot(slot, &window, |_| {}, &mut on_metric);
         }
-
         self.finish_flush_inner(current_time, |_, _, _| {});
     }
 }
 
 impl<M> AggregateCore<M> {
-    /// Returns the size in bytes of one retained context value entry inside `AggregateCore`.
+    /// Estimates the dense row and index bytes per retained context at the lowest row density.
     pub const fn entry_size_bytes() -> usize {
-        std::mem::size_of::<AggregatedMetric<M>>()
+        Storage::<M>::paged_row_bytes() + Storage::<M>::index_entry_bytes()
+    }
+
+    /// Returns the allowance in bytes for partial and spare dense row pages.
+    pub const fn page_overhead_bytes() -> usize {
+        Storage::<M>::page_overhead_bytes()
+    }
+
+    /// Returns the number of contexts with values in the overflow store.
+    pub fn overflow_contexts(&self) -> usize {
+        self.contexts.overflow_contexts()
+    }
+
+    /// Returns the bytes in live and spare value-overflow pages.
+    ///
+    /// Does not include the page directories, metadata pages, or heap allocations owned by the values.
+    pub fn overflow_capacity_bytes(&self) -> usize {
+        self.contexts.overflow_capacity_bytes()
     }
 
     /// Creates a new `AggregateCore`.
@@ -194,7 +197,7 @@ impl<M> AggregateCore<M> {
         let counter_expire_secs = counter_expiration.map(|d| d.as_secs()).and_then(NonZeroU64::new);
 
         Self {
-            contexts: HashMap::default(),
+            contexts: Storage::default(),
             contexts_remove_buf: Vec::new(),
             flush_keys_buf: Vec::new(),
             context_limit,
@@ -238,28 +241,29 @@ impl<M> AggregateCore<M> {
 
     /// Returns `true` if `context` is currently retained.
     pub fn contains_context(&self, context: &Context) -> bool {
-        self.contexts.contains_key(context)
+        self.contexts.find(context).is_some()
     }
 
     /// Returns a snapshot of all currently retained contexts and their metric types.
     pub fn snapshot_contexts(&self) -> Vec<AggregateContextSnapshotEntry> {
         let mut snapshot = Vec::with_capacity(self.contexts.len());
-        for (context, aggregated) in &self.contexts {
-            snapshot.push(AggregateContextSnapshotEntry::new(
-                context.clone(),
-                AggregateMetricType::from(&aggregated.values),
-            ));
+        for slot in self.contexts.slots() {
+            let context = self.contexts.header(slot).context.clone();
+            snapshot.push(AggregateContextSnapshotEntry::new(context, slot.kind()));
         }
         snapshot
     }
 
-    /// Inserts `metric` at `timestamp`, invoking `on_new_context` only when creating a new context entry.
+    /// Inserts `metric` at `timestamp`, obtaining the attachment from `on_new_context` on admission.
     ///
-    /// Returns `false` if inserting a new context would exceed `context_limit`.
+    /// When a retained context changes type, invokes `on_type_change` with its old and new types and keeps the
+    /// original attachment. Returns `false` if admitting a new context would exceed the context limit.
     pub fn insert_with(
-        &mut self, timestamp: u64, metric: Metric, on_new_context: impl FnOnce(&Context, &MetricValues) -> M,
+        &mut self, timestamp: u64, metric: Metric, on_new_context: impl FnOnce(&Context, AggregateMetricType) -> M,
+        on_type_change: impl FnOnce(&Context, AggregateMetricType, AggregateMetricType),
     ) -> bool {
-        if !self.contexts.contains_key(metric.context()) && self.contexts.len() >= self.context_limit {
+        let slot = self.contexts.find(metric.context());
+        if slot.is_none() && self.contexts.len() >= self.context_limit {
             self.context_limit_breached = true;
             return false;
         }
@@ -280,25 +284,21 @@ impl<M> AggregateCore<M> {
             "Inserting metric into aggregation state."
         );
 
-        match self.contexts.entry(context) {
-            Entry::Occupied(mut entry) => entry.get_mut().merge(timestamp, values, metadata),
-            Entry::Vacant(entry) => {
-                let attachment = on_new_context(entry.key(), &values);
-
-                entry.insert(AggregatedMetric {
-                    values,
-                    metadata,
-                    last_seen: timestamp,
-                    attachment,
-                });
-
-                saluki_antithesis::always_le!(
-                    self.contexts.len(),
-                    self.context_limit,
-                    "aggregate context map within context_limit",
-                    { "len": self.contexts.len(), "limit": self.context_limit }
-                );
+        if let Some(slot) = slot {
+            let new_slot = self.contexts.update(slot, values, metadata, timestamp);
+            if slot.kind() != new_slot.kind() {
+                on_type_change(&self.contexts.header(new_slot).context, slot.kind(), new_slot.kind());
             }
+        } else {
+            let attachment = on_new_context(&context, AggregateMetricType::from(&values));
+            self.contexts.insert(context, values, metadata, timestamp, attachment);
+
+            saluki_antithesis::always_le!(
+                self.contexts.len(),
+                self.context_limit,
+                "aggregate context map within context_limit",
+                { "len": self.contexts.len(), "limit": self.context_limit }
+            );
         }
 
         true
@@ -307,9 +307,13 @@ impl<M> AggregateCore<M> {
     /// Begins a chunked flush pass over retained contexts.
     pub fn begin_flush(&mut self, current_time: u64, flush_open_buckets: bool) -> FlushCursor {
         let window = self.prepare_flush(current_time, flush_open_buckets);
-        let mut keys = std::mem::take(&mut self.flush_keys_buf);
+        let mut keys = mem::take(&mut self.flush_keys_buf);
         keys.clear();
-        keys.extend(self.contexts.keys().cloned());
+        keys.extend(
+            self.contexts
+                .slots()
+                .map(|slot| self.contexts.header(slot).context.clone()),
+        );
 
         FlushCursor {
             window,
@@ -328,26 +332,9 @@ impl<M> AggregateCore<M> {
     ) -> bool {
         let limit = max_entries.max(1);
         let end = cursor.next_index.saturating_add(limit).min(cursor.keys.len());
-        let bucket_width_secs = self.bucket_width_secs;
-        let hist_config = &self.hist_config;
-
         for context in &cursor.keys[cursor.next_index..end] {
-            if let Some(am) = self.contexts.get_mut(context) {
-                let (closed_values, should_remove) = extract_closed_values(am, &cursor.window);
-                if let Some(closed_values) = closed_values {
-                    on_closed(&closed_values);
-                    expand_flushed_metric(
-                        context.clone(),
-                        closed_values,
-                        am.metadata.clone(),
-                        bucket_width_secs,
-                        hist_config,
-                        &mut on_metric,
-                    );
-                }
-                if should_remove {
-                    self.contexts_remove_buf.push(context.clone());
-                }
+            if let Some(slot) = self.contexts.find(context) {
+                self.flush_slot(slot, &cursor.window, &mut on_closed, &mut on_metric);
             }
         }
 
@@ -356,14 +343,36 @@ impl<M> AggregateCore<M> {
     }
 
     /// Completes a chunked flush pass, removing expired contexts that remain empty, shrinking storage, and recording
-    /// the flush timestamp.
-    pub fn finish_flush(&mut self, mut cursor: FlushCursor, on_removed: impl FnMut(&Context, &MetricValues, M)) {
+    /// the flush timestamp. Passes each removed context's type and attachment to `on_removed`.
+    pub fn finish_flush(&mut self, mut cursor: FlushCursor, on_removed: impl FnMut(&Context, AggregateMetricType, M)) {
         cursor.keys.clear();
         self.flush_keys_buf = cursor.keys;
         self.finish_flush_inner(cursor.window.current_time, on_removed);
 
         let target_keys_capacity = self.contexts.len().max(256);
         self.flush_keys_buf.shrink_to(target_keys_capacity);
+    }
+
+    fn flush_slot(
+        &mut self, slot: Slot, window: &FlushWindow, mut on_closed: impl FnMut(&MetricValues),
+        on_metric: impl FnMut(Metric),
+    ) {
+        let (closed_values, should_remove) = extract_closed_values(&mut self.contexts, slot, window);
+        if let Some(closed_values) = closed_values {
+            on_closed(&closed_values);
+            expand_flushed_metric(
+                self.contexts.header(slot).context.clone(),
+                closed_values,
+                self.contexts.metadata(slot),
+                self.bucket_width_secs,
+                &self.hist_config,
+                on_metric,
+            );
+        }
+        if should_remove {
+            self.contexts_remove_buf
+                .push(self.contexts.header(slot).context.clone());
+        }
     }
 
     /// Prepares a flush pass over retained contexts, computing the split timestamp and idle-counter zero buckets.
@@ -422,21 +431,19 @@ impl<M> AggregateCore<M> {
         }
     }
 
-    fn finish_flush_inner(&mut self, current_time: u64, mut on_removed: impl FnMut(&Context, &MetricValues, M)) {
-        let contexts_len_before = self.contexts.len();
+    fn finish_flush_inner(&mut self, current_time: u64, mut on_removed: impl FnMut(&Context, AggregateMetricType, M)) {
         for context in self.contexts_remove_buf.drain(..) {
             // Re-check emptiness so samples inserted between flush chunks are never dropped.
-            if self.contexts.get(&context).is_some_and(|am| am.values.is_empty()) {
-                if let Some(am) = self.contexts.remove(&context) {
-                    on_removed(&context, &am.values, am.attachment);
-                }
+            if let Some(slot) = self
+                .contexts
+                .find(&context)
+                .filter(|&slot| self.contexts.values_are_empty(slot))
+            {
+                let header = self.contexts.remove(slot);
+                on_removed(&header.context, slot.kind(), header.attachment);
             }
         }
-        let contexts_len_after = self.contexts.len();
-
-        let contexts_delta = contexts_len_before.saturating_sub(contexts_len_after);
-        let target_contexts_capacity = contexts_len_after.saturating_add(contexts_delta / 2);
-        self.contexts.shrink_to(target_contexts_capacity);
+        self.contexts.trim_empty_side_stores();
 
         if self.context_limit_breached && self.contexts.len() < self.context_limit {
             self.context_limit_breached = false;
@@ -446,37 +453,37 @@ impl<M> AggregateCore<M> {
     }
 }
 
-/// Applies idle-counter zero synthesis and splits closed bucket values from `am`.
+/// Applies idle-counter zero synthesis and splits closed bucket values from the row at `slot`.
 ///
 /// Returns `(closed_values, should_remove_context)`.
-fn extract_closed_values<M>(am: &mut AggregatedMetric<M>, window: &FlushWindow) -> (Option<MetricValues>, bool) {
-    let should_expire_if_empty = match &am.values {
-        MetricValues::Counter(..) => {
-            saluki_antithesis::always_le!(
-                am.last_seen,
-                u64::MAX - window.counter_expire_secs,
-                "aggregate counter expiry add does not overflow",
-                { "last_seen": am.last_seen, "counter_expire_secs": window.counter_expire_secs }
-            );
-            window.counter_expire_secs == 0
-                || am.last_seen.saturating_add(window.counter_expire_secs) < window.current_time
-        }
-        _ => true,
-    };
-
-    if let MetricValues::Counter(..) = &mut am.values {
-        let expires_at = am.last_seen.saturating_add(window.counter_expire_secs);
+fn extract_closed_values<M>(
+    contexts: &mut Storage<M>, slot: Slot, window: &FlushWindow,
+) -> (Option<MetricValues>, bool) {
+    let last_seen = contexts.last_seen(slot);
+    let mut values = contexts.take_values(slot);
+    let should_expire_if_empty = if slot.kind() == AggregateMetricType::Counter {
+        saluki_antithesis::always_le!(
+            last_seen,
+            u64::MAX - window.counter_expire_secs,
+            "aggregate counter expiry add does not overflow",
+            { "last_seen": last_seen, "counter_expire_secs": window.counter_expire_secs }
+        );
+        let expires_at = last_seen.saturating_add(window.counter_expire_secs);
         for (zv_bucket_start, zero_value) in &window.zero_value_buckets {
             if expires_at > *zv_bucket_start {
-                am.values.merge(zero_value.clone());
+                values.merge(zero_value.clone());
             } else {
                 break;
             }
         }
-    }
+        window.counter_expire_secs == 0 || expires_at < window.current_time
+    } else {
+        true
+    };
 
-    let closed_values = am.values.split_at_timestamp(window.split_timestamp);
-    let should_remove = am.values.is_empty() && should_expire_if_empty;
+    let closed_values = values.split_at_timestamp(window.split_timestamp);
+    let should_remove = values.is_empty() && should_expire_if_empty;
+    contexts.set_values(slot, values, last_seen);
 
     (closed_values, should_remove)
 }
@@ -633,9 +640,9 @@ mod tests {
         let width = NonZeroU64::new(10).expect("non-zero");
         let mut core = AggregateCore::<u32>::new(width, 100, None, HistogramConfiguration::default());
 
-        assert!(core.insert_with(12, Metric::gauge("a", 1.0), |_, _| 1));
-        assert!(core.insert_with(12, Metric::gauge("b", 2.0), |_, _| 2));
-        assert!(core.insert_with(12, Metric::gauge("c", 3.0), |_, _| 3));
+        assert!(core.insert_with(12, Metric::gauge("a", 1.0), |_, _| 1, |_, _, _| {}));
+        assert!(core.insert_with(12, Metric::gauge("b", 2.0), |_, _| 2, |_, _, _| {}));
+        assert!(core.insert_with(12, Metric::gauge("c", 3.0), |_, _| 3, |_, _, _| {}));
 
         let mut cursor = core.begin_flush(20, false);
         let mut closed_count = 0usize;
@@ -647,7 +654,7 @@ mod tests {
         let first_context = emitted[0].context().clone();
 
         // Interleave a new sample for the already-flushed context before the flush completes.
-        assert!(core.insert_with(22, Metric::gauge(first_context.clone(), 99.0), |_, _| 99));
+        assert!(core.insert_with(22, Metric::gauge(first_context.clone(), 99.0), |_, _| 99, |_, _, _| {}));
 
         while core.flush_chunk(&mut cursor, 1, |_| closed_count += 1, |m| emitted.push(m)) {}
 
@@ -668,6 +675,73 @@ mod tests {
 
         assert_eq!(next_emitted.len(), 1);
         assert_eq!(next_emitted[0].context(), &first_context);
+        assert!(core.is_empty());
+    }
+
+    #[test]
+    fn move_only_attachments_survive_kind_changes_and_row_swaps() {
+        use std::cell::Cell;
+
+        struct Attachment<'a> {
+            label: &'a str,
+            drops: &'a Cell<usize>,
+        }
+
+        impl Drop for Attachment<'_> {
+            fn drop(&mut self) {
+                self.drops.set(self.drops.get() + 1);
+            }
+        }
+
+        let width = NonZeroU64::new(10).unwrap();
+        let first = String::from("first");
+        let second = String::from("second");
+        let drops = Cell::new(0);
+        let mut core = AggregateCore::new(width, 2, None, HistogramConfiguration::default());
+
+        for (name, label) in [("a", first.as_str()), ("b", second.as_str())] {
+            assert!(core.insert_with(
+                12,
+                Metric::gauge(name, 1.0),
+                |context, kind| {
+                    assert_eq!(context.name(), name);
+                    assert_eq!(kind, AggregateMetricType::Gauge);
+                    Attachment { label, drops: &drops }
+                },
+                |_, _, _| panic!("new context cannot change kind"),
+            ));
+        }
+
+        let mut changes = 0;
+        assert!(core.insert_with(
+            13,
+            Metric::counter("a", 2.0),
+            |_, _| panic!("kind change cannot readmit its context"),
+            |context, old, new| {
+                assert_eq!(context.name(), "a");
+                assert_eq!((old, new), (AggregateMetricType::Gauge, AggregateMetricType::Counter));
+                changes += 1;
+            },
+        ));
+        assert_eq!(changes, 1);
+
+        let mut cursor = core.begin_flush(20, false);
+        while core.flush_chunk(&mut cursor, 1, |_| {}, |_| {}) {}
+        assert_eq!(drops.get(), 0);
+        let mut removed = Vec::new();
+        core.finish_flush(cursor, |context, kind, attachment| {
+            let name = context.name().to_string();
+            removed.push((name, kind, attachment.label));
+        });
+        removed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            removed,
+            [
+                ("a".to_string(), AggregateMetricType::Counter, first.as_str()),
+                ("b".to_string(), AggregateMetricType::Gauge, second.as_str()),
+            ]
+        );
+        assert_eq!(drops.get(), 2);
         assert!(core.is_empty());
     }
 }
