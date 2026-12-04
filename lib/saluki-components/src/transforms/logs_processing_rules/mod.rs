@@ -17,6 +17,7 @@
 //! pattern doesn't compile.
 
 use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use go_regex::Regex;
@@ -28,7 +29,7 @@ use saluki_core::{
     observability::ComponentMetricsExt as _,
     topology::EventsBuffer,
 };
-use saluki_error::{ErrorContext as _, GenericError};
+use saluki_error::GenericError;
 use saluki_metrics::MetricsBuilder;
 
 /// A log processing rule.
@@ -64,21 +65,30 @@ pub enum LogsProcessingRule {
 /// Logs processing rules transform configuration.
 pub struct LogsProcessingRulesConfiguration {
     rules: Vec<LogsProcessingRule>,
+    compiled_rules: OnceLock<Result<Arc<[CompiledRule]>, RuleCompileError>>,
 }
 
 impl LogsProcessingRulesConfiguration {
     /// Creates a new `LogsProcessingRulesConfiguration` that applies the given rules, in order.
     pub fn new(rules: Vec<LogsProcessingRule>) -> Self {
-        Self { rules }
+        Self {
+            rules,
+            compiled_rules: OnceLock::new(),
+        }
     }
 }
 
 #[async_trait]
 impl SynchronousTransformBuilder for LogsProcessingRulesConfiguration {
     async fn build(&self, context: BuildContext) -> Result<Box<dyn SynchronousTransform + Send>, GenericError> {
+        let rules = self
+            .compiled_rules
+            .get_or_init(|| compile_rules(&self.rules))
+            .as_ref()
+            .map_err(|(context, cause)| GenericError::new(cause.clone()).context(context.clone()))?;
         let builder = MetricsBuilder::from_component_context(context.component_context());
         Ok(Box::new(LogsProcessingRules {
-            rules: compile_rules(&self.rules)?,
+            rules: Arc::clone(rules),
             events_dropped: builder.register_counter_with_tags(
                 "component_events_dropped_total",
                 ["intentional:true", "drop_reason:processing_rule"],
@@ -89,21 +99,31 @@ impl SynchronousTransformBuilder for LogsProcessingRulesConfiguration {
 
 impl MemoryBounds for LogsProcessingRulesConfiguration {
     fn specify_bounds(&self, builder: &mut MemoryBoundsBuilder) {
-        // The memory that the compiled regular expressions hold internally isn't known, so it isn't counted.
-        let placeholder_bytes = self
-            .rules
-            .iter()
-            .map(|rule| match rule {
-                LogsProcessingRule::MaskSequences {
-                    replace_placeholder, ..
-                } => replace_placeholder.len(),
-                _ => 0,
-            })
-            .sum();
+        let compiled = self.compiled_rules.get_or_init(|| {
+            let token = builder.resource_group_token();
+            let _tracking = token.enter();
+            compile_rules(&self.rules)
+        });
+        // Invalid rules do not produce a transform.
+        let Ok(rules) = compiled else { return };
+
+        let mut regex_bytes = 0;
+        let mut placeholder_bytes = 0;
+        for rule in &**rules {
+            let regex = match rule {
+                CompiledRule::Exclude(regex) | CompiledRule::Include(regex) => regex,
+                CompiledRule::Mask { regex, placeholder } => {
+                    placeholder_bytes += placeholder.capacity();
+                    regex
+                }
+            };
+            regex_bytes += regex.memory_usage();
+        }
         builder
             .minimum()
             .with_single_value::<LogsProcessingRules>("component struct")
-            .with_array::<CompiledRule>("compiled rules", self.rules.len())
+            .with_array::<CompiledRule>("compiled rules", rules.len())
+            .with_fixed_amount("compiled regex heap", regex_bytes)
             .with_fixed_amount("placeholders", placeholder_bytes);
     }
 }
@@ -116,15 +136,21 @@ enum CompiledRule {
     Mask { regex: Regex, placeholder: String },
 }
 
+type RuleCompileError = (String, go_regex::Error);
+
 /// Compiles the rules, in order.
 ///
 /// # Errors
 ///
 /// Returns an error naming the rule if a pattern doesn't compile.
-fn compile_rules(rules: &[LogsProcessingRule]) -> Result<Vec<CompiledRule>, GenericError> {
+fn compile_rules(rules: &[LogsProcessingRule]) -> Result<Arc<[CompiledRule]>, RuleCompileError> {
     let compile = |name: &str, pattern: &str| {
-        Regex::new(pattern)
-            .with_error_context(|| format!("Invalid pattern '{pattern}' for logs processing rule '{name}'."))
+        Regex::new(pattern).map_err(|cause| {
+            (
+                format!("Invalid pattern '{pattern}' for logs processing rule '{name}'."),
+                cause,
+            )
+        })
     };
 
     rules
@@ -146,7 +172,7 @@ fn compile_rules(rules: &[LogsProcessingRule]) -> Result<Vec<CompiledRule>, Gene
 
 /// Logs processing rules transform.
 struct LogsProcessingRules {
-    rules: Vec<CompiledRule>,
+    rules: Arc<[CompiledRule]>,
     events_dropped: Counter,
 }
 
@@ -154,7 +180,7 @@ impl LogsProcessingRules {
     /// Applies the rules to `log`, returning `false` if a rule drops it.
     fn process(&self, log: &mut Log) -> bool {
         let mut content = Cow::Borrowed(log.message());
-        for rule in &self.rules {
+        for rule in &*self.rules {
             match rule {
                 CompiledRule::Exclude(regex) => {
                     if regex.is_match(&content) {

@@ -436,7 +436,7 @@ fn malformed_and_multibyte_errors_have_valid_original_utf8_spans() {
     for (pattern, expected_span) in [
         ("é\\x{ZZ}", 2..8),
         ("é[中", 2..6),
-        ("é[中-", 7..7),
+        ("é[中-", 2..7),
         ("é\\Q[[\\E(", 8..9),
         ("é|(?i)*\\Q\\E", 7..8),
         ("é|\\Q\\E*", 7..8),

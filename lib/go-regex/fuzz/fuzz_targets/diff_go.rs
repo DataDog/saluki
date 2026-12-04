@@ -2,7 +2,7 @@
 //!
 //! Links the Go `cgo` oracle in `../go_oracle/oracle.go` when built with `--features go-oracle`.
 //!
-//! Run from `lib/go-regex/fuzz/`:
+//! Run from `lib/go-regex/fuzz/` with `GO_BIN` pointing to Go 1.27.3:
 //!
 //! ```text
 //! GO_BIN=/opt/homebrew/bin/go RUSTFLAGS="-C passes=sancov-module -C llvm-args=-sanitizer-coverage-level=4 \
@@ -31,7 +31,6 @@ extern "C" {
 }
 
 static COMPARED: AtomicU64 = AtomicU64::new(0);
-static SKIPPED_UNICODE17_PROP: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_RESOURCE_LIMIT: AtomicU64 = AtomicU64::new(0);
 static REGISTER_STATS: Once = Once::new();
 
@@ -41,11 +40,8 @@ extern "C" fn print_final_stats() {
 
 fn print_stats(label: &str) {
     let compared = COMPARED.load(Ordering::Relaxed);
-    let skipped_u17 = SKIPPED_UNICODE17_PROP.load(Ordering::Relaxed);
     let skipped_limit = SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
-    eprintln!(
-        "diff_go [{label}]: compared={compared} skipped_unicode17_prop={skipped_u17} skipped_resource_limit={skipped_limit}"
-    );
+    eprintln!("diff_go [{label}]: compared={compared} skipped_resource_limit={skipped_limit}");
 }
 
 fn record_and_maybe_report(counter: &AtomicU64) {
@@ -57,9 +53,7 @@ fn record_and_maybe_report(counter: &AtomicU64) {
         }
     });
     counter.fetch_add(1, Ordering::Relaxed);
-    let total = COMPARED.load(Ordering::Relaxed)
-        + SKIPPED_UNICODE17_PROP.load(Ordering::Relaxed)
-        + SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
+    let total = COMPARED.load(Ordering::Relaxed) + SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
     if total.is_multiple_of(100_000) {
         print_stats("progress");
     }
@@ -149,44 +143,6 @@ fn parse_go_eval(bytes: &[u8]) -> GoEval {
     }
 }
 
-/// Returns true only when `go_regex` rejected an exact `\p{...}` / `\P{...}` token naming one of the four
-/// Unicode 17.0 scripts present in Go 1.26+ but absent from `regex-syntax 0.8.12` (Unicode 16.0).
-fn is_unicode_17_property_error(pattern: &str, err: &Error) -> bool {
-    if err.kind() != ErrorKind::InvalidSyntax || err.message() != "invalid Go Unicode property" {
-        return false;
-    }
-    let Some(span) = err.span() else {
-        return false;
-    };
-    let Some(token) = pattern.get(span) else {
-        return false;
-    };
-    let inner = token
-        .strip_prefix(r"\p{")
-        .or_else(|| token.strip_prefix(r"\P{"))
-        .and_then(|rest| rest.strip_suffix('}'));
-    let Some(raw) = inner else {
-        return false;
-    };
-    let raw = raw.strip_prefix('^').unwrap_or(raw);
-    let mut canonical = [0u8; 32];
-    let mut len = 0usize;
-    for byte in raw.bytes() {
-        match byte {
-            b'_' | b'-' | b' ' => continue,
-            b if b.is_ascii_alphanumeric() => {
-                if len == canonical.len() {
-                    return false;
-                }
-                canonical[len] = b.to_ascii_lowercase();
-                len += 1;
-            }
-            _ => return false,
-        }
-    }
-    matches!(&canonical[..len], b"beriaerfe" | b"sidetic" | b"taiyo" | b"tolongsiki")
-}
-
 /// Returns true only when `err` corresponds to a documented `Limits` boundary.
 fn is_documented_resource_limit(err: &Error) -> bool {
     if err.kind() != ErrorKind::ResourceLimit {
@@ -201,8 +157,8 @@ fn is_documented_resource_limit(err: &Error) -> bool {
             | "AST node count exceeds limit"
             | "expression nesting depth exceeds limit"
             | "pattern nesting depth exceeds limit"
-    ) || msg.contains("exceed the maximum number of nested parentheses/brackets")
-        || msg.contains("Compiled regex exceeds size limit")
+            | "compiled regular expression exceeds the compiled_bytes limit"
+    )
 }
 
 fuzz_target!(|case: FuzzCase| {
@@ -218,10 +174,6 @@ fuzz_target!(|case: FuzzCase| {
             record_and_maybe_report(&COMPARED);
         }
         (Err(err), GoEval::Ok { .. }) => {
-            if is_unicode_17_property_error(&case.pattern, &err) {
-                record_and_maybe_report(&SKIPPED_UNICODE17_PROP);
-                return;
-            }
             if is_documented_resource_limit(&err) {
                 record_and_maybe_report(&SKIPPED_RESOURCE_LIMIT);
                 return;

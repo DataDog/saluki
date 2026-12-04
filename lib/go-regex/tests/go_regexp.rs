@@ -2,7 +2,6 @@
 //! `src/regexp/example_test.go`, and `src/regexp/exec_test.go`.
 
 use go_regex::{ErrorKind, GoReplacement, Regex};
-use regex::Replacer;
 
 #[test]
 fn go_good_and_bad_compile() {

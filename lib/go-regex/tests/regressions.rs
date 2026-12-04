@@ -4,6 +4,8 @@
 //! `go_re2_search.rs`, and `go_re2_exhaustive.rs`. This file holds Saluki-authored regression tests so test
 //! provenance stays strictly separated.
 
+use std::borrow::Cow;
+
 use go_regex::{ErrorKind, GoReplacement, Limits, Regex, RegexBuilder};
 
 #[test]
@@ -175,14 +177,14 @@ fn lexer_escape_quote_and_repeat_edge_cases() {
 }
 
 #[test]
-fn error_display_and_as_regex_and_replacement_edge_cases() {
+fn error_display_and_replacement_edge_cases() {
     // Error with span formats with "(at start..end)".
     let spanned = Regex::new("(").expect_err("unclosed paren must fail");
     assert!(spanned.span().is_some());
     assert!(spanned.to_string().contains("(at "));
     assert!(!spanned.message().is_empty());
 
-    // compiled_bytes limit from regex::RegexBuilder reports ResourceLimit with full-pattern span.
+    // The compiled_bytes limit reports ResourceLimit with the full-pattern span.
     let too_large = RegexBuilder::new("a{100}")
         .limits(Limits {
             compiled_bytes: 16,
@@ -194,12 +196,9 @@ fn error_display_and_as_regex_and_replacement_edge_cases() {
     assert_eq!(too_large.span(), Some(0..6));
     assert!(too_large.to_string().contains(too_large.message()));
 
-    // Standalone GoReplacement via as_regex(): unmatched/missing named reference expands to empty,
-    // and oversized numeric group index (>= 10_000_000) is treated as out-of-range (empty).
+    // Missing names and out-of-range numeric groups expand to empty strings.
     let re = Regex::new("(?P<word>[a-z]+)").expect("valid named capture");
-    let missing_out = re
-        .as_regex()
-        .replace_all("hello", GoReplacement::new("${word}:${missing}:$10000000:$999999999"));
+    let missing_out = re.replace_all_with("hello", GoReplacement::new("${word}:${missing}:$10000000:$999999999"));
     assert_eq!(missing_out, "hello:::");
 }
 
@@ -264,4 +263,124 @@ fn adversarial_go_parity_edge_cases() {
     assert!(!Regex::new(r"(?-m)^b").unwrap().is_match("a\nb"));
     assert!(Regex::new(r"(?m)a$").unwrap().is_match("a\nb"));
     assert!(!Regex::new(r"(?-m)a$").unwrap().is_match("a\nb"));
+}
+
+#[test]
+fn beginning_of_text_whitespace_matches_only_at_byte_zero() {
+    for pattern in [r"^\s", r"\A\s"] {
+        let re = Regex::new(pattern).unwrap();
+        for (input, end) in [
+            ("A", None),
+            (" A", Some(1)),
+            ("\té", Some(1)),
+            ("é ", None),
+            ("\u{a0} ", None),
+            ("A\n ", None),
+            ("", None),
+        ] {
+            assert_eq!(re.is_match(input), end.is_some(), "{pattern:?} on {input:?}");
+            assert_eq!(
+                re.find(input).map(|m| (m.start(), m.end())),
+                end.map(|end| (0, end)),
+                "{pattern:?} on {input:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn beginning_of_text_linear_sequence_preserves_other_assertions() {
+    for (pattern, input, expected) in [
+        (r"\Aé(\pL)\z", "éΩ", Some((0, 4))),
+        (r"\Aé(\pL)\z", "éΩ!", None),
+        (r"^\b\s", " A", None),
+        (r"(?m)^\s", "A\n ", Some((2, 3))),
+    ] {
+        let re = Regex::new(pattern).unwrap();
+        assert_eq!(re.is_match(input), expected.is_some(), "{pattern:?} on {input:?}");
+        assert_eq!(
+            re.find(input).map(|m| (m.start(), m.end())),
+            expected,
+            "{pattern:?} on {input:?}"
+        );
+    }
+}
+
+#[test]
+fn shrinking_dollar_replacement_reserves_only_the_remaining_output() {
+    let input = format!("{}\n9", "a".repeat(157));
+    for (pattern, end, expected) in [(r".*(?:(?:([\s\D]))+)|\p{L}+", 158, "$9"), (r"\p{L}+", 157, "$\n9")] {
+        let re = Regex::new(pattern).unwrap();
+        assert_eq!(
+            re.find(&input).map(|m| (m.start(), m.end())),
+            Some((0, end)),
+            "{pattern}"
+        );
+        let Cow::Owned(output) = re.replace_all(&input, "$") else {
+            panic!("expected a replacement for {pattern}");
+        };
+        assert_eq!(output, expected, "{pattern}");
+        assert!(
+            output.capacity() <= expected.len(),
+            "{pattern}: capacity {}",
+            output.capacity()
+        );
+    }
+}
+
+#[test]
+fn capture_expansion_reserves_room_for_the_unmatched_suffix() {
+    let input = format!("{}9", "a".repeat(158));
+    for (pattern, template) in [("a+", "$0"), ("(?P<word>a+)", "${word}")] {
+        let re = Regex::new(pattern).unwrap();
+        let Cow::Owned(output) = re.replace_all(&input, template) else {
+            panic!("expected a replacement for {pattern}");
+        };
+        assert_eq!(output, input, "{pattern}");
+        assert_eq!(output.capacity(), input.len(), "{pattern}");
+    }
+}
+
+#[test]
+fn unicode_letter_alternation_matches_early_ranges_and_their_gaps() {
+    let re = Regex::new(r"d|(((]))|\p{L}+)").unwrap();
+    let input = "a".repeat(188);
+    assert_eq!(re.find(&input).map(|m| m.as_str()), Some(input.as_str()));
+    assert_eq!(re.replace_all(&input, ""), "");
+
+    let input = "A[azª·Ω😀";
+    let matches: Vec<_> = re.find_iter(input).map(|m| (m.start(), m.end())).collect();
+    assert_eq!(matches, [(0, 1), (2, 6), (8, 10)]);
+    assert_eq!(re.replace_all(input, ""), "[·😀");
+}
+
+#[test]
+fn large_optional_capture_repeat_preserves_empty_match_offsets_and_captures() {
+    let re = Regex::new(r"(P){0,1000}").unwrap();
+    let input = "σ}L";
+    assert!(re.is_match(input));
+    let matches: Vec<_> = re.find_iter(input).map(|m| (m.start(), m.end())).collect();
+    assert_eq!(matches, [(0, 0), (2, 2), (3, 3), (4, 4)]);
+    assert_eq!(re.replace_all(input, ""), input);
+
+    let input = "σPP}P";
+    let matches: Vec<_> = re.find_iter(input).map(|m| (m.start(), m.end())).collect();
+    assert_eq!(matches, [(0, 0), (2, 4), (5, 6)]);
+    let captures: Vec<_> = re
+        .captures_iter(input)
+        .map(|c| c.get(1).map(|m| (m.start(), m.end())))
+        .collect();
+    assert_eq!(captures, [None, Some((3, 4)), Some((5, 6))]);
+    assert_eq!(re.replace_all(input, ""), "σ}");
+    assert_eq!(re.replace_all(input, "$1"), "σP}P");
+}
+
+#[test]
+fn nullable_named_capture_alternation_preserves_nonempty_matches() {
+    let re = Regex::new(r"(?P<me>(((.*(?:()+)|\}+))))").unwrap();
+    let input = "a\n}}";
+    assert!(re.is_match(input));
+    let matches: Vec<_> = re.find_iter(input).map(|m| (m.start(), m.end())).collect();
+    assert_eq!(matches, [(0, 1), (2, 4)]);
+    assert_eq!(re.replace_all(input, "<$me>"), "<a>\n<}}>");
 }

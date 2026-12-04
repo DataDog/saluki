@@ -9,8 +9,7 @@ repository = { workspace = true }
 workspace = true
 
 [dependencies]
-regex = { workspace = true, features = ["std", "perf", "unicode"] }
-regex-syntax = { workspace = true, features = ["std", "unicode-gencat"] }
+memchr = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }

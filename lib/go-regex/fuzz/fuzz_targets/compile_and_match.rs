@@ -1,7 +1,7 @@
 //! Standalone coverage-guided fuzz target for `go-regex` (requires no Go toolchain).
 //!
-//! Exercises `Regex::new`, `is_match`, `find_iter`, `captures_iter`, `replace_all`, and `GoReplacement`,
-//! asserting no panics, valid UTF-8 error spans, and bounded execution.
+//! Exercises compilation, matching, captures, and `replace_all_with` using `GoReplacement`.
+//! Checks for panics, invalid UTF-8 error spans, and unbounded execution.
 //!
 //! Run from `lib/go-regex/fuzz/`:
 //!
@@ -23,10 +23,7 @@ fuzz_target!(|case: FuzzCase| {
             for caps in re.captures_iter(&case.input) {
                 let _ = caps.get(0);
             }
-            let _ = re.replace_all(&case.input, &case.replacement);
-            let _ = re
-                .as_regex()
-                .replace_all(&case.input, GoReplacement::new(&case.replacement));
+            let _ = re.replace_all_with(&case.input, GoReplacement::new(&case.replacement));
         }
         Err(err) => {
             if let Some(span) = err.span() {

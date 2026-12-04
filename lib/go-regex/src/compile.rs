@@ -1,0 +1,773 @@
+use std::mem::{size_of, size_of_val};
+
+use crate::{
+    error,
+    prog::{Dispatch, Inst, InstOp, OnePassProg, Prefix, Prog, Transition, LONG_FOLD},
+    syntax::{EmptyOp, Flags, Literal, NodeId, Op, ParsedRegexp, Regexp},
+    unicode_tables::simple_fold,
+    Error, ErrorKind, Limits,
+};
+
+const MAX_RUNE: u32 = char::MAX as u32;
+const ANY: &[u32] = &[0, MAX_RUNE];
+const ANY_NOT_NL: &[u32] = &[0, b'\n' as u32 - 1, b'\n' as u32 + 1, MAX_RUNE];
+const INST_BYTES: usize = 16;
+const _: () = assert!(size_of::<Inst>() == INST_BYTES);
+
+pub(crate) fn compile(parsed: ParsedRegexp, limits: Limits) -> Result<(Prog, Box<[String]>), Error> {
+    let ParsedRegexp {
+        regexp,
+        subexp_names,
+        pattern_len,
+    } = parsed;
+    let slots = subexp_names.len().max(1) * 2;
+    let prog = compile_program(regexp, slots, limits.compiled_bytes).map_err(|Limit| compiled_limit(pattern_len))?;
+    Ok((prog, subexp_names))
+}
+
+pub(crate) fn literal(literal: Literal<'_>, pattern_len: usize, limits: Limits) -> Result<Prog, Error> {
+    let len = literal.verbatim.len() + usize::from(literal.escaped.is_some());
+    // Keep the same budget check as the equivalent literal instruction sequence.
+    if (literal.runes.max(1) + 2) * INST_BYTES + len > limits.compiled_bytes {
+        return Err(compiled_limit(pattern_len));
+    }
+    let bytes = if let Some(byte) = literal.escaped {
+        let mut bytes = String::with_capacity(len);
+        bytes.push_str(literal.verbatim);
+        bytes.push(char::from(byte));
+        bytes.into_boxed_str()
+    } else {
+        literal.verbatim.into()
+    };
+    Ok(Prog {
+        insts: Box::default(),
+        runes: Box::default(),
+        start: 0,
+        slots: 2,
+        prefix: Prefix {
+            literal: bytes,
+            complete: true,
+        },
+        one_pass: None,
+        prefix_end: 0,
+        min_input_len: len,
+        linear: true,
+        cond: EmptyOp(0),
+    })
+}
+
+#[cold]
+fn compiled_limit(pattern_len: usize) -> Error {
+    error(
+        ErrorKind::ResourceLimit,
+        "compiled regular expression exceeds the compiled_bytes limit",
+        0,
+        pattern_len,
+    )
+}
+
+struct Limit;
+
+#[inline]
+fn charge(budget: usize, bytes: usize) -> Result<usize, Limit> {
+    budget.checked_sub(bytes).ok_or(Limit)
+}
+
+fn compile_program(mut regexp: Regexp, slots: usize, mut budget: usize) -> Result<Prog, Limit> {
+    // Reserve Match and Fail even if the root cannot match.
+    budget = charge(budget, 2 * INST_BYTES)?;
+    let root_id = regexp.root();
+    let capacity = match regexp.node(root_id).op {
+        Op::Literal(span) => regexp.runes(span).len().max(1) + 2,
+        Op::NoMatch => 2,
+        Op::EmptyMatch
+        | Op::CharClass(_)
+        | Op::AnyChar
+        | Op::AnyCharNotNL
+        | Op::BeginText
+        | Op::EndText
+        | Op::BeginLine
+        | Op::EndLine
+        | Op::WordBoundary
+        | Op::NoWordBoundary => 3,
+        _ => 8,
+    }
+    .min(2 + budget / INST_BYTES);
+    let mut compiler = Compiler {
+        regexp: &regexp,
+        insts: Vec::with_capacity(capacity),
+        class_ids: Vec::new(),
+        class_starts: Vec::new(),
+        linear: true,
+        budget,
+    };
+    compiler.insts.push(Inst::new(InstOp::Fail, 0, 0, 0));
+    let root = compiler.lower(root_id)?;
+    let end = compiler.insts.len() as u32;
+    compiler.insts.push(Inst::new(InstOp::Match, 0, 0, 0));
+    patch(&mut compiler.insts, root.head, end);
+
+    let Compiler {
+        mut insts,
+        class_ids,
+        class_starts,
+        budget,
+        linear,
+        ..
+    } = compiler;
+    let runes = compact_classes(&mut regexp, &mut insts, class_ids, class_starts);
+    let (cond, prefix, prefix_end) = prefix(&insts, root.pc, budget)?;
+    let one_pass = compile_one_pass(&mut insts, &runes, root.pc, budget - prefix.literal.len());
+    let min_input_len = if root.pc == 0 {
+        usize::MAX
+    } else {
+        (root.min_bytes as usize).max(prefix.literal.len())
+    };
+    Ok(Prog {
+        insts: insts.into_boxed_slice(),
+        runes: runes.into_boxed_slice(),
+        start: root.pc,
+        slots,
+        prefix,
+        one_pass,
+        linear,
+        prefix_end,
+        min_input_len,
+        cond,
+    })
+}
+
+fn compact_classes(regexp: &mut Regexp, insts: &mut [Inst], mut ids: Vec<NodeId>, mut starts: Vec<u32>) -> Vec<u32> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let mut runes = regexp.take_rune_pool();
+    let span = |id| match regexp.node(id).op {
+        Op::CharClass(span) => span,
+        _ => unreachable!("only character classes need relocation"),
+    };
+    ids.sort_unstable_by_key(|&id| span(id).start);
+    // Source ranges are disjoint or identical. Copy left in source order so no unread range is overwritten.
+    let mut last = None;
+    let mut end = 0;
+    for id in ids {
+        let span = span(id);
+        if last != Some(span) {
+            if span.start != end {
+                runes.copy_within(span.range(), end as usize);
+            }
+            last = Some(span);
+            end += span.len;
+        }
+        starts[id as usize] = end - span.len;
+    }
+    runes.truncate(end as usize);
+    for inst in insts.iter_mut().filter(|inst| inst.op() == InstOp::Rune) {
+        inst.set_rune_index(starts[inst.rune_index()]);
+    }
+    runes
+}
+
+#[derive(Clone, Copy)]
+struct Frag {
+    pc: u32,
+    head: u32,
+    tail: u32,
+    min_bytes: u32,
+}
+
+impl Frag {
+    const FAIL: Self = Self {
+        pc: 0,
+        head: 0,
+        tail: 0,
+        min_bytes: u32::MAX,
+    };
+}
+
+fn emit(
+    insts: &mut Vec<Inst>, budget: &mut usize, op: InstOp, arg: u32, rune_start: u32, rune_len: u32, min_bytes: u32,
+) -> Result<Frag, Limit> {
+    *budget = charge(*budget, INST_BYTES)?;
+    let pc = insts.len() as u32;
+    insts.push(Inst::new(op, arg, rune_start, rune_len));
+    Ok(Frag {
+        pc,
+        head: pc << 1,
+        tail: pc << 1,
+        min_bytes,
+    })
+}
+
+fn link(insts: &mut [Inst], link: u32) -> &mut u32 {
+    insts[(link >> 1) as usize].link(link & 1 != 0)
+}
+
+fn patch(insts: &mut [Inst], mut head: u32, pc: u32) {
+    // Unpatched Out/Arg fields form an intrusive list of links to fill.
+    while head != 0 {
+        head = std::mem::replace(link(insts, head), pc);
+    }
+}
+
+fn append(insts: &mut [Inst], mut first: Frag, second: Frag) -> Frag {
+    if first.head == 0 {
+        first.head = second.head;
+        first.tail = second.tail;
+    } else if second.head != 0 {
+        *link(insts, first.tail) = second.head;
+        first.tail = second.tail;
+    }
+    first
+}
+
+fn cat(insts: &mut [Inst], first: Frag, second: Frag) -> Frag {
+    if first.pc == 0 || second.pc == 0 {
+        return Frag::FAIL;
+    }
+    patch(insts, first.head, second.pc);
+    Frag {
+        pc: first.pc,
+        head: second.head,
+        tail: second.tail,
+        min_bytes: first.min_bytes.saturating_add(second.min_bytes),
+    }
+}
+
+fn alt(insts: &mut Vec<Inst>, budget: &mut usize, linear: &mut bool, first: Frag, second: Frag) -> Result<Frag, Limit> {
+    if first.pc == 0 {
+        return Ok(second);
+    }
+    if second.pc == 0 {
+        return Ok(first);
+    }
+    *linear = false;
+    let mut alt = emit(
+        insts,
+        budget,
+        InstOp::Alt,
+        0,
+        0,
+        0,
+        first.min_bytes.min(second.min_bytes),
+    )?;
+    insts[alt.pc as usize].set_branches(first.pc, second.pc);
+    let links = append(insts, first, second);
+    alt.head = links.head;
+    alt.tail = links.tail;
+    Ok(alt)
+}
+
+struct Compiler<'a> {
+    regexp: &'a Regexp,
+    insts: Vec<Inst>,
+    class_ids: Vec<NodeId>,
+    class_starts: Vec<u32>,
+    budget: usize,
+    linear: bool,
+}
+
+impl Compiler<'_> {
+    fn lower(&mut self, id: NodeId) -> Result<Frag, Limit> {
+        let node = self.regexp.node(id);
+        let nongreedy = node.flags.0 & Flags::NON_GREEDY != 0;
+        match node.op {
+            Op::NoMatch => Ok(Frag::FAIL),
+            Op::EmptyMatch => self.emit(InstOp::Nop, 0, 0, 0, 0),
+            Op::Literal(span) => {
+                let runes = self.regexp.runes(span);
+                let Some((&first, rest)) = runes.split_first() else {
+                    return self.emit(InstOp::Nop, 0, 0, 0, 0);
+                };
+                let fold = node.flags.0 & Flags::FOLD_CASE != 0;
+                let mut frag = self.literal(first, fold)?;
+                for &rune in rest {
+                    let next = self.literal(rune, fold)?;
+                    frag = cat(&mut self.insts, frag, next);
+                }
+                Ok(frag)
+            }
+            Op::CharClass(span) => self.class(id, self.regexp.runes(span)),
+            Op::AnyCharNotNL => self.emit(InstOp::RuneAnyNotNL, 0, 0, 0, 1),
+            Op::AnyChar => self.emit(InstOp::RuneAny, 0, 0, 0, 1),
+            Op::BeginLine => self.empty(EmptyOp::BEGIN_LINE),
+            Op::EndLine => self.empty(EmptyOp::END_LINE),
+            Op::BeginText => self.empty(EmptyOp::BEGIN_TEXT),
+            Op::EndText => self.empty(EmptyOp::END_TEXT),
+            Op::WordBoundary => self.empty(EmptyOp::WORD_BOUNDARY),
+            Op::NoWordBoundary => self.empty(EmptyOp::NO_WORD_BOUNDARY),
+            Op::Capture { index, child } => {
+                let open = self.emit(InstOp::Capture, index * 2, 0, 0, 0)?;
+                let body = self.lower(child)?;
+                let close = self.emit(InstOp::Capture, index * 2 + 1, 0, 0, 0)?;
+                let open = cat(&mut self.insts, open, body);
+                Ok(cat(&mut self.insts, open, close))
+            }
+            Op::Star(child) => {
+                let body = self.lower(child)?;
+                if self.is_stationary(body) {
+                    return self.emit(InstOp::Nop, 0, 0, 0, 0);
+                }
+                if body.min_bytes == 0 {
+                    // A nullable x* needs (x+)? to retain the first empty iteration's captures.
+                    let plus = self.plus(body, nongreedy)?;
+                    self.quest(plus, nongreedy)
+                } else {
+                    let alt = self.branch(body, nongreedy)?;
+                    patch(&mut self.insts, body.head, alt.pc);
+                    Ok(alt)
+                }
+            }
+            Op::Plus(child) => {
+                let body = self.lower(child)?;
+                if self.is_stationary(body) {
+                    return Ok(body);
+                }
+                self.plus(body, nongreedy)
+            }
+            Op::Quest(child) => {
+                let body = self.lower(child)?;
+                if self.is_stationary(body) {
+                    return self.emit(InstOp::Nop, 0, 0, 0, 0);
+                }
+                self.quest(body, nongreedy)
+            }
+            Op::Repeat { .. } => unreachable!("counted repetitions must be simplified"),
+            Op::Concat(span) => {
+                let children = self.regexp.children(span);
+                let Some((&first, rest)) = children.split_first() else {
+                    return self.emit(InstOp::Nop, 0, 0, 0, 0);
+                };
+                let mut frag = self.lower(first)?;
+                for &child in rest {
+                    let next = self.lower(child)?;
+                    if frag.min_bytes != 0 && matches!(self.regexp.node(child).op, Op::BeginText) {
+                        frag = Frag::FAIL;
+                        continue;
+                    }
+                    frag = cat(&mut self.insts, frag, next);
+                }
+                Ok(frag)
+            }
+            Op::Alternate(span) => {
+                let mut frag = Frag::FAIL;
+                for &child in self.regexp.children(span) {
+                    let next = self.lower(child)?;
+                    frag = alt(&mut self.insts, &mut self.budget, &mut self.linear, frag, next)?;
+                }
+                Ok(frag)
+            }
+        }
+    }
+
+    fn emit(&mut self, op: InstOp, arg: u32, rune_start: u32, rune_len: u32, min_bytes: u32) -> Result<Frag, Limit> {
+        emit(
+            &mut self.insts,
+            &mut self.budget,
+            op,
+            arg,
+            rune_start,
+            rune_len,
+            min_bytes,
+        )
+    }
+
+    fn empty(&mut self, mask: u8) -> Result<Frag, Limit> {
+        self.emit(InstOp::EmptyWidth, u32::from(mask), 0, 0, 0)
+    }
+
+    fn literal(&mut self, rune: u32, fold: bool) -> Result<Frag, Limit> {
+        let Some(ch) = char::from_u32(rune) else {
+            return Ok(Frag::FAIL);
+        };
+        if fold {
+            let second = simple_fold(rune);
+            if second != rune {
+                let third = simple_fold(second);
+                let long = third != rune && simple_fold(third) != rune;
+                return self.emit(InstOp::RuneFold, rune, second, third | (u32::from(long) * LONG_FOLD), 1);
+            }
+        }
+        self.emit(InstOp::Rune1, rune, 0, 0, ch.len_utf8() as u32)
+    }
+
+    fn class(&mut self, id: NodeId, runes: &[u32]) -> Result<Frag, Limit> {
+        match runes {
+            [] | [0xD800..=0xDFFF, .., 0xD800..=0xDFFF] => Ok(Frag::FAIL),
+            [lo, hi] if lo == hi => self.literal(*lo, false),
+            _ if runes == ANY => self.emit(InstOp::RuneAny, 0, 0, 0, 1),
+            _ if runes == ANY_NOT_NL => self.emit(InstOp::RuneAnyNotNL, 0, 0, 0, 1),
+            _ => {
+                let id = id as usize;
+                if id >= self.class_starts.len() {
+                    self.class_starts.resize(id + 1, u32::MAX);
+                }
+                if self.class_starts[id] == u32::MAX {
+                    self.budget = charge(self.budget, size_of_val(runes))?;
+                    self.class_starts[id] = 0;
+                    self.class_ids.push(id as u32);
+                }
+                self.emit(InstOp::Rune, 0, id as u32, runes.len() as u32, 1)
+            }
+        }
+    }
+
+    fn is_stationary(&self, body: Frag) -> bool {
+        body.pc == 0
+            || body.head == body.pc << 1
+                && matches!(self.insts[body.pc as usize].op(), InstOp::EmptyWidth | InstOp::Nop)
+    }
+
+    fn branch(&mut self, body: Frag, nongreedy: bool) -> Result<Frag, Limit> {
+        self.linear = false;
+        let mut alt = self.emit(InstOp::Alt, 0, 0, 0, 0)?;
+        *self.insts[alt.pc as usize].link(nongreedy) = body.pc;
+        alt.head |= u32::from(!nongreedy);
+        alt.tail = alt.head;
+        Ok(alt)
+    }
+
+    fn plus(&mut self, body: Frag, nongreedy: bool) -> Result<Frag, Limit> {
+        let alt = self.branch(body, nongreedy)?;
+        patch(&mut self.insts, body.head, alt.pc);
+        Ok(Frag {
+            pc: body.pc,
+            min_bytes: body.min_bytes,
+            ..alt
+        })
+    }
+
+    fn quest(&mut self, body: Frag, nongreedy: bool) -> Result<Frag, Limit> {
+        let alt = self.branch(body, nongreedy)?;
+        Ok(append(&mut self.insts, alt, body))
+    }
+}
+
+fn prefix(insts: &[Inst], mut pc: u32, budget: usize) -> Result<(EmptyOp, Prefix, u32), Limit> {
+    let mut bytes = String::new();
+    let mut assertions = 0;
+    let mut captures = false;
+    loop {
+        let inst = insts[pc as usize];
+        match inst.op() {
+            InstOp::Nop => {}
+            InstOp::Capture => captures = true,
+            InstOp::EmptyWidth if bytes.is_empty() => assertions |= inst.arg() as u8,
+            InstOp::Rune1 => {
+                let Some(ch) = char::from_u32(inst.arg()) else {
+                    break;
+                };
+                if bytes.len() + ch.len_utf8() > budget {
+                    return Err(Limit);
+                }
+                bytes.push(ch);
+            }
+            _ => break,
+        }
+        pc = inst.out();
+    }
+    let complete = assertions == 0 && !captures && insts[pc as usize].op() == InstOp::Match;
+    Ok((
+        EmptyOp(assertions),
+        Prefix {
+            literal: bytes.into_boxed_str(),
+            complete,
+        },
+        pc,
+    ))
+}
+
+fn compile_one_pass(insts: &mut [Inst], pool: &[u32], start: u32, budget: usize) -> Option<OnePassProg> {
+    let first = insts[start as usize];
+    if insts.len() >= 1000 || first.op() != InstOp::EmptyWidth || first.arg() as u8 & EmptyOp::BEGIN_TEXT == 0 {
+        return None;
+    }
+    let alts = insts.iter().filter(|inst| inst.op() == InstOp::Alt).count();
+    for inst in insts.iter() {
+        let ends = insts.get(inst.out() as usize)?.op() == InstOp::Match;
+        match inst.op() {
+            InstOp::Alt => {
+                if ends || insts.get(inst.arg() as usize)?.op() == InstOp::Match {
+                    return None;
+                }
+            }
+            InstOp::EmptyWidth => {
+                if ends && inst.arg() as u8 & EmptyOp::END_TEXT == 0 {
+                    return None;
+                }
+            }
+            _ if ends && alts != 0 => return None,
+            _ => {}
+        }
+    }
+    if alts == 0 {
+        return Some(OnePassProg {
+            dispatch: Box::default(),
+            ranges: Box::default(),
+        });
+    }
+    let range_budget =
+        (budget.checked_sub(alts * size_of::<Dispatch>())? / size_of::<Transition>()).min(u32::MAX as usize);
+    let mut analyzer = OnePassAnalysis {
+        original: insts,
+        pool,
+        states: vec![State::default(); insts.len()],
+        ranges: Vec::new(),
+        max_ranges: range_budget,
+        queue: Vec::new(),
+        generation: 0,
+    };
+    for (pc, inst) in insts.iter().copied().enumerate() {
+        analyzer.states[pc].branches = [inst.out(), inst.arg()];
+    }
+    analyzer.rewrite();
+    analyzer.enqueue(start);
+    while let Some(&pc) = analyzer.queue.get(analyzer.generation as usize) {
+        analyzer.generation += 1;
+        analyzer.check(pc)?;
+    }
+    let OnePassAnalysis {
+        states,
+        mut ranges,
+        mut queue,
+        ..
+    } = analyzer;
+    let mut dispatch = Vec::with_capacity(alts);
+    queue.clear();
+    for (pc, state) in states.into_iter().enumerate() {
+        let inst = &mut insts[pc];
+        if inst.op() != InstOp::Alt {
+            continue;
+        }
+        let (start, len) = match state.runes {
+            Runes::Merged { start, len } if len != 0 => {
+                queue.push(dispatch.len() as u32);
+                (start as u32, len as u32)
+            }
+            _ => (0, 0),
+        };
+        inst.set_rune_index(dispatch.len() as u32);
+        dispatch.push(Dispatch {
+            start,
+            len,
+            fallback: state.fallback,
+        });
+    }
+    // Discard ephemeral fold sets and any superseded dispatch ranges without copying to another pool.
+    queue.sort_unstable_by_key(|&index| dispatch[index as usize].start);
+    let mut end = 0;
+    for index in queue {
+        let dispatch = &mut dispatch[index as usize];
+        let start = dispatch.start as usize;
+        let len = dispatch.len as usize;
+        if start != end {
+            ranges.copy_within(start..start + len, end);
+            dispatch.start = end as u32;
+        }
+        end += len;
+    }
+    ranges.truncate(end);
+    Some(OnePassProg {
+        dispatch: dispatch.into_boxed_slice(),
+        ranges: ranges.into_boxed_slice(),
+    })
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum Runes {
+    #[default]
+    None,
+    Single(u32),
+    Class(u32),
+    Merged {
+        start: usize,
+        len: usize,
+    },
+}
+
+#[derive(Clone, Copy, Default)]
+struct State {
+    visited: u16,
+    queued: bool,
+    matches_empty: bool,
+    branches: [u32; 2],
+    fallback: u32,
+    runes: Runes,
+    merged_from: Option<[Runes; 2]>,
+}
+
+struct OnePassAnalysis<'a> {
+    original: &'a [Inst],
+    pool: &'a [u32],
+    states: Vec<State>,
+    ranges: Vec<Transition>,
+    max_ranges: usize,
+    queue: Vec<u32>,
+    generation: u16,
+}
+
+impl OnePassAnalysis<'_> {
+    fn rewrite(&mut self) {
+        // Go's onePassCopy removes two simple epsilon-cycle/repeated-branch forms.
+        for (pc, inst) in self.original.iter().enumerate() {
+            if inst.op() != InstOp::Alt {
+                continue;
+            }
+            let [out, arg] = self.states[pc].branches;
+            let out_alt = self.original[out as usize].op() == InstOp::Alt;
+            let arg_alt = self.original[arg as usize].op() == InstOp::Alt;
+            let (selected, nested, other) = match (out_alt, arg_alt) {
+                (true, false) => (0, out as usize, arg),
+                (false, true) => (1, arg as usize, out),
+                _ => continue,
+            };
+            let nested_branches = &mut self.states[nested].branches;
+            let back = usize::from(nested_branches[0] != pc as u32 && nested_branches[1] == pc as u32);
+            if nested_branches[back] == pc as u32 {
+                nested_branches[back] = other;
+            }
+            if nested_branches[back] == other {
+                self.states[pc].branches[selected] = nested_branches[1 - back];
+            }
+        }
+    }
+
+    fn enqueue(&mut self, pc: u32) {
+        let state = &mut self.states[pc as usize];
+        if !state.queued {
+            state.queued = true;
+            self.queue.push(pc);
+        }
+    }
+
+    fn check(&mut self, pc: u32) -> Option<()> {
+        let at = pc as usize;
+        if self.states[at].visited == self.generation {
+            return Some(());
+        }
+        let seen = self.states[at].visited != 0;
+        self.states[at].visited = self.generation;
+        let inst = self.original[at];
+        match inst.op() {
+            InstOp::Alt => {
+                let [mut out, mut arg] = self.states[at].branches;
+                self.check(out)?;
+                self.check(arg)?;
+                if self.states[arg as usize].matches_empty {
+                    if self.states[out as usize].matches_empty {
+                        return None;
+                    }
+                    std::mem::swap(&mut out, &mut arg);
+                }
+                let out_state = self.states[out as usize];
+                let arg_state = self.states[arg as usize];
+                let from = [out_state.runes, arg_state.runes];
+                if self.states[at].merged_from != Some(from) || self.states[at].branches != [out, arg] {
+                    self.states[at].runes = self.merge(from, [out, arg])?;
+                    self.states[at].merged_from = Some(from);
+                }
+                self.states[at].branches = [out, arg];
+                if out_state.matches_empty {
+                    self.states[at].matches_empty = true;
+                    self.states[at].fallback = out;
+                }
+            }
+            InstOp::Capture | InstOp::Nop | InstOp::EmptyWidth => {
+                self.check(inst.out())?;
+                let child = self.states[inst.out() as usize];
+                self.states[at].matches_empty = child.matches_empty;
+                self.states[at].runes = child.runes;
+            }
+            InstOp::Match => self.states[at].matches_empty = true,
+            InstOp::Fail => {}
+            _ if seen => {}
+            InstOp::Rune1 => {
+                self.states[at].runes = Runes::Single(inst.arg());
+                self.enqueue(inst.out());
+            }
+            InstOp::RuneFold => {
+                let start = self.ranges.len();
+                let first = inst.arg();
+                let mut rune = first;
+                loop {
+                    // These ephemeral singleton sets are bounded by the Unicode fold orbit.
+                    self.ranges.push(Transition {
+                        lo: rune,
+                        hi: rune,
+                        pc: 0,
+                    });
+                    rune = simple_fold(rune);
+                    if rune == first {
+                        break;
+                    }
+                }
+                self.ranges[start..].sort_unstable_by_key(|range| range.lo);
+                self.states[at].runes = Runes::Merged {
+                    start,
+                    len: self.ranges.len() - start,
+                };
+                self.enqueue(inst.out());
+            }
+            InstOp::Rune | InstOp::RuneAny | InstOp::RuneAnyNotNL => {
+                self.states[at].runes = Runes::Class(pc);
+                self.enqueue(inst.out());
+            }
+        }
+        Some(())
+    }
+
+    fn pair(&self, runes: Runes, i: usize) -> Option<(u32, u32)> {
+        match runes {
+            Runes::None => None,
+            Runes::Single(rune) => (i == 0).then_some((rune, rune)),
+            Runes::Class(pc) => {
+                let inst = self.original[pc as usize];
+                let ranges = match inst.op() {
+                    InstOp::RuneAny => ANY,
+                    InstOp::RuneAnyNotNL => ANY_NOT_NL,
+                    _ => inst.runes(self.pool),
+                };
+                let pair = ranges.get(i * 2..i * 2 + 2)?;
+                Some((pair[0], pair[1]))
+            }
+            Runes::Merged { start, len } => {
+                if i >= len {
+                    return None;
+                }
+                let range = self.ranges[start + i];
+                Some((range.lo, range.hi))
+            }
+        }
+    }
+
+    fn merge(&mut self, runes: [Runes; 2], branches: [u32; 2]) -> Option<Runes> {
+        let start = self.ranges.len();
+        let mut keys = [self.pair(runes[0], 0), self.pair(runes[1], 0)];
+        let mut next = [1, 1];
+        let mut reduce = None;
+        while keys != [None, None] {
+            let side = match keys {
+                [Some((lo, _)), Some((hi, _))] => usize::from(hi < lo),
+                [None, Some(_)] => 1,
+                _ => 0,
+            };
+            let (lo, hi) = keys[side]?;
+            if reduce.is_some_and(|prior| lo <= prior) || self.max_ranges == 0 {
+                return None;
+            }
+            self.max_ranges -= 1;
+            self.ranges.push(Transition {
+                lo,
+                hi,
+                pc: branches[side],
+            });
+            reduce = Some(hi);
+            keys[side] = self.pair(runes[side], next[side]);
+            next[side] += 1;
+        }
+        Some(Runes::Merged {
+            start,
+            len: self.ranges.len() - start,
+        })
+    }
+}
