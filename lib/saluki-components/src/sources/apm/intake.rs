@@ -947,7 +947,7 @@ mod tests {
                     .context()
                     .tags()
                     .into_iter()
-                    .find_map(|tag| tag.as_str().strip_prefix("endpoint:").map(String::from));
+                    .find_map(|tag| tag.strip_prefix("endpoint:").map(String::from));
                 (endpoint.unwrap(), metric.values().clone())
             })
             .collect();
@@ -1141,7 +1141,7 @@ mod tests {
             .context()
             .tags()
             .into_iter()
-            .map(|tag| tag.as_str().to_string())
+            .map(|tag| tag.to_string())
             .collect();
         assert_eq!(
             tags,
@@ -1168,7 +1168,7 @@ mod tests {
                 let MetricValues::Rate(points, _) = metric.values() else {
                     return None;
                 };
-                let tags = metric.context().tags().into_iter().map(|tag| tag.as_str().to_string());
+                let tags = metric.context().tags().into_iter().map(|tag| tag.to_string());
                 let value = points.into_iter().map(|(_, value)| value).sum();
                 Some((metric.context().name().to_string(), tags.collect(), value))
             })

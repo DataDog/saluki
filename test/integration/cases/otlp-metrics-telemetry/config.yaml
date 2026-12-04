@@ -1,0 +1,363 @@
+description: >-
+  Send one OTLP metrics request at a time to ADP and to the Agent. Wait for the request's data to reach its intake,
+  then check the usage beacons and basic debug summary. An additional ADP request pairs invalid points with a healthy
+  gauge to check the receiver's drop counters without mistaking a lost request for a translation error.
+timeout: 8m
+subject_os: [linux]
+
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-metrics-telemetry-adp"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP and the Agent read this. The endpoint is the harness's, not the default one. ADP handles OTLP metrics itself,
+      # because it proxies none of them to the Agent by default.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      datadog.yaml: datadog-debug.yaml
+    connect: {intake: intake-adp.api}
+  # The Agent on its own, with the receiver that its default environment binds at `agent_otlp_http`.
+  agent:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-metrics-telemetry-agent"
+    files:
+      datadog.yaml: datadog-debug.yaml
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+
+procedure:
+  # ADP listens, and its Agent leaves OTLP to ADP. The independent Agent starts its own OTLP pipeline. No request goes
+  # out before all three hold.
+  - parallel:
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 60s
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+
+  # ADP, request 1: `data`. Each request has its own entry that waits for the delivery of its probe, which does not
+  # depend on the telemetry. The entry after it counts the beacons, so a count never rests on a flush that has not
+  # happened. The request holds one Go runtime metric, so it adds one beacon and one `runtime_metrics` beacon for go.
+  # Both carry the hostname of ADP, not the host of the resource. ADP logs
+  # a summary of the request at the verbosity `basic`.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/data.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - parallel:
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mtele.data, metric_type: gauge, value: 1, tags: ["host:otlpprobe-mtele-resource-host"], timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mtele."}, sender: adp, count: 1, timeout: 2m}
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: "Metrics: resource metrics: 1, metrics: 2, data points: 2"
+        timeout: 2m
+  - parallel:
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: adp, count: 1, settle: 5s, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.runtime_metrics"}, sender: adp, count: 1, settle: 5s, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: datadog.agent.otlp.metrics, metric_type: gauge, value: 1, tags: ["host:integration-test-otlp-metrics-telemetry-adp"], tags_match: exact, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: datadog.agent.otlp.runtime_metrics, metric_type: gauge, value: 1, tags: ["language:go", "host:integration-test-otlp-metrics-telemetry-adp"], tags_match: exact, timeout: 2m}
+  # ADP, request 2: `second`. The runtime metric is a JVM one, so the beacons total 2 and 2, and the language of the
+  # new beacon is not the language of the first.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/second.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - parallel:
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mtele.second, metric_type: gauge, value: 2, tags: ["host:otlpprobe-mtele-resource-host"], timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mtele."}, sender: adp, count: 2, timeout: 2m}
+  - parallel:
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: adp, count: 2, settle: 5s, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.runtime_metrics"}, sender: adp, count: 2, settle: 5s, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: datadog.agent.otlp.runtime_metrics, metric_type: gauge, value: 1, tags: ["language:jvm", "host:integration-test-otlp-metrics-telemetry-adp"], tags_match: exact, timeout: 2m}
+  # The drop counters of the OTLP source are 0 after the two clean requests. The same scrape shows that the counters
+  # exist, so a missing endpoint or a renamed counter cannot pass as a zero. The error counters are 0 too.
+  - parallel:
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"invalid_value\"} 0\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"unsupported_temporality\"} 0\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"histogram_conversion\"} 0\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"decode\"} 0\n"}
+        timeout: 60s
+  # ADP, request 3: `drops`. NaN and infinity count `invalid_value` 2, the sum of unspecified temporality counts
+  # `unsupported_temporality` 5, and the delta histogram of mismatched buckets counts `histogram_conversion` 1. Only
+  # the drops change, and the error counters stay at 0 (#2091). The translator counts the drops after the receiver
+  # answers, and `/metrics` shows them about a second later, so each check polls.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/drops.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - parallel:
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"invalid_value\"} 2\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"unsupported_temporality\"} 5\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"histogram_conversion\"} 1\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"decode\"} 0\n"}
+        timeout: 60s
+  # The healthy sibling is the one item of the request that reaches the intake. Without `points`, a NaN or an infinity
+  # at the intake would fail the read, so no dropped point got through. The summary that ADP logs counts every metric
+  # and data point that the request holds, dropped or not.
+  - parallel:
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mtele.drops."}, sender: adp, count: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mtele.drops.sibling, metric_type: gauge, value: 1, tags: ["host:integration-test-otlp-metrics-telemetry-adp"], timeout: 2m}
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: "Metrics: resource metrics: 1, metrics: 4, data points: 9"
+        timeout: 2m
+  - parallel:
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: adp, count: 3, settle: 5s, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.runtime_metrics"}, sender: adp, count: 2, settle: 5s, timeout: 2m}
+  # ADP emits a usage beacon for an empty request (#3674). Do not require that difference. The control sent after
+  # the empty request must still reach the intake.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/empty.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/control.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - parallel:
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mtele.control, metric_type: gauge, value: 1, tags: ["host:integration-test-otlp-metrics-telemetry-adp"], timeout: 2m}
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: "Metrics: resource metrics: 1, metrics: 1, data points: 1"
+        timeout: 2m
+  - parallel:
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mtele."}, sender: adp, count: 4, settle: 5s, timeout: 2m}
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"invalid_value\"} 2\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"unsupported_temporality\"} 5\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"histogram_conversion\"} 1\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"decode\"} 0\n"}
+        timeout: 60s
+
+  # The Agent, as the reference. A beacon belongs to one export of its pipeline, so the case sends one request at a
+  # time, and each probe is at the intake before the next request goes. One request is then one export, and an entry
+  # after the delivery counts the beacons.
+  # The Agent sends no `datadog.agent.otlp.runtime_metrics` beacon in this setup, so the case checks none on it. It
+  # detects languages only when it remaps runtime metrics. The feature gate
+  # `exporter.datadogexporter.DisableAllMetricRemapping` of the datadog exporter (opentelemetry-collector-contrib
+  # v0.165.1, `pkg/datadog`) is beta, so it is on by default, and the Agent then turns the remapping off
+  # (`serializerexporter/factory.go`, `WithoutRuntimeMetricMappings`). CI at Agent 7.88.0-devel git.182.34beb40 found
+  # no such series at the Agent's intake, while the intake held the other beacons. This is a parity gap with ADP,
+  # which beacons the language for the same request. The case requires neither the beacon nor its absence on the
+  # Agent, so a fix on either side passes.
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/data.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - parallel:
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mtele.data, metric_type: gauge, value: 1, tags: ["host:otlpprobe-mtele-resource-host"], timeout: 2m}
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: 'resource metrics\W+1\W+metrics\W+2\W+data points\W+2\b'
+        regex: true
+        timeout: 2m
+  - parallel:
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: agent, count: 1, settle: 5s, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.otel.gateway"}, sender: agent, count: 1, settle: 5s, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: datadog.agent.otlp.metrics, metric_type: gauge, value: 1, tags: ["host:integration-test-otlp-metrics-telemetry-agent"], tags_match: exact, timeout: 2m}
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/second.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - parallel:
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mtele.second, metric_type: gauge, value: 2, tags: ["host:otlpprobe-mtele-resource-host"], timeout: 2m}
+  - parallel:
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: agent, count: 2, settle: 5s, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.otel.gateway"}, sender: agent, count: 2, settle: 5s, timeout: 2m}
+  # The empty request has no data point, so the receiver of the Agent answers it and calls no pipeline.
+  # `control` follows it. After the delivery of `control`, the Agent has beaconed once for each of the three exports
+  # that held data, and the empty request added none.
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/empty.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf}
+      body: {file: bodies/control.pb}
+    expect: {status: 200}
+    timeout: 10s
+  - parallel:
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mtele.control, metric_type: gauge, value: 1, tags: ["host:integration-test-otlp-metrics-telemetry-agent"], timeout: 2m}
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: 'resource metrics\W+1\W+metrics\W+1\W+data points\W+1\b'
+        regex: true
+        timeout: 2m
+  - parallel:
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mtele."}, sender: agent, count: 3, settle: 5s, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: agent, count: 3, settle: 10s, timeout: 2m}
+  # The Agent receiver reports gateway mode as disabled on each export. Whether ADP should emit the same beacon
+  # is tracked in #3673; its absence is not a test expectation.
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.otel.gateway"}, sender: agent, count: 3, settle: 10s, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: datadog.otel.gateway.configured, metric_type: gauge, value: 0, tags: ["host:integration-test-otlp-metrics-telemetry-agent"], timeout: 2m}
+
+  - parallel:
+      - {step: process_stable_for, on: adp, duration: 10s}
+      - {step: process_stable_for, on: agent, duration: 10s}
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}

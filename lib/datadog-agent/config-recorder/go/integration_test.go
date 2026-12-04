@@ -35,12 +35,14 @@ func TestDriveOnTestdata(t *testing.T) {
 	// keysByCase and sourceByKey read the key lines' case, key and snapshot source.
 	keysByCase := map[string][]string{}
 	sourceByKey := map[string]string{}
+	var c string // a key line belongs to the case line before it (record.md §5)
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
 		switch {
 		case strings.Contains(line, `"type":"case"`):
-			keysByCase[between(line, `"case":"`, `"`)] = nil
+			c = between(line, `"case":"`, `"`)
+			keysByCase[c] = nil
 		case strings.Contains(line, `"type":"key"`):
-			c, k := between(line, `"case":"`, `"`), between(line, `"key":"`, `"`)
+			k := between(line, `"key":"`, `"`)
 			keysByCase[c] = append(keysByCase[c], k)
 			// The line has both `reads.snapshot.source` and the top-level `snapshot.source`; the
 			// latter is the streamed source and is the last "source" field on the line.
