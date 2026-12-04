@@ -9,7 +9,8 @@ build-correctness-tools-image:
       --platform linux/amd64
       --file ./docker/Dockerfile.correctness-tools
       --tag ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}
-      --build-arg BUILD_IMAGE=${PUBLIC_BASE_IMAGE}
+      --build-arg BUILD_IMAGE=${ADP_BUILD_IMAGE}
+      --build-arg BUILD_BASE=build-prepped
       --build-arg APP_IMAGE=${PUBLIC_BASE_IMAGE}
       --build-arg CI
       --label git.repository=${CI_PROJECT_NAME}

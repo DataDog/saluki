@@ -16,10 +16,9 @@
 #   the build context, which includes the Dockerfile and the Rust toolchain version. The build
 #   arguments include the build profile and target, the compiler cache settings, and the images
 #   that the build starts from, resolved to digests because their tags move. These images include
-#   the slim SMP build image, which has the toolchain and comes from the pipeline commit (see
-#   `.resolve-smp-build-image`). The script hash covers the rest of the build recipe. The key
-#   doesn't include the credentials for the compiler cache: they change on each run, and they don't
-#   change the output.
+#   the build image, `build-ci`, which has the toolchain. The script hash covers the rest of the
+#   build recipe. The key doesn't include the credentials for the compiler cache: they change on
+#   each run, and they don't change the output.
 # - SMP key: the ADP commit, the ADP image digest, the Agent image, which
 #   `.datadog-agent-version.json` pins by digest, and the hash of this script. The converged build
 #   takes its Dockerfile and its files from the ADP commit.
@@ -47,7 +46,7 @@
 #
 # Expects the environment from `.setup-smp-env` and `.smp-adp-image-build` in `.gitlab/benchmark.yml`,
 # AWS credentials, a Docker login to `${SMP_ECR_HOST}`, the `adp-builder` builder, and
-# `SMP_BUILD_IMAGE` from `.resolve-smp-build-image`.
+# `SMP_BUILD_IMAGE`, the build image.
 
 set -euo pipefail
 

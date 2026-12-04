@@ -9,6 +9,9 @@
   variables:
     APP_BUILD_TIME: ${CI_PIPELINE_CREATED_AT}
     DDCI_CONFIGURE_OTEL_EXPORTER: true
+    # The `org.opencontainers.image.base.name` label. A job whose `APP_IMAGE` is one of our CI images sets it to the
+    # upstream parent of that image.
+    APP_IMAGE_BASE_NAME: ${APP_IMAGE}
   script:
     - docker buildx create --name adp-builder --driver docker-container --use
     - echo "Acquiring temporary AWS credentials..."
@@ -45,7 +48,7 @@
       --build-arg APP_DEV_BUILD=${APP_DEV_BUILD}
       --build-arg DD_AGENT_VERSION="${DD_AGENT_VERSION}"
       --label "org.opencontainers.image.authors=Datadog <package@datadoghq.com>"
-      --label "org.opencontainers.image.base.name=${APP_IMAGE}"
+      --label "org.opencontainers.image.base.name=${APP_IMAGE_BASE_NAME}"
       --label "org.opencontainers.image.created=${CI_PIPELINE_CREATED_AT}"
       --label "org.opencontainers.image.ref.name=agent-data-plane"
       --label "org.opencontainers.image.revision=${CI_COMMIT_SHA}"
@@ -93,12 +96,14 @@ build-adp-image-amd64:
   tags: ["docker-in-docker:amd64"]
   variables:
     APP_IMAGE: ${ADP_PUBLIC_BASE_IMAGE}
+    APP_IMAGE_BASE_NAME: ${PUBLIC_BASE_IMAGE}
 
 build-adp-image-arm64:
   extends: [.build-common-variables, .build-arm64-variables, .build-adp-definition]
   tags: ["docker-in-docker:arm64"]
   variables:
     APP_IMAGE: ${ADP_PUBLIC_BASE_IMAGE}
+    APP_IMAGE_BASE_NAME: ${PUBLIC_BASE_IMAGE}
 
 build-adp-image:
   extends: [.build-common-variables, .build-adp-multi-arch-definition]
@@ -113,6 +118,7 @@ build-adp-image-fips-amd64:
   tags: ["docker-in-docker:amd64"]
   variables:
     APP_IMAGE: ${ADP_PUBLIC_BASE_IMAGE}
+    APP_IMAGE_BASE_NAME: ${PUBLIC_BASE_IMAGE}
     BUILD_FEATURES: "fips"
 
 build-adp-image-fips-arm64:
@@ -120,6 +126,7 @@ build-adp-image-fips-arm64:
   tags: ["docker-in-docker:arm64"]
   variables:
     APP_IMAGE: ${ADP_PUBLIC_BASE_IMAGE}
+    APP_IMAGE_BASE_NAME: ${PUBLIC_BASE_IMAGE}
     BUILD_FEATURES: "fips"
 
 build-adp-image-fips:
