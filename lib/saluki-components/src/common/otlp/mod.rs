@@ -86,7 +86,7 @@ pub struct Metrics {
     metrics_errors_dispatch: Counter,
     metrics_errors_flush: Counter,
     traces_errors_bad_request: Counter,
-    spans_dropped_foreign_trace: Counter,
+    spans_dropped_invalid_trace_id: Counter,
     spans_malformed_peer_service_truncate: Counter,
     spans_malformed_peer_service_invalid: Counter,
     spans_malformed_base_service_truncate: Counter,
@@ -150,10 +150,9 @@ impl Metrics {
         &self.traces_errors_bad_request
     }
 
-    /// Spans dropped because their trace group mixed spans from different full trace IDs (two
-    /// traces sharing a low 64-bit half).
-    pub fn spans_dropped_foreign_trace(&self) -> &Counter {
-        &self.spans_dropped_foreign_trace
+    /// Spans dropped because their trace has an invalid trace ID: a length other than 0 or 16 bytes, or a zero low half.
+    pub fn spans_dropped_invalid_trace_id(&self) -> &Counter {
+        &self.spans_dropped_invalid_trace_id
     }
 
     pub fn spans_malformed_peer_service_truncate(&self) -> &Counter {
@@ -193,7 +192,7 @@ impl Metrics {
             metrics_errors_dispatch: Counter::noop(),
             metrics_errors_flush: Counter::noop(),
             traces_errors_bad_request: Counter::noop(),
-            spans_dropped_foreign_trace: Counter::noop(),
+            spans_dropped_invalid_trace_id: Counter::noop(),
             spans_malformed_peer_service_truncate: Counter::noop(),
             spans_malformed_peer_service_invalid: Counter::noop(),
             spans_malformed_base_service_truncate: Counter::noop(),
@@ -240,9 +239,9 @@ pub fn build_metrics(component_context: &ComponentContext) -> Metrics {
         metrics_errors_flush: builder.register_counter_with_tags("component_errors_total", [("reason", "flush")]),
         traces_errors_bad_request: builder
             .register_counter_with_tags("component_errors_total", [("reason", "bad_request")]),
-        spans_dropped_foreign_trace: builder.register_counter_with_tags(
+        spans_dropped_invalid_trace_id: builder.register_counter_with_tags(
             "component_events_dropped_total",
-            [("message_type", "otlp_spans"), ("reason", "foreign_span")],
+            [("message_type", "otlp_spans"), ("reason", "invalid_trace_id")],
         ),
         spans_malformed_peer_service_truncate: builder.register_counter_with_tags(
             "component_spans_malformed_total",

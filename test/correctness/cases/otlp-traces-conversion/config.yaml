@@ -46,10 +46,10 @@ procedure:
         baseline: intake-agent
         otlp_direct_analysis_mode: true
         traces:
-          # The fixture holds 92 spans. The Agent drops four of them, and ADP drops four more. At least 84 spans in 78
-          # traces reach each side.
-          min_traces: 78
-          min_spans: 84
+          # The fixture holds 92 spans. Both sides drop four of them, so 88 spans in 81 traces reach each side. A trace
+          # is a distinct low half of the trace ID, so the spans of `probe-conv-high` that share a low half count once.
+          min_traces: 81
+          min_spans: 88
           # The spans that both sides send with the same service, name and resource. A span whose service, name or
           # resource differs between the sides is in `known_differences`.
           spans:
@@ -127,8 +127,12 @@ procedure:
             - {service: probe-conv-dd-env, name: Internal, resource: otlpprobe.conv.resource.datadog_env_version}
             - {service: probe-conv-dd-host, name: Internal, resource: otlpprobe.conv.resource.datadog_host_name}
             - {service: probe-conv-fargate, name: Internal, resource: otlpprobe.conv.resource.fargate}
+            - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.mixed_a}
+            - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.mixed_b}
             - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.same_a}
             - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.same_b}
+            - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.zero_half_a}
+            - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.zero_half_b}
             - {service: probe-conv-host, name: Internal, resource: otlpprobe.conv.resource.host_name}
             - {service: probe-conv-meta, name: Internal, resource: otlpprobe.conv.resource.from_resource}
             - {service: probe-conv-meta-span, name: Internal, resource: otlpprobe.conv.resource.from_span}
@@ -197,13 +201,13 @@ procedure:
               kinds: [value]
               when: {service: [probe-conv-fargate], resource: [otlpprobe.conv.resource.fargate]}
               reason: ADP writes the `task_arn` container tag of a Fargate task twice. The Agent writes it once.
-            # The spans of a trace whose spans have different high halves of the trace ID.
-            - gap: gap/otlp-high-trace-id-group
+            # Spans that ADP splits into traces of their own.
+            - gap: gap/otlp-split-high-trace-ids
               issue: 3445
-              paths: [spans]
-              kinds: [missing]
-              when: {service: [probe-conv-high], resource: [otlpprobe.conv.high.mixed_a, otlpprobe.conv.high.mixed_b, otlpprobe.conv.high.zero_half_a, otlpprobe.conv.high.zero_half_b]}
-              reason: The Agent groups spans by the low half of the trace ID and keeps them. ADP drops the group.
+              paths: [span.meta._dd.p.dm]
+              kinds: [extra]
+              when: {service: [probe-conv-high], resource: [otlpprobe.conv.high.mixed_b]}
+              reason: ADP puts spans whose trace IDs share a low half but have two different non-zero high halves in separate traces. This is intentional. The second trace has a root span of its own, which carries the decision maker. The Agent keeps both spans in one chunk with a single root.
       - step: intake_from
         on: intake-adp
         telemetry: spans
