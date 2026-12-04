@@ -332,6 +332,12 @@ const LEAF_KINDS: &[LeafKind] = &[
         wrap: |a| format!("{a}.as_slice()"),
     },
     LeafKind {
+        rust_type: "::serde_json::Value",
+        variant: "Json",
+        payload: "&'a ::serde_json::Value",
+        wrap: |a| format!("&{a}"),
+    },
+    LeafKind {
         rust_type: "Vec<::serde_json::Value>",
         variant: "JsonList",
         payload: "&'a [::serde_json::Value]",

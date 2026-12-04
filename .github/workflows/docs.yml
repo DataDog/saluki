@@ -3,7 +3,11 @@ name: docs
 permissions:
   contents: write
 
-on: push
+on:
+  push:
+    # The Workspaces campaigner's devcontainer branches don't change the docs.
+    branches-ignore:
+      - "engraver-auto-**"
 
 jobs:
   generate-docs-site:

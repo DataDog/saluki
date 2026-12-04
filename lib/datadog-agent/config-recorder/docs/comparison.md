@@ -2,8 +2,7 @@
 
 This contract fixes how a typed agent-data-plane configuration leaf is compared with a getter result
 the corpus recorded (record.md §5.3, getter-map.md §3). The rules are per (leaf kind, getter), never
-per key; the one kind with a single key, `JsonMapList`, takes its rule from that key's consumer
-(decision 15). The implementation is `lib/agent-data-plane-config-system/src/corpus_replay/compare.rs`.
+per key. `JsonMapList` takes its rule from the only consumer of that kind (decision 15). The implementation is `lib/agent-data-plane-config-system/src/corpus_replay/compare.rs`.
 
 ## 1. Scope
 
@@ -31,6 +30,7 @@ per key; the one kind with a single key, `JsonMapList`, takes its rule from that
 | `F64`           | `f64`                               |
 | `F64Map`        | `&HashMap<String, f64>`              |
 | `I64`           | `i64`                               |
+| `Json`          | `&serde_json::Value`                |
 | `JsonList`      | `&[serde_json::Value]`              |
 | `JsonMap`       | `&serde_json::Map<String, serde_json::Value>` |
 | `JsonMapList`   | `&[serde_json::Map<String, serde_json::Value>]` |
@@ -60,6 +60,7 @@ emulated getter is compared, and each other getter must give `NotCompared`.
 | `F64`           | `GetFloat64`               | row 5; for row 6 the `GetDuration` read is not compared        |
 | `F64Map`        | `GetStringMap`             | row 19                                                        |
 | `I64`           | `GetInt`, `GetInt64`       | rows 2 and 3; for row 4 the `GetDuration` read is not compared |
+| `Json`          | `Get`                      | the configured value before consumer decoding                 |
 | `JsonList`      | `Get`                      | rows 14 and 15: `Get` is the only getter                       |
 | `JsonMap`       | `GetStringMap`             | row 16                                                        |
 | `JsonMapList`   | `Get`                      | row 15: `Get` is the only getter; compared as decoded (decision 15) |
@@ -86,6 +87,7 @@ round, trim, fold case, reorder a list, or coerce between integer and float.
 | `F64`           | `GetFloat64`              | finite: equal bits, so `-0.0` differs from `0.0`; NaN matches NaN; each infinity itself |
 | `F64Map`        | `GetStringMap`            | equal key sets, each value a Go float equal under the `F64` rule; `null` matches `{}` |
 | `I64`           | `GetInt`, `GetInt64`      | equal integers                                                                          |
+| `Json`          | `Get`                     | the generic rule below, including the top-level value; a JSON string does not match the list it encodes |
 | `JsonList`      | `Get`                     | a list of equal length, elements equal in order by the generic rule below; a top-level `null` matches `[]` (decision 6) |
 | `JsonMap`       | `GetStringMap`            | equal key sets, values equal by the generic rule below; `null` matches `{}` (decision 6) |
 | `JsonMapList`   | `Get`                     | the prefix rules each side runs with are equal in order (decision 15): ADP's are the rules its translator stores; the Agent's are the result decoded as its consumer does, or none when that decode fails |
@@ -133,6 +135,9 @@ A result whose shape disagrees with its getter is a failing corpus check.
 
 Both belong to a provenance tier, not to this one. This work is tracked in
 [Saluki #2760](https://github.com/DataDog/saluki/issues/2760).
+
+For `logs_config.processing_rules`, `Get` records the input to the logs rule decoder, not its output.
+The leaf comparison checks that input. It does not claim that both logs pipelines accept or run the same rules.
 
 ### 6.1 Recorded getters with no leaf rule
 

@@ -278,11 +278,11 @@ fn header(v: &Json) -> R<Header> {
     let mut o = Obj::new(v, "header")?;
     string(o.req("type")?, "type")?;
     match o.req("format")? {
-        Json::Num(n) if n == "1" => {}
+        Json::Num(n) if n == "2" => {}
         other => {
             return fail(
                 Rule::Shape,
-                format!("header: unknown format {other:?}; this reader knows format 1"),
+                format!("header: unknown format {other:?}; this reader knows format 2"),
             )
         }
     }
@@ -731,7 +731,12 @@ fn case_line(v: &Json, header: &Header) -> R<Pending> {
 }
 
 /// A read (record.md §5.3); returns it with its written `source`, which the caller reconstructs.
-fn read_checkpoint(v: &Json, what: &'static str) -> R<(Vec<GetterRead>, String, Option<Source>)> {
+///
+/// `compared` is the streamed value the read is compared with: a getter written as a bare name
+/// takes it as its result, and a getter written as an object must not repeat it.
+fn read_checkpoint(
+    v: &Json, what: &'static str, compared: Option<&Json>,
+) -> R<(Vec<GetterRead>, String, Option<Source>)> {
     let mut o = Obj::new(v, what)?;
     let mut reads = Vec::new();
     let getters = array(o.req("getters")?, "getters")?;
@@ -739,13 +744,37 @@ fn read_checkpoint(v: &Json, what: &'static str) -> R<(Vec<GetterRead>, String, 
         return fail(Rule::Shape, format!("{what}: getters must be non-empty"));
     }
     for g in getters {
-        let mut r = Obj::new(g, "getter result")?;
-        let name = getter_name(string(r.req("getter")?, "getter")?, "getter")?;
-        let raw = r.req_nullable("result")?;
+        let (name, raw, warnings) = match g {
+            Json::Str(_) => {
+                let name = getter_name(string(g, "getter")?, "getter")?;
+                let Some(raw) = compared else {
+                    return fail(
+                        Rule::Reconstruction,
+                        format!("{what}: getter {name} is a bare name, but the compared streamed setting has no value"),
+                    );
+                };
+                (name, raw, Vec::new())
+            }
+            _ => {
+                let mut r = Obj::new(g, "getter result")?;
+                let name = getter_name(string(r.req("getter")?, "getter")?, "getter")?;
+                let raw = r.req_nullable("result")?;
+                let warnings = warnings(&mut r, "getter warning")?;
+                r.finish()?;
+                if warnings.is_empty() && compared == Some(raw) {
+                    return fail(
+                        Rule::Reconstruction,
+                        format!(
+                            "{what}: getter {name} must be written as a bare name: its result equals the streamed value"
+                        ),
+                    );
+                }
+                (name, raw, warnings)
+            }
+        };
+        // A streamed value has protojson's escaping; as a result it must have Go's.
         go_json(raw, "getter result")?;
         let result = getter::decode(name, raw).map_err(|e| Fail(Rule::GetterResult, format!("{what}: {e}")))?;
-        let warnings = warnings(&mut r, "getter warning")?;
-        r.finish()?;
         reads.push(GetterRead {
             getter: name,
             result,
@@ -789,24 +818,28 @@ fn key_line(v: &Json, case: &mut Pending) -> R<()> {
     let Some(started) = &case.started else {
         return fail(Rule::Consistency, "a case with a startup_error must have no key lines");
     };
+    // A key line has no `case`: it belongs to the case line before it (record.md §5), so a `case`
+    // member is an unknown member here.
     let mut o = Obj::new(v, "key line")?;
     string(o.req("type")?, "type")?;
-    // The caller has matched `case` against the open case line.
-    string(o.req("case")?, "case")?;
     let key = case_key(o.req("key")?, "key")?;
-    let snapshot = match o.req_nullable("snapshot")? {
-        Json::Null => None,
+    // The streamed `value` of the snapshot and of each event, as written, for the reads to compare with.
+    let (snapshot, snapshot_value) = match o.req_nullable("snapshot")? {
+        Json::Null => (None, None),
         s => {
             let mut so = Obj::new(s, "snapshot")?;
             let setting = streamed(&mut so)?;
+            let value = so.get("value");
             so.finish()?;
-            Some(setting)
+            (Some(setting), value)
         }
     };
     let mut raw_events = Vec::new();
+    let mut last_event_value: Option<Option<&Json>> = None;
     for e in opt_nonempty(&mut o, "events")? {
         let mut eo = Obj::new(e, "event")?;
         let setting = streamed(&mut eo)?;
+        last_event_value = Some(eo.get("value"));
         let seq = NonZeroU64::new(uint(eo.req("seq")?, "event seq")?).ok_or("event seq must be >= 1")?;
         let update = eo.opt("update")?.map(|u| uint(u, "event update")).transpose()?;
         eo.finish()?;
@@ -864,7 +897,7 @@ fn key_line(v: &Json, case: &mut Pending) -> R<()> {
         events.push(Event { setting, seq, update });
     }
     let mut ro = Obj::new(o.req("reads")?, "reads")?;
-    let (snap_getters, go_type, written) = read_checkpoint(ro.req("snapshot")?, "reads.snapshot")?;
+    let (snap_getters, go_type, written) = read_checkpoint(ro.req("snapshot")?, "reads.snapshot", snapshot_value)?;
     let snap_source = read_source(written, snapshot.as_ref().map(|s| s.source), "reads.snapshot")?;
     let snapshot_read = Read {
         getters: snap_getters,
@@ -876,7 +909,9 @@ fn key_line(v: &Json, case: &mut Pending) -> R<()> {
         (None, false) => return fail(Rule::Consistency, "reads.final is missing but the case has updates"),
         (None, true) => None,
         (Some(f), false) => {
-            let (getters, go_type, written) = read_checkpoint(f, "reads.final")?;
+            // The final read is compared with the last event, or the snapshot if there are none.
+            let compared_value = last_event_value.unwrap_or(snapshot_value);
+            let (getters, go_type, written) = read_checkpoint(f, "reads.final", compared_value)?;
             let compared = events.last().map(|e| &e.setting).or(snapshot.as_ref());
             let source = read_source(written, compared.map(|s| s.source), "reads.final")?;
             let names = |g: &[GetterRead]| g.iter().map(|r| r.getter).collect::<Vec<_>>();
@@ -931,16 +966,6 @@ fn close(pending: Option<Pending>, cases: &mut Vec<Case>, errors: &mut Vec<Viola
     }
 }
 
-fn sort_key(v: &Json) -> Option<(String, u8, String)> {
-    let Json::Obj(m) = v else { return None };
-    let get = |n: &str| m.iter().find(|(k, _)| k.text == n).and_then(|(_, v)| v.as_str());
-    match get("type")? {
-        "case" => Some((get("case")?.to_string(), 0, String::new())),
-        "key" => Some((get("case")?.to_string(), 1, get("key")?.to_string())),
-        _ => None,
-    }
-}
-
 fn member<'a>(v: &'a Json, name: &str) -> Option<&'a str> {
     match v {
         Json::Obj(m) => m.iter().find(|(k, _)| k.text == name).and_then(|(_, v)| v.as_str()),
@@ -973,7 +998,11 @@ pub fn read(bytes: &[u8]) -> Result<Corpus, Vec<Violation>> {
     let mut header_info: Option<Header> = None;
     let mut pending: Option<Pending> = None;
     let mut cases: Vec<Case> = Vec::new();
-    let mut prev: Option<(String, u8, String)> = None;
+    // The name on the latest case line, the case a key line belongs to (record.md §5), and the
+    // latest key line's key within it. The buffers are reused, so a line allocates nothing here.
+    let mut open_case: Option<String> = None;
+    let mut prev_key = String::new();
+    let mut has_prev_key = false;
     for (i, raw) in lines.iter().enumerate() {
         let n = i + 1;
         if raw.is_empty() {
@@ -1016,45 +1045,57 @@ pub fn read(bytes: &[u8]) -> Result<Corpus, Vec<Violation>> {
                     }),
                 }
             }
-            (Some("key"), _) => {
-                let name = member(&v, "case");
-                match pending.as_mut() {
-                    Some(c) if Some(c.case.name.as_str()) == name => {
-                        key_line(&v, c).map_err(|Fail(r, m)| Fail(r, format!("case {:?} key line: {m}", c.case.name)))
-                    }
-                    _ => fail(
-                        Rule::Order,
-                        format!("key line for case {name:?} does not follow its case line"),
-                    ),
+            (Some("key"), _) => match pending.as_mut() {
+                Some(c) => {
+                    key_line(&v, c).map_err(|Fail(r, m)| Fail(r, format!("case {:?} key line: {m}", c.case.name)))
                 }
-            }
+                None => fail(Rule::Order, "a key line must follow a case line"),
+            },
             (other, _) => fail(Rule::Shape, format!("line type {other:?} is not header, case or key")),
         };
         if let Err(f) = result {
             push(&mut errors, n, f);
         }
-        if n > 1 {
-            match sort_key(&v) {
-                Some(k) => {
-                    if let Some(p) = &prev {
-                        let a = (p.0.as_bytes(), p.1, p.2.as_bytes());
-                        let b = (k.0.as_bytes(), k.1, k.2.as_bytes());
-                        if a >= b {
-                            push(
-                                &mut errors,
-                                n,
-                                Fail(Rule::Order, "lines are not strictly sorted by (case, rank, key)".into()),
-                            );
-                        }
+        // Order (record.md §1): case lines by name, then each case's key lines by key.
+        match member(&v, "type") {
+            Some("case") => {
+                if let Some(name) = member(&v, "case") {
+                    if open_case
+                        .as_deref()
+                        .is_some_and(|prev| prev.as_bytes() >= name.as_bytes())
+                    {
+                        push(
+                            &mut errors,
+                            n,
+                            Fail(Rule::Order, "case lines are not strictly sorted by name".into()),
+                        );
                     }
-                    prev = Some(k);
+                    match &mut open_case {
+                        Some(c) => {
+                            c.clear();
+                            c.push_str(name);
+                        }
+                        None => open_case = Some(name.to_string()),
+                    }
+                    prev_key.clear();
+                    has_prev_key = false;
                 }
-                None => push(
-                    &mut errors,
-                    n,
-                    Fail(Rule::Order, "line has no (case, key) to sort by".into()),
-                ),
             }
+            Some("key") if open_case.is_some() => {
+                if let Some(key) = member(&v, "key") {
+                    if has_prev_key && prev_key.as_bytes() >= key.as_bytes() {
+                        push(
+                            &mut errors,
+                            n,
+                            Fail(Rule::Order, "key lines are not strictly sorted by key".into()),
+                        );
+                    }
+                    prev_key.clear();
+                    prev_key.push_str(key);
+                    has_prev_key = true;
+                }
+            }
+            _ => {}
         }
     }
     close(pending.take(), &mut cases, &mut errors);

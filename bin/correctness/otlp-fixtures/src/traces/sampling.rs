@@ -18,7 +18,7 @@ use otlp_protos::opentelemetry::proto::{
     trace::v1::span::{Event, SpanKind},
 };
 
-use super::{probe_request_with_seeds, ProbeResource, ProbeSpan, BASE_TIME_NANOS};
+use super::{span_in, ProbeSpan, Probes, BASE_TIME_NANOS};
 use crate::common::{boolean, double, int, kv, string};
 
 /// The first seed of the traces of `sampling_fixture`. A trace has the seed of the first one that follows the seed of
@@ -37,9 +37,6 @@ const ANALYTICS_SERVICE: &str = "probe-analytics";
 /// The service of the spans of `ets_fixture`.
 const ETS_SERVICE: &str = "probe-ets";
 
-/// The sampling rate of the OTLP receiver in both cases, which is a sampling percentage of 50.
-const RECEIVER_RATE: f64 = 0.5;
-
 /// The rate that the error sampler applies to a trace that the receiver dropped, through the `_sample_rate` of the root
 /// span.
 const RESCUE_RATE: f64 = 0.1;
@@ -49,73 +46,6 @@ const PRIORITY: &str = "sampling.priority";
 
 /// The attribute that marks a span for single span sampling.
 const SPAN_SAMPLING_MECHANISM: &str = "_dd.span_sampling.mechanism";
-
-/// Returns whether the receiver keeps a trace with the low 64 bits `low` of its ID, at `rate`.
-///
-/// This is `SampleByRate` of the Agent in `pkg/trace/sampler/sampler.go`, which the OTLP receiver and the error sampler
-/// both use.
-fn sample_by_rate(low: u64, rate: f64) -> bool {
-    if rate < 1.0 {
-        low.wrapping_mul(1_111_111_111_111_111_111) < (rate * u64::MAX as f64) as u64
-    } else {
-        true
-    }
-}
-
-/// The traces of a fixture, and the seed that fixes the sampling decision of the receiver for each.
-struct Probes {
-    /// The last seed that a probe took.
-    last_seed: u32,
-    seeds: Vec<u32>,
-    traces: Vec<Vec<ProbeSpan>>,
-
-    /// The rate and the decision that each seed was picked for.
-    decisions: Vec<(f64, bool)>,
-}
-
-impl Probes {
-    /// Starts a fixture whose seeds come after `seed_base`.
-    fn new(seed_base: u32) -> Self {
-        Self {
-            last_seed: seed_base,
-            seeds: Vec::new(),
-            traces: Vec::new(),
-            decisions: Vec::new(),
-        }
-    }
-
-    /// Adds a trace with the next seed for which `sample_by_rate` at `rate` gives `keeps`.
-    fn add(&mut self, rate: f64, keeps: bool, trace: Vec<ProbeSpan>) {
-        let seed = (self.last_seed + 1..)
-            .find(|&seed| sample_by_rate(u64::from(seed), rate) == keeps)
-            .expect("a seed has each decision");
-        self.last_seed = seed;
-        self.seeds.push(seed);
-        self.traces.push(trace);
-        self.decisions.push((rate, keeps));
-    }
-
-    /// Adds a trace in the keep range: the receiver keeps it at `RECEIVER_RATE`.
-    fn in_keep_range(&mut self, trace: Vec<ProbeSpan>) {
-        self.add(RECEIVER_RATE, true, trace);
-    }
-
-    /// Adds a trace in the drop range: the receiver drops it at `RECEIVER_RATE`.
-    fn in_drop_range(&mut self, trace: Vec<ProbeSpan>) {
-        self.add(RECEIVER_RATE, false, trace);
-    }
-
-    /// Builds the request, with one resource for each of `services`.
-    fn request(&self, services: &[&'static str]) -> Vec<u8> {
-        let resources: Vec<ProbeResource> = services.iter().map(|&service| ProbeResource::new(service)).collect();
-        probe_request_with_seeds(&resources, &self.seeds, &self.traces)
-    }
-}
-
-/// A span of `service` with the name `name`, which is also its operation name.
-fn span_in(service: &'static str, name: &'static str, kind: SpanKind) -> ProbeSpan {
-    ProbeSpan::new(service, name, kind).with_attribute("operation.name", string(name))
-}
 
 /// A `SERVER` span of `SAMPLING_SERVICE` with no parent.
 fn root(name: &'static str) -> ProbeSpan {
@@ -392,22 +322,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sample_by_rate_matches_the_vectors_of_the_agent() {
-        // The Agent's `TestCreateChunks` expects the receiver to keep the first trace ID and drop the second at 50 %.
-        assert!(sample_by_rate(123, 0.5));
-        assert!(!sample_by_rate(1_237_892_138_897, 0.5));
-        // A rate of 1 keeps every trace.
-        assert!(sample_by_rate(1_237_892_138_897, 1.0));
-    }
-
-    #[test]
     fn every_seed_has_the_decision_that_its_probe_needs() {
         for probes in [sampling_probes(), ets_probes()] {
             assert_eq!(probes.seeds.len(), probes.traces.len());
             assert_eq!(probes.seeds.len(), probes.decisions.len());
             for (seed, (rate, keeps)) in probes.seeds.iter().zip(&probes.decisions) {
                 assert_eq!(
-                    sample_by_rate(u64::from(*seed), *rate),
+                    super::super::sample_by_rate(u64::from(*seed), *rate),
                     *keeps,
                     "seed {seed:#x} at {rate}"
                 );

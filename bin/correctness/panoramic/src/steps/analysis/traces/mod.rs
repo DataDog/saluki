@@ -131,14 +131,16 @@ pub struct TracesOptions {
 
     /// Spans that each side must hold, one entry for each. An entry has a `service`, and a `name`, a `resource`, `meta`
     /// tags or any of them, and a span of the side must match every field of the entry. A `meta` tag names its key, and
-    /// the value that it must equal or must not contain. An entry can also set the `priority`, the `dropped_trace` mark
-    /// and the `chunk_tags` of the trace chunk that holds each selected span. An entry applies to both sides, unless it
-    /// sets `side` to `baseline` or `comparison`.
+    /// the value that it must equal or must not contain, or `{absent: true}` for a tag that the span must not have. An
+    /// entry can also set `metrics`, each a number that the metric must equal or `{absent: true}`, and the `priority`,
+    /// the `dropped_trace` mark and the `chunk_tags` of the trace chunk that holds each selected span, and the `env` of
+    /// the Agent payload that holds it. An entry applies to both sides, unless it sets `side` to `baseline` or
+    /// `comparison`.
     #[serde(default)]
     pub spans: Vec<ExpectedSpan>,
 
     /// Spans that neither side may hold, one entry for each. An entry has a `service`, and a `name`, a `resource` or
-    /// both. It takes no `meta`, no chunk field and no `side`: both sides must drop the span.
+    /// both. It takes no `meta`, no `metrics`, no chunk field and no `side`: both sides must drop the span.
     ///
     /// Name a span that both sides drop, and name a span of the same service in `spans`, one that both sides hold, so
     /// that the check can't pass because the whole service is missing. The step rejects an entry whose service has no
@@ -153,6 +155,12 @@ pub struct TracesOptions {
     /// sides with no stats do not match. It has no effect with `otlp_direct_analysis_mode`, so the step rejects it there.
     #[serde(default)]
     pub min_stats_groups: Option<NonZeroUsize>,
+
+    /// The maximum number of APM stats groups that each side is expected to hold. With `min_stats_groups` set to the
+    /// same number, it pins the count, so a setting that splits or merges groups on both sides fails the step even when
+    /// the sides match. It has no effect with `otlp_direct_analysis_mode`, so the step rejects it there.
+    #[serde(default)]
+    pub max_stats_groups: Option<NonZeroUsize>,
 }
 
 impl TracesOptions {
@@ -171,6 +179,7 @@ impl TracesOptions {
         for (limit, max, min) in [
             ("traces", self.max_traces, self.min_traces),
             ("spans", self.max_spans, self.min_spans),
+            ("stats_groups", self.max_stats_groups, self.min_stats_groups),
         ] {
             if let Some((max, min)) = max.zip(min).filter(|(max, min)| max < min) {
                 return Err(format!(
@@ -199,11 +208,16 @@ impl TracesOptions {
                     compares_nothing
                 ));
             }
-            if self.min_stats_groups.is_some() {
-                return Err(format!(
-                    "'traces.min_stats_groups' has no effect with 'otlp_direct_analysis_mode', {}",
-                    compares_nothing
-                ));
+            for (key, set) in [
+                ("min_stats_groups", self.min_stats_groups.is_some()),
+                ("max_stats_groups", self.max_stats_groups.is_some()),
+            ] {
+                if set {
+                    return Err(format!(
+                        "'traces.{}' has no effect with 'otlp_direct_analysis_mode', {}",
+                        key, compares_nothing
+                    ));
+                }
             }
         } else if self.min_stats_groups.is_none()
             && (self.require_ssi == Some(false)
@@ -211,6 +225,7 @@ impl TracesOptions {
                 || self.max_traces.is_some()
                 || self.min_spans.is_some()
                 || self.max_spans.is_some()
+                || self.max_stats_groups.is_some()
                 || !self.spans.is_empty()
                 || !self.absent.is_empty())
         {
@@ -295,6 +310,7 @@ impl TracesOptions {
             spans: self.spans.clone(),
             absent: self.absent.clone(),
             min_stats_groups: self.min_stats_groups,
+            max_stats_groups: self.max_stats_groups,
         }
     }
 }
