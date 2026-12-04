@@ -1,9 +1,6 @@
 //! Inputs of the trace pipeline: the trace and stats components, obfuscation, and the OTTL processors.
 
-use agent_data_plane_config::{
-    domains::traces,
-    shared::SharedConfiguration,
-};
+use agent_data_plane_config::{domains::traces, shared::SharedConfiguration};
 use datadog_agent_apm::{sampling::TraceSamplingSubscription, semantics::SemanticRegistryProvider};
 use libdd_trace_obfuscation::{
     json::JsonObfuscator,

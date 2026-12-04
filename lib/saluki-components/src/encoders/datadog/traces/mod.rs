@@ -141,7 +141,6 @@ pub struct DatadogTraceConfiguration {
     /// Whether Error Tracking standalone mode is enabled.
     pub error_tracking_standalone: bool,
 
-
     /// Default hostname of emitted payloads.
     ///
     /// If unset, payloads carry an empty hostname. See
