@@ -397,21 +397,47 @@ pub fn validate_plan(plan: &MetricPlan) -> Result<ValidatedPlan, Vec<ValidationE
         errors.push(ValidationError::CycleDetected { nodes: cycle_nodes });
     }
 
-    if errors.is_empty() {
-        // Compute which nodes have an upstream `Op::Aggregate` ancestor in topological order.
-        let mut nodes_with_upstream_aggregate = BTreeSet::new();
-        for node_id in &topo_order {
-            let propagates = matches!(nodes_by_id[node_id].op, Op::Aggregate { .. })
-                || nodes_with_upstream_aggregate.contains(node_id);
-            if propagates {
-                if let Some(neighbors) = adjacency.get(node_id) {
-                    for &next in neighbors {
-                        nodes_with_upstream_aggregate.insert(next.clone());
-                    }
+    // Track upstream `Op::Aggregate` window durations in topological order to validate chained roll-up ratios
+    // (every downstream aggregate window must be an exact multiple of its upstream aggregate windows) and record
+    // which nodes have an upstream aggregate ancestor.
+    let mut upstream_agg_windows: BTreeMap<&NodeId, BTreeSet<u64>> = BTreeMap::new();
+    let mut nodes_with_upstream_aggregate = BTreeSet::new();
+    for node_id in &topo_order {
+        let mut windows = upstream_agg_windows.get(node_id).cloned().unwrap_or_default();
+        if !windows.is_empty() {
+            nodes_with_upstream_aggregate.insert(node_id.clone());
+        }
+        if let Op::Aggregate {
+            window_duration_secs, ..
+        } = &nodes_by_id[node_id].op
+        {
+            let downstream = window_duration_secs.get();
+            for &upstream in &windows {
+                if !downstream.is_multiple_of(upstream) {
+                    errors.push(ValidationError::InvalidOperatorConfig {
+                        id: node_id.clone(),
+                        op: "aggregate",
+                        reason: format!(
+                            "downstream aggregate window ({downstream} seconds) must be an exact multiple of upstream aggregate window ({upstream} seconds)"
+                        ),
+                    });
+                }
+            }
+            windows.insert(downstream);
+        }
+        if !windows.is_empty() {
+            if let Some(neighbors) = adjacency.get(node_id) {
+                for &next in neighbors {
+                    upstream_agg_windows
+                        .entry(next)
+                        .or_default()
+                        .extend(windows.iter().copied());
                 }
             }
         }
+    }
 
+    if errors.is_empty() {
         Ok(ValidatedPlan {
             plan: plan.clone(),
             topo_order,
@@ -550,5 +576,58 @@ mod tests {
                 ..
             } if *port == crate::ir::SPLIT_TIMESTAMPED_PORT
         )));
+    }
+
+    #[test]
+    fn rejects_incompatible_chained_aggregate_windows() {
+        let make_chain = |upstream: u64, downstream: u64| {
+            MetricPlan::builder()
+                .node(
+                    "src",
+                    Op::Source {
+                        stream: "ingress".to_string(),
+                    },
+                )
+                .node(
+                    "agg1",
+                    Op::Aggregate {
+                        window_duration_secs: NonZeroU64::new(upstream).unwrap(),
+                        context_limit: 100,
+                        counter_expiry_secs: 0,
+                        flush_open_windows: true,
+                        histogram: HistogramConfiguration::default(),
+                    },
+                )
+                .node(
+                    "agg2",
+                    Op::Aggregate {
+                        window_duration_secs: NonZeroU64::new(downstream).unwrap(),
+                        context_limit: 100,
+                        counter_expiry_secs: 0,
+                        flush_open_windows: true,
+                        histogram: HistogramConfiguration::default(),
+                    },
+                )
+                .node(
+                    "out",
+                    Op::Emit {
+                        target: "primary".to_string(),
+                    },
+                )
+                .edge("src", "agg1")
+                .edge("agg1", "agg2")
+                .edge("agg2", "out")
+                .build()
+        };
+
+        assert!(validate_plan(&make_chain(10, 60)).is_ok());
+        assert!(validate_plan(&make_chain(60, 10))
+            .expect_err("60-second -> 10-second chain must fail")
+            .iter()
+            .any(|e| matches!(e, ValidationError::InvalidOperatorConfig { op: "aggregate", .. })));
+        assert!(validate_plan(&make_chain(15, 20))
+            .expect_err("15-second -> 20-second chain must fail")
+            .iter()
+            .any(|e| matches!(e, ValidationError::InvalidOperatorConfig { op: "aggregate", .. })));
     }
 }

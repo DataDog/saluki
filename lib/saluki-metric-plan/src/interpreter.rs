@@ -7,7 +7,7 @@
 use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
 
 use saluki_core::data_model::{
-    event::metric::{context::Context, Metric, MetricValues},
+    event::metric::{Metric, MetricValues},
     tags::SharedTagSet,
 };
 use saluki_error::{generic_error, GenericError};
@@ -60,7 +60,7 @@ enum RuntimeNode {
     TimestampSplit,
     TagFilter(TagFilterKernel),
     Aggregate {
-        core: AggregateCore<()>,
+        core: Box<AggregateCore<()>>,
         flush_open_windows: bool,
         rebucket_timestamped: bool,
     },
@@ -130,7 +130,12 @@ impl ReferenceInterpreter {
                 } => {
                     let expiry = (*counter_expiry_secs > 0).then(|| Duration::from_secs(*counter_expiry_secs));
                     RuntimeNode::Aggregate {
-                        core: AggregateCore::new(*window_duration_secs, *context_limit, expiry, histogram.clone()),
+                        core: Box::new(AggregateCore::new(
+                            *window_duration_secs,
+                            *context_limit,
+                            expiry,
+                            histogram.clone(),
+                        )),
                         flush_open_windows: *flush_open_windows,
                         rebucket_timestamped: validated.has_upstream_aggregate(&node.id),
                     }
@@ -352,7 +357,7 @@ impl ReferenceInterpreter {
             } => {
                 let mut dropped = 0u64;
                 for metric in incoming {
-                    if !insert_into_aggregate(core, timestamp_secs, *rebucket_timestamped, metric, |_, _| ()) {
+                    if !insert_into_aggregate(core, timestamp_secs, *rebucket_timestamped, metric) {
                         dropped += 1;
                     }
                 }
@@ -408,12 +413,11 @@ impl ReferenceInterpreter {
 /// timestamp is used to bucket it into the downstream window, and upstream `Rate` values (which carry raw counts over
 /// their upstream interval) are converted back to `Counter` so the downstream aggregate sums them and emits a `Rate`
 /// with its own window interval.
-pub(crate) fn insert_into_aggregate<M>(
-    core: &mut AggregateCore<M>, current_time_secs: u64, rebucket_timestamped: bool, metric: Metric,
-    mut on_new_context: impl FnMut(&Context, &MetricValues) -> M,
+pub(crate) fn insert_into_aggregate(
+    core: &mut AggregateCore<()>, current_time_secs: u64, rebucket_timestamped: bool, metric: Metric,
 ) -> bool {
     if !rebucket_timestamped {
-        return core.insert_with(current_time_secs, metric, on_new_context);
+        return core.insert(current_time_secs, metric);
     }
 
     let (context, values, metadata) = metric.into_parts();
@@ -424,39 +428,45 @@ pub(crate) fn insert_into_aggregate<M>(
             for (ts, val) in points {
                 let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
                 let point = Metric::from_parts(context.clone(), MetricValues::counter(val), metadata.clone());
-                all_inserted &= core.insert_with(insert_ts, point, &mut on_new_context);
+                all_inserted &= core.insert(insert_ts, point);
             }
         }
         MetricValues::Gauge(points) => {
             for (ts, val) in points {
                 let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
                 let point = Metric::from_parts(context.clone(), MetricValues::gauge(val), metadata.clone());
-                all_inserted &= core.insert_with(insert_ts, point, &mut on_new_context);
+                all_inserted &= core.insert(insert_ts, point);
             }
         }
         MetricValues::Set(points) => {
-            let insert_ts = (&points)
-                .into_iter()
-                .next()
-                .and_then(|(ts, _)| ts)
-                .map_or(current_time_secs, NonZeroU64::get);
+            let mut timestamps: Vec<NonZeroU64> = (&points).into_iter().filter_map(|(ts, _)| ts).collect();
+            timestamps.sort_unstable();
+            timestamps.dedup();
             let mut set_values = MetricValues::Set(points);
-            set_values.set_timestamp(0);
-            let point = Metric::from_parts(context, set_values, metadata);
-            all_inserted &= core.insert_with(insert_ts, point, &mut on_new_context);
+            for ts in timestamps {
+                if let Some(mut bucket_values) = set_values.split_at_timestamp(ts.get()) {
+                    bucket_values.set_timestamp(0);
+                    let point = Metric::from_parts(context.clone(), bucket_values, metadata.clone());
+                    all_inserted &= core.insert(ts.get(), point);
+                }
+            }
+            if !set_values.is_empty() {
+                let point = Metric::from_parts(context, set_values, metadata);
+                all_inserted &= core.insert(current_time_secs, point);
+            }
         }
         MetricValues::Histogram(points) => {
             for (ts, hist) in points {
                 let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
                 let point = Metric::from_parts(context.clone(), MetricValues::histogram(hist), metadata.clone());
-                all_inserted &= core.insert_with(insert_ts, point, &mut on_new_context);
+                all_inserted &= core.insert(insert_ts, point);
             }
         }
         MetricValues::Distribution(points) => {
             for (ts, sketch) in points {
                 let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
                 let point = Metric::from_parts(context.clone(), MetricValues::distribution(sketch), metadata.clone());
-                all_inserted &= core.insert_with(insert_ts, point, &mut on_new_context);
+                all_inserted &= core.insert(insert_ts, point);
             }
         }
     }
@@ -464,13 +474,49 @@ pub(crate) fn insert_into_aggregate<M>(
     all_inserted
 }
 
-fn canonical_metric_key(metric: &Metric) -> (String, Option<String>, Vec<String>, Vec<String>) {
+fn earliest_timestamp(values: &MetricValues) -> u64 {
+    match values {
+        MetricValues::Counter(p) | MetricValues::Gauge(p) | MetricValues::Rate(p, _) => p
+            .into_iter()
+            .filter_map(|(ts, _)| ts)
+            .map(NonZeroU64::get)
+            .min()
+            .unwrap_or(0),
+        MetricValues::Set(p) => p
+            .into_iter()
+            .filter_map(|(ts, _)| ts)
+            .map(NonZeroU64::get)
+            .min()
+            .unwrap_or(0),
+        MetricValues::Histogram(p) => p
+            .into_iter()
+            .filter_map(|(ts, _)| ts)
+            .map(NonZeroU64::get)
+            .min()
+            .unwrap_or(0),
+        MetricValues::Distribution(p) => p
+            .into_iter()
+            .filter_map(|(ts, _)| ts)
+            .map(NonZeroU64::get)
+            .min()
+            .unwrap_or(0),
+    }
+}
+
+fn canonical_metric_key(metric: &Metric) -> (u64, String, Option<String>, Vec<String>, Vec<String>, String) {
     let ctx = metric.context();
     let mut tags: Vec<String> = ctx.tags().into_iter().map(str::to_owned).collect();
     tags.sort();
     let mut origin_tags: Vec<String> = ctx.origin_tags().into_iter().map(|t| t.as_str().to_owned()).collect();
     origin_tags.sort();
-    (ctx.name().to_string(), ctx.host().map(str::to_owned), tags, origin_tags)
+    (
+        earliest_timestamp(metric.values()),
+        ctx.name().to_string(),
+        ctx.host().map(str::to_owned),
+        tags,
+        origin_tags,
+        format!("{:?}", metric.values()),
+    )
 }
 
 fn sort_metrics_canonically(metrics: &mut [Metric]) {
