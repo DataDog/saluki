@@ -116,7 +116,6 @@ adp_sha="$("${script_dir}/compute-smp-sha.sh" "${role}")"
 agent_image="$(jq -er '.integration.linux.image' .datadog-agent-version.json)"
 
 build_image="${SMP_BUILD_IMAGE}"
-buildcache_image="${SALUKI_BUILDCACHE_CI_IMAGE}"
 spdx_image="${SPDX_LICENSES_IMAGE}"
 app_image="${GBI_BASE_IMAGE}"
 
@@ -125,13 +124,11 @@ if [[ "${reuse}" == "true" ]]; then
         log "Agent image ${agent_image} isn't pinned by digest; not reusing images."
         reuse=false
     elif pinned_build="$(pin_digest "${build_image}")" \
-        && pinned_buildcache="$(pin_digest "${buildcache_image}")" \
         && pinned_spdx="$(pin_digest "${spdx_image}")" \
         && pinned_app="$(pin_digest "${app_image}")"; then
         # Build from the pinned references, so that the image matches its key if a tag moves during
         # the build.
         build_image="${pinned_build}"
-        buildcache_image="${pinned_buildcache}"
         spdx_image="${pinned_spdx}"
         app_image="${pinned_app}"
     else
@@ -151,7 +148,6 @@ adp_build_args=(
     "BUILD_TARGET=${BUILD_TARGET}"
     "BUILD_IMAGE=${build_image}"
     "BUILD_BASE=build-prepped"
-    "BUILDCACHE_IMAGE=${buildcache_image}"
     "BUILDCACHE_REMOTE=s3://s3.${BUILDCACHE_S3_REGION}.amazonaws.com/${BUILDCACHE_S3_BUCKET}"
     "SPDX_LICENSES_IMAGE=${spdx_image}"
     "APP_IMAGE=${app_image}"
