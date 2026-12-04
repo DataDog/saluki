@@ -357,17 +357,31 @@ async fn add_checks_pipeline_to_blueprint(
     Ok(())
 }
 
+/// Where metrics enter the shared back end: `metrics_enrich` in connected mode, or every enabled producer directly in
+/// standalone mode.
+#[derive(Clone, Copy)]
+struct MetricsEntry<'a>(&'a [&'static str]);
+
+impl<'a> IntoIterator for &MetricsEntry<'a> {
+    type Item = &'static str;
+    type IntoIter = std::iter::Copied<std::slice::Iter<'a, &'static str>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().copied()
+    }
+}
+
 fn add_baseline_metrics_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     remote_agent_client_config: Option<&RemoteAgentClientConfiguration>, shared: &SharedConfiguration,
     routing_targets: &Arc<RoutingTargetCatalog>, env_provider: &RemoteAgentEnvironmentProvider,
-    metrics_inputs: &[&str],
+    metrics_inputs: &[&'static str],
 ) -> Result<(), GenericError> {
     let config = config_system.config();
     let dp = DataPlaneConfiguration::from_configuration(&config);
-    let metrics_outputs_from = if dp.standalone_mode() {
-        // Metric contexts already carry their host. Standalone pipelines do not add Agent host tags.
-        metrics_inputs
+    let metrics_entry = if dp.standalone_mode() {
+        // Standalone pipelines do not add Agent host tags, and host_enrichment only modifies EventD and ServiceCheck.
+        MetricsEntry(metrics_inputs)
     } else {
         let client_config = remote_agent_client_config
             .ok_or_else(|| generic_error!("Remote Agent client configuration is required in connected mode."))?;
@@ -378,11 +392,10 @@ fn add_baseline_metrics_pipeline_to_blueprint(
         if host_tags_config.enabled() {
             metrics_enrich_config = metrics_enrich_config.with_transform_builder("host_tags", host_tags_config);
         }
-        blueprint.add_transform("metrics_enrich", metrics_enrich_config)?;
-        for input in metrics_inputs {
-            blueprint.connect_components(input, "metrics_enrich")?;
-        }
-        &["metrics_enrich"]
+        blueprint
+            .add_transform("metrics_enrich", metrics_enrich_config)?
+            .connect_components(MetricsEntry(metrics_inputs), "metrics_enrich")?;
+        MetricsEntry(&["metrics_enrich"])
     };
 
     let endpoint_routing = MetricsEndpointRoutingConfiguration::new(
@@ -392,28 +405,22 @@ fn add_baseline_metrics_pipeline_to_blueprint(
         &shared.endpoints.additional_endpoints,
     )?;
 
-    add_metrics_output_pipelines_to_blueprint(
-        blueprint,
-        shared,
-        routing_targets,
-        &endpoint_routing,
-        metrics_outputs_from,
-    )?;
+    add_metrics_output_pipelines_to_blueprint(blueprint, shared, routing_targets, &endpoint_routing, metrics_entry)?;
     add_mrf_metrics_pipeline_to_blueprint(
         blueprint,
         config_system,
         shared,
         &config.domains.multi_region_failover,
-        metrics_outputs_from,
+        metrics_entry,
     )?;
-    add_autoscaling_failover_metrics_pipeline_to_blueprint(blueprint, shared, metrics_outputs_from)?;
+    add_autoscaling_failover_metrics_pipeline_to_blueprint(blueprint, shared, metrics_entry)?;
 
     Ok(())
 }
 
 fn add_mrf_metrics_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem, shared: &SharedConfiguration,
-    mrf: &multi_region_failover::Domain, metrics_outputs_from: &[&str],
+    mrf: &multi_region_failover::Domain, metrics_entry: MetricsEntry<'_>,
 ) -> Result<(), GenericError> {
     let mrf_config = mrf_configuration(mrf);
 
@@ -450,7 +457,7 @@ fn add_mrf_metrics_pipeline_to_blueprint(
         .add_encoder("mrf_metrics_encode", mrf_metrics_config)?
         .add_forwarder("mrf_dd_out", mrf_forwarder_config)?
         .connect_components_in_order(["mrf_metrics_gateway", "mrf_metrics_encode", "mrf_dd_out"])?;
-    for from in metrics_outputs_from {
+    for from in &metrics_entry {
         let mrf_condition = if mrf_config.is_enabled() {
             live_condition(&mirroring_config, |mirroring| mirroring.enabled)
         } else {
@@ -466,7 +473,7 @@ fn add_mrf_metrics_pipeline_to_blueprint(
 // filtered stream targets only its policy's endpoints. This applies to both series and sketches.
 fn add_metrics_output_pipelines_to_blueprint(
     blueprint: &mut TopologyBlueprint, shared: &SharedConfiguration, catalog: &Arc<RoutingTargetCatalog>,
-    routing: &MetricsEndpointRoutingConfiguration, metrics_outputs_from: &[&str],
+    routing: &MetricsEndpointRoutingConfiguration, metrics_entry: MetricsEntry<'_>,
 ) -> Result<(), GenericError> {
     let mut dd_metrics_config = datadog_metrics_configuration(shared);
     if !routing.selected_endpoints().is_empty() {
@@ -474,10 +481,8 @@ fn add_metrics_output_pipelines_to_blueprint(
     }
     blueprint
         .add_encoder("dd_metrics_encode", dd_metrics_config)?
+        .connect_components(metrics_entry, "dd_metrics_encode")?
         .connect_components("dd_metrics_encode", "dd_out")?;
-    for from in metrics_outputs_from {
-        blueprint.connect_components(from, "dd_metrics_encode")?;
-    }
 
     // Each policy group needs unique component IDs; indices keep endpoint names out of those IDs.
     for (index, policy) in routing.policy_groups().iter().enumerate() {
@@ -493,17 +498,15 @@ fn add_metrics_output_pipelines_to_blueprint(
         blueprint
             .add_transform(filter_id.as_str(), filter_config)?
             .add_encoder(encoder_id.as_str(), metrics_config)?
+            .connect_components(metrics_entry, filter_id.as_str())?
             .connect_components_in_order([filter_id.as_str(), encoder_id.as_str(), "dd_out"])?;
-        for from in metrics_outputs_from {
-            blueprint.connect_components(from, filter_id.as_str())?;
-        }
     }
 
     Ok(())
 }
 
 fn add_autoscaling_failover_metrics_pipeline_to_blueprint(
-    blueprint: &mut TopologyBlueprint, shared: &SharedConfiguration, metrics_outputs_from: &[&str],
+    blueprint: &mut TopologyBlueprint, shared: &SharedConfiguration, metrics_entry: MetricsEntry<'_>,
 ) -> Result<(), GenericError> {
     let af_config = AutoscalingFailoverConfiguration::new(
         shared.autoscaling_failover.enabled,
@@ -544,10 +547,8 @@ fn add_autoscaling_failover_metrics_pipeline_to_blueprint(
         .add_transform("af_metrics_gateway", af_gateway_config)?
         .add_encoder("af_metrics_encode", af_metrics_config)?
         .add_forwarder("cluster_agent_out", cluster_agent_forwarder_config)?
+        .connect_components(metrics_entry, "af_metrics_gateway")?
         .connect_components_in_order(["af_metrics_gateway", "af_metrics_encode", "cluster_agent_out"])?;
-    for from in metrics_outputs_from {
-        blueprint.connect_components(from, "af_metrics_gateway")?;
-    }
 
     Ok(())
 }
