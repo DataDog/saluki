@@ -71,6 +71,19 @@ cargo nextest run -p architecture-tests
 Failures report a dependency route or source location. Inspect symbol matches before changing code: unrelated names
 can produce false positives.
 
+### Trace-agent reference fixtures
+
+Some trace decoder tests compare Saluki's output with what the trace-agent itself produces from the same input, rather
+than with our reading of its code. The `*_cases.json` fixtures in `lib/saluki-components/src/decoders/datadog/testdata/`
+hold, for each body, the tracer payload that the trace-agent's receiver (`decodeConvertedTracerPayload`) decoded from
+it, or the error it reported. They were generated once, by running `decodeConvertedTracerPayload` from a checkout of
+`datadog-agent` on each body. To add a case, take its expected value from the trace-agent's receiver for the same
+body, then run the decoder tests:
+
+```shell
+cargo nextest run -p saluki-components -E 'test(/decoders::datadog::/)'
+```
+
 ## Correctness tests (panoramic)
 
 These tests serve to answer the question: *Does ADP produce the same output as the Datadog Agent for a given workload?*
