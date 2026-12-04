@@ -122,7 +122,7 @@ test-integration-windows-amd64:
     DD_STS_OIDC_TOKEN:
       aud: dd-sts
   needs: []
-  # Matches the retry policy on the linux/darwin integration jobs (see `test-integration` and
+  # Matches the retry policy on the linux/darwin integration jobs (see `.test-integration-linux-base` and
   # `.test-integration-macos-base` in .gitlab/e2e.yml). This is a last-resort net stacked under
   # the in-harness mitigations, not the primary fix: a retry re-runs the whole job, including the
   # cargo build and a possible cold pull of the multi-GB build image, so it is expensive and it

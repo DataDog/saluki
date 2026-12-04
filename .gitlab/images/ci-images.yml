@@ -161,7 +161,8 @@ generate-adp-app-base-image:
     paths:
       - base-image.txt
 
-# Some amd64 consumers of build-ci drive Docker (integration and correctness tests), so amd64 runs on Docker-in-Docker.
+# Some consumers of build-ci drive Docker (integration and correctness tests), so both architectures run on
+# Docker-in-Docker.
 verify-build-ci-image:
   extends: [.verify-ci-image-definition, .build-ci-image-variables]
   needs:
@@ -172,7 +173,7 @@ verify-build-ci-image:
       - VERIFY_ARCH: amd64
         VERIFY_RUNNER: "docker-in-docker:amd64"
       - VERIFY_ARCH: arm64
-        VERIFY_RUNNER: "arch:arm64"
+        VERIFY_RUNNER: "docker-in-docker:arm64"
 
 # general-ci drives Docker, so it runs its checks on Docker-in-Docker runners.
 verify-general-ci-image:
