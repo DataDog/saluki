@@ -1,11 +1,11 @@
 use std::{sync::Arc, time::Instant};
 
 use saluki_common::collections::FastIndexMap;
+use saluki_core::data_model::tags::SharedTagSet;
 use stringtheory::MetaString;
 
 use super::{
-    telemetry::BufferTelemetry, ContainerTagLookup, ContainerTagsResolver, Released, Resolution, Shared,
-    MAX_BUFFER_DURATION,
+    telemetry::BufferTelemetry, ContainerTagLookup, ContainerTagsResolver, Released, Shared, MAX_BUFFER_DURATION,
 };
 
 /// A resolver that holds items until their container has a `kube_` tag, or until the wait runs out.
@@ -51,13 +51,11 @@ impl<T> BufferingResolver<T> {
         }
     }
 
-    /// Releases the held items of a container with the given resolution.
-    fn release_container(
-        &mut self, container_id: &MetaString, resolution: &Resolution, released: &mut Vec<Released<T>>,
-    ) {
+    /// Releases the held items of a container with the given tags.
+    fn release_container(&mut self, container_id: &MetaString, tags: &SharedTagSet, released: &mut Vec<Released<T>>) {
         if let Some(container) = self.pending.shift_remove(container_id) {
             self.pending_items = self.pending_items.saturating_sub(container.items.len());
-            release_items(&self.shared, container.items, resolution, released);
+            release_items(&self.shared, container.items, tags, released);
         }
     }
 
@@ -69,14 +67,14 @@ impl<T> BufferingResolver<T> {
 
 /// Moves the items of a container into `released`, and gives back their bytes.
 fn release_items<T>(
-    shared: &Shared, items: impl IntoIterator<Item = PendingItem<T>>, resolution: &Resolution,
+    shared: &Shared, items: impl IntoIterator<Item = PendingItem<T>>, tags: &SharedTagSet,
     released: &mut Vec<Released<T>>,
 ) {
     for pending in items {
         shared.release(pending.size);
         released.push(Released {
             item: pending.item,
-            resolution: resolution.clone(),
+            tags: tags.clone(),
         });
     }
 }
@@ -91,14 +89,14 @@ where
     ) {
         let lookup = self.lookup.lookup(container_id);
         let complete = lookup.is_complete();
-        let resolution = lookup.into_resolution();
+        let tags = lookup.into_tags();
 
         // Held items of the container go first, so the new item never overtakes them.
         if complete {
-            self.release_container(container_id, &resolution, released);
+            self.release_container(container_id, &tags, released);
         } else if self.shared.denied().is_denied(now, container_id) {
             self.telemetry.track_denied_by_denylist();
-            self.release_container(container_id, &resolution, released);
+            self.release_container(container_id, &tags, released);
         } else {
             let bytes = size(&item);
             if self.shared.try_reserve(bytes) {
@@ -116,10 +114,10 @@ where
                 return;
             }
             self.telemetry.track_denied_by_memory_limit();
-            self.release_container(container_id, &resolution, released);
+            self.release_container(container_id, &tags, released);
         }
 
-        released.push(Released { item, resolution });
+        released.push(Released { item, tags });
         self.report_pending();
     }
 
@@ -137,17 +135,17 @@ where
         let mut still_pending = 0;
         pending.retain(|container_id, container| {
             let found = lookup.lookup(container_id);
-            let resolution = if found.is_complete() {
-                found.into_resolution()
+            let tags = if found.is_complete() {
+                found.into_tags()
             } else if now >= container.expires_at {
                 // The deny list learns of the container before the items leave, so a new item doesn't wait again.
                 shared.denied().deny(now, container_id);
-                found.into_expired_resolution()
+                found.into_tags()
             } else {
                 still_pending += container.items.len();
                 return true;
             };
-            release_items(shared, container.items.drain(..), &resolution, released);
+            release_items(shared, container.items.drain(..), &tags, released);
             false
         });
         *pending_items = still_pending;
@@ -160,8 +158,8 @@ where
 
     fn flush_all(&mut self, released: &mut Vec<Released<T>>) {
         for (container_id, container) in self.pending.drain(..) {
-            let resolution = self.lookup.lookup(&container_id).into_resolution();
-            release_items(&self.shared, container.items, &resolution, released);
+            let tags = self.lookup.lookup(&container_id).into_tags();
+            release_items(&self.shared, container.items, &tags, released);
         }
         self.pending_items = 0;
         self.report_pending();
@@ -240,20 +238,15 @@ mod tests {
         fn take_released(&mut self) -> Vec<(&'static str, String)> {
             self.released
                 .drain(..)
-                .map(|released| (released.item, describe(&released.resolution)))
+                .map(|released| (released.item, describe(&released.tags)))
                 .collect()
         }
     }
 
-    fn describe(resolution: &Resolution) -> String {
-        match resolution {
-            Resolution::Tags(tags) => {
-                let mut tags: Vec<_> = tags.into_iter().map(|tag| tag.as_str().to_string()).collect();
-                tags.sort();
-                format!("tags[{}]", tags.join(","))
-            }
-            Resolution::Failed => "failed".to_string(),
-        }
+    fn describe(tags: &SharedTagSet) -> String {
+        let mut tags: Vec<_> = tags.into_iter().map(|tag| tag.as_str().to_string()).collect();
+        tags.sort();
+        format!("tags[{}]", tags.join(","))
     }
 
     #[test]
@@ -348,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_container_the_provider_does_not_know_fails_the_lookup() {
+    fn a_denied_container_the_provider_does_not_know_resolves_to_no_tags() {
         let mut harness = Harness::new();
         harness.submit("unknown", "t1", 0);
         harness.tick_until(1, 12);
@@ -356,7 +349,7 @@ mod tests {
 
         harness.submit("unknown", "t2", 13);
 
-        assert_eq!(vec![("t2", "failed".to_string())], harness.take_released());
+        assert_eq!(vec![("t2", "tags[]".to_string())], harness.take_released());
     }
 
     #[test]
@@ -465,14 +458,14 @@ mod tests {
 
         harness.resolver.flush_all(&mut harness.released);
 
-        // The final lookup reports an unknown container as failed, as the Agent's forced flush does.
+        // The final lookup gives an unknown container no tags.
         let mut released = harness.take_released();
         released.sort();
         assert_eq!(
             vec![
                 ("a1", "tags[image_tag:1]".to_string()),
                 ("a2", "tags[image_tag:1]".to_string()),
-                ("b1", "failed".to_string()),
+                ("b1", "tags[]".to_string()),
             ],
             released
         );
@@ -576,11 +569,11 @@ mod tests {
         resolver.submit(&MetaString::from("c1"), "known", &|_| 10, now, &mut released);
         resolver.submit(&MetaString::from("unknown"), "unknown", &|_| 10, now, &mut released);
 
-        let described: Vec<_> = released.iter().map(|r| (r.item, describe(&r.resolution))).collect();
+        let described: Vec<_> = released.iter().map(|r| (r.item, describe(&r.tags))).collect();
         assert_eq!(
             vec![
                 ("known", "tags[image_tag:1]".to_string()),
-                ("unknown", "failed".to_string())
+                ("unknown", "tags[]".to_string())
             ],
             described
         );
@@ -597,10 +590,7 @@ mod tests {
 
         assert_eq!(
             vec![("item", "tags[]".to_string())],
-            released
-                .iter()
-                .map(|r| (r.item, describe(&r.resolution)))
-                .collect::<Vec<_>>()
+            released.iter().map(|r| (r.item, describe(&r.tags))).collect::<Vec<_>>()
         );
         assert!(!resolver.has_pending());
     }

@@ -16,7 +16,7 @@ use saluki_core::{
             EventType,
         },
         payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
-        tags::TagSet,
+        tags::{SharedTagSet, TagSet},
     },
     observability::ComponentMetricsExt as _,
     runtime,
@@ -38,7 +38,7 @@ use tokio::{
 use tracing::{debug, error};
 
 use crate::common::datadog::{
-    container_tags::{self, ContainerTagsResolver, Released, Resolution, RETRY_INTERVAL},
+    container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL},
     get_tracer_hostname,
     io::RB_BUFFER_CHUNK_SIZE,
     request_builder::{EndpointEncoder, RequestBuilder},
@@ -470,8 +470,8 @@ where
 
 /// Appends the released traces to `ready`, with the tags of their containers added.
 fn resolved_traces(released: &mut Vec<Released<Trace>>, mut ready: Vec<Trace>, replace: bool) -> Vec<Trace> {
-    ready.extend(released.drain(..).map(|Released { mut item, resolution }| {
-        apply_resolved_container_tags(&mut item, &resolution, replace);
+    ready.extend(released.drain(..).map(|Released { mut item, tags }| {
+        apply_resolved_container_tags(&mut item, &tags, replace);
         item
     }));
     ready
@@ -483,12 +483,9 @@ fn resolved_traces(released: &mut Vec<Released<Trace>>, mut ready: Vec<Trace>, r
 /// A provider tag wins over a carried one, as it does for stats. The container tags don't change that.
 ///
 /// With `replace`, the provider's tags replace the container tags that the trace carries. Without it, the provider's
-/// tags apply only to a trace that carries none. A failed lookup, or a container that has no tags, leaves the container
-/// tags alone.
-fn apply_resolved_container_tags(trace: &mut Trace, resolution: &Resolution, replace: bool) {
-    let Resolution::Tags(provider_tags) = resolution else {
-        return;
-    };
+/// tags apply only to a trace that carries none. A container that has no tags, which includes a container that the
+/// provider doesn't know, leaves the container tags alone.
+fn apply_resolved_container_tags(trace: &mut Trace, provider_tags: &SharedTagSet, replace: bool) {
     if provider_tags.is_empty() {
         return;
     }
@@ -1199,7 +1196,7 @@ mod tests {
         trace::{ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo},
         Event,
     };
-    use saluki_core::data_model::tags::{SharedTagSet, Tag};
+    use saluki_core::data_model::tags::Tag;
     use saluki_env::workload::providers::TestWorkloadProvider;
     use saluki_metrics::test::TestRecorder;
     use stringtheory::MetaString;
@@ -2404,7 +2401,7 @@ mod tests {
     /// encodes. `replace` is `true` when the container tags buffer is on.
     fn with_provider_tags(mut trace: Trace, provider_tags: &[&str], replace: bool) -> Trace {
         let tags: SharedTagSet = provider_tags.iter().copied().map(Tag::from).collect();
-        apply_resolved_container_tags(&mut trace, &Resolution::Tags(tags), replace);
+        apply_resolved_container_tags(&mut trace, &tags, replace);
         trace
     }
 
@@ -2444,7 +2441,7 @@ mod tests {
         // A container the provider doesn't know supplies nothing.
         let mut trace = make_trace(TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from("cid-unknown");
-        apply_resolved_container_tags(&mut trace, &Resolution::Failed, false);
+        apply_resolved_container_tags(&mut trace, &SharedTagSet::default(), false);
         assert_eq!(encode(&trace), "");
 
         // Neither does a payload without a container ID.
@@ -2611,16 +2608,14 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_lookup_and_a_container_without_tags_leave_the_container_tags_alone() {
+    fn a_container_without_tags_leaves_the_container_tags_alone() {
         let trace = trace_carrying_team_tag("core");
 
         for replace in [false, true] {
-            for resolution in [Resolution::Failed, Resolution::Tags(SharedTagSet::default())] {
-                let mut resolved = trace.clone();
-                apply_resolved_container_tags(&mut resolved, &resolution, replace);
-                assert_eq!(resolved.payload.container_tags, None);
-                assert_eq!(encoded_container_tags(&resolved).as_deref(), Some("team:core"));
-            }
+            let mut resolved = trace.clone();
+            apply_resolved_container_tags(&mut resolved, &SharedTagSet::default(), replace);
+            assert_eq!(resolved.payload.container_tags, None);
+            assert_eq!(encoded_container_tags(&resolved).as_deref(), Some("team:core"));
         }
     }
 

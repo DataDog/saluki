@@ -144,24 +144,16 @@ impl Shared {
     }
 }
 
-/// The result of resolving the tags of a container.
-#[derive(Clone, Debug)]
-pub(crate) enum Resolution {
-    /// The tags that the workload provider knows. They can be empty or incomplete.
-    Tags(SharedTagSet),
-
-    /// The workload provider doesn't know the container.
-    Failed,
-}
-
-/// An item with the resolution of its container.
+/// An item with the tags of its container.
 #[derive(Debug)]
 pub(crate) struct Released<T> {
     /// The item that a resolver held or passed through.
     pub item: T,
 
-    /// The resolution of the item's container.
-    pub resolution: Resolution,
+    /// The tags that the workload provider knows for the item's container. They can be empty or incomplete.
+    ///
+    /// A container that the provider doesn't know has no tags. The provider reports no error, so no lookup fails.
+    pub tags: SharedTagSet,
 }
 
 /// Resolves the container tags of items.
@@ -224,7 +216,7 @@ where
     ) {
         released.push(Released {
             item,
-            resolution: self.lookup.lookup(container_id).into_resolution(),
+            tags: self.lookup.lookup(container_id).into_tags(),
         });
     }
 
@@ -268,18 +260,8 @@ impl Lookup {
             .any(|tag| tag.as_str().starts_with(KUBERNETES_TAG_PREFIX))
     }
 
-    /// Returns the resolution that reports the lookup as it is.
-    fn into_resolution(self) -> Resolution {
-        match self.tags {
-            Some(tags) => Resolution::Tags(tags),
-            None => Resolution::Failed,
-        }
-    }
-
-    /// Returns the resolution of a container whose wait ran out.
-    ///
-    /// As in the Agent, an unknown container isn't a failure then. It resolves to no tags.
-    fn into_expired_resolution(self) -> Resolution {
-        Resolution::Tags(self.tags.unwrap_or_default())
+    /// Returns the tags of the container, which are empty if the provider doesn't know it.
+    fn into_tags(self) -> SharedTagSet {
+        self.tags.unwrap_or_default()
     }
 }

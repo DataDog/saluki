@@ -37,7 +37,7 @@ use tokio::{
 };
 use tracing::{debug, error};
 
-use crate::common::datadog::container_tags::{self, ContainerTagsResolver, Released, Resolution, RETRY_INTERVAL};
+use crate::common::datadog::container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL};
 use crate::common::datadog::get_tracer_hostname;
 use crate::common::datadog::version_data::ContainerVersionData;
 use crate::common::otlp::util::extract_trace_container_tags;
@@ -97,8 +97,8 @@ pub struct ApmStatsTransformConfiguration {
     /// Workload provider used to resolve container tags, if any.
     ///
     /// Each stats payload that has a container ID gets the tags of its container when the transform flushes it. A
-    /// container that the provider doesn't know loses its ID and its tags in the payload. Without a provider, a
-    /// payload keeps the container ID and tags that its traces carried.
+    /// container that the provider doesn't know has no tags, so its payload keeps its ID and has no tags. Without a
+    /// provider, a payload keeps the container ID and tags that its traces carried.
     pub workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
 
     /// Buffer that holds stats payloads until their container has tags, if any.
@@ -656,26 +656,23 @@ fn estimated_size(payload: &ClientStatsPayload) -> usize {
 
 /// Appends the released payloads to `ready`, with the tags of their containers applied.
 ///
-/// A payload takes the container's tags in place of its own. A failed lookup clears its container ID and its tags. Both
-/// follow
+/// A payload takes the container's tags in place of its own, and keeps its container ID. A container that the provider
+/// doesn't know has no tags, so its payload loses the tags it carried. This follows
 /// [`enrichStatsWithCtags`](https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/trace/writer/stats.go#L186-L194).
 fn apply_container_tags(
     released: &mut Vec<Released<ClientStatsPayload>>, mut ready: Vec<ClientStatsPayload>,
 ) -> Vec<ClientStatsPayload> {
-    ready.extend(
-        released
-            .drain(..)
-            .map(|Released { item, resolution }| match resolution {
-                Resolution::Tags(provider_tags) => {
-                    // A refreshed lookup replaces the snapshot captured during aggregation.
-                    let mut tags = TagSet::default();
-                    tags.merge_shared(&provider_tags);
-                    item.with_tags(tags)
-                }
-                // A container that the provider doesn't know loses its ID and tags, as in the Agent.
-                Resolution::Failed => item.with_container_id("").with_tags(TagSet::default()),
-            }),
-    );
+    ready.extend(released.drain(..).map(
+        |Released {
+             item,
+             tags: provider_tags,
+         }| {
+            // A refreshed lookup replaces the snapshot captured during aggregation.
+            let mut tags = TagSet::default();
+            tags.merge_shared(&provider_tags);
+            item.with_tags(tags)
+        },
+    ));
     ready
 }
 
@@ -2523,7 +2520,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn stats_of_a_container_the_provider_does_not_know_lose_the_container_id_and_tags() {
+    async fn stats_of_a_container_the_provider_does_not_know_keep_the_container_id_and_have_no_tags() {
         use crate::common::datadog::container_tags::test_util::ScriptedProvider;
 
         for buffered in [false, true] {
@@ -2533,7 +2530,7 @@ mod tests {
             let payloads = stats_for_container(&provider, buffered, "cid-unknown").await;
 
             assert_eq!(
-                vec![(String::new(), Vec::<String>::new())],
+                vec![("cid-unknown".to_string(), Vec::<String>::new())],
                 payloads,
                 "buffered: {buffered}"
             );
@@ -2570,7 +2567,7 @@ mod tests {
             .collect();
         let mut released = vec![Released {
             item: payload,
-            resolution: Resolution::Tags(provider_tags),
+            tags: provider_tags,
         }];
 
         let applied = apply_container_tags(&mut released, Vec::new());
@@ -2587,18 +2584,18 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_resolution_clears_the_container_id_and_the_tags_of_the_payload() {
+    fn a_container_without_tags_clears_the_tags_of_the_payload_and_keeps_its_container_id() {
         let payload = ClientStatsPayload::default()
             .with_container_id("cid-1")
             .with_tags(TagSet::from_iter(["team:core".into()]));
         let mut released = vec![Released {
             item: payload,
-            resolution: Resolution::Failed,
+            tags: SharedTagSet::default(),
         }];
 
         let applied = apply_container_tags(&mut released, Vec::new());
 
-        assert_eq!("", applied[0].container_id());
+        assert_eq!("cid-1", applied[0].container_id());
         assert_eq!(0, applied[0].tags().len());
     }
 }
