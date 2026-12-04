@@ -156,6 +156,7 @@ impl TransformBuilder for ApmStatsTransformConfiguration {
             agent_hostname,
             workload_provider: self.workload_provider.clone(),
             tag_resolver,
+            released: Vec::new(),
             waits_for_container_tags: self.workload_provider.is_some() && self.container_tags_buffer.is_some(),
             splits: metrics_builder.register_counter("component_stats_splits_total"),
             future_clamps: metrics_builder.register_counter("component_stats_future_bucket_clamps_total"),
@@ -189,6 +190,9 @@ struct ApmStats {
     agent_hostname: MetaString,
     workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     tag_resolver: Box<dyn ContainerTagsResolver<ClientStatsPayload>>,
+    /// Payloads that the resolver has finished with, which wait to be sent. The resolver fills it, and each call that
+    /// resolves payloads empties it.
+    released: Vec<Released<ClientStatsPayload>>,
     waits_for_container_tags: bool,
     splits: Counter,
     future_clamps: Counter,
@@ -211,6 +215,53 @@ impl ApmStats {
     fn needs_container_tags(&self, payload: &ClientStatsPayload) -> bool {
         let needs_updated_tags = self.waits_for_container_tags || payload.tags().is_empty();
         !payload.container_id().is_empty() && needs_updated_tags
+    }
+
+    /// Flushes the concentrator and returns the payloads ready to send.
+    ///
+    /// A payload whose container tags still need resolving goes to the resolver instead. On the final flush, the
+    /// resolver releases every payload that it holds.
+    fn flush_stats(&mut self, final_flush: bool) -> Vec<ClientStatsPayload> {
+        let payloads = self.concentrator.flush(now_nanos(), final_flush);
+        self.future_clamps.increment(self.concentrator.drain_future_clamps());
+
+        let now = Instant::now().into_std();
+        let mut ready = Vec::new();
+        for payload in payloads {
+            if self.needs_container_tags(&payload) {
+                let container_id = MetaString::from(payload.container_id());
+                self.tag_resolver
+                    .submit(&container_id, payload, &estimated_size, now, &mut self.released);
+            } else {
+                ready.push(payload);
+            }
+        }
+        if final_flush {
+            // No payload waits any longer. Send the held payloads with the tags known now.
+            self.tag_resolver.flush_all(&mut self.released);
+        }
+        ready.extend(self.drain_released());
+        ready
+    }
+
+    /// Returns the held payloads whose container tags resolved since the last retry.
+    fn retry_held_stats(&mut self) -> Vec<ClientStatsPayload> {
+        self.tag_resolver.tick(Instant::now().into_std(), &mut self.released);
+        self.drain_released().collect()
+    }
+
+    /// Drains the released payloads, with the tags of their containers applied.
+    ///
+    /// A payload takes the container's tags in place of its own, and keeps its container ID. A container that the
+    /// provider doesn't know has no tags, so its payload loses the tags it carried. This follows
+    /// [`enrichStatsWithCtags`](https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/trace/writer/stats.go#L186-L194).
+    fn drain_released(&mut self) -> impl Iterator<Item = ClientStatsPayload> + '_ {
+        self.released.drain(..).map(|released| {
+            // A refreshed lookup replaces the snapshot captured during aggregation.
+            let mut tags = TagSet::default();
+            tags.merge_shared(&released.tags);
+            released.item.with_tags(tags)
+        })
     }
 
     fn process_trace(&mut self, trace: &Trace) {
@@ -553,8 +604,7 @@ impl Transform for ApmStats {
         let mut flush_ticker = interval(self.flush_interval);
         flush_ticker.tick().await;
 
-        // Flushed payloads wait here for the tags of their container. The resolver returns them in `released`.
-        let mut released = Vec::new();
+        // Flushed payloads wait in the resolver for the tags of their container. It retries them on this ticker.
         let mut retry_ticker = interval(RETRY_INTERVAL);
         retry_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
@@ -568,38 +618,18 @@ impl Transform for ApmStats {
                 _ = health.live() => continue,
 
                 _ = retry_ticker.tick() => {
-                    self.tag_resolver.tick(Instant::now().into_std(), &mut released);
-                    let ready = apply_container_tags(&mut released, Vec::new());
-                    let events = self.split_flushed_stats(ready);
-                    dispatch_stats(&context, events).await?;
+                    let ready = self.retry_held_stats();
+                    dispatch_stats(&context, self.split_flushed_stats(ready)).await?;
                 },
 
                 _ = flush_ticker.tick() => {
-                    let stats_payloads = self.concentrator.flush(now_nanos(), final_flush);
-                    self.future_clamps.increment(self.concentrator.drain_future_clamps());
-
-                    let was_pending = self.tag_resolver.has_pending();
-                    let now = Instant::now().into_std();
-                    let mut ready = Vec::new();
-                    for payload in stats_payloads {
-                        if self.needs_container_tags(&payload) {
-                            let container_id = MetaString::from(payload.container_id());
-                            self.tag_resolver
-                                .submit(&container_id, payload, &estimated_size, now, &mut released);
-                        } else {
-                            ready.push(payload);
-                        }
-                    }
-                    if final_flush {
-                        // No payload waits any longer. Send the held payloads with the tags known now.
-                        self.tag_resolver.flush_all(&mut released);
-                    } else if !was_pending && self.tag_resolver.has_pending() {
+                    let was_holding = self.tag_resolver.has_pending();
+                    let ready = self.flush_stats(final_flush);
+                    if !final_flush && !was_holding && self.tag_resolver.has_pending() {
                         // The first retry comes one interval after a payload started to wait.
                         retry_ticker.reset();
                     }
-                    let ready = apply_container_tags(&mut released, ready);
-                    let events = self.split_flushed_stats(ready);
-                    dispatch_stats(&context, events).await?;
+                    dispatch_stats(&context, self.split_flushed_stats(ready)).await?;
 
                     if final_flush {
                         debug!("Final APM stats flush complete.");
@@ -653,28 +683,6 @@ async fn dispatch_stats(context: &TransformContext, events: Vec<TraceStats>) -> 
 /// Estimates the bytes that a stats payload holds while it waits for the tags of its container.
 fn estimated_size(payload: &ClientStatsPayload) -> usize {
     (count_grouped_entries(payload) * BYTES_PER_STATS_ENTRY).max(BYTES_PER_STATS_ENTRY)
-}
-
-/// Appends the released payloads to `ready`, with the tags of their containers applied.
-///
-/// A payload takes the container's tags in place of its own, and keeps its container ID. A container that the provider
-/// doesn't know has no tags, so its payload loses the tags it carried. This follows
-/// [`enrichStatsWithCtags`](https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/trace/writer/stats.go#L186-L194).
-fn apply_container_tags(
-    released: &mut Vec<Released<ClientStatsPayload>>, mut ready: Vec<ClientStatsPayload>,
-) -> Vec<ClientStatsPayload> {
-    ready.extend(released.drain(..).map(
-        |Released {
-             item,
-             tags: provider_tags,
-         }| {
-            // A refreshed lookup replaces the snapshot captured during aggregation.
-            let mut tags = TagSet::default();
-            tags.merge_shared(&provider_tags);
-            item.with_tags(tags)
-        },
-    ));
-    ready
 }
 
 /// Returns the current time as nanoseconds since Unix epoch.
@@ -920,6 +928,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             tag_resolver: noop_tag_resolver(),
+            released: Vec::new(),
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
@@ -943,6 +952,7 @@ mod tests {
             agent_hostname: MetaString::from(agent_hostname),
             workload_provider: None,
             tag_resolver: noop_tag_resolver(),
+            released: Vec::new(),
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
@@ -1031,6 +1041,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             tag_resolver: noop_tag_resolver(),
+            released: Vec::new(),
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
@@ -1663,6 +1674,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             tag_resolver: noop_tag_resolver(),
+            released: Vec::new(),
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
@@ -1903,6 +1915,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             tag_resolver: noop_tag_resolver(),
+            released: Vec::new(),
             waits_for_container_tags: false,
             splits: MetricsBuilder::default().register_counter("component_stats_splits_total"),
             future_clamps: Counter::noop(),
@@ -2072,6 +2085,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             tag_resolver: noop_tag_resolver(),
+            released: Vec::new(),
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
@@ -2192,6 +2206,7 @@ mod tests {
             workload_provider: workload_provider
                 .map(|provider| Arc::new(provider) as Arc<dyn WorkloadProvider + Send + Sync>),
             tag_resolver: noop_tag_resolver(),
+            released: Vec::new(),
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
@@ -2340,6 +2355,7 @@ mod tests {
             agent_hostname: MetaString::from("agent-host"),
             workload_provider: None,
             tag_resolver: noop_tag_resolver(),
+            released: Vec::new(),
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
@@ -2386,6 +2402,7 @@ mod tests {
             agent_hostname: MetaString::from("agent-host"),
             workload_provider: None,
             tag_resolver: noop_tag_resolver(),
+            released: Vec::new(),
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
@@ -2414,6 +2431,7 @@ mod tests {
             agent_hostname: MetaString::default(),
             workload_provider: None,
             tag_resolver: noop_tag_resolver(),
+            released: Vec::new(),
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
@@ -2557,46 +2575,123 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(5), "the transform waited");
     }
 
+    fn sorted_tags(payload: &ClientStatsPayload) -> Vec<String> {
+        let mut tags: Vec<_> = payload.tags().into_iter().map(|tag| tag.as_str().to_string()).collect();
+        tags.sort();
+        tags
+    }
+
     #[test]
     fn refreshed_container_tags_replace_the_payload_snapshot() {
-        let payload = ClientStatsPayload::default()
-            .with_container_id("cid-1")
-            .with_tags(TagSet::from_iter(["team:core".into(), "image_tag:old".into()]));
-        let provider_tags: SharedTagSet = ["image_tag:new", "kube_namespace:prod"]
-            .into_iter()
-            .map(Tag::from)
-            .collect();
-        let mut released = vec![Released {
-            item: payload,
-            tags: provider_tags,
-        }];
+        let mut transform = test_transform("");
+        transform.released.push(Released {
+            item: ClientStatsPayload::default()
+                .with_container_id("cid-1")
+                .with_tags(TagSet::from_iter(["team:core".into(), "image_tag:old".into()])),
+            tags: ["image_tag:new", "kube_namespace:prod"]
+                .into_iter()
+                .map(Tag::from)
+                .collect(),
+        });
 
-        let applied = apply_container_tags(&mut released, Vec::new());
+        let applied: Vec<_> = transform.drain_released().collect();
 
-        assert!(released.is_empty());
-        let mut tags: Vec<_> = applied[0]
-            .tags()
-            .into_iter()
-            .map(|tag| tag.as_str().to_string())
-            .collect();
-        tags.sort();
-        assert_eq!(vec!["image_tag:new", "kube_namespace:prod"], tags);
+        assert!(transform.released.is_empty());
+        assert_eq!(vec!["image_tag:new", "kube_namespace:prod"], sorted_tags(&applied[0]));
         assert_eq!("cid-1", applied[0].container_id());
     }
 
     #[test]
     fn a_container_without_tags_clears_the_tags_of_the_payload_and_keeps_its_container_id() {
-        let payload = ClientStatsPayload::default()
-            .with_container_id("cid-1")
-            .with_tags(TagSet::from_iter(["team:core".into()]));
-        let mut released = vec![Released {
-            item: payload,
+        let mut transform = test_transform("");
+        transform.released.push(Released {
+            item: ClientStatsPayload::default()
+                .with_container_id("cid-1")
+                .with_tags(TagSet::from_iter(["team:core".into()])),
             tags: SharedTagSet::default(),
-        }];
+        });
 
-        let applied = apply_container_tags(&mut released, Vec::new());
+        let applied: Vec<_> = transform.drain_released().collect();
 
         assert_eq!("cid-1", applied[0].container_id());
         assert_eq!(0, applied[0].tags().len());
+    }
+
+    /// Returns a transform that waits for container tags, with a concentrator old enough that a flush that isn't the
+    /// final one sends a trace added at the returned time.
+    fn transform_waiting_for_container_tags(
+        provider: &Arc<crate::common::datadog::container_tags::test_util::ScriptedProvider>,
+    ) -> (ApmStats, u64) {
+        let past = align_ts(now_nanos() - 100 * BUCKET_DURATION_NS, BUCKET_DURATION_NS);
+        let buffer = ContainerTagsBuffer::new(1_000_000);
+        let transform = ApmStats {
+            concentrator: SpanConcentrator::new(true, true, &[], Default::default(), past),
+            workload_provider: Some(provider.clone()),
+            tag_resolver: container_tags::resolver(Some(provider.clone()), Some(&buffer), &MetricsBuilder::default()),
+            waits_for_container_tags: true,
+            ..test_transform("")
+        };
+        (transform, past)
+    }
+
+    fn process_container_trace(transform: &mut ApmStats, container_id: &str, at: u64) {
+        let span = make_top_level_span(at, 1, 100, 0, "svc", "resource", 0, None);
+        let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
+        trace.payload.container_id = MetaString::from(container_id);
+        transform.process_trace(&trace);
+    }
+
+    #[test]
+    fn a_flush_holds_the_stats_of_a_container_without_a_kube_tag_until_a_retry_finds_one() {
+        use crate::common::datadog::container_tags::test_util::ScriptedProvider;
+
+        let provider = Arc::new(ScriptedProvider::default());
+        provider.set_tags("cid-1", &["image_tag:1"]);
+        let (mut transform, at) = transform_waiting_for_container_tags(&provider);
+        process_container_trace(&mut transform, "cid-1", at);
+        process_container_trace(&mut transform, "", at);
+
+        // The payload without a container ID leaves at once. The other one waits.
+        let ready = transform.flush_stats(false);
+        assert_eq!(vec![""], ready.iter().map(|p| p.container_id()).collect::<Vec<_>>());
+        assert!(transform.tag_resolver.has_pending());
+        assert!(transform.retry_held_stats().is_empty());
+
+        provider.set_tags("cid-1", &["image_tag:1", "kube_namespace:prod"]);
+        let retried = transform.retry_held_stats();
+
+        assert_eq!(1, retried.len());
+        assert_eq!("cid-1", retried[0].container_id());
+        assert_eq!(vec!["image_tag:1", "kube_namespace:prod"], sorted_tags(&retried[0]));
+        assert!(!transform.tag_resolver.has_pending());
+        assert!(transform.released.is_empty());
+        assert!(transform.retry_held_stats().is_empty());
+    }
+
+    #[test]
+    fn the_final_flush_sends_held_stats_with_the_tags_known_now() {
+        use crate::common::datadog::container_tags::test_util::ScriptedProvider;
+
+        let provider = Arc::new(ScriptedProvider::default());
+        provider.set_tags("cid-1", &["image_tag:1"]);
+        let (mut transform, at) = transform_waiting_for_container_tags(&provider);
+        process_container_trace(&mut transform, "cid-1", at);
+        process_container_trace(&mut transform, "cid-unknown", at);
+        assert!(transform.flush_stats(false).is_empty());
+        assert!(transform.tag_resolver.has_pending());
+
+        let mut sent = transform.flush_stats(true);
+        sent.sort_by(|a, b| a.container_id().cmp(b.container_id()));
+
+        assert!(!transform.tag_resolver.has_pending());
+        assert_eq!(
+            vec![
+                ("cid-1", vec!["image_tag:1".to_string()]),
+                ("cid-unknown", Vec::<String>::new())
+            ],
+            sent.iter()
+                .map(|payload| (payload.container_id(), sorted_tags(payload)))
+                .collect::<Vec<_>>()
+        );
     }
 }
