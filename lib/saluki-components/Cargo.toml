@@ -135,5 +135,5 @@ path = "tests/dd_trace_normalizer_allocations.rs"
 harness = false
 
 [[bench]]
-name = "v04_decoder"
+name = "trace_decoders"
 harness = false

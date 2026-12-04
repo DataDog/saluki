@@ -41,7 +41,7 @@ use super::{decode_v04_payload, read, DecodedV1};
 mod de;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// Decodes a v0.4 JSON trace payload into unified trace events.
 ///
