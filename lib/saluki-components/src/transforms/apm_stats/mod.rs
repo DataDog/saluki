@@ -209,7 +209,8 @@ impl ApmStats {
     /// A payload that has no container ID has nothing to resolve. A payload that already has tags skips the lookup,
     /// unless the transform waits for container tags: then the tags that the container has now replace the older ones.
     fn needs_container_tags(&self, payload: &ClientStatsPayload) -> bool {
-        !payload.container_id().is_empty() && (self.waits_for_container_tags || payload.tags().is_empty())
+        let needs_updated_tags = self.waits_for_container_tags || payload.tags().is_empty();
+        !payload.container_id().is_empty() && needs_updated_tags
     }
 
     fn process_trace(&mut self, trace: &Trace) {
