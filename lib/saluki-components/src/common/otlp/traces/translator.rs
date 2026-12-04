@@ -218,7 +218,8 @@ struct TraceEntry {
     trace_id_high: u64,
     spans: Vec<DdSpan>,
     priority: Option<i32>,
-    trace_id_hex: Option<MetaString>,
+    /// The hex form of a trace ID, and the high half of the ID it came from.
+    trace_id_hex: Option<(u64, MetaString)>,
     /// Set when any span in the trace has a span ID of zero. Mirrors `normalizeV1`
     /// (`pkg/trace/agent/normalizer.go`), which drops such a span along with the chunk containing it.
     dropped: bool,
@@ -227,6 +228,22 @@ struct TraceEntry {
 }
 
 impl TraceEntry {
+    /// Returns the hex form of the trace ID of a span, which has the given high half.
+    ///
+    /// Spans of the same ID share one string. A span of the trace with another high half gets the hex form of its own
+    /// ID, so that each span names its own trace ID.
+    fn trace_id_hex(&mut self, trace_id: &[u8], trace_id_high: u64) -> Option<MetaString> {
+        match &self.trace_id_hex {
+            Some((cached_high, hex)) if *cached_high == trace_id_high => Some(hex.clone()),
+            Some(_) => trace_id_hex_meta(trace_id),
+            None => {
+                let hex = trace_id_hex_meta(trace_id)?;
+                self.trace_id_hex = Some((trace_id_high, hex.clone()));
+                Some(hex)
+            }
+        }
+    }
+
     fn new(trace_id_high: u64, trace_id_low: u64) -> Self {
         Self {
             trace_id_low,
@@ -481,9 +498,7 @@ impl OtlpTracesTranslator {
                     entry.rejected = true;
                 }
 
-                if entry.trace_id_hex.is_none() {
-                    entry.trace_id_hex = trace_id_hex_meta(&span.trace_id);
-                }
+                let trace_id_hex = entry.trace_id_hex(&span.trace_id, trace_id_high);
 
                 let dd_span = if receive_v1 {
                     otel_span_to_dd_span_v1(
@@ -493,7 +508,7 @@ impl OtlpTracesTranslator {
                         conversion,
                         interner,
                         string_builder,
-                        entry.trace_id_hex.as_ref(),
+                        trace_id_hex.as_ref(),
                     )
                 } else {
                     otel_span_to_dd_span(
@@ -504,7 +519,7 @@ impl OtlpTracesTranslator {
                         registry,
                         interner,
                         string_builder,
-                        entry.trace_id_hex.as_ref(),
+                        trace_id_hex.as_ref(),
                     )
                 };
 
@@ -2086,6 +2101,32 @@ mod tests {
                 .collect();
             assert_eq!(actual, expected, "high halves {high_halves:?}");
         }
+    }
+
+    #[test]
+    fn translate_spans_tags_each_span_with_its_own_trace_id() {
+        // Spans of one trace that carry different high halves keep the hex form of their own ID.
+        let rs = build_resource_spans(
+            vec![],
+            vec![
+                span(trace_id16(0, LOW_HALF), [1u8; 8], vec![]),
+                span(trace_id16(5, LOW_HALF), [2u8; 8], vec![]),
+                span(trace_id16(5, LOW_HALF), [3u8; 8], vec![]),
+            ],
+        );
+
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        let hex = |index: usize| {
+            traces[0].spans()[index]
+                .attributes
+                .get("otel.trace_id")
+                .and_then(AttributeValue::as_string)
+                .map(|value| value.to_string())
+        };
+        assert_eq!(hex(0).as_deref(), Some("0000000000000000aaaaaaaaaaaaaaaa"));
+        assert_eq!(hex(1).as_deref(), Some("0000000000000005aaaaaaaaaaaaaaaa"));
+        assert_eq!(hex(2).as_deref(), Some("0000000000000005aaaaaaaaaaaaaaaa"));
     }
 
     #[test]
