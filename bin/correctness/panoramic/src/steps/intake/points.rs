@@ -8,7 +8,8 @@
 //! only if its case asks for them with `points`. Without `points`, a step errors when it decodes a non-finite value in
 //! any metric of the intake, see [`first_non_finite`].
 //!
-//! A sketch is not a scalar point: a NaN or an infinity in its summary does not make it non-finite.
+//! A sketch is not a scalar point: a NaN or an infinity in its summary does not make it non-finite. Two classes count
+//! sketches instead, by their count and their bins.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -30,6 +31,11 @@ pub(crate) enum Points {
     PositiveInfinity,
     /// The points whose value is negative infinity.
     NegativeInfinity,
+    /// The points that are sketches. A scalar point of a selected metric, such as the `.count` series that a histogram
+    /// adds next to its sketch, is not a sketch and does not count.
+    Sketch,
+    /// The sketches that have a count of zero and at least one bin that holds an observation.
+    ZeroCountSketch,
 }
 
 /// The kind of the value of a scalar point.
@@ -88,6 +94,8 @@ impl Points {
             Self::Nan => "nan",
             Self::PositiveInfinity => "positive_infinity",
             Self::NegativeInfinity => "negative_infinity",
+            Self::Sketch => "sketch",
+            Self::ZeroCountSketch => "zero_count_sketch",
         }
     }
 
@@ -99,6 +107,8 @@ impl Points {
             Self::Nan => "NaN",
             Self::PositiveInfinity => "positive-infinity",
             Self::NegativeInfinity => "negative-infinity",
+            Self::Sketch => "sketch",
+            Self::ZeroCountSketch => "zero-count sketch",
         }
     }
 
@@ -106,25 +116,40 @@ impl Points {
     pub(crate) fn wider(self) -> &'static [Points] {
         match self {
             Self::Nan | Self::PositiveInfinity | Self::NegativeInfinity => &[Self::NonFinite],
-            Self::Finite | Self::NonFinite => &[],
+            Self::ZeroCountSketch => &[Self::Sketch],
+            Self::Finite | Self::NonFinite | Self::Sketch => &[],
         }
     }
 
-    fn admits(self, kind: Kind) -> bool {
-        match self {
-            Self::Finite => kind == Kind::Finite,
-            Self::NonFinite => kind != Kind::Finite,
-            Self::Nan => kind == Kind::Nan,
-            Self::PositiveInfinity => kind == Kind::PositiveInfinity,
-            Self::NegativeInfinity => kind == Kind::NegativeInfinity,
-        }
+    /// Whether `value` is a point of this class.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this is a scalar class and `value` is a sketch.
+    fn admits(self, value: &MetricValue, name: &str) -> Result<bool, String> {
+        let sketch = match value {
+            MetricValue::Sketch { sketch } => Some(sketch),
+            MetricValue::Count { .. } | MetricValue::Rate { .. } | MetricValue::Gauge { .. } => None,
+        };
+        let kind = || scalar(value).map(Kind::of).ok_or_else(|| sketch_error(name));
+        Ok(match self {
+            Self::Finite => kind()? == Kind::Finite,
+            Self::NonFinite => kind()? != Kind::Finite,
+            Self::Nan => kind()? == Kind::Nan,
+            Self::PositiveInfinity => kind()? == Kind::PositiveInfinity,
+            Self::NegativeInfinity => kind()? == Kind::NegativeInfinity,
+            Self::Sketch => sketch.is_some(),
+            Self::ZeroCountSketch => {
+                sketch.is_some_and(|sketch| sketch.count() == 0 && sketch.bins().iter().any(|bin| bin.count() > 0))
+            }
+        })
     }
 
     /// Counts the points of this class in the metrics of `metrics` whose name starts with `prefix`.
     ///
     /// # Errors
     ///
-    /// Returns an error if a selected metric has a point that is a sketch.
+    /// Returns an error if this is a scalar class and a selected metric has a point that is a sketch.
     pub(crate) fn count_in(self, metrics: &[Metric], prefix: &str) -> Result<u64, String> {
         let mut count = 0;
         for metric in metrics {
@@ -133,8 +158,7 @@ impl Points {
                 continue;
             }
             for (_, value) in metric.values() {
-                let value = scalar(value).ok_or_else(|| sketch_error(name))?;
-                count += u64::from(self.admits(Kind::of(value)));
+                count += u64::from(self.admits(value, name)?);
             }
         }
         Ok(count)
@@ -226,8 +250,8 @@ impl Selected {
 
 fn sketch_error(name: &str) -> String {
     format!(
-        "the metric '{}' holds a sketch, which has no scalar value: a step that reads points by class selects scalar \
-         metrics only",
+        "the metric '{}' holds a sketch, which has no scalar value: a step that reads points by a scalar class selects \
+         scalar metrics only. Set `points: sketch` to read the sketches",
         name
     )
 }
@@ -235,7 +259,7 @@ fn sketch_error(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::steps::intake::fixtures::{count, gauge, metric, rate, sketch};
+    use crate::steps::intake::fixtures::{count, gauge, metric, rate, sketch, sketch_of};
 
     /// Every class of scalar points.
     const SCALAR: [Points; 5] = [
@@ -279,13 +303,33 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_sketch_is_an_error_for_every_class() {
+    fn a_selected_sketch_is_an_error_for_every_scalar_class() {
         let metrics = [sketch_metric("fx.sketch", 1.0)];
 
         for points in SCALAR {
             let error = points.count_in(&metrics, "fx.").unwrap_err();
             assert!(error.contains("the metric 'fx.sketch' holds a sketch"), "{}", error);
+            assert!(error.contains("Set `points: sketch`"), "{}", error);
         }
+    }
+
+    #[test]
+    fn a_sketch_class_counts_sketches_and_skips_the_scalars_of_the_selected_metrics() {
+        let metrics = [
+            metric("fx.zero", &[], &[sketch_of(0, &[(3, 2)], f64::NAN)]),
+            metric("fx.valid", &[], &[sketch_of(2, &[(3, 2)], 1.5)]),
+            metric("fx.empty", &[], &[sketch_of(0, &[], f64::NAN)]),
+            metric("fx.zero_bins", &[], &[sketch_of(0, &[(3, 0)], 0.0)]),
+            metric("fx.zero.count", &[], &[count(0.0)]),
+            metric("fx.nan", &[], &[gauge(f64::NAN)]),
+            // A sketch of a metric that the prefix does not select does not count.
+            metric("other", &[], &[sketch_of(0, &[(3, 2)], f64::NAN)]),
+        ];
+
+        assert_eq!(Points::Sketch.count_in(&metrics, "fx.").unwrap(), 4);
+        assert_eq!(Points::ZeroCountSketch.count_in(&metrics, "fx.").unwrap(), 1);
+        assert_eq!(Points::ZeroCountSketch.count_in(&metrics, "fx.valid").unwrap(), 0);
+        assert_eq!(Points::Sketch.count_in(&metrics, "absent.").unwrap(), 0);
     }
 
     #[test]

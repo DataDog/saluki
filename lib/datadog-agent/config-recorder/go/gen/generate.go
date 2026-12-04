@@ -43,7 +43,7 @@ var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 // splitThreshold is the most keys a top-level section's batch holds before it is split by its
 // second path component (case.md §3.2).
-const splitThreshold = 40
+const splitThreshold = 80
 
 // section is the key's top-level batch: its first path component, sanitized, for a key with a
 // dot; for a top-level leaf (a key with no dot), `top-<c>` where `<c>` is the key's first
@@ -243,9 +243,23 @@ func yamlText(values map[string]interface{}) (string, error) {
 	return buf.String(), nil
 }
 
-// envAndYAML adds a group's env and YAML cases for schema keys; withSet adds the breadth case's
-// `set` updates to the YAML cases.
-func (g *generator) envAndYAML(group string, keys []string, withSet bool) error {
+// The excluded group samples one key per type. Its representatives fit in one case per source.
+func batchSuffixes(group string, keys []string) ([]string, [][]string, error) {
+	if group == "excluded" {
+		if len(keys) == 0 {
+			return nil, nil, nil
+		}
+		return []string{""}, [][]string{keys}, nil
+	}
+	names, batches, err := batch(keys)
+	for i := range names {
+		names[i] = "-" + names[i]
+	}
+	return names, batches, err
+}
+
+// envAndYAML adds the group's env and YAML cases. Breadth YAML cases also exercise runtime updates.
+func (g *generator) envAndYAML(group string, keys []string) error {
 	var envKeys []string
 	for _, k := range keys {
 		_, ok, err := g.envName(g.leaves[k])
@@ -258,12 +272,12 @@ func (g *generator) envAndYAML(group string, keys []string, withSet bool) error 
 			g.res.Skipped = append(g.res.Skipped, Skip{group, "env", k, "no env binding (no-env)"})
 		}
 	}
-	names, batches, err := batch(envKeys)
+	names, batches, err := batchSuffixes(group, envKeys)
 	if err != nil {
 		return err
 	}
 	for i, ks := range batches {
-		c := newCase(group+"-env-"+names[i], group, ks)
+		c := newCase(group+"-env"+names[i], group, ks)
 		c.Env = map[string]string{}
 		for _, k := range ks {
 			s := g.leaves[k]
@@ -285,12 +299,12 @@ func (g *generator) envAndYAML(group string, keys []string, withSet bool) error 
 			return err
 		}
 	}
-	names, batches, err = batch(keys)
+	names, batches, err = batchSuffixes(group, keys)
 	if err != nil {
 		return err
 	}
 	for i, ks := range batches {
-		c := newCase(group+"-yaml-"+names[i], group, ks)
+		c := newCase(group+"-yaml"+names[i], group, ks)
 		values := map[string]interface{}{}
 		for _, k := range ks {
 			v, err := ValuesFor(g.leaves[k])
@@ -298,7 +312,7 @@ func (g *generator) envAndYAML(group string, keys []string, withSet bool) error 
 				return err
 			}
 			values[k] = v.Input
-			if withSet {
+			if group == "breadth" {
 				c.Updates = append(c.Updates, record.Update{Op: "set", Key: k, Value: v.Set, Source: setSource})
 			}
 		}
@@ -369,10 +383,10 @@ func generate(s schema.Schema, overlay *Overlay, facts *AgentFacts, depthReps ma
 	if err := g.add(newCase("baseline-default", "baseline", modeled)); err != nil {
 		return nil, err
 	}
-	if err := g.envAndYAML("breadth", modeled, true); err != nil {
+	if err := g.envAndYAML("breadth", modeled); err != nil {
 		return nil, err
 	}
-	if err := g.envAndYAML("unsupported", unsupported, false); err != nil {
+	if err := g.envAndYAML("unsupported", unsupported); err != nil {
 		return nil, err
 	}
 
@@ -395,7 +409,7 @@ func generate(s schema.Schema, overlay *Overlay, facts *AgentFacts, depthReps ma
 		excluded = append(excluded, k)
 	}
 	sort.Strings(excluded)
-	if err := g.envAndYAML("excluded", excluded, false); err != nil {
+	if err := g.envAndYAML("excluded", excluded); err != nil {
 		return nil, err
 	}
 

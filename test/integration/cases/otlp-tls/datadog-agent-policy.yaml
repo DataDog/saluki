@@ -1,0 +1,14 @@
+# The HTTP receiver requires a client certificate that `ca.pem` signed. The gRPC receiver accepts TLS 1.3 only.
+otlp_config:
+  receiver:
+    protocols:
+      grpc:
+        tls:
+          cert_file: /tmp/otlp-tls/server.pem
+          key_file: /tmp/otlp-tls/server.pem
+          min_version: "1.3"
+      http:
+        tls:
+          cert_file: /tmp/otlp-tls/server.pem
+          key_file: /tmp/otlp-tls/server.pem
+          client_ca_file: /tmp/otlp-tls/ca.pem

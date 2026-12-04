@@ -20,7 +20,7 @@ use saluki_core::{
             metric::{context::Context, Histogram, Metric, MetricValues},
             EventType,
         },
-        tags::Tag,
+        tags::{BorrowedTag, Tag},
     },
     runtime,
 };
@@ -288,7 +288,7 @@ async fn build_scrape_response(
 #[allow(clippy::mutable_key_type)]
 async fn regenerate_payload(
     metrics: &FastIndexMap<PrometheusContext, FastIndexMap<Context, PrometheusValue>>, payload: &Arc<RwLock<String>>,
-    renderer: &mut PrometheusRenderer, tags_deduplicator: &mut ReusableDeduplicator<Tag>,
+    renderer: &mut PrometheusRenderer, tags_deduplicator: &mut ReusableDeduplicator<str>,
 ) {
     renderer.clear();
 
@@ -314,7 +314,7 @@ async fn regenerate_payload(
 
 fn write_metrics(
     renderer: &mut PrometheusRenderer, prom_context: &PrometheusContext,
-    contexts: &FastIndexMap<Context, PrometheusValue>, tags_deduplicator: &mut ReusableDeduplicator<Tag>,
+    contexts: &FastIndexMap<Context, PrometheusValue>, tags_deduplicator: &mut ReusableDeduplicator<str>,
 ) -> bool {
     if contexts.is_empty() {
         debug!("No contexts for metric '{}'. Skipping.", prom_context.metric_name);
@@ -352,19 +352,21 @@ fn write_metrics(
 
 /// Collects tags from a context into key-value pairs suitable for the renderer.
 fn collect_tags<'a>(
-    context: &'a Context, tags_deduplicator: &mut ReusableDeduplicator<Tag>,
+    context: &'a Context, tags_deduplicator: &mut ReusableDeduplicator<str>,
 ) -> Option<Vec<(&'a str, &'a str)>> {
     let mut labels = Vec::new();
     let mut total_bytes = 0;
 
-    let chained_tags = context.tags().into_iter().chain(context.origin_tags());
+    let chained_tags = context
+        .tags()
+        .into_iter()
+        .chain(context.origin_tags().into_iter().map(Tag::as_str));
     let deduplicated_tags = tags_deduplicator.deduplicated(chained_tags);
 
     for tag in deduplicated_tags {
-        let tag_name = tag.name();
-        let tag_value = match tag.value() {
-            Some(value) => value,
-            None => {
+        let (tag_name, tag_value) = match BorrowedTag::from(tag).name_and_value() {
+            (name, Some(value)) => (name, value),
+            (_, None) => {
                 debug!("Skipping bare tag.");
                 continue;
             }
@@ -560,8 +562,6 @@ fn histogram_buckets<const N: usize>(base: f64, scale: f64) -> [(f64, &'static s
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use http_body_util::BodyExt as _;
     use saluki_core::data_model::tags::TagSet;
 
@@ -800,15 +800,17 @@ mod tests {
     }
 
     #[test]
-    fn collect_tags_skips_bare_tags_and_keeps_key_value_pairs() {
+    fn collect_tags_deduplicates_full_tags_and_skips_bare_tags() {
         let mut tags_deduplicator = ReusableDeduplicator::new();
-        let context = Context::from_static_parts("m", &["env:prod", "bare", "team:core"]);
+        let origin_tags: TagSet = ["env:prod", "env:stage"].into_iter().map(Tag::from_static).collect();
+        let context =
+            Context::from_static_parts("m", &["env:prod", "bare", "team:core", "empty:"]).with_origin_tags(origin_tags);
 
         let labels = collect_tags(&context, &mut tags_deduplicator).expect("tags should collect");
-        let labels = labels.into_iter().collect::<BTreeSet<_>>();
-
-        // Key/value tags become labels; the bare `bare` tag (no value) is dropped.
-        assert_eq!(BTreeSet::from([("env", "prod"), ("team", "core")]), labels);
+        assert_eq!(
+            labels,
+            [("env", "prod"), ("team", "core"), ("empty", ""), ("env", "stage")]
+        );
     }
 
     #[test]

@@ -31,6 +31,8 @@ ottl_filter_config:
     span:
       - 'attributes["container.name"] == "app_container_1"'
       - 'resource.attributes["deployment.environment"] == "production"'
+      - 'attributes["probe.drop"] == "yes"'
+      - 'attributes["probe.n"] == 5'
 
 otlp_config:
   traces:

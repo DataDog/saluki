@@ -1,7 +1,7 @@
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 
-use saluki_core::data_model::event::Event;
+use saluki_core::data_model::{event::Event, tags::BorrowedTag};
 use saluki_io::net::{ConnectionAddress, ProcessCredentialsError, ProcessIdentity};
 use saluki_metrics::test::TestRecorder;
 use tokio::time::timeout;
@@ -294,7 +294,11 @@ fn metric_host_tag_disambiguates_contexts_without_remaining_tag() {
             .unwrap_or_else(|| panic!("{case} metric should resolve"));
 
         assert_eq!(metric.context().host(), Some(expected_host), "{case} context host");
-        assert!(metric.context().tags().into_iter().all(|tag| tag.name() != "host"));
+        assert!(metric
+            .context()
+            .tags()
+            .into_iter()
+            .all(|tag| BorrowedTag::from(tag).name() != "host"));
         metrics.push(metric);
     }
 
