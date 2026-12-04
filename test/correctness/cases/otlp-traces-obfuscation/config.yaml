@@ -90,19 +90,13 @@ procedure:
             # A tracer that sends `sql.query` too: both sides send it obfuscated.
             - {service: probe-obf-sql-query-tag, name: postgresql.query, resource: "SELECT id FROM obf_query_tag WHERE token = ?", meta: {sql.query: "SELECT id FROM obf_query_tag WHERE token = ?"}}
             - {side: baseline, service: probe-obf-sql-query-tag, meta: {db.statement: "SELECT id FROM obf_query_tag WHERE token = ?"}}
-            # The current convention, with `db.system.name`. ADP does not name the span, give it a type or take its resource from the query. The
-            # entries for the comparison pin the name and the resource that ADP gives today, so that the known difference of #3442 can't hide
-            # a query in the resource.
-            - {service: probe-obf-sql-current-simple, meta: {db.system.name: postgresql}}
-            - {side: baseline, service: probe-obf-sql-current-simple, name: postgresql.query, resource: "SELECT id FROM obf_current_simple WHERE token = ? AND n = ?", meta: {db.query.text: "SELECT id FROM obf_current_simple WHERE token = ? AND n = ?"}}
-            - {service: probe-obf-sql-current-in-list, meta: {db.system.name: postgresql}}
-            - {side: baseline, service: probe-obf-sql-current-in-list, name: postgresql.query, resource: "SELECT id FROM obf_current_in_list WHERE id IN ( ? ) AND tag IN ( ? )", meta: {db.query.text: "SELECT id FROM obf_current_in_list WHERE id IN ( ? ) AND tag IN ( ? )"}}
-            - {service: probe-obf-sql-mixed-current-system, meta: {db.system.name: postgresql}}
-            - {side: comparison, service: probe-obf-sql-current-simple, name: client.request, resource: otlpprobe.obf.database}
-            - {side: comparison, service: probe-obf-sql-current-in-list, name: client.request, resource: otlpprobe.obf.database}
-            - {side: comparison, service: probe-obf-sql-mixed-current-system, name: client.request, resource: otlpprobe.obf.database}
-            - {side: comparison, service: probe-obf-redis-query-text, name: client.request, resource: otlpprobe.obf.database}
-            - {side: baseline, service: probe-obf-sql-mixed-current-system, name: postgresql.query, resource: "SELECT id FROM obf_mixed_current_system WHERE token = ?", meta: {db.statement: "SELECT id FROM obf_mixed_current_system WHERE token = ?"}}
+            # The current convention, with `db.system.name`. Both sides name the span after its database and take its resource from the query.
+            - {service: probe-obf-sql-current-simple, name: postgresql.query, resource: "SELECT id FROM obf_current_simple WHERE token = ? AND n = ?", meta: {db.system.name: postgresql}}
+            - {side: baseline, service: probe-obf-sql-current-simple, meta: {db.query.text: "SELECT id FROM obf_current_simple WHERE token = ? AND n = ?"}}
+            - {service: probe-obf-sql-current-in-list, name: postgresql.query, resource: "SELECT id FROM obf_current_in_list WHERE id IN ( ? ) AND tag IN ( ? )", meta: {db.system.name: postgresql}}
+            - {side: baseline, service: probe-obf-sql-current-in-list, meta: {db.query.text: "SELECT id FROM obf_current_in_list WHERE id IN ( ? ) AND tag IN ( ? )"}}
+            - {service: probe-obf-sql-mixed-current-system, name: postgresql.query, resource: "SELECT id FROM obf_mixed_current_system WHERE token = ?", meta: {db.system.name: postgresql}}
+            - {side: baseline, service: probe-obf-sql-mixed-current-system, meta: {db.statement: "SELECT id FROM obf_mixed_current_system WHERE token = ?"}}
 
             # Cache commands. Both sides keep only the commands of a Redis resource, and obfuscate `redis.raw_command`, `valkey.raw_command`
             # and `memcached.command`. A span of the OTLP conventions has none of them, only `db.statement`, which neither side obfuscates.
@@ -114,8 +108,7 @@ procedure:
             # resource, so the entries below pin the raw command that both sides send today. This records the shared leak: the case
             # does not call it correct. When either side scrubs the command, an entry fails, and it must be replaced with the scrubbed value.
             - {service: probe-obf-redis-statement, name: redis.query, resource: SET, meta: {db.statement: "SET obf_key canary-7f3a"}}
-            - {service: probe-obf-redis-query-text, meta: {db.system.name: redis, db.query.text: "SET obf_key canary-7f3a"}}
-            - {side: baseline, service: probe-obf-redis-query-text, name: redis.query, resource: SET}
+            - {service: probe-obf-redis-query-text, name: redis.query, resource: SET, meta: {db.system.name: redis, db.query.text: "SET obf_key canary-7f3a"}}
             - {service: probe-obf-redis-many-commands, meta: {db.statement: "SET obf_a canary-7f3a\nGET obf_a\nDEL obf_a\nGET obf_b"}}
             - {service: probe-obf-memcached-command, resource: "set obf_key 0 0 canary-7f3a", meta: {db.statement: "set obf_key 0 0 canary-7f3a"}}
 
@@ -154,10 +147,10 @@ procedure:
             - {service: probe-obf-card-double, name: Internal}
             - {side: comparison, service: probe-obf-card-double, meta: {payment.card: "?"}}
             - {service: probe-obf-card-integer, meta: {payment.valid: "true"}}
-            # The core agent skips the keys of an account ID, and ADP skips two of the five.
+            # Both sides skip the keys of an account ID.
             - {service: probe-obf-card-exempt-keys, name: Internal, meta: {account_id: "411111111111"}}
             - {service: probe-obf-card-exempt-keys, meta: {_obf_hidden: "4111111111111111"}}
-            - {side: baseline, service: probe-obf-card-exempt-keys, meta: {aws.account.id: "411111111111", aws.target.account.id: "411111111111", cloud.account.id: "411111111111"}}
+            - {service: probe-obf-card-exempt-keys, meta: {aws.account.id: "411111111111", aws.target.account.id: "411111111111", cloud.account.id: "411111111111"}}
           # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference of a span, so
           # that each side's part of a difference goes stale on its own.
           known_differences:
@@ -167,7 +160,7 @@ procedure:
               issue: 3388
               paths: [span.meta.sql.query]
               kinds: [extra]
-              when: {service: [probe-obf-sql-simple, probe-obf-sql-in-list, probe-obf-sql-comment, probe-obf-sql-dollar, probe-obf-sql-insert, probe-obf-sql-unterminated, probe-obf-sql-mysql, probe-obf-sql-mixed-legacy-system, probe-obf-sql-both-attributes]}
+              when: {service: [probe-obf-sql-simple, probe-obf-sql-in-list, probe-obf-sql-comment, probe-obf-sql-dollar, probe-obf-sql-insert, probe-obf-sql-unterminated, probe-obf-sql-mysql, probe-obf-sql-mixed-legacy-system, probe-obf-sql-both-attributes, probe-obf-sql-current-simple, probe-obf-sql-current-in-list, probe-obf-sql-mixed-current-system]}
               reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
             - gap: gap/otlp-sql-query-attributes
               issue: 3388
@@ -181,13 +174,6 @@ procedure:
               kinds: [value]
               when: {service: [probe-obf-sql-current-simple, probe-obf-sql-current-in-list, probe-obf-sql-mixed-legacy-system, probe-obf-sql-both-attributes]}
               reason: ADP keeps `db.query.text` as the tracer sent it, with its literals. The Agent obfuscates it.
-            # The span of a database that has `db.system.name` and no `db.system`.
-            - gap: gap/otlp-span-naming
-              issue: 3442
-              paths: [span.name, span.resource, span.type_]
-              kinds: [value]
-              when: {service: [probe-obf-sql-current-simple, probe-obf-sql-current-in-list, probe-obf-sql-mixed-current-system, probe-obf-redis-query-text]}
-              reason: The Agent names a span with `db.system.name` after its database, and gives it the type of the database and the query as its resource. ADP reads `db.system` only.
             # A string that has no end.
             - gap: gap/otlp-sql-unterminated-string
               issue: 3448
@@ -208,13 +194,6 @@ procedure:
               kinds: [extra]
               when: {service: [probe-obf-card-integer, probe-obf-card-double]}
               reason: ADP scans a number as text, and writes `?` in `meta` when it looks like a card number. The Agent sends no such tag.
-            # The keys of an account ID.
-            - gap: gap/otlp-card-account-keys
-              issue: 3450
-              paths: [span.meta.aws.account.id, span.meta.aws.target.account.id, span.meta.cloud.account.id]
-              kinds: [value]
-              when: {service: [probe-obf-card-exempt-keys]}
-              reason: The Agent does not scan `aws.account.id`, `aws.target.account.id` and `cloud.account.id`, because an account ID can look like a card number. ADP does.
       - step: intake_from
         on: intake-adp
         telemetry: spans

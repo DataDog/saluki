@@ -1,7 +1,9 @@
+use std::io;
+
 use async_trait::async_trait;
-use datadog_protos::events as proto;
+use datadog_protos::events::builders::{EventBuilder, EventsPayloadBuilder};
 use http::{uri::PathAndQuery, HeaderValue, Method, Uri};
-use protobuf::{rt::WireType, CodedOutputStream};
+use piecemeal::{ScratchBuffer, ScratchWriter};
 use saluki_common::iter::ReusableDeduplicator;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
@@ -28,7 +30,6 @@ use crate::common::datadog::{
 };
 
 const MAX_EVENTS_PER_PAYLOAD: usize = 100;
-const EVENTS_FIELD_NUMBER: u32 = 1;
 
 static CONTENT_TYPE_PROTOBUF: HeaderValue = HeaderValue::from_static("application/x-protobuf");
 
@@ -200,12 +201,14 @@ impl IncrementalEncoder for DatadogEvents {
 
 #[derive(Debug)]
 struct EventsEndpointEncoder {
+    scratch: ScratchWriter<Vec<u8>>,
     tags_deduplicator: ReusableDeduplicator<Tag>,
 }
 
 impl EventsEndpointEncoder {
     fn new() -> Self {
         Self {
+            scratch: ScratchWriter::default(),
             tags_deduplicator: ReusableDeduplicator::new(),
         }
     }
@@ -213,7 +216,7 @@ impl EventsEndpointEncoder {
 
 impl EndpointEncoder for EventsEndpointEncoder {
     type Input = EventD;
-    type EncodeError = protobuf::Error;
+    type EncodeError = io::Error;
 
     fn encoder_name() -> &'static str {
         "events"
@@ -228,7 +231,9 @@ impl EndpointEncoder for EventsEndpointEncoder {
     }
 
     fn encode(&mut self, input: &Self::Input, buffer: &mut Vec<u8>) -> Result<(), Self::EncodeError> {
-        encode_and_write_eventd(input, buffer, &mut self.tags_deduplicator)
+        let mut payload = EventsPayloadBuilder::new(&mut self.scratch);
+        payload.add_events(|event| write_event(event, input, &mut self.tags_deduplicator))?;
+        payload.finish(buffer)
     }
 
     fn endpoint_uri(&self) -> Uri {
@@ -244,75 +249,187 @@ impl EndpointEncoder for EventsEndpointEncoder {
     }
 }
 
-fn encode_and_write_eventd(
-    eventd: &EventD, buf: &mut Vec<u8>, tags_deduplicator: &mut ReusableDeduplicator<Tag>,
-) -> Result<(), protobuf::Error> {
-    let mut output_stream = CodedOutputStream::vec(buf);
+/// Writes an event.
+///
+/// Fields are written in field number order, and empty fields are left out, so the output is the canonical encoding
+/// of the event.
+fn write_event<S: ScratchBuffer>(
+    event: &mut EventBuilder<'_, S>, eventd: &EventD, tags_deduplicator: &mut ReusableDeduplicator<Tag>,
+) -> io::Result<()> {
+    if !eventd.title().is_empty() {
+        event.title(eventd.title())?;
+    }
 
-    // Write the field tag.
-    output_stream.write_tag(EVENTS_FIELD_NUMBER, WireType::LengthDelimited)?;
+    if !eventd.text().is_empty() {
+        event.text(eventd.text())?;
+    }
 
-    // Write the message.
-    let encoded_eventd = encode_eventd(eventd, tags_deduplicator);
-    output_stream.write_message_no_tag(&encoded_eventd)
-}
-
-fn encode_eventd(eventd: &EventD, tags_deduplicator: &mut ReusableDeduplicator<Tag>) -> proto::Event {
-    let mut event = proto::Event::new();
-    event.set_title(eventd.title().into());
-    event.set_text(eventd.text().into());
-
-    if let Some(timestamp) = eventd.timestamp() {
-        event.set_ts(timestamp as i64);
+    if let Some(timestamp) = eventd.timestamp().filter(|ts| *ts != 0) {
+        event.ts(timestamp as i64)?;
     }
 
     if let Some(priority) = eventd.priority() {
-        event.set_priority(priority.as_str().into());
+        event.priority(priority.as_str())?;
     }
 
-    if let Some(alert_type) = eventd.alert_type() {
-        event.set_alert_type(alert_type.as_str().into());
-    }
-
-    if let Some(hostname) = eventd.hostname() {
-        event.set_host(hostname.into());
-    }
-
-    if let Some(aggregation_key) = eventd.aggregation_key() {
-        event.set_aggregation_key(aggregation_key.into());
-    }
-
-    if let Some(source_type_name) = eventd.source_type_name() {
-        event.set_source_type_name(source_type_name.into());
+    if let Some(hostname) = eventd.hostname().filter(|hostname| !hostname.is_empty()) {
+        event.host(hostname)?;
     }
 
     let chained_tags = eventd.tags().into_iter().chain(eventd.origin_tags());
     let deduplicated_tags = tags_deduplicator.deduplicated(chained_tags);
+    event.tags(|tags| tags.add_many(deduplicated_tags))?;
 
-    event.set_tags(deduplicated_tags.map(|tag| tag.as_str().into()).collect());
+    if let Some(alert_type) = eventd.alert_type() {
+        event.alert_type(alert_type.as_str())?;
+    }
 
-    event
+    if let Some(aggregation_key) = eventd.aggregation_key() {
+        event.aggregation_key(aggregation_key)?;
+    }
+
+    if let Some(source_type_name) = eventd.source_type_name() {
+        event.source_type_name(source_type_name)?;
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
+    use datadog_protos::events as proto;
+    use proptest::prelude::*;
+    use protobuf::Message as _;
     use saluki_common::iter::ReusableDeduplicator;
     use saluki_core::data_model::{
         event::eventd::{AlertType, EventD, Priority},
         tags::{Tag, TagSet},
     };
+    use saluki_io::compression::CompressionScheme;
     use stringtheory::MetaString;
 
-    use super::encode_eventd;
+    use super::EventsEndpointEncoder;
+    use crate::common::datadog::{
+        io::RB_BUFFER_CHUNK_SIZE,
+        request_builder::{EndpointEncoder as _, RequestBuilder},
+        DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
+    };
 
     fn tag_set<const N: usize>(tags: [&'static str; N]) -> TagSet {
         tags.into_iter().map(Tag::from_static).collect()
     }
 
+    fn encode(encoder: &mut EventsEndpointEncoder, eventd: &EventD) -> Vec<u8> {
+        let mut buffer = Vec::new();
+        encoder.encode(eventd, &mut buffer).expect("event should encode");
+        buffer
+    }
+
+    fn encode_and_decode(eventd: &EventD) -> proto::Event {
+        let buffer = encode(&mut EventsEndpointEncoder::new(), eventd);
+        let mut payload = proto::EventsPayload::parse_from_bytes(&buffer).expect("payload should decode");
+        assert_eq!(
+            1,
+            payload.events.len(),
+            "each encoded input should hold exactly one event"
+        );
+        payload.events.remove(0)
+    }
+
+    /// Builds the message for an event with the generated `protobuf` types.
+    ///
+    /// `protobuf` writes fields in field number order and leaves out empty fields, so this is the reference for the
+    /// bytes that the encoder writes.
+    fn reference_event(eventd: &EventD) -> proto::Event {
+        let mut event = proto::Event::new();
+        event.set_title(eventd.title().into());
+        event.set_text(eventd.text().into());
+
+        if let Some(timestamp) = eventd.timestamp() {
+            event.set_ts(timestamp as i64);
+        }
+
+        if let Some(priority) = eventd.priority() {
+            event.set_priority(priority.as_str().into());
+        }
+
+        if let Some(alert_type) = eventd.alert_type() {
+            event.set_alert_type(alert_type.as_str().into());
+        }
+
+        if let Some(hostname) = eventd.hostname() {
+            event.set_host(hostname.into());
+        }
+
+        if let Some(aggregation_key) = eventd.aggregation_key() {
+            event.set_aggregation_key(aggregation_key.into());
+        }
+
+        if let Some(source_type_name) = eventd.source_type_name() {
+            event.set_source_type_name(source_type_name.into());
+        }
+
+        let mut tags_deduplicator = ReusableDeduplicator::new();
+        let chained_tags = eventd.tags().into_iter().chain(eventd.origin_tags());
+        event.set_tags(
+            tags_deduplicator
+                .deduplicated(chained_tags)
+                .map(|tag| tag.as_str().into())
+                .collect(),
+        );
+
+        event
+    }
+
+    fn arb_string() -> impl Strategy<Value = String> {
+        prop_oneof![Just(String::new()), "\\PC{1,16}"]
+    }
+
+    fn arb_tag_set() -> impl Strategy<Value = TagSet> {
+        // A small alphabet makes overlaps between the event tags and the origin tags likely.
+        prop::collection::vec(prop_oneof![Just(String::new()), "[ab]{1,2}(:[ab]{1,2})?"], 0..6)
+            .prop_map(|tags| tags.into_iter().map(Tag::from).collect())
+    }
+
+    fn arb_eventd() -> impl Strategy<Value = EventD> {
+        (
+            (arb_string(), arb_string(), proptest::option::of(any::<u64>())),
+            (
+                proptest::option::of(prop_oneof![Just(Priority::Normal), Just(Priority::Low)]),
+                proptest::option::of(prop_oneof![
+                    Just(AlertType::Info),
+                    Just(AlertType::Error),
+                    Just(AlertType::Warning),
+                    Just(AlertType::Success),
+                ]),
+            ),
+            (proptest::option::of(arb_string()), arb_string(), arb_string()),
+            (arb_tag_set(), arb_tag_set()),
+        )
+            .prop_map(
+                |(
+                    (title, text, timestamp),
+                    (priority, alert_type),
+                    (hostname, aggregation_key, source_type_name),
+                    (tags, origin_tags),
+                )| {
+                    EventD::new(title, text)
+                        .with_timestamp(timestamp)
+                        .with_priority(priority)
+                        .with_alert_type(alert_type)
+                        .with_hostname(hostname.map(MetaString::from))
+                        .with_aggregation_key(MetaString::from(aggregation_key))
+                        .with_source_type_name(MetaString::from(source_type_name))
+                        .with_tags(tags)
+                        .with_origin_tags(origin_tags)
+                },
+            )
+    }
+
     #[test]
-    fn encode_eventd_maps_all_documented_fields() {
+    fn encode_maps_all_documented_fields() {
         let eventd = EventD::new("deploy", "release rolled out")
             .with_timestamp(1_700_000_000u64)
             .with_priority(Priority::Low)
@@ -321,8 +438,7 @@ mod tests {
             .with_aggregation_key(MetaString::from_static("deploy-key"))
             .with_source_type_name(MetaString::from_static("my-source"));
 
-        let mut tags_deduplicator = ReusableDeduplicator::new();
-        let encoded = encode_eventd(&eventd, &mut tags_deduplicator);
+        let encoded = encode_and_decode(&eventd);
 
         assert_eq!("deploy", encoded.title());
         assert_eq!("release rolled out", encoded.text());
@@ -335,12 +451,11 @@ mod tests {
     }
 
     #[test]
-    fn encode_eventd_applies_defaults_and_skips_empty_string_fields() {
+    fn encode_applies_defaults_and_skips_empty_string_fields() {
         // `EventD::new` defaults the priority to `normal` and the alert type to `info`. An unset timestamp and the
         // empty host/aggregation-key/source-type fields are treated as absent and left at their protobuf defaults.
         let eventd = EventD::new("title-only", "body");
-        let mut tags_deduplicator = ReusableDeduplicator::new();
-        let encoded = encode_eventd(&eventd, &mut tags_deduplicator);
+        let encoded = encode_and_decode(&eventd);
 
         assert_eq!("title-only", encoded.title());
         assert_eq!("body", encoded.text());
@@ -354,13 +469,12 @@ mod tests {
     }
 
     #[test]
-    fn encode_eventd_deduplicates_tags_across_origin_tags() {
+    fn encode_deduplicates_tags_across_origin_tags() {
         // Event tags and origin tags are chained then deduplicated, so an overlapping tag is written only once.
         let eventd = EventD::new("dedup", "body")
             .with_tags(tag_set(["env:prod", "team:core"]))
             .with_origin_tags(tag_set(["env:prod", "region:us"]));
-        let mut tags_deduplicator = ReusableDeduplicator::new();
-        let encoded = encode_eventd(&eventd, &mut tags_deduplicator);
+        let encoded = encode_and_decode(&eventd);
 
         let tags = encoded.tags().iter().map(String::as_str).collect::<BTreeSet<_>>();
         assert_eq!(BTreeSet::from(["env:prod", "team:core", "region:us"]), tags);
@@ -369,5 +483,68 @@ mod tests {
             encoded.tags().len(),
             "the overlapping `env:prod` tag should not be duplicated"
         );
+    }
+
+    #[tokio::test]
+    async fn split_payloads_decode_to_every_event_in_order() {
+        let titles = ["first", "second", "third", "fourth"];
+        let events = titles
+            .iter()
+            .map(|title| EventD::new(*title, "body").with_tags(tag_set(["env:prod"])))
+            .collect::<Vec<_>>();
+
+        let mut request_builder = RequestBuilder::new(
+            EventsEndpointEncoder::new(),
+            CompressionScheme::noop(),
+            RB_BUFFER_CHUNK_SIZE,
+        )
+        .await
+        .expect("request builder should be created");
+        for eventd in &events {
+            let result = request_builder
+                .encode(eventd.clone())
+                .await
+                .expect("event should encode");
+            assert!(result.is_none(), "every event should fit in the first payload");
+        }
+
+        // Without compression, the payload is as large as the encoded events, so this limit makes the request builder
+        // split the payload in two, and encode each event again.
+        let mut encoder = EventsEndpointEncoder::new();
+        let payload_len = events
+            .iter()
+            .map(|eventd| encode(&mut encoder, eventd).len())
+            .sum::<usize>();
+        request_builder
+            .with_len_limits(DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, payload_len - 1)
+            .expect("limits should be valid");
+
+        let mut decoded_titles = Vec::new();
+        let requests = request_builder.flush().await;
+        assert_eq!(2, requests.len(), "the payload should be split in two");
+        for request in requests {
+            let (event_count, _, _, request) = request.expect("request should be built");
+            let body = request.into_body().into_bytes();
+            let payload = proto::EventsPayload::parse_from_bytes(&body).expect("payload should decode");
+            assert_eq!(event_count, payload.events.len());
+            decoded_titles.extend(payload.events.iter().map(|event| event.title().to_string()));
+        }
+
+        assert_eq!(titles.as_slice(), decoded_titles.as_slice());
+    }
+
+    proptest! {
+        #[test]
+        fn property_test_encoded_events_match_reference_encoding(events in prop::collection::vec(arb_eventd(), 1..4)) {
+            // One encoder for every event, so that state left over from a previous event would show up.
+            let mut encoder = EventsEndpointEncoder::new();
+            for eventd in &events {
+                let mut expected = proto::EventsPayload::new();
+                expected.events.push(reference_event(eventd));
+                let expected = expected.write_to_bytes().expect("reference payload should encode");
+
+                prop_assert_eq!(encode(&mut encoder, eventd), expected);
+            }
+        }
     }
 }

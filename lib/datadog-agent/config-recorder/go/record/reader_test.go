@@ -35,9 +35,9 @@ func TestReadGoldenLines(t *testing.T) {
 	}
 }
 
-const readerHeader = `{"agent_commit":"281d921619d52ce7b99aef40607285992c9c2e89","container_image":"i","containerized":false,"features":[],"format":1,"go_version":"go1.26.7","goarch":"arm64","goos":"linux","inputs_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","type":"header"}` + "\n"
+const readerHeader = `{"agent_commit":"281d921619d52ce7b99aef40607285992c9c2e89","container_image":"i","containerized":false,"features":[],"format":2,"go_version":"go1.26.7","goarch":"arm64","goos":"linux","inputs_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","type":"header"}` + "\n"
 
-const readerKeyLine = `{"case":"c","events":[{"seq":1,"source":"agent-runtime","value":2}],"key":"a","reads":{"final":{"getters":[],"go_type":"int"},"snapshot":{"getters":[],"go_type":"int"}},"snapshot":{"source":"file","value":1},"type":"key"}` + "\n"
+const readerKeyLine = `{"events":[{"seq":1,"source":"agent-runtime","value":2}],"key":"a","reads":{"final":{"getters":[],"go_type":"int"},"snapshot":{"getters":[],"go_type":"int"}},"snapshot":{"source":"file","value":1},"type":"key"}` + "\n"
 
 func TestReadRejectsNonCanonical(t *testing.T) {
 	good := readerHeader +
@@ -193,6 +193,42 @@ func TestPropertyRoundTrip(t *testing.T) {
 			if !reflect.DeepEqual(g.Keys, sorted) {
 				t.Fatalf("iter %d case %d key lines:\n got %#v\nwant %#v", iter, i, g.Keys, sorted)
 			}
+		}
+	}
+}
+
+// TestReadBareGetterNames checks that the reader rebuilds a bare-name getter result from the
+// streamed value it is compared with, and rejects the forms the writer never writes.
+func TestReadBareGetterNames(t *testing.T) {
+	caseLine := `{"case":"c","group":"breadth","inputs":{"updates":[{"key":"a","source":"agent-runtime","value":2}],"yaml":"a: 1\n"},"origin":"datadog.yaml","type":"case","updates":[{"seq_delta":1}],"why":[]}` + "\n"
+	key := func(snapRead, finRead, snapshot string) string {
+		return `{"events":[{"seq":1,"source":"agent-runtime","value":2}],"key":"a","reads":{"final":{"getters":[` + finRead +
+			`],"go_type":"int"},"snapshot":{"getters":[` + snapRead + `],"go_type":"int"}},"snapshot":` + snapshot + `,"type":"key"}` + "\n"
+	}
+	const snap = `{"source":"file","value":1}`
+	good := readerHeader + caseLine + key(`"GetInt"`, `"GetInt"`, snap)
+	c, err := ReadCorpus([]byte(good))
+	if err != nil {
+		t.Fatalf("good corpus: %v", err)
+	}
+	k := c.Cases[0].Keys[0]
+	if got := string(k.SnapshotRead.Getters[0].Result); got != "1" {
+		t.Errorf("snapshot result: %s", got)
+	}
+	if got := string(k.FinalRead.Getters[0].Result); got != "2" {
+		t.Errorf("final result is the last event's value: %s", got)
+	}
+	for name, bad := range map[string]string{
+		"explicit result equal to the value": readerHeader + caseLine + key(`{"getter":"GetInt","result":1}`, `"GetInt"`, snap),
+		"explicit final equal to event":      readerHeader + caseLine + key(`"GetInt"`, `{"getter":"GetInt","result":2}`, snap),
+		"bare name with null snapshot":       readerHeader + caseLine + key(`"GetInt"`, `"GetInt"`, `null`),
+		"bare name without a value":          readerHeader + caseLine + key(`"GetInt"`, `"GetInt"`, `{"source":"file"}`),
+		"object without result":              readerHeader + caseLine + key(`{"getter":"GetInt"}`, `"GetInt"`, snap),
+		"case member on key line":            readerHeader + caseLine + strings.Replace(key(`"GetInt"`, `"GetInt"`, snap), `{"events"`, `{"case":"c","events"`, 1),
+		"old format":                         strings.Replace(good, `"format":2`, `"format":1`, 1),
+	} {
+		if _, err := ReadCorpus([]byte(bad)); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }

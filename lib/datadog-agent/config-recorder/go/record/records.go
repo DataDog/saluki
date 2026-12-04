@@ -6,6 +6,7 @@
 package record
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,7 @@ import (
 )
 
 // RecordFormat is the record format version the config recorder writes.
-const RecordFormat = 1
+const RecordFormat = 2
 
 // Errors for the record consistency rules.
 var (
@@ -72,7 +73,7 @@ type SideEffect struct {
 }
 
 // Event is one later stream event carrying a key. Every event belongs to an update (record.md
-// §4.2, §5.2); format 1 rejects resync snapshots, so Event needs no event kind or absence
+// §4.2, §5.2); the recorder rejects resync snapshots, so Event needs no event kind or absence
 // (side_effects still uses Absent, on SideEffect).
 type Event struct {
 	Setting
@@ -132,7 +133,9 @@ type CaseLine struct {
 	Updates              []UpdateResult
 }
 
-// KeyLine is the one line per recorded key.
+// KeyLine is the one line per recorded key. The line does not carry its case name: it belongs to
+// the case line before it (record.md §5). Case is the in-memory identity the writer's checks and
+// the reader's reconstruction use.
 type KeyLine struct {
 	Case string
 	Key  string
@@ -437,7 +440,7 @@ func validateRead(r *Read) error {
 }
 
 func (k *KeyLine) object() (jsonObject, error) {
-	obj := jsonObject{"type": "key", "case": k.Case, "key": k.Key}
+	obj := jsonObject{"type": "key", "key": k.Key}
 	if k.Snapshot != nil {
 		obj["snapshot"] = settingObject(k.Snapshot)
 	} else {
@@ -457,26 +460,28 @@ func (k *KeyLine) object() (jsonObject, error) {
 		obj["events"] = list
 	}
 
-	// Each read's source is compared with the streamed source a reader would reconstruct it from.
-	var snapshotSource *string
-	if k.Snapshot != nil {
-		snapshotSource = &k.Snapshot.Source
-	}
-	reads := jsonObject{"snapshot": readObject(&k.SnapshotRead, snapshotSource)}
+	// Each read is compared with the streamed setting a reader would reconstruct it from.
+	reads := jsonObject{"snapshot": readObject(&k.SnapshotRead, k.Snapshot)}
 	if k.FinalRead != nil {
-		finalSource := snapshotSource
+		finalSetting := k.Snapshot
 		if n := len(k.Events); n > 0 {
-			finalSource = &k.Events[n-1].Source
+			finalSetting = &k.Events[n-1].Setting
 		}
-		reads["final"] = readObject(k.FinalRead, finalSource)
+		reads["final"] = readObject(k.FinalRead, finalSetting)
 	}
 	obj["reads"] = reads
 	return obj, nil
 }
 
-func readObject(r *Read, streamed *string) jsonObject {
+// readObject encodes one read. streamed is the setting the read is compared with (record.md §5.3):
+// it decides the omitted `source` and the getter results written as a bare name.
+func readObject(r *Read, streamed *Setting) jsonObject {
 	getters := make([]interface{}, 0, len(r.Getters))
 	for _, g := range r.Getters {
+		if repeatsStreamed(g, streamed) {
+			getters = append(getters, g.Getter)
+			continue
+		}
 		o := jsonObject{"getter": g.Getter, "result": g.Result}
 		if len(g.Warnings) > 0 {
 			o["warnings"] = warningsList(g.Warnings)
@@ -484,10 +489,19 @@ func readObject(r *Read, streamed *string) jsonObject {
 		getters = append(getters, o)
 	}
 	obj := jsonObject{"getters": getters, "go_type": r.GoType}
-	if streamed == nil || *streamed != r.Source {
+	if streamed == nil || streamed.Source != r.Source {
 		obj["source"] = r.Source
 	}
 	return obj
+}
+
+// repeatsStreamed reports whether a getter call is written as its bare name: it logged no warning
+// and its encoded result is, byte for byte, the streamed value it is compared with (record.md
+// §5.3). Equal bytes mean equal numbers, equal int-versus-float form and equal strings, so the
+// reader recovers the result exactly. A mismatch, or any streamed value that is unset, keeps the
+// result explicit.
+func repeatsStreamed(g GetterResult, streamed *Setting) bool {
+	return len(g.Warnings) == 0 && streamed != nil && streamed.Value != nil && bytes.Equal(g.Result, streamed.Value)
 }
 
 func settingObject(s *Setting) jsonObject {
