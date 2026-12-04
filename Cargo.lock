@@ -6175,7 +6175,6 @@ dependencies = [
  "saluki-error",
  "serde",
  "simdutf8",
- "smallvec",
  "stringtheory",
  "tracing",
 ]
