@@ -514,10 +514,7 @@ fn apply_resolved_container_tags(trace: &mut Trace, provider_tags: &SharedTagSet
         return;
     }
 
-    let mut tags: Vec<MetaString> = provider_tags
-        .into_iter()
-        .map(|tag| MetaString::from(tag.as_str()))
-        .collect();
+    let mut tags: Vec<MetaString> = provider_tags.into_iter().map(|tag| tag.clone().into_inner()).collect();
     tags.sort_unstable();
     tags.dedup();
     trace.payload.container_tags = Some(Arc::new(tags));
