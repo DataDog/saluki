@@ -1,7 +1,7 @@
 //! Planning: turning a loaded case and one subject OS into everything the case will do.
 //!
-//! Planning runs for every OS in a case's `subject_os`, on any host, and reads nothing but the loaded case. For each
-//! participant it lays out a realization, then builds the spec in five steps:
+//! Planning runs for every OS in a case's `subject_os`, on any host, and reads nothing but the loaded case and the host
+//! slot it plans for. For each participant it lays out a realization, then builds the spec in five steps:
 //!
 //! 1. Take the case layer: the case's fields for this OS.
 //! 2. Call the participant type's `spec`, which may read the case layer. A participant with no participant type
@@ -28,6 +28,7 @@ use std::fmt;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::backend::HostSlot;
 use super::case::{is_name, CaseError, CaseInfo, LoadedCase, LoadedParticipant, Source, NAME_RULE};
 use super::participant::{Enclosure, Os, Realization, SpecContext};
 use super::reference::Later;
@@ -51,6 +52,9 @@ pub(crate) struct CasePlan {
     pub(crate) subject_os: Os,
     /// What each realization backend the case uses makes for it.
     pub(crate) scope: BTreeMap<Enclosure, &'static str>,
+    /// The host slot of the case's host participants, when it has any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) host_slot: Option<HostSlot>,
     pub(crate) participants: BTreeMap<String, PlannedParticipant>,
     /// Levels of participants, each created after the participants whose container IDs it names.
     pub(crate) create_order: Vec<Vec<String>>,
@@ -67,6 +71,8 @@ pub(crate) struct PlannedParticipant {
     pub(crate) participant_type: Option<String>,
     pub(crate) subject: bool,
     pub(crate) realization: Realization,
+    /// The participant's own directory, which `{{ <participant>.dir }}` names.
+    pub(crate) dir: Option<String>,
     pub(crate) options: BTreeMap<String, bool>,
     pub(crate) launch: Launch,
     pub(crate) env: BTreeMap<String, Template>,
@@ -219,13 +225,26 @@ pub(crate) fn plan_all(
     }
 }
 
-/// Plans `case` for one subject OS, with the run's replacements `set`.
+/// Plans `case` for one subject OS in host slot 0, with the run's replacements `set`.
 ///
 /// # Errors
 ///
 /// Returns every problem found.
 pub(crate) fn plan(
     case: &LoadedCase, os: Os, registry: &Registry, set: &BTreeMap<String, String>,
+) -> Result<CasePlan, Vec<CaseError>> {
+    let slot = HostSlot::numbered(0).expect("host slot 0 should exist");
+    plan_in(case, os, registry, set, &slot)
+}
+
+/// Plans `case` for one subject OS in host slot `slot`, with the run's replacements `set`. The slot sets the directory
+/// and the ports of each host participant, and nothing else.
+///
+/// # Errors
+///
+/// Returns every problem found.
+pub(crate) fn plan_in(
+    case: &LoadedCase, os: Os, registry: &Registry, set: &BTreeMap<String, String>, slot: &HostSlot,
 ) -> Result<CasePlan, Vec<CaseError>> {
     let mut problems = Problems {
         case,
@@ -258,6 +277,7 @@ pub(crate) fn plan(
             realization,
             case,
             set,
+            slot,
             at: &mut at,
         };
         if let Some((planned, known)) = planner.plan(registry, &connected) {
@@ -302,10 +322,15 @@ pub(crate) fn plan(
     if !problems.errors.is_empty() {
         return Err(problems.errors);
     }
+    let host_slot = participants
+        .values()
+        .any(|participant| participant.realization.enclosure == Enclosure::HostProcessGroup)
+        .then(|| slot.clone());
     Ok(CasePlan {
         case: case.info.clone(),
         subject_os: os,
         scope,
+        host_slot,
         participants,
         create_order,
         start_order,
@@ -615,6 +640,8 @@ struct Planner<'c, 'p, 'a> {
     case: &'c LoadedCase,
     /// The run's replacements.
     set: &'c BTreeMap<String, String>,
+    /// The host slot of the case, which applies to host participants only.
+    slot: &'c HostSlot,
     at: &'c mut At<'p, 'a>,
 }
 
@@ -1080,12 +1107,25 @@ impl Planner<'_, '_, '_> {
                 }
             }
         }
+        let host_slot = (enclosure == Enclosure::HostProcessGroup).then_some(self.slot);
+        let dir = match host_slot {
+            Some(slot) => Some(slot.dir(self.name)),
+            None => enclosure.facts().dir(self.name),
+        };
         let mut planned_endpoints = BTreeMap::new();
         for (name, endpoint) in endpoints {
             if !is_name(&name) {
                 self.at.push(format!("endpoint name '{}' {}", name, NAME_RULE));
             }
-            match PlannedEndpoint::plan(endpoint, ready.remove(&name), self.name, self.realization) {
+            let planned = PlannedEndpoint::plan(
+                endpoint,
+                ready.remove(&name),
+                self.name,
+                self.realization,
+                dir.as_deref(),
+                host_slot,
+            );
+            match planned {
                 Ok(endpoint) => {
                     planned_endpoints.insert(name, endpoint);
                 }
@@ -1097,6 +1137,7 @@ impl Planner<'_, '_, '_> {
             participant_type: self.participant.placement.participant_type.clone(),
             subject: self.participant.placement.subject,
             realization: self.realization,
+            dir,
             options,
             launch,
             env,
@@ -1435,6 +1476,213 @@ mod tests {
 
     use super::*;
     use crate::core::case::{self, CASE_FILE};
+
+    /// Host processes on macOS: `server` listens on a TCP port, a UDP port and a socket in its own directory, and
+    /// `client` connects to each.
+    const HOSTS: &str = r#"
+timeout: 1m
+subject_os: [macos]
+participants:
+  server:
+    subject: true
+    programs:
+      - {name: main, path: serve, args: ["{{ self.endpoints.api.port }}", "{{ self.endpoints.sock.path }}"]}
+    endpoints:
+      api: {protocol: tcp, port: 9000}
+      feed: {protocol: udp, port: 9001}
+      sock: {protocol: unix_stream, path: "{{ self.dir }}/server.sock"}
+    ready:
+      feed: {output: "listening on :{{ self.endpoints.feed.port }}", process: main}
+  client:
+    programs:
+      - name: main
+        path: send
+        args:
+          - "{{ self.connections.api.url }}"
+          - "{{ self.connections.feed.port }}"
+          - "{{ self.connections.sock.path }}"
+    connect: {api: server.api, feed: server.feed, sock: server.sock}
+procedure: []
+"#;
+
+    /// Loads the case `config` from a temporary directory, which the caller keeps while it plans.
+    fn loaded(config: &str) -> (tempfile::TempDir, LoadedCase) {
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("case");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(CASE_FILE), config).unwrap();
+        let case = case::load(&dir, &Registry::default()).unwrap_or_else(|errors| panic!("{errors:?}"));
+        (suite, case)
+    }
+
+    /// Plans `case` for `os` in host slot `index`.
+    fn plan_slot(case: &LoadedCase, os: Os, index: usize) -> Result<CasePlan, Vec<String>> {
+        let slot = HostSlot::numbered(index).unwrap();
+        plan_in(case, os, &Registry::default(), &BTreeMap::new(), &slot)
+            .map_err(|errors| errors.iter().map(ToString::to_string).collect())
+    }
+
+    /// What a host slot can change in a plan: each participant's directory and program arguments, each endpoint's
+    /// address and readiness pattern, and each connection's URL.
+    fn slotted(plan: &CasePlan) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (name, participant) in &plan.participants {
+            lines.push(format!(
+                "{} dir {}",
+                name,
+                participant.dir.as_deref().unwrap_or("(none)")
+            ));
+            if let Launch::Programs(programs) = &participant.launch {
+                for program in programs {
+                    let args: Vec<&str> = program.args.iter().map(Template::text).collect();
+                    lines.push(format!("{} {} {}", name, program.name, args.join(" ")));
+                }
+            }
+            for (endpoint, planned) in &participant.endpoints {
+                lines.push(format!("{}.{} {}", name, endpoint, planned.address));
+                if let Evidence::Output { pattern, .. } = &planned.evidence {
+                    lines.push(format!("{}.{} ready {}", name, endpoint, pattern));
+                }
+            }
+            for (connection, planned) in &participant.connections {
+                lines.push(format!("{} connect.{} {}", name, connection, planned.url));
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn a_host_slot_moves_the_directories_and_ports_of_host_participants() {
+        let (_suite, case) = loaded(HOSTS);
+
+        let first = plan(&case, Os::Macos, &Registry::default(), &BTreeMap::new()).unwrap();
+        assert_eq!(first.host_slot, Some(HostSlot::numbered(0).unwrap()));
+        assert_eq!(
+            slotted(&first),
+            [
+                "client dir /tmp/panoramic/client/shared",
+                "client main tcp://127.0.0.1:9000 9001 /tmp/panoramic/server/shared/server.sock",
+                "client connect.api tcp://127.0.0.1:9000",
+                "client connect.feed udp://127.0.0.1:9001",
+                "client connect.sock unix:///tmp/panoramic/server/shared/server.sock",
+                "server dir /tmp/panoramic/server/shared",
+                "server main 9000 /tmp/panoramic/server/shared/server.sock",
+                "server.api 9000",
+                "server.feed 9001",
+                "server.feed ready listening on :9001",
+                "server.sock /tmp/panoramic/server/shared/server.sock",
+            ]
+        );
+
+        let third = plan_slot(&case, Os::Macos, 3).unwrap();
+        let slot = third
+            .host_slot
+            .as_ref()
+            .expect("a case with host processes should have a host slot");
+        assert_eq!(
+            (slot.index, slot.root.as_str(), slot.port_offset),
+            (3, "/tmp/panoramic-3", 30)
+        );
+        assert_eq!(
+            slotted(&third),
+            [
+                "client dir /tmp/panoramic-3/client/shared",
+                "client main tcp://127.0.0.1:9030 9031 /tmp/panoramic-3/server/shared/server.sock",
+                "client connect.api tcp://127.0.0.1:9030",
+                "client connect.feed udp://127.0.0.1:9031",
+                "client connect.sock unix:///tmp/panoramic-3/server/shared/server.sock",
+                "server dir /tmp/panoramic-3/server/shared",
+                "server main 9030 /tmp/panoramic-3/server/shared/server.sock",
+                "server.api 9030",
+                "server.feed 9031",
+                "server.feed ready listening on :9031",
+                "server.sock /tmp/panoramic-3/server/shared/server.sock",
+            ]
+        );
+
+        // A step fills in its references from the plan when it runs.
+        let step = Template::parse("{{ server.dir }}/server.log {{ server.endpoints.api.port }}").unwrap();
+        assert_eq!(
+            reference::Values::of_plan(&third.participants)
+                .fill_step(&step, false)
+                .unwrap(),
+            "/tmp/panoramic-3/server/shared/server.log 9030"
+        );
+    }
+
+    #[test]
+    fn a_host_slot_leaves_a_case_without_host_processes_as_it_is() {
+        let (_suite, case) = loaded(
+            r#"
+timeout: 1m
+subject_os: [linux]
+participants:
+  server:
+    subject: true
+    image: alpine:3.20
+    command: [serve, "{{ self.endpoints.api.port }}", "{{ self.endpoints.sock.path }}"]
+    endpoints:
+      api: {protocol: tcp, port: 9000}
+      sock: {protocol: unix_stream, path: "{{ self.dir }}/server.sock"}
+  client:
+    image: alpine:3.20
+    command: [send, "{{ self.connections.api.url }}", "{{ self.connections.sock.path }}"]
+    connect: {api: server.api, sock: server.sock}
+procedure: []
+"#,
+        );
+
+        let first = plan(&case, Os::Linux, &Registry::default(), &BTreeMap::new()).unwrap();
+        let third = plan_slot(&case, Os::Linux, 3).unwrap();
+        assert!(third.host_slot.is_none());
+        assert_eq!(
+            third.participants["server"].dir.as_deref(),
+            Some("/airlock/server/shared")
+        );
+        assert_eq!(
+            serde_json::to_value(&first).unwrap(),
+            serde_json::to_value(&third).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_host_port_at_or_above_the_ephemeral_range_is_a_plan_error() {
+        let (_suite, case) = loaded(&HOSTS.replace("port: 9000", "port: 49130"));
+        plan_slot(&case, Os::Macos, 2).expect("port 49150 should be below the ephemeral range");
+        let errors = plan_slot(&case, Os::Macos, 3).expect_err("port 49160 should be in the ephemeral range");
+        assert!(
+            errors.iter().any(|error| error.contains(
+                "endpoints.api: port 49130 is 49160 in host slot 3, which is not below 49152, where macOS starts to \
+                 hand out source ports"
+            )),
+            "{errors:#?}"
+        );
+
+        let (_suite, case) = loaded(&HOSTS.replace("port: 9000", "port: 49152"));
+        let errors = plan_slot(&case, Os::Macos, 0).expect_err("port 49152 should be in the ephemeral range");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("endpoints.api: port 49152 is not below 49152")),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn a_socket_path_too_long_only_in_a_later_host_slot_is_a_plan_error() {
+        // `/tmp/panoramic/server/shared` and this name make 103 bytes, the most a macOS socket path holds.
+        let name = format!("/{}.sock", "s".repeat(69));
+        let (_suite, case) = loaded(&HOSTS.replace("/server.sock", &name));
+
+        plan_slot(&case, Os::Macos, 0).expect("the socket path should fit in slot 0");
+        let errors = plan_slot(&case, Os::Macos, 3).expect_err("the socket path should not fit in slot 3");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("is 105 bytes long, and a Unix socket path on macos holds at most 103")),
+            "{errors:#?}"
+        );
+    }
 
     #[test]
     fn a_plan_outlives_its_case_directory_and_loaded_case() {

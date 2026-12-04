@@ -47,11 +47,15 @@ pub(crate) struct TestContext {
 
     /// Explicitly tracked background work, given a bounded stop period before resource cleanup.
     pub(crate) tasks: CaseTasks,
+
+    /// The host slot the runner gives a test that runs host processes. No other test running at the same time has it.
+    pub(crate) host_slot: Option<usize>,
 }
 
 impl TestContext {
     pub(crate) fn new(
         cancel: CancellationToken, deadline: Deadline, log_dir: PathBuf, settings: RunnerSettings,
+        host_slot: Option<usize>,
     ) -> Self {
         Self {
             tasks: CaseTasks::new(&cancel),
@@ -62,6 +66,7 @@ impl TestContext {
             phases: PhaseTracker::default(),
             record: CaseRecord::default(),
             ledger: ResourceLedger::default(),
+            host_slot,
         }
     }
 
@@ -98,8 +103,8 @@ pub(crate) trait Test: Send + Sync {
     /// Used by the CI pipeline generator to select the appropriate job template.
     fn runtime(&self) -> String;
 
-    /// Whether the test runs host processes. Their ports are fixed, so the runner runs one such test at a time, however
-    /// many tests run in parallel.
+    /// Whether the test runs host processes. Such tests share the runner host, so the runner gives each one a host slot
+    /// of its own, and runs no more of them at once than the run has host slots.
     fn runs_host_processes(&self) -> bool {
         false
     }

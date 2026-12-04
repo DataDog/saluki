@@ -4,6 +4,7 @@
 #![deny(missing_docs)]
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::{io::IsTerminal, process::ExitCode};
 
@@ -13,11 +14,12 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
+use crate::core::backend::HostSlot;
 use crate::core::case::{self, CaseError};
 use crate::core::participant::Os;
 use crate::core::plan::{self, CasePlan};
 use crate::core::registry::Registry;
-use crate::participant_case::KindState;
+use crate::participant_case::{KindState, ParticipantCase};
 use crate::runner::Runner;
 use crate::test::RunnerSettings;
 
@@ -166,7 +168,8 @@ async fn run_tests(cmd: cli::RunCommand, use_tui: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let test_cases = match participant_case::discover(&cmd.test_dirs, cmd.subject_os, &set) {
+    let host_slots = cmd.host_slots();
+    let test_cases = match participant_case::discover(&cmd.test_dirs, cmd.subject_os, &set, host_slots) {
         Ok(tests) => tests,
         Err(e) => {
             if use_tui {
@@ -254,16 +257,7 @@ async fn run_tests(cmd: cli::RunCommand, use_tui: bool) -> ExitCode {
     let mut interrupts = Interrupts::install();
 
     // Once, before the first case and outside any case's timeout: what the selected participant cases need.
-    let plans: Vec<(String, &plan::CasePlan)> = test_cases
-        .iter()
-        .filter_map(|test| {
-            test.participant_case()?
-                .plan
-                .as_ref()
-                .ok()
-                .map(|plan| (test.name(), plan))
-        })
-        .collect();
+    let cases: Vec<&ParticipantCase> = test_cases.iter().filter_map(|test| test.participant_case()).collect();
     // Created before the checks, so the display shows the progress of the kind setup they run.
     let (tx, rx) = create_event_channel();
     let kind = participant_case::KindSetup {
@@ -278,7 +272,7 @@ async fn run_tests(cmd: cli::RunCommand, use_tui: bool) -> ExitCode {
         Some(source) = interrupts.recv() => {
             Err(vec![format!("Received {} during the checks before the first case.", source)])
         }
-        checked = participant_case::check_before_the_first_case(&plans, kind, &mut kind_state) => checked,
+        checked = participant_case::check_before_the_first_case(&cases, kind, &mut kind_state) => checked,
     };
     let settings = match checked {
         Ok(backends) => RunnerSettings { backends },
@@ -290,7 +284,7 @@ async fn run_tests(cmd: cli::RunCommand, use_tui: bool) -> ExitCode {
                     error!("{}", e);
                 }
             }
-            if participant_case::uses_pods(plans.iter().map(|(_, plan)| *plan)) {
+            if participant_case::uses_pods(cases.iter().filter_map(|case| case.plan(None).ok())) {
                 let teardown = tear_down_unused_kind(kind_state, &cmd.kind_cluster_name, cmd.no_delete_kind_cluster);
                 tokio::select! {
                     biased;
@@ -311,6 +305,7 @@ async fn run_tests(cmd: cli::RunCommand, use_tui: bool) -> ExitCode {
         cmd.test_dirs.clone(),
         participant_case::runtime_of(cmd.subject_os).to_string(),
         cmd.parallelism.get(),
+        host_slots.get(),
         log_dir.clone(),
         test_cases.iter().map(|t| t.name()).collect(),
     );
@@ -329,6 +324,7 @@ async fn run_tests(cmd: cli::RunCommand, use_tui: bool) -> ExitCode {
     // Build run args.
     let args = runner::RunArgs::new(cancel_all.clone(), tx)
         .with_parallelism(cmd.parallelism)
+        .with_host_slots(host_slots)
         .with_fail_fast(cmd.fail_fast);
 
     // Spawn the test runner task (same code path for both modes).
@@ -344,7 +340,10 @@ async fn run_tests(cmd: cli::RunCommand, use_tui: bool) -> ExitCode {
             }
         }
     } else {
-        info!("Starting test run with parallelism of {}...", cmd.parallelism);
+        info!(
+            "Starting test run with parallelism of {} and {} host slot(s)...",
+            cmd.parallelism, host_slots
+        );
         info!("Logs will be written to '{}'.", log_dir.display());
         if cmd.fail_fast {
             info!("Fail-fast mode enabled; will stop on first failure.");
@@ -444,15 +443,16 @@ async fn list_tests(cmd: cli::ListCommand) -> ExitCode {
         info!("Discovering test cases from: {}...", dirs_str.join(", "));
     }
 
-    let mut test_cases = match participant_case::discover(&cmd.test_dirs, cmd.subject_os, &BTreeMap::new()) {
-        Ok(tests) => tests,
-        Err(e) => {
-            error!("Failed to discover tests: {}", e);
-            return ExitCode::from(2);
-        }
-    };
+    let mut test_cases =
+        match participant_case::discover(&cmd.test_dirs, cmd.subject_os, &BTreeMap::new(), NonZeroUsize::MIN) {
+            Ok(tests) => tests,
+            Err(e) => {
+                error!("Failed to discover tests: {}", e);
+                return ExitCode::from(2);
+            }
+        };
     // A case that does not declare the subject OS has no row for it.
-    test_cases.retain(|test| test.participant_case().is_none_or(|case| case.plan.is_ok()));
+    test_cases.retain(|test| test.participant_case().is_none_or(|case| case.plan(None).is_ok()));
 
     if cmd.json {
         let mut test_map = BTreeMap::new();
@@ -503,17 +503,34 @@ fn registry() -> Registry {
 }
 
 /// Loads a participant case and plans it for every OS it declares, with the run's replacements `set`.
+#[cfg(test)]
 fn load_and_plan(dir: &Path, set: &BTreeMap<String, String>) -> Result<BTreeMap<Os, CasePlan>, Vec<CaseError>> {
     let registry = registry();
     let case = case::load(dir, &registry)?;
     plan::plan_all(&case, &registry, set)
 }
 
+/// Loads a participant case and plans it for every OS it declares, with the run's replacements `set`, and plans `os`
+/// in host `slot`.
+fn load_and_plan_in(
+    dir: &Path, set: &BTreeMap<String, String>, os: Os, slot: &HostSlot,
+) -> Result<BTreeMap<Os, CasePlan>, Vec<CaseError>> {
+    let registry = registry();
+    let case = case::load(dir, &registry)?;
+    let mut plans = plan::plan_all(&case, &registry, set)?;
+    // As in discovery, only a plan with host processes is planned again for another host slot.
+    let planned_slot = plans.get(&os).and_then(|plan| plan.host_slot.as_ref());
+    if planned_slot.is_some_and(|planned| planned != slot) {
+        plans.insert(os, plan::plan_in(&case, os, &registry, set, slot)?);
+    }
+    Ok(plans)
+}
+
 fn plan_case(cmd: cli::PlanCommand) -> ExitCode {
     let planned = participant_case::replacements(&cmd.set)
         .map_err(|e| vec![e])
         .and_then(|set| {
-            let plans = load_and_plan(&cmd.case_dir, &set)
+            let plans = load_and_plan_in(&cmd.case_dir, &set, cmd.subject_os, &cmd.host_slot)
                 .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>())?;
             let references = participant_case::references(plans.values());
             let unused: Vec<String> = set
@@ -561,6 +578,7 @@ fn plan_case(cmd: cli::PlanCommand) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::backend::MAX_HOST_SLOTS;
 
     fn testdata(path: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(path)
@@ -632,22 +650,85 @@ mod tests {
         }
     }
 
+    /// The directory of each case of the integration and correctness suites.
+    fn real_case_dirs() -> Vec<std::path::PathBuf> {
+        let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test");
+        ["integration", "correctness"]
+            .into_iter()
+            .flat_map(|suite| case_dirs(&cases.join(suite).join("cases")))
+            // A directory with no case file holds files that cases share.
+            .filter(|dir| dir.join(case::CASE_FILE).exists())
+            .collect()
+    }
+
     #[test]
     fn every_real_participant_case_plans_for_every_os_it_declares() {
-        let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test");
         let mut failures = Vec::new();
-        for suite in ["integration", "correctness"] {
-            for dir in case_dirs(&cases.join(suite).join("cases")) {
-                // A directory with no case file holds files that cases share.
-                if !dir.join(case::CASE_FILE).exists() {
+        for dir in real_case_dirs() {
+            if let Err(errors) = load_and_plan(&dir, &BTreeMap::new()) {
+                failures.extend(errors.iter().map(ToString::to_string));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn every_real_participant_case_plans_in_the_last_host_slot() {
+        // The last slot moves each port the furthest and has the longest state directory.
+        let slot = HostSlot::numbered(MAX_HOST_SLOTS - 1).unwrap();
+        let registry = registry();
+        let mut failures = Vec::new();
+        let mut with_host_processes = 0;
+        for dir in real_case_dirs() {
+            let case = match case::load(&dir, &registry) {
+                Ok(case) => case,
+                Err(errors) => {
+                    failures.extend(errors.iter().map(ToString::to_string));
                     continue;
                 }
-                if let Err(errors) = load_and_plan(&dir, &BTreeMap::new()) {
-                    failures.extend(errors.iter().map(ToString::to_string));
+            };
+            for &os in &case.subject_os {
+                match plan::plan_in(&case, os, &registry, &BTreeMap::new(), &slot) {
+                    Ok(plan) => with_host_processes += usize::from(plan.host_slot.is_some()),
+                    Err(errors) => failures.extend(errors.iter().map(ToString::to_string)),
                 }
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert!(with_host_processes > 0, "no real case runs host processes");
+    }
+
+    #[test]
+    fn plan_plans_only_the_selected_os_in_the_host_slot() {
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("case");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(case::CASE_FILE),
+            r#"
+timeout: 1m
+subject_os: [linux, macos]
+participants:
+  app:
+    subject: true
+    realization: {enclosure: host-process-group}
+    programs:
+      - {name: main, path: sh}
+procedure: []
+"#,
+        )
+        .unwrap();
+
+        let slot = HostSlot::numbered(3).unwrap();
+        let plans = load_and_plan_in(&dir, &BTreeMap::new(), Os::Linux, &slot).unwrap_or_else(|errors| {
+            let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
+            panic!("{}", errors.join("\n"))
+        });
+        let slots: Vec<(Os, Option<usize>)> = plans
+            .iter()
+            .map(|(os, plan)| (*os, plan.host_slot.as_ref().map(|slot| slot.index)))
+            .collect();
+        assert_eq!(slots, [(Os::Linux, Some(3)), (Os::Macos, Some(0))]);
     }
 
     #[test]

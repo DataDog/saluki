@@ -188,6 +188,11 @@ already running on the host. The defaults live in `DEFAULT_ENV` in
 macOS, tests run as host processes, and ports from 49152 up are handed out as source ports for outbound connections.
 macOS refuses to bind a port that another user's process holds, so a listener in that range fails intermittently.
 
+With `--host-slots`, several host process tests run at once, and each host slot moves the ports of its test. Write a
+port in a host process test as an endpoint reference, such as `{{ self.endpoints.api.port }}`. A literal port holds the
+same port in every slot, and the check before the first test does not see it. See
+[Host processes](./panoramic.md#host-processes).
+
 CI: `.gitlab/e2e.yml`—same file as correctness, `e2e` stage. The Windows job is in `.gitlab/windows.yml`. The Linux
 and macOS jobs have an arm64 and an amd64 variant. See [Architectures in CI](#architectures-in-ci).
 
