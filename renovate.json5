@@ -149,7 +149,7 @@
     },
     // A new version of a tool that the build CI image installs (`make
     // cargo-preinstall`) is built from source in each CI job until the image
-    // is regenerated.
+    // pipeline rebuilds the image.
     {
       matchManagers: [
         "custom.regex",
@@ -158,7 +158,7 @@
         "crate",
       ],
       prBodyNotes: [
-        "**Cargo tool update** — After merging, run the `generate-build-ci-image` and `promote-build-ci-image` jobs, so that CI jobs stop building the new versions from source.",
+        "**Cargo tool update** — Until the nightly image pipeline rebuilds `build-ci`, CI jobs build the new versions from source. To update the image sooner, a maintainer can run a pipeline on `main` with `BUILD_HELPER_IMAGES=true` after this merges.",
       ],
     },
     // Use Cargo's semver interpretation for all Cargo dependencies. Cargo

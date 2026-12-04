@@ -227,6 +227,15 @@ fn main() {
         .compile()
         .expect("piecemeal codegen failed for trace protos");
 
+    // Generate piecemeal builder types for incremental metrics and events encoding.
+    piecemeal_build::ConfigBuilder::new()
+        .input_files(&["proto/agent-payload/agent_payload.proto"])
+        .cargo_output_dir("agent_payload_piecemeal")
+        .expect("failed to resolve cargo output directory")
+        .include_paths(&["proto"])
+        .compile()
+        .expect("piecemeal codegen failed for agent payload protos");
+
     // Handle code generation for gRPC service definitions.
     tonic_prost_build::configure()
         .build_server(true)

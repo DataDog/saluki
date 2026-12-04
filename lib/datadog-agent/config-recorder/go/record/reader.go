@@ -99,19 +99,21 @@ type rawCaseLine struct {
 	} `json:"updates"`
 }
 
+// rawGetter is one element of a read's `getters`: a bare getter name, or an object (record.md §5.3).
+type rawGetter struct {
+	Getter   string          `json:"getter"`
+	Result   json.RawMessage `json:"result"`
+	Warnings []rawWarning    `json:"warnings"`
+}
+
 type rawRead struct {
-	Getters []struct {
-		Getter   string          `json:"getter"`
-		Result   json.RawMessage `json:"result"`
-		Warnings []rawWarning    `json:"warnings"`
-	} `json:"getters"`
-	GoType string  `json:"go_type"`
-	Source *string `json:"source"`
+	Getters []json.RawMessage `json:"getters"`
+	GoType  string            `json:"go_type"`
+	Source  *string           `json:"source"`
 }
 
 type rawKeyLine struct {
 	Type     string          `json:"type"`
-	Case     string          `json:"case"`
 	Key      string          `json:"key"`
 	Snapshot json.RawMessage `json:"snapshot"`
 	Events   []rawSetting    `json:"events"`
@@ -290,12 +292,9 @@ func readCase(line []byte) (*CaseLine, error) {
 func finishCase(rec *CaseRecord, lines [][]byte) error {
 	cl := rec.Line
 	for i, line := range lines[1:] {
-		k, err := readKey(line, cl.Inputs.Updates)
+		k, err := readKey(line, cl.Inputs.Name, cl.Inputs.Updates)
 		if err != nil {
 			return fmt.Errorf("key line %d: %w", i+1, err)
-		}
-		if k.Case != cl.Inputs.Name {
-			return fmt.Errorf("%w: key line of case %q", ErrReadOrder, k.Case)
 		}
 		if n := len(rec.Keys); n > 0 && rec.Keys[n-1].Key >= k.Key {
 			return fmt.Errorf("%w: key %q", ErrReadOrder, k.Key)
@@ -329,32 +328,53 @@ func finishCase(rec *CaseRecord, lines [][]byte) error {
 	return CheckCaseRecord(cl, keys)
 }
 
-func readRead(r *rawRead, streamed *string) (Read, error) {
+// readRead decodes one read. streamed is the setting the read is compared with: a bare getter name
+// takes its result from the setting's value, and an omitted source from its source.
+func readRead(r *rawRead, streamed *Setting) (Read, error) {
 	if r == nil {
 		return Read{}, fmt.Errorf("%w: missing read", ErrReadLine)
 	}
 	out := Read{GoType: r.GoType}
-	for _, g := range r.Getters {
+	for _, raw := range r.Getters {
+		if len(raw) > 0 && raw[0] == '"' {
+			var name string
+			if err := json.Unmarshal(raw, &name); err != nil {
+				return out, fmt.Errorf("%w: %v", ErrReadLine, err)
+			}
+			if streamed == nil || streamed.Value == nil {
+				return out, fmt.Errorf("%w: getter %q is a bare name but the streamed setting has no value", ErrReadLine, name)
+			}
+			out.Getters = append(out.Getters, GetterResult{Getter: name, Result: streamed.Value})
+			continue
+		}
+		var g rawGetter
+		if err := decodeStrict(raw, &g); err != nil {
+			return out, err
+		}
+		if g.Getter == "" || g.Result == nil {
+			return out, fmt.Errorf("%w: getter object needs getter and result", ErrReadLine)
+		}
 		out.Getters = append(out.Getters, GetterResult{Getter: g.Getter, Result: g.Result, Warnings: warnings(g.Warnings)})
 	}
 	switch {
 	case r.Source != nil:
 		out.Source = *r.Source
 	case streamed != nil:
-		out.Source = *streamed
+		out.Source = streamed.Source
 	default:
 		return out, fmt.Errorf("%w: read source is required when the snapshot setting is null", ErrReadLine)
 	}
 	return out, nil
 }
 
-// readKey parses a key line and reconstructs its events' `update` and its reads' `source`.
-func readKey(line []byte, updates []Update) (*KeyLine, error) {
+// readKey parses a key line of the case named caseName, and reconstructs the line's `case`, its
+// events' `update`, its reads' `source` and its getters' bare-name results.
+func readKey(line []byte, caseName string, updates []Update) (*KeyLine, error) {
 	var r rawKeyLine
 	if err := decodeStrict(line, &r); err != nil {
 		return nil, err
 	}
-	k := &KeyLine{Case: r.Case, Key: r.Key}
+	k := &KeyLine{Case: caseName, Key: r.Key}
 	k.BindCase(updates)
 	if r.Snapshot == nil {
 		return nil, fmt.Errorf("%w: snapshot is required", ErrReadLine)
@@ -385,20 +405,16 @@ func readKey(line []byte, updates []Update) (*KeyLine, error) {
 		}
 		k.Events = append(k.Events, ev)
 	}
-	var snapshotSource *string
-	if k.Snapshot != nil {
-		snapshotSource = &k.Snapshot.Source
-	}
 	var err error
-	if k.SnapshotRead, err = readRead(r.Reads.Snapshot, snapshotSource); err != nil {
+	if k.SnapshotRead, err = readRead(r.Reads.Snapshot, k.Snapshot); err != nil {
 		return nil, err
 	}
 	if r.Reads.Final != nil {
-		finalSource := snapshotSource
+		finalSetting := k.Snapshot
 		if n := len(k.Events); n > 0 {
-			finalSource = &k.Events[n-1].Source
+			finalSetting = &k.Events[n-1].Setting
 		}
-		fr, err := readRead(r.Reads.Final, finalSource)
+		fr, err := readRead(r.Reads.Final, finalSetting)
 		if err != nil {
 			return nil, err
 		}

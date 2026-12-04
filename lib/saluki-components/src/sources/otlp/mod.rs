@@ -38,10 +38,11 @@ use tokio::time::{interval, MissedTickBehavior};
 use tracing::{debug, error};
 
 use crate::common::otlp::{
+    bad_request::BadRequestError,
     build_metrics,
     proxy::{OtlpProxy, OtlpProxyDestinations},
     receiver::OtlpReceiver,
-    traces::translator::OtlpTracesSettings,
+    traces::{translator::OtlpTracesSettings, validate::validate_trace_ids},
     CorsConfiguration, Metrics, OtlpHandler, OtlpRoute, OtlpRoutes, OtlpServerConfiguration, OtlpTlsConfiguration,
 };
 
@@ -417,6 +418,16 @@ impl SourceHandler {
             debug_output,
         }
     }
+
+    /// Decodes a traces export request, and rejects it if an identifier in it is malformed.
+    ///
+    /// A rejection counts as a bad request, so that the servers answer the client with an error that says so.
+    fn decode_traces(&self, body: Bytes) -> Result<ExportTraceServiceRequest, BadRequestError> {
+        let request = ExportTraceServiceRequest::decode(body).map_err(|source| BadRequestError::Decode { source });
+        request
+            .and_then(|request| validate_trace_ids(&request).map(|()| request))
+            .inspect_err(|_| self.metrics.traces_errors_bad_request().increment(1))
+    }
 }
 
 #[async_trait]
@@ -452,8 +463,7 @@ impl OtlpHandler for SourceHandler {
     }
 
     async fn handle_traces(&self, body: Bytes) -> Result<(), GenericError> {
-        let request =
-            ExportTraceServiceRequest::decode(body).error_context("Failed to decode trace export request.")?;
+        let request = self.decode_traces(body)?;
         self.debug_output.log_traces(&request);
 
         for resource_spans in request.resource_spans {
@@ -619,7 +629,11 @@ mod tests {
     use datadog_agent_apm::semantics::test_util::TestRegistryPublisher;
     use datadog_agent_apm::semantics::SemanticRegistryProvider;
     use otlp_protos::opentelemetry::proto::collector::logs::v1::logs_service_client::LogsServiceClient;
+    use otlp_protos::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest;
     use otlp_protos::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+    use otlp_protos::opentelemetry::proto::trace::v1::{
+        span::Link, ResourceSpans, ScopeSpans as TraceScopeSpans, Span,
+    };
     use prost::Message;
     use saluki_core::components::{
         sources::SourceBuilder as _, test_util::TestComponentDriver, BuildContext, ComponentContext,
@@ -638,6 +652,7 @@ mod tests {
         OtlpMetricsSettings, SummaryMode,
     };
     use crate::common::datadog::test_util::init_crypto_provider;
+    use crate::common::otlp::bad_request::BadRequestError;
     use crate::common::otlp::origin::OtlpOriginTagResolver;
     use crate::common::otlp::proxy::OtlpProxyDestinations;
     use crate::common::otlp::receiver::receiver;
@@ -1079,6 +1094,168 @@ mod tests {
             ("reason", "decode"),
         ];
         assert_eq!(recorder.counter(("component_errors_total", decode_tags)), Some(0));
+    }
+
+    fn traces_body(span: Span) -> bytes::Bytes {
+        let request = ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                scope_spans: vec![TraceScopeSpans {
+                    spans: vec![span],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        bytes::Bytes::from(request.encode_to_vec())
+    }
+
+    fn valid_span() -> Span {
+        Span {
+            trace_id: vec![1; 16],
+            span_id: vec![1; 8],
+            parent_span_id: vec![1; 8],
+            ..Default::default()
+        }
+    }
+
+    fn bad_request_counter(recorder: &TestRecorder) -> Option<u64> {
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("reason", "bad_request"),
+        ];
+        recorder.counter(("component_errors_total", tags))
+    }
+
+    #[tokio::test]
+    async fn source_handler_rejects_a_traces_request_with_a_malformed_id() {
+        let link = |trace_id: Vec<u8>, span_id: Vec<u8>| {
+            vec![Link {
+                trace_id,
+                span_id,
+                ..Default::default()
+            }]
+        };
+        let spans = [
+            (
+                "trace ID of 8 bytes",
+                Span {
+                    trace_id: vec![1; 8],
+                    ..valid_span()
+                },
+            ),
+            (
+                "trace ID of 15 bytes",
+                Span {
+                    trace_id: vec![1; 15],
+                    ..valid_span()
+                },
+            ),
+            (
+                "trace ID of 17 bytes",
+                Span {
+                    trace_id: vec![1; 17],
+                    ..valid_span()
+                },
+            ),
+            (
+                "span ID of 4 bytes",
+                Span {
+                    span_id: vec![1; 4],
+                    ..valid_span()
+                },
+            ),
+            (
+                "span ID of 9 bytes",
+                Span {
+                    span_id: vec![1; 9],
+                    ..valid_span()
+                },
+            ),
+            (
+                "parent span ID of 4 bytes",
+                Span {
+                    parent_span_id: vec![1; 4],
+                    ..valid_span()
+                },
+            ),
+            (
+                "parent span ID of 9 bytes",
+                Span {
+                    parent_span_id: vec![1; 9],
+                    ..valid_span()
+                },
+            ),
+            (
+                "link trace ID",
+                Span {
+                    links: link(vec![1; 8], vec![1; 8]),
+                    ..valid_span()
+                },
+            ),
+            (
+                "link span ID",
+                Span {
+                    links: link(vec![1; 16], vec![1; 4]),
+                    ..valid_span()
+                },
+            ),
+        ];
+
+        for (name, span) in spans {
+            let recorder = TestRecorder::default();
+            let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+            let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
+            let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+
+            let error = handler
+                .handle_traces(traces_body(span))
+                .await
+                .expect_err(&format!("{name} should be rejected"));
+
+            assert!(error.downcast_ref::<BadRequestError>().is_some(), "{name}: {error:#}");
+            assert!(rx.try_recv().is_err(), "{name}: nothing should reach the converter");
+            assert_eq!(bad_request_counter(&recorder), Some(1), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn source_handler_rejects_a_traces_body_that_is_not_protobuf() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let (tx, _rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
+        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+
+        let error = handler
+            .handle_traces(bytes::Bytes::from_static(b"not protobuf"))
+            .await
+            .expect_err("the body should be rejected");
+
+        assert!(matches!(
+            error.downcast_ref::<BadRequestError>(),
+            Some(BadRequestError::Decode { .. })
+        ));
+        assert_eq!(bad_request_counter(&recorder), Some(1));
+    }
+
+    #[tokio::test]
+    async fn source_handler_accepts_a_traces_request_with_valid_and_empty_ids() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(2);
+        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+
+        for span in [valid_span(), Span::default()] {
+            handler
+                .handle_traces(traces_body(span))
+                .await
+                .expect("the request should be accepted");
+            assert!(matches!(rx.try_recv(), Ok(super::OtlpSignal::Traces(_))));
+        }
+        assert_eq!(bad_request_counter(&recorder), Some(0));
     }
 
     #[tokio::test]

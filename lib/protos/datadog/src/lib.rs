@@ -29,6 +29,10 @@ mod trace_piecemeal_include {
     include!(concat!(env!("OUT_DIR"), "/trace_piecemeal/mod.rs"));
 }
 
+mod agent_payload_piecemeal_include {
+    include!(concat!(env!("OUT_DIR"), "/agent_payload_piecemeal/mod.rs"));
+}
+
 mod checks_include {
     include!(concat!(env!("OUT_DIR"), "/checks.mod.rs"));
 }
@@ -49,6 +53,13 @@ pub mod metrics {
 pub mod events {
     pub use super::include::agent_payload::events_payload::*;
     pub use super::include::agent_payload::EventsPayload;
+
+    /// Piecemeal-generated builder types for incremental events encoding.
+    pub mod builders {
+        pub use super::super::agent_payload_piecemeal_include::datadog::agentpayload::{
+            events_payload::*, EventsPayloadBuilder,
+        };
+    }
 }
 
 /// Trace-related definitions.

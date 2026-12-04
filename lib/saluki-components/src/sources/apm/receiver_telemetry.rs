@@ -402,7 +402,7 @@ mod tests {
             .iter()
             .map(|event| {
                 let metric = event.try_as_metric().expect("only metrics are reported");
-                let tags = metric.context().tags().into_iter().map(|tag| tag.as_str().to_string());
+                let tags = metric.context().tags().into_iter().map(|tag| tag.to_string());
                 (
                     metric.context().name().to_string(),
                     tags.collect(),

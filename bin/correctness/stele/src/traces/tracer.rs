@@ -188,6 +188,11 @@ impl Span {
         self.meta.get(meta_key).map(|s| &**s)
     }
 
+    /// Returns the value of the numeric metric of the given key, if it exists.
+    pub fn get_metrics_field(&self, metrics_key: &str) -> Option<f64> {
+        self.metrics.get(metrics_key).map(|value| value.0 .0)
+    }
+
     /// Returns the sampling priority of the trace chunk that holds this span.
     pub fn priority(&self) -> i32 {
         self.trace_chunk_metadata.priority
@@ -204,6 +209,11 @@ impl Span {
     /// Returns the value of the tag of the given key on the trace chunk that holds this span, if it exists.
     pub fn chunk_tag(&self, tag_key: &str) -> Option<&str> {
         self.trace_chunk_metadata.tags.get(tag_key).map(|s| &**s)
+    }
+
+    /// Returns the environment of the Agent payload that holds this span.
+    pub fn agent_env(&self) -> &str {
+        &self.agent_metadata.env
     }
 
     /// Gets all spans from the classic and indexed tracer payloads in the given `AgentPayload`.
@@ -397,7 +407,7 @@ impl From<&proto::SpanEvent> for SpanEvent {
 impl SpanEvent {
     fn from_etp(event: &etp_proto::SpanEvent, strings: &[String]) -> Self {
         Self {
-            // The ETP proto renamed time_unix_nano to `time` (same semantics).
+            // The ETP proto renamed `time_unix_nano` to `time` (same semantics).
             time_unix_nano: event.time,
             name: resolve_ref(strings, event.nameRef),
             attributes: event
@@ -653,6 +663,19 @@ mod tests {
             "span_links": [], "span_events": [],
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_span_reports_its_metrics_apart_from_its_tags() {
+        let mut span = span_in_chunk(1, false, &json!({}));
+        span.metrics.insert("_top_level".into(), 1.0.into());
+        span.meta.insert("_dd.origin".into(), "rum".into());
+
+        assert_eq!(span.get_metrics_field("_top_level"), Some(1.0));
+        assert_eq!(span.get_metrics_field("_dd.measured"), None);
+        // A tag is not a metric, and a metric is not a tag.
+        assert_eq!(span.get_metrics_field("_dd.origin"), None);
+        assert_eq!(span.get_meta_field("_top_level"), None);
     }
 
     #[test]

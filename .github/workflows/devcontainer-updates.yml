@@ -1,0 +1,49 @@
+# Retitles, gates, and supersedes devcontainer update pull requests. See docs/development/devcontainer-updates.md.
+#
+# The workflow file and the octo-sts policy come from `main`, so a change to either takes effect after it merges.
+
+name: Devcontainer update pull requests
+
+on:
+  pull_request_target:
+    branches: [main]
+    # `labeled` and `unlabeled` undo hand-made changes to the gate labels. `closed` lets an older bump pull request take
+    # over when a newer one closes.
+    types: [opened, reopened, edited, synchronize, labeled, unlabeled, closed]
+
+permissions: {}
+
+jobs:
+  reconcile:
+    if: >-
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled')
+      || startsWith(github.event.label.name, 'devcontainer/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    concurrency:
+      group: devcontainer-updates-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Get access token from dd-octo-sts
+        uses: DataDog/dd-octo-sts-action@c85802a58e202b7e764b5441e4378c76043c8108 # v1.0.5
+        id: octo-sts
+        with:
+          scope: DataDog/saluki
+          policy: self.devcontainer-updates
+
+      # This is the base branch's commit. Never check out the pull request's head here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/tooling/devcontainer-updates
+
+      - name: Reconcile the pull request
+        env:
+          GITHUB_TOKEN: ${{ steps.octo-sts.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python3 ci/tooling/devcontainer-updates/devcontainer_updates.py reconcile \
+            --repository "$REPOSITORY" --pr "$PR_NUMBER"
