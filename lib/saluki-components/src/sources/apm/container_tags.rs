@@ -1,14 +1,16 @@
-//! `Datadog-Container-Tags-Hash`, which the trace-agent adds to its `/info` response.
+//! The container of a tracer, and its tags.
 //!
-//! The header hashes the tags that identify the service of the tracer's container, so that a tracer can tell when its
-//! container's identity changes. The trace-agent finds the container as its ID provider does, and reads its tags from
-//! the tagger at high cardinality.
+//! The trace-agent finds the container of a tracer as its ID provider does, and reads its tags from the tagger at high
+//! cardinality. It reports them as the `_dd.tags.container` of the tracer's trace payloads and, hashed, as the
+//! `Datadog-Container-Tags-Hash` of its `/info` response: the hash covers the tags that identify the service of the
+//! container, so that a tracer can tell when its container's identity changes.
 
 use std::sync::Arc;
 
 use axum::extract::ConnectInfo;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use saluki_core::data_model::origin::{OriginTagCardinality, RawOrigin};
+use saluki_core::data_model::tags::SharedTagSet;
 use saluki_env::workload::{EntityId, WorkloadProvider};
 use saluki_io::net::ConnectionAddress;
 use sha2::{Digest as _, Sha256};
@@ -35,6 +37,18 @@ const SERVICE_ORIGIN_TAGS: &[&str] = &[
     "kube_cluster_name",
 ];
 
+/// Joins tags with commas, as the trace-agent writes `_dd.tags.container`.
+fn join_tags(tags: &SharedTagSet) -> MetaString {
+    let mut joined = String::new();
+    for tag in tags {
+        if !joined.is_empty() {
+            joined.push(',');
+        }
+        joined.push_str(tag.as_str());
+    }
+    MetaString::from(joined)
+}
+
 /// Resolves the container of a tracer and hashes its service tags.
 #[derive(Clone, Default)]
 pub(super) struct ContainerTagsHasher {
@@ -52,19 +66,46 @@ impl ContainerTagsHasher {
     pub(super) fn header_value(
         &self, headers: &HeaderMap, connection: Option<&ConnectInfo<ConnectionAddress>>,
     ) -> HeaderValue {
-        let tags = self.workload_provider.as_deref().and_then(|workload_provider| {
-            let container_id = tracer_container_id(workload_provider, headers, connection)?;
-            workload_provider.get_tags_for_entity(&EntityId::Container(container_id), OriginTagCardinality::High)
-        });
+        let tags = tracer_container_id(self.workload_provider.as_deref(), headers, connection)
+            .and_then(|container_id| self.tags_for(&EntityId::Container(container_id)));
         let hash = hash_service_tags(tags.iter().flat_map(|tags| tags.into_iter()).map(|tag| tag.as_str()));
         HeaderValue::from_str(&hash).expect("a hex digest is a valid header value")
+    }
+
+    /// Returns the ID and the tags of the container of the tracer that sent a request with `headers`, over
+    /// `connection`, as the trace-agent finds and tags it.
+    ///
+    /// The tags are empty when the container has none, or ADP runs without the core Agent.
+    pub(super) fn container(
+        &self, headers: &HeaderMap, connection: Option<&ConnectInfo<ConnectionAddress>>,
+    ) -> Option<(MetaString, MetaString)> {
+        let container_id = tracer_container_id(self.workload_provider.as_deref(), headers, connection)?;
+        let tags = self.container_tags(&container_id);
+        Some((container_id, tags))
+    }
+
+    /// Returns the tags of the container `container_id`, comma-joined as the trace-agent writes `_dd.tags.container`.
+    ///
+    /// Empty when the container has no tags, or ADP runs without the core Agent.
+    pub(super) fn container_tags(&self, container_id: &MetaString) -> MetaString {
+        self.tags_for(&EntityId::Container(container_id.clone()))
+            .map(|tags| join_tags(&tags))
+            .unwrap_or_default()
+    }
+
+    fn tags_for(&self, entity_id: &EntityId) -> Option<SharedTagSet> {
+        self.workload_provider
+            .as_ref()?
+            .get_tags_for_entity(entity_id, OriginTagCardinality::High)
     }
 }
 
 /// Finds the container ID of the tracer, in the trace-agent's order: the container ID in its Local Data, its
 /// `Datadog-Container-ID`, then the container of its origin: its process, its cgroup inode, then its External Data.
+///
+/// Without a workload provider, only the container IDs that the headers carry are found.
 fn tracer_container_id(
-    workload_provider: &(dyn WorkloadProvider + Send + Sync), headers: &HeaderMap,
+    workload_provider: Option<&(dyn WorkloadProvider + Send + Sync)>, headers: &HeaderMap,
     connection: Option<&ConnectInfo<ConnectionAddress>>,
 ) -> Option<MetaString> {
     let header = |name: &HeaderName| {
@@ -80,6 +121,9 @@ fn tracer_container_id(
         return Some(origin.local_data().container_id().unwrap_or(container_id).into());
     }
 
+    let Some(workload_provider) = workload_provider else {
+        return origin.local_data().container_id().map(MetaString::from);
+    };
     origin.set_external_data(header(&EXTERNAL_DATA_HEADER));
     if let Some(process_id) = peer_process_id(connection) {
         origin.set_process_id(process_id);
@@ -197,7 +241,7 @@ mod tests {
     fn container_headers_come_before_the_origin() {
         let workload = Workload::default();
         let find = |pairs: &[(&str, &str)]| {
-            tracer_container_id(&workload, &headers(pairs), Some(&unix_peer(7))).map(|id| id.to_string())
+            tracer_container_id(Some(&workload), &headers(pairs), Some(&unix_peer(7))).map(|id| id.to_string())
         };
 
         // The container ID of the Local Data wins over `Datadog-Container-ID`, which wins over the rest of the origin.
@@ -225,14 +269,14 @@ mod tests {
             ("Datadog-External-Env", "it-false,cn-app,pu-1234"),
         ]);
 
-        let found = tracer_container_id(&workload, &headers, Some(&unix_peer(8)));
+        let found = tracer_container_id(Some(&workload), &headers, Some(&unix_peer(8)));
 
         assert_eq!(found.as_deref(), Some("known"));
         assert_eq!(
             workload.origins(),
             vec![("in-43".to_string(), Some(8), Some("pu-1234,cn-app".to_string()))]
         );
-        assert_eq!(tracer_container_id(&workload, &HeaderMap::new(), None), None);
+        assert_eq!(tracer_container_id(Some(&workload), &HeaderMap::new(), None), None);
     }
 
     #[test]
