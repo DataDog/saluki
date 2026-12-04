@@ -140,15 +140,15 @@ impl DatadogTraceNormalizer {
     /// Returns the drop reason when the chunk is invalid beyond repair. Spans before the offending one have already
     /// been normalized and counted by then, as in the trace-agent.
     fn normalize_trace(&mut self, trace: &mut Trace, counts: &mut ReasonCounts) -> Result<(), DropReason> {
-        // The options borrow the language while the normalizer borrows the trace mutably. Taking the language out
-        // for the call doesn't copy it.
-        let lang = std::mem::take(&mut trace.payload.language_name);
+        // The fallback service name uses the request's language header, as the trace-agent's `ts.Lang`, not the
+        // payload's language. The options borrow the language while the normalizer borrows the trace mutably, so the
+        // receiver metadata is held through a cloned `Arc`, which doesn't copy the language.
+        let receiver = trace.payload.receiver.clone();
         let opts = NormalizeOptions {
-            lang: &lang,
+            lang: receiver.as_deref().map_or("", |receiver| receiver.lang.as_ref()),
             component2name: self.component2name,
         };
         let result = normalize_chunk_with(trace, &opts, counts);
-        trace.payload.language_name = lang;
 
         // The trace-agent counts duplicate span IDs as it normalizes each span, so only the spans that it reached.
         if matches!(result, Ok(()) | Err(DropReason::SpanIdZero)) {
