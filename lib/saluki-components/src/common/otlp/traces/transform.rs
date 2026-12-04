@@ -2605,7 +2605,6 @@ mod tests {
         );
     }
 
-    /// TestGetOTelVersion - Tests GetOTelVersion function
     /// Maps one span attribute with `map_attribute_generic` and returns the value stored under `conv.value`.
     fn mapped_span_attribute(value: Option<OtlpValue>) -> Option<AttributeValue> {
         let mut attrs: FastHashMap<MetaString, AttributeValue> = FastHashMap::default();
@@ -2740,6 +2739,7 @@ mod tests {
         }
     }
 
+    /// TestGetOTelVersion - Tests GetOTelVersion function
     #[test]
     fn test_get_otel_version() {
         let test_cases = vec![
