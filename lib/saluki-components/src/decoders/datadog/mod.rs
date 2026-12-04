@@ -142,49 +142,6 @@ fn attribute_to_meta_string(value: &AttributeValue) -> MetaString {
     }
 }
 
-/// Returns the first span of the first non-empty trace, as the trace-agent's receiver picks it.
-pub fn first_span(traces: &[Trace]) -> Option<&Span> {
-    traces.iter().find_map(|trace| trace.spans().first())
-}
-
-/// Resolves a payload's process tags for
-/// [`ReceiverMetadata::process_tags`](saluki_core::data_model::event::trace::ReceiverMetadata::process_tags).
-///
-/// As in the trace-agent's receiver, the payload attribute wins, then the first span's attribute, then the
-/// `X-Datadog-Process-Tags` header. An attribute that is present but empty still wins.
-pub fn resolve_process_tags(
-    payload_attributes: &FastHashMap<MetaString, AttributeValue>, first_span: Option<&Span>, header: Option<&str>,
-) -> MetaString {
-    payload_attributes
-        .get(TAG_PROCESS_TAGS)
-        .or_else(|| first_span.and_then(|span| span.attributes.get(TAG_PROCESS_TAGS)))
-        .map(attribute_to_meta_string)
-        .unwrap_or_else(|| header.map(MetaString::from).unwrap_or_default())
-}
-
-/// Resolves a payload's SDK export mode for
-/// [`ReceiverMetadata::sdk_otlp_export`](saluki_core::data_model::event::trace::ReceiverMetadata::sdk_otlp_export).
-///
-/// As in the trace-agent's receiver, the payload attribute wins, then the first span's attribute. The span attribute
-/// is left in place.
-pub fn resolve_sdk_otlp_export(
-    payload_attributes: &FastHashMap<MetaString, AttributeValue>, first_span: Option<&Span>,
-) -> MetaString {
-    payload_attributes
-        .get(TAG_SDK_OTLP_EXPORT)
-        .or_else(|| first_span.and_then(|span| span.attributes.get(TAG_SDK_OTLP_EXPORT)))
-        .map(attribute_to_meta_string)
-        .unwrap_or_default()
-}
-
-/// Renders an attribute as a string, keeping string values shared rather than copying them.
-fn attribute_to_meta_string(value: &AttributeValue) -> MetaString {
-    match value {
-        AttributeValue::String(s) => s.clone(),
-        other => MetaString::from(attribute_as_string(other).into_owned()),
-    }
-}
-
 /// Intermediate representation of a decoded tracer payload before chunks are lifted into `Trace`s.
 struct DecodedPayload {
     container_id: MetaString,
