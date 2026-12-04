@@ -1699,7 +1699,7 @@ fn map_attribute_generic(
                 string_builder,
             );
         }
-        OtlpValue::BytesValue(_) | OtlpValue::ArrayValue(_) => {
+        OtlpValue::BytesValue(_) | OtlpValue::ArrayValue(_) | OtlpValue::KvlistValue(_) => {
             conditionally_map_otlp_attribute(
                 attribute.key.as_str(),
                 string_attribute_value(Some(value), interner),
@@ -1725,9 +1725,6 @@ fn map_attribute_generic(
                 interner,
                 string_builder,
             );
-        }
-        _ => {
-            // Skip complex values for now.
         }
     }
 }
@@ -2650,6 +2647,24 @@ mod tests {
         assert_eq!(mapped_span_attribute(Some(mixed)), json(r#"[1,"x",true]"#));
 
         assert_eq!(mapped_span_attribute(Some(array(Vec::new()))), json("[]"));
+    }
+
+    #[test]
+    fn a_key_value_list_span_attribute_is_a_json_string_tag() {
+        let entry = |key: &str, value: OtlpValue| KeyValue {
+            key: key.to_string(),
+            value: Some(AnyValue { value: Some(value) }),
+        };
+        let list = |values: Vec<KeyValue>| OtlpValue::KvlistValue(KeyValueList { values });
+        let json = |text: &str| Some(AttributeValue::String(MetaString::from(text)));
+
+        let nested = list(vec![
+            entry("a", OtlpValue::IntValue(1)),
+            entry("b", list(vec![entry("c", OtlpValue::StringValue("d".to_string()))])),
+        ]);
+        assert_eq!(mapped_span_attribute(Some(nested)), json(r#"{"a":1,"b":{"c":"d"}}"#));
+
+        assert_eq!(mapped_span_attribute(Some(list(Vec::new()))), json("{}"));
     }
 
     #[test]

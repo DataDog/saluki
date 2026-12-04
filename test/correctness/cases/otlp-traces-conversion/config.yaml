@@ -148,12 +148,6 @@ procedure:
             # Attributes that are not scalars.
             - gap: gap/otlp-typed-attributes
               issue: 3443
-              paths: [span.meta.conv.map]
-              kinds: [missing]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.typed.kvlist]}
-              reason: The Agent keeps a key-value list attribute as a JSON string in `meta`. ADP drops it.
-            - gap: gap/otlp-typed-attributes
-              issue: 3443
               paths: [span.meta.conv.no_value]
               kinds: [missing]
               when: {service: [probe-conv], resource: [otlpprobe.conv.typed.empty]}
