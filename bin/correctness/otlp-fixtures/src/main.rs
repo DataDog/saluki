@@ -131,6 +131,10 @@ fn main() -> ExitCode {
             metrics::labels::configured_tags_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-configured-tags-spacing/millstone.yaml",
+            metrics::labels::configured_tags_spacing_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-core-resource-attributes/millstone.yaml",
             metrics::labels::core_resource_attributes_fixture,
         ),
