@@ -1,0 +1,105 @@
+description: >-
+  ADP's OTLP receiver and the Agent's each receive the same fixed OTLP traces over gRPC, with an operation name
+  remapping and the older receive path of the Agent on both sides. The intakes must hold the same spans. Each side must
+  hold the remapped operation name of a span, and the tags and the operation name that only the older receive path
+  writes.
+timeout: 8m
+subject_os: [linux]
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api}
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+  load:
+    type: millstone
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
+procedure:
+  # ADP reads each of these settings. A setting that it left out would leave the case comparing two sides at the
+  # defaults.
+  - parallel:
+      - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.traces.span_name_remappings, value: {io.opentelemetry.javaagent.http.server: http.request}, timeout: 60s}
+      - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.features, value: [enable_otlp_compute_top_level_by_span_kind, disable_receive_resource_spans_v2], timeout: 60s}
+  - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
+  - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  # Both sides flush what they received while the load stays up.
+  - {step: process_stable_for, on: load, duration: 32s}
+  # ADP sends the spans itself, and does not proxy the traces to the Agent. The intake of each side holds the spans
+  # from its own sender only.
+  - parallel:
+      - step: compare
+        telemetry: traces
+        comparison: intake-adp
+        baseline: intake-agent
+        otlp_direct_analysis_mode: true
+        # The fixture holds 3 traces of one span each. The receiver keeps all of them.
+        traces:
+          min_traces: 3
+          max_traces: 3
+          min_spans: 3
+          max_spans: 3
+          spans:
+            # The remapping renames `io.opentelemetry.javaagent.http.server`, the scope of the span and its kind, to
+            # `http.request`. The span sets no `operation.name`, so the remapping decides its name. Without the
+            # remapping, the span has the name `http.server.request`.
+            - {service: probe-v1-remap, name: http.request, resource: GET /v1/remap}
+            # The span sets `operation.name` to the name that the remapping replaces. The older receive path keeps
+            # that name, and the other receive path remaps it to `http.request`.
+            - {service: probe-v1-remap, name: io.opentelemetry.javaagent.http.server, resource: GET /v1/explicit}
+            # The older receive path writes `otel.library.*` as the tags of the instrumentation scope, and no
+            # `otel.scope.*`. The other receive path writes both. The remapping does not change these tags.
+            - service: probe-v1-scope
+              name: v1.scope
+              meta:
+                otel.library.name: probe.v1.scope
+                otel.library.version: "1.2.3"
+                otel.scope.name: {absent: true}
+                otel.scope.version: {absent: true}
+      - step: intake_from
+        on: intake-adp
+        telemetry: spans
+        select: {service: probe-v1-remap}
+        sender: adp
+        count: 2
+        timeout: 1m
+      - step: intake_from
+        on: intake-adp
+        telemetry: spans
+        select: {service: probe-v1-scope}
+        sender: adp
+        count: 1
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: spans
+        select: {service: probe-v1-remap}
+        sender: trace-agent
+        count: 2
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: spans
+        select: {service: probe-v1-scope}
+        sender: trace-agent
+        count: 1
+        timeout: 1m
