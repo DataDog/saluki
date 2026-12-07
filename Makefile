@@ -49,9 +49,8 @@ export GO_APP_IMAGE ?= ubuntu:24.04
 SALUKI_TEST_OUTPUT_DIR ?= $(CURDIR)/target/test-output
 export PANORAMIC_LOG_DIR ?= $(SALUKI_TEST_OUTPUT_DIR)/panoramic
 
-# Pinned nightly toolchain shared by the Miri tests and API-doc generation, both of which rely on
-# nightly-only features. Keeping it in one variable ensures the two stay in lockstep; bump here to
-# move both at once.
+# Pinned nightly toolchain for the targets that need nightly-only features: fmt, check-fmt, generate-api-docs, the
+# Miri targets, and fuzz-infra. A bump here moves all of them.
 export RUST_NIGHTLY_VERSION ?= nightly-2026-04-11
 
 # Pinned nightly toolchain for the AIX cross-check. AIX has no prebuilt standard library, so the check builds it from
@@ -78,6 +77,7 @@ export CARGO_TOOL_VERSION_dummyhttp ?= 1.1.3
 export CARGO_TOOL_VERSION_cargo-machete ?= 0.9.2
 export CARGO_TOOL_VERSION_rustfilt ?= 0.2.2
 export CARGO_TOOL_VERSION_cargo-auditable ?= 0.7.7
+export CARGO_TOOL_VERSION_cargo-fuzz ?= 0.13.2
 # renovate: datasource=github-releases depName=DataDog/ddprof
 export DDPROF_VERSION ?= 0.27.1
 # renovate: datasource=github-releases depName=DataDog/lading
@@ -592,7 +592,7 @@ sync-docs-config: ## Synchronizes the Vale configuration, updating configured st
 test: check-rust-build-tools cargo-install-cargo-nextest
 test: ## Runs all unit tests
 	@echo "[*] Running unit tests..."
-	cargo nextest run --lib --bins --no-fail-fast -E 'not test(/property_test_*/)'
+	cargo nextest run --lib --bins --tests --no-fail-fast -E 'not test(/property_test_*/)'
 
 .PHONY: test-container-daemon
 test-container-daemon: check-rust-build-tools cargo-install-cargo-nextest build-courier
@@ -622,7 +622,7 @@ FIPS_TEST_PACKAGES := saluki-tls saluki-io saluki-app saluki-components datadog-
 test-fips: check-rust-build-tools cargo-install-cargo-nextest
 test-fips: ## Runs the unit tests of crates with FIPS-specific behavior in a FIPS build (needs Go and CMake)
 	@echo "[*] Running unit tests of FIPS-specific crates in a FIPS build..."
-	cargo nextest run --lib --no-fail-fast $(addprefix -p ,$(FIPS_TEST_PACKAGES)) \
+	cargo nextest run --lib --tests --no-fail-fast $(addprefix -p ,$(FIPS_TEST_PACKAGES)) \
 		--features saluki-tls/fips,saluki-components/fips -E 'not test(/property_test_*/)'
 
 .PHONY: test-docs
@@ -789,29 +789,42 @@ provision-macos-test-env: ## Installs the macOS Datadog Agent named in .datadog-
 .PHONY: test-integration-macos-ci
 test-integration-macos-ci: build-panoramic build-adp-host build-correctness-tools-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
 
+# Installs the Rust toolchain $(1) with the components $(2), unless rustup already has all of them. `rustup toolchain
+# install` downloads the channel manifest even when nothing is missing, so this check lets a machine or an image that
+# has the toolchain work offline. `rustup component list` adds the target to most names, as in `rustfmt-<triple>`.
+ensure_rust_toolchain = \
+	if rustup toolchain list | grep -Eq '^$(1)(-| |$$)' && \
+		installed="$$(rustup component list --toolchain $(1) --installed 2>/dev/null)" && \
+		$(foreach component,$(2),printf '%s\n' "$$installed" | grep -Eq '^$(component)(-|$$)' &&) true; then \
+		echo "[*] Rust $(1) is already installed, with $(2)."; \
+	else \
+		echo "[*] Installing Rust $(1), with $(2)..."; \
+		rustup toolchain install $(1) --profile minimal $(addprefix --component ,$(2)); \
+	fi
+
 .PHONY: ensure-rust-nightly
 ensure-rust-nightly:
 ifeq ($(shell command -v rustup >/dev/null || echo not-found), not-found)
 	$(error "Rustup must be present to install the nightly toolchain: https://www.rust-lang.org/tools/install")
 endif
-	@echo "[*] Installing/updating nightly Rust ($(RUST_NIGHTLY_VERSION))..."
-	@rustup toolchain install $(RUST_NIGHTLY_VERSION) --profile minimal --component rustfmt
+	@$(call ensure_rust_toolchain,$(RUST_NIGHTLY_VERSION),rustfmt)
 
 .PHONY: ensure-rust-aix-nightly
 ensure-rust-aix-nightly:
 ifeq ($(shell command -v rustup >/dev/null || echo not-found), not-found)
 	$(error "Rustup must be present to install the nightly toolchain: https://www.rust-lang.org/tools/install")
 endif
-	@echo "[*] Installing/updating nightly Rust for AIX cross-checks ($(RUST_AIX_NIGHTLY_VERSION))..."
 # Build scripts run under this toolchain too, and some format the code they generate with `rustfmt`. Without it,
 # they'd fall back to writing unformatted code over checked-in files.
-	@rustup toolchain install $(RUST_AIX_NIGHTLY_VERSION) --profile minimal --component rust-src --component rustfmt
+	@$(call ensure_rust_toolchain,$(RUST_AIX_NIGHTLY_VERSION),rust-src rustfmt)
+
+.PHONY: ensure-rust-miri-toolchain
+ensure-rust-miri-toolchain: ensure-rust-nightly
+	@$(call ensure_rust_toolchain,$(RUST_NIGHTLY_VERSION),miri rust-src)
 
 .PHONY: ensure-rust-miri
-ensure-rust-miri: ensure-rust-nightly
-	@echo "[*] Installing/updating Miri component..."
-	@rustup component add miri --toolchain $(RUST_NIGHTLY_VERSION)
-	@echo "[*] Ensuring Miri is setup..."
+ensure-rust-miri: ensure-rust-miri-toolchain
+	@echo "[*] Ensuring Miri is set up..."
 	@cargo +$(RUST_NIGHTLY_VERSION) miri setup
 
 ##@ Antithesis
@@ -953,6 +966,16 @@ bump-adp-version: ## Creates a PR branch that bumps the ADP patch version
 	@git add bin/agent-data-plane/Cargo.toml Cargo.lock
 	@git commit -m "chore(agent-data-plane): bump version to $(NEW_VERSION)"
 	@echo "[*] Created branch 'bump-adp-version-$(NEW_VERSION)' with version bump commit."
+
+.PHONY: fuzz-infra
+fuzz-infra: check-rust-build-tools ensure-rust-nightly cargo-install-cargo-fuzz
+fuzz-infra: ## Builds the fuzz targets and starts them in the internal fuzzing platform (used for CI)
+	@echo "[*] Building fuzz targets and starting them in the fuzzing platform..."
+# There's a bug with `cargo-fuzz` not actually respecting .cargo/config.toml where we normally define the unstable
+# config flag for `tokio`, which we need to properly compile things.
+#
+# https://github.com/rust-fuzz/cargo-fuzz/issues/429
+	@RUSTFLAGS="$${RUSTFLAGS:-} --cfg tokio_unstable" $(PYTHON) ci/tooling/fuzz_infra.py
 
 ##@ Docs
 
@@ -1100,9 +1123,14 @@ setup-hooks: ## Configure Git to use the committed hooks in .githooks/
 cargo-preinstall: cargo-install-dd-rust-license-tool cargo-install-cargo-deny cargo-install-cargo-hack
 cargo-preinstall: cargo-install-cargo-nextest cargo-install-cargo-autoinherit cargo-install-cargo-sort
 cargo-preinstall: cargo-install-dummyhttp cargo-install-cargo-machete cargo-install-rustfilt
-cargo-preinstall: cargo-install-cargo-auditable
+cargo-preinstall: cargo-install-cargo-auditable cargo-install-cargo-fuzz
 cargo-preinstall: ## Pre-installs all necessary Cargo tools (used for CI)
 	@echo "[*] Pre-installed all necessary Cargo tools!"
+
+.PHONY: toolchain-preinstall
+toolchain-preinstall: ensure-rust-nightly ensure-rust-aix-nightly ensure-rust-miri
+toolchain-preinstall: ## Pre-installs the pinned nightly toolchains and the Miri sysroot (used for CI)
+	@echo "[*] Pre-installed the pinned nightly toolchains!"
 
 # Outside CI, a tool that is already installed is kept, whatever its version. In CI, a tool that cargo doesn't list at
 # its pinned version is installed again. This lets a version bump reach runners and images that keep their tools between

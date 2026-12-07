@@ -7,7 +7,7 @@ use std::{
 use agent_data_plane_config::{
     defaults::DEFAULT_ENCODER_FLUSH_TIMEOUT,
     domains::{
-        logs, multi_region_failover,
+        checks, logs, multi_region_failover,
         traces::{ApmFeature, Domain as TracesDomain},
     },
     shared::{Secrets, SharedConfiguration},
@@ -275,7 +275,7 @@ async fn create_topology(
     if dp.checks_enabled() {
         add_checks_pipeline_to_blueprint(
             &mut blueprint,
-            &config.domains.checks.ipc_endpoint,
+            &config.domains.checks,
             logs_pipeline_input(&config.domains.logs),
             env_provider,
         )
@@ -330,9 +330,10 @@ async fn add_liveness_source_to_blueprint(
 }
 
 async fn add_checks_pipeline_to_blueprint(
-    blueprint: &mut TopologyBlueprint, checks_ipc_endpoint: &str, logs_input: &str,
+    blueprint: &mut TopologyBlueprint, checks: &checks::Domain, logs_input: &str,
     env_provider: &RemoteAgentEnvironmentProvider,
 ) -> Result<(), GenericError> {
+    let checks_ipc_endpoint = checks.ipc_endpoint.as_str();
     let grpc_endpoint = ListenAddress::try_from(checks_ipc_endpoint)
         .map_err(|error| generic_error!("Invalid checks IPC endpoint `{checks_ipc_endpoint}`: {error}"))?;
     let default_hostname = env_provider
@@ -340,7 +341,7 @@ async fn add_checks_pipeline_to_blueprint(
         .get_hostname()
         .await
         .error_context("Failed to get default hostname for Checks IPC source.")?;
-    let checks_config = ChecksIPCConfiguration::new(grpc_endpoint, default_hostname);
+    let checks_config = ChecksIPCConfiguration::new(grpc_endpoint, default_hostname, checks.max_message_size);
 
     blueprint
         .add_source("checks_ipc_in", checks_config)?
@@ -648,14 +649,9 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     // The trace encoder and the stats transform look up container tags to fill in missing version data. Stats also
     // carry those tags as infra tags.
     let workload_provider = Arc::new(env_provider.workload().clone());
-    let mut dd_traces_config = trace_configuration(
-        &config.domains.traces,
-        &config.domains.otlp.traces,
-        &config.shared,
-        agent_env.clone(),
-    )
-    .with_environment_provider(env_provider.clone())
-    .await?;
+    let mut dd_traces_config = trace_configuration(&config.domains.traces, &config.shared, agent_env.clone())
+        .with_environment_provider(env_provider.clone())
+        .await?;
     dd_traces_config.workload_provider = Some(workload_provider.clone());
     let trace_sampler_config = trace_sampler_configuration(
         &config.domains.traces,
@@ -1054,6 +1050,12 @@ async fn add_apm_pipeline_to_blueprint(
     semantic_registry: SemanticRegistryProvider, service_rates: ServiceRates,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
+    let default_hostname: MetaString = env_provider
+        .host()
+        .get_hostname()
+        .await
+        .error_context("Failed to get default hostname for APM source.")?
+        .into();
     // In standalone mode there is no workload provider, so the provider finds nothing and the source forwards requests
     // without a container ID
     let workload = Arc::new(env_provider.workload().clone());
@@ -1064,6 +1066,7 @@ async fn add_apm_pipeline_to_blueprint(
         config_system.live(|config| &config.shared.endpoints.api_key),
         agent_client.cloned(),
         semantic_registry,
+        default_hostname.clone(),
         service_rates,
     )?;
     blueprint.add_source("dd_traces_in", dd_traces_in)?;
@@ -1072,7 +1075,8 @@ async fn add_apm_pipeline_to_blueprint(
         // Datadog traces are normalized, then join the shared trace pipeline that OTLP traces also feed.
         let traces = &config.domains.traces;
         let dd_traces_normalize_config = DatadogTraceNormalizerConfiguration::new()
-            .with_component2name(traces.features.contains(&ApmFeature::Component2Name));
+            .with_component2name(traces.features.contains(&ApmFeature::Component2Name))
+            .with_default_hostname(default_hostname);
         blueprint
             .add_transform("dd_traces_normalize", dd_traces_normalize_config)?
             .connect_components_in_order(["dd_traces_in.traces", "dd_traces_normalize", "traces_process"])?

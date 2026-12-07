@@ -38,7 +38,6 @@ participants:
       # OTLP -- Saluki-only keys
       DD_OTLP_CONFIG_TRACES_STRING_INTERNER_SIZE: "1MiB"
       DD_OTLP_CONFIG_TRACES_ENABLE_OTLP_COMPUTE_TOP_LEVEL_BY_SPAN_KIND: "false"
-      DD_OTLP_CONFIG_TRACES_IGNORE_MISSING_DATADOG_FIELDS: "true"
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_TRANSPORT: "unix"
       DD_OTLP_STRING_INTERNER_SIZE: "3MiB"
       DD_OTLP_CACHED_CONTEXTS_LIMIT: "123456"
@@ -184,12 +183,6 @@ procedure:
     view: runtime
     key: domains.otlp.traces.enable_compute_top_level_by_span_kind
     value: false
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.traces.ignore_missing_datadog_fields
-    value: true
     timeout: 60s
   - step: config_key_equals
     on: adp
