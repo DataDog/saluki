@@ -8,25 +8,28 @@
 //! enabled, a separate endpoint loop owns shadow concurrency, backoff, and a bounded, memory-only retry queue. Shadow
 //! dispatch never waits for queue capacity, so validation failures cannot block authoritative traffic.
 //!
-//! A drain can outlast the five-second default timeout of a closure-based task: each endpoint loop either waits for or
-//! cancels its in-flight requests, which the request timeout bounds, and then flushes its retry queue. Thus, the main
-//! I/O loop and the endpoint loops have no timeout of their own, and the component's shutdown timeout bounds them instead.
+//! A drain can outlast the five-second default timeout of a closure-based task, so the main I/O loop and the endpoint
+//! loops have no timeout of their own. Each endpoint loop bounds its own drain instead, and the component's shutdown
+//! timeout halts it only if that drain overruns.
 //!
 //! Shutdown needs no explicit handshake between them, because the tasks are connected by channels and each stops at
 //! its own terminal condition. Dropping [`Handle`] closes the transaction channel, so the main I/O loop finishes and
-//! drops its per-endpoint senders, so each endpoint loop settles its in-flight requests and flushes its retry queue.
-//! Each owner waits for its children. Thus, the drain occurs in order, but no task needs to know the order. The
-//! refreshers have no terminal condition at all and are therefore
-//! [`Brutal`][saluki_core::runtime::ShutdownStrategy::Brutal].
+//! drops its per-endpoint senders, so each endpoint loop drains and flushes its retry queue. Each owner waits for its
+//! children. Thus, the drain occurs in order, but no task needs to know the order. The refreshers have no terminal
+//! condition at all and are therefore [`Brutal`][saluki_core::runtime::ShutdownStrategy::Brutal].
 //!
-//! How an endpoint loop settles its in-flight requests depends on
-//! [`stop_wait_for_inflight`][ForwarderConfiguration::stop_wait_for_inflight]. When it is `true`, the loop waits for
-//! them to complete, which can take up to the request timeout. If the component's shutdown timeout elapses first, the
-//! loop is halted before it flushes, and nothing pending is persisted. When it is `false`, the loop aborts them and
-//! requeues their transactions, so the flush happens immediately and covers them too. The cost is that a request the
-//! remote endpoint had already received may be sent again after a restart. The abort is carried out by the retry
-//! circuit breaker in the endpoint's service stack, which already holds a copy of each in-flight request in case it
-//! must be retried, and hands that copy back so that it can be requeued.
+//! When its input closes, an endpoint loop sends the transactions that wait in its high-priority queue for a first
+//! attempt, for at most [`stop_timeout`][ForwarderConfiguration::stop_timeout]. Transactions that overflowed into the
+//! retry queue are not sent. It does not retry, and it does not wait for a backoff: a
+//! failed or blocked send goes to the retry queue. When the grace elapses, the loop cancels every request in flight,
+//! requeues their transactions, and flushes its retry queue, which persists them if disk storage is enabled.
+//! [`stop_wait_for_inflight`][ForwarderConfiguration::stop_wait_for_inflight] decides whether requests in flight at
+//! close share the grace or are cancelled at once. A zero grace cancels them at once in both cases. A request that the
+//! remote endpoint had already received may be sent again after a restart. If an owner halts the loop before it
+//! flushes, nothing pending is persisted.
+//!
+//! The retry circuit breaker in the endpoint's service stack carries out the cancellation. It already holds a copy of
+//! each request in flight in case it must be retried, and hands that copy back so that it can be requeued.
 //!
 //! In-flight requests remain an ordinary [`JoinSet`] owned by their endpoint loop rather than supervised children,
 //! because the loop consumes each result to decide whether the transaction is done or needs re-enqueuing. Their
@@ -58,7 +61,9 @@ use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::net::{
     client::http::{into_client_body, HttpClient, HttpClientBuilder, TlsMinimumVersion},
     util::{
-        middleware::{HttpInspectionLayer, RetryCircuitBreakerError, RetryCircuitBreakerLayer},
+        middleware::{
+            HttpInspectionLayer, RetryCircuitBreakerControl, RetryCircuitBreakerError, RetryCircuitBreakerLayer,
+        },
         retry::{DiskUsageRetrieverImpl, PersistedQueueArgs, PushResult, RetryCauseTelemetry, RetryQueue, Retryable},
     },
 };
@@ -68,6 +73,7 @@ use tokio::{
     select,
     sync::mpsc::{self, error::SendError},
     task::{JoinError, JoinSet},
+    time::sleep,
 };
 use tokio_util::sync::CancellationToken;
 use tower::{BoxError, Service, ServiceBuilder, ServiceExt as _};
@@ -294,12 +300,9 @@ where
 
     /// Triggers the forwarder to shut down.
     ///
-    /// Dropping the transaction channel is what starts the drain: the main I/O loop finishes, its per-endpoint senders
-    /// drop, and each endpoint loop either completes or aborts its in-flight requests, depending on
-    /// [`stop_wait_for_inflight`][ForwarderConfiguration::stop_wait_for_inflight], and flushes its retry queue. This
-    /// doesn't wait for any of that. The tasks of the forwarder are children of the process that spawned them. That
-    /// process does not finish until the tasks finish. Thus, that process waits for the tasks, and the caller does not.
-    /// The shutdown timeout of that process bounds this wait.
+    /// Dropping the transaction channel starts the drain that the module documentation describes. This doesn't wait for
+    /// the drain. The tasks of the forwarder are children of the process that spawned them, so that process waits for
+    /// them, bounded by its own shutdown timeout.
     pub fn shutdown(self) {
         drop(self.transactions_tx);
     }
@@ -932,6 +935,22 @@ impl EndpointTelemetry {
     }
 }
 
+/// Shutdown phase of an endpoint I/O loop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Phase {
+    /// Input is open. Every pending transaction can be sent.
+    Running,
+
+    /// Input is closed and the delivery grace is running. Only transactions that were never sent can be sent.
+    Draining,
+
+    /// Nothing more is sent. Cancelled requests resolve and are requeued.
+    ///
+    /// A request that the retry policy cannot copy cannot be cancelled, so it holds this phase until it completes. The
+    /// production retry policies copy every request.
+    Settling,
+}
+
 async fn run_endpoint_io_loop<B>(
     mut txns_rx: mpsc::Receiver<Transaction<B>>, io: ForwarderIo<B>, secrets: SecretsGate,
     config: ForwarderConfiguration, mut endpoint_telemetry: EndpointTelemetry, route: EndpointRoute,
@@ -970,9 +989,12 @@ async fn run_endpoint_io_loop<B>(
     );
     let endpoint_request_mapper = (io.endpoint_request_mapper_factory)(endpoint);
 
-    // Unless in-flight requests are to be waited for on shutdown, the retry circuit breaker abandons them as soon as
-    // `in_flight_shutdown` is cancelled. See the module documentation.
-    let in_flight_shutdown = CancellationToken::new();
+    // Cancelling `grace` cancels every request. Requests sent before input closes capture `before_close`, so they can
+    // be cancelled on their own. See the module documentation.
+    let grace = CancellationToken::new();
+    let before_close = grace.child_token();
+    let breaker = RetryCircuitBreakerControl::default();
+    breaker.set_cancellation(before_close.clone());
     let retry_policy = config
         .retry
         .to_default_http_retry_policy(secrets, endpoint_telemetry.retry_cause);
@@ -982,7 +1004,7 @@ async fn run_endpoint_io_loop<B>(
         retry_policy,
         endpoint_request_mapper,
         endpoint_url.clone(),
-        &in_flight_shutdown,
+        breaker.clone(),
     );
 
     let retry = &config.retry;
@@ -1000,12 +1022,22 @@ async fn run_endpoint_io_loop<B>(
     let mut in_flight = JoinSet::new();
     in_flight_telemetry.record_in_flight_requests(&queue_domain, 0);
     let mut transaction_input_telemetry_by_endpoint = FastHashMap::<MetaString, TransactionInputTelemetry>::default();
-    let mut done = false;
+    let mut phase = Phase::Running;
+    let grace_timer = sleep(Duration::MAX);
+    tokio::pin!(grace_timer);
 
     loop {
+        let may_dispatch = match phase {
+            Phase::Running => !pending_txns.is_empty(),
+            Phase::Draining => pending_txns.has_high_priority(),
+            Phase::Settling => false,
+        };
+        // Once nothing is left to send or settle, the drain ends without waiting for the rest of the grace.
+        let grace_pending = phase == Phase::Draining && (pending_txns.has_high_priority() || !in_flight.is_empty());
+
         select! {
             // Try and drain the next transaction from our channel, and push it into the pending transactions queue.
-            maybe_txn = txns_rx.recv(), if !done => match maybe_txn {
+            maybe_txn = txns_rx.recv(), if phase == Phase::Running => match maybe_txn {
                 Some(txn) => {
                     // Endpoint targeting was checked before dispatch to this task. Filter by protocol before queuing.
                     let Some(txn) = prepare_metrics_transaction(txn, &configured_endpoint, &endpoint_v3_settings,
@@ -1027,21 +1059,35 @@ async fn run_endpoint_io_loop<B>(
                     }
                 },
                 None => {
-                    // Our transactions channel has been closed, so mark ourselves as done which will stop any further
-                    // transactions from being sent. In-flight transactions are either allowed to complete, or aborted
-                    // by the retry circuit breaker and then requeued as their tasks are joined below.
-                    done = true;
-                    debug!(endpoint_url, "Requests channel for endpoint I/O task complete. Settling any in-flight requests...");
-                    in_flight_shutdown.cancel();
+                    breaker.set_cancellation(grace.clone());
+                    if config.stop_timeout.is_zero() {
+                        debug!(endpoint_url, "Requests channel for endpoint I/O task complete. Cancelling any in-flight requests...");
+                        grace.cancel();
+                        phase = Phase::Settling;
+                    } else {
+                        debug!(endpoint_url, stop_timeout = ?config.stop_timeout, "Requests channel for endpoint I/O task complete. Sending queued transactions...");
+                        if !config.stop_wait_for_inflight {
+                            before_close.cancel();
+                        }
+                        breaker.set_fail_fast(true);
+                        if let Some(deadline) = tokio::time::Instant::now().checked_add(config.stop_timeout) {
+                            grace_timer.as_mut().reset(deadline);
+                        }
+                        phase = Phase::Draining;
+                    }
                 }
             },
 
-            // While we're not done and there are pending transactions, wait for the service to become ready and then
-            // next the next available pending transaction.
-            svc = service.ready(), if !done && !pending_txns.is_empty() => match svc {
+            // While there are pending transactions to send, wait for the service to become ready and then send the next
+            // one. After input closes, only transactions that were never sent are eligible.
+            svc = service.ready(), if may_dispatch => match svc {
                 Ok(svc) => {
                     // Dequeuing can read from disk, and requests can finish while it does, so dequeue first.
-                    let pending_txn = pending_txns.pop().await;
+                    let pending_txn = if phase == Phase::Draining {
+                        pending_txns.pop_high_priority().map(PendingTransaction::HighPriority)
+                    } else {
+                        pending_txns.pop().await
+                    };
 
                     // A finished request releases its concurrency permit before its task is joined, so collect
                     // finished tasks before dispatching, or the in-flight count would include them.
@@ -1100,6 +1146,12 @@ async fn run_endpoint_io_loop<B>(
                 ).await;
             },
 
+            () = &mut grace_timer, if grace_pending => {
+                warn!(endpoint_url, in_flight = in_flight.len(), "Forwarder stop timeout elapsed. Cancelling requests in flight.");
+                grace.cancel();
+                phase = Phase::Settling;
+            },
+
             else => break,
         }
     }
@@ -1142,7 +1194,7 @@ async fn run_endpoint_io_loop<B>(
 /// endpoint I/O loop, so this layer is the only place that reliably sees the rejection.
 fn build_endpoint_service<B>(
     io: &ForwarderIo<B>, config: &ForwarderConfiguration, retry_policy: SecretsHttpRetryPolicy<Incoming>,
-    endpoint_request_mapper: EndpointRequestMapper<B>, endpoint_url: String, in_flight_shutdown: &CancellationToken,
+    endpoint_request_mapper: EndpointRequestMapper<B>, endpoint_url: String, breaker: RetryCircuitBreakerControl,
 ) -> impl Service<
     Request<TransactionBody<B>>,
     Response = Response<Incoming>,
@@ -1154,10 +1206,7 @@ where
     B::Data: Send,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    let mut retry_circuit_breaker = RetryCircuitBreakerLayer::new(retry_policy);
-    if !config.stop_wait_for_inflight {
-        retry_circuit_breaker = retry_circuit_breaker.with_cancellation(in_flight_shutdown.clone());
-    }
+    let retry_circuit_breaker = RetryCircuitBreakerLayer::new(retry_policy).with_control(breaker);
 
     ServiceBuilder::new()
         // Signal backend support for arbitrary tag values when configured.
@@ -1377,6 +1426,24 @@ impl<T: Retryable> PendingTransactions<T> {
         self.high_priority.is_empty() && self.low_priority.is_empty()
     }
 
+    /// Returns `true` if transactions are waiting for their first send attempt.
+    fn has_high_priority(&self) -> bool {
+        !self.high_priority.is_empty()
+    }
+
+    /// Pops the next transaction from the high-priority queue, without reading the retry queue.
+    fn pop_high_priority(&mut self) -> Option<T> {
+        let transaction = self.high_priority.pop_front()?;
+        self.telemetry.high_prio_queue_removals().increment(1);
+        self.record_high_prio_queue_size();
+
+        debug!(
+            high_prio_queue_len = self.high_priority.len(),
+            "Dequeued pending transaction from high-priority queue."
+        );
+        Some(transaction)
+    }
+
     /// Pushes a high-priority transaction into the queue.
     ///
     /// If the high-priority queue is full, the transaction will be pushed into the low-priority queue.
@@ -1430,14 +1497,7 @@ impl<T: Retryable> PendingTransactions<T> {
         // We bias towards handling enqueued transactions first, since those are our "high priority" transactions, and we
         // want to keep them flowing as fast as possible.
         loop {
-            if let Some(transaction) = self.high_priority.pop_front() {
-                self.telemetry.high_prio_queue_removals().increment(1);
-                self.record_high_prio_queue_size();
-
-                debug!(
-                    high_prio_queue_len = self.high_priority.len(),
-                    "Dequeued pending transaction from high-priority queue."
-                );
+            if let Some(transaction) = self.pop_high_priority() {
                 return Some(PendingTransaction::HighPriority(transaction));
             }
 
@@ -1571,7 +1631,7 @@ mod tests {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
-        sync::mpsc,
+        sync::{mpsc, oneshot},
         time::{timeout, Duration},
     };
     use tokio_rustls::TlsAcceptor;
@@ -2746,6 +2806,14 @@ mod tests {
     async fn start_recording_http_server_with_delay(
         statuses: Vec<StatusCode>, delay: Duration,
     ) -> (String, Arc<AtomicUsize>, mpsc::Receiver<String>) {
+        start_recording_http_server_with_gate(statuses, delay, None).await
+    }
+
+    /// Starts the same server as [`start_recording_http_server_with_delay`], which also holds its first response until
+    /// `first_response_gate` opens. If the gate closes instead, the first request is never answered.
+    async fn start_recording_http_server_with_gate(
+        statuses: Vec<StatusCode>, delay: Duration, mut first_response_gate: Option<oneshot::Receiver<()>>,
+    ) -> (String, Arc<AtomicUsize>, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let counter = Arc::new(AtomicUsize::new(0));
@@ -2762,6 +2830,7 @@ mod tests {
                 let statuses = Arc::clone(&statuses);
                 let counter = Arc::clone(&counter_for_task);
                 let request_tx = request_tx.clone();
+                let response_gate = first_response_gate.take();
 
                 tokio::spawn(async move {
                     let mut request = Vec::new();
@@ -2799,6 +2868,11 @@ mod tests {
 
                     // A test that does not read the requests drops the receiver, so never block here.
                     let _ = request_tx.try_send(request_str);
+                    if let Some(gate) = response_gate {
+                        if gate.await.is_err() {
+                            return;
+                        }
+                    }
                     if !delay.is_zero() {
                         tokio::time::sleep(delay).await;
                     }
@@ -3082,7 +3156,7 @@ mod tests {
         // within the component's thirty. The drain must wait for the answer, and nothing must be halted.
         const RESPONSE_DELAY: Duration = Duration::from_secs(6);
 
-        let (server_url, _counter, mut requests) =
+        let (server_url, counter, mut requests) =
             start_recording_http_server_with_delay(vec![StatusCode::OK], RESPONSE_DELAY).await;
         let live = LiveForwarderConfiguration {
             secrets_in_use: Live::new_fixed(false),
@@ -3091,6 +3165,7 @@ mod tests {
         let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
             config.request_timeout_secs = 30;
             config.stop_wait_for_inflight = true;
+            config.stop_timeout = Duration::from_secs(10);
         })
         .await;
 
@@ -3117,6 +3192,11 @@ mod tests {
             result.is_ok(),
             "the drain should have waited for the in-flight request: {result:?}"
         );
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            1,
+            "the endpoint should have answered the request"
+        );
     }
 
     #[tokio::test]
@@ -3125,7 +3205,7 @@ mod tests {
         // request is aborted and its transaction requeued, so the flush that follows persists it to disk.
         let outcome = timeout(
             Duration::from_secs(10),
-            shut_down_with_request_in_flight(false, Duration::from_secs(60)),
+            shut_down_with_request_in_flight(false, Duration::from_secs(60), Duration::from_secs(60)),
         )
         .await
         .expect("shutdown should not wait for the in-flight request");
@@ -3155,7 +3235,7 @@ mod tests {
     async fn forwarder_shutdown_waits_for_in_flight_requests_when_waiting() {
         // With `stop_wait_for_inflight` enabled, shutdown must wait for the endpoint to answer the in-flight request.
         // The request then completes successfully, so there is nothing left to persist.
-        let outcome = shut_down_with_request_in_flight(true, Duration::from_secs(2)).await;
+        let outcome = shut_down_with_request_in_flight(true, Duration::from_secs(2), Duration::from_secs(10)).await;
 
         assert!(
             outcome.result.is_ok(),
@@ -3169,16 +3249,35 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn forwarder_shutdown_cancels_in_flight_requests_at_the_stop_timeout_when_waiting() {
+        // With `stop_wait_for_inflight` enabled, the in-flight request shares the delivery grace. The grace elapses
+        // before the endpoint answers, so the request is cancelled and its transaction persisted.
+        let outcome = shut_down_with_request_in_flight(true, Duration::from_secs(60), Duration::from_secs(1)).await;
+
+        assert!(
+            outcome.result.is_ok(),
+            "the forwarder's tasks should have drained on their own: {:?}",
+            outcome.result
+        );
+        assert_eq!(outcome.answered, 0, "the endpoint should not have answered the request");
+        assert_eq!(
+            outcome.persisted.len(),
+            1,
+            "the cancelled transaction should have been persisted"
+        );
+    }
+
     struct InFlightShutdownOutcome {
         result: Result<(), runtime::SupervisorError>,
         answered: usize,
         persisted: Vec<Transaction<FrozenChunkedBytesBuffer>>,
     }
 
-    /// Shuts down a forwarder, with disk persistence enabled, while one request is in flight to an endpoint that
-    /// answers `response_delay` after receiving it.
+    /// Shuts down a forwarder, with disk persistence enabled and a delivery grace of `stop_timeout`, while one request
+    /// is in flight to an endpoint that answers `response_delay` after receiving it.
     async fn shut_down_with_request_in_flight(
-        stop_wait_for_inflight: bool, response_delay: Duration,
+        stop_wait_for_inflight: bool, response_delay: Duration, stop_timeout: Duration,
     ) -> InFlightShutdownOutcome {
         let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
         let storage_path = temp_dir.path().to_path_buf();
@@ -3189,8 +3288,10 @@ mod tests {
             ..Default::default()
         };
         let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
-            config.request_timeout_secs = 30;
+            // Longer than the worker timeout, so that only the grace or a cancellation at close can end the request.
+            config.request_timeout_secs = 120;
             config.stop_wait_for_inflight = stop_wait_for_inflight;
+            config.stop_timeout = stop_timeout;
             config.retry.storage_path = storage_path.clone();
             config.retry.storage_max_size_bytes = 10 * 1024 * 1024;
             config.retry.storage_max_disk_ratio = 1.0;
@@ -3244,6 +3345,566 @@ mod tests {
             persisted.push(txn);
         }
         persisted
+    }
+
+    /// ADP's default topology shutdown timeout: `aggregator_stop_timeout + forwarder_stop_timeout`.
+    const DEFAULT_TOPOLOGY_STOP_TIMEOUT: Duration = Duration::from_secs(4);
+
+    struct DefaultTimeoutOutcome {
+        result: Result<(), runtime::SupervisorError>,
+        /// Time from the shutdown signal until the forwarder's worker stopped.
+        elapsed: Duration,
+        answered: usize,
+        persisted: usize,
+    }
+
+    /// Runs a forwarder with the Agent's default settings and disk persistence, as a worker that the default topology
+    /// timeout bounds.
+    ///
+    /// The forwarder first sends `first`. When `then` is not empty, it waits until the endpoint has answered `first`,
+    /// and then sends `then`. It shuts down once the endpoint has received `in_flight_at_shutdown` requests.
+    async fn shut_down_within_the_default_timeout(
+        statuses: Vec<StatusCode>, response_delay: Duration, stop_wait_for_inflight: bool, first: &[&'static str],
+        then: &[&'static str], in_flight_at_shutdown: usize,
+    ) -> DefaultTimeoutOutcome {
+        let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
+        let storage_path = temp_dir.path().to_path_buf();
+        let (server_url, answered, mut requests) =
+            start_recording_http_server_with_delay(statuses, response_delay).await;
+        let live = LiveForwarderConfiguration {
+            secrets_in_use: Live::new_fixed(false),
+            ..Default::default()
+        };
+        let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
+            let defaults = forwarder_configuration();
+            config.request_timeout_secs = defaults.request_timeout_secs;
+            config.endpoint_concurrency = defaults.endpoint_concurrency;
+            config.endpoint_buffer_size = defaults.endpoint_buffer_size;
+            config.retry = RetryConfiguration {
+                storage_path: storage_path.clone(),
+                storage_max_size_bytes: PERSIST_MAX_BYTES,
+                storage_max_disk_ratio: 1.0,
+                ..defaults.retry
+            };
+            config.stop_wait_for_inflight = stop_wait_for_inflight;
+            config.stop_timeout = defaults.stop_timeout;
+        })
+        .await;
+        let [endpoint] = forwarder.endpoints.as_slice() else {
+            panic!("the forwarder should have a single endpoint");
+        };
+        let queue_id = generate_retry_queue_id(forwarder.io.context.clone(), endpoint.endpoint());
+
+        let (txn_tx, mut txn_rx) = mpsc::channel::<Transaction<FrozenChunkedBytesBuffer>>(16);
+        let supervisor =
+            TestSupervisor::start_with_worker_timeout("test_forwarder", DEFAULT_TOPOLOGY_STOP_TIMEOUT).await;
+        supervisor.spawn_worker("forwarder", move |shutdown| async move {
+            let handle = forwarder.spawn();
+            tokio::pin!(shutdown);
+            loop {
+                select! {
+                    Some(txn) = txn_rx.recv() => handle.send_transaction(txn).await.expect("send should succeed"),
+                    _ = &mut shutdown => break,
+                }
+            }
+            handle.shutdown();
+        });
+
+        let mut received = 0;
+        for uri in first {
+            txn_tx
+                .send(build_test_transaction_for(uri))
+                .await
+                .expect("worker should run");
+        }
+        if !then.is_empty() {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while answered.load(Ordering::SeqCst) < first.len() {
+                assert!(std::time::Instant::now() < deadline, "the endpoint should answer");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // Let the answer reach the endpoint loop, which opens the circuit breaker.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            for uri in then {
+                txn_tx
+                    .send(build_test_transaction_for(uri))
+                    .await
+                    .expect("worker should run");
+            }
+            // Let the transactions reach the endpoint loop before shutdown starts.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        while received < in_flight_at_shutdown {
+            timeout(Duration::from_secs(5), requests.recv())
+                .await
+                .expect("request should reach the endpoint")
+                .expect("server should be running");
+            received += 1;
+        }
+
+        let started = std::time::Instant::now();
+        let result = supervisor.shutdown().await;
+        let elapsed = started.elapsed();
+        DefaultTimeoutOutcome {
+            result,
+            elapsed,
+            answered: answered.load(Ordering::SeqCst),
+            persisted: read_persisted_transactions::<Transaction<FrozenChunkedBytesBuffer>>(
+                &storage_path,
+                &queue_id,
+                PERSIST_MAX_BYTES,
+            )
+            .await
+            .len(),
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_against_an_unresponsive_endpoint_persists_within_the_default_timeout() {
+        // Requests in flight share the grace, which elapses before the endpoint answers. The forwarder then cancels
+        // them and persists their transactions, before the topology timeout halts it.
+        let finals = [FINAL_SERIES_URI, FINAL_SKETCHES_URI, FINAL_EVENTS_URI];
+        let outcome =
+            shut_down_within_the_default_timeout(vec![StatusCode::OK], Duration::from_secs(60), true, &finals, &[], 3)
+                .await;
+
+        assert!(
+            outcome.result.is_ok(),
+            "the forwarder should not be halted: {:?}",
+            outcome.result
+        );
+        let grace = forwarder_configuration().stop_timeout;
+        assert!(outcome.elapsed >= grace, "{:?}", outcome.elapsed);
+        assert!(outcome.elapsed < DEFAULT_TOPOLOGY_STOP_TIMEOUT, "{:?}", outcome.elapsed);
+        assert_eq!(outcome.answered, 0);
+        assert_eq!(outcome.persisted, 3);
+    }
+
+    #[tokio::test]
+    async fn shutdown_against_a_failing_endpoint_persists_without_waiting_for_backoff() {
+        // The first request fails and opens the circuit breaker with the Agent's default backoff, which is longer than
+        // the topology timeout. The final flush is queued behind it.
+        for stop_wait_for_inflight in [false, true] {
+            let outcome = shut_down_within_the_default_timeout(
+                vec![StatusCode::SERVICE_UNAVAILABLE],
+                Duration::ZERO,
+                stop_wait_for_inflight,
+                &[SERIES_URI],
+                &[FINAL_SERIES_URI, FINAL_SKETCHES_URI, FINAL_EVENTS_URI],
+                1,
+            )
+            .await;
+
+            let context = format!("stop_wait_for_inflight = {stop_wait_for_inflight}");
+            assert!(outcome.result.is_ok(), "{context}: {:?}", outcome.result);
+            assert!(
+                outcome.elapsed < Duration::from_secs(1),
+                "{context}: {:?}",
+                outcome.elapsed
+            );
+            assert_eq!(outcome.answered, 1, "{context}");
+            assert_eq!(outcome.persisted, 4, "{context}");
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_against_a_healthy_endpoint_delivers_requests_in_flight() {
+        // Three requests are in flight at shutdown. When waiting, they are answered within the grace. When not
+        // waiting, they are cancelled at once and persisted.
+        let finals = [FINAL_SERIES_URI, FINAL_SKETCHES_URI, FINAL_EVENTS_URI];
+        for stop_wait_for_inflight in [false, true] {
+            let outcome = shut_down_within_the_default_timeout(
+                vec![StatusCode::OK],
+                Duration::from_millis(300),
+                stop_wait_for_inflight,
+                &finals,
+                &[],
+                3,
+            )
+            .await;
+
+            let context = format!("stop_wait_for_inflight = {stop_wait_for_inflight}");
+            assert!(outcome.result.is_ok(), "{context}: {:?}", outcome.result);
+            assert!(
+                outcome.elapsed < Duration::from_secs(1),
+                "{context}: {:?}",
+                outcome.elapsed
+            );
+            let delivered = if stop_wait_for_inflight { 3 } else { 0 };
+            assert_eq!(outcome.answered, delivered, "{context}");
+            assert_eq!(outcome.persisted, 3 - delivered, "{context}");
+        }
+    }
+
+    const PERSIST_MAX_BYTES: u64 = 10 * 1024 * 1024;
+    const SERIES_URI: &str = "http://placeholder/api/v2/series";
+    const FINAL_SERIES_URI: &str = "http://placeholder/final-flush/series";
+    const FINAL_SKETCHES_URI: &str = "http://placeholder/final-flush/sketches";
+    const FINAL_EVENTS_URI: &str = "http://placeholder/final-flush/events";
+
+    /// Runs one endpoint I/O loop directly, so that a test controls when its input closes.
+    struct EndpointLoopHarness {
+        tx: Option<mpsc::Sender<Transaction<FrozenChunkedBytesBuffer>>>,
+        run: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
+        answered: Arc<AtomicUsize>,
+        requests: mpsc::Receiver<String>,
+        storage: Option<(tempfile::TempDir, String)>,
+        closed_at: Option<std::time::Instant>,
+    }
+
+    struct EndpointLoopOutcome {
+        /// Time from when the input closed until the loop stopped.
+        elapsed: Duration,
+        /// Requests that the endpoint answered.
+        answered: usize,
+        /// Paths of the requests that reached the endpoint and that the test has not read yet.
+        later_requests: Vec<String>,
+        /// Number of transactions persisted to disk.
+        persisted: usize,
+    }
+
+    impl EndpointLoopHarness {
+        /// Starts an endpoint loop with a single send slot, against a server that answers with `statuses` after
+        /// `delay`. The first answer also waits for `first_response_gate`. With `persist`, the retry queue persists to a
+        /// temporary directory.
+        async fn start(
+            statuses: Vec<StatusCode>, delay: Duration, first_response_gate: Option<oneshot::Receiver<()>>,
+            persist: bool, configure: impl FnOnce(&mut ForwarderConfiguration),
+        ) -> Self {
+            let (server_url, answered, requests) =
+                start_recording_http_server_with_gate(statuses, delay, first_response_gate).await;
+            let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
+            let storage_path = temp_dir.path().to_path_buf();
+            let live = LiveForwarderConfiguration {
+                secrets_in_use: Live::new_fixed(false),
+                ..Default::default()
+            };
+            let (_, mut forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
+                config.request_timeout_secs = 120;
+                if persist {
+                    config.retry.storage_path = storage_path;
+                    config.retry.storage_max_size_bytes = PERSIST_MAX_BYTES;
+                    config.retry.storage_max_disk_ratio = 1.0;
+                }
+                configure(config);
+            })
+            .await;
+            assert_eq!(forwarder.config.effective_endpoint_concurrency(), 1);
+
+            let (route, endpoint, _) = forwarder.endpoints.pop().expect("endpoint should exist").into_parts();
+            let queue_id = generate_retry_queue_id(forwarder.io.context.clone(), &endpoint);
+            let shared_telemetry = SharedTransactionQueueTelemetry::from_builder(&forwarder.metrics_builder);
+            let telemetry = EndpointTelemetry::from_builder(
+                &forwarder.metrics_builder,
+                endpoint.endpoint().as_str(),
+                &endpoint.endpoint().origin().ascii_serialization(),
+                &shared_telemetry,
+            );
+            let (tx, rx) = mpsc::channel(ENDPOINT_CHANNEL_CAPACITY);
+            let run = run_endpoint_io_loop(
+                rx,
+                forwarder.io,
+                SecretsGate::new_fixed(false),
+                forwarder.config,
+                telemetry,
+                route,
+                endpoint,
+            );
+
+            Self {
+                tx: Some(tx),
+                run: Box::pin(run),
+                answered,
+                requests,
+                storage: persist.then_some((temp_dir, queue_id)),
+                closed_at: None,
+            }
+        }
+
+        async fn send(&self, uri: &'static str) {
+            self.tx
+                .as_ref()
+                .expect("input should be open")
+                .send(build_test_transaction_for(uri))
+                .await
+                .expect("transaction should enqueue");
+        }
+
+        /// Drives the loop until the endpoint receives the next request.
+        async fn next_request(&mut self) {
+            let Self { run, requests, .. } = self;
+            let next = async {
+                select! {
+                    _ = run => panic!("endpoint loop should run while input is open"),
+                    request = requests.recv() => request.expect("server should be running"),
+                }
+            };
+            timeout(Duration::from_secs(5), next)
+                .await
+                .expect("request should reach the endpoint");
+        }
+
+        /// Drives the loop until the endpoint has answered `count` requests, and then for `settle` more.
+        async fn drive_until_answered(&mut self, count: usize, settle: Duration) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while self.answered.load(Ordering::SeqCst) < count {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "endpoint should answer {count} requests"
+                );
+                self.drive_for(Duration::from_millis(10)).await;
+            }
+            self.drive_for(settle).await;
+        }
+
+        /// Drives the loop for `duration`.
+        async fn drive_for(&mut self, duration: Duration) {
+            select! {
+                _ = &mut self.run => panic!("endpoint loop should run while input is open"),
+                _ = tokio::time::sleep(duration) => {}
+            }
+        }
+
+        /// Closes the input and polls the loop once without yielding, so that the loop takes in its queued input and
+        /// the close before a request in flight can finish. This relies on the current-thread test runtime.
+        async fn close_without_yielding(&mut self) {
+            self.close();
+            assert!(
+                futures::poll!(tokio::task::unconstrained(&mut self.run)).is_pending(),
+                "a request should still be in flight"
+            );
+        }
+
+        fn close(&mut self) {
+            if self.tx.take().is_some() {
+                self.closed_at = Some(std::time::Instant::now());
+            }
+        }
+
+        /// Closes the input if it is still open, and waits for the loop to stop.
+        async fn finish(mut self) -> EndpointLoopOutcome {
+            self.close();
+            timeout(Duration::from_secs(10), &mut self.run)
+                .await
+                .expect("endpoint loop should stop");
+            let elapsed = self.closed_at.expect("input should be closed").elapsed();
+
+            let mut later_requests = Vec::new();
+            while let Ok(request) = self.requests.try_recv() {
+                let path = request
+                    .split_whitespace()
+                    .nth(1)
+                    .expect("request line should have a path");
+                later_requests.push(path.to_string());
+            }
+            let persisted = match &self.storage {
+                Some((dir, queue_id)) => read_persisted_transactions::<Transaction<FrozenChunkedBytesBuffer>>(
+                    dir.path(),
+                    queue_id,
+                    PERSIST_MAX_BYTES,
+                )
+                .await
+                .len(),
+                None => 0,
+            };
+            EndpointLoopOutcome {
+                elapsed,
+                answered: self.answered.load(Ordering::SeqCst),
+                later_requests,
+                persisted,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_sends_fresh_transactions_queued_behind_a_busy_slot() {
+        for stop_wait_for_inflight in [false, true] {
+            let (release_first, first_response_gate) = oneshot::channel();
+            let mut harness = EndpointLoopHarness::start(
+                vec![StatusCode::OK],
+                Duration::ZERO,
+                Some(first_response_gate),
+                false,
+                |config| {
+                    config.stop_wait_for_inflight = stop_wait_for_inflight;
+                    config.stop_timeout = Duration::from_secs(10);
+                },
+            )
+            .await;
+            harness.send(SERIES_URI).await;
+            harness.next_request().await;
+
+            // The only send slot is busy, so the final flush waits in the queue until input closes.
+            harness.send(FINAL_SERIES_URI).await;
+            harness.send(FINAL_SKETCHES_URI).await;
+            harness.close_without_yielding().await;
+            if stop_wait_for_inflight {
+                release_first.send(()).expect("first response should be held");
+            }
+
+            let outcome = harness.finish().await;
+            assert_eq!(
+                outcome.later_requests,
+                ["/final-flush/series", "/final-flush/sketches"],
+                "stop_wait_for_inflight = {stop_wait_for_inflight}"
+            );
+            // When not waiting, the request in flight at close is cancelled and never answered.
+            assert_eq!(outcome.answered, 2 + usize::from(stop_wait_for_inflight));
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_does_not_wait_for_backoff() {
+        for stop_wait_for_inflight in [false, true] {
+            let mut harness = EndpointLoopHarness::start(
+                vec![StatusCode::SERVICE_UNAVAILABLE],
+                Duration::ZERO,
+                None,
+                true,
+                |config| {
+                    config.retry.backoff_base = 30.0;
+                    config.retry.backoff_max = 60.0;
+                    config.stop_wait_for_inflight = stop_wait_for_inflight;
+                    config.stop_timeout = Duration::from_secs(10);
+                },
+            )
+            .await;
+            harness.send(SERIES_URI).await;
+            harness.next_request().await;
+            // Let the failure come back and open the circuit breaker, then queue the final flush behind its backoff.
+            harness.drive_until_answered(1, Duration::from_millis(200)).await;
+            for uri in [FINAL_SERIES_URI, FINAL_SKETCHES_URI, FINAL_EVENTS_URI] {
+                harness.send(uri).await;
+            }
+            harness.drive_for(Duration::from_millis(50)).await;
+
+            let outcome = harness.finish().await;
+            let context = format!("stop_wait_for_inflight = {stop_wait_for_inflight}");
+            assert!(
+                outcome.elapsed < Duration::from_secs(1),
+                "{context}: {:?}",
+                outcome.elapsed
+            );
+            assert_eq!(outcome.answered, 1, "{context}");
+            assert!(
+                outcome.later_requests.is_empty(),
+                "{context}: {:?}",
+                outcome.later_requests
+            );
+            assert_eq!(outcome.persisted, 4, "{context}");
+        }
+    }
+
+    #[tokio::test]
+    async fn drain_send_that_opens_the_breaker_requeues_the_rest() {
+        // The first request is never answered, and is cancelled at close. The first fresh transaction then fails and
+        // opens the circuit breaker, so the others are requeued without being sent.
+        let (_hold_first, first_response_gate) = oneshot::channel::<()>();
+        let mut harness = EndpointLoopHarness::start(
+            vec![StatusCode::SERVICE_UNAVAILABLE],
+            Duration::ZERO,
+            Some(first_response_gate),
+            true,
+            |config| {
+                config.retry.backoff_base = 30.0;
+                config.retry.backoff_max = 60.0;
+                config.stop_timeout = Duration::from_secs(10);
+            },
+        )
+        .await;
+        harness.send(SERIES_URI).await;
+        harness.next_request().await;
+        for uri in [FINAL_SERIES_URI, FINAL_SKETCHES_URI, FINAL_EVENTS_URI] {
+            harness.send(uri).await;
+        }
+        harness.close_without_yielding().await;
+
+        let outcome = harness.finish().await;
+        assert!(outcome.elapsed < Duration::from_secs(1), "{:?}", outcome.elapsed);
+        assert_eq!(outcome.answered, 1);
+        assert_eq!(outcome.later_requests, ["/final-flush/series"]);
+        assert_eq!(outcome.persisted, 4);
+    }
+
+    #[tokio::test]
+    async fn grace_expiry_cancels_and_persists_drain_requests() {
+        const STOP_TIMEOUT: Duration = Duration::from_secs(1);
+
+        let mut harness =
+            EndpointLoopHarness::start(vec![StatusCode::OK], Duration::from_secs(60), None, true, |config| {
+                config.stop_timeout = STOP_TIMEOUT;
+            })
+            .await;
+        harness.send(SERIES_URI).await;
+        harness.next_request().await;
+        harness.send(FINAL_SERIES_URI).await;
+        harness.close_without_yielding().await;
+
+        let outcome = harness.finish().await;
+        assert!(outcome.elapsed >= STOP_TIMEOUT, "{:?}", outcome.elapsed);
+        assert!(outcome.elapsed < Duration::from_secs(5), "{:?}", outcome.elapsed);
+        assert_eq!(outcome.answered, 0);
+        assert_eq!(outcome.later_requests, ["/final-flush/series"]);
+        assert_eq!(outcome.persisted, 2);
+    }
+
+    #[tokio::test]
+    async fn zero_grace_cancels_in_flight_requests_even_when_waiting() {
+        let mut harness =
+            EndpointLoopHarness::start(vec![StatusCode::OK], Duration::from_secs(60), None, true, |config| {
+                config.stop_wait_for_inflight = true;
+                config.stop_timeout = Duration::ZERO;
+            })
+            .await;
+        harness.send(SERIES_URI).await;
+        harness.next_request().await;
+        harness.send(FINAL_SERIES_URI).await;
+        harness.close_without_yielding().await;
+
+        let outcome = harness.finish().await;
+        assert!(outcome.elapsed < Duration::from_secs(1), "{:?}", outcome.elapsed);
+        assert_eq!(outcome.answered, 0);
+        assert!(outcome.later_requests.is_empty(), "{:?}", outcome.later_requests);
+        assert_eq!(outcome.persisted, 2);
+    }
+
+    #[tokio::test]
+    async fn shutdown_does_not_wait_for_an_unused_grace() {
+        let configure = |config: &mut ForwarderConfiguration| {
+            config.stop_wait_for_inflight = true;
+            config.stop_timeout = Duration::from_secs(60);
+        };
+
+        // Nothing to send.
+        let harness = EndpointLoopHarness::start(vec![StatusCode::OK], Duration::ZERO, None, false, configure).await;
+        let outcome = harness.finish().await;
+        assert!(outcome.elapsed < Duration::from_secs(1), "{:?}", outcome.elapsed);
+
+        // Only transactions queued at close.
+        let harness = EndpointLoopHarness::start(vec![StatusCode::OK], Duration::ZERO, None, false, configure).await;
+        harness.send(FINAL_SERIES_URI).await;
+        harness.send(FINAL_SKETCHES_URI).await;
+        let outcome = harness.finish().await;
+        assert!(outcome.elapsed < Duration::from_secs(1), "{:?}", outcome.elapsed);
+        assert_eq!(outcome.answered, 2);
+
+        // A request in flight at close, which finishes during the grace.
+        let (release_first, first_response_gate) = oneshot::channel();
+        let mut harness = EndpointLoopHarness::start(
+            vec![StatusCode::OK],
+            Duration::ZERO,
+            Some(first_response_gate),
+            false,
+            configure,
+        )
+        .await;
+        harness.send(SERIES_URI).await;
+        harness.next_request().await;
+        harness.close_without_yielding().await;
+        release_first.send(()).expect("first response should be held");
+        let outcome = harness.finish().await;
+        assert!(outcome.elapsed < Duration::from_secs(1), "{:?}", outcome.elapsed);
+        assert_eq!(outcome.answered, 1);
     }
 
     #[tokio::test(flavor = "current_thread")]
