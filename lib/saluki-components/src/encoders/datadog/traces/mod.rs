@@ -556,12 +556,20 @@ async fn run_request_builder(
     flush_timeout: std::time::Duration,
 ) -> Result<(), GenericError> {
     let mut pending_flush = false;
+    let mut input_closed = false;
     let pending_flush_timeout = sleep(flush_timeout);
     pin!(pending_flush_timeout);
 
     loop {
         select! {
-            Some(traces) = events_rx.recv() => {
+            maybe_traces = events_rx.recv(), if !input_closed => {
+                let Some(traces) = maybe_traces else {
+                    // Input has ended, so flush now rather than at the flush timeout.
+                    input_closed = true;
+                    pending_flush_timeout.as_mut().reset(tokio::time::Instant::now());
+                    continue;
+                };
+
                 trace_request_builder.encoder_mut().refresh_remote_sampling();
                 for trace in traces {
                     // Encode the trace. If we get it back, that means the current request is full, and we need to
@@ -1391,6 +1399,28 @@ mod tests {
             TraceSamplingSubscription::default(),
             ets_enabled,
         )
+    }
+
+    #[tokio::test]
+    async fn input_close_flushes_without_waiting_for_the_flush_timeout() {
+        let config = DatadogTraceConfiguration {
+            flush_timeout: Duration::from_secs(60),
+            ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let (control, mut output) = saluki_core::components::test_util::TestComponentDriver::encoder(config)
+            .await
+            .expect("trace encoder should build");
+        control
+            .send_events([Event::Trace(make_trace(TraceIngestInfo::Datadog))])
+            .await;
+
+        let (result, payloads) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(control.shutdown(), output.collect())
+        })
+        .await
+        .expect("encoder should flush as soon as its input ends");
+        result.expect("encoder should stop cleanly");
+        assert_eq!(payloads.len(), 1);
     }
 
     fn make_trace(ingest_info: TraceIngestInfo) -> Trace {

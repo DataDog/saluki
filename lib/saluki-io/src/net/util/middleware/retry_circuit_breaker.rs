@@ -2,7 +2,10 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     task::{ready, Context, Poll},
 };
 
@@ -178,28 +181,69 @@ where
     }
 }
 
+/// Shared controls of a [`RetryCircuitBreaker`] that its owner can change while requests are in flight.
+///
+/// Clones share the same controls.
+#[derive(Clone, Debug, Default)]
+pub struct Control {
+    inner: Arc<ControlInner>,
+}
+
+#[derive(Debug, Default)]
+struct ControlInner {
+    cancellation: Mutex<Option<CancellationToken>>,
+    fail_fast: AtomicBool,
+}
+
+impl Control {
+    /// Sets the cancellation token that later requests capture.
+    ///
+    /// When the token captured by a request is cancelled, the request is abandoned if it is still waiting on the inner
+    /// service, and its response future resolves to [`Error::Cancelled`] with the copy of the request made by the retry
+    /// policy. The circuit breaker state is not affected. A request that the retry policy could not clone has no copy
+    /// to hand back, so it is not abandoned and runs to completion. Requests in flight keep the token they captured.
+    pub fn set_cancellation(&self, token: CancellationToken) {
+        *self.inner.cancellation.lock().unwrap() = Some(token);
+    }
+
+    /// Sets whether the circuit breaker fails fast while it is open.
+    ///
+    /// When set, a pending backoff does not hold back readiness: the circuit breaker is ready once the inner service is
+    /// ready, and each call made during the backoff resolves to [`Error::Open`] without reaching the inner service. The
+    /// change applies from the next `poll_ready`; it does not wake a task that waits on the backoff.
+    pub fn set_fail_fast(&self, fail_fast: bool) {
+        self.inner.fail_fast.store(fail_fast, Ordering::Relaxed);
+    }
+
+    fn cancellation(&self) -> Option<CancellationToken> {
+        self.inner.cancellation.lock().unwrap().clone()
+    }
+
+    fn fail_fast(&self) -> bool {
+        self.inner.fail_fast.load(Ordering::Relaxed)
+    }
+}
+
 /// Wraps a service in a [circuit breaker][circuit_breaker] and signals when a request must be retried at a later time.
 ///
 /// [circuit_breaker]: https://en.wikipedia.org/wiki/Circuit_breaker_design_pattern
 pub struct RetryCircuitBreakerLayer<P> {
     policy: P,
-    cancellation: Option<CancellationToken>,
+    control: Control,
 }
 
 impl<P> RetryCircuitBreakerLayer<P> {
     /// Creates a new [`RetryCircuitBreakerLayer`] with the given policy.
-    pub const fn new(policy: P) -> Self {
+    pub fn new(policy: P) -> Self {
         Self {
             policy,
-            cancellation: None,
+            control: Control::default(),
         }
     }
 
-    /// Sets the cancellation token for in-flight requests.
-    ///
-    /// See [`RetryCircuitBreaker::with_cancellation`] for details.
-    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
-        self.cancellation = Some(token);
+    /// Sets the controls that every circuit breaker built by this layer shares.
+    pub fn with_control(mut self, control: Control) -> Self {
+        self.control = control;
         self
     }
 }
@@ -211,11 +255,7 @@ where
     type Service = RetryCircuitBreaker<S, P>;
 
     fn layer(&self, inner: S) -> Self::Service {
-        let service = RetryCircuitBreaker::new(inner, self.policy.clone());
-        match &self.cancellation {
-            Some(token) => service.with_cancellation(token.clone()),
-            None => service,
-        }
+        RetryCircuitBreaker::new(inner, self.policy.clone()).with_control(self.control.clone())
     }
 }
 
@@ -240,7 +280,7 @@ where
 pub struct RetryCircuitBreaker<S, P> {
     inner: S,
     state: Arc<Mutex<State<P>>>,
-    cancellation: Option<CancellationToken>,
+    control: Control,
 }
 
 impl<S, P> RetryCircuitBreaker<S, P> {
@@ -249,18 +289,13 @@ impl<S, P> RetryCircuitBreaker<S, P> {
         Self {
             inner,
             state: Arc::new(Mutex::new(State { policy, backoff: None })),
-            cancellation: None,
+            control: Control::default(),
         }
     }
 
-    /// Sets the cancellation token for in-flight requests.
-    ///
-    /// When `token` is cancelled, every request still waiting on the inner service is abandoned, and its response
-    /// future resolves to [`Error::Cancelled`] with the copy of the request made by the retry policy. The circuit
-    /// breaker state is not affected. A request that the retry policy could not clone has no copy to hand back, so it
-    /// is not abandoned and runs to completion.
-    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
-        self.cancellation = Some(token);
+    /// Sets the controls of this circuit breaker.
+    pub fn with_control(mut self, control: Control) -> Self {
+        self.control = control;
         self
     }
 }
@@ -280,12 +315,17 @@ where
             // Check if we're currently in a backoff state.
             let mut state = self.state.lock().unwrap();
             if let Some(backoff) = state.backoff.as_mut() {
-                ready!(backoff.as_mut().poll(cx));
+                match backoff.as_mut().poll(cx) {
+                    Poll::Ready(()) => {
+                        debug!("circuit breaker backoff complete");
 
-                debug!("circuit breaker backoff complete");
-
-                // The backoff future has completed, so we can reset the circuit breaker state.
-                state.backoff = None;
+                        // The backoff future has completed, so we can reset the circuit breaker state.
+                        state.backoff = None;
+                    }
+                    // `call` hands the request back as `Error::Open` while the backoff is pending.
+                    Poll::Pending if self.control.fail_fast() => {}
+                    Poll::Pending => return Poll::Pending,
+                }
             }
         }
 
@@ -308,9 +348,9 @@ where
             // The circuit breaker is closed, so we can proceed with the request.
             let cloned_req = state.policy.clone_request(&req);
             let inner = self.inner.call(req);
-            let cancelled = match (&self.cancellation, &cloned_req) {
-                (Some(token), Some(_)) => Some(token.clone().cancelled_owned()),
-                _ => None,
+            let cancelled = match &cloned_req {
+                Some(_) => self.control.cancellation().map(CancellationToken::cancelled_owned),
+                None => None,
             };
 
             ResponseFuture {
@@ -337,6 +377,12 @@ mod tests {
     use super::*;
 
     const BACKOFF_DUR: Duration = Duration::from_secs(1);
+
+    fn control_with(token: CancellationToken) -> Control {
+        let control = Control::default();
+        control.set_cancellation(token);
+        control
+    }
 
     #[derive(Clone, Debug, Eq, PartialEq)]
     enum BasicRequest {
@@ -601,8 +647,8 @@ mod tests {
         let req = BasicRequest::success("in-flight");
         let token = CancellationToken::new();
 
-        let mut circuit_breaker =
-            RetryCircuitBreaker::new(DelayedLoopbackService, CloneableTestRetryPolicy).with_cancellation(token.clone());
+        let mut circuit_breaker = RetryCircuitBreaker::new(DelayedLoopbackService, CloneableTestRetryPolicy)
+            .with_control(control_with(token.clone()));
         let svc = circuit_breaker.ready().await.expect("should never fail to be ready");
         let mut fut = tokio_test::task::spawn(svc.call(req.clone()));
         assert_pending!(fut.poll());
@@ -625,7 +671,7 @@ mod tests {
         // The response is available on the first poll, as is the cancellation. The response must win, so that a
         // request the remote end has answered isn't handed back to be sent again.
         let mut circuit_breaker =
-            RetryCircuitBreaker::new(LoopbackService, CloneableTestRetryPolicy).with_cancellation(token);
+            RetryCircuitBreaker::new(LoopbackService, CloneableTestRetryPolicy).with_control(control_with(token));
         let svc = circuit_breaker.ready().await.expect("should never fail to be ready");
         assert_eq!(svc.call(req.clone()).await, req.as_service_response());
     }
@@ -636,7 +682,7 @@ mod tests {
         let token = CancellationToken::new();
 
         let mut circuit_breaker = RetryCircuitBreaker::new(DelayedLoopbackService, NonCloneableTestRetryPolicy)
-            .with_cancellation(token.clone());
+            .with_control(control_with(token.clone()));
         let svc = circuit_breaker.ready().await.expect("should never fail to be ready");
         let mut fut = tokio_test::task::spawn(svc.call(req.clone()));
         assert_pending!(fut.poll());
@@ -655,8 +701,106 @@ mod tests {
         let token = CancellationToken::new();
 
         let mut svc = RetryCircuitBreakerLayer::new(CloneableTestRetryPolicy)
-            .with_cancellation(token.clone())
+            .with_control(control_with(token.clone()))
             .layer(DelayedLoopbackService);
+        let svc = svc.ready().await.expect("should never fail to be ready");
+        let fut = svc.call(req.clone());
+
+        token.cancel();
+        assert_eq!(fut.await, req.as_cancelled_response());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fail_fast_skips_pending_backoff() {
+        let req = BasicRequest::failure("bad");
+        let control = Control::default();
+        let mut circuit_breaker =
+            RetryCircuitBreaker::new(LoopbackService, CloneableTestRetryPolicy).with_control(control.clone());
+
+        let svc = circuit_breaker.ready().await.expect("should never fail to be ready");
+        assert_eq!(svc.call(req.clone()).await, req.as_retry_response());
+
+        // The backoff is pending, so the breaker is not ready until fail-fast is set.
+        assert_pending!(tokio_test::task::spawn(circuit_breaker.ready()).poll());
+
+        control.set_fail_fast(true);
+        let mut ready_fut = tokio_test::task::spawn(circuit_breaker.ready());
+        let svc = assert_ready_ok!(ready_fut.poll());
+        let good_req = BasicRequest::success("good");
+        assert_eq!(svc.call(good_req.clone()).await, good_req.as_open_response());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fail_fast_clears_elapsed_backoff() {
+        let req = BasicRequest::failure("bad");
+        let control = Control::default();
+        control.set_fail_fast(true);
+        let mut circuit_breaker =
+            RetryCircuitBreaker::new(LoopbackService, CloneableTestRetryPolicy).with_control(control);
+
+        let svc = circuit_breaker.ready().await.expect("should never fail to be ready");
+        assert_eq!(svc.call(req.clone()).await, req.as_retry_response());
+
+        tokio::time::advance(BACKOFF_DUR).await;
+        let good_req = BasicRequest::success("good");
+        let svc = circuit_breaker.ready().await.expect("should never fail to be ready");
+        assert_eq!(svc.call(good_req.clone()).await, good_req.as_service_response());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_parent_token_cancels_requests() {
+        let req = BasicRequest::success("in-flight");
+        let parent = CancellationToken::new();
+
+        let mut circuit_breaker = RetryCircuitBreaker::new(DelayedLoopbackService, CloneableTestRetryPolicy)
+            .with_control(control_with(parent.child_token()));
+        let svc = circuit_breaker.ready().await.expect("should never fail to be ready");
+        let mut fut = tokio_test::task::spawn(svc.call(req.clone()));
+        assert_pending!(fut.poll());
+
+        parent.cancel();
+        assert_eq!(fut.await, req.as_cancelled_response());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_change_applies_to_later_calls_only() {
+        let old_req = BasicRequest::success("before-change");
+        let new_req = BasicRequest::success("after-change");
+        let old_token = CancellationToken::new();
+        let new_token = CancellationToken::new();
+        let control = control_with(old_token.clone());
+
+        let mut circuit_breaker =
+            RetryCircuitBreaker::new(DelayedLoopbackService, CloneableTestRetryPolicy).with_control(control.clone());
+        let svc = circuit_breaker.ready().await.expect("should never fail to be ready");
+        let mut old_fut = tokio_test::task::spawn(svc.call(old_req.clone()));
+        assert_pending!(old_fut.poll());
+
+        control.set_cancellation(new_token.clone());
+        let svc = circuit_breaker.ready().await.expect("should never fail to be ready");
+        let mut new_fut = tokio_test::task::spawn(svc.call(new_req.clone()));
+        assert_pending!(new_fut.poll());
+
+        // Each request keeps the token that it captured.
+        old_token.cancel();
+        assert_eq!(old_fut.await, old_req.as_cancelled_response());
+        assert_pending!(new_fut.poll());
+
+        new_token.cancel();
+        assert_eq!(new_fut.await, new_req.as_cancelled_response());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn layer_shares_its_control() {
+        let req = BasicRequest::success("in-flight");
+        let control = Control::default();
+        let mut svc = RetryCircuitBreakerLayer::new(CloneableTestRetryPolicy)
+            .with_control(control.clone())
+            .layer(DelayedLoopbackService);
+
+        // A token set after the service is built still applies to it.
+        let token = CancellationToken::new();
+        control.set_cancellation(token.clone());
         let svc = svc.ready().await.expect("should never fail to be ready");
         let fut = svc.call(req.clone());
 

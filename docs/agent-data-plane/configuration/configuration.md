@@ -1085,12 +1085,20 @@ longer controls the maximum number of concurrent requests per endpoint.
 
 The core Agent uses `forwarder_stop_timeout` as the shutdown grace period for the forwarder.
 
-ADP uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure its
-topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
+ADP uses `forwarder_stop_timeout` as the delivery grace of each endpoint of its Datadog
+forwarders. It starts when the endpoint's input closes. During the grace, the endpoint sends
+only payloads that wait for a first attempt, such as the final metrics flush. It does not retry
+failed payloads, and it does not wait for a backoff. When the grace elapses, the endpoint
+cancels its requests in flight and keeps their payloads in its retry queue. The retry queue is
+then persisted to disk if disk storage is enabled, unless the topology-wide timeout halts the
+forwarder first. A value of `0` gives no grace.
+
+ADP also uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure
+its topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
 `data_plane.stop_timeout` to override the combined timeout directly.
 
-Support is partial because ADP does not apply this timeout only to a forwarder component. It
-bounds graceful shutdown for the full Saluki topology.
+Support is partial because this timeout also bounds graceful shutdown for the full Saluki
+topology.
 
 ### `log_enabled`
 
@@ -2008,6 +2016,17 @@ cannot obtain that PID from the socket.
 
 When neither `apm_config.env` nor `env` is set, the first `env:` entry in `tags`, then in
 `extra_tags`, supplies the trace environment.
+
+### `forwarder_stop_wait_for_inflight`
+
+When `true`, requests in flight when the forwarder's input closes can finish within the
+`forwarder_stop_timeout` delivery grace. When `false`, ADP cancels them at once and keeps their
+payloads in the retry queue. With a `forwarder_stop_timeout` of `0`, ADP cancels them at once
+in both cases.
+
+Unless this key is set, ADP uses `true`, while the core Agent default is `false`. With
+`false`, the shutdown cancels a final flush that is already in flight. The core Agent
+proposes the same default change in datadog-agent #59666.
 
 ### `hostname`
 

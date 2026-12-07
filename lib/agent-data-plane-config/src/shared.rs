@@ -462,15 +462,18 @@ pub struct Forwarder {
     /// [`retry_queue_max_size`](Self::retry_queue_max_size) when set explicitly.
     pub retry_queue_payloads_max_size: ConfigValue<u64>,
 
-    /// Grace period the forwarder is given to drain before shutdown.
+    /// Delivery grace of each forwarder endpoint at shutdown, from when its input closes.
+    ///
+    /// During the grace, an endpoint sends only transactions that wait for a first attempt. When the grace elapses, it
+    /// cancels and requeues every request in flight, then persists its retry queue if disk storage is enabled. Zero
+    /// means no grace. The Datadog schema supplies 2 seconds when nothing sets this key.
     pub stop_timeout: Duration,
 
-    /// Whether the forwarder waits for in-flight requests to finish when it shuts down.
+    /// Whether requests in flight when a forwarder endpoint's input closes share its delivery grace.
     ///
-    /// When `false`, in-flight requests are aborted as soon as shutdown begins and their transactions are requeued
-    /// with the other pending transactions, which are then persisted to disk if disk storage is enabled. When `true`,
-    /// in-flight requests are allowed to finish first, bounded by the topology-wide shutdown timeout; if that timeout
-    /// elapses first, nothing pending is persisted. The Datadog schema supplies `false` when nothing sets this key.
+    /// When `false`, those requests are cancelled at once and their transactions are requeued with the other pending
+    /// transactions. When `true`, they can finish within [`stop_timeout`](Self::stop_timeout). ADP uses `true` when
+    /// nothing sets this key, although the Datadog schema default is `false`.
     pub stop_wait_for_inflight: bool,
 
     /// Fraction of available disk the on-disk retry store may use.

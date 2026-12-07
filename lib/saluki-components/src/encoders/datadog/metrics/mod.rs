@@ -783,6 +783,7 @@ async fn run_request_builder(
     flush_timeout: Duration, log_payloads: bool,
 ) -> Result<(), GenericError> {
     let mut pending_flush = false;
+    let mut input_closed = false;
     let pending_flush_timeout = sleep(flush_timeout);
     tokio::pin!(pending_flush_timeout);
 
@@ -811,7 +812,14 @@ async fn run_request_builder(
 
     loop {
         select! {
-            Some(event_buffer) = events_rx.recv() => {
+            maybe_event_buffer = events_rx.recv(), if !input_closed => {
+                let Some(event_buffer) = maybe_event_buffer else {
+                    // Input has ended, so flush now rather than at the flush timeout.
+                    input_closed = true;
+                    pending_flush_timeout.as_mut().reset(tokio::time::Instant::now());
+                    continue;
+                };
+
                 for metric in event_buffer.into_events::<Metric>() {
 
                     if log_payloads {
@@ -1995,6 +2003,24 @@ mod tests {
         config::OpwMetricsSettings,
         test_util::{datadog_metrics_configuration, decompressed_bodies, default_series_config, incompressible_string},
     };
+
+    #[tokio::test]
+    async fn input_close_flushes_without_waiting_for_the_flush_timeout() {
+        let mut config = datadog_metrics_configuration();
+        config.flush_timeout = Duration::from_secs(60);
+        let (control, mut output) = TestComponentDriver::encoder(config).await.unwrap();
+        control
+            .send_events([Event::Metric(Metric::counter("final.flush", 1.0))])
+            .await;
+
+        let (result, payloads) = timeout(Duration::from_secs(5), async {
+            tokio::join!(control.shutdown(), output.collect())
+        })
+        .await
+        .expect("encoder should flush as soon as its input ends");
+        result.expect("encoder should stop cleanly");
+        assert_eq!(payloads.len(), 1);
+    }
 
     /// Returns a catalog built from the endpoints of `config`, the way the topology builds the one it shares.
     fn catalog_for(config: &DatadogMetricsConfiguration) -> Arc<RoutingTargetCatalog> {
