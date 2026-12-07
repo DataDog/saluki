@@ -81,11 +81,10 @@ pub struct Metrics {
     spans_received: ClientSpanCounters,
     traces_dropped_span_id_zero: Counter,
     spans_dropped_span_id_zero: Counter,
-    metrics_errors_decode: Counter,
     metrics_errors_channel: Counter,
     metrics_errors_dispatch: Counter,
     metrics_errors_flush: Counter,
-    traces_errors_bad_request: Counter,
+    errors_bad_request: Counter,
     spans_dropped_invalid_trace_id: Counter,
     spans_malformed_peer_service_truncate: Counter,
     spans_malformed_peer_service_invalid: Counter,
@@ -129,10 +128,6 @@ impl Metrics {
         &self.bytes_received
     }
 
-    pub fn metrics_errors_decode(&self) -> &Counter {
-        &self.metrics_errors_decode
-    }
-
     pub fn metrics_errors_channel(&self) -> &Counter {
         &self.metrics_errors_channel
     }
@@ -145,9 +140,9 @@ impl Metrics {
         &self.metrics_errors_flush
     }
 
-    /// Counter for traces requests rejected because the request itself is invalid.
-    pub fn traces_errors_bad_request(&self) -> &Counter {
-        &self.traces_errors_bad_request
+    /// Counter for requests of any signal rejected because the request itself is invalid.
+    pub fn errors_bad_request(&self) -> &Counter {
+        &self.errors_bad_request
     }
 
     /// Spans dropped because their trace has an invalid trace ID: a length other than 0 or 16 bytes, or a zero low half.
@@ -187,11 +182,10 @@ impl Metrics {
             spans_received: ClientSpanCounters::new(MetricsBuilder::default()),
             traces_dropped_span_id_zero: Counter::noop(),
             spans_dropped_span_id_zero: Counter::noop(),
-            metrics_errors_decode: Counter::noop(),
             metrics_errors_channel: Counter::noop(),
             metrics_errors_dispatch: Counter::noop(),
             metrics_errors_flush: Counter::noop(),
-            traces_errors_bad_request: Counter::noop(),
+            errors_bad_request: Counter::noop(),
             spans_dropped_invalid_trace_id: Counter::noop(),
             spans_malformed_peer_service_truncate: Counter::noop(),
             spans_malformed_peer_service_invalid: Counter::noop(),
@@ -233,12 +227,10 @@ pub fn build_metrics(component_context: &ComponentContext) -> Metrics {
                 "message_type:otlp_spans",
             ],
         ),
-        metrics_errors_decode: builder.register_counter_with_tags("component_errors_total", [("reason", "decode")]),
         metrics_errors_channel: builder.register_counter_with_tags("component_errors_total", [("reason", "channel")]),
         metrics_errors_dispatch: builder.register_counter_with_tags("component_errors_total", [("reason", "dispatch")]),
         metrics_errors_flush: builder.register_counter_with_tags("component_errors_total", [("reason", "flush")]),
-        traces_errors_bad_request: builder
-            .register_counter_with_tags("component_errors_total", [("reason", "bad_request")]),
+        errors_bad_request: builder.register_counter_with_tags("component_errors_total", [("reason", "bad_request")]),
         spans_dropped_invalid_trace_id: builder.register_counter_with_tags(
             "component_events_dropped_total",
             [("message_type", "otlp_spans"), ("reason", "invalid_trace_id")],

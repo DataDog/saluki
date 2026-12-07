@@ -419,24 +419,31 @@ impl SourceHandler {
         }
     }
 
+    /// Decodes an export request of any signal.
+    ///
+    /// A body that is not valid protobuf counts as a bad request, so that the servers answer the client with an error
+    /// that says so.
+    fn decode_request<M: Message + Default>(&self, body: Bytes) -> Result<M, BadRequestError> {
+        M::decode(body)
+            .map_err(|source| BadRequestError::Decode { source })
+            .inspect_err(|_| self.metrics.errors_bad_request().increment(1))
+    }
+
     /// Decodes a traces export request, and rejects it if an identifier in it is malformed.
     ///
-    /// A rejection counts as a bad request, so that the servers answer the client with an error that says so.
+    /// A rejection counts as a bad request too.
     fn decode_traces(&self, body: Bytes) -> Result<ExportTraceServiceRequest, BadRequestError> {
-        let request = ExportTraceServiceRequest::decode(body).map_err(|source| BadRequestError::Decode { source });
-        request
-            .and_then(|request| validate_trace_ids(&request).map(|()| request))
-            .inspect_err(|_| self.metrics.traces_errors_bad_request().increment(1))
+        let request = self.decode_request::<ExportTraceServiceRequest>(body)?;
+        validate_trace_ids(&request)
+            .inspect_err(|_| self.metrics.errors_bad_request().increment(1))
+            .map(|()| request)
     }
 }
 
 #[async_trait]
 impl OtlpHandler for SourceHandler {
     async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError> {
-        let request = ExportMetricsServiceRequest::decode(body).map_err(|source| {
-            self.metrics.metrics_errors_decode().increment(1);
-            BadRequestError::Decode { source }
-        })?;
+        let request = self.decode_request::<ExportMetricsServiceRequest>(body)?;
         self.debug_output.log_metrics(&request);
 
         // Send the entire request as a single channel message so the converter processes it
@@ -450,7 +457,7 @@ impl OtlpHandler for SourceHandler {
     }
 
     async fn handle_logs(&self, body: Bytes) -> Result<(), GenericError> {
-        let request = ExportLogsServiceRequest::decode(body).map_err(|source| BadRequestError::Decode { source })?;
+        let request = self.decode_request::<ExportLogsServiceRequest>(body)?;
         self.debug_output.log_logs(&request);
 
         for resource_logs in request.resource_logs {
@@ -1043,7 +1050,7 @@ mod tests {
     // -----------------------------------------------------------------------------------------------
 
     #[tokio::test]
-    async fn source_handler_increments_decode_error_on_malformed_body() {
+    async fn source_handler_increments_bad_request_error_on_malformed_body() {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
 
@@ -1061,12 +1068,7 @@ mod tests {
             Some(BadRequestError::Decode { .. })
         ));
 
-        let tags: &[(&str, &str)] = &[
-            ("component_id", "otlp_test"),
-            ("component_type", "source"),
-            ("reason", "decode"),
-        ];
-        assert_eq!(recorder.counter(("component_errors_total", tags)), Some(1));
+        assert_eq!(bad_request_counter(&recorder), Some(1));
     }
 
     #[tokio::test]
@@ -1093,13 +1095,8 @@ mod tests {
         ];
         assert_eq!(recorder.counter(("component_errors_total", tags)), Some(1));
 
-        // The decode counter should not have been incremented.
-        let decode_tags: &[(&str, &str)] = &[
-            ("component_id", "otlp_test"),
-            ("component_type", "source"),
-            ("reason", "decode"),
-        ];
-        assert_eq!(recorder.counter(("component_errors_total", decode_tags)), Some(0));
+        // The bad request counter should not have been incremented.
+        assert_eq!(bad_request_counter(&recorder), Some(0));
     }
 
     fn traces_body(span: Span) -> bytes::Bytes {
@@ -1228,6 +1225,8 @@ mod tests {
 
     #[tokio::test]
     async fn source_handler_rejects_a_logs_body_that_is_not_protobuf() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
         let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
         let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
@@ -1242,6 +1241,7 @@ mod tests {
             Some(BadRequestError::Decode { .. })
         ));
         assert!(rx.try_recv().is_err(), "nothing should reach the converter");
+        assert_eq!(bad_request_counter(&recorder), Some(1));
     }
 
     #[tokio::test]
