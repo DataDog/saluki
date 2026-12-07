@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use libdd_trace_normalization::normalizer_v1::{DropReason, MalformedReason, NormalizeObserver};
 use saluki_common::collections::FastHashMap;
+use saluki_common::time::get_unix_timestamp;
 use saluki_core::data_model::{
     event::{
         metric::{context::Context, Metric, MetricMetadata, MetricValues},
@@ -157,18 +158,24 @@ impl TracerTags {
 pub(super) struct NormalizerWindow {
     started: Instant,
     counts: FastHashMap<TracerTags, ReasonCounts>,
+    hostname: Option<MetaString>,
 }
 
 impl Default for NormalizerWindow {
     fn default() -> Self {
-        Self {
-            started: Instant::now(),
-            counts: FastHashMap::default(),
-        }
+        Self::new(None)
     }
 }
 
 impl NormalizerWindow {
+    pub(super) fn new(hostname: Option<MetaString>) -> Self {
+        Self {
+            started: Instant::now(),
+            counts: FastHashMap::default(),
+            hostname,
+        }
+    }
+
     /// Adds one trace's counts under the tags of its payload.
     pub(super) fn record(&mut self, payload: &PayloadFields, counts: &ReasonCounts) {
         if counts.is_empty() {
@@ -184,6 +191,10 @@ impl NormalizerWindow {
     /// Reports every non-zero count as a rate over the window, as DogStatsD flushes the trace-agent's counts, then
     /// resets the window.
     pub(super) fn take_window_events(&mut self) -> Vec<Event> {
+        self.take_window_events_at(get_unix_timestamp())
+    }
+
+    fn take_window_events_at(&mut self, timestamp: u64) -> Vec<Event> {
         let interval = telemetry_window_interval(self.started);
         self.started = Instant::now();
         let mut events = Vec::new();
@@ -193,7 +204,9 @@ impl NormalizerWindow {
                 if count > 0 {
                     events.push(counter_event(
                         METRIC_TRACES_DROPPED,
+                        self.hostname.clone(),
                         tags.tag_set(reason.as_str()),
+                        timestamp,
                         count,
                         interval,
                     ));
@@ -204,7 +217,9 @@ impl NormalizerWindow {
                 if count > 0 {
                     events.push(counter_event(
                         METRIC_SPANS_MALFORMED,
+                        self.hostname.clone(),
                         tags.tag_set(reason.as_str()),
+                        timestamp,
                         count,
                         interval,
                     ));
@@ -215,10 +230,12 @@ impl NormalizerWindow {
     }
 }
 
-fn counter_event(name: &'static str, tags: TagSet, count: u64, interval: Duration) -> Event {
+fn counter_event(
+    name: &'static str, hostname: Option<MetaString>, tags: TagSet, timestamp: u64, count: u64, interval: Duration,
+) -> Event {
     Event::Metric(Metric::from_parts(
-        Context::from_parts(MetaString::from_static(name), tags),
-        MetricValues::rate(count as f64, interval),
+        Context::from_parts(MetaString::from_static(name), tags).with_host(hostname),
+        MetricValues::rate((timestamp, count as f64), interval),
         MetricMetadata::default(),
     ))
 }
@@ -231,15 +248,19 @@ mod tests {
 
     use super::*;
 
+    const TS: u64 = 1_700_000_000;
+    const HOST: &str = "normalizer-host";
+
     fn has_counter(events: &[Event], name: &str, tags: &[&str], value: f64) -> bool {
         events.iter().any(|event| {
             let Some(metric) = event.try_as_metric() else {
                 return false;
             };
             metric.context().name() == name
+                && metric.context().host() == Some(HOST)
                 && metric.context().tags().len() == tags.len()
                 && tags.iter().all(|tag| metric.context().tags().has_tag(tag))
-                && *metric.values() == MetricValues::rate(value, Duration::from_secs(1))
+                && *metric.values() == MetricValues::rate((TS, value), Duration::from_secs(1))
         })
     }
 
@@ -276,10 +297,10 @@ mod tests {
         counts.malformed(MalformedReason::ServiceEmpty);
         counts.malformed(MalformedReason::ServiceEmpty);
 
-        let mut window = NormalizerWindow::default();
+        let mut window = NormalizerWindow::new(Some(MetaString::from_static(HOST)));
         window.record(&payload, &counts);
         window.record(&payload, &ReasonCounts::default());
-        let events = window.take_window_events();
+        let events = window.take_window_events_at(TS);
 
         assert_eq!(events.len(), 2, "{events:?}");
         assert!(has_counter(
@@ -324,10 +345,10 @@ mod tests {
         };
         window.record(&PayloadFields::default(), &counts);
 
-        let events = window.take_window_events();
+        let events = window.take_window_events_at(TS);
         assert_eq!(
             *events[0].try_as_metric().unwrap().values(),
-            MetricValues::rate(1.0, Duration::from_secs(13))
+            MetricValues::rate((TS, 1.0), Duration::from_secs(13))
         );
     }
 

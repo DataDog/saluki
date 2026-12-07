@@ -804,6 +804,7 @@ mod tests {
                     receiver_timeout: Duration::from_secs(5),
                     reject_with_too_many_requests: false,
                     histogram: crate::transforms::HistogramConfiguration::default(),
+                    default_hostname: MetaString::empty(),
                     service_rates: crate::transforms::ServiceRates::default(),
                 },
                 traces_tx,
@@ -1561,6 +1562,7 @@ mod tests {
             receiver_timeout: Duration::from_secs(5),
             reject_with_too_many_requests: false,
             histogram: crate::transforms::HistogramConfiguration::default(),
+            default_hostname: MetaString::from_static("apm-test-host"),
             service_rates: crate::transforms::ServiceRates::default(),
         });
         // A full output blocks the dispatcher, so that accepted payloads wait in its queue.
@@ -1604,6 +1606,12 @@ mod tests {
 
         // The last telemetry window is reported once the accepted payloads are dispatched.
         let metrics = outputs.named_output("metrics").collect_events().await;
+        assert!(!metrics.is_empty(), "expected receiver telemetry metrics");
+        for event in &metrics {
+            let metric = event.try_as_metric().expect("expected metric event");
+            assert!(metric.values().all_timestamped(), "missing timestamp on {metric:?}");
+            assert_eq!(metric.context().host(), Some("apm-test-host"));
+        }
         let payload_accepted: f64 = metrics
             .iter()
             .filter_map(|event| event.try_as_metric())
@@ -1636,6 +1644,7 @@ mod tests {
             receiver_timeout: Duration::from_secs(1),
             reject_with_too_many_requests: false,
             histogram: crate::transforms::HistogramConfiguration::default(),
+            default_hostname: MetaString::empty(),
             service_rates: crate::transforms::ServiceRates::default(),
         });
         assert!(has_metrics(&config));

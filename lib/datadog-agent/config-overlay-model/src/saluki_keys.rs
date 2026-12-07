@@ -11,6 +11,16 @@ pub struct SalukiKey {
 
 pub static SALUKI_KEYS: &[SalukiKey] = &[
     SalukiKey {
+        yaml_path: "data_plane.checks.max_message_size",
+        description: "Maximum checks IPC gRPC request size in bytes",
+        default: "33554432",
+        documentation: Some(
+            "Set a positive number of bytes. The checks IPC server rejects gRPC messages larger than this limit. \
+             Increase the limit only if checks send larger payloads, which can increase memory use. \
+             Restart ADP to apply a change.",
+        ),
+    },
+    SalukiKey {
         yaml_path: "data_plane.experimental.apm.enabled",
         description: "Run the experimental APM proxy in front of the trace-agent",
         default: "false",
@@ -190,12 +200,6 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
     SalukiKey {
         yaml_path: "otlp_config.traces.enable_otlp_compute_top_level_by_span_kind",
         description: "Enable OTLP top-level-by-span-kind",
-        default: "",
-        documentation: None,
-    },
-    SalukiKey {
-        yaml_path: "otlp_config.traces.ignore_missing_datadog_fields",
-        description: "Ignore missing Datadog fields in OTLP",
         default: "",
         documentation: None,
     },
