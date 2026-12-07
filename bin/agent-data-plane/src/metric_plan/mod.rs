@@ -8,7 +8,7 @@ use saluki_components::{
     sources::OtlpRoute,
 };
 use saluki_error::{ErrorContext as _, GenericError};
-use saluki_metric_plan::{explain_plan, MetricPlan, TelemetryContract};
+use saluki_metric_plan::{explain_plan, optimize_plan, validate_plan, MetricPlan, TelemetryContract};
 
 use self::lowering::{
     lower_native_pipeline, NativePipelineConfig, RoutingPolicySpec, STREAM_CHECKS, STREAM_LIVENESS, STREAM_OTLP,
@@ -130,15 +130,47 @@ fn default_internal_telemetry() -> TelemetryContract {
 }
 
 /// Renders either the human-readable `explain` report or pretty-printed JSON for the lowered metric plan.
+///
+/// By default (`raw == false`), static dead-node optimization is applied before rendering so the output shows the
+/// plan after dead-node optimization, along with an `Optimization:` summary of pruned nodes. Pass `raw == true` to
+/// inspect the pre-optimization lowered plan.
 pub fn render_plan_explanation(
-    config: &SalukiConfiguration, otlp: &OtlpPlan, as_json: bool,
+    config: &SalukiConfiguration, otlp: &OtlpPlan, as_json: bool, raw: bool,
 ) -> Result<String, GenericError> {
-    let plan = lower_from_saluki_config(config, otlp)?;
+    let raw_plan = lower_from_saluki_config(config, otlp)?;
+    let (plan, opt_report) = if raw {
+        (raw_plan, None)
+    } else {
+        match validate_plan(&raw_plan) {
+            Ok(validated) => {
+                let (opt, report) = optimize_plan(&validated);
+                (opt.into_plan(), Some(report))
+            }
+            Err(_) => (raw_plan, None),
+        }
+    };
     if as_json {
         plan.to_json_pretty()
             .error_context("Failed to serialize lowered metric plan as JSON.")
     } else {
-        Ok(explain_plan(&plan, &[default_internal_telemetry()]))
+        let mut rendered = explain_plan(&plan, &[default_internal_telemetry()]);
+        if let Some(report) = opt_report {
+            use std::fmt::Write as _;
+            let _ = writeln!(rendered, "\nOptimization:");
+            if report.eliminated_nodes.is_empty() && report.folded_drops.is_empty() {
+                let _ = writeln!(rendered, "  no nodes eliminated or folded");
+            } else {
+                if !report.eliminated_nodes.is_empty() {
+                    let names: Vec<&str> = report.eliminated_nodes.iter().map(|n| n.as_str()).collect();
+                    let _ = writeln!(rendered, "  eliminated ({}): {}", names.len(), names.join(", "));
+                }
+                if !report.folded_drops.is_empty() {
+                    let names: Vec<&str> = report.folded_drops.iter().map(|n| n.as_str()).collect();
+                    let _ = writeln!(rendered, "  folded to drop ({}): {}", names.len(), names.join(", "));
+                }
+            }
+        }
+        Ok(rendered)
     }
 }
 
@@ -444,11 +476,17 @@ mod tests {
         config.control.dogstatsd = true;
         let dp = DataPlaneConfiguration::from_configuration(&config);
         let otlp = OtlpPlan::without_loop_check(&dp);
-        let rendered = render_plan_explanation(&config, &otlp, false).expect("explain should succeed");
+        let rendered = render_plan_explanation(&config, &otlp, false, false).expect("explain should succeed");
+        assert!(rendered.contains("Optimization:"));
+        assert!(rendered.contains("eliminated"));
+
+        let raw_rendered = render_plan_explanation(&config, &otlp, false, true).expect("raw explain should succeed");
+        assert!(raw_rendered.contains("dsd_mapper"));
+        assert!(!raw_rendered.contains("Optimization:"));
         assert!(rendered.contains("Status: VALID"));
         assert!(rendered.contains("dsd_agg"));
 
-        let json = render_plan_explanation(&config, &otlp, true).expect("json explain should succeed");
+        let json = render_plan_explanation(&config, &otlp, true, false).expect("json explain should succeed");
         let parsed = MetricPlan::from_json(&json).expect("json roundtrip");
         assert!(validate_plan(&parsed).is_ok());
 
