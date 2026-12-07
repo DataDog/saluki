@@ -44,10 +44,10 @@ impl StringTable {
 
     /// Adds a string, sent as `raw`, to the table and returns its index.
     ///
-    /// As in the trace-agent, for a streaming string, a string the table already holds keeps its index rather than
-    /// taking a new one: an encoder sends each string as a literal once, but a payload that sends one again, or sends
-    /// the empty string, mustn't shift the indexes of the strings after it. Strings are told apart by their bytes, as
-    /// the trace-agent holds them, though invalid UTF-8 is repaired (see [`repair_utf8`](super::read::repair_utf8)).
+    /// As in the trace-agent, a streaming string that the table already holds keeps its index. An encoder sends each
+    /// string as a literal only once. A payload that sends a string again, or sends the empty string, must not shift
+    /// the indexes of later strings. The table tells strings apart by the bytes sent, as the trace-agent does. It
+    /// repairs invalid UTF-8 (see [`repair_utf8`](super::read::repair_utf8)).
     pub fn add(&mut self, raw: &[u8]) -> u32 {
         let text = simdutf8::basic::from_utf8(raw).ok();
         let existing = match text {

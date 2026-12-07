@@ -307,8 +307,8 @@ pub fn attribute_string_bytes(value: &AttributeValue) -> usize {
 
 /// Decodes the string table array (field 1 of the tracer payload).
 ///
-/// As in the trace-agent, each entry takes an index of its own, duplicates included, but the empty
-/// string, which index 0 already holds.
+/// As in the trace-agent, each entry takes its own index, and duplicates do too. The empty string takes no
+/// index, because index 0 already holds it.
 fn decode_string_table(r: &mut &[u8], strings: &mut StringTable) -> Result<(), DecodeError> {
     let num_strings = read::v0_read_dictionary_len(r, "string table")?;
     for _ in 0..num_strings {
