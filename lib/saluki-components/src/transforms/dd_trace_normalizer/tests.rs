@@ -77,7 +77,7 @@ fn normalize_v1_with(span: &mut Span, lang: &str, component2name: bool) -> (Resu
 /// Normalizes a trace chunk, returning the result and the counts it recorded.
 fn normalize_trace_chunk_v1(trace: &mut Trace) -> (Result<(), DropReason>, ReasonCounts) {
     let mut counts = ReasonCounts::default();
-    let result = DatadogTraceNormalizer::new(false).normalize_trace(trace, &mut counts);
+    let result = DatadogTraceNormalizer::new(false, None).normalize_trace(trace, &mut counts);
     (result, counts)
 }
 
@@ -567,9 +567,11 @@ async fn fallback_service_uses_the_request_language() {
 /// The component forwards normalized traces, drops invalid chunks, and reports the counts on its metrics output.
 #[tokio::test]
 async fn transform_drops_invalid_chunks_and_reports_telemetry() {
-    let (control, mut outputs) = TestComponentDriver::transform(DatadogTraceNormalizerConfiguration::new())
-        .await
-        .expect("the normalizer should start");
+    let (control, mut outputs) = TestComponentDriver::transform(
+        DatadogTraceNormalizerConfiguration::new().with_default_hostname("normalizer-test-host"),
+    )
+    .await
+    .expect("the normalizer should start");
 
     let mut valid = new_test_trace(vec![new_test_span_v1().with_name("").with_service("")]);
     // The `Datadog-Meta-Lang` header, not the body, tags the counts and names the fallback service.
@@ -593,29 +595,42 @@ async fn transform_drops_invalid_chunks_and_reports_telemetry() {
     assert_eq!(trace.spans()[0].service(), "unnamed-go-service");
 
     let metrics = outputs.named_output("metrics").collect_events().await;
-    let counter = |name: &str, tags: &[&str]| {
+    assert!(!metrics.is_empty());
+    for event in &metrics {
+        let metric = event.try_as_metric().expect("expected metric event");
+        assert!(metric.values().all_timestamped(), "missing timestamp on {metric:?}");
+        assert_eq!(metric.context().host(), Some("normalizer-test-host"));
+    }
+    let rate_value = |name: &str, tags: &[&str]| {
         metrics.iter().find_map(|event| {
             let metric = event.try_as_metric()?;
             let matches = metric.context().name() == name
                 && metric.context().tags().len() == tags.len()
                 && tags.iter().all(|tag| metric.context().tags().has_tag(tag));
-            matches.then(|| metric.values().clone())
+            if !matches {
+                return None;
+            }
+            let MetricValues::Rate(points, interval) = metric.values() else {
+                panic!("expected rate metric: {metric:?}");
+            };
+            let values: Vec<_> = points.into_iter().map(|(_, value)| value).collect();
+            Some((values, *interval))
         })
     };
     assert_eq!(
-        counter(
+        rate_value(
             "datadog.trace_agent.normalizer.spans_malformed",
             &["lang:go", "reason:span_name_empty"]
         ),
-        Some(MetricValues::rate(1.0, std::time::Duration::from_secs(1))),
+        Some((vec![1.0], std::time::Duration::from_secs(1))),
         "{metrics:?}"
     );
     assert_eq!(
-        counter(
+        rate_value(
             "datadog.trace_agent.normalizer.traces_dropped",
             &["reason:trace_id_zero"]
         ),
-        Some(MetricValues::rate(1.0, std::time::Duration::from_secs(1))),
+        Some((vec![1.0], std::time::Duration::from_secs(1))),
         "{metrics:?}"
     );
 }
@@ -639,7 +654,7 @@ async fn transform_drops_empty_chunks_silently() {
 /// The payload env is normalized as a tag value, as the trace-agent does, and gets the same result as the span env.
 #[test]
 fn normalize_payload_env() {
-    let mut normalizer = DatadogTraceNormalizer::new(false);
+    let mut normalizer = DatadogTraceNormalizer::new(false, None);
     for (env, expected) in [
         ("Prod Env!", "prod_env"),
         ("staging", "staging"),

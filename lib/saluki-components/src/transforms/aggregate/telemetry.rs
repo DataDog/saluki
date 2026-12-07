@@ -14,6 +14,8 @@ use saluki_core::data_model::{
 use saluki_metrics::MetricsBuilder;
 use smallvec::SmallVec;
 
+use super::AggregateMetricType;
+
 #[derive(Clone)]
 struct MetricTypedGauge {
     for_counter: Gauge,
@@ -48,14 +50,14 @@ impl MetricTypedGauge {
         }
     }
 
-    pub fn for_values(&self, values: &MetricValues) -> &Gauge {
-        match values {
-            MetricValues::Counter(_) => &self.for_counter,
-            MetricValues::Gauge(_) => &self.for_gauge,
-            MetricValues::Rate(_, _) => &self.for_rate,
-            MetricValues::Set(_) => &self.for_set,
-            MetricValues::Histogram(_) => &self.for_histogram,
-            MetricValues::Distribution(_) => &self.for_distribution,
+    pub fn for_kind(&self, kind: AggregateMetricType) -> &Gauge {
+        match kind {
+            AggregateMetricType::Counter => &self.for_counter,
+            AggregateMetricType::Gauge => &self.for_gauge,
+            AggregateMetricType::Rate => &self.for_rate,
+            AggregateMetricType::Set => &self.for_set,
+            AggregateMetricType::Histogram => &self.for_histogram,
+            AggregateMetricType::Distribution => &self.for_distribution,
         }
     }
 }
@@ -72,6 +74,8 @@ pub struct Telemetry {
     active_contexts: Gauge,
     active_contexts_by_type: MetricTypedGauge,
     active_contexts_bytes_by_type: MetricTypedGauge,
+    overflow_contexts: Gauge,
+    overflow_capacity_bytes: Gauge,
     events_dropped: Counter,
     flushes: Counter,
     series_flushed: Counter,
@@ -167,7 +171,7 @@ const ORIGIN_SERIES_RETIREMENT_MILLIS: u128 = 5_000;
 /// Each series holds its canonical tags here, and its encoded labels in the internal metrics registry key, resolver
 /// cache key, and resolved context. Canonical tags never exceed their encoded size. Slots are freed and reused at
 /// most once per flush, so a series retired in each flush within the retirement window can still be held there.
-/// The per-context admission ID is already included in AggregatedMetric's size.
+/// The dense row includes its admission ID.
 pub(super) fn origin_telemetry_bytes(flush_interval: Duration) -> usize {
     let retiring_generations = ORIGIN_SERIES_RETIREMENT_MILLIS.div_ceil(flush_interval.as_millis().max(1)) as usize;
     MAX_ORIGIN_SERIES * ORIGIN_SERIES_BYTES
@@ -352,6 +356,8 @@ impl Telemetry {
             active_contexts: builder.register_debug_gauge("aggregate_active_contexts"),
             active_contexts_by_type: MetricTypedGauge::new(builder, "aggregate_active_contexts_by_type"),
             active_contexts_bytes_by_type: MetricTypedGauge::new(builder, "aggregate_active_contexts_bytes_by_type"),
+            overflow_contexts: builder.register_debug_gauge("aggregate_overflow_contexts"),
+            overflow_capacity_bytes: builder.register_debug_gauge("aggregate_overflow_capacity_bytes"),
             events_dropped: builder.register_counter_with_tags("component_events_dropped_total", ["intentional:true"]),
             flushes: builder.register_counter("aggregate_flushes_total"),
             series_flushed: builder.register_counter_with_tags("aggregate_flushed_total", ["data_type:series"]),
@@ -372,6 +378,8 @@ impl Telemetry {
             active_contexts: Gauge::noop(),
             active_contexts_by_type: MetricTypedGauge::noop(),
             active_contexts_bytes_by_type: MetricTypedGauge::noop(),
+            overflow_contexts: Gauge::noop(),
+            overflow_capacity_bytes: Gauge::noop(),
             events_dropped: Counter::noop(),
             flushes: Counter::noop(),
             series_flushed: Counter::noop(),
@@ -383,11 +391,11 @@ impl Telemetry {
         }
     }
 
-    pub fn increment_contexts(&self, context: &Context, values: &MetricValues) -> OriginContextId {
+    pub fn increment_contexts(&self, context: &Context, kind: AggregateMetricType) -> OriginContextId {
         self.active_contexts.increment(1);
-        self.active_contexts_by_type.for_values(values).increment(1);
+        self.active_contexts_by_type.for_kind(kind).increment(1);
         self.active_contexts_bytes_by_type
-            .for_values(values)
+            .for_kind(kind)
             .increment(context.size_of() as f64);
         match &self.origin_contexts {
             Some(origin) if !context.origin_tags().is_empty() => origin
@@ -399,15 +407,29 @@ impl Telemetry {
         }
     }
 
-    pub fn decrement_contexts(&self, context: &Context, values: &MetricValues, origin_id: OriginContextId) {
+    pub fn decrement_contexts(&self, context: &Context, kind: AggregateMetricType, origin_id: OriginContextId) {
         self.active_contexts.decrement(1);
-        self.active_contexts_by_type.for_values(values).decrement(1);
+        self.active_contexts_by_type.for_kind(kind).decrement(1);
         self.active_contexts_bytes_by_type
-            .for_values(values)
+            .for_kind(kind)
             .decrement(context.size_of() as f64);
         if let Some(origin) = &self.origin_contexts {
             origin.contexts.lock().unwrap().decrement(origin_id);
         }
+    }
+
+    pub fn change_context_type(&self, context: &Context, old: AggregateMetricType, new: AggregateMetricType) {
+        let bytes = context.size_of() as f64;
+        self.active_contexts_by_type.for_kind(old).decrement(1);
+        self.active_contexts_by_type.for_kind(new).increment(1);
+        self.active_contexts_bytes_by_type.for_kind(old).decrement(bytes);
+        self.active_contexts_bytes_by_type.for_kind(new).increment(bytes);
+    }
+
+    /// Records the current occupancy and backing bytes of the value-overflow store.
+    pub fn record_overflow_stats(&self, contexts: usize, capacity_bytes: usize) {
+        self.overflow_contexts.set(contexts as f64);
+        self.overflow_capacity_bytes.set(capacity_bytes as f64);
     }
 
     pub fn increment_events_dropped(&self) {
