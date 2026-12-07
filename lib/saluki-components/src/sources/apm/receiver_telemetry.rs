@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use ddsketch::DDSketch;
 use saluki_common::collections::FastHashMap;
+use saluki_common::time::get_unix_timestamp;
 use saluki_core::data_model::event::metric::context::Context;
 use saluki_core::data_model::event::metric::{Histogram, Metric, MetricMetadata, MetricValues, SampleRate};
 use saluki_core::data_model::event::trace::ReceiverMetadata;
@@ -192,13 +193,15 @@ impl Default for Window {
 pub(super) struct ReceiverTelemetry {
     window: Mutex<Window>,
     histogram: HistogramConfiguration,
+    hostname: Option<MetaString>,
 }
 
 impl ReceiverTelemetry {
-    pub(super) fn new(histogram: HistogramConfiguration) -> Self {
+    pub(super) fn new(histogram: HistogramConfiguration, hostname: MetaString) -> Self {
         Self {
             window: Mutex::new(Window::default()),
             histogram,
+            hostname: (!hostname.is_empty()).then_some(hostname),
         }
     }
 
@@ -225,6 +228,10 @@ impl ReceiverTelemetry {
     ///
     /// Counts are reported as rates over the window, as DogStatsD flushes the trace-agent's counts.
     pub(super) fn take_window_events(&self) -> Vec<Event> {
+        self.take_window_events_at(get_unix_timestamp())
+    }
+
+    fn take_window_events_at(&self, timestamp: u64) -> Vec<Event> {
         let window = std::mem::take(&mut *self.window.lock().unwrap_or_else(PoisonError::into_inner));
         let interval = telemetry_window_interval(window.started);
         let mut events = Vec::new();
@@ -235,7 +242,14 @@ impl ReceiverTelemetry {
             // positive.
             let mut count = |name: &'static str, value: i64, always: bool| {
                 if always || value > 0 {
-                    events.push(counter(name, tag_set.clone(), value, interval));
+                    events.push(counter(
+                        name,
+                        self.hostname.clone(),
+                        tag_set.clone(),
+                        timestamp,
+                        value,
+                        interval,
+                    ));
                 }
             };
             count("datadog.trace_agent.receiver.trace", stats.traces_received, true);
@@ -279,7 +293,14 @@ impl ReceiverTelemetry {
             for (reason, value) in DropReason::ALL.iter().zip(stats.traces_dropped) {
                 if value > 0 {
                     let tag_set = tags.tag_set(Some(reason.reason_tag()));
-                    events.push(counter(METRIC_TRACES_DROPPED, tag_set, value, interval));
+                    events.push(counter(
+                        METRIC_TRACES_DROPPED,
+                        self.hostname.clone(),
+                        tag_set,
+                        timestamp,
+                        value,
+                        interval,
+                    ));
                 }
             }
 
@@ -291,8 +312,9 @@ impl ReceiverTelemetry {
                     let context = Context::from_parts(
                         MetaString::from_static(METRIC_SERVE_TRACES_MS),
                         tags.tag_set(Some(success)),
-                    );
-                    self.push_histogram(&mut events, context, histogram, interval);
+                    )
+                    .with_host(self.hostname.clone());
+                    self.push_histogram(&mut events, context, histogram, timestamp, interval);
                 }
             }
         }
@@ -302,14 +324,23 @@ impl ReceiverTelemetry {
             tag_set.insert_tag(MetaString::from_static("handler:traces"));
             tag_set.insert_tag(MetaString::from(format!("v:{version}")));
             tag_set.insert_tag(MetaString::from(format!("error:{error}")));
-            events.push(counter(METRIC_ERROR, tag_set, value, interval));
+            events.push(counter(
+                METRIC_ERROR,
+                self.hostname.clone(),
+                tag_set,
+                timestamp,
+                value,
+                interval,
+            ));
         }
 
         events
     }
 
     /// Reports a histogram as DogStatsD's aggregation reports one.
-    fn push_histogram(&self, events: &mut Vec<Event>, context: Context, histogram: &mut Histogram, interval: Duration) {
+    fn push_histogram(
+        &self, events: &mut Vec<Event>, context: Context, histogram: &mut Histogram, timestamp: u64, interval: Duration,
+    ) {
         if self.histogram.copy_to_distribution() {
             let mut sketch = DDSketch::default();
             for sample in histogram.samples() {
@@ -318,7 +349,7 @@ impl ReceiverTelemetry {
             let name = format!("{}{}", self.histogram.copy_to_distribution_prefix(), context.name());
             events.push(Event::Metric(Metric::from_parts(
                 context.with_name(name),
-                MetricValues::distribution(sketch),
+                MetricValues::distribution((timestamp, sketch)),
                 MetricMetadata::default(),
             )));
         }
@@ -327,9 +358,9 @@ impl ReceiverTelemetry {
         for statistic in self.histogram.statistics() {
             let value = statistic.value_from_histogram(&summary);
             let values = if statistic.is_rate_statistic() {
-                MetricValues::rate(value, interval)
+                MetricValues::rate((timestamp, value), interval)
             } else {
-                MetricValues::gauge(value)
+                MetricValues::gauge((timestamp, value))
             };
             let name = format!("{}.{}", context.name(), statistic.suffix());
             events.push(Event::Metric(Metric::from_parts(
@@ -341,10 +372,12 @@ impl ReceiverTelemetry {
     }
 }
 
-fn counter(name: &'static str, tags: TagSet, value: i64, interval: Duration) -> Event {
+fn counter(
+    name: &'static str, hostname: Option<MetaString>, tags: TagSet, timestamp: u64, value: i64, interval: Duration,
+) -> Event {
     Event::Metric(Metric::from_parts(
-        Context::from_parts(MetaString::from_static(name), tags),
-        MetricValues::rate(value as f64, interval),
+        Context::from_parts(MetaString::from_static(name), tags).with_host(hostname),
+        MetricValues::rate((timestamp, value as f64), interval),
         MetricMetadata::default(),
     ))
 }
@@ -355,13 +388,21 @@ mod tests {
 
     /// The interval of a window reported as soon as it starts.
     const SECOND: Duration = Duration::from_secs(1);
+    const HOST: &str = "test-host";
+    const TS: u64 = 1_700_000_000;
 
-    /// Returns each metric's name, tags in order, and values.
+    fn test_telemetry(histogram: HistogramConfiguration) -> ReceiverTelemetry {
+        ReceiverTelemetry::new(histogram, MetaString::from_static(HOST))
+    }
+
+    /// Returns each metric's name, tags in order, and values after checking its timestamp and host.
     fn metrics(events: &[Event]) -> Vec<(String, Vec<String>, MetricValues)> {
         events
             .iter()
             .map(|event| {
                 let metric = event.try_as_metric().expect("only metrics are reported");
+                assert!(metric.values().all_timestamped(), "missing timestamp on {metric:?}");
+                assert_eq!(metric.context().host(), Some(HOST), "missing host on {metric:?}");
                 let tags = metric.context().tags().into_iter().map(|tag| tag.to_string());
                 (
                     metric.context().name().to_string(),
@@ -394,7 +435,7 @@ mod tests {
 
     #[test]
     fn window_reports_counts_as_the_trace_agent_publishes_them() {
-        let telemetry = ReceiverTelemetry::new(HistogramConfiguration::default());
+        let telemetry = test_telemetry(HistogramConfiguration::default());
         telemetry.record(tags(), |stats| {
             stats.traces_received += 2;
             stats.traces_bytes += 100;
@@ -403,7 +444,7 @@ mod tests {
             stats.client_dropped_p0_traces += 4;
         });
 
-        let reported = metrics(&telemetry.take_window_events());
+        let reported = metrics(&telemetry.take_window_events_at(TS));
 
         let expected_tags = [
             "lang:python",
@@ -428,9 +469,9 @@ mod tests {
         for ((name, tags, values), (expected_name, expected_value)) in reported.iter().zip(expected) {
             assert_eq!(name, expected_name);
             assert_eq!(tags, &expected_tags);
-            assert_eq!(*values, MetricValues::rate(expected_value, SECOND), "{name}");
+            assert_eq!(*values, MetricValues::rate((TS, expected_value), SECOND), "{name}");
         }
-        assert!(telemetry.take_window_events().is_empty(), "the window resets");
+        assert!(telemetry.take_window_events_at(TS).is_empty(), "the window resets");
     }
 
     #[test]
@@ -445,7 +486,7 @@ mod tests {
 
     #[test]
     fn window_reports_rejections_and_serve_times() {
-        let telemetry = ReceiverTelemetry::new(HistogramConfiguration::default());
+        let telemetry = test_telemetry(HistogramConfiguration::default());
         let tags = ReceiverTags {
             lang: MetaString::from("go"),
             endpoint_version: MetaString::from("v1.0"),
@@ -459,7 +500,7 @@ mod tests {
         telemetry.record_error("v1.0", DropReason::UnexpectedEof);
         telemetry.record_error("v1.0", DropReason::UnexpectedEof);
 
-        let reported = metrics(&telemetry.take_window_events());
+        let reported = metrics(&telemetry.take_window_events_at(TS));
         let find = |name: &str| {
             reported
                 .iter()
@@ -472,23 +513,23 @@ mod tests {
             dropped_tags,
             &["lang:go", "endpoint_version:v1.0", "reason:unexpected_eof"]
         );
-        assert_eq!(*dropped, MetricValues::rate(3.0, SECOND));
+        assert_eq!(*dropped, MetricValues::rate((TS, 3.0), SECOND));
 
         let (_, error_tags, errors) = find("datadog.trace_agent.receiver.error");
         assert_eq!(error_tags, &["handler:traces", "v:v1.0", "error:unexpected-eof"]);
-        assert_eq!(*errors, MetricValues::rate(2.0, SECOND));
+        assert_eq!(*errors, MetricValues::rate((TS, 2.0), SECOND));
 
         // The serve time is summarized as DogStatsD summarizes histograms.
         let (_, serve_tags, avg) = find("datadog.trace_agent.receiver.serve_traces_ms.avg");
         assert_eq!(serve_tags, &["lang:go", "endpoint_version:v1.0", "success:false"]);
-        assert_eq!(*avg, MetricValues::gauge(6.0));
+        assert_eq!(*avg, MetricValues::gauge((TS, 6.0)));
         assert_eq!(
             find("datadog.trace_agent.receiver.serve_traces_ms.max").2,
-            MetricValues::gauge(8.0)
+            MetricValues::gauge((TS, 8.0))
         );
         assert_eq!(
             find("datadog.trace_agent.receiver.serve_traces_ms.count").2,
-            MetricValues::rate(2.0, SECOND)
+            MetricValues::rate((TS, 2.0), SECOND)
         );
         assert!(!reported
             .iter()
@@ -497,9 +538,9 @@ mod tests {
 
     #[test]
     fn counts_are_rates_over_the_measured_window() {
-        let telemetry = ReceiverTelemetry::new(HistogramConfiguration::default());
+        let telemetry = test_telemetry(HistogramConfiguration::default());
         assert!(
-            telemetry.take_window_events().is_empty(),
+            telemetry.take_window_events_at(TS).is_empty(),
             "an empty window reports nothing"
         );
 
@@ -507,17 +548,32 @@ mod tests {
         telemetry.window.lock().unwrap().started = Instant::now() - Duration::from_millis(13_400);
         telemetry.record(tags(), |stats| stats.payload_accepted += 4);
 
-        let reported = metrics(&telemetry.take_window_events());
+        let reported = metrics(&telemetry.take_window_events_at(TS));
         let (_, _, accepted) = reported
             .iter()
             .find(|(name, _, _)| name == "datadog.trace_agent.receiver.payload_accepted")
             .unwrap();
-        assert_eq!(*accepted, MetricValues::rate(4.0, Duration::from_secs(13)));
+        assert_eq!(*accepted, MetricValues::rate((TS, 4.0), Duration::from_secs(13)));
+    }
+
+    #[test]
+    fn take_window_events_stamps_live_unix_timestamp_and_distribution_copy() {
+        let histogram = HistogramConfiguration::new(&["avg".to_string()], &[], true, "dist.".to_string());
+        let telemetry = test_telemetry(histogram);
+        telemetry.record(tags(), |stats| {
+            stats.serve_time(Duration::from_millis(5), true);
+        });
+
+        let reported = metrics(&telemetry.take_window_events());
+        assert!(reported.iter().any(|(name, _, values)| {
+            name == "dist.datadog.trace_agent.receiver.serve_traces_ms"
+                && matches!(values, MetricValues::Distribution(_))
+        }));
     }
 
     #[test]
     fn window_overflow_counts_untagged() {
-        let telemetry = ReceiverTelemetry::new(HistogramConfiguration::default());
+        let telemetry = test_telemetry(HistogramConfiguration::default());
         for i in 0..=MAX_TAG_KEYS {
             let tags = ReceiverTags {
                 service: MetaString::from(i.to_string()),

@@ -1048,6 +1048,12 @@ async fn add_apm_pipeline_to_blueprint(
     semantic_registry: SemanticRegistryProvider,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
+    let default_hostname: MetaString = env_provider
+        .host()
+        .get_hostname()
+        .await
+        .error_context("Failed to get default hostname for APM source.")?
+        .into();
     // In standalone mode there is no workload provider, so the provider finds nothing and the source forwards requests
     // without a container ID
     let workload = Arc::new(env_provider.workload().clone());
@@ -1058,6 +1064,7 @@ async fn add_apm_pipeline_to_blueprint(
         config_system.live(|config| &config.shared.endpoints.api_key),
         agent_client.cloned(),
         semantic_registry,
+        default_hostname.clone(),
     )?;
     blueprint.add_source("dd_traces_in", dd_traces_in)?;
 
@@ -1065,7 +1072,8 @@ async fn add_apm_pipeline_to_blueprint(
         // Datadog traces are normalized, then join the shared trace pipeline that OTLP traces also feed.
         let traces = &config.domains.traces;
         let dd_traces_normalize_config = DatadogTraceNormalizerConfiguration::new()
-            .with_component2name(traces.features.contains(&ApmFeature::Component2Name));
+            .with_component2name(traces.features.contains(&ApmFeature::Component2Name))
+            .with_default_hostname(default_hostname);
         blueprint
             .add_transform("dd_traces_normalize", dd_traces_normalize_config)?
             .connect_components_in_order(["dd_traces_in.traces", "dd_traces_normalize", "traces_process"])?

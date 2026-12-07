@@ -94,6 +94,9 @@ pub struct TraceIntakeConfiguration {
     /// How the receiver telemetry reports its `serve_traces_ms` histogram, as DogStatsD reports histograms
     /// (`histogram_aggregates`, `histogram_percentiles`, `histogram_copy_to_distribution`).
     pub histogram: HistogramConfiguration,
+
+    /// Hostname attached to receiver telemetry metrics.
+    pub default_hostname: MetaString,
 }
 
 /// An intake endpoint version, as the trace-agent's `Version`.
@@ -124,7 +127,10 @@ impl TraceIntake {
     pub(super) fn new(config: TraceIntakeConfiguration, traces: mpsc::Sender<Vec<Trace>>) -> Self {
         Self {
             decoders: Arc::new(Semaphore::new(config.decoders.get())),
-            telemetry: Arc::new(ReceiverTelemetry::new(config.histogram.clone())),
+            telemetry: Arc::new(ReceiverTelemetry::new(
+                config.histogram.clone(),
+                config.default_hostname.clone(),
+            )),
             config: Arc::new(config),
             traces,
         }
@@ -508,6 +514,7 @@ mod tests {
             receiver_timeout: Duration::from_secs(5),
             reject_with_too_many_requests: false,
             histogram: HistogramConfiguration::default(),
+            default_hostname: MetaString::empty(),
         }
     }
 

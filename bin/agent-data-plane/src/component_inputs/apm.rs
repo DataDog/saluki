@@ -17,6 +17,7 @@ use saluki_components::sources::{
 use saluki_components::transforms::HistogramConfiguration;
 use saluki_env::WorkloadProvider;
 use saluki_error::GenericError;
+use stringtheory::MetaString;
 
 use super::{forwarder_configuration, trace_tag_replacer_configuration};
 
@@ -29,13 +30,14 @@ pub(crate) fn apm_source_configuration(
     config: &SalukiConfiguration, containerized: bool,
     workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>, api_key: Live<String>,
     agent_client: Option<RemoteAgentClientConfiguration>, semantic_registry: SemanticRegistryProvider,
+    default_hostname: MetaString,
 ) -> Result<ApmConfiguration, GenericError> {
     let apm = &config.domains.apm;
     let shared = &config.shared;
     let (bind_host, non_local_traffic) = apm.listen_host(&shared.bind_host, containerized);
 
     let trace_intake = if apm.native_trace_intake {
-        Some(trace_intake_configuration(config)?)
+        Some(trace_intake_configuration(config, default_hostname)?)
     } else {
         None
     };
@@ -61,7 +63,9 @@ pub(crate) fn apm_source_configuration(
 }
 
 /// Builds the native trace intake settings, with the receiver limits resolved as the trace-agent resolves them.
-fn trace_intake_configuration(config: &SalukiConfiguration) -> Result<TraceIntakeConfiguration, GenericError> {
+fn trace_intake_configuration(
+    config: &SalukiConfiguration, default_hostname: MetaString,
+) -> Result<TraceIntakeConfiguration, GenericError> {
     let apm = &config.domains.apm;
     let parallelism = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
     // The trace-agent sends its receiver histograms through DogStatsD, which summarizes them with these settings.
@@ -83,6 +87,7 @@ fn trace_intake_configuration(config: &SalukiConfiguration) -> Result<TraceIntak
             .features
             .contains(&traces::ApmFeature::TooManyRequests),
         histogram,
+        default_hostname,
     })
 }
 
@@ -242,6 +247,7 @@ mod tests {
             Live::new_fixed(String::new()),
             None,
             SemanticRegistryProvider::default(),
+            MetaString::from_static("test-host"),
         )
         .unwrap()
     }
@@ -263,6 +269,7 @@ mod tests {
             Live::new_fixed("api-key".to_string()),
             None,
             SemanticRegistryProvider::default(),
+            MetaString::from_static("test-host"),
         )
         .unwrap();
 
@@ -298,6 +305,7 @@ mod tests {
         assert_eq!(intake.decoder_timeout, std::time::Duration::from_millis(250));
         assert_eq!(intake.receiver_timeout, std::time::Duration::from_secs(7));
         assert!(!intake.reject_with_too_many_requests);
+        assert_eq!(intake.default_hostname, "test-host");
 
         config.domains.traces.features = vec![ApmFeature::TooManyRequests];
         let intake = source_configuration(&config, false).trace_intake.unwrap();
