@@ -25,10 +25,17 @@ use saluki_core::{
         test_util::{ContextParts, Outputs, TestComponentDriver},
         ComponentContext,
     },
+    data_model::{
+        origin::{OriginTagCardinality, RawOrigin},
+        tags::SharedTagSet,
+    },
     pooling::helpers::get_pooled_object_via_builder,
     topology::EventsBuffer,
 };
-use saluki_env::workload::{CaptureEntityResolver, EntityId};
+use saluki_env::{
+    workload::{origin::ResolvedOrigin, EntityId},
+    WorkloadProvider,
+};
 use saluki_io::{
     buf::{BytesBuffer, FixedSizeVec},
     deser::codec::dogstatsd::{DogStatsDCodec, DogStatsDCodecConfiguration, MetricPacket, ParsedPacket},
@@ -37,29 +44,30 @@ use saluki_io::{
 use stringtheory::MetaString;
 
 use super::{
-    filters::EnablePayloadsFilter, metrics::build_metrics, metrics::Metrics, replay::test_support::wait_until_inactive,
-    BufferDecodeContext, BufferDecodeMode, ContextResolvers, DecodeOutcome, DecoderContext, DogStatsDConfiguration,
-    DogStatsDDecoder, PacketForwarder, ReceivedBuffer, TrafficCapture, TrafficCaptureReader,
+    build_io_buffer_pool, filters::EnablePayloadsConfiguration, metrics::build_metrics,
+    replay::test_support::wait_until_inactive, BufferDecodeContext, ContextResolvers, DecodeOutcome, DecoderContext,
+    DogStatsDConfiguration, DogStatsDDecoder, ListenerState, Received, TrafficCapture, TrafficCaptureReader,
 };
 
 const TEST_WINDOWS_PIPE_SECURITY_DESCRIPTOR: &str = "D:AI(A;;GA;;;WD)";
 
 const TEST_BUFFER_SIZE: usize = 8192;
 
-/// PID that [`pid_container_resolver`] maps to [`pid_container_entity`].
+/// PID that [`pid_container_provider`] maps to [`pid_container_entity`].
 const TEST_PID: i32 = 42;
 
 fn test_component_context() -> ComponentContext {
     ComponentContext::test_source("dogstatsd_test")
 }
 
+/// A workload provider that maps PIDs to containers, and counts the lookups.
 #[derive(Default)]
-struct CaptureTestEntityResolver {
+struct PidTestWorkloadProvider {
     pid_map: StdMutex<HashMap<u32, EntityId>>,
     resolution_count: AtomicUsize,
 }
 
-impl CaptureTestEntityResolver {
+impl PidTestWorkloadProvider {
     fn with_pid_mapping(process_id: u32, entity_id: EntityId) -> Self {
         let mut pid_map = HashMap::new();
         pid_map.insert(process_id, entity_id);
@@ -82,24 +90,33 @@ impl CaptureTestEntityResolver {
     }
 }
 
-impl CaptureEntityResolver for CaptureTestEntityResolver {
-    fn resolve_container_entity_for_live_pid(&self, process_id: u32) -> Option<EntityId> {
+impl WorkloadProvider for PidTestWorkloadProvider {
+    fn get_tags_for_entity(&self, _: &EntityId, _: OriginTagCardinality) -> Option<SharedTagSet> {
+        None
+    }
+
+    fn get_resolved_origin(&self, _: RawOrigin<'_>) -> Option<ResolvedOrigin> {
+        None
+    }
+
+    fn get_container_id_for_origin(&self, origin: &RawOrigin<'_>) -> Option<MetaString> {
         self.resolution_count.fetch_add(1, Ordering::Relaxed);
         self.pid_map
             .lock()
             .expect("PID map lock should not be poisoned")
-            .get(&process_id)
-            .cloned()
+            .get(&origin.process_id()?)
+            .cloned()?
+            .try_into_container()
     }
 }
 
 fn pid_container_entity() -> EntityId {
-    EntityId::from_local_data("ci-pid-container").expect("container entity")
+    EntityId::Container("pid-container".into())
 }
 
-/// A resolver that maps [`TEST_PID`] to [`pid_container_entity`].
-fn pid_container_resolver() -> CaptureTestEntityResolver {
-    CaptureTestEntityResolver::with_pid_mapping(TEST_PID as u32, pid_container_entity())
+/// A workload provider that maps [`TEST_PID`] to [`pid_container_entity`].
+fn pid_container_provider() -> PidTestWorkloadProvider {
+    PidTestWorkloadProvider::with_pid_mapping(TEST_PID as u32, pid_container_entity())
 }
 
 /// The address of a Unix socket peer whose credentials carry `pid`.
@@ -148,8 +165,9 @@ fn test_decoder_context(origin_detection_enabled: bool) -> DecoderContext {
         codec: DogStatsDCodec::from_configuration(DogStatsDCodecConfiguration::default()),
         context_resolvers: ContextResolvers::for_tests(true, None),
         default_hostname: MetaString::from_static("default-hostname"),
-        enabled_filter: EnablePayloadsFilter::default(),
+        enable_payloads: EnablePayloadsConfiguration::for_test(),
         origin_detection_enabled,
+        origin_telemetry_enabled: false,
         stream_log_too_big: false,
         disable_verbose_logs: false,
         additional_tags: Vec::<String>::new().into(),
@@ -171,23 +189,25 @@ fn named_pipe_listen_address() -> ListenAddress {
     )
 }
 
-/// A listen address with its telemetry, for building the per-listener context a decoder decodes with.
-struct TestListener {
-    listen_addr: ListenAddress,
-    metrics: Metrics,
+/// The state of a listener on `listen_addr` with a single-buffer I/O pool, no forwarder, and no required EOL.
+fn test_listener_state(listen_addr: ListenAddress) -> ListenerState {
+    let (io_buffer_pool, _shrinker) = build_io_buffer_pool(1, 1, TEST_BUFFER_SIZE);
+    ListenerState::new(
+        &test_source_context().context,
+        listen_addr.clone(),
+        false,
+        None,
+        io_buffer_pool,
+        test_decoder_context(false),
+        None,
+    )
 }
 
-impl TestListener {
-    fn new(listen_addr: ListenAddress) -> Self {
-        let metrics = build_metrics(&listen_addr, &test_component_context(), false);
-        Self { listen_addr, metrics }
-    }
-
-    fn decode_context<'a>(
-        &'a self, eol_required: bool, packet_forwarder: Option<&'a PacketForwarder>, mode: BufferDecodeMode,
-    ) -> BufferDecodeContext<'a> {
-        BufferDecodeContext::new(&self.listen_addr, eol_required, &self.metrics, packet_forwarder, mode)
-    }
+/// Prefixes `payload` with its length, as a UDS stream client frames it.
+fn length_delimited(payload: &[u8]) -> Vec<u8> {
+    let mut frame = (payload.len() as u32).to_le_bytes().to_vec();
+    frame.extend_from_slice(payload);
+    frame
 }
 
 /// A decoder wired to a test source context, along with the outputs it dispatches to.
@@ -205,15 +225,23 @@ impl DecoderFixture {
         }
     }
 
+    /// Returns a decoder that shares the decoder context of `listener`, as the handler of a connected stream does.
+    fn for_listener(listener: &ListenerState) -> Self {
+        Self::new(listener.decoder_context.clone())
+    }
+
     /// Hands `io_buffer`, holding `bytes_read` freshly read bytes, to the decoder, and returns the outcome along with
-    /// the I/O buffer the decoder gives back.
+    /// the I/O buffer, which keeps any partial frame.
     async fn decode_once(
-        &mut self, context: &mut BufferDecodeContext<'_>, io_buffer: BytesBuffer, bytes_read: usize,
+        &mut self, context: &mut BufferDecodeContext<'_>, mut io_buffer: BytesBuffer, bytes_read: usize,
         peer_addr: &ConnectionAddress,
     ) -> (DecodeOutcome, BytesBuffer) {
-        let (received, returned_buffer) = ReceivedBuffer::with_return(io_buffer, bytes_read, peer_addr.clone(), None);
-        let outcome = self.decoder.decode_buffer(context, received).await;
-        let io_buffer = returned_buffer.await.expect("decoder should return the I/O buffer");
+        let received = Received {
+            bytes_read,
+            peer_addr: peer_addr.clone(),
+            process_origin: None,
+        };
+        let outcome = self.decoder.decode(context, &mut io_buffer, &received).await;
         (outcome, io_buffer)
     }
 }

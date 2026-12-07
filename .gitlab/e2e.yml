@@ -1,16 +1,23 @@
-build-correctness-tools-image:
+# Builds the correctness tools image natively for one architecture and pushes it as
+# `correctness-tools:<commit>-<arch>`. The correctness tests use the amd64 image. Each run starts a new builder with
+# empty cache mounts, so the job gets the resources and timeout of the ADP image builds.
+.build-correctness-tools-image-base:
+  extends: .build-common-variables
   stage: e2e
-  image: ${DOCKER_BUILD_IMAGE}
+  image: ${SALUKI_GENERAL_CI_IMAGE}
   needs: []
   retry: 2
-  timeout: 10m
+  timeout: 25m
   script:
+    - docker buildx create --name correctness-tools-builder --driver docker-container --use
     - docker buildx build
-      --platform linux/amd64
+      --platform linux/${TEST_ARCH}
       --file ./docker/Dockerfile.correctness-tools
-      --tag ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}
-      --build-arg BUILD_IMAGE=${PUBLIC_BASE_IMAGE}
+      --tag ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}-${TEST_ARCH}
+      --build-arg BUILD_IMAGE=${ADP_BUILD_IMAGE}
+      --build-arg BUILD_BASE=build-prepped
       --build-arg APP_IMAGE=${PUBLIC_BASE_IMAGE}
+      --build-arg CI
       --label git.repository=${CI_PROJECT_NAME}
       --label git.branch=${CI_COMMIT_REF_NAME}
       --label git.commit=${CI_COMMIT_SHA}
@@ -19,6 +26,20 @@ build-correctness-tools-image:
       --push
       .
 
+build-correctness-tools-image-amd64:
+  extends: .build-correctness-tools-image-base
+  tags: ["docker-in-docker:amd64"]
+  variables:
+    TEST_ARCH: amd64
+
+build-correctness-tools-image-arm64:
+  extends: .build-correctness-tools-image-base
+  tags: ["docker-in-docker:arm64"]
+  variables:
+    TEST_ARCH: arm64
+
+# Builds the bundled Agent and ADP image for both architectures. The Dockerfile only copies files and removes some, so
+# the build compiles nothing.
 build-bundled-agent-adp-image:
   stage: e2e
   image: ${DOCKER_BUILD_IMAGE}
@@ -42,7 +63,7 @@ build-bundled-agent-adp-image:
       echo "Building converged image on DD_AGENT_IMAGE=${DD_AGENT_IMAGE}"
     # AGENT_NIGHTLY changes the image contents; schedules sharing a commit need separate tags.
     - docker buildx build
-      --platform linux/amd64
+      --platform linux/amd64,linux/arm64
       --file ./docker/Dockerfile.datadog-agent
       --tag ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID}
       --build-arg DD_AGENT_IMAGE="${DD_AGENT_IMAGE}"
@@ -57,22 +78,36 @@ build-bundled-agent-adp-image:
       --push
       .
 
-# Compile panoramic and the static courier once. The dynamically generated child pipeline below
-# pulls this artifact instead of rebuilding per test.
-build-panoramic-binary:
+# Compiles panoramic and the static courier once for each architecture. The Linux integration jobs and the
+# dynamically generated child pipeline below pull this artifact instead of rebuilding per test. The child pipeline uses
+# the amd64 artifact.
+.build-panoramic-binary-base:
   extends: .build-common-variables
   stage: e2e
-  tags: ["arch:amd64"]
   needs: []
   retry: 2
   timeout: 30m
   image: "${SALUKI_BUILD_CI_IMAGE}"
   artifacts:
     expire_in: 1 day
-    paths: [target/release/panoramic, target/x86_64-unknown-linux-musl/release/courier]
+    paths:
+      - target/release/panoramic
+      - target/${COURIER_TARGET}/release/courier
   script:
     - make build-panoramic
-    - make build-courier COURIER_TARGET=x86_64-unknown-linux-musl
+    - make build-courier COURIER_TARGET=${COURIER_TARGET}
+
+build-panoramic-binary-amd64:
+  extends: .build-panoramic-binary-base
+  tags: ["arch:amd64"]
+  variables:
+    COURIER_TARGET: x86_64-unknown-linux-musl
+
+build-panoramic-binary-arm64:
+  extends: .build-panoramic-binary-base
+  tags: ["arch:arm64"]
+  variables:
+    COURIER_TARGET: aarch64-unknown-linux-musl
 
 # Scan test/correctness/cases/ and emit a child-pipeline YAML with one job per test
 # directory. Each emitted job extends mixins from .gitlab/correctness-mixins.yml.
@@ -81,8 +116,8 @@ generate-correctness-pipeline:
   image: "${SALUKI_BUILD_CI_IMAGE}"
   needs:
     - build-bundled-agent-adp-image
-    - build-correctness-tools-image
-    - build-panoramic-binary
+    - build-correctness-tools-image-amd64
+    - build-panoramic-binary-amd64
   script:
     - bash ci/tooling/generate-correctness-pipeline.sh > generated-correctness.yml
   artifacts:
@@ -99,6 +134,8 @@ run-correctness-tests:
     # CI_PIPELINE_ID so the child's `needs:[pipeline: ..., job: ...]` can
     # reference the parent pipeline (in the child, $CI_PIPELINE_ID is its own).
     PARENT_PIPELINE_ID: $CI_PIPELINE_ID
+    # The bundled image uses the parent's Agent selection. Schedule variables don't pass to the child by default.
+    PARENT_AGENT_NIGHTLY: $AGENT_NIGHTLY
   trigger:
     include:
       # this is the file we generated in the previous step
@@ -107,62 +144,98 @@ run-correctness-tests:
     # folds child status into the parent
     strategy: depend
 
-test-integration:
+# Runs every integration case on Linux, with the images the pipeline built. Each variant sets `TEST_ARCH`, its runner,
+# and the `needs` that build its architecture.
+.test-integration-linux-base:
   stage: e2e
+  retry: 2
+  timeout: 20m
+  image: "${SALUKI_BUILD_CI_IMAGE}"
+  id_tokens:
+    DD_STS_OIDC_TOKEN:
+      aud: dd-sts
+  artifacts:
+    expire_in: 1 week
+    reports:
+      junit: $PANORAMIC_LOG_DIR/panoramic.xml
+    paths:
+      - $PANORAMIC_LOG_DIR/
+    when: always
+  variables:
+    # Bound reporting separately so GitLab still has time to collect the XML and raw logs.
+    RUNNER_SCRIPT_TIMEOUT: 15m
+    RUNNER_AFTER_SCRIPT_TIMEOUT: 2m
+    PANORAMIC_LOG_DIR: integration-logs/${CI_JOB_ID}
+    BUNDLED_IMAGE: ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID}
+    CORRECTNESS_TOOLS_IMAGE: ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}-${TEST_ARCH}
+  before_script:
+    # The upload runs in a separate shell. Keep its credentials out of the test processes.
+    - unset DD_STS_OIDC_TOKEN DD_API_KEY
+  script:
+    # Copy the images we built to the local Docker instance, under the tags the Makefile builds locally, so we can
+    # share the integration test configurations between CI and local test runs. The correctness-tools image runs the
+    # intake participant.
+    - docker pull "$BUNDLED_IMAGE"
+    - docker inspect --format 'Bundled Agent image {{ index .Config.Labels "agent.image" }}' "$BUNDLED_IMAGE"
+    - docker tag "$BUNDLED_IMAGE" saluki-images/datadog-agent:testing-devel
+    - docker pull "$CORRECTNESS_TOOLS_IMAGE"
+    - docker tag "$CORRECTNESS_TOOLS_IMAGE" saluki-images/correctness-tools:latest
+    # Run the panoramic binary and the courier that build-panoramic-binary-<arch> published, from the repository root.
+    - target/release/panoramic run -d $(pwd)/test/integration/cases
+  after_script:
+    - bash ci/tooling/report-panoramic-results.sh convert integration
+    - bash ci/tooling/report-panoramic-results.sh upload
+
+test-integration-linux-arm64:
+  extends: .test-integration-linux-base
+  tags: ["docker-in-docker:arm64"]
+  needs:
+    - build-bundled-agent-adp-image
+    - build-correctness-tools-image-arm64
+    - build-panoramic-binary-arm64
+  variables:
+    TEST_ARCH: arm64
+
+test-integration-linux-amd64:
+  extends: [.test-integration-linux-base, .skip-on-development-push]
   tags: ["docker-in-docker:amd64"]
   needs:
     - build-bundled-agent-adp-image
-    - build-correctness-tools-image
-    - build-panoramic-binary
-  retry: 2
-  timeout: 15m
-  image: "${SALUKI_BUILD_CI_IMAGE}"
-  artifacts:
-    expire_in: 1 week
-    paths:
-      - integration-logs/
-    when: always
+    - build-correctness-tools-image-amd64
+    - build-panoramic-binary-amd64
   variables:
-    # Looks weird but we need to set this so that the test runner knows the right image path to pull the `alpine` image, which is required by
-    # `airlock` to properly configure some permissions on the shared volume before the target container is started. We don't have access to
-    # Docker Hub so the default of `alpine:latest` is insufficient.
-    PANORAMIC_ALPINE_IMAGE: registry.ddbuild.io/alpine:latest
-    PANORAMIC_LOG_DIR: integration-logs
-  script:
-    # Copy the images we built to the local Docker instance, under the tags the Makefile builds locally, so we can
-    # share the integration test configurations between CI and local test runs. The correctness-tools image provides
-    # the intake sidecar that opted-in test cases run.
-    - docker pull ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID}
-    - docker inspect --format 'Bundled Agent image {{ index .Config.Labels "agent.image" }}' ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID}
-    - docker tag ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID} saluki-images/datadog-agent:testing-devel
-    - docker pull ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}
-    - docker tag ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA} saluki-images/correctness-tools:latest
-    # Run the panoramic binary and the courier that build-panoramic-binary published, from the repository root.
-    - target/release/panoramic run -d $(pwd)/test/integration/cases
+    TEST_ARCH: amd64
 
-# Runs the subset of integration tests that have opted in to the `mac` runtime
-# directly on a bare-metal macOS runner. No Docker, no virtualization: panoramic spawns ADP
-# (and the Core Agent for converged tests) as real macOS processes against a per-test temp
-# state directory. The Datadog Agent is installed into a sandbox under /tmp/saluki-dda by
-# the Makefile target (idempotent: re-uses the install across runs if the pinned version is
-# already present). The sandbox install never touches /opt/datadog-agent, so any system
-# install on the runner is left alone.
+# Runs the integration cases that declare macOS directly on a bare-metal macOS runner. No
+# Docker, no virtualization: panoramic spawns ADP (and the Core Agent for converged cases) as
+# real macOS processes under /tmp/panoramic, one case at a time. The Datadog Agent is
+# installed into a sandbox under /tmp/saluki-dda by the Makefile target (idempotent: re-uses
+# the install across runs if the pinned version is already present). The sandbox install never
+# touches /opt/datadog-agent, so any system install on the runner is left alone.
 .test-integration-macos-base:
   stage: e2e
   needs: []
   retry: 2
-  timeout: 30m
+  timeout: 48m
+  id_tokens:
+    DD_STS_OIDC_TOKEN:
+      aud: dd-sts
   artifacts:
     expire_in: 1 week
+    reports:
+      junit: $PANORAMIC_LOG_DIR/panoramic.xml
     paths:
-      - integration-logs/
+      - $PANORAMIC_LOG_DIR/
     when: always
   variables:
-    PANORAMIC_LOG_DIR: integration-logs
+    RUNNER_SCRIPT_TIMEOUT: 40m
+    RUNNER_AFTER_SCRIPT_TIMEOUT: 5m
+    PANORAMIC_LOG_DIR: integration-logs/${CI_JOB_ID}
   before_script:
+    - unset DD_STS_OIDC_TOKEN DD_API_KEY
     # Defensive: clean up any leftover Agent/ADP processes from prior runs on this shared
-    # runner. All test-Agent ports are shifted out of the canonical range (see
-    # panoramic::test_env::port_isolation_env), so we don't need to touch a system
+    # runner. All test-Agent ports are shifted out of the canonical range (see `DEFAULT_ENV` in
+    # bin/correctness/panoramic/src/participants/datadog_agent.rs), so we don't need to touch a system
     # install at /opt/datadog-agent. We do need to sweep:
     #   - our own Core Agent sandbox under /tmp/saluki-dda (trace-agent / process-agent
     #     children that survived a non-graceful job termination still hold our shifted ports)
@@ -170,36 +243,38 @@ test-integration:
     #     $CI_PROJECT_DIR/target/<profile>/, holds UDP 48125 / TCP 45100–45102 etc. across runs).
     #     Both profiles are swept because BUILD_PROFILE flows from .gitlab-ci.yml workflow
     #     rules: `release` on dev pipelines, `optimized-release` on tagged release pipelines.
+    #   - a stranded datadog-intake process (built into $CI_PROJECT_DIR/target/release/), which holds TCP 2049 and
+    #     UDP 9125 across runs.
     #   - stale Datadog Agent DMG mounts from interrupted installs; these runners persist across jobs.
     #   - the state directory of participant cases, which panoramic refuses to start with while it exists.
     - sudo pkill -9 -f /tmp/saluki-dda/ || true
     - bash ci/tooling/cleanup-macos-dda-mounts.sh || true
     - sudo pkill -9 -f /target/release/agent-data-plane || true
     - sudo pkill -9 -f /target/optimized-release/agent-data-plane || true
+    - sudo pkill -9 -f /target/release/datadog-intake || true
     - sudo rm -rf /tmp/panoramic
   script:
     - make test-integration-macos-ci
   after_script:
+    # Write the JUnit report first. It needs no network, and a stale mount can stall the diagnostics below.
+    - bash ci/tooling/report-panoramic-results.sh convert integration
     # Collect host-level diagnostics into the artifact so we have something to debug from
     # when something fails outside panoramic's per-test log capture (bootstrap-Agent failures,
     # system state, stranded processes from this run). Runs whether the test step passed or
     # failed.
-    - mkdir -p integration-logs/host-diag
-    - sw_vers > integration-logs/host-diag/sw_vers.txt 2>&1 || true
-    - uname -a > integration-logs/host-diag/uname.txt 2>&1 || true
-    - mount > integration-logs/host-diag/mount.txt 2>&1 || true
-    - df -h > integration-logs/host-diag/df.txt 2>&1 || true
-    - ps -axo pid,ppid,user,command > integration-logs/host-diag/ps.txt 2>&1 || true
-    - cp /tmp/saluki-agent-bootstrap.log integration-logs/host-diag/saluki-agent-bootstrap.log 2>/dev/null || true
-    - ls -la /tmp/saluki-dda/datadog-agent/etc/ > integration-logs/host-diag/sandbox-etc.txt 2>&1 || true
+    - mkdir -p "$PANORAMIC_LOG_DIR/host-diag"
+    - sw_vers > "$PANORAMIC_LOG_DIR/host-diag/sw_vers.txt" 2>&1 || true
+    - uname -a > "$PANORAMIC_LOG_DIR/host-diag/uname.txt" 2>&1 || true
+    - mount > "$PANORAMIC_LOG_DIR/host-diag/mount.txt" 2>&1 || true
+    - df -h > "$PANORAMIC_LOG_DIR/host-diag/df.txt" 2>&1 || true
+    - ps -axo pid,ppid,user,command > "$PANORAMIC_LOG_DIR/host-diag/ps.txt" 2>&1 || true
+    - cp /tmp/saluki-agent-bootstrap.log "$PANORAMIC_LOG_DIR/host-diag/saluki-agent-bootstrap.log" 2>/dev/null || true
+    - ls -la /tmp/saluki-dda/datadog-agent/etc/ > "$PANORAMIC_LOG_DIR/host-diag/sandbox-etc.txt" 2>&1 || true
     - bash ci/tooling/cleanup-macos-dda-mounts.sh || true
+    - bash ci/tooling/report-panoramic-results.sh upload
 
 test-integration-macos-arm64:
-  extends:
-    - .macos-arm64-test-job
-    - .test-integration-macos-base
+  extends: [.macos-arm64-test-job, .test-integration-macos-base]
 
 test-integration-macos-amd64:
-  extends:
-    - .macos-amd64-test-job
-    - .test-integration-macos-base
+  extends: [.macos-amd64-test-job, .test-integration-macos-base, .skip-on-development-push]

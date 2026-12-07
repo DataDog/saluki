@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Installs rustup and the various toolchains required for tests and builds.
+# Installs rustup and the Rust toolchain that `RUST_VERSION` names. The image installs the pinned nightly toolchains
+# afterwards, with `make toolchain-preinstall`.
 #
 set -euo pipefail
 set -x
@@ -18,10 +19,3 @@ rustup toolchain install --profile minimal --component clippy,rustfmt ${RUST_VER
 
 # Panoramic's courier is built as a static musl binary (`make build-courier`).
 rustup target add --toolchain ${RUST_VERSION} "$(uname -m)-unknown-linux-musl"
-
-# Install `rustfmt` via the nightly toolchain.
-#
-# We do manual cleanup afterwards to remove most of the actual toolchain bits, since all we care about
-# is `rustfmt` itself.
-rustup toolchain install --profile minimal --component rustfmt nightly
-rm -rf /root/.rustup/toolchains/nightly-*/lib/rustlib/*/lib

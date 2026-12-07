@@ -1,0 +1,14 @@
+upgrade:
+  - |
+    Agent Data Plane now emits its liveness gauge as ``datadog.agent.data_plane.running`` and its service check as
+    ``datadog.agent.data_plane.up``. Update queries that use ``datadog.agent_data_plane.running`` or
+    ``datadog.agent_data_plane.up``.
+  - |
+    ADP-specific internal metrics now use the ``data_plane.`` prefix instead of ``adp.``. On the ADP
+    ``/metrics`` endpoint, the prefix changes from ``adp__`` to ``data_plane__``. Update scrape mappings,
+    dashboards, and monitors that use these names. Compatibility metrics sent through the Remote Agent Registry
+    keep their existing names, such as ``dogstatsd__processed`` and ``transactions__success``.
+  - |
+    Remove the duplicate startup ``adp.running`` gauge, previously collected as ``datadog.agent.adp.running``
+    when scraped with the Agent namespace. Use ``datadog.agent.data_plane.running`` for connected ADP installations.
+    Standalone mode does not emit the liveness gauge.

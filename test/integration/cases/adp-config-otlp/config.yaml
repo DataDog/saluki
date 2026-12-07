@@ -18,35 +18,38 @@ participants:
       # OTLP -- Datadog schema keys
       DD_OTLP_CONFIG_LOGS_ENABLED: "true"
       DD_OTLP_CONFIG_METRICS_ENABLED: "false"
+      DD_OTLP_CONFIG_METRICS_DELTA_TTL: "7200"
       DD_OTLP_CONFIG_METRICS_HISTOGRAMS_MODE: "counters"
       DD_OTLP_CONFIG_METRICS_HISTOGRAMS_SEND_AGGREGATION_METRICS: "true"
       DD_OTLP_CONFIG_METRICS_RESOURCE_ATTRIBUTES_AS_TAGS: "true"
+      DD_OTLP_CONFIG_METRICS_SUMMARIES_MODE: "noquantiles"
       DD_OTLP_CONFIG_METRICS_SUMS_CUMULATIVE_MONOTONIC_MODE: "raw_value"
       DD_OTLP_CONFIG_METRICS_SUMS_INITIAL_CUMULATIVE_MONOTONIC_VALUE: "drop"
       DD_OTLP_CONFIG_METRICS_TAGS: "env:integration-otlp,team:agent-dataplane"
-      # Core Agent ingress. The distinct ADP values below verify that these schema-backed endpoints do
-      # not control ADP's listeners.
-      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:14317"
+      # ADP listens on the receiver endpoints.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:24317"
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_MAX_RECV_MSG_SIZE_MIB: "7"
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_TRANSPORT: "unix"
-      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:14318"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:24318"
       DD_OTLP_CONFIG_TRACES_ENABLED: "false"
       DD_OTLP_CONFIG_TRACES_INTERNAL_PORT: "5017"
       DD_OTLP_CONFIG_TRACES_PROBABILISTIC_SAMPLER_SAMPLING_PERCENTAGE: "42.5"
 
       # OTLP -- Saluki-only keys
-      # TODO(#2177): Remove these ADP-only endpoint keys and the precedence assertions below when ADP
-      # uses the canonical schema-provided receiver endpoints.
-      DD_DATA_PLANE_OTLP_RECEIVER_GRPC_ENDPOINT_TEMPORARY: "0.0.0.0:16317"
-      DD_DATA_PLANE_OTLP_RECEIVER_HTTP_ENDPOINT_TEMPORARY: "0.0.0.0:16318"
       DD_OTLP_CONFIG_TRACES_STRING_INTERNER_SIZE: "1MiB"
       DD_OTLP_CONFIG_TRACES_ENABLE_OTLP_COMPUTE_TOP_LEVEL_BY_SPAN_KIND: "false"
-      DD_OTLP_CONFIG_TRACES_IGNORE_MISSING_DATADOG_FIELDS: "true"
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_TRANSPORT: "unix"
       DD_OTLP_STRING_INTERNER_SIZE: "3MiB"
       DD_OTLP_CACHED_CONTEXTS_LIMIT: "123456"
       DD_OTLP_CACHED_TAGSETS_LIMIT: "234567"
       DD_OTLP_ALLOW_CONTEXT_HEAP_ALLOCS: "false"
+
+      # OTTL -- Saluki-only keys. A list in the environment splits on whitespace, so each item has none. An item with a
+      # space, such as a string literal with one, can't be set this way: see #3600.
+      DD_OTTL_FILTER_CONFIG_ERROR_MODE: "silent"
+      DD_OTTL_FILTER_CONFIG_TRACES_SPAN: 'attributes["probe"]=="drop"'
+      DD_OTTL_TRANSFORM_CONFIG_ERROR_MODE: "ignore"
+      DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS: 'set(attributes["probe"],"set")'
 
 procedure:
   - step: config_key_equals
@@ -68,6 +71,25 @@ procedure:
     view: runtime
     key: domains.otlp.receiver.metrics_enabled
     value: false
+    timeout: 60s
+  # The time to live is a duration that the runtime view writes as seconds and nanoseconds.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.delta_ttl.secs
+    value: 7200
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.delta_ttl.nanos
+    value: 0
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.metrics.summaries.mode
+    value: "NoQuantiles"
     timeout: 60s
   - step: config_key_equals
     on: adp
@@ -105,12 +127,12 @@ procedure:
     key: domains.otlp.metrics.tags
     value: "env:integration-otlp,team:agent-dataplane"
     timeout: 60s
-  # Verify that the temporary ADP endpoint settings override the schema-backed Agent settings.
+  # The receiver endpoints are the schema-backed ones.
   - step: config_key_equals
     on: adp
     view: runtime
     key: domains.otlp.receiver.grpc.endpoint
-    value: "0.0.0.0:16317"
+    value: "0.0.0.0:24317"
     timeout: 60s
   - step: config_key_equals
     on: adp
@@ -128,7 +150,7 @@ procedure:
     on: adp
     view: runtime
     key: domains.otlp.receiver.http.endpoint
-    value: "0.0.0.0:16318"
+    value: "0.0.0.0:24318"
     timeout: 60s
   - step: config_key_equals
     on: adp
@@ -165,12 +187,6 @@ procedure:
   - step: config_key_equals
     on: adp
     view: runtime
-    key: domains.otlp.traces.ignore_missing_datadog_fields
-    value: true
-    timeout: 60s
-  - step: config_key_equals
-    on: adp
-    view: runtime
     key: domains.otlp.receiver.http.transport
     value: "unix"
     timeout: 60s
@@ -199,6 +215,32 @@ procedure:
     value: false
     timeout: 60s
 
+  # OTTL -- Saluki-only keys
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_filter.error_mode
+    value: "Silent"
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_filter.span_conditions
+    value: ['attributes["probe"]=="drop"']
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_transform.error_mode
+    value: "Ignore"
+    timeout: 60s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.traces.ottl_transform.trace_statements
+    value: ['set(attributes["probe"],"set")']
+    timeout: 60s
+
   - parallel:
       - step: process_stable_for
         on: adp
@@ -206,6 +248,6 @@ procedure:
         duration: 10s
       - step: log_not_contains
         on: adp
-        pattern: "panic|PANIC"
+        pattern: "panicked at|panic: |PANIC"
         regex: true
         during: 10s

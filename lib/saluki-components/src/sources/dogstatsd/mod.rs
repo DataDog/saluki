@@ -8,39 +8,46 @@
 
 use std::{
     future::Future,
-    io, mem,
+    io,
     num::NonZeroUsize,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, LazyLock, Mutex as StdMutex},
+    sync::{Arc, LazyLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
 use bytes::{Buf, BufMut};
 use bytesize::ByteSize;
-use saluki_common::sync::{
-    shutdown::{ShutdownCoordinator, ShutdownHandle},
-    work_queue::{self, WorkQueueReceiver, WorkQueueSender},
+use saluki_common::{
+    sync::{
+        shutdown::ShutdownHandle,
+        work_queue::{self, WorkQueueReceiver, WorkQueueSender},
+    },
+    time::get_coarse_unix_timestamp,
 };
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder, MemoryLimiter, UsageExpr},
     components::{sources::*, BuildContext},
-    data_model::event::{
-        eventd::EventD,
-        metric::{Metric, MetricMetadata, MetricOrigin},
-        service_check::ServiceCheck,
-        Event, EventType,
+    data_model::{
+        event::{
+            eventd::EventD,
+            metric::{Metric, MetricMetadata, MetricOrigin},
+            service_check::ServiceCheck,
+            Event, EventType,
+        },
+        origin::{OriginTagCardinality, RawOrigin},
+        tags::{RawTags, SharedTagSet},
     },
     pooling::{ElasticObjectPool, ObjectPool as _},
     runtime::{
         self,
         state::{AcquireError, ResourceLease},
-        InitializationError, ShutdownStrategy, Supervisable, SupervisorFuture,
+        ShutdownStrategy,
     },
-    topology::{EventsBuffer, OutputDefinition},
+    topology::{interconnect::EventBufferManager, EventsBuffer, OutputDefinition, DEFAULT_EVENTS_BUFFER_CAPACITY},
 };
-use saluki_env::{workload::CaptureEntityResolver, WorkloadProvider};
+use saluki_env::{workload::EntityId, WorkloadProvider};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::{
     buf::{BytesBuffer, ClearableIoBuffer as _, CollapsibleReadWriteIoBuffer as _, FixedSizeVec, ReadIoBuffer as _},
@@ -55,8 +62,7 @@ use snafu::Snafu;
 use stringtheory::MetaString;
 use tokio::{
     pin, select,
-    sync::{mpsc, oneshot},
-    time::{interval, MissedTickBehavior},
+    time::{interval, Interval, MissedTickBehavior},
 };
 use tracing::{debug, error, info, trace, warn};
 
@@ -68,7 +74,7 @@ use self::framer::{get_framer, DsdFramer, Frame};
 use crate::sources::dogstatsd::tags::WellKnownTags;
 
 mod filters;
-use self::filters::EnablePayloadsFilter;
+pub use self::filters::EnablePayloadsConfiguration;
 
 mod metrics;
 use self::metrics::{build_metrics, ForwarderMetrics, Metrics};
@@ -76,16 +82,15 @@ use self::metrics::{build_metrics, ForwarderMetrics, Metrics};
 mod replay;
 use self::replay::{CaptureRecord, CapturedTaggerHandle, TrafficCapture};
 pub use self::replay::{
-    DogStatsDCaptureAPIHandler, DogStatsDCaptureControl, DogStatsDReplayAPIHandler, DogStatsDReplayControl,
-    ReplaySession, TimestampResolution, TrafficCaptureReader, DEFAULT_REPLAY_LOOPS, REPLAY_CREDENTIALS_GID,
+    CaptureTriggerBody, CaptureTriggerResponseBody, DogStatsDCaptureAPIHandler, DogStatsDCaptureControl,
+    DogStatsDReplayAPIHandler, DogStatsDReplayControl, ReplayControlError, ReplaySession, ReplaySessionResponseBody,
+    TimestampResolution, TrafficCaptureReader, CAPTURE_TRIGGER_ROUTE, DEFAULT_REPLAY_LOOPS, REPLAY_CREDENTIALS_GID,
+    REPLAY_SESSION_ROUTE,
 };
 
 mod origin;
 pub use self::origin::OriginEnrichmentConfiguration;
-use self::origin::{
-    origin_from_event_packet, origin_from_metric_packet, origin_from_service_check_packet, DogStatsDOriginTagResolver,
-    ProcessOrigin,
-};
+use self::origin::{origin_from_packet, DogStatsDOriginTagResolver, ProcessOrigin};
 
 mod resolver;
 use self::resolver::ContextResolvers;
@@ -121,21 +126,6 @@ fn default_decoder_worker_count(vcpus: usize) -> usize {
     vcpus
         .saturating_sub(DOGSTATSD_LISTENER_WORKER_COUNT + DOGSTATSD_PIPELINE_COUNT)
         .max(MIN_DOGSTATSD_WORKER_COUNT)
-}
-
-/// Controls which payload types are forwarded to the backend.
-pub struct EnablePayloadsConfiguration {
-    /// Whether or not to enable sending series (counter/gauge/rate) payloads.
-    pub series: bool,
-
-    /// Whether or not to enable sending sketch (distribution) payloads.
-    pub sketches: bool,
-
-    /// Whether or not to enable sending event payloads.
-    pub events: bool,
-
-    /// Whether or not to enable sending service check payloads.
-    pub service_checks: bool,
 }
 
 const MIN_CAPTURE_DEPTH: usize = 1024;
@@ -318,11 +308,19 @@ pub struct DogStatsDConfiguration {
 
     /// Whether or not to allow heap allocations when resolving contexts.
     ///
-    /// When resolving contexts during parsing, the metric name and tags are interned to reduce memory usage. The
-    /// interner has a fixed size, however, which means some strings can fail to be interned if the interner is full.
-    /// When set to `true`, we allow these strings to be allocated on the heap like normal, but this can lead to
-    /// increased (unbounded) memory usage. When set to `false`, if the metric name and all of its tags can't be
-    /// interned, the metric is skipped.
+    /// This setting selects which bounded string store the context resolvers use:
+    ///
+    /// - When set to `true`, each context is one packed allocation. Recurring strings of 8 bytes or more become IDs in
+    ///   a shared `SymbolTable`, and other strings stay inline in the context. A full table never drops a metric, but
+    ///   memory usage for contexts is unbounded.
+    /// - When set to `false`, the resolvers copy string bytes into each packed context allocation. An interner lease
+    ///   bounds the strings that do not fit inline in a `MetaString`. The resolvers skip the metric if they cannot
+    ///   acquire the lease for its name and all its tags.
+    ///
+    /// The interner size settings bound each store. Event and service check tags always use the
+    /// `GenericMapInterner`.
+    ///
+    /// Defaults to `true`.
     pub allow_context_heap_allocations: bool,
 
     /// Whether or not to enable support for no-aggregation pipelines.
@@ -337,6 +335,8 @@ pub struct DogStatsDConfiguration {
     /// When `context_string_interner_size_bytes` isn't set, this value is multiplied by 512 bytes per entry to
     /// derive the interner byte size. This provides backwards compatibility for customers migrating configurations
     /// from the Core Agent, where this setting represents an entry count rather than a byte size.
+    ///
+    /// Defaults to 4096, which gives 2 MiB.
     pub context_string_interner_entry_count: u64,
 
     /// Total size of the string interner used for contexts, in bytes.
@@ -344,6 +344,17 @@ pub struct DogStatsDConfiguration {
     /// When set, this takes priority over `context_string_interner_entry_count`. This controls the amount of memory
     /// that can be used to intern metric names and tags. If the interner is full, metrics with contexts that haven't
     /// already been resolved may or may not be dropped, depending on the value of `allow_context_heap_allocations`.
+    ///
+    /// The source builds two string stores of this size, and both context resolvers share them:
+    ///
+    /// - a `SymbolTable` for metric contexts when `allow_context_heap_allocations` is `true`
+    /// - a `GenericMapInterner` for metric contexts when `allow_context_heap_allocations` is `false`, and for event
+    ///   and service check tags in both cases
+    ///
+    /// `SymbolTable` allocates its storage on demand, so this size is an upper bound; `GenericMapInterner`
+    /// allocates its backing buffer up front.
+    ///
+    /// Defaults to unset, so `context_string_interner_entry_count` sets the size.
     pub context_string_interner_size_bytes: Option<ByteSize>,
 
     /// The maximum number of cached contexts to allow.
@@ -401,14 +412,11 @@ pub struct DogStatsDConfiguration {
     ///
     /// Detected origins are only resolved to workload tags when a provider is set. Origin detection itself is
     /// controlled by `origin_enrichment`.
-    pub workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
-
-    /// Resolver to use for mapping live sender PIDs to container entities before deferred processing.
     ///
-    /// This resolver pins the sender entity while socket credentials are current so origin enrichment and traffic
-    /// capture do not resolve a stale or reused PID later. It is set separately from the workload provider because it
-    /// only needs a narrow live-PID lookup.
-    pub capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
+    /// The provider also finds the container of each sender PID when the packet arrives, while the socket credentials
+    /// are current. Origin enrichment and traffic capture use that container, so they don't resolve a stale or reused
+    /// PID later.
+    pub workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
 
     /// Additional tags to add to all metrics.
     ///
@@ -517,16 +525,10 @@ impl DogStatsDConfiguration {
             permissive_decoding: true,
             set_timing_unit: false,
             minimum_sample_rate: 0.000000003845,
-            enable_payloads: EnablePayloadsConfiguration {
-                series: true,
-                sketches: true,
-                events: true,
-                service_checks: true,
-            },
+            enable_payloads: EnablePayloadsConfiguration::for_test(),
             origin_enrichment: OriginEnrichmentConfiguration::for_test(),
             origin_telemetry_enabled: false,
             workload_provider: None,
-            capture_entity_resolver: None,
             additional_tags: Vec::new(),
             capture_path: PathBuf::new(),
             capture_depth: MIN_CAPTURE_DEPTH,
@@ -616,8 +618,10 @@ impl DogStatsDConfiguration {
     /// The pool can never hold fewer buffers than the configured baseline, so a `dogstatsd_buffer_count_max` below
     /// `dogstatsd_buffer_count` (including a legacy config that only raised `dogstatsd_buffer_count`) is treated as
     /// equal to the baseline rather than reducing capacity.
+    ///
+    /// This method always returns a value of at least one.
     fn effective_max_buffer_count(&self) -> usize {
-        self.buffer_count_max.max(self.buffer_count)
+        self.buffer_count_max.max(self.buffer_count).max(1)
     }
 
     fn decoder_worker_count(&self) -> NonZeroUsize {
@@ -677,7 +681,7 @@ impl DogStatsDConfiguration {
     }
 
     fn uds_origin_detection_unsupported_on_platform(&self, addresses: &[ListenAddress]) -> bool {
-        self.origin_enrichment.enabled
+        self.origin_enrichment.origin_detection_uds
             && cfg!(not(target_os = "linux"))
             && addresses
                 .iter()
@@ -725,7 +729,7 @@ impl DogStatsDConfiguration {
             return Err(error);
         }
 
-        error!(error = %error, "Can't create DogStatsD {}.", listeners);
+        error!(%error, "Can't create DogStatsD {}.", listeners);
         Ok(())
     }
 
@@ -792,13 +796,6 @@ impl SourceBuilder for DogStatsDConfiguration {
         // deadlocking any of the others. Multi-socket connectionless listeners require one buffer per yielded socket.
         let min_buffers: usize = listeners.iter().map(|listener| listener.min_buffer_reservation()).sum();
         let max_buffers = self.effective_max_buffer_count();
-        // Without listeners, `min_buffers` is zero, so the check below can't catch a capacity of zero. The datagram
-        // queue needs room for at least one buffer either way.
-        if max_buffers == 0 {
-            return Err(generic_error!(
-                "The maximum I/O buffer count must be greater than zero."
-            ));
-        }
         if max_buffers < min_buffers {
             return Err(generic_error!(
                 "The maximum I/O buffer count ({}) must be at least {} to service all configured listeners.",
@@ -807,9 +804,6 @@ impl SourceBuilder for DogStatsDConfiguration {
             ));
         }
 
-        let origin_detection_enabled = self.origin_enrichment.enabled;
-        // Single CapturedTaggerHandle is cloned to both the resolver (reader of the captured store) and the replay
-        // control surface (writer). Both sides reference the same atomic slot.
         let captured_tagger = CapturedTaggerHandle::new();
 
         let maybe_origin_tags_resolver = self.workload_provider.clone().map(|provider| {
@@ -825,23 +819,26 @@ impl SourceBuilder for DogStatsDConfiguration {
             .with_client_origin_detection(self.origin_enrichment.origin_detection_client)
             .with_timing_unit(self.set_timing_unit);
 
-        let codec = DogStatsDCodec::from_configuration(codec_config);
-        let eol_required = self.eol_required();
-
-        let enable_payloads_filter = EnablePayloadsFilter::default()
-            .with_allow_series(self.enable_payloads.series)
-            .with_allow_sketches(self.enable_payloads.sketches)
-            .with_allow_events(self.enable_payloads.events)
-            .with_allow_service_checks(self.enable_payloads.service_checks);
         let traffic_capture = TrafficCapture::with_workload_provider(
             self.capture_path.clone(),
             self.capture_depth,
             self.workload_provider.clone(),
         );
         self.capture_control.bind(traffic_capture.clone());
-        let packet_forwarder_target = self.packet_forwarder_target();
-
         self.replay_control.bind(captured_tagger);
+
+        let decoder_context = DecoderContext {
+            codec: DogStatsDCodec::from_configuration(codec_config),
+            context_resolvers,
+            default_hostname: self.default_hostname.clone(),
+            enable_payloads: self.enable_payloads,
+            origin_detection_enabled: self.origin_enrichment.origin_detection_uds,
+            origin_telemetry_enabled: self.origin_telemetry_enabled,
+            stream_log_too_big: self.stream_log_too_big,
+            disable_verbose_logs: self.disable_verbose_logs,
+            additional_tags: self.additional_tags().into(),
+            traffic_capture,
+        };
 
         // The pool allocates `buffer_count` buffers up front and may grow on demand up to `max_buffers`. The effective
         // maximum is never below the baseline, so configs that only raise `dogstatsd_buffer_count` keep their full
@@ -854,19 +851,10 @@ impl SourceBuilder for DogStatsDConfiguration {
             io_buffer_pool,
             io_buffer_queue_capacity: max_buffers,
             io_buffer_pool_shrinker: Box::pin(io_buffer_pool_shrinker),
-            codec,
-            context_resolvers,
-            default_hostname: self.default_hostname.clone(),
-            enabled_filter: enable_payloads_filter,
-            origin_detection_enabled,
-            origin_telemetry_enabled: self.origin_telemetry_enabled,
-            stream_log_too_big: self.stream_log_too_big,
-            disable_verbose_logs: self.disable_verbose_logs,
-            eol_required,
-            additional_tags: self.additional_tags().into(),
-            capture_entity_resolver: self.capture_entity_resolver.clone(),
-            traffic_capture,
-            packet_forwarder_target,
+            decoder_context,
+            eol_required: self.eol_required(),
+            workload_provider: self.workload_provider.clone(),
+            packet_forwarder_target: self.packet_forwarder_target(),
         }))
     }
 
@@ -897,8 +885,8 @@ impl MemoryBounds for DogStatsDConfiguration {
                 UsageExpr::config("dogstatsd_buffer_count", self.buffer_count),
                 UsageExpr::config("dogstatsd_buffer_size", adjusted_buffer_size),
             ))
-            // We also allocate the backing storage for the string interner up front, which is used by our context
-            // resolver.
+            // Account for the store that bounds metric contexts. In strict mode it also holds event and service
+            // check tags. In heap-allowed mode the separate store for those tags is not included in this estimate.
             .with_expr(UsageExpr::config(
                 "dogstatsd_string_interner_size_bytes",
                 self.effective_context_string_interner_bytes().as_u64() as usize,
@@ -930,43 +918,149 @@ pub struct DogStatsD {
     io_buffer_pool: ElasticObjectPool<BytesBuffer>,
     io_buffer_queue_capacity: usize,
     io_buffer_pool_shrinker: Pin<Box<dyn Future<Output = ()> + Send>>,
-    codec: DogStatsDCodec,
-    context_resolvers: ContextResolvers,
-    default_hostname: MetaString,
-    enabled_filter: EnablePayloadsFilter,
-    origin_detection_enabled: bool,
-    origin_telemetry_enabled: bool,
-    stream_log_too_big: bool,
-    disable_verbose_logs: bool,
+    decoder_context: DecoderContext,
     eol_required: EolRequired,
-    additional_tags: Arc<[String]>,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
-    traffic_capture: TrafficCapture,
+    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     packet_forwarder_target: Option<PacketForwarderTarget>,
 }
 
-struct ListenerContext {
-    listener: ResourceLease<Listener>,
-    datagram_sender: WorkQueueSender<QueuedDatagram>,
-    io_buffer_pool: ElasticObjectPool<BytesBuffer>,
-    origin_telemetry_enabled: bool,
-    eol_required: EolRequired,
-    decoder_context: DecoderContext,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
-    packet_forwarder: Option<PacketForwarder>,
+/// How a listener's sockets deliver data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Transport {
+    /// Each read is a whole datagram. Datagrams are decoded on the shared decoder pool.
+    Datagram,
+
+    /// Reads are chunks of an ordered stream. Each connection is decoded inline, by its own handler.
+    Stream,
 }
 
-#[derive(Clone)]
-struct HandlerContext {
+impl Transport {
+    fn is_eof(self, bytes_read: usize) -> bool {
+        match self {
+            Self::Datagram => true,
+            Self::Stream => bytes_read == 0,
+        }
+    }
+}
+
+/// What a listener counts as one received packet.
+///
+/// While a capture is ongoing, a listener that captures traffic writes one capture record per non-empty packet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PacketUnit {
+    /// One read: a datagram.
+    Read,
+
+    /// One length-prefixed outer frame.
+    OuterFrame,
+
+    /// One message.
+    Message,
+}
+
+/// State shared by every stream of one listener, and by the datagrams queued from them.
+struct ListenerState {
     listen_addr: ListenAddress,
-    eol_required: bool,
-    io_buffer_pool: ElasticObjectPool<BytesBuffer>,
-    datagram_sender: WorkQueueSender<QueuedDatagram>,
-    datagram_context: Option<Arc<DatagramSocketContext>>,
+    transport: Transport,
+    framer: DsdFramer,
+    packet_unit: PacketUnit,
+    /// Whether traffic capture covers this listener. Only local transports are captured.
+    capture_enabled: bool,
     metrics: Metrics,
-    decoder_context: DecoderContext,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
+    memory_limiter: MemoryLimiter,
     packet_forwarder: Option<PacketForwarder>,
+    io_buffer_pool: ElasticObjectPool<BytesBuffer>,
+    decoder_context: DecoderContext,
+    workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
+}
+
+impl ListenerState {
+    fn new(
+        context: &SourceContext, listen_addr: ListenAddress, eol_required: bool,
+        packet_forwarder: Option<PacketForwarder>, io_buffer_pool: ElasticObjectPool<BytesBuffer>,
+        decoder_context: DecoderContext, workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
+    ) -> Self {
+        let (transport, packet_unit, capture_enabled) = match &listen_addr {
+            ListenAddress::Udp(_) => (Transport::Datagram, PacketUnit::Read, false),
+            ListenAddress::Unixgram(_) => (Transport::Datagram, PacketUnit::Read, true),
+            ListenAddress::Tcp(_) => (Transport::Stream, PacketUnit::OuterFrame, false),
+            ListenAddress::Unix(_) => (Transport::Stream, PacketUnit::OuterFrame, true),
+            ListenAddress::NamedPipe { .. } => (Transport::Stream, PacketUnit::Message, true),
+        };
+
+        Self {
+            framer: get_framer(&listen_addr, eol_required),
+            metrics: build_metrics(
+                &listen_addr,
+                context.component_context(),
+                decoder_context.origin_telemetry_enabled,
+            ),
+            memory_limiter: context.topology_context().memory_limiter().clone(),
+            listen_addr,
+            transport,
+            packet_unit,
+            capture_enabled,
+            packet_forwarder,
+            io_buffer_pool,
+            decoder_context,
+            workload_provider,
+        }
+    }
+
+    /// Returns fresh decode state for one connection, or for one datagram.
+    fn decode_context(&self) -> BufferDecodeContext<'_> {
+        BufferDecodeContext {
+            listener: self,
+            last_pid: None,
+        }
+    }
+
+    /// Waits for memory capacity, and returns the buffer for the next read.
+    ///
+    /// A retained buffer, holding a partial frame, is collapsed and reused. Otherwise, a buffer comes from the pool.
+    async fn next_buffer(&self, retained: Option<BytesBuffer>) -> BytesBuffer {
+        self.memory_limiter.wait_for_capacity().await;
+
+        match retained {
+            Some(mut buffer) => {
+                buffer.collapse();
+                buffer
+            }
+            None => acquire_io_buffer(&self.io_buffer_pool).await,
+        }
+    }
+
+    /// Reads from `stream` into `buffer`.
+    ///
+    /// The sender's origin is pinned at read time, since its PID may be reused before the read is decoded.
+    ///
+    /// This is cancel-safe: the caller owns `buffer`, and no bytes are lost if the future is dropped.
+    async fn receive(&self, stream: &mut Stream, buffer: &mut BytesBuffer) -> io::Result<Received> {
+        let (bytes_read, peer_addr) = stream.receive(buffer).await?;
+        let process_origin =
+            resolve_process_origin(&self.decoder_context, self.workload_provider.as_deref(), &peer_addr);
+        Ok(Received {
+            bytes_read,
+            peer_addr,
+            process_origin,
+        })
+    }
+
+    /// Records a failed read, and returns whether the stream it came from should keep reading.
+    fn receive_failed(&self, error: &io::Error) -> DecodeOutcome {
+        let listen_addr = &self.listen_addr;
+        self.metrics.packet_receive_failure().increment(1);
+        match self.transport {
+            Transport::Datagram => {
+                warn!(%listen_addr, %error, "I/O error while reading datagram. Continuing listener.");
+                DecodeOutcome::Continue
+            }
+            Transport::Stream => {
+                warn!(%listen_addr, %error, "I/O error while reading stream. Stopping stream.");
+                DecodeOutcome::Stop
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -974,84 +1068,130 @@ struct DecoderContext {
     codec: DogStatsDCodec,
     context_resolvers: ContextResolvers,
     default_hostname: MetaString,
-    enabled_filter: EnablePayloadsFilter,
+    enable_payloads: EnablePayloadsConfiguration,
     origin_detection_enabled: bool,
+    origin_telemetry_enabled: bool,
     stream_log_too_big: bool,
     disable_verbose_logs: bool,
     additional_tags: Arc<[String]>,
     traffic_capture: TrafficCapture,
 }
 
-struct DatagramSocketContext {
-    listen_addr: ListenAddress,
-    eol_required: bool,
-    metrics: Metrics,
-    packet_forwarder: Option<PacketForwarder>,
+/// One read from a socket: how many bytes landed at the end of the buffer, and who sent them.
+struct Received {
+    bytes_read: usize,
+    peer_addr: ConnectionAddress,
+    process_origin: Option<ProcessOrigin>,
 }
 
+/// A datagram waiting for the decoder pool.
 struct QueuedDatagram {
-    result: io::Result<ReceivedBuffer>,
-    socket_context: Arc<DatagramSocketContext>,
+    listener: Arc<ListenerState>,
+    buffer: BytesBuffer,
+    received: Received,
 }
 
 struct DogStatsDDecoder {
     source_context: SourceContext,
-    codec: DogStatsDCodec,
-    context_resolvers: ContextResolvers,
-    default_hostname: MetaString,
-    enabled_filter: EnablePayloadsFilter,
-    origin_detection_enabled: bool,
-    stream_log_too_big: bool,
-    disable_verbose_logs: bool,
-    additional_tags: Arc<[String]>,
-    traffic_capture: TrafficCapture,
-    event_buffer: Option<EventsBuffer>,
+    context: DecoderContext,
+    event_buffer: EventBufferManager<DEFAULT_EVENTS_BUFFER_CAPACITY>,
 }
 
-#[derive(Clone, Copy)]
-enum BufferDecodeMode {
-    Connectionless,
-    Connected,
-}
-
-impl BufferDecodeMode {
-    fn is_eof(self, bytes_read: usize) -> bool {
-        match self {
-            Self::Connectionless => true,
-            Self::Connected => bytes_read == 0,
-        }
-    }
-
-    fn should_stop_on_eof(self, eof: bool) -> bool {
-        matches!(self, Self::Connected) && eof
-    }
-
-    fn should_stop_on_framing_error(self) -> bool {
-        matches!(self, Self::Connected)
-    }
-}
-
+/// Decode state of one connection, or of one datagram.
 struct BufferDecodeContext<'a> {
-    listen_addr: &'a ListenAddress,
-    metrics: &'a Metrics,
-    packet_forwarder: Option<&'a PacketForwarder>,
-    mode: BufferDecodeMode,
-    framer: DsdFramer,
-    stream_capture: StreamCaptureState,
+    listener: &'a ListenerState,
+
+    /// The last PID seen on this connection, so that captured frames keep it on reads that carry no credentials.
+    last_pid: Option<i32>,
 }
 
 impl<'a> BufferDecodeContext<'a> {
-    fn new(
-        listen_addr: &'a ListenAddress, eol_required: bool, metrics: &'a Metrics,
-        packet_forwarder: Option<&'a PacketForwarder>, mode: BufferDecodeMode,
-    ) -> Self {
-        Self {
-            listen_addr,
+    /// Records the bytes of `received`, and returns the tracker for the packets it holds.
+    fn begin_read<'r>(&mut self, received: &'r Received) -> ReadPackets<'r>
+    where
+        'a: 'r,
+    {
+        let ListenerState {
+            packet_unit,
+            capture_enabled,
             metrics,
-            packet_forwarder,
-            mode,
-            framer: get_framer(listen_addr, eol_required),
-            stream_capture: StreamCaptureState::new(),
+            decoder_context,
+            ..
+        } = self.listener;
+        let Received {
+            bytes_read,
+            peer_addr,
+            process_origin,
+        } = received;
+
+        metrics.bytes_received().increment(*bytes_read as u64);
+        metrics.bytes_received_size().record(*bytes_read as f64);
+
+        let capture = if *capture_enabled {
+            if let Some(process_id) = process_id_from_peer_addr(peer_addr) {
+                self.last_pid = Some(process_id);
+            }
+            Some(ReadCapture {
+                traffic_capture: &decoder_context.traffic_capture,
+                process_id: self.last_pid,
+                process_origin: process_origin.as_ref(),
+            })
+        } else {
+            None
+        };
+
+        ReadPackets {
+            packet_unit: *packet_unit,
+            metrics,
+            origin_detection_error: origin_detection_error_for_telemetry(
+                decoder_context.origin_detection_enabled,
+                *bytes_read,
+                peer_addr,
+            ),
+            capture,
+        }
+    }
+}
+
+/// Counts the packets of one read, and captures each non-empty one while a capture is ongoing.
+struct ReadPackets<'a> {
+    packet_unit: PacketUnit,
+    metrics: &'a Metrics,
+
+    /// Set when the credentials of this read came back but couldn't identify the sender.
+    origin_detection_error: Option<ProcessCredentialsError>,
+
+    /// Set on a listener that captures traffic.
+    capture: Option<ReadCapture<'a>>,
+}
+
+struct ReadCapture<'a> {
+    traffic_capture: &'a TrafficCapture,
+    process_id: Option<i32>,
+    process_origin: Option<&'a ProcessOrigin>,
+}
+
+impl ReadPackets<'_> {
+    /// Notes a `unit` found in this read. It's a packet only if it's the packet unit of the listener.
+    fn observe(&self, unit: PacketUnit, payload: &[u8]) {
+        if unit != self.packet_unit {
+            return;
+        }
+
+        self.metrics.packet_receive_success().increment(1);
+        if let Some(error) = self.origin_detection_error {
+            // Every packet from a sender that origin detection couldn't identify is one origin detection error.
+            if let Some(error_counter) = self.metrics.origin_detection_errors(error) {
+                error_counter.increment(1);
+            }
+        }
+
+        // A capture can start or stop at any point in a read, so each packet checks for one.
+        if let Some(capture) = &self.capture {
+            if !payload.is_empty() && capture.traffic_capture.is_ongoing() {
+                let record = build_capture_record(capture.process_id, capture.process_origin, payload);
+                let _ = capture.traffic_capture.enqueue(record);
+            }
         }
     }
 }
@@ -1070,54 +1210,39 @@ impl Source for DogStatsD {
 
         let mut health = context.take_health_handle();
 
-        // This source spawns everything below as its own children. Thus, the source does not finish until they finish.
-        // When the body of the source returns, the children receive the shutdown signal.
-        //
-        // Brutal: the shrinker loops forever with no terminal condition of its own, so waiting for it would hold
-        // every shutdown open until its timeout expired.
+        // Ensure our I/O buffer pool handles any necessary upkeep in the background.
         runtime::worker("io_buffer_pool_shrinker", self.io_buffer_pool_shrinker)
             .with_shutdown_strategy(ShutdownStrategy::Brutal)
             .spawn();
 
-        // Each decoder gets its own queue. Sharing one receiver between decoders serializes decoding: handing the
-        // receiver to the next decoder puts it behind the previous decoder's decode work on the same runtime thread.
+        // Create a bounded "work queue" for our decoders aligned to the configured number of decoder tasks.
         let (datagram_sender, datagram_receivers) =
             work_queue::bounded(self.decoder_worker_count, self.io_buffer_queue_capacity);
-        let decoder_context = DecoderContext {
-            codec: self.codec.clone(),
-            context_resolvers: self.context_resolvers.clone(),
-            default_hostname: self.default_hostname.clone(),
-            enabled_filter: self.enabled_filter,
-            origin_detection_enabled: self.origin_detection_enabled,
-            stream_log_too_big: self.stream_log_too_big,
-            disable_verbose_logs: self.disable_verbose_logs,
-            additional_tags: self.additional_tags.clone(),
-            traffic_capture: self.traffic_capture.clone(),
-        };
+        let decoder_context = self.decoder_context;
 
-        // Decoders must drain their queue to completion, so they deliberately ignore the shutdown signal and stop only
-        // once their queue closes -- which happens when every listener and stream handler has dropped its datagram
-        // sender. This makes shutdown lossless. The listeners stop when the body of this source returns. The decoders
-        // can see the close only after the listeners and their stream handlers stop. Then the decoders drain the
-        // datagrams that remain.
-        //
-        // When dispatch is backpressured, the drain can take longer than five seconds, the default timeout of a
-        // closure-based child. Thus, the decoders have no timeout of their own, and are halted with the source if the
-        // component's shutdown timeout expires.
+        // Decoders are spawned with an infinite shutdown timeout as we expect them to drain their work queues until
+        // closed, which only occurs once every listener and stream handler has shutdown and no more work queue senders
+        // exist. This ensures we don't lose any in-flight datagrams. Out-of-order shutdowns between the various
+        // subtasks would otherwise drop them.
         for (worker_id, datagram_receiver) in datagram_receivers.into_iter().enumerate() {
             let decoder_source_context = context.clone();
             let decoder_context = decoder_context.clone();
 
             runtime::worker(
                 format!("datagram_decoder_{worker_id}"),
-                process_datagram_decoder(datagram_receiver, decoder_source_context, decoder_context),
+                drive_datagram_decoder(datagram_receiver, decoder_source_context, decoder_context),
             )
             .with_shutdown_timeout(Duration::MAX)
             .spawn();
         }
 
-        // One packet forwarder serves every listener. Its forwarding loop stops once every listener, stream handler, and
-        // decoder has dropped its handle, after sending whatever is still queued.
+        // Spawn our packet forwarder if configured.
+        //
+        // The packet forwarder is shared across all listeners, and is spawned like the decoder tasks: it
+        // has an infinite shutdown timeout and uses the closing of its input channel as a signal to stop, ensuring
+        // that all packets are drained and forwarded before completing.
+        //
+        // TODO: Build the packet forwarder worker only when packet forwarding is configured, and spawn it directly.
         let packet_forwarder = self
             .packet_forwarder_target
             .as_ref()
@@ -1126,8 +1251,9 @@ impl Source for DogStatsD {
             packet_forwarder.spawn();
         }
 
-        // For each listener, spawn a dedicated task to run it. There may be none, when no listener could be created and
-        // the listener requirement is `Optional`. The source then only waits for shutdown.
+        // Spawn all configured listeners.
+        //
+        // In some cases, such as `dogstatsd_require_listener: false`, there may be no listeners that are spawned.
         for listener in self.listeners {
             let task_name = format!("listener_{}", listener.listen_address().listener_type());
             let listener_source_context = context.clone();
@@ -1138,24 +1264,30 @@ impl Source for DogStatsD {
             // already be scoped properly, otherwise all we can do here at present is either have a relative name, like
             // `uds-stream`, or try and hardcode the full component name, which we will inevitably forget to update if
             // we tweak the topology configuration, etc.
-            let listener_context = ListenerContext {
-                listener,
-                datagram_sender: datagram_sender.clone(),
-                io_buffer_pool: self.io_buffer_pool.clone(),
-                origin_telemetry_enabled: self.origin_telemetry_enabled,
-                eol_required: self.eol_required,
-                decoder_context: decoder_context.clone(),
-                capture_entity_resolver: self.capture_entity_resolver.clone(),
-                packet_forwarder: packet_forwarder.clone(),
-            };
+            let listen_addr = listener.listen_address().clone();
+            let listener_state = Arc::new(ListenerState::new(
+                &context,
+                listen_addr.clone(),
+                self.eol_required.for_listener(&listen_addr),
+                packet_forwarder.clone(),
+                self.io_buffer_pool.clone(),
+                decoder_context.clone(),
+                self.workload_provider.clone(),
+            ));
+            let datagram_sender = datagram_sender.clone();
 
-            // Each listener is needed. A fatal accept error stops a listener without a request to stop. Then the source
-            // has nothing to listen on, so the listener stops the source. The source does not continue to run.
-            runtime::supervisable(ListenerWorker::new(
-                task_name,
-                listener_source_context,
-                listener_context,
-            ))
+            // Listeners act as the entrypoint to the component, and have no terminal condition of their own, so they
+            // have to respond to the shutdown signal, unlike decoders and other ancillary workers.
+            runtime::worker_with_shutdown(task_name, move |process_shutdown| {
+                process_listener(
+                    listener_source_context,
+                    listener,
+                    listener_state,
+                    datagram_sender,
+                    process_shutdown,
+                )
+            })
+            .with_shutdown_timeout(Duration::MAX)
             .needed()
             .spawn();
         }
@@ -1202,96 +1334,13 @@ fn build_io_buffer_pool(
     })
 }
 
-fn is_connectionless_listen_address(listen_addr: &ListenAddress) -> bool {
-    match listen_addr {
-        ListenAddress::Udp(_) => true,
-        #[cfg(unix)]
-        ListenAddress::Unixgram(_) => true,
-        _ => false,
-    }
-}
-
-/// A DogStatsD listener, as a [`Supervisable`].
-///
-/// An accept loop has no terminal condition of its own -- it runs until something tells it to stop -- so unlike the
-/// other children this source spawns, it genuinely needs the supervisor's shutdown signal. That is what makes it a
-/// `Supervisable` rather than a plain worker. See [`process_listener`] for the two paths that end the loop.
-struct ListenerWorker {
-    name: String,
-    inner: StdMutex<Option<(SourceContext, ListenerContext)>>,
-}
-
-impl ListenerWorker {
-    fn new(name: String, source_context: SourceContext, listener_context: ListenerContext) -> Self {
-        Self {
-            name,
-            inner: StdMutex::new(Some((source_context, listener_context))),
-        }
-    }
-}
-
-#[async_trait]
-impl Supervisable for ListenerWorker {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn shutdown_strategy(&self) -> ShutdownStrategy {
-        // The listener has no shutdown timeout of its own. The topology shutdown timeout applies to the source and to
-        // everything that the source spawned.
-        ShutdownStrategy::Graceful(Duration::MAX)
-    }
-
-    fn can_restart(&self) -> bool {
-        // The first start takes the listener, so there is nothing left to listen on a second time.
-        false
-    }
-
-    async fn initialize(&self, process_shutdown: ShutdownHandle) -> Result<SupervisorFuture, InitializationError> {
-        let (source_context, listener_context) = self
-            .inner
-            .lock()
-            .expect("listener worker mutex poisoned")
-            .take()
-            .ok_or_else(|| InitializationError::from(generic_error!("listener worker already initialized")))?;
-
-        Ok(Box::pin(async move {
-            process_listener(source_context, listener_context, process_shutdown).await;
-            Ok(())
-        }))
-    }
-}
-
 async fn process_listener(
-    source_context: SourceContext, listener_context: ListenerContext, process_shutdown: ShutdownHandle,
+    source_context: SourceContext, mut listener: ResourceLease<Listener>, listener_state: Arc<ListenerState>,
+    datagram_sender: WorkQueueSender<QueuedDatagram>, process_shutdown: ShutdownHandle,
 ) {
-    let ListenerContext {
-        mut listener,
-        datagram_sender,
-        io_buffer_pool,
-        origin_telemetry_enabled,
-        eol_required,
-        decoder_context,
-        capture_entity_resolver,
-        packet_forwarder,
-    } = listener_context;
-
     pin!(process_shutdown);
 
-    let listen_addr = listener.listen_address().clone();
-    let metrics = build_metrics(
-        &listen_addr,
-        source_context.component_context(),
-        origin_telemetry_enabled,
-    );
-    let datagram_context = is_connectionless_listen_address(&listen_addr).then(|| {
-        Arc::new(DatagramSocketContext {
-            listen_addr: listen_addr.clone(),
-            eol_required: eol_required.for_listener(&listen_addr),
-            metrics: metrics.clone(),
-            packet_forwarder: packet_forwarder.clone(),
-        })
-    });
+    let listen_addr = &listener_state.listen_addr;
 
     info!(%listen_addr, "DogStatsD listener started.");
 
@@ -1307,26 +1356,16 @@ async fn process_listener(
                 Ok(stream) => {
                     debug!(%listen_addr, "Spawning new stream handler.");
 
-                    let handler_context = HandlerContext {
-                        listen_addr: listen_addr.clone(),
-                        eol_required: eol_required.for_listener(&listen_addr),
-                        io_buffer_pool: io_buffer_pool.clone(),
-                        datagram_sender: datagram_sender.clone(),
-                        datagram_context: datagram_context.clone(),
-                        metrics: metrics.clone(),
-                        decoder_context: decoder_context.clone(),
-                        capture_entity_resolver: capture_entity_resolver.clone(),
-                        packet_forwarder: packet_forwarder.clone(),
-                    };
-
                     let task_name = format!("conn_{}", listen_addr.listener_type());
 
                     // Each handler is a child of the listener. Thus, the listener does not finish until its stream
                     // handlers finish. The handlers receive the shutdown signal when the listener no longer accepts
                     // connections.
                     let handler_source_context = source_context.clone();
+                    let handler_state = Arc::clone(&listener_state);
+                    let handler_datagram_sender = datagram_sender.clone();
                     runtime::worker_with_shutdown(task_name, move |shutdown| {
-                        process_stream(stream, handler_source_context, handler_context, shutdown)
+                        process_stream(stream, handler_source_context, handler_state, handler_datagram_sender, shutdown)
                     })
                     .spawn();
                 }
@@ -1342,13 +1381,14 @@ async fn process_listener(
 }
 
 async fn process_stream(
-    stream: Stream, source_context: SourceContext, handler_context: HandlerContext, shutdown_handle: ShutdownHandle,
+    stream: Stream, source_context: SourceContext, listener_state: Arc<ListenerState>,
+    datagram_sender: WorkQueueSender<QueuedDatagram>, shutdown_handle: ShutdownHandle,
 ) {
     select! {
         _ = shutdown_handle => {
             debug!("Stream handler received shutdown signal.");
         },
-        _ = drive_stream(stream, source_context, handler_context) => {},
+        _ = drive_stream(stream, source_context, listener_state, datagram_sender) => {},
     }
 }
 
@@ -1365,223 +1405,34 @@ fn origin_detection_error_for_telemetry(
     }
 }
 
-struct ReceivedBuffer {
-    buffer: Option<BytesBuffer>,
-    bytes_read: usize,
-    peer_addr: ConnectionAddress,
-    process_origin: Option<ProcessOrigin>,
-    buffer_sender: Option<oneshot::Sender<BytesBuffer>>,
-}
-
-impl ReceivedBuffer {
-    fn with_return(
-        buffer: BytesBuffer, bytes_read: usize, peer_addr: ConnectionAddress, process_origin: Option<ProcessOrigin>,
-    ) -> (Self, oneshot::Receiver<BytesBuffer>) {
-        let (buffer_sender, returned_buffer) = oneshot::channel();
-        (
-            Self {
-                buffer: Some(buffer),
-                bytes_read,
-                peer_addr,
-                process_origin,
-                buffer_sender: Some(buffer_sender),
-            },
-            returned_buffer,
-        )
-    }
-
-    fn without_return(
-        buffer: BytesBuffer, bytes_read: usize, peer_addr: ConnectionAddress, process_origin: Option<ProcessOrigin>,
-    ) -> Self {
-        Self {
-            buffer: Some(buffer),
-            bytes_read,
-            peer_addr,
-            process_origin,
-            buffer_sender: None,
-        }
-    }
-
-    fn parts_mut(&mut self) -> (&mut BytesBuffer, usize, &ConnectionAddress, Option<&ProcessOrigin>) {
-        let Self {
-            buffer,
-            bytes_read,
-            peer_addr,
-            process_origin,
-            ..
-        } = self;
-        (
-            buffer.as_mut().expect("Received buffer already taken."),
-            *bytes_read,
-            peer_addr,
-            process_origin.as_ref(),
-        )
-    }
-
-    #[cfg(all(test, unix))]
-    fn buffer(&self) -> &BytesBuffer {
-        self.buffer.as_ref().expect("Received buffer already taken.")
-    }
-
-    #[cfg(all(test, unix))]
-    fn buffer_mut(&mut self) -> &mut BytesBuffer {
-        self.buffer.as_mut().expect("Received buffer already taken.")
-    }
-}
-
-impl Drop for ReceivedBuffer {
-    fn drop(&mut self) {
-        if let Some(sender) = self.buffer_sender.take() {
-            let buffer = self.buffer.take().expect("Received buffer already taken.");
-            let _ = sender.send(buffer);
-        }
-    }
-}
-
-struct BufferedStreamReader {
-    receiver: Option<mpsc::Receiver<io::Result<ReceivedBuffer>>>,
-
-    // Held but never fired explicitly, so that dropping this reader signals the worker to stop.
-    _shutdown_coordinator: ShutdownCoordinator,
-}
-
-impl BufferedStreamReader {
-    fn new(
-        stream: Stream, io_buffer_pool: ElasticObjectPool<BytesBuffer>, memory_limiter: MemoryLimiter,
-        origin_detection_enabled: bool, traffic_capture: TrafficCapture,
-        capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
-    ) -> Self {
-        debug_assert!(!stream.is_connectionless());
-        let (packets_tx, receiver) = mpsc::channel(1);
-        let (shutdown_coordinator, shutdown_handle) = ShutdownHandle::paired();
-
-        let reader = receive_connected_stream(
-            stream,
-            io_buffer_pool,
-            memory_limiter,
-            origin_detection_enabled,
-            traffic_capture,
-            capture_entity_resolver,
-            packets_tx,
-        );
-
-        runtime::worker("stream_reader", async move {
-            select! {
-                _ = shutdown_handle => debug!("Stream reader cancelled."),
-                _ = reader => {},
-            }
-        })
-        .spawn();
-
-        Self {
-            receiver: Some(receiver),
-            _shutdown_coordinator: shutdown_coordinator,
-        }
-    }
-
-    fn take_receiver(&mut self) -> mpsc::Receiver<io::Result<ReceivedBuffer>> {
-        self.receiver.take().expect("Buffered stream receiver already taken")
-    }
-}
-
-async fn receive_connected_stream(
-    mut stream: Stream, io_buffer_pool: ElasticObjectPool<BytesBuffer>, memory_limiter: MemoryLimiter,
-    origin_detection_enabled: bool, traffic_capture: TrafficCapture,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
-    packets_tx: mpsc::Sender<io::Result<ReceivedBuffer>>,
+async fn drive_connectionless_stream(
+    mut stream: Stream, mut datagram_sender: WorkQueueSender<QueuedDatagram>, listener_state: Arc<ListenerState>,
 ) {
-    debug!("Stream reader started.");
+    let listen_addr = &listener_state.listen_addr;
+    debug!(%listen_addr, "Datagram reader started.");
 
-    let mut retained_buffer: Option<BytesBuffer> = None;
     loop {
-        memory_limiter.wait_for_capacity().await;
-
-        let mut buffer = match retained_buffer.take() {
-            Some(mut buffer) => {
-                buffer.collapse();
-                buffer
-            }
-            None => acquire_io_buffer(&io_buffer_pool).await,
-        };
-        let (bytes_read, peer_addr) = match stream.receive(&mut buffer).await {
+        let mut buffer = listener_state.next_buffer(None).await;
+        let received = match listener_state.receive(&mut stream, &mut buffer).await {
             Ok(received) => received,
             Err(error) => {
-                let _ = packets_tx.send(Err(error)).await;
-                break;
+                listener_state.receive_failed(&error);
+                continue;
             }
         };
-        let process_origin = resolve_process_origin_if_needed(
-            origin_detection_enabled,
-            &traffic_capture,
-            capture_entity_resolver.as_deref(),
-            &peer_addr,
-        );
 
-        let (received, returned_buffer) = ReceivedBuffer::with_return(buffer, bytes_read, peer_addr, process_origin);
-
-        if packets_tx.send(Ok(received)).await.is_err() {
-            debug!("Failed to enqueue DogStatsD packet for decoding: receiver dropped.");
-            break;
-        }
-
-        match returned_buffer.await {
-            Ok(buffer) if buffer.has_remaining() => retained_buffer = Some(buffer),
-            Ok(buffer) => drop(buffer),
-            Err(_) => break,
-        }
-    }
-
-    debug!("Stream reader stopped.");
-}
-
-async fn receive_connectionless_stream(
-    mut stream: Stream, io_buffer_pool: ElasticObjectPool<BytesBuffer>, memory_limiter: MemoryLimiter,
-    origin_detection_enabled: bool, traffic_capture: TrafficCapture,
-    capture_entity_resolver: Option<Arc<dyn CaptureEntityResolver + Send + Sync>>,
-    mut datagram_sender: WorkQueueSender<QueuedDatagram>, socket_context: Arc<DatagramSocketContext>,
-) {
-    debug!(listen_addr = %socket_context.listen_addr, "Datagram reader started.");
-
-    loop {
-        memory_limiter.wait_for_capacity().await;
-
-        let mut buffer = acquire_io_buffer(&io_buffer_pool).await;
-        let result = match stream.receive(&mut buffer).await {
-            Ok((bytes_read, peer_addr)) => {
-                let process_origin = resolve_process_origin_if_needed(
-                    origin_detection_enabled,
-                    &traffic_capture,
-                    capture_entity_resolver.as_deref(),
-                    &peer_addr,
-                );
-                Ok(ReceivedBuffer::without_return(
-                    buffer,
-                    bytes_read,
-                    peer_addr,
-                    process_origin,
-                ))
-            }
-            Err(error) => Err(error),
-        };
-
-        let receive_failed = result.is_err();
         let queued = QueuedDatagram {
-            result,
-            socket_context: socket_context.clone(),
+            listener: Arc::clone(&listener_state),
+            buffer,
+            received,
         };
         if datagram_sender.send(queued).await.is_err() {
-            debug!(
-                listen_addr = %socket_context.listen_addr,
-                "Failed to enqueue DogStatsD packet for decoding: receiver dropped."
-            );
+            debug!(%listen_addr, "Failed to enqueue DogStatsD packet for decoding: receiver dropped.");
             break;
-        }
-        if receive_failed {
-            continue;
         }
     }
 
-    debug!(listen_addr = %socket_context.listen_addr, "Datagram reader stopped.");
+    debug!(%listen_addr, "Datagram reader stopped.");
 }
 
 async fn acquire_io_buffer(io_buffer_pool: &ElasticObjectPool<BytesBuffer>) -> BytesBuffer {
@@ -1594,82 +1445,42 @@ async fn acquire_io_buffer(io_buffer_pool: &ElasticObjectPool<BytesBuffer>) -> B
     buffer
 }
 
-async fn process_datagram_decoder(
-    datagram_receiver: WorkQueueReceiver<QueuedDatagram>, source_context: SourceContext,
-    decoder_context: DecoderContext,
-) {
-    drive_datagram_decoder(datagram_receiver, source_context, decoder_context).await;
-    debug!("Datagram decoder drained its queue.");
-}
-
 impl DogStatsDDecoder {
-    fn new(source_context: SourceContext, decoder_context: DecoderContext) -> Self {
-        let DecoderContext {
-            codec,
-            context_resolvers,
-            default_hostname,
-            enabled_filter,
-            origin_detection_enabled,
-            stream_log_too_big,
-            disable_verbose_logs,
-            additional_tags,
-            traffic_capture,
-        } = decoder_context;
-
+    fn new(source_context: SourceContext, context: DecoderContext) -> Self {
+        let event_buffer = source_context.dispatcher().event_buffer_manager();
         Self {
             source_context,
-            codec,
-            context_resolvers,
-            default_hostname,
-            enabled_filter,
-            origin_detection_enabled,
-            stream_log_too_big,
-            disable_verbose_logs,
-            additional_tags,
-            traffic_capture,
-            event_buffer: None,
+            context,
+            event_buffer,
         }
     }
 
-    async fn decode_buffer(
-        &mut self, context: &mut BufferDecodeContext<'_>, mut received: ReceivedBuffer,
+    /// Decodes every complete frame at the front of `io_buffer`, which ends with the bytes of `received`.
+    ///
+    /// Incomplete frames stay in `io_buffer`, so a stream can finish them with its next read.
+    async fn decode(
+        &mut self, context: &mut BufferDecodeContext<'_>, io_buffer: &mut BytesBuffer, received: &Received,
     ) -> DecodeOutcome {
-        let (buffer, bytes_read, peer_addr, process_origin) = received.parts_mut();
-        self.decode_buffer_contents(context, buffer, bytes_read, peer_addr, process_origin)
-            .await
-    }
+        let packets = context.begin_read(received);
+        let listener = context.listener;
+        let ListenerState {
+            listen_addr,
+            transport,
+            framer,
+            metrics,
+            ..
+        } = listener;
+        let Received {
+            bytes_read,
+            peer_addr,
+            process_origin,
+        } = received;
+        let bytes_read = *bytes_read;
+        let process_origin = process_origin.as_ref();
 
-    async fn decode_buffer_contents(
-        &mut self, context: &mut BufferDecodeContext<'_>, io_buffer: &mut BytesBuffer, bytes_read: usize,
-        peer_addr: &ConnectionAddress, process_origin: Option<&ProcessOrigin>,
-    ) -> DecodeOutcome {
-        let listen_addr = context.listen_addr;
-        let metrics = context.metrics;
-        let packet_forwarder = context.packet_forwarder;
-        let mode = context.mode;
+        packets.observe(PacketUnit::Read, received_payload(io_buffer, bytes_read));
 
-        let payload = received_payload(io_buffer, bytes_read);
-        capture_unixgram_traffic(listen_addr, &self.traffic_capture, peer_addr, process_origin, payload);
-
-        let capture_stream_frames = matches!(listen_addr, ListenAddress::Unix(_)) && self.traffic_capture.is_ongoing();
-        if capture_stream_frames {
-            context.stream_capture.update_peer_metadata(peer_addr);
-        }
-
-        metrics.bytes_received().increment(bytes_read as u64);
-        metrics.bytes_received_size().record(bytes_read as f64);
-        let origin_detection_errors =
-            origin_detection_error_for_telemetry(self.origin_detection_enabled, bytes_read, peer_addr)
-                .and_then(|error| metrics.origin_detection_errors(error));
-
-        if matches!(mode, BufferDecodeMode::Connectionless) {
-            metrics.packet_receive_success().increment(1);
-            if let Some(origin_detection_errors) = origin_detection_errors {
-                origin_detection_errors.increment(1);
-            }
-        }
-
-        let eof = mode.is_eof(bytes_read);
+        let eof = transport.is_eof(bytes_read);
         trace!(
             buffer_len = io_buffer.remaining(),
             buffer_cap = io_buffer.remaining_mut(),
@@ -1687,37 +1498,16 @@ impl DogStatsDDecoder {
             return DecodeOutcome::Continue;
         }
 
-        let mut frames = context.framer.frames(io_buffer.cursor(), eof, capture_stream_frames);
+        let mut frames = framer.frames(io_buffer.cursor(), eof);
         loop {
-            let frame_result = frames.next();
-            let completed_outer_frames = frames.take_completed_outer_frames();
-            if completed_outer_frames > 0 {
-                metrics
-                    .packet_receive_success()
-                    .increment(completed_outer_frames as u64);
-                if let Some(origin_detection_errors) = origin_detection_errors {
-                    origin_detection_errors.increment(completed_outer_frames as u64);
-                }
-            }
-
-            match frame_result {
-                Some(Ok(Frame::Outer(payload))) => {
-                    let _ = self.traffic_capture.enqueue(build_capture_record(
-                        context.stream_capture.last_pid,
-                        process_origin,
-                        payload,
-                    ));
-                }
+            match frames.next() {
+                Some(Ok(Frame::Outer(payload))) => packets.observe(PacketUnit::OuterFrame, payload),
                 Some(Ok(Frame::Message(frame))) => {
-                    if matches!(listen_addr, ListenAddress::NamedPipe { .. }) {
-                        capture_named_pipe_frame(&self.traffic_capture, frame);
-                        metrics.packet_receive_success().increment(1);
-                    }
-                    self.decode_frame(frame, listen_addr, peer_addr, process_origin, metrics, packet_forwarder)
-                        .await;
+                    packets.observe(PacketUnit::Message, frame);
+                    self.decode_frame(frame, listener, peer_addr, process_origin).await;
                 }
                 None => {
-                    if mode.should_stop_on_eof(eof) {
+                    if *transport == Transport::Stream && eof {
                         debug!(%listen_addr, %peer_addr, "Stream received EOF. Shutting down handler.");
                         return DecodeOutcome::Stop;
                     }
@@ -1725,7 +1515,7 @@ impl DogStatsDDecoder {
                 }
                 Some(Err(error)) => {
                     metrics.framing_errors().increment(1);
-                    if should_warn_stream_log_too_big(listen_addr, &error, self.stream_log_too_big) {
+                    if should_warn_stream_log_too_big(listen_addr, &error, self.context.stream_log_too_big) {
                         warn!(
                             %listen_addr,
                             %peer_addr,
@@ -1734,7 +1524,7 @@ impl DogStatsDDecoder {
                         );
                     }
 
-                    if mode.should_stop_on_framing_error() {
+                    if *transport == Transport::Stream {
                         debug!(%listen_addr, %peer_addr, %error, "Error decoding frame. Stopping stream.");
                         return DecodeOutcome::Stop;
                     }
@@ -1747,58 +1537,152 @@ impl DogStatsDDecoder {
     }
 
     async fn decode_frame(
-        &mut self, frame: &[u8], listen_addr: &ListenAddress, peer_addr: &ConnectionAddress,
-        process_origin: Option<&ProcessOrigin>, metrics: &Metrics, packet_forwarder: Option<&PacketForwarder>,
+        &mut self, frame: &[u8], listener: &ListenerState, peer_addr: &ConnectionAddress,
+        process_origin: Option<&ProcessOrigin>,
     ) {
+        let listen_addr = &listener.listen_addr;
         trace!(%listen_addr, %peer_addr, frame = %frame.escape_ascii(), "Decoded frame.");
-        if let Some(forwarder) = packet_forwarder {
+        if let Some(forwarder) = &listener.packet_forwarder {
             forwarder.forward(frame).await;
         }
 
-        match handle_frame(
-            frame,
-            &self.codec,
-            &mut self.context_resolvers,
-            metrics,
-            self.origin_detection_enabled,
-            process_origin,
-            self.enabled_filter,
-            &self.additional_tags,
-            &self.default_hostname,
-        ) {
+        match self.handle_frame(frame, &listener.metrics, process_origin) {
             Ok(Some(event)) => {
-                if let Some(event_buffer) = self.buffer_event(event) {
+                if let Some(event_buffer) = self.event_buffer.try_push(event) {
                     debug!(%listen_addr, %peer_addr, "Event buffer is full. Forwarding events.");
                     dispatch_events(event_buffer, &self.source_context).await;
                 }
             }
             Ok(None) => {}
             Err(error) => {
-                log_parse_failure(self.disable_verbose_logs, listen_addr, peer_addr, frame, &error);
+                log_parse_failure(self.context.disable_verbose_logs, listen_addr, peer_addr, frame, &error);
             }
-        }
-    }
-
-    fn buffer_event(&mut self, event: Event) -> Option<EventsBuffer> {
-        let event_buffer = self.event_buffer.get_or_insert_default();
-        match event_buffer.try_push(event) {
-            Some(event) => {
-                let full_event_buffer = mem::take(event_buffer);
-                assert!(
-                    event_buffer.try_push(event).is_none(),
-                    "New event buffer is unexpectedly full."
-                );
-                Some(full_event_buffer)
-            }
-            None => None,
         }
     }
 
     async fn flush_events(&mut self) {
-        if let Some(event_buffer) = self.event_buffer.take() {
+        if let Some(event_buffer) = self.event_buffer.consume() {
             dispatch_events(event_buffer, &self.source_context).await;
         }
     }
+
+    fn handle_frame(
+        &mut self, frame: &[u8], source_metrics: &Metrics, process_origin: Option<&ProcessOrigin>,
+    ) -> Result<Option<Event>, ParseError> {
+        let DecoderContext {
+            codec,
+            context_resolvers,
+            default_hostname,
+            enable_payloads,
+            origin_detection_enabled,
+            additional_tags,
+            ..
+        } = &mut self.context;
+
+        let resolve_telemetry_origin = || {
+            (source_metrics.origin_telemetry_enabled() && *origin_detection_enabled)
+                .then(|| {
+                    process_origin
+                        .and_then(ProcessOrigin::container_entity_id)
+                        .map(ToString::to_string)
+                })
+                .flatten()
+        };
+
+        let parsed = match codec.decode_packet(frame) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                // Try and determine what the message type was, if possible, to increment the correct error counter.
+                match parse_message_type(frame) {
+                    MessageType::MetricSample => {
+                        source_metrics.record_metric_parse_failed(resolve_telemetry_origin().as_deref())
+                    }
+                    MessageType::Event => source_metrics.event_decode_failed().increment(1),
+                    MessageType::ServiceCheck => source_metrics.service_check_decode_failed().increment(1),
+                }
+
+                return Err(e);
+            }
+        };
+
+        let event = match parsed {
+            ParsedPacket::Metric(metric_packet) => {
+                if metric_packet.num_points == 0 {
+                    return Ok(None);
+                }
+                let events_len = metric_packet.num_points;
+                if !enable_payloads.allow_metric(&metric_packet) {
+                    trace!(
+                        metric.name = metric_packet.metric_name,
+                        "Skipping metric due to filter configuration."
+                    );
+                    return Ok(None);
+                }
+
+                match handle_metric_packet(
+                    metric_packet,
+                    context_resolvers,
+                    process_origin,
+                    additional_tags,
+                    default_hostname,
+                ) {
+                    Some(metric) => {
+                        source_metrics.record_metrics_received(events_len, resolve_telemetry_origin().as_deref());
+                        Event::Metric(metric)
+                    }
+                    None => {
+                        // We can only fail to get a metric back if we failed to resolve the context.
+                        source_metrics.failed_context_resolve_total().increment(1);
+                        return Ok(None);
+                    }
+                }
+            }
+            ParsedPacket::Event(event) => {
+                if !enable_payloads.allow_event(&event) {
+                    trace!("Skipping event {} due to filter configuration.", event.title);
+                    return Ok(None);
+                }
+                match handle_event_packet(event, context_resolvers, process_origin, additional_tags) {
+                    Some(event) => {
+                        source_metrics.events_received().increment(1);
+                        Event::EventD(event)
+                    }
+                    None => {
+                        source_metrics.failed_context_resolve_total().increment(1);
+                        return Ok(None);
+                    }
+                }
+            }
+            ParsedPacket::ServiceCheck(service_check) => {
+                if !enable_payloads.allow_service_check(&service_check) {
+                    trace!(
+                        "Skipping service check {} due to filter configuration.",
+                        service_check.name
+                    );
+                    return Ok(None);
+                }
+                match handle_service_check_packet(service_check, context_resolvers, process_origin, additional_tags) {
+                    Some(service_check) => {
+                        source_metrics.service_checks_received().increment(1);
+                        Event::ServiceCheck(service_check)
+                    }
+                    None => {
+                        source_metrics.failed_context_resolve_total().increment(1);
+                        return Ok(None);
+                    }
+                }
+            }
+        };
+
+        Ok(Some(event))
+    }
+}
+
+/// Builds the interval that flushes buffered events at least every 100 milliseconds while a decoder is otherwise idle.
+fn buffer_flush_interval() -> Interval {
+    let mut buffer_flush = interval(Duration::from_millis(100));
+    buffer_flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    buffer_flush
 }
 
 async fn drive_datagram_decoder(
@@ -1806,42 +1690,17 @@ async fn drive_datagram_decoder(
     decoder_context: DecoderContext,
 ) {
     let mut decoder = DogStatsDDecoder::new(source_context, decoder_context);
-    let mut buffer_flush = interval(Duration::from_millis(100));
-    buffer_flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut buffer_flush = buffer_flush_interval();
 
     loop {
         select! {
             maybe_datagram = datagram_receiver.recv() => {
-                let Some(QueuedDatagram { result, socket_context }) = maybe_datagram else {
+                let Some(QueuedDatagram { listener, mut buffer, received }) = maybe_datagram else {
                     break;
                 };
-                {
-                    let DatagramSocketContext {
-                        listen_addr,
-                        eol_required,
-                        metrics,
-                        packet_forwarder,
-                    } = socket_context.as_ref();
 
-                    let received = match result {
-                        Ok(received) => received,
-                        Err(error) => {
-                            metrics.packet_receive_failure().increment(1);
-                            warn!(%listen_addr, %error, "I/O error while reading datagram. Continuing listener.");
-                            continue;
-                        }
-                    };
-
-                    let mut buffer_decode_context = BufferDecodeContext::new(
-                        listen_addr,
-                        *eol_required,
-                        metrics,
-                        packet_forwarder.as_ref(),
-                        BufferDecodeMode::Connectionless,
-                    );
-                    let outcome = decoder.decode_buffer(&mut buffer_decode_context, received).await;
-                    debug_assert_eq!(outcome, DecodeOutcome::Continue);
-                }
+                let outcome = decoder.decode(&mut listener.decode_context(), &mut buffer, &received).await;
+                debug_assert_eq!(outcome, DecodeOutcome::Continue);
             }
             _ = buffer_flush.tick() => {
                 decoder.flush_events().await;
@@ -1850,109 +1709,79 @@ async fn drive_datagram_decoder(
     }
 
     decoder.flush_events().await;
+    debug!("Datagram decoder drained its queue.");
 }
 
-async fn drive_stream(stream: Stream, source_context: SourceContext, handler_context: HandlerContext) {
-    if stream.is_connectionless() {
-        let memory_limiter = source_context.topology_context().memory_limiter().clone();
-        let socket_context = handler_context
-            .datagram_context
-            .clone()
-            .expect("connectionless stream must have a datagram context");
-        receive_connectionless_stream(
-            stream,
-            handler_context.io_buffer_pool,
-            memory_limiter,
-            handler_context.decoder_context.origin_detection_enabled,
-            handler_context.decoder_context.traffic_capture.clone(),
-            handler_context.capture_entity_resolver,
-            handler_context.datagram_sender,
-            socket_context,
-        )
-        .await;
-        return;
+async fn drive_stream(
+    stream: Stream, source_context: SourceContext, listener_state: Arc<ListenerState>,
+    datagram_sender: WorkQueueSender<QueuedDatagram>,
+) {
+    match listener_state.transport {
+        Transport::Datagram => drive_connectionless_stream(stream, datagram_sender, listener_state).await,
+        Transport::Stream => drive_connected_stream(stream, source_context, &listener_state).await,
     }
-
-    drive_connected_stream(stream, source_context, handler_context).await;
 }
 
-async fn drive_connected_stream(stream: Stream, source_context: SourceContext, handler_context: HandlerContext) {
-    let listen_addr = handler_context.listen_addr.clone();
-    let metrics = handler_context.metrics.clone();
-    let memory_limiter = source_context.topology_context().memory_limiter().clone();
-    let mut stream_reader = BufferedStreamReader::new(
-        stream,
-        handler_context.io_buffer_pool.clone(),
-        memory_limiter,
-        handler_context.decoder_context.origin_detection_enabled,
-        handler_context.decoder_context.traffic_capture.clone(),
-        handler_context.capture_entity_resolver.clone(),
-    );
-    let receiver = stream_reader.take_receiver();
+/// Reads and decodes a connected stream until it ends or fails.
+///
+/// Reads and decodes alternate on this one task: a stream is ordered, so there is nothing to decode until the read
+/// before it is done.
+async fn drive_connected_stream(mut stream: Stream, source_context: SourceContext, listener_state: &ListenerState) {
+    let ListenerState {
+        listen_addr,
+        metrics,
+        decoder_context,
+        ..
+    } = listener_state;
+
+    let mut decoder = DogStatsDDecoder::new(source_context, decoder_context.clone());
+    let mut decode_context = listener_state.decode_context();
+    let mut buffer_flush = buffer_flush_interval();
 
     debug!(%listen_addr, "Stream handler started.");
-
     metrics.connections_active().increment(1);
-    drive_decoder(receiver, source_context, handler_context).await;
+
+    // Holds a partial frame between reads, and the buffer acquired for the next read across flush ticks.
+    let mut retained_buffer: Option<BytesBuffer> = None;
+    loop {
+        // Waiting for memory capacity or a pool buffer can take a while, so keep flushing what's already decoded.
+        let next_buffer = listener_state.next_buffer(retained_buffer.take());
+        pin!(next_buffer);
+        let mut buffer = loop {
+            select! {
+                buffer = &mut next_buffer => break buffer,
+                _ = buffer_flush.tick() => decoder.flush_events().await,
+            }
+        };
+
+        // A flush tick that wins the race loses no bytes, since `receive` is cancel-safe.
+        select! {
+            result = listener_state.receive(&mut stream, &mut buffer) => {
+                let outcome = match result {
+                    Ok(received) => decoder.decode(&mut decode_context, &mut buffer, &received).await,
+                    Err(e) => listener_state.receive_failed(&e),
+                };
+                if outcome == DecodeOutcome::Stop {
+                    break;
+                }
+
+                // Return a drained buffer to the pool rather than holding it while the connection idles.
+                if !buffer.has_remaining() {
+                    continue;
+                }
+            },
+            _ = buffer_flush.tick() => {
+                decoder.flush_events().await;
+            },
+        }
+
+        retained_buffer = Some(buffer);
+    }
+
+    decoder.flush_events().await;
     metrics.connections_active().decrement(1);
 
     debug!(%listen_addr, "Stream handler stopped.");
-}
-
-async fn drive_decoder(
-    mut stream_receiver: mpsc::Receiver<io::Result<ReceivedBuffer>>, source_context: SourceContext,
-    handler_context: HandlerContext,
-) {
-    let HandlerContext {
-        listen_addr,
-        eol_required,
-        metrics,
-        decoder_context,
-        packet_forwarder,
-        ..
-    } = handler_context;
-    let mut decoder = DogStatsDDecoder::new(source_context, decoder_context);
-    // Set a buffer flush interval of 100ms, which will ensure we always flush buffered events at least every 100ms if
-    // we're otherwise idle and not receiving packets from the client.
-    let mut buffer_flush = interval(Duration::from_millis(100));
-    buffer_flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut buffer_decode_context = BufferDecodeContext::new(
-        &listen_addr,
-        eol_required,
-        &metrics,
-        packet_forwarder.as_ref(),
-        BufferDecodeMode::Connected,
-    );
-
-    'read: loop {
-        select! {
-            // We read from the stream.
-            maybe_read_result = stream_receiver.recv() => match maybe_read_result {
-                Some(Ok(received)) => {
-                    let outcome = decoder.decode_buffer(&mut buffer_decode_context, received).await;
-                    if outcome == DecodeOutcome::Stop {
-                        break 'read;
-                    }
-                },
-                Some(Err(e)) => {
-                    metrics.packet_receive_failure().increment(1);
-                    warn!(%listen_addr, error = %e, "I/O error while decoding. Stopping stream.");
-                    break 'read;
-                },
-                None => {
-                    warn!(%listen_addr, "Buffered stream reader stopped unexpectedly. Stopping stream.");
-                    break 'read;
-                }
-            },
-
-            _ = buffer_flush.tick() => {
-                decoder.flush_events().await;
-            },
-
-        }
-    }
-
-    decoder.flush_events().await;
 }
 
 fn should_drop_oversized_named_pipe_frame(listen_addr: &ListenAddress, buffer: &BytesBuffer) -> bool {
@@ -1979,44 +1808,6 @@ fn log_parse_failure(
     }
 }
 
-fn capture_named_pipe_frame(traffic_capture: &TrafficCapture, frame: &[u8]) {
-    if !frame.is_empty() && traffic_capture.is_ongoing() {
-        let _ = traffic_capture.enqueue(build_capture_record(None, None, frame));
-    }
-}
-
-fn capture_unixgram_traffic(
-    listen_addr: &ListenAddress, traffic_capture: &TrafficCapture, peer_addr: &ConnectionAddress,
-    process_origin: Option<&ProcessOrigin>, payload: &[u8],
-) {
-    if payload.is_empty() || !matches!(listen_addr, ListenAddress::Unixgram(_)) || !traffic_capture.is_ongoing() {
-        return;
-    }
-
-    let _ = traffic_capture.enqueue(build_capture_record(
-        process_id_from_peer_addr(peer_addr),
-        process_origin,
-        payload,
-    ));
-}
-
-/// Per-connection metadata used when capturing Unix stream traffic.
-struct StreamCaptureState {
-    last_pid: Option<i32>,
-}
-
-impl StreamCaptureState {
-    fn new() -> Self {
-        Self { last_pid: None }
-    }
-
-    fn update_peer_metadata(&mut self, peer_addr: &ConnectionAddress) {
-        if let Some(process_id) = process_id_from_peer_addr(peer_addr) {
-            self.last_pid = Some(process_id);
-        }
-    }
-}
-
 fn build_capture_record(
     process_id: Option<i32>, process_origin: Option<&ProcessOrigin>, payload: &[u8],
 ) -> CaptureRecord {
@@ -2024,7 +1815,6 @@ fn build_capture_record(
         timestamp_ns: capture_timestamp_ns(),
         payload: payload.to_vec(),
         pid: process_id,
-        ancillary: Vec::new(),
         container_id: process_origin
             .and_then(ProcessOrigin::container_entity_id)
             .map(ToString::to_string),
@@ -2039,29 +1829,23 @@ fn process_id_from_peer_addr(peer_addr: &ConnectionAddress) -> Option<i32> {
 }
 
 fn resolve_process_origin(
-    capture_entity_resolver: Option<&(dyn CaptureEntityResolver + Send + Sync)>, peer_addr: &ConnectionAddress,
+    decoder_context: &DecoderContext, workload_provider: Option<&(dyn WorkloadProvider + Send + Sync)>,
+    peer_addr: &ConnectionAddress,
 ) -> Option<ProcessOrigin> {
+    if !decoder_context.origin_detection_enabled && !decoder_context.traffic_capture.is_ongoing() {
+        return None;
+    }
+
     let creds = peer_addr.process_credentials()?;
     if creds.gid == REPLAY_CREDENTIALS_GID {
         return Some(ProcessOrigin::Replay(creds.uid));
     }
 
     let process_id = u32::try_from(creds.pid).ok()?;
-    Some(match capture_entity_resolver {
-        Some(resolver) => ProcessOrigin::Pinned(resolver.resolve_container_entity_for_live_pid(process_id)),
-        None => ProcessOrigin::Unpinned(process_id),
-    })
-}
-
-fn resolve_process_origin_if_needed(
-    origin_detection_enabled: bool, traffic_capture: &TrafficCapture,
-    capture_entity_resolver: Option<&(dyn CaptureEntityResolver + Send + Sync)>, peer_addr: &ConnectionAddress,
-) -> Option<ProcessOrigin> {
-    if !origin_detection_enabled && !traffic_capture.is_ongoing() {
-        return None;
-    }
-
-    resolve_process_origin(capture_entity_resolver, peer_addr)
+    let mut origin = RawOrigin::default();
+    origin.set_process_id(process_id);
+    let container_id = workload_provider.and_then(|provider| provider.get_container_id_for_origin(&origin));
+    Some(ProcessOrigin::Pinned(container_id.map(EntityId::Container)))
 }
 
 fn received_payload(buffer: &BytesBuffer, bytes_read: usize) -> &[u8] {
@@ -2077,110 +1861,6 @@ fn capture_timestamp_ns() -> i64 {
         .unwrap_or_default()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_frame(
-    frame: &[u8], codec: &DogStatsDCodec, context_resolvers: &mut ContextResolvers, source_metrics: &Metrics,
-    origin_detection_enabled: bool, process_origin: Option<&ProcessOrigin>, enabled_filter: EnablePayloadsFilter,
-    additional_tags: &[String], default_hostname: &MetaString,
-) -> Result<Option<Event>, ParseError> {
-    let resolve_telemetry_origin = || {
-        (source_metrics.origin_telemetry_enabled() && origin_detection_enabled)
-            .then(|| {
-                process_origin
-                    .and_then(ProcessOrigin::container_entity_id)
-                    .map(ToString::to_string)
-            })
-            .flatten()
-    };
-
-    let parsed = match codec.decode_packet(frame) {
-        Ok(parsed) => parsed,
-        Err(e) => {
-            // Try and determine what the message type was, if possible, to increment the correct error counter.
-            match parse_message_type(frame) {
-                MessageType::MetricSample => {
-                    source_metrics.record_metric_parse_failed(resolve_telemetry_origin().as_deref())
-                }
-                MessageType::Event => source_metrics.event_decode_failed().increment(1),
-                MessageType::ServiceCheck => source_metrics.service_check_decode_failed().increment(1),
-            }
-
-            return Err(e);
-        }
-    };
-
-    let event = match parsed {
-        ParsedPacket::Metric(metric_packet) => {
-            if metric_packet.num_points == 0 {
-                return Ok(None);
-            }
-            let events_len = metric_packet.num_points;
-            if !enabled_filter.allow_metric(&metric_packet) {
-                trace!(
-                    metric.name = metric_packet.metric_name,
-                    "Skipping metric due to filter configuration."
-                );
-                return Ok(None);
-            }
-
-            match handle_metric_packet(
-                metric_packet,
-                context_resolvers,
-                process_origin,
-                additional_tags,
-                default_hostname,
-            ) {
-                Some(metric) => {
-                    source_metrics.record_metrics_received(events_len, resolve_telemetry_origin().as_deref());
-                    Event::Metric(metric)
-                }
-                None => {
-                    // We can only fail to get a metric back if we failed to resolve the context.
-                    source_metrics.failed_context_resolve_total().increment(1);
-                    return Ok(None);
-                }
-            }
-        }
-        ParsedPacket::Event(event) => {
-            if !enabled_filter.allow_event(&event) {
-                trace!("Skipping event {} due to filter configuration.", event.title);
-                return Ok(None);
-            }
-            match handle_event_packet(event, context_resolvers, process_origin, additional_tags) {
-                Some(event) => {
-                    source_metrics.events_received().increment(1);
-                    Event::EventD(event)
-                }
-                None => {
-                    source_metrics.failed_context_resolve_total().increment(1);
-                    return Ok(None);
-                }
-            }
-        }
-        ParsedPacket::ServiceCheck(service_check) => {
-            if !enabled_filter.allow_service_check(&service_check) {
-                trace!(
-                    "Skipping service check {} due to filter configuration.",
-                    service_check.name
-                );
-                return Ok(None);
-            }
-            match handle_service_check_packet(service_check, context_resolvers, process_origin, additional_tags) {
-                Some(service_check) => {
-                    source_metrics.service_checks_received().increment(1);
-                    Event::ServiceCheck(service_check)
-                }
-                None => {
-                    source_metrics.failed_context_resolve_total().increment(1);
-                    return Ok(None);
-                }
-            }
-        }
-    };
-
-    Ok(Some(event))
-}
-
 fn handle_metric_packet(
     packet: MetricPacket, context_resolvers: &mut ContextResolvers, process_origin: Option<&ProcessOrigin>,
     additional_tags: &[String], default_hostname: &MetaString,
@@ -2188,7 +1868,12 @@ fn handle_metric_packet(
     let (well_known_tags, mut tags) = WellKnownTags::split_raw_tags(&packet.tags);
     tags.extend(additional_tags.iter().map(String::as_str));
 
-    let origin = origin_from_metric_packet(&packet, &well_known_tags);
+    let origin = origin_from_packet(
+        packet.local_data,
+        packet.external_data,
+        packet.cardinality,
+        &well_known_tags,
+    );
     let origin_tags = context_resolvers.resolve_origin_tags(origin, process_origin);
 
     // Choose the right context resolver based on whether or not this metric is pre-aggregated.
@@ -2200,53 +1885,60 @@ fn handle_metric_packet(
 
     let hostname = well_known_tags.hostname.unwrap_or(default_hostname);
 
-    // Try to resolve the context for this metric.
-    let maybe_context =
-        context_resolver.resolve_with_host_and_origin_tags(packet.metric_name, hostname, &tags, origin_tags);
+    // Try to resolve the context for this metric. This fails if the interner is out of capacity.
+    let context =
+        context_resolver.resolve_with_host_and_origin_tags(packet.metric_name, hostname, &tags, origin_tags)?;
 
-    match maybe_context {
-        Some(context) => {
-            let metric_origin = well_known_tags
-                .jmx_check_name
-                .map(MetricOrigin::jmx_check)
-                .unwrap_or_else(MetricOrigin::dogstatsd);
-            let metadata = MetricMetadata::default()
-                .with_origin(metric_origin)
-                .with_unit(packet.unit.map_or_else(MetaString::empty, MetaString::from_static));
+    let metric_origin = well_known_tags
+        .jmx_check_name
+        .map(MetricOrigin::jmx_check)
+        .unwrap_or_else(MetricOrigin::dogstatsd);
+    let metadata = MetricMetadata::default()
+        .with_origin(metric_origin)
+        .with_unit(packet.unit.map_or_else(MetaString::empty, MetaString::from_static));
 
-            Some(Metric::from_parts(context, packet.values, metadata))
-        }
-        // We failed to resolve the context, likely due to not having enough interner capacity.
-        None => None,
-    }
+    Some(Metric::from_parts(context, packet.values, metadata))
+}
+
+/// Resolves the tags and origin tags of an event or service check, along with the value of any `host:` tag.
+///
+/// Returns `None` if the tags can't be resolved.
+fn resolve_tags_and_origin_tags<'a>(
+    context_resolvers: &mut ContextResolvers, raw_tags: &'a RawTags<'_>, local_data: Option<&str>,
+    external_data: Option<&str>, cardinality: Option<OriginTagCardinality>, process_origin: Option<&ProcessOrigin>,
+    additional_tags: &'a [String],
+) -> Option<(SharedTagSet, SharedTagSet, Option<&'a str>)> {
+    let (well_known_tags, mut tags) = WellKnownTags::split_raw_tags(raw_tags);
+    tags.extend(additional_tags.iter().map(String::as_str));
+
+    let origin = origin_from_packet(local_data, external_data, cardinality, &well_known_tags);
+    let origin_tags = context_resolvers.resolve_origin_tags(origin, process_origin);
+
+    let tags = context_resolvers.tags().create_tag_set(&tags)?;
+    Some((tags, origin_tags, well_known_tags.hostname))
 }
 
 fn handle_event_packet(
     packet: EventPacket, context_resolvers: &mut ContextResolvers, process_origin: Option<&ProcessOrigin>,
     additional_tags: &[String],
 ) -> Option<EventD> {
-    let (well_known_tags, mut tags) = WellKnownTags::split_raw_tags(&packet.tags);
-    tags.extend(additional_tags.iter().map(String::as_str));
+    let (tags, origin_tags, tagged_hostname) = resolve_tags_and_origin_tags(
+        context_resolvers,
+        &packet.tags,
+        packet.local_data,
+        packet.external_data,
+        packet.cardinality,
+        process_origin,
+        additional_tags,
+    )?;
 
-    let origin = origin_from_event_packet(&packet, &well_known_tags);
-    let origin_tags = context_resolvers.resolve_origin_tags(origin, process_origin);
-
-    let tags_resolver = context_resolvers.tags();
-    let tags = tags_resolver.create_tag_set(&tags)?;
-
-    // When no d: field is present, backfill the current time—matching the stock Datadog Agent's
-    // behavior in pkg/aggregator/aggregator.go (addEvent), which sets e.Ts = time.Now().Unix()
-    // for any event with Ts == 0.
-    let timestamp = packet
-        .timestamp
-        .or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()));
-
+    // An event with no `d:` field gets the current time.
     let eventd = EventD::new(packet.title, packet.text)
-        .with_timestamp(timestamp)
+        .with_timestamp(packet.timestamp.unwrap_or_else(get_coarse_unix_timestamp))
         // An `h:` field takes precedence; otherwise, fall back to a `host:` tag, matching the reference DogStatsD
         // server. An empty `host:` tag gives an explicitly empty hostname, which host enrichment leaves alone, as
         // the reference DogStatsD server does.
-        .with_hostname(packet.hostname.or(well_known_tags.hostname).map(|s| s.into()))
+        .with_hostname(packet.hostname.or(tagged_hostname).map(|s| s.into()))
         .with_aggregation_key(packet.aggregation_key.map(|s| s.into()))
         .with_alert_type(packet.alert_type)
         .with_priority(packet.priority)
@@ -2258,9 +1950,8 @@ fn handle_event_packet(
             packet
                 .source_type_name
                 .map(|s| s.into())
-                .unwrap_or_else(|| "api".into()),
+                .unwrap_or_else(|| MetaString::from_static("api")),
         ))
-        .with_alert_type(packet.alert_type)
         .with_tags(tags)
         .with_origin_tags(origin_tags);
 
@@ -2271,28 +1962,23 @@ fn handle_service_check_packet(
     packet: ServiceCheckPacket, context_resolvers: &mut ContextResolvers, process_origin: Option<&ProcessOrigin>,
     additional_tags: &[String],
 ) -> Option<ServiceCheck> {
-    let (well_known_tags, mut tags) = WellKnownTags::split_raw_tags(&packet.tags);
-    tags.extend(additional_tags.iter().map(String::as_str));
+    let (tags, origin_tags, tagged_hostname) = resolve_tags_and_origin_tags(
+        context_resolvers,
+        &packet.tags,
+        packet.local_data,
+        packet.external_data,
+        packet.cardinality,
+        process_origin,
+        additional_tags,
+    )?;
 
-    let origin = origin_from_service_check_packet(&packet, &well_known_tags);
-    let origin_tags = context_resolvers.resolve_origin_tags(origin, process_origin);
-
-    let tags_resolver = context_resolvers.tags();
-    let tags = tags_resolver.create_tag_set(&tags)?;
-
-    // When no d: field is present, backfill the current time—matching the stock Datadog Agent's
-    // behavior, which sets the timestamp to time.Now().Unix() for any service check with a zero
-    // timestamp.
-    let timestamp = packet
-        .timestamp
-        .or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()));
-
+    // A service check with no `d:` field gets the current time.
     let service_check = ServiceCheck::new(packet.name, packet.status)
-        .with_timestamp(timestamp)
+        .with_timestamp(packet.timestamp.unwrap_or_else(get_coarse_unix_timestamp))
         // An `h:` field takes precedence; otherwise, fall back to a `host:` tag, matching the reference DogStatsD
         // server. An empty `host:` tag gives an explicitly empty hostname, which host enrichment leaves alone, as
         // the reference DogStatsD server does.
-        .with_hostname(packet.hostname.or(well_known_tags.hostname).map(|s| s.into()))
+        .with_hostname(packet.hostname.or(tagged_hostname).map(|s| s.into()))
         .with_tags(tags)
         .with_origin_tags(origin_tags)
         .with_message(packet.message.map(|s| s.into()));

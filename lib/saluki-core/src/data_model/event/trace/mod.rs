@@ -5,90 +5,8 @@ use std::sync::Arc;
 use saluki_common::collections::FastHashMap;
 use stringtheory::MetaString;
 
-/// Typed value for attributes at every level of the trace model: span attributes,
-/// span event attributes, span link attributes, and trace-level attributes.
-///
-/// Covers all variants carried by the V1 APM `idx` wire format (`RawAnyValue`).
-#[derive(Clone, Debug, PartialEq)]
-pub enum AttributeValue {
-    /// String-valued attribute.
-    String(MetaString),
-    /// Boolean attribute.
-    Bool(bool),
-    /// Integer attribute.
-    Int(i64),
-    /// Floating-point attribute.
-    Float(f64),
-    /// Raw bytes attribute.
-    Bytes(Vec<u8>),
-    /// Array of attribute values (may be heterogeneous).
-    Array(Vec<AttributeValue>),
-    /// List of key-value pairs.
-    KeyValueList(Vec<(MetaString, AttributeValue)>),
-}
-
-impl AttributeValue {
-    /// Returns the inner string if this is a `String` variant.
-    pub fn as_string(&self) -> Option<&MetaString> {
-        if let AttributeValue::String(s) = self {
-            Some(s)
-        } else {
-            None
-        }
-    }
-
-    /// Returns the inner float if this is a `Float` variant.
-    ///
-    /// Returns `Some` only when the stored variant is `Float`. For numeric semantic tags
-    /// where the source may store an integer (for example, sampling priority, `_sample_rate`,
-    /// `_top_level`), use [`as_num`][AttributeValue::as_num] instead.
-    pub fn as_float(&self) -> Option<f64> {
-        if let AttributeValue::Float(f) = self {
-            Some(*f)
-        } else {
-            None
-        }
-    }
-
-    /// Returns the inner bool if this is a `Bool` variant.
-    pub fn as_bool(&self) -> Option<bool> {
-        if let AttributeValue::Bool(b) = self {
-            Some(*b)
-        } else {
-            None
-        }
-    }
-
-    /// Returns the inner integer if this is an `Int` variant.
-    pub fn as_int(&self) -> Option<i64> {
-        if let AttributeValue::Int(i) = self {
-            Some(*i)
-        } else {
-            None
-        }
-    }
-
-    /// Returns a numeric value as `f64` for either `Float` or `Int` variants.
-    ///
-    /// Use this when the caller only needs a number and doesn't care whether
-    /// the stored type is integral or floating-point (for example, sampling priority).
-    pub fn as_num(&self) -> Option<f64> {
-        match self {
-            AttributeValue::Float(f) => Some(*f),
-            AttributeValue::Int(i) => Some(*i as f64),
-            _ => None,
-        }
-    }
-
-    /// Returns the inner bytes if this is a `Bytes` variant.
-    pub fn as_bytes(&self) -> Option<&[u8]> {
-        if let AttributeValue::Bytes(b) = self {
-            Some(b)
-        } else {
-            None
-        }
-    }
-}
+mod model_traits;
+pub use self::model_traits::{AttributeValue, AttributeValueExt, KeyValueList, SalukiValues};
 
 /// Payload-level metadata promoted from the tracer payload or OTLP resource.
 ///
@@ -117,14 +35,85 @@ pub struct PayloadFields {
     /// `None` when the source resolved none, in which case consumers derive them from [`Trace::attributes`]. A thin
     /// pointer keeps this field to a single word, because `Trace` sizes every `Event`.
     pub container_tags: Option<Arc<Vec<MetaString>>>,
-    /// Per-chunk weight from `Datadog-Client-Dropped-P0-Traces` header. Zero if absent.
-    pub client_dropped_p0s_weight: f64,
+    /// Metadata the receiver supplied alongside the payload. `None` means every field has its default.
+    ///
+    /// Shared by every trace of a payload, so it costs one pointer per trace. Read it through
+    /// [`receiver`][Self::receiver].
+    pub receiver: Option<Arc<ReceiverMetadata>>,
 }
 
 impl PayloadFields {
     /// Returns the container tags the payload's source resolved, as `key:value` tags.
     pub fn resolved_container_tags(&self) -> &[MetaString] {
         self.container_tags.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns the receiver-supplied metadata, or the defaults when there is none.
+    pub fn receiver(&self) -> &ReceiverMetadata {
+        static DEFAULT: ReceiverMetadata = ReceiverMetadata::new();
+        self.receiver.as_deref().unwrap_or(&DEFAULT)
+    }
+}
+
+/// Payload metadata that the receiver resolves from request headers, the connection, the tagger, and payload
+/// attributes.
+///
+/// The trace-agent's receiver carries these alongside the tracer payload or, for the tags, sets them as tracer payload
+/// attributes.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ReceiverMetadata {
+    /// Per-chunk weight from the `Datadog-Client-Dropped-P0-Traces` header. Zero if absent.
+    pub client_dropped_p0s_weight: f64,
+    /// Whether the client already computed APM stats for this payload, so the agent must not.
+    pub client_computed_stats: bool,
+    /// Whether the client already marked top-level spans, so the agent must not compute them.
+    pub client_computed_top_level: bool,
+    /// Comma-separated container tags (`_dd.tags.container`) resolved for the payload's container ID.
+    ///
+    /// Only Datadog traces use this field. OTLP traces carry theirs in [`PayloadFields::container_tags`] and the
+    /// resource attributes instead.
+    pub container_tags: MetaString,
+    /// Comma-separated process tags (`_dd.tags.process`) describing the instrumented process.
+    pub process_tags: MetaString,
+    /// Whether the SDK exports its telemetry through OTLP (`_dd.sdk.otlp_export`), hoisted from the payload or its
+    /// first span. Empty when the tracer didn't send it.
+    pub sdk_otlp_export: MetaString,
+    /// Tracer language from the `Datadog-Meta-Lang` header, which names the fallback service of spans without one.
+    pub lang: MetaString,
+    /// Tracer language interpreter, reported in receiver telemetry.
+    pub interpreter: MetaString,
+    /// Tracer language interpreter vendor, reported in receiver telemetry.
+    pub lang_vendor: MetaString,
+    /// Intake endpoint version the payload arrived on (for example, `"v0.4"`), reported in receiver telemetry.
+    pub endpoint_version: MetaString,
+    /// Connection type the payload arrived over (for example, `"uds"`), reported in receiver telemetry.
+    pub connection_type: MetaString,
+    /// Attributes of the tracer payload itself, as the tracer sent them, written back on the tracer payload by the
+    /// encoder.
+    ///
+    /// Kept here rather than on every trace because they are shared by every chunk of a payload. The receiver-resolved
+    /// [`container_tags`][Self::container_tags], [`process_tags`][Self::process_tags] and
+    /// [`sdk_otlp_export`][Self::sdk_otlp_export] take precedence over a same-named entry.
+    pub payload_attributes: Vec<(MetaString, AttributeValue)>,
+}
+
+impl ReceiverMetadata {
+    /// Creates metadata with every field at its default.
+    pub const fn new() -> Self {
+        Self {
+            client_dropped_p0s_weight: 0.0,
+            client_computed_stats: false,
+            client_computed_top_level: false,
+            container_tags: MetaString::empty(),
+            process_tags: MetaString::empty(),
+            sdk_otlp_export: MetaString::empty(),
+            lang: MetaString::empty(),
+            interpreter: MetaString::empty(),
+            lang_vendor: MetaString::empty(),
+            endpoint_version: MetaString::empty(),
+            connection_type: MetaString::empty(),
+            payload_attributes: Vec::new(),
+        }
     }
 }
 

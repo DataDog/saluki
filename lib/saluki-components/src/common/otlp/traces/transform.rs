@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use base64::{engine::general_purpose, Engine as _};
-use datadog_agent_apm::semantics::{lookup_int64, lookup_string, Accessor, Concept, Registry};
+use datadog_agent_apm::semantics::{lookup_int64, lookup_string, lookup_value, Concept, LookupValue, Registry};
 use opentelemetry_semantic_conventions::resource::{
     CONTAINER_ID, DEPLOYMENT_ENVIRONMENT_NAME, K8S_POD_UID, SERVICE_NAME, SERVICE_VERSION,
 };
@@ -21,48 +21,35 @@ use otlp_protos::opentelemetry::proto::trace::v1::{
 };
 use saluki_common::collections::FastHashMap;
 use saluki_common::strings::StringBuilder;
-use saluki_core::data_model::event::trace::{AttributeValue, Span as DdSpan, SpanEvent, SpanLink};
+use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt, Span as DdSpan, SpanEvent, SpanLink};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use stringtheory::interning::{GenericMapInterner, Interner};
 use stringtheory::MetaString;
 use tracing::error;
 
-use crate::common::datadog::{OTEL_TRACE_ID_META_KEY, SAMPLING_PRIORITY_METRIC_KEY};
-use crate::common::otlp::attributes::{get_int_attribute, HTTP_MAPPINGS};
-use crate::common::otlp::semantics::{DdSpanAccessor, OtelSpanAccessor, OtlpAttributesAccessor};
-use crate::common::otlp::traces::normalize::{
-    is_normalized_tag_value, is_structured_meta_key, needs_name_normalization, normalize_name,
-    normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_append_unchecked,
-    normalize_tag_value_into_unchecked, truncate_utf8, truncate_with_ellipses, validate_and_fix_duration,
-    validate_and_fix_start_time, PeerServiceChange, MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
+use crate::common::datadog::{
+    MAX_HTTP_STATUS_CODE, MIN_HTTP_STATUS_CODE, OTEL_TRACE_ID_META_KEY, SAMPLING_PRIORITY_METRIC_KEY,
 };
+use crate::common::otlp::attributes::HTTP_MAPPINGS;
+use crate::common::otlp::semantics::{DdSpanAccessor, OtelSpanAccessor};
 use crate::common::otlp::traces::sampling::sample_rate_from_tracestate;
 use crate::common::otlp::traces::translator::{convert_span_id, convert_trace_id, convert_trace_id_high};
-use crate::common::otlp::util::get_string_attribute;
-use crate::common::otlp::util::{
-    DEPLOYMENT_ENVIRONMENT_KEY, KEY_DATADOG_CONTAINER_ID, KEY_DATADOG_ENVIRONMENT, KEY_DATADOG_VERSION,
-};
+use crate::common::otlp::util::{get_string_attribute, is_custom_container_tag_key, DEPLOYMENT_ENVIRONMENT_KEY};
 use crate::common::otlp::value::{
     otlp_scalar_as_string, otlp_value_as_string, otlp_value_to_json_value, otlp_value_to_string,
 };
 use crate::common::otlp::Metrics;
+use crate::common::traces::normalize::{
+    is_normalized_tag_value, is_structured_meta_key, needs_name_normalization, normalize_name,
+    normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_into_unchecked,
+    truncate_utf8, truncate_with_ellipses, validate_and_fix_duration, validate_and_fix_start_time, PeerServiceChange,
+    MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
+};
 
 const EVENT_EXTRACTION_METRIC_KEY: &str = "_dd1.sr.eausr";
 const ANALYTICS_EVENT_KEY: &str = "analytics.event";
 const HTTP_REQUEST_HEADER_PREFIX: &str = "http.request.header.";
 const HTTP_REQUEST_HEADERS_PREFIX: &str = "http.request.headers.";
-
-// Datadog-specific attribute keys used only within this translator.
-const KEY_DATADOG_SERVICE: &str = "datadog.service";
-const KEY_DATADOG_NAME: &str = "datadog.name";
-const KEY_DATADOG_RESOURCE: &str = "datadog.resource";
-const KEY_DATADOG_SPAN_KIND: &str = "datadog.span.kind";
-const KEY_DATADOG_TYPE: &str = "datadog.type";
-const KEY_DATADOG_ERROR: &str = "datadog.error";
-const KEY_DATADOG_ERROR_MSG: &str = "datadog.error.msg";
-const KEY_DATADOG_ERROR_TYPE: &str = "datadog.error.type";
-const KEY_DATADOG_ERROR_STACK: &str = "datadog.error.stack";
-const KEY_DATADOG_HTTP_STATUS_CODE: &str = "datadog.http_status_code";
 
 const DEFAULT_SERVICE_NAME: &str = "otlpresourcenoservicename";
 const LINK_NAME_KEY: &str = "link.name";
@@ -72,6 +59,7 @@ const HTTP_REQUEST_METHOD_KEY: &str = "http.request.method";
 const HTTP_METHOD_KEY: &str = "http.method";
 const HTTP_REQUEST_METHOD_KEYS: &[&str] = &[HTTP_REQUEST_METHOD_KEY, HTTP_METHOD_KEY];
 const HTTP_ROUTE_KEY: &str = "http.route";
+const URL_TEMPLATE_KEY: &str = "url.template";
 const GRPC_PATH_KEY: &str = "grpc.path";
 const SPAN_TYPE_KEY: &str = "span.type";
 const MESSAGING_SYSTEM_KEY: &str = "messaging.system";
@@ -81,6 +69,9 @@ const RPC_SYSTEM_KEY: &str = "rpc.system";
 const RPC_SERVICE_KEY: &str = "rpc.service";
 const RPC_METHOD_KEY: &str = "rpc.method";
 const DB_SYSTEM_KEY: &str = "db.system";
+const DB_SYSTEM_NAME_KEY: &str = "db.system.name";
+// The registry resolves the database system in this order.
+const DB_SYSTEM_KEYS: &[&str] = &[DB_SYSTEM_NAME_KEY, DB_SYSTEM_KEY];
 const DB_STATEMENT_KEY: &str = "db.statement";
 const DB_QUERY_TEXT_KEY: &str = "db.query.text";
 const DB_NAMESPACE_KEY: &str = "db.namespace";
@@ -93,6 +84,7 @@ const NETWORK_PROTOCOL_NAME_KEY: &str = "network.protocol.name";
 const HTTP_STATUS_CODE_KEY: &str = "http.status_code";
 const HTTP_RESPONSE_STATUS_CODE_KEY: &str = "http.response.status_code";
 const SPAN_KIND_META_KEY: &str = "span.kind";
+const UNNAMED_OPERATION_NAME: &str = "unnamed_operation";
 const GRPC_STATUS_CODE_META_KEY: &str = "rpc.grpc.status_code";
 const W3C_TRACESTATE_META_KEY: &str = "w3c.tracestate";
 const SAMPLE_RATE_KEY: &str = "_sample_rate";
@@ -104,18 +96,6 @@ const OTEL_STATUS_CODE_META_KEY: &str = "otel.status_code";
 const OTEL_STATUS_DESCRIPTION_META_KEY: &str = "otel.status_description";
 const INTERNAL_DD_HOSTNAME_KEY: &str = "_dd.hostname";
 const DATADOG_HOSTNAME_ATTR: &str = "datadog.host.name";
-const EXCEPTION_MESSAGE_KEY: &str = "exception.message";
-const EXCEPTION_TYPE_KEY: &str = "exception.type";
-const EXCEPTION_STACKTRACE_KEY: &str = "exception.stacktrace";
-
-const DD_NAMESPACED_TO_APM_CONVENTIONS: &[(&str, &str)] = &[
-    (KEY_DATADOG_ENVIRONMENT, "env"),
-    (KEY_DATADOG_VERSION, "version"),
-    (KEY_DATADOG_ERROR_MSG, "error.msg"),
-    (KEY_DATADOG_ERROR_TYPE, "error.type"),
-    (KEY_DATADOG_ERROR_STACK, "error.stack"),
-    (KEY_DATADOG_HTTP_STATUS_CODE, HTTP_STATUS_CODE_KEY),
-];
 
 // Behavior gated on the Datadog Agent version ADP was built against. The Agent version is baked in at build time (see
 // `datadog_agent_commons::agent_version`), so each gate resolves to a compile-time constant and the unused branch is
@@ -130,9 +110,6 @@ const LEGACY_TAG_LINKS_AND_EVENTS: bool = !datadog_agent_commons::agent_version:
 /// How OTLP spans are converted, fixed for the life of a translator.
 #[derive(Clone, Debug)]
 pub struct SpanConversion {
-    /// Whether only `datadog.*` attributes are trusted, without falling back to OTel semantic conventions.
-    pub ignore_missing_fields: bool,
-
     /// Whether spans are marked top-level and measured by their span kind.
     pub compute_top_level_by_span_kind: bool,
 
@@ -253,6 +230,55 @@ fn normalize_peer_service_tag(
     );
 }
 
+/// Deletes the `http.status_code` string tag of a converted span when it is not a valid HTTP status code.
+///
+/// A valid status code is an unsigned integer from 100 to 599. A numeric `http.status_code` is left as it is.
+pub fn normalize_http_status_code_tag(span: &mut DdSpan, metrics: &Metrics) {
+    let is_invalid = span
+        .attributes
+        .get(HTTP_STATUS_CODE_KEY)
+        .and_then(AttributeValue::as_string)
+        .is_some_and(|code| !is_valid_http_status_code(code));
+    if is_invalid {
+        span.attributes.remove(HTTP_STATUS_CODE_KEY);
+        metrics.spans_malformed_http_status_code_invalid().increment(1);
+    }
+}
+
+fn is_valid_http_status_code(code: &str) -> bool {
+    code.bytes().all(|byte| byte.is_ascii_digit())
+        && code
+            .parse::<u64>()
+            .is_ok_and(|code| (MIN_HTTP_STATUS_CODE..MAX_HTTP_STATUS_CODE).contains(&code))
+}
+
+/// Decimal text of the 17 valid gRPC status codes, indexed by code.
+const GRPC_STATUS_CODE_TEXT: [&str; 17] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+];
+
+/// Returns the gRPC status code of a span, written unchanged as a string.
+///
+/// An integer attribute becomes its decimal text. A string attribute keeps its spelling, such as `"14"` or
+/// `"DeadlineExceeded"`. OTel semantic conventions v1.39+ use `rpc.response.status_code` instead of
+/// `rpc.grpc.status_code`; the registry entries for the concept already consult that key when `rpc.system.name` or
+/// `rpc.system` identifies the span as gRPC.
+///
+/// Strings are interned from the attribute and valid integer codes use static text, so neither allocates. Any other
+/// value is stringified.
+fn grpc_status_code_tag(
+    registry: &Registry, span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
+) -> Option<MetaString> {
+    let combined = OtelSpanAccessor::new(span_attributes, resource_attributes);
+    match lookup_value(registry, &combined, Concept::RpcGrpcStatusCode)? {
+        LookupValue::Str(code) => Some(MetaString::from_interner(code, interner)),
+        LookupValue::Int(code @ 0..=16) => Some(MetaString::from_static(GRPC_STATUS_CODE_TEXT[code as usize])),
+        LookupValue::Int(_) | LookupValue::Float(_) => lookup_string(registry, &combined, Concept::RpcGrpcStatusCode)
+            .filter(|s| !s.is_empty())
+            .map(|code| MetaString::from_interner(code.as_str(), interner)),
+    }
+}
+
 // otel_span_to_dd_span converts an OTLP span to DD span and is based on the logic defined in the agent.
 // https://github.com/DataDog/datadog-agent/blob/instrument-otlp-traffic/pkg/trace/transform/transform.go#L357
 #[allow(clippy::too_many_arguments)]
@@ -263,7 +289,6 @@ pub fn otel_span_to_dd_span(
 ) -> DdSpan {
     let span_attributes = &otel_span.attributes;
     let resource_attributes = &otel_resource.attributes;
-    let ignore_missing_fields = conversion.ignore_missing_fields;
     let (mut dd_span, mut attrs) = otel_to_dd_span_minimal(
         otel_span,
         otel_resource,
@@ -274,23 +299,8 @@ pub fn otel_span_to_dd_span(
         string_builder,
     );
 
-    for (dd_key, apm_key) in DD_NAMESPACED_TO_APM_CONVENTIONS {
-        if let Some(value) = use_both_maps(
-            span_attributes,
-            resource_attributes,
-            true,
-            dd_key,
-            interner,
-            string_builder,
-        ) {
-            attrs
-                .entry(MetaString::from_static(apm_key))
-                .or_insert(AttributeValue::String(value));
-        }
-    }
-
     for attribute in span_attributes {
-        map_attribute_generic(attribute, &mut attrs, ignore_missing_fields, interner, string_builder);
+        map_attribute_generic(attribute, &mut attrs, interner, string_builder);
     }
 
     if let Some(trace_id_hex) = trace_id_hex {
@@ -308,13 +318,7 @@ pub fn otel_span_to_dd_span(
     }
 
     if !attrs.contains_key("version") {
-        let version = get_otel_version(
-            span_attributes,
-            resource_attributes,
-            ignore_missing_fields,
-            interner,
-            string_builder,
-        );
+        let version = get_otel_version(span_attributes, resource_attributes, interner, string_builder);
         if !version.is_empty() {
             attrs.insert(MetaString::from_static("version"), AttributeValue::String(version));
         }
@@ -377,25 +381,17 @@ pub fn otel_span_to_dd_span(
         }
     }
 
-    if !ignore_missing_fields {
-        if !attrs.contains_key("error.msg") || !attrs.contains_key("error.type") || !attrs.contains_key("error.stack") {
-            let error = status_to_error(status, &otel_span.events, &mut attrs);
-            if error != 0 {
-                dd_span = dd_span.with_error(error);
-            }
+    if !attrs.contains_key("error.msg") || !attrs.contains_key("error.type") || !attrs.contains_key("error.stack") {
+        let error = status_to_error(status, &mut attrs);
+        if error != 0 {
+            dd_span = dd_span.with_error(error);
         }
+    }
 
-        if !attrs.contains_key("env") {
-            let env = get_otel_env(
-                span_attributes,
-                resource_attributes,
-                ignore_missing_fields,
-                interner,
-                string_builder,
-            );
-            if !env.is_empty() {
-                attrs.insert(MetaString::from_static("env"), AttributeValue::String(env));
-            }
+    if !attrs.contains_key("env") {
+        let env = get_otel_env(span_attributes, resource_attributes, interner, string_builder);
+        if !env.is_empty() {
+            attrs.insert(MetaString::from_static("env"), AttributeValue::String(env));
         }
     }
 
@@ -408,7 +404,6 @@ pub fn otel_span_to_dd_span(
                 attribute.key.as_str(),
                 AttributeValue::String(MetaString::from_interner(&serialized, interner)),
                 &mut attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
@@ -419,60 +414,10 @@ pub fn otel_span_to_dd_span(
         instrumentation_scope_attributes_to_attrs(scope, &mut attrs, interner);
     }
 
-    // Mirror Agent 7.80.1's explicit Meta["rpc.grpc.status_code"] mapping. Integer codes are
-    // converted to canonical names (e.g., 14 → "UNAVAILABLE"); string-typed attributes that
-    // are already a name (e.g., "UNAVAILABLE") pass through via grpc_status_code_name_from_str.
-    // OTel semconv v1.39+ uses rpc.response.status_code instead of rpc.grpc.status_code for
-    // gRPC spans; that key is checked last, conditionally when the span is identified as gRPC
-    // via rpc.system.name or rpc.system (matching the Agent 7.80.1 fallback behavior).
-    let combined = OtelSpanAccessor::new(span_attributes, resource_attributes);
-    let grpc_name = lookup_int64(registry, &combined, Concept::RpcGrpcStatusCode)
-        .and_then(|code| {
-            let name = grpc_status_code_name(code as u8);
-            if name.is_empty() {
-                None
-            } else {
-                Some(name)
-            }
-        })
-        .or_else(|| {
-            lookup_string(registry, &combined, Concept::RpcGrpcStatusCode)
-                .filter(|s| !s.is_empty())
-                .and_then(|s| {
-                    // Parse string (either decimal "14" or canonical "UNAVAILABLE") to name.
-                    let name = grpc_status_code_name_from_str(&s);
-                    if name.is_empty() {
-                        None
-                    } else {
-                        Some(name)
-                    }
-                })
-        })
-        .or_else(|| {
-            // rpc.system.name is used by lading's OpentelemetryTraces generator (OTel semconv
-            // v1.39+); rpc.system is the older OTel key. Mirror the Agent's conditional: only
-            // apply rpc.response.status_code when the span is explicitly identified as gRPC.
-            let system_name = get_both_string_attribute(span_attributes, resource_attributes, "rpc.system.name");
-            let rpc_system = get_both_string_attribute(span_attributes, resource_attributes, "rpc.system");
-            let is_grpc = system_name == Some("grpc") || (system_name.is_none() && rpc_system == Some("grpc"));
-            if !is_grpc {
-                return None;
-            }
-            get_both_string_attribute(span_attributes, resource_attributes, "rpc.response.status_code")
-                .filter(|s| !s.is_empty())
-                .and_then(|s| {
-                    let name = grpc_status_code_name_from_str(s);
-                    if name.is_empty() {
-                        None
-                    } else {
-                        Some(name)
-                    }
-                })
-        });
-    if let Some(name) = grpc_name {
+    if let Some(code) = grpc_status_code_tag(registry, span_attributes, resource_attributes, interner) {
         attrs.insert(
             MetaString::from_static(GRPC_STATUS_CODE_META_KEY),
-            AttributeValue::String(MetaString::from_static(name)),
+            AttributeValue::String(code),
         );
     }
 
@@ -506,7 +451,7 @@ pub fn otel_span_to_dd_span(
 ///   fields fall back to V1 defaults. V2 naming still overrides the operation name.
 /// - Only the deprecated `otel.library.*` scope tags are emitted, and instrumentation scope attributes are dropped.
 ///
-/// `ignore_missing_fields` doesn't apply. The span is normalized as on the V2 path.
+/// The span is normalized as on the V2 path.
 pub fn otel_span_to_dd_span_v1(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
@@ -711,8 +656,7 @@ impl<'a> SpanV1<'a> {
         if let Some(status) = status.filter(|status| !status.message.is_empty()) {
             self.insert_tag(OTEL_STATUS_DESCRIPTION_META_KEY, status.message.as_str().into());
         }
-        // This path takes no error fields from exception events.
-        self.error = status_to_error(status, &[], &mut self.attrs);
+        self.error = status_to_error(status, &mut self.attrs);
     }
 
     /// Fills the operation name, service, resource, and span type that no attribute set.
@@ -842,7 +786,7 @@ impl<'a> SpanV1<'a> {
                 return;
             }
             _ => {
-                if self.attrs.get(key).is_none_or(|existing| existing.as_num().is_none()) {
+                if self.attrs.get(key).is_none_or(|existing| existing.as_f64().is_none()) {
                     self.attrs.insert(
                         MetaString::from_interner(key, self.interner),
                         AttributeValue::String(MetaString::from_interner(value, self.interner)),
@@ -985,7 +929,6 @@ pub fn otel_to_dd_span_minimal(
     string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> (DdSpan, FastHashMap<MetaString, AttributeValue>) {
     let SpanConversion {
-        ignore_missing_fields,
         compute_top_level_by_span_kind,
         max_resource_len,
         ..
@@ -1018,11 +961,7 @@ pub fn otel_to_dd_span_minimal(
             || otel_span.kind() == SpanKind::Server
             || otel_span.kind() == SpanKind::Consumer);
 
-    if let Some(value) = get_int_attribute(span_attributes, KEY_DATADOG_ERROR) {
-        dd_span = dd_span.with_error(*value as i32);
-    } else if let Some(value) = get_string_attribute(span_attributes, KEY_DATADOG_ERROR) {
-        dd_span = dd_span.with_error(value.parse::<i32>().unwrap_or(0));
-    } else if let Some(status) = &otel_span.status {
+    if let Some(status) = &otel_span.status {
         if status.code() == StatusCode::Error {
             dd_span = dd_span.with_error(1);
         }
@@ -1047,115 +986,53 @@ pub fn otel_to_dd_span_minimal(
         attrs.insert(MetaString::from_static("_dd.measured"), AttributeValue::Float(1.0));
     }
 
-    let span_kind = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_SPAN_KIND,
-        interner,
-        string_builder,
-    )
-    .unwrap_or_else(|| {
-        let kind = SpanKind::try_from(otel_span.kind).unwrap_or(SpanKind::Unspecified);
-        MetaString::from_static(span_kind_name(kind))
-    });
+    let span_kind = SpanKind::try_from(otel_span.kind).unwrap_or(SpanKind::Unspecified);
     attrs.insert(
         MetaString::from_static(SPAN_KIND_META_KEY),
-        AttributeValue::String(span_kind),
+        AttributeValue::String(MetaString::from_static(span_kind_name(span_kind))),
     );
 
-    let mut service = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_SERVICE,
-        interner,
-        string_builder,
-    )
-    .unwrap_or_default();
-    let mut name = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_NAME,
-        interner,
-        string_builder,
-    )
-    .unwrap_or_default();
-    let mut resource = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_RESOURCE,
-        interner,
-        string_builder,
-    )
-    .unwrap_or_default();
-    let mut span_type = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_TYPE,
-        interner,
-        string_builder,
-    )
-    .unwrap_or_default();
-
-    if !ignore_missing_fields {
-        if service.is_empty() {
-            service = get_otel_service(span_attributes, resource_attributes, true, interner, string_builder);
-        }
-        match &conversion.naming {
-            SpanNaming::V2 => {
-                if name.is_empty() {
-                    name = get_otel_operation_name_v2(
-                        otel_span,
-                        span_attributes,
-                        resource_attributes,
-                        interner,
-                        string_builder,
-                    );
-                }
-                if resource.is_empty() {
-                    resource = get_otel_resource_v2(
-                        otel_span,
-                        span_attributes,
-                        resource_attributes,
-                        interner,
-                        string_builder,
-                    );
-                }
-            }
-            SpanNaming::V1 {
-                span_name_as_resource_name,
-                span_name_remappings,
-            } => {
-                if name.is_empty() {
-                    name = get_otel_operation_name_v1(
-                        otel_span,
-                        resource_attributes,
-                        instrumentation_scope,
-                        *span_name_as_resource_name,
-                        span_name_remappings,
-                        interner,
-                        string_builder,
-                    );
-                }
-                if resource.is_empty() {
-                    resource = get_otel_resource_v1(otel_span, resource_attributes, interner, string_builder);
-                }
-            }
-        }
-        if span_type.is_empty() {
-            span_type = get_otel_span_type(
+    let service = get_otel_service(span_attributes, resource_attributes, true, interner, string_builder);
+    let (mut name, mut resource) = match &conversion.naming {
+        SpanNaming::V2 => (
+            get_otel_operation_name_v2(
                 otel_span,
                 span_attributes,
                 resource_attributes,
                 interner,
                 string_builder,
-            );
-        }
-    }
+            ),
+            get_otel_resource_v2(
+                otel_span,
+                span_attributes,
+                resource_attributes,
+                interner,
+                string_builder,
+            ),
+        ),
+        SpanNaming::V1 {
+            span_name_as_resource_name,
+            span_name_remappings,
+        } => (
+            get_otel_operation_name_v1(
+                otel_span,
+                resource_attributes,
+                instrumentation_scope,
+                *span_name_as_resource_name,
+                span_name_remappings,
+                interner,
+                string_builder,
+            ),
+            get_otel_resource_v1(otel_span, resource_attributes, interner, string_builder),
+        ),
+    };
+    let mut span_type = get_otel_span_type(
+        otel_span,
+        span_attributes,
+        resource_attributes,
+        interner,
+        string_builder,
+    );
 
     // Mirrors `validateAndFixType` (`pkg/trace/agent/normalizer.go`): truncate `span.type` at
     // `MaxTypeLen` bytes, cutting back to a valid UTF-8 boundary.
@@ -1166,7 +1043,7 @@ pub fn otel_to_dd_span_minimal(
     name = normalize_name(name);
 
     // An empty resource falls back to the span name.
-    if !ignore_missing_fields && resource.is_empty() {
+    if resource.is_empty() {
         resource = name.clone();
     }
 
@@ -1184,9 +1061,7 @@ pub fn otel_to_dd_span_minimal(
         .with_start(start)
         .with_duration(duration);
 
-    if let Some(status_code) =
-        get_otel_status_code(registry, span_attributes, resource_attributes, ignore_missing_fields)
-    {
+    if let Some(status_code) = get_otel_status_code(registry, span_attributes, resource_attributes) {
         if status_code >= 0 {
             attrs.insert(
                 MetaString::from_static(HTTP_STATUS_CODE_KEY),
@@ -1272,11 +1147,11 @@ fn get_otel_operation_name_v2(
 
     // database
     if is_client {
-        if let Some(db_system) = use_both_maps(
+        if let Some(db_system) = use_both_maps_key_list(
             span_attributes,
             resource_attributes,
             true,
-            DB_SYSTEM_KEY,
+            DB_SYSTEM_KEYS,
             interner,
             string_builder,
         ) {
@@ -1440,6 +1315,11 @@ fn get_otel_operation_name_v2(
         return MetaString::from_static("client.request");
     }
 
+    // A span kind that OTLP does not define has no name to fall back to.
+    if SpanKind::try_from(otel_span.kind).is_err() {
+        return MetaString::from_static(UNNAMED_OPERATION_NAME);
+    }
+
     let fallback_kind = if span_kind == SpanKind::Unspecified {
         SpanKind::Internal
     } else {
@@ -1479,17 +1359,10 @@ fn get_otel_resource_v2(
         interner,
         string_builder,
     ) {
-        let route = if span_kind == SpanKind::Server {
-            use_both_maps(
-                span_attributes,
-                resource_attributes,
-                false,
-                HTTP_ROUTE_KEY,
-                interner,
-                string_builder,
-            )
-        } else {
-            None
+        let route = match span_kind {
+            SpanKind::Server => get_both_string_attribute(span_attributes, resource_attributes, HTTP_ROUTE_KEY),
+            SpanKind::Client => get_url_template(span_attributes, resource_attributes),
+            _ => None,
         };
 
         string_builder.clear();
@@ -1500,7 +1373,7 @@ fn get_otel_resource_v2(
         }
         if let Some(route) = route {
             let _ = string_builder.push(' ');
-            let _ = string_builder.push_str(route.as_ref());
+            let _ = string_builder.push_str(route);
         }
         return string_builder.to_meta_string();
     }
@@ -1559,37 +1432,27 @@ fn get_otel_resource_v2(
         return string_builder.to_meta_string();
     }
 
-    // Enrich GraphQL query resource names.
+    // Enrich GraphQL query resource names. The operation type and name keep their case.
     // See https://github.com/open-telemetry/semantic-conventions/blob/v1.29.0/docs/graphql/graphql-spans.md
     if let Some(op_type) = get_both_string_attribute(span_attributes, resource_attributes, GRAPHQL_OPERATION_TYPE_KEY) {
         string_builder.clear();
-        if is_normalized_tag_value(op_type) {
-            let _ = string_builder.push_str(op_type);
-        } else {
-            normalize_tag_value_append_unchecked(op_type, string_builder);
-        }
+        let _ = string_builder.push_str(op_type);
 
         if let Some(op_name) =
             get_both_string_attribute(span_attributes, resource_attributes, GRAPHQL_OPERATION_NAME_KEY)
         {
             let _ = string_builder.push(' ');
-            if is_normalized_tag_value(op_name) {
-                let _ = string_builder.push_str(op_name);
-            } else {
-                normalize_tag_value_append_unchecked(op_name, string_builder);
-            }
+            let _ = string_builder.push_str(op_name);
         }
         return string_builder.to_meta_string();
     }
 
-    if get_both_string_attribute(span_attributes, resource_attributes, DB_SYSTEM_KEY).is_some() {
+    if has_db_system(span_attributes, resource_attributes) {
         if let Some(statement) = get_both_string_attribute(span_attributes, resource_attributes, DB_STATEMENT_KEY) {
-            normalize_tag_value_into_unchecked(statement, string_builder);
-            return string_builder.to_meta_string();
+            return MetaString::from(statement);
         }
         if let Some(query) = get_both_string_attribute(span_attributes, resource_attributes, DB_QUERY_TEXT_KEY) {
-            normalize_tag_value_into_unchecked(query, string_builder);
-            return string_builder.to_meta_string();
+            return MetaString::from(query);
         }
     }
 
@@ -1597,6 +1460,19 @@ fn get_otel_resource_v2(
         return MetaString::from(otel_span.name.as_str());
     }
     MetaString::empty()
+}
+
+/// Returns whether the span or its resource names a database system, with `db.system.name` or `db.system`.
+fn has_db_system(span_attributes: &[KeyValue], resource_attributes: &[KeyValue]) -> bool {
+    DB_SYSTEM_KEYS
+        .iter()
+        .any(|key| get_both_string_attribute(span_attributes, resource_attributes, key).is_some())
+}
+
+/// Returns the `url.template` of a span. The span attributes win over the resource attributes, and an empty value is
+/// skipped.
+fn get_url_template<'a>(span_attributes: &'a [KeyValue], resource_attributes: &'a [KeyValue]) -> Option<&'a str> {
+    get_both_string_attribute(span_attributes, resource_attributes, URL_TEMPLATE_KEY)
 }
 
 /// Returns the operation name of V1 naming: `operation.name`, or else the span name or `<library>.<kind>`.
@@ -1705,11 +1581,11 @@ fn get_otel_span_type(
     let span_type = match span_kind {
         SpanKind::Server => "web",
         SpanKind::Client => {
-            if let Some(db_system) = use_both_maps(
+            if let Some(db_system) = use_both_maps_key_list(
                 span_attributes,
                 resource_attributes,
                 true,
-                DB_SYSTEM_KEY,
+                DB_SYSTEM_KEYS,
                 interner,
                 string_builder,
             ) {
@@ -1737,6 +1613,9 @@ fn map_db_system_to_span_type(db_system: &str) -> &'static str {
     }
 }
 
+/// The SQL database systems, by their `db.system` and `db.system.name` values.
+///
+/// The last group holds the `db.system.name` values that differ from their `db.system` equivalents.
 const SQL_DB_SYSTEMS: &[&str] = &[
     "other_sql",
     "mssql",
@@ -1773,17 +1652,37 @@ const SQL_DB_SYSTEMS: &[&str] = &[
     "pervasive",
     "pointbase",
     "clickhouse",
+    "microsoft.sql_server",
+    "oracle.db",
+    "ibm.db2",
+    "aws.redshift",
+    "sap.maxdb",
+    "actian.ingres",
+    "intersystems.cache",
+    "firebirdsql",
+    "ibm.informix",
+    "h2database",
+    "sap.hana",
+    "softwareag.adabas",
+    "ibm.netezza",
 ];
 
 fn map_attribute_generic(
-    attribute: &KeyValue, attrs: &mut FastHashMap<MetaString, AttributeValue>, ignore_missing_fields: bool,
-    interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    attribute: &KeyValue, attrs: &mut FastHashMap<MetaString, AttributeValue>, interner: &GenericMapInterner,
+    string_builder: &mut StringBuilder<GenericMapInterner>,
 ) {
     if attribute.key.is_empty() {
         return;
     }
 
     let Some(value) = attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) else {
+        conditionally_map_otlp_attribute(
+            attribute.key.as_str(),
+            string_attribute_value(None, interner),
+            attrs,
+            interner,
+            string_builder,
+        );
         return;
     };
 
@@ -1793,7 +1692,6 @@ fn map_attribute_generic(
                 attribute.key.as_str(),
                 AttributeValue::String(MetaString::from_interner(s.as_str(), interner)),
                 attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
@@ -1803,17 +1701,15 @@ fn map_attribute_generic(
                 attribute.key.as_str(),
                 AttributeValue::Bool(*b),
                 attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
         }
-        OtlpValue::BytesValue(bytes) => {
+        OtlpValue::BytesValue(_) | OtlpValue::ArrayValue(_) | OtlpValue::KvlistValue(_) => {
             conditionally_map_otlp_attribute(
                 attribute.key.as_str(),
-                AttributeValue::Bytes(bytes.clone()),
+                string_attribute_value(Some(value), interner),
                 attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
@@ -1823,7 +1719,6 @@ fn map_attribute_generic(
                 attribute.key.as_str(),
                 AttributeValue::Int(*i),
                 attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
@@ -1833,15 +1728,18 @@ fn map_attribute_generic(
                 attribute.key.as_str(),
                 AttributeValue::Float(*d),
                 attrs,
-                ignore_missing_fields,
                 interner,
                 string_builder,
             );
         }
-        _ => {
-            // Skip complex values for now.
-        }
     }
+}
+
+/// Renders an OTLP value that has no numeric or boolean form in a span as a string attribute.
+///
+/// Bytes become base64 and an absent value becomes the empty string. Arrays and key-value lists become JSON.
+fn string_attribute_value(value: Option<&OtlpValue>, interner: &GenericMapInterner) -> AttributeValue {
+    AttributeValue::String(MetaString::from_interner(&otlp_value_as_string(value), interner))
 }
 
 fn instrumentation_scope_attributes_to_attrs(
@@ -2140,48 +2038,18 @@ fn status_code_to_string(code: StatusCode) -> &'static str {
     }
 }
 
-// Status2Error checks the given status and events and applies any potential error and messages
-// to the given span attributes.
-fn status_to_error(
-    status: Option<&OtlpStatus>, events: &[OtlpSpanEvent], attrs: &mut FastHashMap<MetaString, AttributeValue>,
-) -> i32 {
+/// Applies an error status to the span attributes and returns the span's error flag.
+///
+/// The error message is the status message. Without one, it is the HTTP status code followed by its standard reason
+/// phrase. The deprecated `http.status_text` attribute does not contribute. Span events do not contribute either: an
+/// `exception` event stays a span event and sets no error tag.
+fn status_to_error(status: Option<&OtlpStatus>, attrs: &mut FastHashMap<MetaString, AttributeValue>) -> i32 {
     let Some(status) = status else {
         return 0;
     };
     let status_code = StatusCode::try_from(status.code).unwrap_or(StatusCode::Unset);
     if status_code != StatusCode::Error {
         return 0;
-    }
-    for event in events {
-        if !event.name.eq_ignore_ascii_case("exception") {
-            continue;
-        }
-        for attribute in &event.attributes {
-            let Some(value) = attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) else {
-                continue;
-            };
-            if let Some(serialized) = otlp_value_to_string(value) {
-                let meta_value: MetaString = serialized.clone().into();
-                match attribute.key.as_str() {
-                    EXCEPTION_MESSAGE_KEY => {
-                        attrs.insert(MetaString::from_static("error.msg"), AttributeValue::String(meta_value));
-                    }
-                    EXCEPTION_TYPE_KEY => {
-                        attrs.insert(
-                            MetaString::from_static("error.type"),
-                            AttributeValue::String(serialized.into()),
-                        );
-                    }
-                    EXCEPTION_STACKTRACE_KEY => {
-                        attrs.insert(
-                            MetaString::from_static("error.stack"),
-                            AttributeValue::String(serialized.into()),
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        }
     }
     if !attrs.contains_key("error.msg") {
         if !status.message.is_empty() {
@@ -2193,10 +2061,7 @@ fn status_to_error(
             get_first_from_attrs(attrs, &[HTTP_RESPONSE_STATUS_CODE_KEY, HTTP_STATUS_CODE_KEY])
         {
             let mut message = http_code.as_ref().to_string();
-            if let Some(http_text) = attrs.get("http.status_text").and_then(AttributeValue::as_string) {
-                message.push(' ');
-                message.push_str(http_text.as_ref());
-            } else if let Ok(status_code) = http_code.as_ref().parse::<u16>() {
+            if let Ok(status_code) = http_code.as_ref().parse::<u16>() {
                 if let Ok(status) = http::StatusCode::from_u16(status_code) {
                     if let Some(reason) = status.canonical_reason() {
                         message.push(' ');
@@ -2221,7 +2086,7 @@ fn get_first_from_attrs(attrs: &FastHashMap<MetaString, AttributeValue>, keys: &
             }
             // `http.status_code` is emitted as a numeric (Float/Int) value; format it as an
             // integer string so the error-message fallback can parse it as a status code.
-            if let Some(n) = value.as_num() {
+            if let Some(n) = value.as_f64() {
                 return Some(MetaString::from((n as i64).to_string()));
             }
         }
@@ -2257,16 +2122,13 @@ fn key_values_to_json_object(attributes: &[KeyValue]) -> Option<JsonMap<String, 
 // Datadog convention key, then inserts `value` into `attrs` if not already
 // present, with key-specific special-case handling.
 fn conditionally_map_otlp_attribute(
-    key: &str, value: AttributeValue, attrs: &mut FastHashMap<MetaString, AttributeValue>, ignore_missing_fields: bool,
+    key: &str, value: AttributeValue, attrs: &mut FastHashMap<MetaString, AttributeValue>,
     interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
 ) {
     let Some(mapped_key) = get_dd_key_for_otlp_attribute(key, interner, string_builder) else {
         return;
     };
     if attrs.contains_key(&mapped_key) {
-        return;
-    }
-    if ignore_missing_fields && has_dd_namespaced_equivalent(mapped_key.as_ref()) {
         return;
     }
     match mapped_key.as_ref() {
@@ -2320,15 +2182,10 @@ fn get_dd_key_for_otlp_attribute(
     None
 }
 
+// The span fields and the `datadog.container.tag.` custom container tags are handled elsewhere. Every other
+// `datadog.*` attribute, such as `datadog.container_tags` and `datadog.host.name`, is an ordinary tag.
 fn is_datadog_apm_convention_key(key: &str) -> bool {
-    matches!(key, "service.name" | "operation.name" | "resource.name" | "span.type") || key.starts_with("datadog.")
-}
-
-fn has_dd_namespaced_equivalent(key: &str) -> bool {
-    matches!(
-        key,
-        "env" | "version" | HTTP_STATUS_CODE_KEY | "error.msg" | "error.type" | "error.stack"
-    )
+    matches!(key, "service.name" | "operation.name" | "resource.name" | "span.type") || is_custom_container_tag_key(key)
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -2423,24 +2280,9 @@ fn use_both_maps_key_list(
 }
 
 pub(crate) fn get_otel_env(
-    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], ignore_missing_fields: bool,
-    interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
+    string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> MetaString {
-    if let Some(value) = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_ENVIRONMENT,
-        interner,
-        string_builder,
-    ) {
-        return value;
-    }
-
-    if ignore_missing_fields {
-        return MetaString::empty();
-    }
-
     if let Some(value) = use_both_maps_key_list(
         span_attributes,
         resource_attributes,
@@ -2457,24 +2299,9 @@ pub(crate) fn get_otel_env(
 
 // GetOTelVersion returns the version based on OTel span and resource attributes, with span taking precedence.
 pub(crate) fn get_otel_version(
-    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], ignore_missing_fields: bool,
-    interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
+    string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> MetaString {
-    if let Some(value) = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_VERSION,
-        interner,
-        string_builder,
-    ) {
-        return value;
-    }
-
-    if ignore_missing_fields {
-        return MetaString::empty();
-    }
-
     if let Some(value) = use_both_maps(
         span_attributes,
         resource_attributes,
@@ -2490,24 +2317,9 @@ pub(crate) fn get_otel_version(
 }
 
 pub(crate) fn get_otel_container_id(
-    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], ignore_missing_fields: bool,
-    interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
+    string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> MetaString {
-    if let Some(value) = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        KEY_DATADOG_CONTAINER_ID,
-        interner,
-        string_builder,
-    ) {
-        return value;
-    }
-
-    if ignore_missing_fields {
-        return MetaString::empty();
-    }
-
     if let Some(value) = use_both_maps(
         span_attributes,
         resource_attributes,
@@ -2534,110 +2346,15 @@ pub(crate) fn get_otel_container_id(
 }
 // GetOTelStatusCode returns the HTTP status code based on OTel span and resource attributes, with span taking precedence.
 //
-// The ADP-specific `datadog.http_status_code` override is checked first; it is
-// not part of upstream's semantic registry but is load-bearing for the
-// `DD_NAMESPACED_TO_APM_CONVENTIONS` meta-copy path. Everything else flows
-// through the semantic registry, mirroring upstream's
-// `semantics.LookupInt64(_, _, ConceptHTTPStatusCode)`.
+// The status code comes from the semantic registry, as an integer value of the HTTP status code concept.
 fn get_otel_status_code(
-    registry: &Registry, span_attributes: &[KeyValue], resource_attributes: &[KeyValue], ignore_missing_fields: bool,
+    registry: &Registry, span_attributes: &[KeyValue], resource_attributes: &[KeyValue],
 ) -> Option<i64> {
-    let span = OtlpAttributesAccessor::new(span_attributes);
-    let resource = OtlpAttributesAccessor::new(resource_attributes);
-
-    if let Some(value) = parse_int_like(&span, KEY_DATADOG_HTTP_STATUS_CODE)
-        .or_else(|| parse_int_like(&resource, KEY_DATADOG_HTTP_STATUS_CODE))
-    {
-        return Some(value);
-    }
-
-    if ignore_missing_fields {
-        return None;
-    }
-
     let combined = OtelSpanAccessor::new(span_attributes, resource_attributes);
     lookup_int64(registry, &combined, Concept::HttpStatusCode)
 }
 
-// Returns an i64 from either an IntValue attribute or a StringValue attribute
-// parsed via `i64::from_str`. Used for ADP-local `datadog.*`-namespaced
-// overrides that are not represented in the upstream semantic registry.
-fn parse_int_like<A: Accessor>(accessor: &A, key: &str) -> Option<i64> {
-    if let Some(v) = accessor.get_int64(key) {
-        return Some(v);
-    }
-    accessor.get_string(key).and_then(|s| s.parse::<i64>().ok())
-}
-
-/// Maps a `tonic::Code` to its canonical OTel uppercase name.
-///
-/// Mirrors the names used by the Datadog Agent's `Meta["rpc.grpc.status_code"]` field.
-///
-/// Status code values: https://github.com/open-telemetry/opentelemetry-go/blob/dcfc16cebd0674eaaa7fe5316be8abe8a0f6d35e/semconv/v1.19.0/trace.go#L2024-L2059
-fn grpc_code_to_canonical_name(code: tonic::Code) -> &'static str {
-    match code {
-        tonic::Code::Ok => "OK",
-        tonic::Code::Cancelled => "CANCELLED",
-        tonic::Code::Unknown => "UNKNOWN",
-        tonic::Code::InvalidArgument => "INVALID_ARGUMENT",
-        tonic::Code::DeadlineExceeded => "DEADLINE_EXCEEDED",
-        tonic::Code::NotFound => "NOT_FOUND",
-        tonic::Code::AlreadyExists => "ALREADY_EXISTS",
-        tonic::Code::PermissionDenied => "PERMISSION_DENIED",
-        tonic::Code::ResourceExhausted => "RESOURCE_EXHAUSTED",
-        tonic::Code::FailedPrecondition => "FAILED_PRECONDITION",
-        tonic::Code::Aborted => "ABORTED",
-        tonic::Code::OutOfRange => "OUT_OF_RANGE",
-        tonic::Code::Unimplemented => "UNIMPLEMENTED",
-        tonic::Code::Internal => "INTERNAL",
-        tonic::Code::Unavailable => "UNAVAILABLE",
-        tonic::Code::DataLoss => "DATA_LOSS",
-        tonic::Code::Unauthenticated => "UNAUTHENTICATED",
-    }
-}
-
-/// Maps a gRPC status code integer to its canonical uppercase name, or `""` for out-of-range codes.
-fn grpc_status_code_name(code: u8) -> &'static str {
-    // tonic::Code::from_i32 maps anything outside 0–16 to Code::Unknown (which is code 2), so
-    // guard the range first to distinguish "code 2 = UNKNOWN" from "code 99 = invalid".
-    if code > 16 {
-        return "";
-    }
-    grpc_code_to_canonical_name(tonic::Code::from_i32(code as i32))
-}
-
-/// Parses a gRPC status code string (either decimal `"14"` or canonical `"UNAVAILABLE"`) to its
-/// canonical uppercase name, returning `""` for unrecognized inputs.
-fn grpc_status_code_name_from_str(s: &str) -> &'static str {
-    if let Ok(code) = s.parse::<u8>() {
-        return grpc_status_code_name(code);
-    }
-    let upper = s.to_uppercase();
-    let normalized = upper.strip_prefix("STATUSCODE.").unwrap_or(upper.as_str());
-    let code = match normalized {
-        "OK" => tonic::Code::Ok,
-        "CANCELLED" | "CANCELED" => tonic::Code::Cancelled,
-        "UNKNOWN" => tonic::Code::Unknown,
-        "INVALID_ARGUMENT" | "INVALIDARGUMENT" => tonic::Code::InvalidArgument,
-        "DEADLINE_EXCEEDED" | "DEADLINEEXCEEDED" => tonic::Code::DeadlineExceeded,
-        "NOT_FOUND" | "NOTFOUND" => tonic::Code::NotFound,
-        "ALREADY_EXISTS" | "ALREADYEXISTS" => tonic::Code::AlreadyExists,
-        "PERMISSION_DENIED" | "PERMISSIONDENIED" => tonic::Code::PermissionDenied,
-        "RESOURCE_EXHAUSTED" | "RESOURCEEXHAUSTED" => tonic::Code::ResourceExhausted,
-        "FAILED_PRECONDITION" | "FAILEDPRECONDITION" => tonic::Code::FailedPrecondition,
-        "ABORTED" => tonic::Code::Aborted,
-        "OUT_OF_RANGE" | "OUTOFRANGE" => tonic::Code::OutOfRange,
-        "UNIMPLEMENTED" => tonic::Code::Unimplemented,
-        "INTERNAL" => tonic::Code::Internal,
-        "UNAVAILABLE" => tonic::Code::Unavailable,
-        "DATA_LOSS" | "DATALOSS" => tonic::Code::DataLoss,
-        "UNAUTHENTICATED" => tonic::Code::Unauthenticated,
-        _ => return "",
-    };
-    grpc_code_to_canonical_name(code)
-}
-
-pub(super) fn bytes_to_hex_lowercase(bytes: &[u8]) -> String {
+pub(crate) fn bytes_to_hex_lowercase(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
     }
@@ -2662,7 +2379,7 @@ mod tests {
     use otlp_protos::opentelemetry::proto::trace::v1::Span as OtlpSpan;
 
     use super::*;
-    use crate::common::otlp::traces::normalize::YEAR_2000_NANOSEC_TS;
+    use crate::common::traces::normalize::YEAR_2000_NANOSEC_TS;
 
     // Helper to create a KeyValue with a string value
     fn kv_str(key: &str, value: &str) -> KeyValue {
@@ -2687,7 +2404,6 @@ mod tests {
     /// The conversion of a translator built from the configuration defaults.
     fn conversion() -> SpanConversion {
         SpanConversion {
-            ignore_missing_fields: false,
             compute_top_level_by_span_kind: true,
             max_resource_len: 5000,
             naming: SpanNaming::V2,
@@ -2728,21 +2444,20 @@ mod tests {
     /// A single attribute-precedence case for the `get_otel_*` string extractors.
     ///
     /// `get_otel_env`, `get_otel_version`, and `get_otel_container_id` share an identical signature and precedence
-    /// contract (span attributes win over resource attributes, Datadog-namespaced keys are honored, and
-    /// `ignore_missing_datadog_fields` suppresses the semantic-convention fallback), so their tests share this case
-    /// shape and the `run_attribute_extraction_cases` runner rather than each redefining an identical harness.
+    /// contract (span attributes win over resource attributes, and Datadog-namespaced keys are ignored), so their
+    /// tests share this case shape and the `run_attribute_extraction_cases` runner rather than each redefining an
+    /// identical harness.
     struct AttributeExtractionCase {
         name: &'static str,
         span_attrs: Vec<KeyValue>,
         resource_attrs: Vec<KeyValue>,
         expected: &'static str,
-        ignore_missing_datadog_fields: bool,
     }
 
     /// The shared signature of the `get_otel_*` string attribute extractors driven by
     /// [`run_attribute_extraction_cases`].
     type AttributeExtractor =
-        fn(&[KeyValue], &[KeyValue], bool, &GenericMapInterner, &mut StringBuilder<GenericMapInterner>) -> MetaString;
+        fn(&[KeyValue], &[KeyValue], &GenericMapInterner, &mut StringBuilder<GenericMapInterner>) -> MetaString;
 
     /// Drives `extractor` over every case with a shared interner/string builder and asserts the extracted string
     /// equals the case's `expected` value, reporting the failing case name.
@@ -2750,13 +2465,7 @@ mod tests {
         let interner = test_interner();
         let mut string_builder = StringBuilder::new().with_interner(interner.clone());
         for tc in cases {
-            let result = extractor(
-                &tc.span_attrs,
-                &tc.resource_attrs,
-                tc.ignore_missing_datadog_fields,
-                &interner,
-                &mut string_builder,
-            );
+            let result = extractor(&tc.span_attrs, &tc.resource_attrs, &interner, &mut string_builder);
             assert_eq!(result.as_ref(), tc.expected, "test case: {}", tc.name);
         }
     }
@@ -2773,69 +2482,54 @@ mod tests {
                 span_attrs: vec![],
                 resource_attrs: vec![],
                 expected: "",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in resource (semconv127)",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT_NAME, "env-res-127")],
                 expected: "env-res-127",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in resource (semconv117)",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-res")],
                 expected: "env-res",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in span (semconv127)",
                 span_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT_NAME, "env-span-127")],
                 resource_attrs: vec![],
                 expected: "env-span-127",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in span (semconv117)",
                 span_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-span")],
                 resource_attrs: vec![],
                 expected: "env-span",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "both set (span wins)",
                 span_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-span")],
                 resource_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-res")],
                 expected: "env-span",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "normalization",
                 span_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "  ENV ")],
                 resource_attrs: vec![],
                 expected: "_env",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
-                name: "ignore missing datadog fields",
-                span_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-span")],
-                resource_attrs: vec![kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-span")],
-                expected: "",
-                ignore_missing_datadog_fields: true,
-            },
-            AttributeExtractionCase {
-                name: "read from datadog fields",
+                name: "datadog.env is ignored",
                 span_attrs: vec![
-                    kv_str(KEY_DATADOG_ENVIRONMENT, "env-span"),
+                    kv_str("datadog.env", "env-span"),
                     kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-span-semconv117"),
                 ],
                 resource_attrs: vec![
-                    kv_str(KEY_DATADOG_ENVIRONMENT, "env-res"),
+                    kv_str("datadog.env", "env-res"),
                     kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT, "env-res-semconv117"),
                 ],
-                expected: "env-span",
-                ignore_missing_datadog_fields: false,
+                expected: "env-span-semconv117",
             },
         ];
 
@@ -2851,7 +2545,7 @@ mod tests {
         let mut string_builder = StringBuilder::new().with_interner(interner.clone());
 
         let http_attr = kv_str("http.request.method", "GET");
-        map_attribute_generic(&http_attr, &mut attrs, false, &interner, &mut string_builder);
+        map_attribute_generic(&http_attr, &mut attrs, &interner, &mut string_builder);
         assert_eq!(
             attrs
                 .get("http.method")
@@ -2861,14 +2555,14 @@ mod tests {
         );
 
         let sampling_attr = kv_int("sampling.priority", 2);
-        map_attribute_generic(&sampling_attr, &mut attrs, false, &interner, &mut string_builder);
+        map_attribute_generic(&sampling_attr, &mut attrs, &interner, &mut string_builder);
         assert_eq!(
-            attrs.get(SAMPLING_PRIORITY_METRIC_KEY).and_then(AttributeValue::as_num),
+            attrs.get(SAMPLING_PRIORITY_METRIC_KEY).and_then(AttributeValue::as_f64),
             Some(2.0)
         );
 
         let analytics_attr = kv_bool(ANALYTICS_EVENT_KEY, true);
-        map_attribute_generic(&analytics_attr, &mut attrs, false, &interner, &mut string_builder);
+        map_attribute_generic(&analytics_attr, &mut attrs, &interner, &mut string_builder);
         assert_eq!(
             attrs
                 .get(EVENT_EXTRACTION_METRIC_KEY)
@@ -2877,13 +2571,171 @@ mod tests {
         );
 
         let dd_attr = kv_str("datadog.service", "svc");
-        map_attribute_generic(&dd_attr, &mut attrs, false, &interner, &mut string_builder);
-        assert!(!attrs.contains_key("datadog.service"));
+        map_attribute_generic(&dd_attr, &mut attrs, &interner, &mut string_builder);
+        assert_eq!(
+            attrs
+                .get("datadog.service")
+                .and_then(AttributeValue::as_string)
+                .map(|v| v.as_ref()),
+            Some("svc")
+        );
 
-        let mut attrs_ignore: FastHashMap<MetaString, AttributeValue> = FastHashMap::default();
-        let env_attr = kv_str("env", "prod");
-        map_attribute_generic(&env_attr, &mut attrs_ignore, true, &interner, &mut string_builder);
-        assert!(attrs_ignore.is_empty());
+        // Custom container tags are handled elsewhere, so they never become span tags. `datadog.container_tags` is an
+        // ordinary attribute.
+        map_attribute_generic(
+            &kv_str("datadog.container.tag.team", "value"),
+            &mut attrs,
+            &interner,
+            &mut string_builder,
+        );
+        assert!(!attrs.contains_key("datadog.container.tag.team"));
+        map_attribute_generic(
+            &kv_str("datadog.container_tags", "team:core"),
+            &mut attrs,
+            &interner,
+            &mut string_builder,
+        );
+        assert_eq!(
+            attrs
+                .get("datadog.container_tags")
+                .and_then(AttributeValue::as_string)
+                .map(|v| v.as_ref()),
+            Some("team:core")
+        );
+    }
+
+    /// Maps one span attribute with `map_attribute_generic` and returns the value stored under `conv.value`.
+    fn mapped_span_attribute(value: Option<OtlpValue>) -> Option<AttributeValue> {
+        let mut attrs: FastHashMap<MetaString, AttributeValue> = FastHashMap::default();
+        let interner = test_interner();
+        let mut string_builder = StringBuilder::new().with_interner(interner.clone());
+        let attribute = KeyValue {
+            key: "conv.value".to_string(),
+            value: Some(AnyValue { value }),
+        };
+        map_attribute_generic(&attribute, &mut attrs, &interner, &mut string_builder);
+        attrs.get("conv.value").cloned()
+    }
+
+    #[test]
+    fn a_bytes_span_attribute_is_a_base64_string_tag() {
+        assert_eq!(
+            mapped_span_attribute(Some(OtlpValue::BytesValue(vec![0, 1, 2, 255]))),
+            Some(AttributeValue::String(MetaString::from("AAEC/w==")))
+        );
+        assert_eq!(
+            mapped_span_attribute(Some(OtlpValue::BytesValue(Vec::new()))),
+            Some(AttributeValue::String(MetaString::from("")))
+        );
+    }
+
+    #[test]
+    fn an_array_span_attribute_is_a_json_string_tag() {
+        let array = |values: Vec<Option<OtlpValue>>| {
+            OtlpValue::ArrayValue(ArrayValue {
+                values: values.into_iter().map(|value| AnyValue { value }).collect(),
+            })
+        };
+        let json = |text: &str| Some(AttributeValue::String(MetaString::from(text)));
+
+        let strings = array(vec![
+            Some(OtlpValue::StringValue("a".to_string())),
+            Some(OtlpValue::StringValue("b".to_string())),
+        ]);
+        assert_eq!(mapped_span_attribute(Some(strings)), json(r#"["a","b"]"#));
+
+        let mixed = array(vec![
+            Some(OtlpValue::IntValue(1)),
+            Some(OtlpValue::StringValue("x".to_string())),
+            Some(OtlpValue::BoolValue(true)),
+        ]);
+        assert_eq!(mapped_span_attribute(Some(mixed)), json(r#"[1,"x",true]"#));
+
+        assert_eq!(mapped_span_attribute(Some(array(Vec::new()))), json("[]"));
+    }
+
+    #[test]
+    fn a_key_value_list_span_attribute_is_a_json_string_tag() {
+        let entry = |key: &str, value: OtlpValue| KeyValue {
+            key: key.to_string(),
+            value: Some(AnyValue { value: Some(value) }),
+        };
+        let list = |values: Vec<KeyValue>| OtlpValue::KvlistValue(KeyValueList { values });
+        let json = |text: &str| Some(AttributeValue::String(MetaString::from(text)));
+
+        let nested = list(vec![
+            entry("a", OtlpValue::IntValue(1)),
+            entry("b", list(vec![entry("c", OtlpValue::StringValue("d".to_string()))])),
+        ]);
+        assert_eq!(mapped_span_attribute(Some(nested)), json(r#"{"a":1,"b":{"c":"d"}}"#));
+
+        assert_eq!(mapped_span_attribute(Some(list(Vec::new()))), json("{}"));
+    }
+
+    #[test]
+    fn a_span_attribute_with_no_value_is_an_empty_string_tag() {
+        let empty = Some(AttributeValue::String(MetaString::from("")));
+        assert_eq!(mapped_span_attribute(None), empty);
+
+        let mut attrs: FastHashMap<MetaString, AttributeValue> = FastHashMap::default();
+        let interner = test_interner();
+        let mut string_builder = StringBuilder::new().with_interner(interner.clone());
+        let no_wrapper = KeyValue {
+            key: "conv.value".to_string(),
+            value: None,
+        };
+        map_attribute_generic(&no_wrapper, &mut attrs, &interner, &mut string_builder);
+        assert_eq!(attrs.get("conv.value").cloned(), empty);
+
+        let no_key = KeyValue {
+            key: String::new(),
+            value: None,
+        };
+        map_attribute_generic(&no_key, &mut attrs, &interner, &mut string_builder);
+        assert_eq!(attrs.len(), 1);
+    }
+
+    #[test]
+    fn both_receive_paths_tag_the_attributes_that_are_not_scalars_alike() {
+        let attribute = |key: &str, value: Option<OtlpValue>| KeyValue {
+            key: key.to_string(),
+            value: Some(AnyValue { value }),
+        };
+        let span = OtlpSpan {
+            name: "typed".to_string(),
+            attributes: vec![
+                attribute("conv.bytes", Some(OtlpValue::BytesValue(vec![0, 1, 2, 255]))),
+                attribute(
+                    "conv.strings",
+                    Some(OtlpValue::ArrayValue(ArrayValue {
+                        values: vec![AnyValue {
+                            value: Some(OtlpValue::StringValue("a".to_string())),
+                        }],
+                    })),
+                ),
+                attribute(
+                    "conv.map",
+                    Some(OtlpValue::KvlistValue(KeyValueList {
+                        values: vec![attribute("a", Some(OtlpValue::IntValue(1)))],
+                    })),
+                ),
+                attribute("conv.no_value", None),
+            ],
+            ..Default::default()
+        };
+
+        let resource = Resource::default();
+        let v1 = convert_v1(&span, &resource, None, &conversion());
+        let v2 = convert_v2(&span, &resource, None, &conversion());
+        for (key, expected) in [
+            ("conv.bytes", "AAEC/w=="),
+            ("conv.strings", r#"["a"]"#),
+            ("conv.map", r#"{"a":1}"#),
+            ("conv.no_value", ""),
+        ] {
+            assert_eq!(meta_str(&v1, key), Some(expected), "V1 {key}");
+            assert_eq!(meta_str(&v2, key), Some(expected), "V2 {key}");
+        }
     }
 
     /// TestGetOTelVersion - Tests GetOTelVersion function
@@ -2895,55 +2747,42 @@ mod tests {
                 span_attrs: vec![],
                 resource_attrs: vec![],
                 expected: "",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in resource",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v1")],
                 expected: "v1",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in span",
                 span_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v3")],
                 resource_attrs: vec![],
                 expected: "v3",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "both set (span wins)",
                 span_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v3")],
                 resource_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v4")],
                 expected: "v3",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "normalization",
                 span_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "  V1 ")],
                 resource_attrs: vec![],
                 expected: "_v1",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
-                name: "ignore missing datadog fields",
-                span_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v3")],
-                resource_attrs: vec![kv_str(SEMCONV_SERVICE_VERSION, "v4")],
-                expected: "",
-                ignore_missing_datadog_fields: true,
-            },
-            AttributeExtractionCase {
-                name: "read from datadog fields",
+                name: "datadog.version is ignored",
                 span_attrs: vec![
-                    kv_str(KEY_DATADOG_VERSION, "v3"),
+                    kv_str("datadog.version", "v3"),
                     kv_str(SEMCONV_SERVICE_VERSION, "v3-semconv117"),
                 ],
                 resource_attrs: vec![
-                    kv_str(KEY_DATADOG_VERSION, "v4"),
+                    kv_str("datadog.version", "v4"),
                     kv_str(SEMCONV_SERVICE_VERSION, "v4-semconv117"),
                 ],
-                expected: "v3",
-                ignore_missing_datadog_fields: false,
+                expected: "v3-semconv117",
             },
         ];
 
@@ -2959,55 +2798,42 @@ mod tests {
                 span_attrs: vec![],
                 resource_attrs: vec![],
                 expected: "",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in resource",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-res")],
                 expected: "cid-res",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "only in span",
                 span_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-span")],
                 resource_attrs: vec![],
                 expected: "cid-span",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "both set (span wins)",
                 span_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-span")],
                 resource_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-res")],
                 expected: "cid-span",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
                 name: "normalization",
                 span_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "  CID ")],
                 resource_attrs: vec![],
                 expected: "_cid",
-                ignore_missing_datadog_fields: false,
             },
             AttributeExtractionCase {
-                name: "ignore missing datadog fields",
-                span_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-span")],
-                resource_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "cid-span")],
-                expected: "",
-                ignore_missing_datadog_fields: true,
-            },
-            AttributeExtractionCase {
-                name: "read from datadog fields",
+                name: "datadog.container_id is ignored",
                 span_attrs: vec![
-                    kv_str(KEY_DATADOG_CONTAINER_ID, "cid-span"),
+                    kv_str("datadog.container_id", "cid-span"),
                     kv_str(SEMCONV_CONTAINER_ID, "cid-span-semconv117"),
                 ],
                 resource_attrs: vec![
-                    kv_str(KEY_DATADOG_CONTAINER_ID, "cid-res"),
+                    kv_str("datadog.container_id", "cid-res"),
                     kv_str(SEMCONV_CONTAINER_ID, "cid-res-semconv117"),
                 ],
-                expected: "cid-span",
-                ignore_missing_datadog_fields: false,
+                expected: "cid-span-semconv117",
             },
         ];
 
@@ -3022,7 +2848,6 @@ mod tests {
             span_attrs: Vec<KeyValue>,
             resource_attrs: Vec<KeyValue>,
             expected: Option<i64>,
-            ignore_missing_datadog_fields: bool,
         }
 
         let test_cases = vec![
@@ -3031,14 +2856,12 @@ mod tests {
                 span_attrs: vec![],
                 resource_attrs: vec![],
                 expected: None,
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "only in span, only semconv117.HTTPStatusCodeKey",
                 span_attrs: vec![kv_int(SEMCONV_HTTP_STATUS_CODE, 200)],
                 resource_attrs: vec![],
                 expected: Some(200),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "only in span, both semconv117.HTTPStatusCodeKey and http.response.status_code, semconv117.HTTPStatusCodeKey wins",
@@ -3048,14 +2871,12 @@ mod tests {
                 ],
                 resource_attrs: vec![],
                 expected: Some(200),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "only in resource, only semconv117.HTTPStatusCodeKey",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_int(SEMCONV_HTTP_STATUS_CODE, 201)],
                 expected: Some(201),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "only in resource, both semconv117.HTTPStatusCodeKey and http.response.status_code, semconv117.HTTPStatusCodeKey wins",
@@ -3065,79 +2886,54 @@ mod tests {
                     kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 202),
                 ],
                 expected: Some(201),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "both set (span wins)",
                 span_attrs: vec![kv_int(SEMCONV_HTTP_STATUS_CODE, 203)],
                 resource_attrs: vec![kv_int(SEMCONV_HTTP_STATUS_CODE, 204)],
                 expected: Some(203),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
-                name: "ignore missing datadog fields",
-                span_attrs: vec![kv_int(SEMCONV_HTTP_STATUS_CODE, 205)],
-                resource_attrs: vec![],
-                expected: None,
-                ignore_missing_datadog_fields: true,
-            },
-            TestCase {
-                name: "read from datadog fields",
+                name: "datadog.http_status_code is ignored",
                 span_attrs: vec![
-                    kv_int(KEY_DATADOG_HTTP_STATUS_CODE, 206),
+                    kv_int("datadog.http_status_code", 206),
                     kv_int(SEMCONV_HTTP_STATUS_CODE, 210),
                 ],
                 resource_attrs: vec![
-                    kv_int(KEY_DATADOG_HTTP_STATUS_CODE, 207),
+                    kv_int("datadog.http_status_code", 207),
                     kv_int(SEMCONV_HTTP_STATUS_CODE, 211),
                 ],
-                expected: Some(206),
-                ignore_missing_datadog_fields: false,
+                expected: Some(210),
             },
             TestCase {
                 name: "string http.response.status_code on span (lading repro)",
                 span_attrs: vec![kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "500")],
                 resource_attrs: vec![],
                 expected: Some(500),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "string http.status_code on span",
                 span_attrs: vec![kv_str(SEMCONV_HTTP_STATUS_CODE, "200")],
                 resource_attrs: vec![],
                 expected: Some(200),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "string http.response.status_code on resource only",
                 span_attrs: vec![],
                 resource_attrs: vec![kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "418")],
                 expected: Some(418),
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
-                name: "string datadog.http_status_code override",
-                span_attrs: vec![kv_str(KEY_DATADOG_HTTP_STATUS_CODE, "206")],
+                name: "string datadog.http_status_code is ignored",
+                span_attrs: vec![kv_str("datadog.http_status_code", "206")],
                 resource_attrs: vec![],
-                expected: Some(206),
-                ignore_missing_datadog_fields: false,
-            },
-            TestCase {
-                name: "string datadog.http_status_code honored with ignore_missing_datadog_fields",
-                span_attrs: vec![
-                    kv_str(KEY_DATADOG_HTTP_STATUS_CODE, "403"),
-                    kv_int(SEMCONV_HTTP_STATUS_CODE, 200),
-                ],
-                resource_attrs: vec![],
-                expected: Some(403),
-                ignore_missing_datadog_fields: true,
+                expected: None,
             },
             TestCase {
                 name: "malformed string returns none",
                 span_attrs: vec![kv_str(SEMCONV_HTTP_STATUS_CODE, "not-a-number")],
                 resource_attrs: vec![],
                 expected: None,
-                ignore_missing_datadog_fields: false,
             },
             TestCase {
                 name: "int attribute wins over string attribute at same name",
@@ -3149,38 +2945,28 @@ mod tests {
                 ],
                 resource_attrs: vec![],
                 expected: Some(201),
-                ignore_missing_datadog_fields: false,
             },
         ];
 
         for tc in test_cases {
-            let result = get_otel_status_code(
-                &EMBEDDED_REGISTRY,
-                &tc.span_attrs,
-                &tc.resource_attrs,
-                tc.ignore_missing_datadog_fields,
-            );
+            let result = get_otel_status_code(&EMBEDDED_REGISTRY, &tc.span_attrs, &tc.resource_attrs);
             assert_eq!(result, tc.expected, "test case: {}", tc.name);
         }
     }
 
-    /// Verifies that `rpc.grpc.status_code` is promoted to a string in Meta,
-    /// matching Agent 7.80.1's explicit `Meta["rpc.grpc.status_code"]` mapping.
-    #[test]
-    fn test_otel_span_to_dd_span_grpc_status_code_meta() {
+    /// Converts a span with the given attributes and returns its `rpc.grpc.status_code` tag.
+    fn grpc_status_code_tag_of(span_attrs: Vec<KeyValue>) -> Option<String> {
         let interner = test_interner();
         let mut string_builder = StringBuilder::new().with_interner(interner.clone());
-
         let span = OtlpSpan {
             name: "grpc-span".to_string(),
-            attributes: vec![kv_int("rpc.grpc.status_code", 14)],
+            attributes: span_attrs,
             ..Default::default()
         };
-        let resource = Resource::default();
 
         let dd_span = otel_span_to_dd_span(
             &span,
-            &resource,
+            &Resource::default(),
             None,
             &conversion(),
             &EMBEDDED_REGISTRY,
@@ -3188,17 +2974,113 @@ mod tests {
             &mut string_builder,
             None,
         );
+        meta_str(&dd_span, "rpc.grpc.status_code").map(str::to_string)
+    }
 
-        use saluki_core::data_model::event::trace::AttributeValue;
-        assert_eq!(
-            dd_span
-                .attributes
-                .get("rpc.grpc.status_code")
-                .and_then(AttributeValue::as_string)
-                .map(|s| s.as_ref()),
-            Some("UNAVAILABLE"),
-            "rpc.grpc.status_code must be the canonical name, not the decimal code"
-        );
+    /// Verifies that `rpc.grpc.status_code` is written to Meta exactly as it was sent.
+    #[test]
+    fn test_otel_span_to_dd_span_grpc_status_code_meta() {
+        struct TestCase {
+            name: &'static str,
+            span_attrs: Vec<KeyValue>,
+            expected: Option<&'static str>,
+        }
+
+        let test_cases = vec![
+            TestCase {
+                name: "integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", 14)],
+                expected: Some("14"),
+            },
+            TestCase {
+                name: "lowest integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", 0)],
+                expected: Some("0"),
+            },
+            TestCase {
+                name: "highest in-range integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", 16)],
+                expected: Some("16"),
+            },
+            TestCase {
+                name: "out-of-range integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", 17)],
+                expected: Some("17"),
+            },
+            TestCase {
+                name: "negative integer code",
+                span_attrs: vec![kv_int("rpc.grpc.status_code", -1)],
+                expected: Some("-1"),
+            },
+            TestCase {
+                name: "float-looking string code is unchanged",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "14.0")],
+                expected: Some("14.0"),
+            },
+            TestCase {
+                name: "earlier string tag wins over later integer tag",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "UNAVAILABLE"), kv_int("grpc.code", 14)],
+                expected: Some("UNAVAILABLE"),
+            },
+            TestCase {
+                name: "decimal string code",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "14")],
+                expected: Some("14"),
+            },
+            TestCase {
+                name: "canonical name",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "UNAVAILABLE")],
+                expected: Some("UNAVAILABLE"),
+            },
+            TestCase {
+                name: "pascal case name",
+                span_attrs: vec![kv_str("rpc.grpc.status_code", "DeadlineExceeded")],
+                expected: Some("DeadlineExceeded"),
+            },
+            TestCase {
+                name: "fallback on rpc.system.name grpc span",
+                span_attrs: vec![
+                    kv_str("rpc.system.name", "grpc"),
+                    kv_str("rpc.response.status_code", "UNAVAILABLE"),
+                ],
+                expected: Some("UNAVAILABLE"),
+            },
+            TestCase {
+                name: "fallback on rpc.system grpc span",
+                span_attrs: vec![kv_str("rpc.system", "grpc"), kv_str("rpc.response.status_code", "14")],
+                expected: Some("14"),
+            },
+            TestCase {
+                name: "fallback ignored on non-grpc span",
+                span_attrs: vec![
+                    kv_str("rpc.system.name", "connect_rpc"),
+                    kv_str("rpc.response.status_code", "UNAVAILABLE"),
+                ],
+                expected: None,
+            },
+            TestCase {
+                name: "fallback integer on rpc.system.name grpc span",
+                span_attrs: vec![
+                    kv_str("rpc.system.name", "grpc"),
+                    kv_int("rpc.response.status_code", 14),
+                ],
+                expected: Some("14"),
+            },
+            TestCase {
+                name: "fallback ignored without rpc system",
+                span_attrs: vec![kv_str("rpc.response.status_code", "UNAVAILABLE")],
+                expected: None,
+            },
+        ];
+
+        for tc in test_cases {
+            assert_eq!(
+                grpc_status_code_tag_of(tc.span_attrs).as_deref(),
+                tc.expected,
+                "test case: {}",
+                tc.name
+            );
+        }
     }
 
     /// TestOtelSpanToDDSpanDBNameMapping - Tests db.namespace to db.name mapping
@@ -3479,6 +3361,138 @@ mod tests {
         assert_eq!(recorder.counter(("component_spans_malformed_total", tags)), Some(1));
     }
 
+    fn http_status_code_span(code: &str) -> DdSpan {
+        let mut span = peer_service_span(&[(HTTP_STATUS_CODE_KEY, code)]);
+        span.attributes.insert(
+            MetaString::from_static("other"),
+            AttributeValue::String(MetaString::from("kept")),
+        );
+        span
+    }
+
+    #[test]
+    fn invalid_http_status_code_tag_is_deleted_and_counted() {
+        use metrics::set_default_local_recorder;
+        use saluki_core::components::ComponentContext;
+        use saluki_metrics::test::TestRecorder;
+
+        use crate::common::otlp::build_metrics;
+
+        let recorder = TestRecorder::default();
+        let _local = set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+
+        let invalid = [
+            "abc",
+            "99",
+            "600",
+            "",
+            "+200",
+            "-1",
+            "1e2",
+            " 200",
+            "99999999999999999999",
+        ];
+        for code in invalid {
+            let mut span = http_status_code_span(code);
+            normalize_http_status_code_tag(&mut span, &metrics);
+            assert!(
+                !span.attributes.contains_key(HTTP_STATUS_CODE_KEY),
+                "{code:?} should be deleted"
+            );
+            assert_eq!(meta_str(&span, "other"), Some("kept"));
+        }
+
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("tag", "http.status_code"),
+            ("reason", "invalid"),
+        ];
+        assert_eq!(
+            recorder.counter(("component_spans_malformed_total", tags)),
+            Some(invalid.len() as u64)
+        );
+    }
+
+    #[test]
+    fn valid_http_status_code_tag_is_kept_and_not_counted() {
+        use metrics::set_default_local_recorder;
+        use saluki_core::components::ComponentContext;
+        use saluki_metrics::test::TestRecorder;
+
+        use crate::common::otlp::build_metrics;
+
+        let recorder = TestRecorder::default();
+        let _local = set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+
+        for code in ["100", "404", "599"] {
+            let mut span = http_status_code_span(code);
+            normalize_http_status_code_tag(&mut span, &metrics);
+            assert_eq!(meta_str(&span, HTTP_STATUS_CODE_KEY), Some(code));
+        }
+
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("tag", "http.status_code"),
+            ("reason", "invalid"),
+        ];
+        assert_eq!(recorder.counter(("component_spans_malformed_total", tags)), Some(0));
+    }
+
+    #[test]
+    fn invalid_http_response_status_code_string_is_deleted_and_counted() {
+        use metrics::set_default_local_recorder;
+        use saluki_core::components::ComponentContext;
+        use saluki_metrics::test::TestRecorder;
+
+        use crate::common::otlp::build_metrics;
+
+        let recorder = TestRecorder::default();
+        let _local = set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+
+        let mut span = build_dd_span(
+            SpanKind::Server,
+            vec![kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "abc")],
+            None,
+            vec![],
+        );
+        // The conversion maps `http.response.status_code` to `http.status_code` before the validation runs.
+        assert_eq!(meta_str(&span, HTTP_STATUS_CODE_KEY), Some("abc"));
+
+        normalize_http_status_code_tag(&mut span, &metrics);
+
+        assert!(!span.attributes.contains_key(HTTP_STATUS_CODE_KEY));
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("tag", "http.status_code"),
+            ("reason", "invalid"),
+        ];
+        assert_eq!(recorder.counter(("component_spans_malformed_total", tags)), Some(1));
+    }
+
+    #[test]
+    fn numeric_http_status_code_is_left_alone() {
+        let mut span = peer_service_span(&[]);
+        span.attributes.insert(
+            MetaString::from_static(HTTP_STATUS_CODE_KEY),
+            AttributeValue::Float(99.0),
+        );
+
+        normalize_http_status_code_tag(&mut span, &Metrics::for_tests());
+
+        assert_eq!(
+            span.attributes
+                .get(HTTP_STATUS_CODE_KEY)
+                .and_then(AttributeValue::as_num),
+            Some(99.0)
+        );
+    }
+
     #[test]
     fn absent_peer_service_tags_are_left_unset() {
         let mut span = peer_service_span(&[("http.url", "/pay")]);
@@ -3531,9 +3545,13 @@ mod tests {
     }
 
     fn operation_name_for(kind: SpanKind, span_attrs: &[KeyValue]) -> String {
+        operation_name_for_raw_kind(kind as i32, span_attrs)
+    }
+
+    fn operation_name_for_raw_kind(kind: i32, span_attrs: &[KeyValue]) -> String {
         let (interner, mut sb) = extraction_env();
         let span = OtlpSpan {
-            kind: kind as i32,
+            kind,
             ..Default::default()
         };
         get_otel_operation_name_v2(&span, span_attrs, &[], &interner, &mut sb)
@@ -3612,6 +3630,24 @@ mod tests {
                 kind: SpanKind::Client,
                 attrs: vec![kv_str("db.system", "postgresql")],
                 expected: "postgresql.query",
+            },
+            Case {
+                name: "database client with db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "postgresql")],
+                expected: "postgresql.query",
+            },
+            Case {
+                name: "database client prefers db.system.name over db.system",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "postgresql"), kv_str("db.system", "mysql")],
+                expected: "postgresql.query",
+            },
+            Case {
+                name: "database server is not named after its database",
+                kind: SpanKind::Server,
+                attrs: vec![kv_str("db.system.name", "postgresql")],
+                expected: "server.request",
             },
             Case {
                 name: "messaging producer",
@@ -3705,6 +3741,28 @@ mod tests {
     }
 
     #[test]
+    fn get_otel_operation_name_v2_names_an_unknown_span_kind_unnamed_operation() {
+        // A kind that OTLP does not define gets no kind-based name.
+        assert_eq!(operation_name_for_raw_kind(99, &[]), "unnamed_operation");
+        assert_eq!(operation_name_for_raw_kind(-1, &[]), "unnamed_operation");
+
+        // The kinds that OTLP defines keep their names.
+        assert_eq!(
+            operation_name_for_raw_kind(SpanKind::Unspecified as i32, &[]),
+            "Internal"
+        );
+        assert_eq!(operation_name_for_raw_kind(SpanKind::Internal as i32, &[]), "Internal");
+        assert_eq!(operation_name_for_raw_kind(SpanKind::Producer as i32, &[]), "Producer");
+        assert_eq!(operation_name_for_raw_kind(SpanKind::Consumer as i32, &[]), "Consumer");
+
+        // An attribute-based name still wins over the unknown kind.
+        assert_eq!(
+            operation_name_for_raw_kind(99, &[kv_str("operation.name", "custom.op")]),
+            "custom.op"
+        );
+    }
+
+    #[test]
     fn get_otel_resource_v2_covers_semantic_convention_branches() {
         struct Case {
             name: &'static str,
@@ -3737,6 +3795,51 @@ mod tests {
                 expected: "POST",
             },
             Case {
+                name: "http client with url template",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("http.request.method", "POST"),
+                    kv_str("url.template", "/conv/{id}/client"),
+                ],
+                expected: "POST /conv/{id}/client",
+            },
+            Case {
+                name: "http client with an empty url template",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![kv_str("http.request.method", "POST"), kv_str("url.template", "")],
+                expected: "POST",
+            },
+            Case {
+                name: "http client ignores the route",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![kv_str("http.request.method", "GET"), kv_str("http.route", "/users/:id")],
+                expected: "GET",
+            },
+            Case {
+                name: "http server ignores the url template",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("http.request.method", "GET"),
+                    kv_str("url.template", "/conv/{id}/client"),
+                ],
+                expected: "GET",
+            },
+            Case {
+                name: "http server prefers the route over the url template",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("http.request.method", "GET"),
+                    kv_str("http.route", "/users/:id"),
+                    kv_str("url.template", "/conv/{id}/client"),
+                ],
+                expected: "GET /users/:id",
+            },
+            Case {
                 name: "http _OTHER method",
                 kind: SpanKind::Server,
                 span_name: "span-name",
@@ -3761,11 +3864,76 @@ mod tests {
                 expected: "GetObject S3",
             },
             Case {
-                name: "database statement is normalized",
+                name: "database statement preserves SQL syntax for obfuscation",
                 kind: SpanKind::Client,
                 span_name: "span-name",
                 attrs: vec![kv_str("db.system", "postgresql"), kv_str("db.statement", "SELECT 1")],
-                expected: "select_1",
+                expected: "SELECT 1",
+            },
+            Case {
+                name: "graphql keeps the case of the operation type and name",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("graphql.operation.type", "query"),
+                    kv_str("graphql.operation.name", "GetConv"),
+                ],
+                expected: "query GetConv",
+            },
+            Case {
+                name: "graphql keeps a lowercase operation name",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("graphql.operation.type", "query"),
+                    kv_str("graphql.operation.name", "getconv"),
+                ],
+                expected: "query getconv",
+            },
+            Case {
+                name: "graphql keeps an uppercase operation type without a name",
+                kind: SpanKind::Server,
+                span_name: "span-name",
+                attrs: vec![kv_str("graphql.operation.type", "Query")],
+                expected: "Query",
+            },
+            Case {
+                name: "database query text with db.system.name",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("db.system.name", "postgresql"),
+                    kv_str("db.query.text", "SELECT id FROM conv_modern"),
+                ],
+                expected: "SELECT id FROM conv_modern",
+            },
+            Case {
+                name: "database query text with db.system",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("db.system", "postgresql"),
+                    kv_str("db.query.text", "SELECT id FROM conv_legacy"),
+                ],
+                expected: "SELECT id FROM conv_legacy",
+            },
+            Case {
+                name: "database statement wins over query text with db.system.name",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![
+                    kv_str("db.system.name", "postgresql"),
+                    kv_str("db.statement", "SELECT 1"),
+                    kv_str("db.query.text", "SELECT 2"),
+                ],
+                expected: "SELECT 1",
+            },
+            Case {
+                name: "database query text without a database system is ignored",
+                kind: SpanKind::Client,
+                span_name: "span-name",
+                attrs: vec![kv_str("db.query.text", "SELECT 1")],
+                expected: "span-name",
             },
             Case {
                 name: "falls back to span name",
@@ -3784,6 +3952,20 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    #[test]
+    fn get_url_template_reads_the_span_then_the_resource() {
+        let span = [kv_str("url.template", "/span/{id}")];
+        let resource = [kv_str("url.template", "/resource/{id}")];
+
+        assert_eq!(get_url_template(&span, &resource), Some("/span/{id}"));
+        assert_eq!(get_url_template(&[], &resource), Some("/resource/{id}"));
+        assert_eq!(get_url_template(&[], &[]), None);
+        assert_eq!(
+            get_url_template(&[kv_str("url.template", "")], &resource),
+            Some("/resource/{id}")
+        );
     }
 
     #[test]
@@ -3827,6 +4009,51 @@ mod tests {
                 expected: "sql",
             },
             Case {
+                name: "client sql-family db with db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "postgresql")],
+                expected: "sql",
+            },
+            Case {
+                name: "client mssql with db.system and the modern db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![
+                    kv_str("db.system", "mssql"),
+                    kv_str("db.system.name", "microsoft.sql_server"),
+                ],
+                expected: "sql",
+            },
+            Case {
+                name: "client db2 with db.system and the modern db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system", "db2"), kv_str("db.system.name", "ibm.db2")],
+                expected: "sql",
+            },
+            Case {
+                name: "client with a modern-only sql db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "oracle.db")],
+                expected: "sql",
+            },
+            Case {
+                name: "client with a modern non-sql db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "azure.cosmosdb")],
+                expected: "db",
+            },
+            Case {
+                name: "client redis with db.system.name",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "redis")],
+                expected: "redis",
+            },
+            Case {
+                name: "client prefers db.system.name over db.system",
+                kind: SpanKind::Client,
+                attrs: vec![kv_str("db.system.name", "redis"), kv_str("db.system", "postgresql")],
+                expected: "redis",
+            },
+            Case {
                 name: "client unknown db defaults to db",
                 kind: SpanKind::Client,
                 attrs: vec![kv_str("db.system", "some-unknown-store")],
@@ -3850,15 +4077,13 @@ mod tests {
         }
     }
 
-    fn error_from_status(
-        code: StatusCode, message: &str, events: &[OtlpSpanEvent],
-    ) -> (i32, FastHashMap<MetaString, AttributeValue>) {
+    fn error_from_status(code: StatusCode, message: &str) -> (i32, FastHashMap<MetaString, AttributeValue>) {
         let status = OtlpStatus {
             code: code as i32,
             message: message.to_string(),
         };
         let mut attrs = FastHashMap::default();
-        let error = status_to_error(Some(&status), events, &mut attrs);
+        let error = status_to_error(Some(&status), &mut attrs);
         (error, attrs)
     }
 
@@ -3868,13 +4093,13 @@ mod tests {
 
     #[test]
     fn status_to_error_ignores_non_error_status() {
-        let (error, attrs) = error_from_status(StatusCode::Unset, "", &[]);
+        let (error, attrs) = error_from_status(StatusCode::Unset, "");
         assert_eq!(error, 0);
         assert!(attrs.is_empty());
     }
 
     #[test]
-    fn status_to_error_extracts_exception_event_fields() {
+    fn exception_event_sets_no_error_tags_and_stays_a_span_event() {
         let exception = OtlpSpanEvent {
             name: "exception".to_string(),
             attributes: vec![
@@ -3885,24 +4110,40 @@ mod tests {
             ..Default::default()
         };
 
-        let (error, attrs) = error_from_status(StatusCode::Error, "", std::slice::from_ref(&exception));
-        assert_eq!(error, 1);
-        assert_eq!(error_attr(&attrs, "error.msg"), Some("boom"));
-        assert_eq!(error_attr(&attrs, "error.type"), Some("RuntimeError"));
-        assert_eq!(error_attr(&attrs, "error.stack"), Some("at main()"));
+        let dd_span = build_dd_span(
+            SpanKind::Internal,
+            vec![],
+            Some(OtlpStatus {
+                code: StatusCode::Error as i32,
+                message: String::new(),
+            }),
+            vec![exception],
+        );
+
+        assert_eq!(dd_span.error(), 1);
+        assert_eq!(meta_str(&dd_span, "error.msg"), None);
+        assert_eq!(meta_str(&dd_span, "error.type"), None);
+        assert_eq!(meta_str(&dd_span, "error.stack"), None);
+        assert_eq!(meta_str(&dd_span, "_dd.span_events.has_exception"), Some("true"));
+        // The event stays a span event, unless the legacy mode moves it into the `events` tag.
+        if LEGACY_TAG_LINKS_AND_EVENTS {
+            assert!(dd_span.span_events().is_empty());
+        } else {
+            assert!(!dd_span.span_events().is_empty());
+        }
     }
 
     #[test]
     fn status_to_error_falls_back_to_status_message() {
-        // No exception event, so the status message becomes error.msg.
-        let (error, attrs) = error_from_status(StatusCode::Error, "db failed", &[]);
+        // The status message becomes error.msg.
+        let (error, attrs) = error_from_status(StatusCode::Error, "db failed");
         assert_eq!(error, 1);
         assert_eq!(error_attr(&attrs, "error.msg"), Some("db failed"));
     }
 
     #[test]
     fn status_to_error_sets_error_without_message_when_none_available() {
-        let (error, attrs) = error_from_status(StatusCode::Error, "", &[]);
+        let (error, attrs) = error_from_status(StatusCode::Error, "");
         assert_eq!(error, 1);
         assert_eq!(error_attr(&attrs, "error.msg"), None);
     }
@@ -3954,25 +4195,20 @@ mod tests {
 
     #[test]
     fn otel_span_to_dd_span_assembles_db_client_error_span() {
-        let exception = OtlpSpanEvent {
-            name: "exception".to_string(),
-            attributes: vec![kv_str("exception.message", "deadlock")],
-            ..Default::default()
-        };
         let dd_span = build_dd_span(
             SpanKind::Client,
             vec![kv_str("db.system", "postgresql"), kv_str("db.statement", "SELECT 1")],
             Some(OtlpStatus {
                 code: StatusCode::Error as i32,
-                message: String::new(),
+                message: "deadlock".to_string(),
             }),
-            vec![exception],
+            vec![],
         );
 
         // No service attribute => documented default service name.
         assert_eq!(dd_span.service(), "otlpresourcenoservicename");
         assert_eq!(dd_span.name(), "postgresql.query");
-        assert_eq!(dd_span.resource(), "select_1");
+        assert_eq!(dd_span.resource(), "SELECT 1");
         assert_eq!(dd_span.span_type(), "sql");
         assert_eq!(dd_span.error(), 1);
         assert_eq!(
@@ -3987,15 +4223,20 @@ mod tests {
 
     #[test]
     fn otel_span_to_dd_span_normalizes_span_name() {
-        // `datadog.name` values are tag-normalized on the way in, but tag rules differ from span
+        // `operation.name` values are tag-normalized on the way in, but tag rules differ from span
         // name rules: colons are valid in tags and invalid in names.
-        let dd_span = build_dd_span(SpanKind::Internal, vec![kv_str("datadog.name", "fun:ky")], None, vec![]);
+        let dd_span = build_dd_span(
+            SpanKind::Internal,
+            vec![kv_str("operation.name", "fun:ky")],
+            None,
+            vec![],
+        );
         assert_eq!(dd_span.name(), "fun_ky");
 
         // Already-valid names pass through unchanged.
         let dd_span = build_dd_span(
             SpanKind::Internal,
-            vec![kv_str("datadog.name", "good.name")],
+            vec![kv_str("operation.name", "good.name")],
             None,
             vec![],
         );
@@ -4004,7 +4245,7 @@ mod tests {
         // Over-length names are truncated to the name limit before normalization.
         let dd_span = build_dd_span(
             SpanKind::Internal,
-            vec![kv_str("datadog.name", "a".repeat(150).as_str())],
+            vec![kv_str("operation.name", "a".repeat(150).as_str())],
             None,
             vec![],
         );
@@ -4510,10 +4751,10 @@ mod tests {
 
     #[test]
     fn otel_span_to_dd_span_repairs_unicode_leading_names() {
-        // A datadog.name starting with a multi-byte character is repaired, not a panic.
+        // An operation.name starting with a multi-byte character is repaired, not a panic.
         let dd_span = build_dd_span(
             SpanKind::Internal,
-            vec![kv_str("datadog.name", "中文query")],
+            vec![kv_str("operation.name", "中文query")],
             None,
             vec![],
         );
@@ -4604,11 +4845,97 @@ mod tests {
             .attributes
             .get(HTTP_STATUS_CODE_KEY)
             .expect("http.status_code should be present");
-        assert_eq!(status_code.as_num(), Some(200.0), "http.status_code must be numeric");
+        assert_eq!(status_code.as_f64(), Some(200.0), "http.status_code must be numeric");
         assert!(
             status_code.as_string().is_none(),
             "http.status_code must not be a string reference"
         );
+    }
+
+    /// The `datadog.*` attributes don't set span fields. The fields come from the semantic conventions, and the
+    /// attributes stay as ordinary tags.
+    #[test]
+    fn otel_span_to_dd_span_ignores_datadog_namespaced_span_fields() {
+        let span = OtlpSpan {
+            name: "span-name".to_string(),
+            kind: SpanKind::Server as i32,
+            attributes: vec![
+                kv_str("datadog.service", "dd-service"),
+                kv_str("datadog.name", "dd.operation"),
+                kv_str("datadog.resource", "dd_resource"),
+                kv_str("datadog.type", "dd-type"),
+                kv_str("datadog.span.kind", "client"),
+                kv_int("datadog.error", 1),
+                kv_str("datadog.error.msg", "dd failure"),
+                kv_str("datadog.error.type", "DdError"),
+                kv_str("datadog.error.stack", "dd stack"),
+                kv_int("datadog.http_status_code", 503),
+                kv_str("datadog.env", "dd-env"),
+                kv_str("datadog.version", "dd-version"),
+                kv_str("http.request.method", "GET"),
+                kv_str("http.route", "/conv"),
+                kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 200),
+            ],
+            ..Default::default()
+        };
+        let resource = resource(vec![
+            kv_str(SERVICE_NAME, "checkout"),
+            kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT_NAME, "staging"),
+            kv_str(SEMCONV_SERVICE_VERSION, "1.2.3"),
+            kv_str("datadog.container_id", "dd-container"),
+        ]);
+
+        let dd_span = convert_v2(&span, &resource, None, &conversion());
+        assert_eq!(dd_span.service(), "checkout");
+        assert_eq!(dd_span.name(), "http.server.request");
+        assert_eq!(dd_span.resource(), "GET /conv");
+        assert_eq!(dd_span.span_type(), "web");
+        assert_eq!(dd_span.error(), 0);
+        assert_eq!(meta_str(&dd_span, "span.kind"), Some("server"));
+        assert_eq!(meta_str(&dd_span, "env"), Some("staging"));
+        assert_eq!(meta_str(&dd_span, "version"), Some("1.2.3"));
+        assert_eq!(meta_str(&dd_span, "error.msg"), None);
+        assert_eq!(
+            dd_span
+                .attributes
+                .get(HTTP_STATUS_CODE_KEY)
+                .and_then(AttributeValue::as_num),
+            Some(200.0)
+        );
+
+        for (key, value) in [
+            ("datadog.service", "dd-service"),
+            ("datadog.name", "dd.operation"),
+            ("datadog.resource", "dd_resource"),
+            ("datadog.type", "dd-type"),
+            ("datadog.span.kind", "client"),
+            ("datadog.error.msg", "dd failure"),
+            ("datadog.env", "dd-env"),
+            ("datadog.version", "dd-version"),
+            ("datadog.container_id", "dd-container"),
+        ] {
+            assert_eq!(meta_str(&dd_span, key), Some(value), "{key}");
+        }
+    }
+
+    /// `datadog.host.name` and `datadog.container_tags` stay ordinary tags on the span, and the custom container tags
+    /// never reach it.
+    #[test]
+    fn otel_span_to_dd_span_keeps_datadog_host_name_and_container_tags_and_drops_custom_container_tags() {
+        let span = OtlpSpan {
+            name: "span-name".to_string(),
+            ..Default::default()
+        };
+        let resource = resource(vec![
+            kv_str("datadog.host.name", "custom-host"),
+            kv_str("datadog.container_tags", "team:core"),
+            kv_str("datadog.container.tag.team", "checkout"),
+        ]);
+
+        let dd_span = convert_v2(&span, &resource, None, &conversion());
+        assert_eq!(meta_str(&dd_span, "datadog.host.name"), Some("custom-host"));
+        assert_eq!(meta_str(&dd_span, "datadog.container_tags"), Some("team:core"));
+        assert_eq!(meta_str(&dd_span, "datadog.container.tag.team"), None);
     }
 
     /// A negative resolved status code produces no `http.status_code` attribute, matching the
@@ -4675,7 +5002,7 @@ mod tests {
             .get(SAMPLE_RATE_KEY)
             .expect("_sample_rate should be set");
         assert!(matches!(rate, AttributeValue::Float(_)), "_sample_rate must be a float");
-        assert_eq!(rate.as_num(), Some(0.5));
+        assert_eq!(rate.as_f64(), Some(0.5));
         assert_eq!(
             dd_span
                 .attributes
@@ -4691,7 +5018,7 @@ mod tests {
     fn sample_rate_is_set_from_tracestate_power_of_two() {
         let dd_span = dd_span_with_tracestate(vec![], "ot=p:4;r:4");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.0625)
         );
     }
@@ -4711,7 +5038,7 @@ mod tests {
     fn explicit_sample_rate_attribute_wins_over_tracestate() {
         let dd_span = dd_span_with_tracestate(vec![kv_double(SAMPLE_RATE_KEY, 0.25)], "ot=th:8");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.25)
         );
 
@@ -4721,14 +5048,14 @@ mod tests {
             .get(SAMPLE_RATE_KEY)
             .expect("_sample_rate should be set");
         assert!(matches!(rate, AttributeValue::Float(_)), "_sample_rate must be a float");
-        assert_eq!(rate.as_num(), Some(1.0));
+        assert_eq!(rate.as_f64(), Some(1.0));
     }
 
     #[test]
     fn explicit_sample_rate_attribute_is_kept_without_tracestate() {
         let dd_span = dd_span_with_tracestate(vec![kv_double(SAMPLE_RATE_KEY, 0.25)], "");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.25)
         );
     }
@@ -4737,39 +5064,44 @@ mod tests {
     fn non_numeric_sample_rate_attribute_does_not_block_tracestate() {
         let dd_span = dd_span_with_tracestate(vec![kv_str(SAMPLE_RATE_KEY, "0.25")], "ot=th:8");
         assert_eq!(
-            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_num),
+            dd_span.attributes.get(SAMPLE_RATE_KEY).and_then(AttributeValue::as_f64),
             Some(0.5)
         );
     }
 
-    /// The error-message fallback in `status_to_error` still derives `error.msg` from the HTTP
-    /// status code now that it is stored numerically (regression guard for lading-style string
-    /// status codes on error spans).
-    #[test]
-    fn status_to_error_builds_error_msg_from_numeric_http_status_code() {
+    fn error_message_for_http_status(status_attrs: Vec<KeyValue>) -> Option<String> {
         let dd_span = build_dd_span(
             SpanKind::Server,
-            vec![
-                kv_str(SERVICE_NAME, "checkout"),
-                kv_str("http.request.method", "GET"),
-                kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "500"),
-            ],
+            status_attrs,
             Some(OtlpStatus {
                 code: StatusCode::Error as i32,
                 message: String::new(),
             }),
             vec![],
         );
+        meta_str(&dd_span, "error.msg").map(str::to_string)
+    }
 
-        assert_eq!(dd_span.error(), 1);
-        assert_eq!(
-            dd_span
-                .attributes
-                .get("error.msg")
-                .and_then(AttributeValue::as_string)
-                .map(|s| s.as_ref()),
-            Some("500 Internal Server Error")
-        );
+    #[test]
+    fn error_message_uses_the_standard_reason_phrase_and_ignores_http_status_text() {
+        for code in [
+            kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 503),
+            kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "503"),
+        ] {
+            let message = error_message_for_http_status(vec![code, kv_str("http.status_text", "Custom Text")]);
+            assert_eq!(message.as_deref(), Some("503 Service Unavailable"));
+        }
+    }
+
+    #[test]
+    fn error_message_derives_from_an_integer_or_a_string_status_code() {
+        for attribute in [
+            kv_int(SEMCONV_HTTP_RESPONSE_STATUS_CODE, 503),
+            kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "503"),
+        ] {
+            let message = error_message_for_http_status(vec![attribute]);
+            assert_eq!(message.as_deref(), Some("503 Service Unavailable"));
+        }
     }
 
     /// An end time before the start time must yield a zero duration, not a wrapped `u64` near
@@ -4907,7 +5239,7 @@ mod tests {
         for (label, span_type, expected_len) in [("ascii", long_ascii, 100), ("multibyte", long_multibyte, 98)] {
             let span = OtlpSpan {
                 name: "span-name".to_string(),
-                attributes: vec![kv_str(KEY_DATADOG_TYPE, span_type.as_str())],
+                attributes: vec![kv_str("span.type", span_type.as_str())],
                 ..Default::default()
             };
             let resource = Resource::default();
@@ -4943,7 +5275,7 @@ mod tests {
         let span_type = "x".repeat(MAX_TYPE_LEN);
         let span = OtlpSpan {
             name: "span-name".to_string(),
-            attributes: vec![kv_str(KEY_DATADOG_TYPE, span_type.as_str())],
+            attributes: vec![kv_str("span.type", span_type.as_str())],
             ..Default::default()
         };
         let resource = Resource::default();
@@ -4959,6 +5291,207 @@ mod tests {
         );
 
         assert_eq!(dd_span.span_type(), span_type);
+    }
+
+    /// Converts `span` on each receive path, and names the path in an assertion about the result.
+    fn convert_on_both_paths(span: &OtlpSpan) -> [(&'static str, DdSpan); 2] {
+        let resource = Resource::default();
+        [
+            ("v2", convert_v2(span, &resource, None, &conversion())),
+            ("v1", convert_v1(span, &resource, None, &conversion())),
+        ]
+    }
+
+    /// A negative duration, and a duration that overflows `start + duration`, become zero, and a duration that ends
+    /// exactly at `math.MaxInt64` stays. The start is not touched. Mirrors `FixDuration`
+    /// (`pkg/trace/traceutil/normalize/duration.go`).
+    #[test]
+    fn duration_boundaries_match_the_reference_on_both_receive_paths() {
+        let start = YEAR_2000_NANOSEC_TS + 1_000_000_000;
+        let signed_max = i64::MAX as u64;
+        let cases = [
+            ("ends 1 ns before it starts", start - 1, 0),
+            ("ends at zero", 0, 0),
+            ("ends when it starts", start, 0),
+            ("ends 5 ms after it starts", start + 5_000_000, 5_000_000),
+            ("ends at the signed maximum", signed_max, signed_max - start),
+            ("ends 1 ns past the signed maximum", signed_max + 1, 0),
+            ("ends at the unsigned maximum", u64::MAX, 0),
+        ];
+
+        for (label, end, expected) in cases {
+            let span = OtlpSpan {
+                name: "span-name".to_string(),
+                start_time_unix_nano: start,
+                end_time_unix_nano: end,
+                ..Default::default()
+            };
+            for (path, dd_span) in convert_on_both_paths(&span) {
+                assert_eq!(dd_span.duration(), expected, "{label} ({path}): the duration");
+                assert_eq!(dd_span.start(), start, "{label} ({path}): the start stays");
+            }
+        }
+    }
+
+    /// A start before the year-2000 floor becomes the receive time minus the duration, clamped to the receive time, and
+    /// a start on the floor stays. The duration is fixed first, so it survives. Mirrors `FixStartTime`
+    /// (`pkg/trace/traceutil/normalize/duration.go`).
+    #[test]
+    fn start_time_boundaries_match_the_reference_on_both_receive_paths() {
+        let duration = 5_000_000;
+        // The span, the duration it keeps, and the number of nanoseconds that its start is before the receive time, if
+        // the start is replaced.
+        let cases = [
+            (
+                "1 ns before the floor",
+                YEAR_2000_NANOSEC_TS - 1,
+                duration,
+                Some(duration),
+            ),
+            ("on the floor", YEAR_2000_NANOSEC_TS, duration, None),
+            ("at zero, with an end", 0, duration, Some(duration)),
+            ("at zero, with no end", 0, 0, Some(0)),
+            // The duration is longer than the time since the epoch, so the start clamps to the receive time.
+            ("at 1 ns, ending at the signed maximum", 1, i64::MAX as u64 - 1, Some(0)),
+        ];
+
+        for (label, start, expected_duration, replaced_before_now) in cases {
+            let span = OtlpSpan {
+                name: "span-name".to_string(),
+                start_time_unix_nano: start,
+                end_time_unix_nano: start + expected_duration,
+                ..Default::default()
+            };
+            for (path, dd_span) in convert_on_both_paths(&span) {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos() as u64;
+                assert_eq!(dd_span.duration(), expected_duration, "{label} ({path}): the duration");
+                match replaced_before_now {
+                    None => assert_eq!(dd_span.start(), start, "{label} ({path}): the start stays"),
+                    Some(before_now) => assert!(
+                        dd_span.start().abs_diff(now - before_now) < 5_000_000_000,
+                        "{label} ({path}): start {}, now {now}",
+                        dd_span.start()
+                    ),
+                }
+            }
+        }
+    }
+
+    /// A `span.type` of 100 bytes stays, a longer one is cut to 100 bytes, and the cut never splits a character.
+    /// Mirrors `validateAndFixType` (`pkg/trace/agent/normalizer.go`).
+    #[test]
+    fn span_type_boundaries_match_the_reference_on_both_receive_paths() {
+        let cases = [
+            ("at the limit", "t".repeat(MAX_TYPE_LEN), "t".repeat(MAX_TYPE_LEN)),
+            ("1 byte over", "t".repeat(MAX_TYPE_LEN + 1), "t".repeat(MAX_TYPE_LEN)),
+            (
+                "a character that ends at the limit",
+                format!("{}é", "t".repeat(MAX_TYPE_LEN - 2)),
+                format!("{}é", "t".repeat(MAX_TYPE_LEN - 2)),
+            ),
+            (
+                "a character that straddles the limit",
+                format!("{}é", "t".repeat(MAX_TYPE_LEN - 1)),
+                "t".repeat(MAX_TYPE_LEN - 1),
+            ),
+        ];
+
+        for (label, span_type, expected) in cases {
+            let span = OtlpSpan {
+                name: "span-name".to_string(),
+                attributes: vec![kv_str(SPAN_TYPE_KEY, &span_type)],
+                ..Default::default()
+            };
+            for (path, dd_span) in convert_on_both_paths(&span) {
+                assert_eq!(dd_span.span_type(), expected, "{label} ({path})");
+            }
+        }
+    }
+
+    /// An attribute key of 200 bytes and a string value of 25000 bytes stay. One byte more is cut to the limit, and an
+    /// ellipsis follows the cut. A number keeps its value and loses part of a long key. A structured key is exempt.
+    /// Mirrors `Truncate` (`pkg/trace/agent/truncator.go`).
+    #[test]
+    fn attribute_truncation_boundaries_match_the_reference_on_both_receive_paths() {
+        let key_at_limit = "k".repeat(MAX_META_KEY_LEN);
+        let key_over = "o".repeat(MAX_META_KEY_LEN + 1);
+        let key_straddling = format!("{}é", "s".repeat(MAX_META_KEY_LEN - 1));
+        let number_key_over = "n".repeat(MAX_META_KEY_LEN + 50);
+        let structured_key_over = format!("_dd.{}.json", "j".repeat(MAX_META_KEY_LEN));
+        let value_at_limit = "v".repeat(MAX_META_VAL_LEN);
+        let value_over = "w".repeat(MAX_META_VAL_LEN + 1);
+        let value_straddling = format!("{}é", "x".repeat(MAX_META_VAL_LEN - 1));
+        let structured_value = "y".repeat(MAX_META_VAL_LEN + 1);
+
+        let span = OtlpSpan {
+            name: "span-name".to_string(),
+            attributes: vec![
+                kv_str(&key_at_limit, "at the limit"),
+                kv_str(&key_over, "over"),
+                kv_str(&key_straddling, "straddling"),
+                kv_int(&number_key_over, 7),
+                kv_str(&structured_key_over, "structured"),
+                kv_str("value.at_limit", &value_at_limit),
+                kv_str("value.over", &value_over),
+                kv_str("value.straddling", &value_straddling),
+                kv_str("_dd.appsec.json", &structured_value),
+            ],
+            ..Default::default()
+        };
+
+        let get = |dd_span: &DdSpan, key: &str| dd_span.attributes.get(key).cloned();
+        for (path, dd_span) in convert_on_both_paths(&span) {
+            assert_eq!(
+                get(&dd_span, &key_at_limit),
+                Some(string("at the limit")),
+                "{path}: key at limit"
+            );
+            assert_eq!(
+                get(&dd_span, &format!("{}...", "o".repeat(MAX_META_KEY_LEN))),
+                Some(string("over")),
+                "{path}: key over"
+            );
+            assert_eq!(get(&dd_span, &key_over), None, "{path}: key over, whole");
+            assert_eq!(
+                get(&dd_span, &format!("{}...", "s".repeat(MAX_META_KEY_LEN - 1))),
+                Some(string("straddling")),
+                "{path}: key straddling"
+            );
+            assert_eq!(
+                get(&dd_span, &format!("{}...", "n".repeat(MAX_META_KEY_LEN))),
+                Some(AttributeValue::Int(7)),
+                "{path}: number key"
+            );
+            assert_eq!(
+                get(&dd_span, &structured_key_over),
+                Some(string("structured")),
+                "{path}: structured key"
+            );
+
+            assert_eq!(
+                get(&dd_span, "value.at_limit"),
+                Some(string(&value_at_limit)),
+                "{path}: value at limit"
+            );
+            assert_eq!(
+                get(&dd_span, "value.over"),
+                Some(string(&format!("{}...", "w".repeat(MAX_META_VAL_LEN)))),
+                "{path}: value over"
+            );
+            assert_eq!(
+                get(&dd_span, "value.straddling"),
+                Some(string(&format!("{}...", "x".repeat(MAX_META_VAL_LEN - 1)))),
+                "{path}: value straddling"
+            );
+            assert_eq!(
+                get(&dd_span, "_dd.appsec.json"),
+                Some(string(&structured_value)),
+                "{path}: structured value"
+            );
+        }
     }
 
     // ===============================================================================================

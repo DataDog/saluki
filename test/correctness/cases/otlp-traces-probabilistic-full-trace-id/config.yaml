@@ -11,12 +11,9 @@ participants:
     env:
       DD_API_KEY: correctness-test
       DD_DATA_PLANE_ENABLED: "true"
-      DD_DATA_PLANE_STANDALONE_MODE: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
-      # ADP binds its own receiver; container initialization moves the Core Agent's.
-      # TODO(#2177): Replace this ADP-only override with the canonical schema-provided endpoint key
-      # once endpoint ownership prevents both processes from attempting to bind the same port.
-      ADP_DD_DATA_PLANE_OTLP_RECEIVER_GRPC_ENDPOINT_TEMPORARY: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
       DD_APM_PROBABILISTIC_SAMPLER_ENABLED: "true"
     files:
       datadog.yaml: {from: datadog.yaml, template: true}
@@ -42,13 +39,37 @@ procedure:
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Both sides flush what they received while the load stays up.
   - {step: process_stable_for, on: load, duration: 32s}
-  - step: compare
-    telemetry: traces
-    comparison: intake-adp
-    baseline: intake-agent
-    otlp_direct_analysis_mode: true
-    # ADP emits http.status_code as a numeric (float) metric, matching the DD agent. For
-    # string-typed sources the agent additionally keeps a string copy in meta (separate
-    # Meta/Metrics maps); ADP holds only the numeric value, so ignore the agent-only meta variant.
-    additional_span_ignore_fields:
-      - meta.http.status_code
+  # ADP sends the spans itself, and does not proxy the traces to the Agent.
+  - parallel:
+      - step: compare
+        telemetry: traces
+        comparison: intake-adp
+        baseline: intake-agent
+        otlp_direct_analysis_mode: true
+        # The load holds 2000 traces and 4096 spans, and the sampler keeps about half of the traces: 1004 traces with 2061
+        # spans in the first run. The number of traces that it keeps varies by about 22 with the hash, so the limits are
+        # wide. A side that keeps every trace, or drops them all, fails.
+        traces:
+          min_traces: 800
+          max_traces: 1200
+          min_spans: 1500
+          max_spans: 2600
+          spans:
+            - service: api-gateway
+              resource: "GET /api/v1/products/{id}"
+              priority: 1
+              dropped_trace: false
+          known_differences:
+            # Only `api-gateway` sends HTTP spans, and the load gives their status code as a string.
+            - gap: gap/otlp-http-status-code-string
+              issue: 3433
+              paths: [span.meta.http.status_code]
+              kinds: [missing]
+              when: {service: [api-gateway]}
+              reason: The Agent sends a string HTTP status code in `meta` next to the number. ADP sends the number only.
+      - step: intake_from
+        on: intake-adp
+        telemetry: spans
+        select: {service: api-gateway}
+        sender: adp
+        timeout: 1m

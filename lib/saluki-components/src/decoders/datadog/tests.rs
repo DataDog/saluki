@@ -13,13 +13,16 @@ use base64::{engine::general_purpose, Engine as _};
 use proptest::prelude::*;
 use rmp::encode;
 use saluki_common::collections::FastHashMap;
-use saluki_core::data_model::event::trace::{AttributeValue, TraceIngestInfo};
+use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace, TraceIngestInfo};
 use serde::Deserialize;
 use stringtheory::MetaString;
 
 use super::error::DecodeError;
 use super::string_table::StringTable;
-use super::{decode_span, decode_v1_payload, read, split_trace_id, value};
+use super::{
+    decode_span, decode_v1_payload, first_span, read, resolve_process_tags, resolve_sdk_otlp_export, split_trace_id,
+    value,
+};
 
 /// Fixture cases, each pairing a base64-encoded payload with the value it must decode to.
 const FIXTURE_CASES_JSON: &str = include_str!("testdata/v1_decoder_cases.json");
@@ -62,7 +65,8 @@ struct ExpectedPayload {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ExpectedChunk {
-    priority: Option<i32>,
+    /// Zero when the fixture omits it, as the reference's chunk keeps its zero value.
+    priority: i32,
     origin: String,
     dropped_trace: bool,
     sampling_mechanism: u32,
@@ -230,8 +234,9 @@ fn check_case(case: &Case) {
     let bytes = general_purpose::STANDARD
         .decode(payload_base64)
         .unwrap_or_else(|e| panic!("case {name}: payload_base64 is not valid base64: {e}"));
-    let traces =
+    let decoded =
         decode_v1_payload(&bytes).unwrap_or_else(|e| panic!("case {name} ({description}): failed to decode: {e}"));
+    let traces = decoded.traces;
 
     check!(name, traces.len(), expected.chunks.len());
 
@@ -254,14 +259,18 @@ fn check_case(case: &Case) {
         );
     }
 
-    let payload_attributes = expected_attributes(&expected.attributes);
+    check!(
+        name,
+        decoded.payload_attributes,
+        expected_attributes(&expected.attributes)
+    );
 
     for (index, (trace, chunk)) in traces.iter().zip(expected.chunks.iter()).enumerate() {
         let ctx = format!("case {name}, chunk {index}");
 
         check!(ctx, trace.ingest_info(), TraceIngestInfo::Datadog);
         check!(ctx, trace.origin.as_ref(), chunk.origin);
-        check!(ctx, trace.priority, chunk.priority);
+        check!(ctx, trace.priority, Some(chunk.priority));
         check!(ctx, trace.dropped_trace, chunk.dropped_trace);
         check!(ctx, trace.sampling_mechanism, chunk.sampling_mechanism);
 
@@ -269,10 +278,8 @@ fn check_case(case: &Case) {
         check!(ctx, trace.trace_id_high, want_high);
         check!(ctx, trace.trace_id_low, want_low);
 
-        // Payload-level attributes form the base; chunk-level attributes override on key conflict.
-        let mut want_attributes = payload_attributes.clone();
-        want_attributes.extend(expected_attributes(&chunk.attributes));
-        check!(ctx, *trace.attributes, want_attributes);
+        // Traces carry their chunk's attributes only; payload attributes are returned separately.
+        check!(ctx, *trace.attributes, expected_attributes(&chunk.attributes));
 
         check!(ctx, trace.spans().len(), chunk.spans.len());
         for (index, (span, want)) in trace.spans().iter().zip(chunk.spans.iter()).enumerate() {
@@ -536,7 +543,9 @@ fn unknown_fields_at_every_level_are_harvested() {
     encode::write_uint(&mut buf, 2).unwrap(); // name
     encode::write_uint(&mut buf, 5).unwrap(); // -> "evt"
 
-    let traces = decode_v1_payload(&buf).expect("payload with unknown fields should decode");
+    let traces = decode_v1_payload(&buf)
+        .expect("payload with unknown fields should decode")
+        .traces;
     assert_eq!(traces.len(), 1);
     let t = &traces[0];
     assert_eq!(t.payload.env.as_ref(), "svc");
@@ -678,7 +687,9 @@ fn overlong_trace_id_in_chunk_uses_final_16_bytes() {
     encode::write_uint(&mut buf, 5).unwrap(); // droppedTrace; keeps the chunk above its plausible minimum
     encode::write_bool(&mut buf, true).unwrap();
 
-    let traces = decode_v1_payload(&buf).expect("payload with overlong trace ID should decode");
+    let traces = decode_v1_payload(&buf)
+        .expect("payload with overlong trace ID should decode")
+        .traces;
     assert_eq!(traces.len(), 1);
     let (expected_high, expected_low) = split_trace_id(&id[1..]);
     assert_eq!(traces[0].trace_id_high, expected_high);
@@ -725,6 +736,103 @@ fn trailing_bytes_after_payload_rejected_valid_value() {
     assert!(matches!(err, DecodeError::TrailingBytes { len: 1 }));
 }
 
+fn attrs(key: &str, value: &str) -> FastHashMap<MetaString, AttributeValue> {
+    let mut map = FastHashMap::default();
+    map.insert(ms(key), AttributeValue::String(ms(value)));
+    map
+}
+
+#[test]
+fn first_span_skips_empty_traces() {
+    let traces = vec![
+        Trace::new(Vec::new(), TraceIngestInfo::Datadog),
+        Trace::new(vec![Span::default().with_span_id(7)], TraceIngestInfo::Datadog),
+    ];
+    assert_eq!(first_span(&traces).map(Span::span_id), Some(7));
+    assert!(first_span(&[]).is_none());
+}
+
+#[test]
+fn process_tags_resolve_payload_then_first_span_then_header() {
+    let none = FastHashMap::default();
+    let span = Span::default().with_attributes(attrs("_dd.tags.process", "from-span"));
+    let payload = attrs("_dd.tags.process", "from-payload");
+
+    assert_eq!(
+        resolve_process_tags(&payload, Some(&span), Some("from-header")),
+        "from-payload"
+    );
+    assert_eq!(
+        resolve_process_tags(&none, Some(&span), Some("from-header")),
+        "from-span"
+    );
+    assert_eq!(resolve_process_tags(&none, None, Some("from-header")), "from-header");
+    assert_eq!(resolve_process_tags(&none, None, None), "");
+
+    // A present but empty attribute still wins over the header, as in the trace-agent.
+    let empty = attrs("_dd.tags.process", "");
+    assert_eq!(resolve_process_tags(&empty, Some(&span), Some("from-header")), "");
+}
+
+/// Writes a one-entry attributes map whose key and string value are both literals.
+fn write_string_attribute(buf: &mut Vec<u8>, key: &str, value: &str) {
+    encode::write_array_len(buf, 3).unwrap();
+    encode::write_str(buf, key).unwrap();
+    encode::write_uint(buf, 1).unwrap(); // AnyValue string
+    encode::write_str(buf, value).unwrap();
+}
+
+#[test]
+fn decoded_payload_attributes_stay_apart_from_chunk_attributes() {
+    let mut buf = Vec::new();
+    // Tracer payload: attributes (field 10), then one chunk (field 11).
+    encode::write_map_len(&mut buf, 2).unwrap();
+    encode::write_uint(&mut buf, 10).unwrap();
+    write_string_attribute(&mut buf, "_dd.tags.process", "from-payload");
+    encode::write_uint(&mut buf, 11).unwrap();
+    encode::write_array_len(&mut buf, 1).unwrap();
+    // Trace chunk: attributes (field 3), then one span (field 4).
+    encode::write_map_len(&mut buf, 2).unwrap();
+    encode::write_uint(&mut buf, 3).unwrap();
+    write_string_attribute(&mut buf, "_dd.tags.process", "from-chunk");
+    encode::write_uint(&mut buf, 4).unwrap();
+    encode::write_array_len(&mut buf, 1).unwrap();
+    // Span: service (field 1), then attributes (field 9).
+    encode::write_map_len(&mut buf, 2).unwrap();
+    encode::write_uint(&mut buf, 1).unwrap();
+    encode::write_str(&mut buf, "svc").unwrap();
+    encode::write_uint(&mut buf, 9).unwrap();
+    write_string_attribute(&mut buf, "_dd.tags.process", "from-span");
+
+    let decoded = decode_v1_payload(&buf).expect("payload should decode");
+
+    assert_eq!(decoded.payload_attributes, attrs("_dd.tags.process", "from-payload"));
+    assert_eq!(*decoded.traces[0].attributes, attrs("_dd.tags.process", "from-chunk"));
+    // The chunk-level value must not win over the payload-level one.
+    assert_eq!(
+        resolve_process_tags(&decoded.payload_attributes, first_span(&decoded.traces), None),
+        "from-payload"
+    );
+}
+
+#[test]
+fn sdk_otlp_export_resolves_payload_then_first_span() {
+    let none = FastHashMap::default();
+    let span = Span::default().with_attributes(attrs("_dd.sdk.otlp_export", "false"));
+
+    assert_eq!(
+        resolve_sdk_otlp_export(&attrs("_dd.sdk.otlp_export", "true"), Some(&span)),
+        "true"
+    );
+    assert_eq!(resolve_sdk_otlp_export(&none, Some(&span)), "false");
+    assert_eq!(resolve_sdk_otlp_export(&none, None), "");
+
+    // Non-string attributes render as strings, as in the trace-agent.
+    let mut bool_attr = FastHashMap::default();
+    bool_attr.insert(ms("_dd.sdk.otlp_export"), AttributeValue::Bool(true));
+    assert_eq!(resolve_sdk_otlp_export(&bool_attr, None), "true");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
     #[test]
@@ -733,4 +841,43 @@ proptest! {
         // exhaustive but catches simple robustness regressions on every test run.
         let _ = decode_v1_payload(&input);
     }
+}
+
+#[test]
+fn a_chunk_without_a_priority_has_priority_zero() {
+    // Found by the parity fuzzer: the reference's chunk keeps its zero value when the payload omits the field.
+    let mut buf = Vec::new();
+    encode::write_map_len(&mut buf, 1).unwrap(); // tracer payload
+    encode::write_uint(&mut buf, 11).unwrap(); // chunks
+    encode::write_array_len(&mut buf, 1).unwrap();
+    encode::write_map_len(&mut buf, 2).unwrap(); // trace chunk
+    encode::write_uint(&mut buf, 6).unwrap(); // traceID
+    encode::write_bin(&mut buf, &[1; 16]).unwrap();
+    encode::write_uint(&mut buf, 2).unwrap(); // origin
+    encode::write_str(&mut buf, "synthetics").unwrap();
+
+    let decoded = decode_v1_payload(&buf).unwrap();
+    assert_eq!(decoded.traces[0].priority, Some(0));
+}
+
+#[test]
+fn a_chunk_of_priority_none_keeps_its_priority() {
+    // The reference keeps -128 on the chunk. Its samplers, and ours, read it as no priority.
+    let payload = |priority: i32| {
+        let mut buf = Vec::new();
+        encode::write_map_len(&mut buf, 1).unwrap(); // tracer payload
+        encode::write_uint(&mut buf, 11).unwrap(); // chunks
+        encode::write_array_len(&mut buf, 1).unwrap();
+        encode::write_map_len(&mut buf, 2).unwrap(); // trace chunk
+        encode::write_uint(&mut buf, 6).unwrap(); // traceID
+        encode::write_bin(&mut buf, &[1; 16]).unwrap();
+        encode::write_uint(&mut buf, 1).unwrap(); // priority
+        encode::write_sint(&mut buf, priority.into()).unwrap();
+        buf
+    };
+    assert_eq!(
+        decode_v1_payload(&payload(-128)).unwrap().traces[0].priority,
+        Some(-128)
+    );
+    assert_eq!(decode_v1_payload(&payload(2)).unwrap().traces[0].priority, Some(2));
 }

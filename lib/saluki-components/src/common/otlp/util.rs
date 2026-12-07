@@ -2,26 +2,25 @@
 //!
 //! This module contains helpers used by both the OTLP source (translator) and the Datadog trace encoder.
 
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 use opentelemetry_semantic_conventions::resource::*;
 use otlp_protos::opentelemetry::proto::common::v1::{self as otlp_common, any_value::Value};
 use saluki_common::collections::{FastHashMap, FastHashSet};
+use saluki_core::data_model::event::trace::AttributeValueExt;
 use saluki_core::data_model::{event::trace::AttributeValue, tags::SharedTagSet, tags::TagSet};
 use stringtheory::interning::Interner;
 use stringtheory::MetaString;
 
-use crate::common::otlp::traces::translator::ContainerTagPromotion;
+use crate::common::otlp::infra_attributes::ContainerTagPromotion;
 use crate::common::otlp::value::{otlp_value_as_string, otlp_value_to_string};
 
 // ============================================================================
 // Datadog attribute key constants shared across the encoder and translator
 // ============================================================================
 
-pub const KEY_DATADOG_VERSION: &str = "datadog.version";
-pub const KEY_DATADOG_ENVIRONMENT: &str = "datadog.env";
 pub const KEY_DATADOG_CONTAINER_ID: &str = "datadog.container_id";
-pub const KEY_DATADOG_CONTAINER_TAGS: &str = "datadog.container_tags";
+pub const KEY_DATADOG_CONTAINER_CGROUP_INODE: &str = "datadog.container.cgroup_inode";
 pub const DEPLOYMENT_ENVIRONMENT_KEY: &str = "deployment.environment";
 
 /// The kind of source that produced telemetry data.
@@ -82,7 +81,7 @@ impl SourceKind {
     }
 }
 
-const CUSTOM_CONTAINER_TAG_PREFIX: &str = "datadog.container.tag.";
+pub(crate) const CUSTOM_CONTAINER_TAG_PREFIX: &str = "datadog.container.tag.";
 
 static CONTAINER_MAPPINGS: LazyLock<FastHashMap<&'static str, &'static str>> = LazyLock::new(|| {
     let mut m = FastHashMap::default();
@@ -452,6 +451,20 @@ fn is_recognized_tag_key(key: &str) -> bool {
     CONTAINER_MAPPINGS.contains_key(key) || CONTAINER_DD_TAG_KEYS.contains(key)
 }
 
+/// Returns `true` if `key` is one of the Agent's `knownConventionKeys`: a key or a Datadog name of its
+/// `ContainerMappings`.
+///
+/// The Agent's mappings also have `container.image.tags` and `aws.eks.cluster.arn` (`eks_cluster_arn`), which
+/// `CONTAINER_MAPPINGS` handles separately or doesn't have.
+pub fn is_known_convention_key(key: &str) -> bool {
+    is_recognized_tag_key(key) || matches!(key, CONTAINER_IMAGE_TAGS | "aws.eks.cluster.arn" | "eks_cluster_arn")
+}
+
+/// Returns `true` if `key` starts with the `datadog.container.tag.` prefix of custom container tags.
+pub fn is_custom_container_tag_key(key: &str) -> bool {
+    key.starts_with(CUSTOM_CONTAINER_TAG_PREFIX)
+}
+
 /// Returns whether `attribute` is a non-empty, string-valued Datadog-convention container tag, such as
 /// `kube_namespace` or `pod_name`.
 ///
@@ -482,7 +495,7 @@ const INVALID_HOSTNAMES: [&str; 6] = [
 /// Returns the value of the first attribute named `key`, like `Map.Get` in `pdata`.
 ///
 /// The inner `Option` is `None` for an attribute that is present but has an empty value.
-pub(super) fn first_attribute<'a>(attributes: &'a [otlp_common::KeyValue], key: &str) -> Option<Option<&'a Value>> {
+pub(crate) fn first_attribute<'a>(attributes: &'a [otlp_common::KeyValue], key: &str) -> Option<Option<&'a Value>> {
     attributes
         .iter()
         .find(|kv| kv.key == key)
@@ -498,6 +511,20 @@ pub(super) fn first_attribute_str<'a>(attributes: &'a [otlp_common::KeyValue], k
         Some(Value::StringValue(s_val)) => s_val.as_str(),
         _ => "",
     })
+}
+
+/// Sets the first attribute named `key` to a string value, or adds the attribute, like `Map.PutStr` in `pdata`.
+pub(crate) fn put_str_attribute(attributes: &mut Vec<otlp_common::KeyValue>, key: &str, value: impl Into<String>) {
+    let value = Some(otlp_common::AnyValue {
+        value: Some(Value::StringValue(value.into())),
+    });
+    match attributes.iter_mut().find(|kv| kv.key == key) {
+        Some(kv) => kv.value = value,
+        None => attributes.push(otlp_common::KeyValue {
+            key: key.to_owned(),
+            value,
+        }),
+    }
 }
 
 /// Resolves an AKS cluster name from an Azure managed resource group name.
@@ -573,15 +600,15 @@ fn kubernetes_hostname(attributes: &[otlp_common::KeyValue]) -> Option<String> {
 ///
 /// Checks, in order: the literal `host` attribute, `datadog.host.name`, ECS Fargate (which has no
 /// hostname), the cloud provider's hostname, the Kubernetes node name, `host.id`, and `host.name`.
-fn unsanitized_hostname_from_attributes(attributes: &[otlp_common::KeyValue]) -> Option<String> {
+fn unsanitized_hostname_from_attributes(attributes: &[otlp_common::KeyValue]) -> Option<Cow<'_, str>> {
     // A literal `host` of any type stops resolution, rendered as `Value.AsString` in `pdata` does. Only
     // the JSON layout of arrays and maps is approximate.
     if let Some(hostname) = first_attribute(attributes, ATTRIBUTE_HOST) {
-        return Some(otlp_value_as_string(hostname).into_owned());
+        return Some(otlp_value_as_string(hostname));
     }
 
     if let Some(hostname) = first_attribute_str(attributes, ATTRIBUTE_DATADOG_HOSTNAME) {
-        return Some(hostname.to_string());
+        return Some(Cow::Borrowed(hostname));
     }
 
     if first_attribute_str(attributes, AWS_ECS_LAUNCHTYPE) == Some("fargate") {
@@ -589,87 +616,29 @@ fn unsanitized_hostname_from_attributes(attributes: &[otlp_common::KeyValue]) ->
     }
 
     match first_attribute_str(attributes, CLOUD_PROVIDER) {
-        Some("aws") => return ec2_hostname(attributes).map(str::to_owned),
-        Some("gcp") => return gcp_hostname(attributes),
-        Some("azure") => return azure_hostname(attributes).map(str::to_owned),
+        Some("aws") => return ec2_hostname(attributes).map(Cow::Borrowed),
+        Some("gcp") => return gcp_hostname(attributes).map(Cow::Owned),
+        Some("azure") => return azure_hostname(attributes).map(Cow::Borrowed),
         _ => {}
     }
 
     kubernetes_hostname(attributes)
-        .or_else(|| first_attribute_str(attributes, HOST_ID).map(str::to_owned))
-        .or_else(|| first_attribute_str(attributes, HOST_NAME).map(str::to_owned))
+        .map(Cow::Owned)
+        .or_else(|| first_attribute_str(attributes, HOST_ID).map(Cow::Borrowed))
+        .or_else(|| first_attribute_str(attributes, HOST_NAME).map(Cow::Borrowed))
 }
 
 /// Resolves a valid hostname from resource attributes.
 ///
 /// The hostname can be empty, for example when `datadog.host.name` isn't a string.
-pub(super) fn hostname_from_attributes(attributes: &[otlp_common::KeyValue]) -> Option<String> {
+pub(super) fn hostname_from_attributes(attributes: &[otlp_common::KeyValue]) -> Option<Cow<'_, str>> {
     let hostname = unsanitized_hostname_from_attributes(attributes)?;
-    (!INVALID_HOSTNAMES.contains(&hostname.as_str())).then_some(hostname)
-}
-
-/// Resolves the source metadata from OTLP metric resource attributes.
-///
-/// Keeps resolution scoped to the metrics pipeline
-pub fn resource_to_metric_source(
-    resource: &otlp_protos::opentelemetry::proto::resource::v1::Resource,
-) -> Option<Source> {
-    let attributes = &resource.attributes;
-
-    //If the metric comes from an AWS ECS Fargate resource and a task_arn is present, we omit the hostname
-    if get_string_attribute(attributes, AWS_ECS_LAUNCHTYPE) == Some("fargate") {
-        if let Some(task_arn) = get_string_attribute(attributes, AWS_ECS_TASK_ARN) {
-            return Some(Source {
-                kind: SourceKind::AwsEcsFargate,
-                identifier: task_arn.to_string(),
-            });
-        }
-    }
-
-    hostname_from_attributes(attributes).map(|identifier| Source {
-        kind: SourceKind::Hostname,
-        identifier,
-    })
-}
-
-/// Resolves the source metadata from OTLP resource attributes.
-///
-/// This determines whether the telemetry came from a hostname or serverless environment.
-pub fn resource_to_source(resource: &otlp_protos::opentelemetry::proto::resource::v1::Resource) -> Option<Source> {
-    let attributes = &resource.attributes;
-
-    // AWS ECS Fargate
-    if get_string_attribute(attributes, CLOUD_PROVIDER) == Some("aws")
-        && get_string_attribute(attributes, opentelemetry_semantic_conventions::resource::CLOUD_PLATFORM)
-            == Some("aws_ecs")
-        && get_string_attribute(
-            attributes,
-            opentelemetry_semantic_conventions::resource::AWS_ECS_LAUNCHTYPE,
-        ) == Some("fargate")
-    {
-        if let Some(task_arn) = get_string_attribute(attributes, AWS_ECS_TASK_ARN) {
-            return Some(Source {
-                kind: SourceKind::AwsEcsFargate,
-                identifier: task_arn.to_string(),
-            });
-        }
-    }
-
-    // Hostname from attributes
-    if let Some(host_name) = get_string_attribute(attributes, opentelemetry_semantic_conventions::resource::HOST_NAME) {
-        return Some(Source {
-            kind: SourceKind::Hostname,
-            identifier: host_name.to_string(),
-        });
-    }
-
-    None
+    (!INVALID_HOSTNAMES.contains(&hostname.as_ref())).then_some(hostname)
 }
 
 /// Resolves the source metadata from a typed attributes map.
 ///
-/// This is equivalent to `resource_to_source`, but works on the unified trace attribute map
-/// instead of the OTLP protobuf resource type.
+/// The trace encoder only resolves AWS ECS Fargate tasks and `host.name` hosts.
 pub fn attributes_to_source(attributes: &FastHashMap<MetaString, AttributeValue>) -> Option<Source> {
     let get = |key: &str| -> Option<&str> {
         attributes
@@ -704,14 +673,32 @@ pub fn attributes_to_source(attributes: &FastHashMap<MetaString, AttributeValue>
 
 #[cfg(test)]
 mod tests {
-    use otlp_protos::opentelemetry::proto::{
-        common::v1::{any_value::Value, AnyValue, ArrayValue, KeyValue},
-        resource::v1::Resource,
-    };
+    use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, ArrayValue, KeyValue};
     use stringtheory::interning::GenericMapInterner;
 
     use super::*;
     use crate::common::otlp::source::resolve_source_from_attributes;
+
+    #[test]
+    fn put_str_attribute_overwrites_the_first_attribute_or_appends() {
+        let int_attribute = |key: &str, value| KeyValue {
+            key: key.to_owned(),
+            value: Some(AnyValue {
+                value: Some(Value::IntValue(value)),
+            }),
+        };
+        let mut attributes = vec![int_attribute("a", 1), int_attribute("a", 2)];
+        put_str_attribute(&mut attributes, "a", "x");
+        put_str_attribute(&mut attributes, "b", "y");
+        assert_eq!(
+            attributes,
+            [
+                string_attribute("a", "x"),
+                int_attribute("a", 2),
+                string_attribute("b", "y"),
+            ]
+        );
+    }
 
     fn string_attribute(key: &str, value: &str) -> KeyValue {
         KeyValue {
@@ -720,13 +707,6 @@ mod tests {
                 value: Some(Value::StringValue(value.to_string())),
             }),
         }
-    }
-
-    fn metric_source(attributes: Vec<KeyValue>) -> Option<Source> {
-        resource_to_metric_source(&Resource {
-            attributes,
-            ..Default::default()
-        })
     }
 
     #[test]
@@ -1129,19 +1109,6 @@ mod tests {
     }
 
     #[test]
-    fn fargate_resource_is_not_a_hostname_source() {
-        let source = metric_source(vec![
-            string_attribute(AWS_ECS_LAUNCHTYPE, "fargate"),
-            string_attribute(AWS_ECS_TASK_ARN, "task-arn"),
-            string_attribute(HOST_NAME, "host-name"),
-        ])
-        .expect("Fargate source should resolve");
-
-        assert_eq!(source.kind, SourceKind::AwsEcsFargate);
-        assert_eq!(source.identifier, "task-arn");
-    }
-
-    #[test]
     fn aks_and_ec2_cluster_name_helpers_extract_cluster_names() {
         let azure_attributes = vec![
             string_attribute(CLOUD_PROVIDER, "azure"),
@@ -1165,35 +1132,6 @@ mod tests {
             ];
             assert_eq!(kubernetes_cluster_name(&attributes), None);
         }
-    }
-
-    #[test]
-    fn recognized_cloud_providers_do_not_fall_through_to_kubernetes_or_generic_hosts() {
-        assert!(metric_source(vec![
-            string_attribute(CLOUD_PROVIDER, "azure"),
-            string_attribute(K8S_NODE_NAME, "node-name"),
-        ])
-        .is_none());
-    }
-
-    #[test]
-    fn metric_source_resolution_does_not_change_the_shared_logs_resolver() {
-        let resource = Resource {
-            attributes: vec![
-                string_attribute(CLOUD_PROVIDER, "azure"),
-                string_attribute(HOST_ID, "vm-id"),
-                string_attribute(HOST_NAME, "host-name"),
-            ],
-            ..Default::default()
-        };
-
-        let logs_source = resource_to_source(&resource).expect("logs source should resolve");
-        assert_eq!(logs_source.kind, SourceKind::Hostname);
-        assert_eq!(logs_source.identifier, "host-name");
-
-        let metric_source = resource_to_metric_source(&resource).expect("metric source should resolve");
-        assert_eq!(metric_source.kind, SourceKind::Hostname);
-        assert_eq!(metric_source.identifier, "vm-id");
     }
 
     fn attribute_value(key: &str, value: Value) -> KeyValue {
@@ -1358,6 +1296,11 @@ mod tests {
                 "Azure falls back to host.name",
                 vec![s(CLOUD_PROVIDER, "azure"), s(HOST_NAME, "name")],
                 host("name"),
+            ),
+            (
+                "Azure without host.id or host.name doesn't fall back",
+                vec![s(CLOUD_PROVIDER, "azure"), s(K8S_NODE_NAME, "node")],
+                None,
             ),
             (
                 "Kubernetes node and cluster",

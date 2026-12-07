@@ -1,0 +1,75 @@
+# The single status that the `main` ruleset requires (`dd-gitlab/required-checks`). To make a job required, add it to
+# `needs` here, not to the ruleset. The devcontainer pipeline (`.gitlab/devcontainer/pipeline.yml`) defines a job
+# with the same name. See docs/development/devcontainer-updates.md.
+#
+# `needs` can't name jobs of the generated correctness child pipeline, so this job gates on all of its cases.
+#
+# Jobs that extend `.skip-on-development-push` don't exist in development push pipelines, so they are `optional`.
+# Pipelines that run them, such as those for `main`, still gate on them.
+required-checks:
+  stage: .post
+  image: "${PUBLIC_BASE_IMAGE}"
+  variables:
+    GIT_STRATEGY: none
+  needs:
+    - job: check-aix-cross
+      artifacts: false
+    - job: check-clippy
+      artifacts: false
+    - job: check-deny
+      artifacts: false
+    - job: check-docs
+      artifacts: false
+    - job: check-fmt
+      artifacts: false
+    - job: check-licenses
+      artifacts: false
+    - job: check-protos
+      artifacts: false
+    - job: check-schema-overlay
+      artifacts: false
+    - job: check-unused-deps
+      artifacts: false
+    - job: check-features-linux-amd64
+      artifacts: false
+      optional: true
+    - job: check-features-linux-arm64
+      artifacts: false
+    - job: unit-tests-linux-amd64
+      artifacts: false
+      optional: true
+    - job: unit-tests-linux-arm64
+      artifacts: false
+    - job: property-tests-linux-amd64
+      artifacts: false
+      optional: true
+    - job: property-tests-linux-arm64
+      artifacts: false
+    - job: unit-tests-macos-amd64
+      artifacts: false
+      optional: true
+    - job: unit-tests-macos-arm64
+      artifacts: false
+    - job: unit-tests-miri-linux-amd64
+      artifacts: false
+      optional: true
+    - job: unit-tests-miri-linux-arm64
+      artifacts: false
+    - job: loom-tests
+      artifacts: false
+    - job: test-integration-linux-amd64
+      artifacts: false
+      optional: true
+    - job: test-integration-linux-arm64
+      artifacts: false
+    - job: test-integration-macos-arm64
+      artifacts: false
+    - job: test-integration-windows-amd64
+      artifacts: false
+    - job: run-correctness-tests
+      artifacts: false
+    - job: run-benchmarks-adp
+      artifacts: false
+      optional: true
+  script:
+    - echo "All required jobs passed."

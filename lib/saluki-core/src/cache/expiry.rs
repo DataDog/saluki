@@ -190,6 +190,11 @@ where
         Self { state: Some(state) }
     }
 
+    /// Returns `true` if entries expire after an idle period.
+    pub fn is_enabled(&self) -> bool {
+        self.state.is_some()
+    }
+
     pub fn mark_entry_accessed(&self, key: K) {
         if let Some(state) = self.state.as_ref() {
             state.mark_entry_accessed(key);
@@ -279,8 +284,10 @@ mod tests {
 
     use quick_cache::Lifecycle;
     use saluki_metrics::reexport::metrics::{Counter, CounterFn};
+    use stringtheory::MetaString;
 
     use super::*;
+    use crate::cache::CacheBuilder;
 
     /// A `CounterFn` that records the running total so tests can assert the documented
     /// eviction-counter side effects without installing a full metrics recorder.
@@ -362,6 +369,40 @@ mod tests {
         let inner = state.inner.lock().unwrap();
         assert!(inner.last_seen.contains_key("fresh"));
         assert!(!inner.last_seen.contains_key("stale"));
+    }
+
+    #[tokio::test]
+    async fn borrowed_cache_hit_refreshes_idle_expiration() {
+        const HIT: &str = "a.long.metric.name.with.a.cached.negative";
+        const IDLE: &str = "a.long.metric.name.that.stays.idle";
+        const MISS: &str = "a.long.metric.name.with.no.cached.result";
+
+        let cache = CacheBuilder::for_tests()
+            .with_time_to_idle(Some(Duration::from_secs(60)))
+            .build();
+        cache.insert(MetaString::from(HIT), None::<usize>);
+        cache.insert(MetaString::from(IDLE), Some(7));
+
+        let mut expired = Vec::new();
+        cache.expiration.drain_expired_items(&mut expired);
+        assert!(expired.is_empty());
+
+        // Make both entries idle without waiting for the wall clock.
+        let state = cache.expiration.state.as_ref().expect("expiration is enabled");
+        {
+            let mut inner = state.inner.lock().unwrap();
+            for key in [HIT, IDLE] {
+                inner.last_seen.get_mut(key).expect("key is tracked").last_accessed = 0;
+            }
+        }
+
+        assert_eq!(cache.get(HIT), Some(None));
+        assert_eq!(cache.get(MISS), None);
+
+        cache.expiration.drain_expired_items(&mut expired);
+        assert_eq!(expired, [MetaString::from(IDLE)]);
+        let inner = state.inner.lock().unwrap();
+        assert!(!inner.last_seen.contains_key(MISS));
     }
 
     #[test]

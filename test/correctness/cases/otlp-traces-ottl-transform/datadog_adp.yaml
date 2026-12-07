@@ -1,5 +1,5 @@
 # OTLP correctness test configuration for Agent Data Plane (comparison).
-# Same as otlp-traces plus OTTL transform statement so that baseline (OTel Collector) and
+# Same as otlp-traces plus OTTL transform statements so that baseline (OTel Collector) and
 # comparison (ADP) apply the same transformation and produce comparable output.
 hostname: "correctness-testing"
 
@@ -24,17 +24,17 @@ apm_config:
   target_traces_per_second: 1000000
   features: ["enable_otlp_compute_top_level_by_span_kind"]
 
-# OTTL transform: same statement as in collector.yaml (baseline).
+# OTTL transform: same statements as in collector.yaml (baseline).
 ottl_transform_config:
   error_mode: ignore
   trace_statements:
     - 'set(attributes["test_attr"], "test-val")'
+    - 'set(attributes["probe.s"], "five") where attributes["probe.id"] == "ottl.str"'
+    - 'set(attributes["probe.n"], 5) where attributes["probe.id"] == "ottl.int"'
+    - 'set(attributes["probe.x"], 1.5) where attributes["probe.id"] == "ottl.double"'
+    - 'set(attributes["sampling.priority"], 2) where attributes["probe.id"] == "ottl.priority"'
+    - 'set(attributes["operation.name"], "ottl.renamed") where attributes["probe.id"] == "ottl.timing"'
 
-# Enable OTLP receiver on gRPC
 otlp_config:
-  receiver:
-    protocols:
-      grpc:
-        endpoint: "0.0.0.0:{{ self.endpoints.agent_otlp_grpc.port }}"
   traces:
     enable_otlp_compute_top_level_by_span_kind: true

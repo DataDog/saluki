@@ -22,6 +22,9 @@ pub const DEFAULT_ENABLE_GLOBAL_LIMITER: bool = true;
 /// Default Checks IPC endpoint.
 pub const DEFAULT_CHECKS_IPC_ENDPOINT: &str = "tcp://0.0.0.0:5105";
 
+/// Default maximum size, in bytes, of a Checks IPC request message.
+pub const DEFAULT_CHECKS_MAX_MESSAGE_SIZE: NonZeroUsize = NonZeroUsize::new(32 * 1024 * 1024).unwrap();
+
 /// Default length of an aggregation window.
 pub const DEFAULT_AGGREGATE_WINDOW_DURATION_SECONDS: NonZeroU64 = NonZeroU64::new(10).unwrap();
 
@@ -114,3 +117,6 @@ pub const MAX_STRING_INTERNER_SIZE_BYTES: NonZeroUsize = NonZeroUsize::new(1024 
 /// A literal loopback address rather than `localhost`, so the proxy and the trace-agent cannot resolve the name to
 /// different address families. The Datadog Agent must move the trace-agent's receiver to the same address.
 pub const DEFAULT_APM_PROXY_DESTINATION: &str = "http://127.0.0.1:8127";
+
+/// Default for serving the trace intake endpoints natively: off, so the APM relay proxies them to the trace-agent.
+pub const DEFAULT_APM_NATIVE_TRACE_INTAKE: bool = false;

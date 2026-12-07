@@ -34,70 +34,78 @@ mod tests {
         // Simulate internal metrics that match remapper rules.
         let metrics = vec![
             Event::Metric(Metric::counter(
-                Context::from_static_parts("adp.object_pool_acquired", &["pool_name:dsd_packet_bufs"]),
+                Context::from_static_parts("data_plane.object_pool_acquired", &["pool_name:dsd_packet_bufs"]),
                 42.0,
             )),
             Event::Metric(Metric::gauge(
-                Context::from_static_parts("adp.object_pool_in_use", &["pool_name:dsd_packet_bufs"]),
+                Context::from_static_parts("data_plane.object_pool_in_use", &["pool_name:dsd_packet_bufs"]),
                 7.0,
             )),
             Event::Metric(Metric::gauge(
                 Context::from_static_parts(
-                    "adp.component_data_points_sent_total",
+                    "data_plane.component_data_points_sent_total",
                     &["domain:https://api.datadoghq.com"],
                 ),
                 12.0,
             )),
             Event::Metric(Metric::gauge(
                 Context::from_static_parts(
-                    "adp.component_data_points_dropped_total",
+                    "data_plane.component_data_points_dropped_total",
                     &["domain:https://api.datadoghq.com"],
                 ),
                 3.0,
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.network_http_requests_retries_total",
+                    "data_plane.network_http_requests_retries_total",
                     &["domain:https://api.datadoghq.com", "endpoint:series_v2"],
                 ),
                 5.0,
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.network_http_requests_requeued_total",
+                    "data_plane.network_http_requests_requeued_total",
                     &["domain:https://api.datadoghq.com", "endpoint:series_v2"],
                 ),
                 2.0,
             )),
             // The untagged aggregate should be skipped in favor of the per-domain series.
             Event::Metric(Metric::gauge(
-                Context::from_static_parts("adp.network_http_retry_queue_size", &["component_id:dd_out"]),
+                Context::from_static_parts("data_plane.network_http_retry_queue_size", &["component_id:dd_out"]),
                 99.0,
             )),
             Event::Metric(Metric::gauge(
                 Context::from_static_parts(
-                    "adp.network_http_retry_queue_size",
+                    "data_plane.network_http_retry_queue_size",
                     &["component_id:dd_out", "domain:https://api.datadoghq.com"],
                 ),
                 4.0,
             )),
             Event::Metric(Metric::gauge(
                 Context::from_static_parts(
-                    "adp.network_http_retry_queue_size",
+                    "data_plane.network_http_retry_queue_size",
                     &["component_id:mrf_dd_out", "domain:https://api.datadoghq.eu"],
                 ),
                 6.0,
             )),
+            // A forwarder that shares a domain with another one, such as the traces forwarder, adds to its queue.
+            Event::Metric(Metric::gauge(
+                Context::from_static_parts(
+                    "data_plane.network_http_retry_queue_size",
+                    &["component_id:dd_traces_out", "domain:https://api.datadoghq.com"],
+                ),
+                1.0,
+            )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.component_errors_total",
+                    "data_plane.component_errors_total",
                     &["component_id:dsd_in", "error_type:origin_detection"],
                 ),
                 9.0,
             )),
             // This metric should NOT appear in output (no matching rule).
             Event::Metric(Metric::counter(
-                Context::from_static_parts("adp.some_unrelated_metric", &[]),
+                Context::from_static_parts("data_plane.some_unrelated_metric", &[]),
                 100.0,
             )),
         ];
@@ -113,7 +121,7 @@ mod tests {
         assert!(
             output.contains("transactions__requeued{domain=\"https://api.datadoghq.com\",endpoint=\"series_v2\"} 2")
         );
-        assert!(output.contains("transactions__retry_queue_size{domain=\"https://api.datadoghq.com\"} 4"));
+        assert!(output.contains("transactions__retry_queue_size{domain=\"https://api.datadoghq.com\"} 5"));
         assert!(output.contains("transactions__retry_queue_size{domain=\"https://api.datadoghq.eu\"} 6"));
         assert!(!output.contains("transactions__retry_queue_size 99"));
         assert!(output.contains("dogstatsd__uds_origin_detection_error 9"));
@@ -137,7 +145,7 @@ mod tests {
         let metrics = vec![
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.network_http_requests_success_total",
+                    "data_plane.network_http_requests_success_total",
                     &[
                         "domain:https://api.datadoghq.com",
                         "endpoint:/api/v1/series",
@@ -148,7 +156,7 @@ mod tests {
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.network_http_requests_success_sent_bytes_total",
+                    "data_plane.network_http_requests_success_sent_bytes_total",
                     &[
                         "domain:https://api.datadoghq.com",
                         "endpoint:/api/v1/series",
@@ -178,19 +186,19 @@ mod tests {
     fn match_context() {
         let rules = get_datadog_agent_remappings();
 
-        let context = Context::from_static_parts("adp.object_pool_acquired", &["pool_name:dsd_packet_bufs"]);
+        let context = Context::from_static_parts("data_plane.object_pool_acquired", &["pool_name:dsd_packet_bufs"]);
         let matched = rules.iter().find_map(|r| r.try_match_no_context(&context));
         let remapped = matched.expect("should have matched");
         assert_eq!(remapped.name, "dogstatsd.packet_pool_get");
 
         // Should not match without the required tag.
-        let context = Context::from_static_parts("adp.object_pool_acquired", &["pool_name:other"]);
+        let context = Context::from_static_parts("data_plane.object_pool_acquired", &["pool_name:other"]);
         let matched = rules.iter().find_map(|r| r.try_match_no_context(&context));
         assert!(matched.is_none());
 
         // Test tag remapping.
         let context = Context::from_static_parts(
-            "adp.component_events_received_total",
+            "data_plane.component_events_received_total",
             &["component_id:dsd_in", "message_type:metrics"],
         );
         let matched = rules.iter().find_map(|r| r.try_match_no_context(&context));
@@ -205,7 +213,7 @@ mod tests {
         let rules = get_datadog_agent_remappings();
 
         let context = Context::from_static_parts(
-            "adp.component_events_received_total",
+            "data_plane.component_events_received_total",
             &[
                 "component_id:dsd_in",
                 "message_type:metrics",
@@ -231,14 +239,14 @@ mod tests {
         let metrics = vec![
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.component_events_received_total",
+                    "data_plane.component_events_received_total",
                     &["component_id:dsd_in", "message_type:metrics", "listener_type:udp"],
                 ),
                 10.0,
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.component_events_received_total",
+                    "data_plane.component_events_received_total",
                     &["component_id:dsd_in", "message_type:metrics", "listener_type:unixgram"],
                 ),
                 25.0,
@@ -273,56 +281,65 @@ mod tests {
     fn render_rar_telemetry_remaps_filterlist_metrics() {
         let metrics = vec![
             Event::Metric(Metric::gauge(
-                Context::from_static_parts("adp.metric_filterlist_size", &["component_id:dsd_prefix_filter"]),
+                Context::from_static_parts("data_plane.metric_filterlist_size", &["component_id:dsd_prefix_filter"]),
                 2.0,
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.metric_filterlist_updates_total",
+                    "data_plane.metric_filterlist_updates_total",
                     &["component_id:dsd_prefix_filter"],
                 ),
                 3.0,
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.dogstatsd_listener_filtered_points_total",
+                    "data_plane.dogstatsd_listener_filtered_points_total",
                     &["component_id:dsd_prefix_filter"],
                 ),
                 5.0,
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.dogstatsd_post_aggregate_filtered_metrics_total",
+                    "data_plane.dogstatsd_post_aggregate_filtered_metrics_total",
                     &["component_id:dsd_post_agg_filter"],
                 ),
                 7.0,
             )),
             Event::Metric(Metric::gauge(
-                Context::from_static_parts("adp.tag_filterlist_size", &["component_id:dsd_tag_filterlist"]),
+                Context::from_static_parts("data_plane.tag_filterlist_size", &["component_id:dsd_tag_filterlist"]),
                 9.0,
             )),
             Event::Metric(Metric::counter(
-                Context::from_static_parts("adp.tag_filterlist_updates_total", &["component_id:dsd_tag_filterlist"]),
+                Context::from_static_parts(
+                    "data_plane.tag_filterlist_updates_total",
+                    &["component_id:dsd_tag_filterlist"],
+                ),
                 11.0,
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.tag_filterlist_tags_filtered_total",
+                    "data_plane.tag_filterlist_tags_filtered_total",
                     &["component_id:dsd_tag_filterlist"],
                 ),
                 23.0,
             )),
             Event::Metric(Metric::counter(
-                Context::from_static_parts("adp.cache_hits_total", &["cache_id:tag_filterlist/context_cache"]),
+                Context::from_static_parts(
+                    "data_plane.cache_hits_total",
+                    &["cache_id:tag_filterlist/context_cache"],
+                ),
                 13.0,
             )),
             Event::Metric(Metric::counter(
-                Context::from_static_parts("adp.cache_misses_total", &["cache_id:tag_filterlist/context_cache"]),
+                Context::from_static_parts(
+                    "data_plane.cache_misses_total",
+                    &["cache_id:tag_filterlist/context_cache"],
+                ),
                 17.0,
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.cache_items_evicted_total",
+                    "data_plane.cache_items_evicted_total",
                     &["cache_id:tag_filterlist/context_cache"],
                 ),
                 19.0,
@@ -456,7 +473,7 @@ mod tests {
     fn rar_rules_preserve_dynamic_origin_tags_for_aggregator_contexts() {
         let rules = get_datadog_agent_remappings();
         let context = Context::from_static_parts(
-            "adp.aggregate_active_contexts_by_origin",
+            "data_plane.aggregate_active_contexts_by_origin",
             &[
                 "component_id:dsd_agg",
                 "component_type:transform",
@@ -480,7 +497,7 @@ mod tests {
     #[test]
     fn rar_telemetry_renders_dynamic_origin_labels_safely() {
         let context = Context::from_static_parts(
-            "adp.aggregate_active_contexts_by_origin",
+            "data_plane.aggregate_active_contexts_by_origin",
             &[
                 "component_id:dsd_agg",
                 "component_type:transform",
@@ -516,26 +533,26 @@ mod tests {
 
         assert_eq!(
             remapped_name(
-                "adp.aggregate_passthrough_metrics_total",
+                "data_plane.aggregate_passthrough_metrics_total",
                 "component_id:dsd_no_agg_split"
             ),
             Some("no_aggregation.processed")
         );
         assert_eq!(
             remapped_name(
-                "adp.aggregate_passthrough_flushes_total",
+                "data_plane.aggregate_passthrough_flushes_total",
                 "component_id:dsd_no_agg_split"
             ),
             Some("no_aggregation.flush")
         );
         assert_eq!(
-            remapped_name("adp.aggregate_passthrough_metrics_total", "component_id:dsd_agg"),
+            remapped_name("data_plane.aggregate_passthrough_metrics_total", "component_id:dsd_agg"),
             None
         );
 
         // The aggregation rules that do belong to `dsd_agg` still match it.
         assert_eq!(
-            remapped_name("adp.component_events_received_total", "component_id:dsd_agg"),
+            remapped_name("data_plane.component_events_received_total", "component_id:dsd_agg"),
             Some("aggregator.processed")
         );
     }
@@ -546,25 +563,25 @@ mod tests {
         // for the Core Agent aggregator's processed counts.
         let metrics = vec![
             Event::Metric(Metric::counter(
-                Context::from_static_parts("adp.component_events_received_total", &["component_id:dsd_agg"]),
+                Context::from_static_parts("data_plane.component_events_received_total", &["component_id:dsd_agg"]),
                 10.0,
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.component_events_received_total",
+                    "data_plane.component_events_received_total",
                     &["component_id:dd_events_encode"],
                 ),
                 3.0,
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.component_events_received_total",
+                    "data_plane.component_events_received_total",
                     &["component_id:dd_service_checks_encode"],
                 ),
                 4.0,
             )),
             Event::Metric(Metric::counter(
-                Context::from_static_parts("adp.aggregate_flushes_total", &["component_id:dsd_agg"]),
+                Context::from_static_parts("data_plane.aggregate_flushes_total", &["component_id:dsd_agg"]),
                 7.0,
             )),
         ];
@@ -583,64 +600,73 @@ mod tests {
         let metrics = vec![
             Event::Metric(Metric::gauge(
                 Context::from_static_parts(
-                    "adp.aggregate_last_flush_count",
+                    "data_plane.aggregate_last_flush_count",
                     &["component_id:dsd_agg", "data_type:series"],
                 ),
                 11.0,
             )),
             Event::Metric(Metric::gauge(
                 Context::from_static_parts(
-                    "adp.aggregate_last_flush_count",
+                    "data_plane.aggregate_last_flush_count",
                     &["component_id:dsd_agg", "data_type:sketches"],
                 ),
                 12.0,
             )),
             Event::Metric(Metric::gauge(
                 Context::from_static_parts(
-                    "adp.aggregate_last_flush_duration_nanoseconds",
+                    "data_plane.aggregate_last_flush_duration_nanoseconds",
                     &["component_id:dsd_agg"],
                 ),
                 1000.0,
             )),
             Event::Metric(Metric::counter(
-                Context::from_static_parts("adp.encoder_flushed_events_total", &["component_id:dd_events_encode"]),
+                Context::from_static_parts(
+                    "data_plane.encoder_flushed_events_total",
+                    &["component_id:dd_events_encode"],
+                ),
                 5.0,
             )),
             Event::Metric(Metric::counter(
                 Context::from_static_parts(
-                    "adp.encoder_flushed_events_total",
+                    "data_plane.encoder_flushed_events_total",
                     &["component_id:dd_service_checks_encode"],
                 ),
                 6.0,
             )),
             Event::Metric(Metric::gauge(
-                Context::from_static_parts("adp.encoder_last_flush_events", &["component_id:dd_events_encode"]),
+                Context::from_static_parts(
+                    "data_plane.encoder_last_flush_events",
+                    &["component_id:dd_events_encode"],
+                ),
                 2.0,
             )),
             Event::Metric(Metric::gauge(
                 Context::from_static_parts(
-                    "adp.encoder_last_flush_events",
+                    "data_plane.encoder_last_flush_events",
                     &["component_id:dd_service_checks_encode"],
                 ),
                 3.0,
             )),
             Event::Metric(Metric::gauge(
                 Context::from_static_parts(
-                    "adp.encoder_last_flush_duration_nanoseconds",
+                    "data_plane.encoder_last_flush_duration_nanoseconds",
                     &["component_id:dd_events_encode"],
                 ),
                 2000.0,
             )),
             Event::Metric(Metric::gauge(
                 Context::from_static_parts(
-                    "adp.encoder_last_flush_duration_nanoseconds",
+                    "data_plane.encoder_last_flush_duration_nanoseconds",
                     &["component_id:dd_service_checks_encode"],
                 ),
                 3000.0,
             )),
             // The logs encoder shares the same encoder telemetry, but has no Core Agent aggregator counterpart.
             Event::Metric(Metric::counter(
-                Context::from_static_parts("adp.encoder_flushed_events_total", &["component_id:dd_logs_encode"]),
+                Context::from_static_parts(
+                    "data_plane.encoder_flushed_events_total",
+                    &["component_id:dd_logs_encode"],
+                ),
                 99.0,
             )),
         ];
@@ -668,7 +694,7 @@ mod tests {
             .map(|(reason, count)| {
                 Event::Metric(Metric::counter(
                     Context::from_static_parts(
-                        "adp.component_errors_total",
+                        "data_plane.component_errors_total",
                         &["component_id:dsd_in", "error_type:origin_detection", reason],
                     ),
                     count,
@@ -700,12 +726,12 @@ mod tests {
         let metrics = vec![
             // Forwarding traffic.
             counter(
-                "adp.network_http_requests_errors_total",
+                "data_plane.network_http_requests_errors_total",
                 &["component_id:dd_out", "error_type:cant_send", "error_scope:transaction"],
                 2.0,
             ),
             counter(
-                "adp.network_http_requests_errors_total",
+                "data_plane.network_http_requests_errors_total",
                 &[
                     "component_id:dd_out",
                     "domain:https://api.datadoghq.com",
@@ -716,7 +742,7 @@ mod tests {
                 3.0,
             ),
             counter(
-                "adp.network_http_requests_success_total",
+                "data_plane.network_http_requests_success_total",
                 &[
                     "component_id:dd_out",
                     "domain:https://api.datadoghq.com",
@@ -727,7 +753,7 @@ mod tests {
             ),
             // API key validation traffic.
             counter(
-                "adp.network_http_requests_errors_total",
+                "data_plane.network_http_requests_errors_total",
                 &[
                     "component_id:dd_out",
                     "purpose:api_key_validation",
@@ -737,7 +763,7 @@ mod tests {
                 100.0,
             ),
             counter(
-                "adp.network_http_requests_errors_total",
+                "data_plane.network_http_requests_errors_total",
                 &[
                     "component_id:dd_out",
                     "purpose:api_key_validation",
@@ -747,7 +773,7 @@ mod tests {
                 50.0,
             ),
             counter(
-                "adp.network_http_requests_errors_total",
+                "data_plane.network_http_requests_errors_total",
                 &[
                     "component_id:dd_out",
                     "purpose:api_key_validation",
@@ -759,7 +785,7 @@ mod tests {
                 7.0,
             ),
             counter(
-                "adp.network_http_requests_success_total",
+                "data_plane.network_http_requests_success_total",
                 &[
                     "component_id:dd_out",
                     "purpose:api_key_validation",
@@ -796,10 +822,10 @@ mod tests {
     #[test]
     fn rar_telemetry_remaps_supported_dogstatsd_client_byte_telemetry_as_counters() {
         let metrics = [
-            "adp.dogstatsd_client_telemetry_bytes_sent",
-            "adp.dogstatsd_client_telemetry_bytes_dropped",
-            "adp.dogstatsd_client_telemetry_bytes_dropped_queue",
-            "adp.dogstatsd_client_telemetry_bytes_dropped_writer",
+            "data_plane.dogstatsd_client_telemetry_bytes_sent",
+            "data_plane.dogstatsd_client_telemetry_bytes_dropped",
+            "data_plane.dogstatsd_client_telemetry_bytes_dropped_queue",
+            "data_plane.dogstatsd_client_telemetry_bytes_dropped_writer",
         ]
         .into_iter()
         .map(|internal_name| {
@@ -838,7 +864,7 @@ mod tests {
     fn rar_telemetry_omits_unsupported_dogstatsd_client_metrics() {
         let metrics = vec![Event::Metric(Metric::gauge(
             Context::from_static_parts(
-                "adp.dogstatsd_client_telemetry_metrics",
+                "data_plane.dogstatsd_client_telemetry_metrics",
                 &["component_id:dsd_client_telemetry_out", "component_type:destination"],
             ),
             7.0,
