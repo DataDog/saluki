@@ -7,7 +7,7 @@ use std::{
 use agent_data_plane_config::{
     defaults::DEFAULT_ENCODER_FLUSH_TIMEOUT,
     domains::{
-        logs, multi_region_failover,
+        checks, logs, multi_region_failover,
         traces::{ApmFeature, Domain as TracesDomain},
     },
     shared::{Secrets, SharedConfiguration},
@@ -271,7 +271,7 @@ async fn create_topology(
     if dp.checks_enabled() {
         add_checks_pipeline_to_blueprint(
             &mut blueprint,
-            &config.domains.checks.ipc_endpoint,
+            &config.domains.checks,
             logs_pipeline_input(&config.domains.logs),
             env_provider,
         )
@@ -325,9 +325,10 @@ async fn add_liveness_source_to_blueprint(
 }
 
 async fn add_checks_pipeline_to_blueprint(
-    blueprint: &mut TopologyBlueprint, checks_ipc_endpoint: &str, logs_input: &str,
+    blueprint: &mut TopologyBlueprint, checks: &checks::Domain, logs_input: &str,
     env_provider: &RemoteAgentEnvironmentProvider,
 ) -> Result<(), GenericError> {
+    let checks_ipc_endpoint = checks.ipc_endpoint.as_str();
     let grpc_endpoint = ListenAddress::try_from(checks_ipc_endpoint)
         .map_err(|error| generic_error!("Invalid checks IPC endpoint `{checks_ipc_endpoint}`: {error}"))?;
     let default_hostname = env_provider
@@ -335,7 +336,7 @@ async fn add_checks_pipeline_to_blueprint(
         .get_hostname()
         .await
         .error_context("Failed to get default hostname for Checks IPC source.")?;
-    let checks_config = ChecksIPCConfiguration::new(grpc_endpoint, default_hostname);
+    let checks_config = ChecksIPCConfiguration::new(grpc_endpoint, default_hostname, checks.max_message_size);
 
     blueprint
         .add_source("checks_ipc_in", checks_config)?

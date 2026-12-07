@@ -81,11 +81,10 @@ procedure:
         # again, and the case would need a root for the Single Step Instrumentation check.
         otlp_direct_analysis_mode: true
         traces:
-          # The fixture holds 23 spans, one in each trace. The Agent keeps them all. ADP keeps one fewer, because the
-          # two traces of `feat.rare.status` have one signature in its rare sampler.
-          min_traces: 22
+          # The fixture holds 23 spans, one in each trace. Both sides keep them all.
+          min_traces: 23
           max_traces: 23
-          min_spans: 22
+          min_spans: 23
           max_spans: 23
           spans:
             # SQL, with `keep_sql_alias`, `replace_sql_digits` and `dollar_quoted_func`: the alias stays, the digit of a
@@ -204,12 +203,6 @@ procedure:
               when: {name: [feat.rare.status]}
               reason: For an OTLP span with an HTTP status code, the Agent writes the code as a number and as the string tag `http.status_code`. ADP holds the number only, so the tag is missing.
             # The rare sampler.
-            - gap: gap/otlp-rare-signature-status-code
-              issue: 3578
-              paths: [spans]
-              kinds: [missing]
-              when: {name: [feat.rare.status]}
-              reason: The Agent keeps both traces, because the status code is part of the signature of a span. ADP sends the code as a number, which its signature leaves out, and so it keeps the first trace only.
             - gap: gap/otlp-rare-sampler-enabled-payload-flag
               issue: 3570
               paths: [span.agent_metadata.rare_sampler_enabled]

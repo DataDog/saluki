@@ -233,7 +233,7 @@ pub struct SalukiOnly {
 pub struct DataPlane {
     /// Whether ADP runs in standalone mode (`data_plane.standalone_mode`).
     pub standalone_mode: Option<bool>,
-    /// Checks pipeline gate (`data_plane.checks.*`).
+    /// Checks pipeline settings (`data_plane.checks.*`).
     pub checks: DataPlaneChecks,
     /// Unstable features (`data_plane.experimental.*`).
     pub experimental: DataPlaneExperimental,
@@ -278,6 +278,8 @@ pub struct DataPlaneExperimentalApm {
 pub struct DataPlaneChecks {
     /// Whether the checks pipeline is enabled (`data_plane.checks.enabled`).
     pub enabled: Option<bool>,
+    /// Maximum size, in bytes, of a checks IPC request (`data_plane.checks.max_message_size`).
+    pub max_message_size: Option<NonZeroUsize>,
 }
 
 /// `apm_config.*` Saluki-only knobs. (The Datadog Agent publishes many other `apm_config.*` keys;
@@ -667,6 +669,9 @@ impl SalukiOnly {
         if let Some(v) = &self.checks_ipc_endpoint {
             config.domains.checks.ipc_endpoint = v.clone();
         }
+        if let Some(v) = self.data_plane.checks.max_message_size {
+            config.domains.checks.max_message_size = v;
+        }
     }
 }
 
@@ -733,7 +738,7 @@ mod tests {
             // nested: data_plane
             "data_plane": {
                 "standalone_mode": true,
-                "checks": { "enabled": true },
+                "checks": { "enabled": true, "max_message_size": 65536 },
                 "experimental": {
                     "apm": {
                         "enabled": true,
@@ -856,6 +861,7 @@ mod tests {
 
         // domains.checks
         assert_eq!(config.domains.checks.ipc_endpoint, "localhost:5006");
+        assert_eq!(config.domains.checks.max_message_size.get(), 65_536);
     }
 
     /// `memory_limit` is a byte size the source may express as a bare integer (bytes) or a suffixed
