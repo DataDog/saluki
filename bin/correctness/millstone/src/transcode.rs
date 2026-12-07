@@ -5,6 +5,9 @@
 //! `[]Span` (`/v0.1/spans` and `/spans`). Each of those carries the same spans as v0.4, so we convert the generated
 //! v0.4 payloads into them instead of generating them separately: every format then gets the same deterministic
 //! corpus.
+//!
+//! TODO: Remove this module once millstone uses lading's own generators for these formats
+//! (<https://github.com/DataDog/lading/pull/1953>).
 
 use std::collections::BTreeMap;
 
