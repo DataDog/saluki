@@ -228,12 +228,12 @@ struct TraceEntry {
 }
 
 impl TraceEntry {
-    /// Returns the hex form of the trace ID of a span, which has the given high half.
+    /// Returns the hex form of the trace ID of a span of this trace, given as the span's raw trace ID bytes.
     ///
     /// Spans of the same ID share one string. A span of the trace with another high half gets the hex form of its own
     /// ID, so that each span names its own trace ID.
-    fn trace_id_hex(&mut self, trace_id: &[u8], trace_id_high: u64) -> Option<MetaString> {
-        let cached = &mut self.trace_id_hex[usize::from(trace_id_high != 0)];
+    fn trace_id_hex(&mut self, trace_id: &[u8]) -> Option<MetaString> {
+        let cached = &mut self.trace_id_hex[usize::from(convert_trace_id_high(trace_id) != 0)];
         if let Some(hex) = cached {
             return Some(hex.clone());
         }
@@ -286,8 +286,16 @@ impl TraceGroups {
         }
     }
 
-    /// Returns the trace that a span with the given halves of its trace ID belongs to, creating it if needed.
-    fn trace_for(&mut self, trace_id_high: u64, trace_id_low: u64) -> &mut TraceEntry {
+    /// Returns the trace that a span with the given raw trace ID bytes belongs to, creating it if needed.
+    ///
+    /// This is the only place that looks at the halves of a span's trace ID. It also validates the ID: a trace ID is
+    /// either empty or exactly 16 bytes, and its low half must be non-zero. A span with an invalid ID marks its whole
+    /// trace as rejected.
+    fn trace_for(&mut self, trace_id: &[u8]) -> &mut TraceEntry {
+        let trace_id_low = convert_trace_id(trace_id);
+        let trace_id_high = convert_trace_id_high(trace_id);
+        let is_valid = (trace_id.is_empty() || trace_id.len() == 16) && trace_id_low != 0;
+
         let index = if trace_id_high == 0 {
             // A zero high half is absent, so the span joins the first trace of its low half.
             match self.first_trace_by_low_half.get(&trace_id_low) {
@@ -310,7 +318,9 @@ impl TraceGroups {
             index
         };
 
-        &mut self.traces[index]
+        let entry = &mut self.traces[index];
+        entry.rejected |= !is_valid;
+        entry
     }
 
     /// Adds a trace and returns its index.
@@ -490,9 +500,7 @@ impl OtlpTracesTranslator {
             let scope_ref = scope.as_ref();
             spans_received.increment(scope_spans.spans.len() as u64);
             for span in scope_spans.spans {
-                let trace_id = convert_trace_id(&span.trace_id);
-                let trace_id_high = convert_trace_id_high(&span.trace_id);
-                let entry = trace_groups.trace_for(trace_id_high, trace_id);
+                let entry = trace_groups.trace_for(&span.trace_id);
 
                 // Once a trace is headed for the drop bin, skip the remaining spans entirely rather
                 // than paying for their conversion only to discard the results at emit time.
@@ -501,13 +509,7 @@ impl OtlpTracesTranslator {
                     continue;
                 }
 
-                // Trace ID validity: a trace ID is either empty or exactly 16 bytes, and its
-                // low half must be nonzero. An invalid ID rejects the whole group.
-                if (!span.trace_id.is_empty() && span.trace_id.len() != 16) || trace_id == 0 {
-                    entry.rejected = true;
-                }
-
-                let trace_id_hex = entry.trace_id_hex(&span.trace_id, trace_id_high);
+                let trace_id_hex = entry.trace_id_hex(&span.trace_id);
 
                 let dd_span = if receive_v1 {
                     otel_span_to_dd_span_v1(
@@ -534,11 +536,12 @@ impl OtlpTracesTranslator {
 
                 // Malformed self-parented spans (parent == span == trace ID) get their parent
                 // cleared so root selection treats them as roots.
-                let mut dd_span = if dd_span.parent_id() == trace_id && dd_span.parent_id() == dd_span.span_id() {
-                    dd_span.with_parent_id(0)
-                } else {
-                    dd_span
-                };
+                let mut dd_span =
+                    if dd_span.parent_id() == entry.trace_id_low && dd_span.parent_id() == dd_span.span_id() {
+                        dd_span.with_parent_id(0)
+                    } else {
+                        dd_span
+                    };
 
                 // A zero span ID rejects the whole group; a wrong-length OTLP span ID also
                 // decodes to zero.
@@ -2094,10 +2097,10 @@ mod tests {
         let mut groups = TraceGroups::with_capacity(0);
 
         for high in 1..=count {
-            assert_eq!(groups.trace_for(high, LOW_HALF).trace_id_high, high);
+            assert_eq!(groups.trace_for(&trace_id16(high, LOW_HALF)).trace_id_high, high);
         }
         for high in (1..=count).rev() {
-            assert_eq!(groups.trace_for(high, LOW_HALF).trace_id_high, high);
+            assert_eq!(groups.trace_for(&trace_id16(high, LOW_HALF)).trace_id_high, high);
         }
 
         assert_eq!(groups.traces.len(), count as usize);
@@ -2108,24 +2111,39 @@ mod tests {
         let mut groups = TraceGroups::with_capacity(0);
 
         // A zero high half creates a trace, and a later non-zero one joins it and gives it its high half.
-        assert_eq!(groups.trace_for(0, LOW_HALF).trace_id_high, 0);
-        assert_eq!(groups.trace_for(5, LOW_HALF).trace_id_high, 5);
+        assert_eq!(groups.trace_for(&trace_id16(0, LOW_HALF)).trace_id_high, 0);
+        assert_eq!(groups.trace_for(&trace_id16(5, LOW_HALF)).trace_id_high, 5);
         assert_eq!(groups.traces.len(), 1);
 
         // A different non-zero high half is another trace, and each is found again by its own high half.
-        assert_eq!(groups.trace_for(6, LOW_HALF).trace_id_high, 6);
+        assert_eq!(groups.trace_for(&trace_id16(6, LOW_HALF)).trace_id_high, 6);
         assert_eq!(groups.traces.len(), 2);
-        assert_eq!(groups.trace_for(5, LOW_HALF).trace_id_high, 5);
-        assert_eq!(groups.trace_for(6, LOW_HALF).trace_id_high, 6);
+        assert_eq!(groups.trace_for(&trace_id16(5, LOW_HALF)).trace_id_high, 5);
+        assert_eq!(groups.trace_for(&trace_id16(6, LOW_HALF)).trace_id_high, 6);
         assert_eq!(groups.traces.len(), 2);
 
         // A zero high half joins the first trace of its low half by order of appearance.
-        assert_eq!(groups.trace_for(0, LOW_HALF).trace_id_high, 5);
+        assert_eq!(groups.trace_for(&trace_id16(0, LOW_HALF)).trace_id_high, 5);
         assert_eq!(groups.traces.len(), 2);
 
         // Another low half is independent.
-        assert_eq!(groups.trace_for(0, LOW_HALF + 1).trace_id_high, 0);
+        assert_eq!(groups.trace_for(&trace_id16(0, LOW_HALF + 1)).trace_id_high, 0);
         assert_eq!(groups.traces.len(), 3);
+    }
+
+    #[test]
+    fn trace_groups_reject_an_invalid_trace_id_for_its_whole_trace() {
+        // A valid ID, then the invalid ones: no ID (its low half is zero), a wrong length, and a zero low half.
+        assert!(!TraceGroups::default().trace_for(&trace_id16(5, LOW_HALF)).rejected);
+        assert!(TraceGroups::default().trace_for(&[]).rejected);
+        assert!(TraceGroups::default().trace_for(&[0xAA; 8]).rejected);
+        assert!(TraceGroups::default().trace_for(&trace_id16(5, 0)).rejected);
+
+        // The rejection stays with the trace: a valid span of the same trace does not undo it.
+        let mut groups = TraceGroups::default();
+        assert!(!groups.trace_for(&trace_id16(5, LOW_HALF)).rejected);
+        assert!(groups.trace_for(&[0xAA; 8]).rejected);
+        assert!(groups.trace_for(&trace_id16(5, LOW_HALF)).rejected);
     }
 
     // The hex form of a trace ID is shared by the spans that have the same ID, also in a trace whose spans do not all
@@ -2136,10 +2154,10 @@ mod tests {
         let without_high = trace_id16(0, LOW_HALF);
         let with_high = trace_id16(5, LOW_HALF);
 
-        let first_without_high = entry.trace_id_hex(&without_high, 0).unwrap();
-        let first_with_high = entry.trace_id_hex(&with_high, 5).unwrap();
-        let second_with_high = entry.trace_id_hex(&with_high, 5).unwrap();
-        let second_without_high = entry.trace_id_hex(&without_high, 0).unwrap();
+        let first_without_high = entry.trace_id_hex(&without_high).unwrap();
+        let first_with_high = entry.trace_id_hex(&with_high).unwrap();
+        let second_with_high = entry.trace_id_hex(&with_high).unwrap();
+        let second_without_high = entry.trace_id_hex(&without_high).unwrap();
 
         assert_ne!(first_without_high, first_with_high, "each span names its own trace ID");
         assert_eq!(first_with_high.as_ptr(), second_with_high.as_ptr());
