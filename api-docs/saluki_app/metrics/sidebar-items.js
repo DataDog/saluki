@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["collect_runtime_metrics","emit_startup_metrics"],"struct":["MetricsAPIHandler","MetricsOverrideWorker","RuntimeMetricsWorker"]};
+window.SIDEBAR_ITEMS = {"fn":["collect_runtime_metrics"],"struct":["MetricsAPIHandler","MetricsOverrideWorker","RuntimeMetricsWorker"]};
