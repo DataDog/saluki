@@ -1,5 +1,5 @@
 // This devcontainer directs workspaces to use a pre-built image.  To make
 // configuration changes, edit prebuild-devcontainer.json in this folder instead
 {
-    "image": "registry.ddbuild.io/workspaces/prebuilt/datadog/saluki@sha256:40aa7c1c5d931697013a0f4cd4b170bfa487561567a8e41c4a5ac70562ccc565"
+    "image": "registry.ddbuild.io/workspaces/prebuilt/datadog/saluki@sha256:1dacd8ba889120c4cc5f2c89a1b5eb31f310e069d4cca7c6cd661aad532d90ea"
 }
