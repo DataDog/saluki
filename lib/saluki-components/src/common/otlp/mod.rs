@@ -802,10 +802,7 @@ async fn http_metrics_handler<H: OtlpHandler>(
 
     match handler.handle_metrics(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => {
-            error!(error = %e, "Failed to handle OTLP metrics.");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
-        }
+        Err(e) => http_failure(Signal::Metrics, &e),
     }
 }
 
@@ -819,10 +816,7 @@ async fn http_logs_handler<H: OtlpHandler>(
 
     match handler.handle_logs(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => {
-            error!(error = %e, "Failed to handle OTLP logs.");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
-        }
+        Err(e) => http_failure(Signal::Logs, &e),
     }
 }
 
@@ -836,19 +830,20 @@ async fn http_traces_handler<H: OtlpHandler>(
 
     match handler.handle_traces(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => http_traces_failure(&e),
+        Err(e) => http_failure(Signal::Traces, &e),
     }
 }
 
-/// Returns the HTTP answer for a traces request that failed.
+/// Returns the HTTP answer for a request that failed.
 ///
-/// A request that is at fault gets `400`. Every other failure gets `500`.
-fn http_traces_failure(error: &GenericError) -> (StatusCode, &'static str) {
+/// A request that is at fault gets `400`, as the OpenTelemetry Collector's OTLP receiver answers it. Every other
+/// failure gets `500`.
+fn http_failure(signal: Signal, error: &GenericError) -> (StatusCode, &'static str) {
     if error.downcast_ref::<BadRequestError>().is_some() {
-        warn!(error = %error, "Rejected invalid OTLP traces request.");
+        warn!(error = %error, ?signal, "Rejected invalid OTLP request.");
         (StatusCode::BAD_REQUEST, "Invalid request")
     } else {
-        error!(error = %error, "Failed to handle OTLP traces.");
+        error!(error = %error, ?signal, "Failed to handle OTLP request.");
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
     }
 }
@@ -1108,23 +1103,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_metrics_and_logs_requests_fail_a_bad_request_with_500() {
-        let servers = TestServers::start(
-            "metrics-logs-failure",
-            TestServers::configuration(),
-            FailingHandler { bad_request: true },
-        )
-        .await;
+    async fn http_metrics_and_logs_request_status_follows_the_error() {
+        for (bad_request, expected) in [
+            (true, StatusCode::BAD_REQUEST),
+            (false, StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            let servers = TestServers::start(
+                &format!("metrics-logs-failure-{bad_request}"),
+                TestServers::configuration(),
+                FailingHandler { bad_request },
+            )
+            .await;
 
-        for signal in [Signal::Metrics, Signal::Logs] {
-            assert_eq!(
-                http_export_status(servers.http_port, signal, Vec::new()).await,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "{signal:?}"
-            );
+            for signal in [Signal::Metrics, Signal::Logs] {
+                assert_eq!(
+                    http_export_status(servers.http_port, signal, Vec::new()).await,
+                    expected,
+                    "{signal:?}, bad request: {bad_request}"
+                );
+            }
+
+            servers.shutdown().await;
         }
-
-        servers.shutdown().await;
     }
 
     fn assert_bytes_received(recorder: &TestRecorder, expected_size: u64) {

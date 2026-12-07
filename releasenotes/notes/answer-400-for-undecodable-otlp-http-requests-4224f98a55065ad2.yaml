@@ -1,0 +1,5 @@
+fixes:
+  - |
+    Answer an OTLP HTTP metrics or logs request whose body cannot be decoded with status ``400`` instead of ``500``,
+    as the OpenTelemetry Collector does. Status ``500`` now means that Agent Data Plane failed to process a valid
+    request.

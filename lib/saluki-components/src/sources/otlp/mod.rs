@@ -433,9 +433,9 @@ impl SourceHandler {
 #[async_trait]
 impl OtlpHandler for SourceHandler {
     async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError> {
-        let request = ExportMetricsServiceRequest::decode(body).map_err(|e| {
+        let request = ExportMetricsServiceRequest::decode(body).map_err(|source| {
             self.metrics.metrics_errors_decode().increment(1);
-            generic_error!("Failed to decode metrics export request: {}", e)
+            BadRequestError::Decode { source }
         })?;
         self.debug_output.log_metrics(&request);
 
@@ -450,7 +450,7 @@ impl OtlpHandler for SourceHandler {
     }
 
     async fn handle_logs(&self, body: Bytes) -> Result<(), GenericError> {
-        let request = ExportLogsServiceRequest::decode(body).error_context("Failed to decode logs export request.")?;
+        let request = ExportLogsServiceRequest::decode(body).map_err(|source| BadRequestError::Decode { source })?;
         self.debug_output.log_logs(&request);
 
         for resource_logs in request.resource_logs {
@@ -1052,8 +1052,14 @@ mod tests {
         let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
 
         // Invalid protobuf bytes cause decode to fail.
-        let result = handler.handle_metrics(bytes::Bytes::from_static(b"not protobuf")).await;
-        assert!(result.is_err());
+        let error = handler
+            .handle_metrics(bytes::Bytes::from_static(b"not protobuf"))
+            .await
+            .expect_err("the body should be rejected");
+        assert!(matches!(
+            error.downcast_ref::<BadRequestError>(),
+            Some(BadRequestError::Decode { .. })
+        ));
 
         let tags: &[(&str, &str)] = &[
             ("component_id", "otlp_test"),
@@ -1218,6 +1224,24 @@ mod tests {
             assert!(rx.try_recv().is_err(), "{name}: nothing should reach the converter");
             assert_eq!(bad_request_counter(&recorder), Some(1), "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn source_handler_rejects_a_logs_body_that_is_not_protobuf() {
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
+        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+
+        let error = handler
+            .handle_logs(bytes::Bytes::from_static(b"not protobuf"))
+            .await
+            .expect_err("the body should be rejected");
+
+        assert!(matches!(
+            error.downcast_ref::<BadRequestError>(),
+            Some(BadRequestError::Decode { .. })
+        ));
+        assert!(rx.try_recv().is_err(), "nothing should reach the converter");
     }
 
     #[tokio::test]
