@@ -231,7 +231,7 @@ In tests and harness code, flag only an ignored error that lets a test pass when
 
 ### Internal telemetry
 
-- `agent-data-plane` adds the `adp.` prefix to internal metric names at bootstrap, through
+- `agent-data-plane` adds the `data_plane.` prefix to internal metric names at bootstrap, through
   `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Remap rules
   match the prefixed name, which is correct.
 - A metric measures what its name says, in that unit, and its type fits. A counter of events doesn't count payloads.
