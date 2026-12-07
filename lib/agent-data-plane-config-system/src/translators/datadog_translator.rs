@@ -1457,7 +1457,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_forwarder_stop_wait_for_inflight(&mut self, value: bool) {
-        self.config.shared.endpoints.forwarder.stop_wait_for_inflight = value;
+        // Unless the key is set, ADP waits, as datadog-agent #59666 proposes for the Agent. Otherwise the shutdown
+        // cancels a final flush that is already in flight.
+        let explicit = self.sources.provenance("forwarder_stop_wait_for_inflight") == Provenance::Explicit;
+        self.config.shared.endpoints.forwarder.stop_wait_for_inflight = !explicit || value;
     }
 
     fn consume_forwarder_storage_max_disk_ratio(&mut self, value: f64) {
@@ -3877,6 +3880,21 @@ mod tests {
             DEFAULT_ZSTD_COMPRESSOR_LEVEL,
             config.shared.endpoints.compression.effective_zstd_level()
         );
+    }
+
+    #[test]
+    fn forwarder_waits_for_inflight_requests_unless_set() {
+        let (config, errors) = translate_stream(&[(
+            "forwarder_stop_wait_for_inflight",
+            json!(false),
+            StreamProvenance::Default,
+        )]);
+        assert!(errors.is_none());
+        assert!(config.shared.endpoints.forwarder.stop_wait_for_inflight);
+
+        let (config, errors) = translate_explicit(json!({ "forwarder_stop_wait_for_inflight": false }));
+        assert!(errors.is_none());
+        assert!(!config.shared.endpoints.forwarder.stop_wait_for_inflight);
     }
 
     #[test]
