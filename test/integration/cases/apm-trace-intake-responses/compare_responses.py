@@ -227,20 +227,45 @@ def error_cases(comparison):
         comparison.same(f"400 {name}", path, {**TRACER, **headers}, body, 400, compare_body=False)
 
 
+# How long to wait for a server to take or release its only decoder.
+DECODER_WAIT_SECONDS = 10
+
+
+def wait_for_decoder(address, held):
+    """Waits until the only decoder of the server at `address` is held, or free if `held` is false.
+
+    A probe asks for the real status, so the server answers it 429 when no decoder is free, and 200 when one is. The
+    probe takes the decoder only while the server reads its one-byte body.
+    """
+    expected = 429 if held else 200
+    deadline = time.monotonic() + DECODER_WAIT_SECONDS
+    while True:
+        probe = send(address, "/v0.4/traces", {**TRACER, **MSGPACK, "Datadog-Send-Real-Http-Status": "true"}, b"\x90")
+        if probe.status == expected:
+            return
+        if time.monotonic() > deadline:
+            state = "held" if held else "free"
+            raise RuntimeError(f"{address} never had its decoder {state}: the last probe got {probe!r}")
+        time.sleep(0.05)
+
+
 class DecoderHolder:
     """Holds the only decoder of a server with a request whose body never finishes arriving."""
 
     def __init__(self, address):
+        self.address = address
         self.socket = socket.create_connection(address)
         self.socket.sendall(
             b"POST /v0.4/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/msgpack\r\n"
             b"Content-Length: 100\r\n\r\n\x90"
         )
-        # Leave the server time to hand the request to its handler, which takes the decoder before reading the body.
-        time.sleep(1)
+        # The server hands the request to its handler, which takes the decoder before it reads the body.
+        wait_for_decoder(address, held=True)
 
     def close(self):
         self.socket.close()
+        # The held request then fails, and the server releases the decoder.
+        wait_for_decoder(self.address, held=False)
 
 
 def overload_cases(comparison, feature_429):
@@ -257,8 +282,6 @@ def overload_cases(comparison, feature_429):
                     answers.append(send(address, path, {**TRACER, **headers, **extra}, body))
                 finally:
                     holder.close()
-                # Let the held request fail and release the decoder.
-                time.sleep(0.5)
             comparison.check(f"refused {path} {headers['Content-Type']}{name}", *answers, status)
 
 
