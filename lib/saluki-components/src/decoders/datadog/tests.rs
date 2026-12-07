@@ -588,9 +588,9 @@ fn oversize_array_header_rejected() {
 
 #[test]
 fn collections_are_limited_as_the_reference_limits_them() {
-    // Found by the parity fuzzer: the trace-agent checks a count against its limit before the bytes that remain, at
-    // 500,000 for every collection but the string table, which allows 25,000,000 strings. Over the limit is a
-    // decoding error, under it but past the bytes that remain is short input.
+    // The trace-agent checks a count against its limit before the bytes that remain, at 500,000 for every collection
+    // but the string table, which allows 25,000,000 strings. Over the limit is a decoding error, under it but past the
+    // bytes that remain is short input.
     let over = read::MAX_COLLECTION_SIZE + 1;
     let mut map = Vec::new();
     encode::write_map_len(&mut map, over).unwrap();
@@ -696,8 +696,8 @@ fn map_counts_are_checked_against_the_remaining_bytes_only() {
 
 #[test]
 fn a_payload_cut_short_after_a_field_is_short_input() {
-    // Found by the parity fuzzer: four fields declared, the container ID given, then nothing. The trace-agent reads
-    // the fields until the bytes run out, and reports short input.
+    // Four fields declared, the container ID given, then nothing. The trace-agent reads the fields until the bytes run
+    // out, and reports short input.
     let err = decode_v1_payload(&[0x84, 0x03, 0xa2, b'g', b'o'], RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     assert!(matches!(err, DecodeError::ShortBytes { .. }), "{err:?}");
 }
@@ -770,7 +770,7 @@ fn overlong_trace_id_in_span_link_uses_final_16_bytes() {
 
 #[test]
 fn bytes_after_the_payload_are_ignored() {
-    // Found by the parity fuzzer: the trace-agent decodes the tracer payload and ignores what follows it.
+    // The trace-agent decodes the tracer payload and ignores what follows it.
     for trailing in [&[0xc1][..], &[0x2a], &[0x91, 0x01]] {
         let mut buf = Vec::new();
         encode::write_map_len(&mut buf, 1).unwrap();
@@ -1053,7 +1053,7 @@ fn every_reference_to_a_string_shares_it() {
 
 #[test]
 fn a_chunk_without_a_priority_has_priority_zero() {
-    // Found by the parity fuzzer: the trace-agent's chunk keeps its zero value when the payload omits the field.
+    // The trace-agent's chunk keeps its zero value when the payload omits the field.
     let mut buf = Vec::new();
     encode::write_map_len(&mut buf, 1).unwrap(); // tracer payload
     encode::write_uint(&mut buf, 11).unwrap(); // chunks
@@ -1070,8 +1070,8 @@ fn a_chunk_without_a_priority_has_priority_zero() {
 
 #[test]
 fn invalid_utf8_strings_are_repaired_rather_than_rejected() {
-    // Found by the parity fuzzer: the trace-agent reads strings without validating them, so it accepts the payload
-    // and keeps the bytes. Each invalid byte becomes U+FFFD, as for the v0.7 format's strings.
+    // The trace-agent reads strings without validating them, so it accepts the payload and keeps the bytes. Each
+    // invalid byte becomes U+FFFD, as for the v0.7 format's strings.
     for (field, value) in [(1u64, &b"\xe3heckout"[..]), (2, &b"op\xff\xfe"[..])] {
         let mut buf = Vec::new();
         encode::write_map_len(&mut buf, 1).unwrap(); // tracer payload
@@ -1100,9 +1100,8 @@ fn invalid_utf8_strings_are_repaired_rather_than_rejected() {
 
 #[test]
 fn a_payload_that_ends_where_a_string_is_expected_is_a_decoding_error() {
-    // Found by the parity fuzzer: the trace-agent reports its own error, not short input, when no byte is left where
-    // a string is expected, so the payload is dropped as `decoding_error`. A string cut short is still short
-    // input.
+    // The trace-agent reports its own error, not short input, when no byte is left where a string is expected, so the
+    // payload is dropped as `decoding_error`. A string cut short is still short input.
     let err = decode_v1_payload(&[0x81, 0x07], RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     assert!(matches!(err, DecodeError::Msgpack { context: "env", .. }), "{err:?}");
 
@@ -1112,8 +1111,8 @@ fn a_payload_that_ends_where_a_string_is_expected_is_a_decoding_error() {
 
 #[test]
 fn attribute_doubles_are_read_as_the_reference_reads_them() {
-    // Found by the parity fuzzer: `msgp.ReadFloat64Bytes` checks the length before the marker, so a double cut short
-    // is short input whatever its marker, and it also takes a `float32`.
+    // `msgp.ReadFloat64Bytes` checks the length before the marker, so a double cut short is short input whatever its
+    // marker, and it also takes a `float32`.
     let attribute = |value: &[u8]| {
         let mut buf = Vec::new();
         encode::write_array_len(&mut buf, 3).unwrap();
@@ -1134,8 +1133,8 @@ fn attribute_doubles_are_read_as_the_reference_reads_them() {
 
 #[test]
 fn repeated_literals_take_no_new_index() {
-    // Found by the parity fuzzer: the trace-agent's string table adds a literal it already holds, the empty string
-    // included, at its existing index, so a repeated literal doesn't shift the indexes after it.
+    // The trace-agent's string table adds a literal it already holds, the empty string included, at its existing index,
+    // so a repeated literal doesn't shift the indexes after it.
     let mut buf = Vec::new();
     encode::write_map_len(&mut buf, 1).unwrap(); // tracer payload
     encode::write_uint(&mut buf, 11).unwrap(); // chunks

@@ -95,7 +95,7 @@ use super::v04::{
 use super::{charge_per_trace, DecodedV1};
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;
 
 /// The number of fields of a span.
 const SPAN_PROPERTY_COUNT: u32 = 12;
