@@ -30,5 +30,5 @@ if ($InstalledNextestVersion -ne $env:CARGO_NEXTEST_VERSION) {
 Invoke-Native cargo nextest --version
 
 Write-Host "[*] Running Windows unit tests for the full default workspace scope."
-$NextestArgs = @("nextest", "run", "--lib", "--bins", "--no-fail-fast", "-E", "not test(/property_test_*/)")
+$NextestArgs = @("nextest", "run", "--lib", "--bins", "--tests", "--no-fail-fast", "-E", "not test(/property_test_*/)")
 Invoke-Native -FilePath cargo -Arguments $NextestArgs

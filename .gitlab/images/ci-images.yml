@@ -1,8 +1,8 @@
-# The CI image pipeline: generate, verify, and promote for each image that we build, and the freshness check of the
+# The CI image pipeline: generate, verify, and promote for each image that we build, and the freshness checks of the
 # promoted images. See docs/development/ci-images.md.
 #
 # The image jobs run only in image pipelines, and `.gitlab-ci.yml` includes no other job file in those pipelines. The
-# freshness check runs in other pipelines.
+# freshness checks run in other pipelines.
 
 .ci-image-rules:
   rules:
@@ -56,6 +56,28 @@
     reports:
       dotenv: candidate.env
 
+# Pins `PUBLIC_BASE_IMAGE`, the mirror, by digest, and passes it to the build as `BASE_IMAGE`.
+.pin-public-base-image: &pin-public-base-image
+  - BASE_DIGEST=$(crane digest ${PUBLIC_BASE_IMAGE})
+  - BASE_REPO=${PUBLIC_BASE_IMAGE%%@*}
+  - BASE_IMAGE=${BASE_REPO%:*}@${BASE_DIGEST}
+  - BUILD_ARGS="${BUILD_ARGS} --build-arg BASE_IMAGE=${BASE_IMAGE}"
+
+# The generate job of a child of base-ci. It needs every verify job of base-ci, so it runs only when the base-ci candidate
+# of this pipeline passed its checks. When base-ci fails, its children don't build, and their `:latest` stays as it is.
+#
+# The child builds on the digest that the verify jobs checked, not on the candidate tag, which a retried generate job
+# can move. The verify jobs must agree on the digest.
+.generate-base-ci-child-definition:
+  extends: .generate-ci-image-definition
+  needs:
+    - job: verify-base-ci-image
+      artifacts: true
+  before_script:
+    - test -n "${VERIFIED_BASE_CI_AMD64}"
+    - test "${VERIFIED_BASE_CI_AMD64}" = "${VERIFIED_BASE_CI_ARM64}"
+    - BUILD_ARGS="${BUILD_ARGS} --build-arg BASE_IMAGE=${SALUKI_IMAGE_REPO_BASE}/base-ci@${VERIFIED_BASE_CI_AMD64}"
+
 # Runs the image's `verify.sh` inside the candidate. Each image job sets `parallel:matrix` with one entry for each
 # runner that the image's consumers use. Only runner failures retry, so a failed check fails at once.
 #
@@ -100,6 +122,12 @@
     IMAGE_DIR: build
     IMAGE_KEY: BUILD_CI
 
+.base-ci-image-variables:
+  variables:
+    IMAGE_NAME: base-ci
+    IMAGE_DIR: base
+    IMAGE_KEY: BASE_CI
+
 .general-ci-image-variables:
   variables:
     IMAGE_NAME: general-ci
@@ -112,25 +140,47 @@
     IMAGE_DIR: smp
     IMAGE_KEY: SMP_CI
 
-.buildcache-ci-image-variables:
+.adp-app-base-image-variables:
   variables:
-    IMAGE_NAME: buildcache-ci
-    IMAGE_DIR: buildcache
-    IMAGE_KEY: BUILDCACHE_CI
+    IMAGE_NAME: adp-app-base
+    IMAGE_DIR: adp-app-base
+    IMAGE_KEY: ADP_APP_BASE
 
+# build-ci builds on the mirror, pinned by digest, and copies its toolchains from the Agent build image.
 generate-build-ci-image:
   extends: [.generate-ci-image-definition, .build-ci-image-variables]
+  before_script:
+    - *pin-public-base-image
+
+generate-base-ci-image:
+  extends: [.generate-ci-image-definition, .base-ci-image-variables]
 
 generate-general-ci-image:
-  extends: [.generate-ci-image-definition, .general-ci-image-variables]
+  extends: [.generate-base-ci-child-definition, .general-ci-image-variables]
 
+# Every job that uses smp-ci runs on amd64.
 generate-smp-ci-image:
-  extends: [.generate-ci-image-definition, .smp-ci-image-variables]
+  extends: [.generate-base-ci-child-definition, .smp-ci-image-variables]
+  variables:
+    PLATFORMS: "linux/amd64"
 
-generate-buildcache-ci-image:
-  extends: [.generate-ci-image-definition, .buildcache-ci-image-variables]
+# The base of the public ADP image. Without forced compression, BuildKit keeps the mirror's gzip layers as they are,
+# and it compresses the new layer with gzip. The job pins the mirror by digest, and saves the reference for
+# `verify-adp-app-base-layers`.
+generate-adp-app-base-image:
+  extends: [.generate-ci-image-definition, .adp-app-base-image-variables]
+  variables:
+    OUTPUT_OPTS: "type=registry,compression=gzip,oci-mediatypes=true"
+    LABEL_ARGS: ""
+  before_script:
+    - *pin-public-base-image
+    - echo "${BASE_IMAGE}" > base-image.txt
+  artifacts:
+    paths:
+      - base-image.txt
 
-# Some amd64 consumers of build-ci drive Docker (integration and correctness tests), so amd64 runs on Docker-in-Docker.
+# Some consumers of build-ci drive Docker (integration and correctness tests), so both architectures run on
+# Docker-in-Docker.
 verify-build-ci-image:
   extends: [.verify-ci-image-definition, .build-ci-image-variables]
   needs:
@@ -140,6 +190,19 @@ verify-build-ci-image:
     matrix:
       - VERIFY_ARCH: amd64
         VERIFY_RUNNER: "docker-in-docker:amd64"
+      - VERIFY_ARCH: arm64
+        VERIFY_RUNNER: "docker-in-docker:arm64"
+
+# The checks of base-ci don't use the Docker daemon. Its children check the daemon on Docker-in-Docker runners.
+verify-base-ci-image:
+  extends: [.verify-ci-image-definition, .base-ci-image-variables]
+  needs:
+    - job: generate-base-ci-image
+      artifacts: true
+  parallel:
+    matrix:
+      - VERIFY_ARCH: amd64
+        VERIFY_RUNNER: "arch:amd64"
       - VERIFY_ARCH: arm64
         VERIFY_RUNNER: "arch:arm64"
 
@@ -167,13 +230,10 @@ verify-smp-ci-image:
       - VERIFY_ARCH: amd64
         VERIFY_RUNNER: "docker-in-docker:amd64"
 
-# buildcache-ci is `FROM scratch`, so the job runs on Ubuntu 24.04, the release of the build images that use it, and
-# extracts the binary from the candidate.
-verify-buildcache-ci-image:
-  extends: [.verify-ci-image-definition, .buildcache-ci-image-variables]
-  image: ${IMAGE_REGISTRY}/docker:29.4.0-noble
+verify-adp-app-base-image:
+  extends: [.verify-ci-image-definition, .adp-app-base-image-variables]
   needs:
-    - job: generate-buildcache-ci-image
+    - job: generate-adp-app-base-image
       artifacts: true
   parallel:
     matrix:
@@ -182,10 +242,30 @@ verify-buildcache-ci-image:
       - VERIFY_ARCH: arm64
         VERIFY_RUNNER: "arch:arm64"
 
+# Reads the manifests and configs of both architectures from the registry, so one job checks both.
+verify-adp-app-base-layers:
+  extends: [.verify-ci-image-definition, .adp-app-base-image-variables]
+  image: ${DOCKER_BUILD_IMAGE}
+  tags: ["arch:amd64"]
+  needs:
+    - job: generate-adp-app-base-image
+      artifacts: true
+  script:
+    - test -n "${CANDIDATE_DIGEST}"
+    - export CANDIDATE_IMAGE="${SALUKI_IMAGE_REPO_BASE}/${IMAGE_NAME}@${CANDIDATE_DIGEST}"
+    - BASE_IMAGE=$(cat base-image.txt) bash ci/images/definitions/adp-app-base/verify-layers.sh
+    - echo "VERIFIED_${IMAGE_KEY}_LAYERS=${CANDIDATE_DIGEST}" | tee verified.env
+
 promote-build-ci-image:
   extends: [.promote-ci-image-definition, .build-ci-image-variables]
   needs:
     - job: verify-build-ci-image
+      artifacts: true
+
+promote-base-ci-image:
+  extends: [.promote-ci-image-definition, .base-ci-image-variables]
+  needs:
+    - job: verify-base-ci-image
       artifacts: true
 
 promote-general-ci-image:
@@ -200,10 +280,12 @@ promote-smp-ci-image:
     - job: verify-smp-ci-image
       artifacts: true
 
-promote-buildcache-ci-image:
-  extends: [.promote-ci-image-definition, .buildcache-ci-image-variables]
+promote-adp-app-base-image:
+  extends: [.promote-ci-image-definition, .adp-app-base-image-variables]
   needs:
-    - job: verify-buildcache-ci-image
+    - job: verify-adp-app-base-image
+      artifacts: true
+    - job: verify-adp-app-base-layers
       artifacts: true
 
 notify-ci-images-failure:
@@ -237,4 +319,21 @@ check-ci-images-freshness:
     - if: $AGENT_NIGHTLY == "true" && $CI_PIPELINE_SOURCE == "schedule"
   variables:
     # Every image that the image pipeline promotes.
-    CI_IMAGES_TO_CHECK: "build-ci general-ci smp-ci buildcache-ci"
+    CI_IMAGES_TO_CHECK: "build-ci base-ci general-ci smp-ci adp-app-base"
+
+# A release ships the CA certificates of `adp-app-base:latest` in the public image. Every branch builds on the image
+# that `main` promotes, so the job also checks that it has the Ubuntu release of this branch's `PUBLIC_BASE_IMAGE`. A
+# problem only warns, so that it doesn't block the release.
+check-adp-app-base-freshness:
+  extends: .check-ci-images-freshness-definition
+  rules:
+    - if: $CI_COMMIT_TAG
+  allow_failure: true
+  variables:
+    CI_IMAGES_TO_CHECK: "adp-app-base"
+  script:
+    - bash ci/tooling/check-ci-images-freshness.sh
+    - BASE_RELEASE=$(crane config --platform linux/amd64 "${PUBLIC_BASE_IMAGE}" | jq -er '.config.Labels["org.opencontainers.image.version"]')
+    - APP_BASE_RELEASE=$(crane config --platform linux/amd64 "${SALUKI_ADP_APP_BASE_IMAGE}" | jq -er '.config.Labels["org.opencontainers.image.version"]')
+    - echo "PUBLIC_BASE_IMAGE is Ubuntu ${BASE_RELEASE}, and the ADP base image is Ubuntu ${APP_BASE_RELEASE}."
+    - test "${BASE_RELEASE}" = "${APP_BASE_RELEASE}"

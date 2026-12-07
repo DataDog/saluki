@@ -158,8 +158,6 @@ Worth fixing regardless of the rest of the effort.
    listener/mod.rs:190).
 7. The `stream_capture_state_preserves_last_pid_without_new_creds` test is the **only** coverage of the "keep last
    PID" fallback. If `StreamCaptureState` is removed, port the case into a decoder test; don't just delete it.
-8. The `static_metrics` trybuild suite (`lib/saluki-metrics/tests/macros.rs`) never runs under `make test` or `make
-   test-all` (`--lib --bins` only). Unrelated to DogStatsD; noted for later.
 
 ## Explicitly not worth doing (verified)
 
