@@ -38,6 +38,7 @@ mod telemetry;
 #[derive(Clone, Debug, Default)]
 pub struct DatadogTraceNormalizerConfiguration {
     component2name: bool,
+    default_hostname: Option<MetaString>,
 }
 
 impl DatadogTraceNormalizerConfiguration {
@@ -51,6 +52,13 @@ impl DatadogTraceNormalizerConfiguration {
     /// Defaults to `false`.
     pub fn with_component2name(mut self, enabled: bool) -> Self {
         self.component2name = enabled;
+        self
+    }
+
+    /// Sets the host tag attached to normalizer telemetry metrics.
+    pub fn with_default_hostname(mut self, hostname: impl Into<MetaString>) -> Self {
+        let hostname = hostname.into();
+        self.default_hostname = (!hostname.is_empty()).then_some(hostname);
         self
     }
 }
@@ -72,7 +80,10 @@ impl TransformBuilder for DatadogTraceNormalizerConfiguration {
     }
 
     async fn build(&self, _context: BuildContext) -> Result<Box<dyn Transform + Send>, GenericError> {
-        Ok(Box::new(DatadogTraceNormalizer::new(self.component2name)))
+        Ok(Box::new(DatadogTraceNormalizer::new(
+            self.component2name,
+            self.default_hostname.clone(),
+        )))
     }
 }
 
@@ -98,10 +109,10 @@ struct DatadogTraceNormalizer {
 }
 
 impl DatadogTraceNormalizer {
-    fn new(component2name: bool) -> Self {
+    fn new(component2name: bool, default_hostname: Option<MetaString>) -> Self {
         Self {
             component2name,
-            telemetry: NormalizerWindow::default(),
+            telemetry: NormalizerWindow::new(default_hostname),
             seen_span_ids: FastHashSet::default(),
         }
     }

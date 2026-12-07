@@ -19,7 +19,9 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::defaults::{DEFAULT_APM_NATIVE_TRACE_INTAKE, DEFAULT_APM_PROXY_DESTINATION};
+use crate::defaults::{
+    DEFAULT_APM_NATIVE_TRACE_INTAKE, DEFAULT_APM_PROXY_DESTINATION, DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE,
+};
 use crate::ConfigValue;
 
 /// The trace-agent's receiver request timeout, applied when `apm_config.receiver_timeout` is `0`.
@@ -63,6 +65,13 @@ pub struct Domain {
     ///
     /// When `false`, the default, the relay proxies them to the trace-agent. (not in Datadog Agent config schema)
     pub native_trace_intake: bool,
+
+    /// Bytes the string references of a v0.5 or v1.0 trace payload may resolve to, per byte of the payload
+    /// (`data_plane.experimental.apm.resolved_bytes_per_payload_byte`).
+    ///
+    /// The native trace intake refuses a payload past the bound, which is at least 1 MiB. Defaults to 512. The
+    /// trace-agent has no such bound. (not in Datadog Agent config schema)
+    pub resolved_bytes_per_payload_byte: usize,
 
     /// Maximum number of connections the trace-agent's receiver accepts (`apm_config.connection_limit`).
     ///
@@ -116,6 +125,7 @@ impl Default for Domain {
             // Saluki-only settings retain these defaults when unset.
             proxy_destination: DEFAULT_APM_PROXY_DESTINATION.to_string(),
             native_trace_intake: DEFAULT_APM_NATIVE_TRACE_INTAKE,
+            resolved_bytes_per_payload_byte: DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE,
             // Witnessed settings are overwritten during translation.
             receiver_port: 0,
             receiver_socket: None,

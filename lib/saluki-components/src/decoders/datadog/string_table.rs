@@ -28,14 +28,17 @@ pub struct StringTable {
 
 impl StringTable {
     /// Creates a new string table, seeded with the empty string at index 0, for a payload of `payload_len` bytes.
-    pub fn new(payload_len: usize) -> Self {
+    ///
+    /// The payload's references may resolve to `resolved_bytes_per_payload_byte` bytes for each of its bytes; see
+    /// [`ResolvedBytes`].
+    pub fn new(payload_len: usize, resolved_bytes_per_payload_byte: usize) -> Self {
         let mut indexes = FastHashMap::default();
         indexes.insert(MetaString::empty(), 0);
         Self {
             strings: vec![MetaString::empty()],
             indexes,
             repaired: FastHashMap::default(),
-            resolved: ResolvedBytes::for_payload(payload_len),
+            resolved: ResolvedBytes::for_payload(payload_len, resolved_bytes_per_payload_byte),
         }
     }
 
