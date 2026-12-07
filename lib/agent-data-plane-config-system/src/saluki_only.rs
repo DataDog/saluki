@@ -233,7 +233,7 @@ pub struct SalukiOnly {
 pub struct DataPlane {
     /// Whether ADP runs in standalone mode (`data_plane.standalone_mode`).
     pub standalone_mode: Option<bool>,
-    /// Checks pipeline gate (`data_plane.checks.*`).
+    /// Checks pipeline settings (`data_plane.checks.*`).
     pub checks: DataPlaneChecks,
     /// Unstable features (`data_plane.experimental.*`).
     pub experimental: DataPlaneExperimental,
@@ -270,6 +270,11 @@ pub struct DataPlaneExperimentalApm {
     ///
     /// Defaults to `false`.
     pub native_trace_intake: Option<bool>,
+    /// Bytes the string references of a v0.5 or v1.0 trace payload may resolve to, per byte of the payload
+    /// (`data_plane.experimental.apm.resolved_bytes_per_payload_byte`).
+    ///
+    /// Defaults to 512.
+    pub resolved_bytes_per_payload_byte: Option<usize>,
 }
 
 /// `data_plane.checks.*`.
@@ -278,6 +283,8 @@ pub struct DataPlaneExperimentalApm {
 pub struct DataPlaneChecks {
     /// Whether the checks pipeline is enabled (`data_plane.checks.enabled`).
     pub enabled: Option<bool>,
+    /// Maximum size, in bytes, of a checks IPC request (`data_plane.checks.max_message_size`).
+    pub max_message_size: Option<NonZeroUsize>,
 }
 
 /// `apm_config.*` Saluki-only knobs. (The Datadog Agent publishes many other `apm_config.*` keys;
@@ -410,8 +417,6 @@ pub struct OtlpConfigTraces {
     /// Compute top-level spans by span kind
     /// (`otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`).
     pub enable_otlp_compute_top_level_by_span_kind: Option<bool>,
-    /// Ignore missing Datadog fields on OTLP spans (`otlp_config.traces.ignore_missing_datadog_fields`).
-    pub ignore_missing_datadog_fields: Option<bool>,
 }
 
 impl Default for OtlpConfigTraces {
@@ -419,7 +424,6 @@ impl Default for OtlpConfigTraces {
         Self {
             string_interner_size: DEFAULT_STRING_INTERNER_SIZE_BYTES,
             enable_otlp_compute_top_level_by_span_kind: None,
-            ignore_missing_datadog_fields: None,
         }
     }
 }
@@ -614,9 +618,6 @@ impl SalukiOnly {
         if let Some(v) = self.otlp_config.traces.enable_otlp_compute_top_level_by_span_kind {
             otlp.traces.enable_compute_top_level_by_span_kind = v;
         }
-        if let Some(v) = self.otlp_config.traces.ignore_missing_datadog_fields {
-            otlp.traces.ignore_missing_datadog_fields = v;
-        }
 
         // domains.traces
         let traces = &mut config.domains.traces;
@@ -668,10 +669,16 @@ impl SalukiOnly {
         if let Some(v) = self.data_plane.experimental.apm.native_trace_intake {
             config.domains.apm.native_trace_intake = v;
         }
+        if let Some(v) = self.data_plane.experimental.apm.resolved_bytes_per_payload_byte {
+            config.domains.apm.resolved_bytes_per_payload_byte = v;
+        }
 
         // domains.checks
         if let Some(v) = &self.checks_ipc_endpoint {
             config.domains.checks.ipc_endpoint = v.clone();
+        }
+        if let Some(v) = self.data_plane.checks.max_message_size {
+            config.domains.checks.max_message_size = v;
         }
     }
 }
@@ -680,10 +687,10 @@ impl SalukiOnly {
 mod tests {
     use agent_data_plane_config::defaults::{
         DEFAULT_AGGREGATE_WINDOW_DURATION_SECONDS, DEFAULT_APM_NATIVE_TRACE_INTAKE, DEFAULT_APM_PROXY_DESTINATION,
-        DEFAULT_DOGSTATSD_MAPPER_STRING_INTERNER_SIZE_BYTES, DEFAULT_ENCODER_FLUSH_TIMEOUT,
-        DEFAULT_ERROR_SAMPLING_ENABLED, DEFAULT_MAX_RESOURCE_LEN, DEFAULT_RARE_SAMPLER_CARDINALITY,
-        DEFAULT_RARE_SAMPLER_COOLDOWN_SECS, DEFAULT_RARE_SAMPLER_TPS, DEFAULT_REMOTE_AGENT_STRING_INTERNER_SIZE_BYTES,
-        MAX_STRING_INTERNER_SIZE_BYTES,
+        DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE, DEFAULT_DOGSTATSD_MAPPER_STRING_INTERNER_SIZE_BYTES,
+        DEFAULT_ENCODER_FLUSH_TIMEOUT, DEFAULT_ERROR_SAMPLING_ENABLED, DEFAULT_MAX_RESOURCE_LEN,
+        DEFAULT_RARE_SAMPLER_CARDINALITY, DEFAULT_RARE_SAMPLER_COOLDOWN_SECS, DEFAULT_RARE_SAMPLER_TPS,
+        DEFAULT_REMOTE_AGENT_STRING_INTERNER_SIZE_BYTES, MAX_STRING_INTERNER_SIZE_BYTES,
     };
     use agent_data_plane_config::domains::dogstatsd::TagValueMismatchAction;
     use serde_json::json;
@@ -739,12 +746,13 @@ mod tests {
             // nested: data_plane
             "data_plane": {
                 "standalone_mode": true,
-                "checks": { "enabled": true },
+                "checks": { "enabled": true, "max_message_size": 65536 },
                 "experimental": {
                     "apm": {
                         "enabled": true,
                         "proxy_destination": "unix:///var/run/datadog/trace-agent.socket",
-                        "native_trace_intake": true
+                        "native_trace_intake": true,
+                        "resolved_bytes_per_payload_byte": 1024
                     }
                 }
             },
@@ -768,8 +776,7 @@ mod tests {
                 "receiver": { "protocols": { "http": { "transport": "tcp" } } },
                 "traces": {
                     "string_interner_size": 777,
-                    "enable_otlp_compute_top_level_by_span_kind": true,
-                    "ignore_missing_datadog_fields": true
+                    "enable_otlp_compute_top_level_by_span_kind": true
                 }
             },
             // top-level objects
@@ -830,7 +837,6 @@ mod tests {
         assert_eq!(otlp.receiver.http.transport, "tcp");
         assert_eq!(otlp.traces.string_interner_size.get(), 777);
         assert!(otlp.traces.enable_compute_top_level_by_span_kind);
-        assert!(otlp.traces.ignore_missing_datadog_fields);
 
         // domains.traces
         let traces = &config.domains.traces;
@@ -861,9 +867,11 @@ mod tests {
             "unix:///var/run/datadog/trace-agent.socket"
         );
         assert!(config.domains.apm.native_trace_intake);
+        assert_eq!(config.domains.apm.resolved_bytes_per_payload_byte, 1024);
 
         // domains.checks
         assert_eq!(config.domains.checks.ipc_endpoint, "localhost:5006");
+        assert_eq!(config.domains.checks.max_message_size.get(), 65_536);
     }
 
     /// `memory_limit` is a byte size the source may express as a bare integer (bytes) or a suffixed
@@ -1010,6 +1018,25 @@ mod tests {
         assert!(result.is_err(), "an oversized mapper string interner must be rejected");
     }
 
+    /// A key that ADP no longer declares, such as the retired `otlp_config.traces.ignore_missing_datadog_fields`,
+    /// is an unknown key: it doesn't fail deserialization and it changes no seeded value.
+    #[test]
+    fn a_retired_otlp_traces_key_is_ignored() {
+        let seeded = |value: serde_json::Value| {
+            let saluki_only: SalukiOnly = serde_json::from_value(value).expect("an unknown key is not an error");
+            let mut config = SalukiConfiguration::default();
+            saluki_only.seed(&mut config);
+            config
+        };
+
+        let with_key = seeded(json!({ "otlp_config": { "traces": { "ignore_missing_datadog_fields": true } } }));
+        let without_key = seeded(json!({}));
+        assert_eq!(
+            format!("{:?}", with_key.domains.otlp),
+            format!("{:?}", without_key.domains.otlp)
+        );
+    }
+
     /// An unknown field under `ottl_filter_config` or `ottl_transform_config` must fail
     /// deserialization, matching the `deny_unknown_fields` behavior of the adapters these types
     /// replaced.
@@ -1129,5 +1156,9 @@ mod tests {
         assert!(!config.control.apm);
         assert_eq!(config.domains.apm.proxy_destination, DEFAULT_APM_PROXY_DESTINATION);
         assert_eq!(config.domains.apm.native_trace_intake, DEFAULT_APM_NATIVE_TRACE_INTAKE);
+        assert_eq!(
+            config.domains.apm.resolved_bytes_per_payload_byte,
+            DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE
+        );
     }
 }

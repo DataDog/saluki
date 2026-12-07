@@ -20,6 +20,5 @@ saluki-core = { workspace = true }
 saluki-error = { workspace = true }
 serde = { workspace = true }
 simdutf8 = { workspace = true }
-smallvec = { workspace = true }
 stringtheory = { workspace = true }
 tracing = { workspace = true }

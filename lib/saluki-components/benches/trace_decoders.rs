@@ -12,6 +12,9 @@ use saluki_components::decoders::datadog::{
     decode_v04_json, decode_v04_payload, decode_v05_payload, decode_v07_payload,
 };
 
+/// Resolved string bytes allowed per payload byte, the native trace intake's default.
+const RESOLVED_BYTES_PER_PAYLOAD_BYTE: usize = 512;
+
 fn write_str_map(out: &mut Vec<u8>, entries: &[(&str, String)]) {
     encode::write_map_len(out, entries.len() as u32).unwrap();
     for (key, value) in entries {
@@ -288,7 +291,9 @@ fn bench_decode_v05(c: &mut Criterion) {
         group.bench_with_input(
             BenchmarkId::from_parameter(format!("{chunks}x{spans_per_chunk}")),
             &bytes,
-            |b, bytes| b.iter(|| decode_v05_payload(bytes).expect("payload should decode")),
+            |b, bytes| {
+                b.iter(|| decode_v05_payload(bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE).expect("payload should decode"))
+            },
         );
     }
     group.finish();

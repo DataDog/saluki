@@ -18,13 +18,14 @@
 //! - **Attribute maps are flat arrays** with three slots per entry (`key`, `type`, `value`).
 //! - **`AnyValue`** is a `uint32` type discriminant followed by the value.
 //!
-//! A reference costs a few bytes but may stand for a string of any length, and each resolved string is hashed into
-//! an attribute map, here and again downstream. So that a payload's cost follows its size, the strings its references
-//! resolve to are bounded at 512 times its length, and at least 1 MiB
+//! A reference takes a few bytes but can stand for a string of any length. Each resolved string is hashed into an
+//! attribute map, here and again downstream. The caller sets how many bytes the references of a payload may resolve
+//! to, per byte of the payload, so that the work for a payload follows its size. The bound is at least 1 MiB
 //! ([`DecodeError::ResolvedStringsTooLarge`](datadog::DecodeError::ResolvedStringsTooLarge)). The reference decoder
-//! keeps its references as indexes and has no such bound: this is a deliberate deviation, which only payloads built
-//! to amplify meet. The v0.5 decoder applies the same bound. The payload's own fields and attributes are copied onto
-//! every trace, and downstream work is per trace, so they are charged once per trace too.
+//! keeps references as indexes and has no such bound. This bound is a deliberate deviation, and only payloads built
+//! to amplify reach it. The v0.5 decoder applies the same bound.
+//! Every trace gets a copy of the payload's own fields and attributes, and downstream work is per trace. So the
+//! decoder charges them once per trace too.
 //!
 //! [`decode_v1_payload`](datadog::decode_v1_payload) decodes one tracer payload into the unified
 //! `Trace` model, producing one `Trace` per trace chunk. String references are resolved to owned
@@ -88,10 +89,12 @@ pub struct DecodedV1 {
 /// # Errors
 ///
 /// Returns a [`DecodeError`] if the input is not a well-formed v1.0 tracer payload (truncated,
-/// malformed MessagePack, oversized headers, out-of-range string references, and so on).
-pub fn decode_v1_payload(bytes: &[u8]) -> Result<DecodedV1, DecodeError> {
+/// malformed MessagePack, oversized headers, out-of-range string references, and so on), or
+/// [`DecodeError::ResolvedStringsTooLarge`] if its string references resolve to more than
+/// `resolved_bytes_per_payload_byte` bytes for each of its bytes.
+pub fn decode_v1_payload(bytes: &[u8], resolved_bytes_per_payload_byte: usize) -> Result<DecodedV1, DecodeError> {
     // As in the trace-agent, what follows the payload is ignored.
-    let payload = decode_tracer_payload(&mut &bytes[..])?;
+    let payload = decode_tracer_payload(&mut &bytes[..], resolved_bytes_per_payload_byte)?;
 
     let payload_fields = PayloadFields {
         container_id: payload.container_id,
@@ -113,8 +116,10 @@ pub fn decode_v1_payload(bytes: &[u8]) -> Result<DecodedV1, DecodeError> {
         trace.origin = chunk.origin;
         trace.payload = payload_fields.clone();
         trace.attributes = Arc::new(chunk.attributes);
-        // As in the trace-agent, the no-priority marker reads as no priority.
-        trace.priority = (chunk.priority != v04::PRIORITY_NONE).then_some(chunk.priority);
+        // The trace-agent keeps the chunk priority as it is, -128 (`PriorityNone`) included, and its samplers read
+        // -128 as no priority. The priority is always set, so that the sampler does not fall back to the
+        // `_sampling_priority_v1` metric of the spans, which the trace-agent does not read for a v1.0 chunk.
+        trace.priority = Some(chunk.priority);
         trace.dropped_trace = chunk.dropped_trace;
         trace.sampling_mechanism = chunk.sampling_mechanism;
         traces.push(trace);
@@ -213,8 +218,8 @@ fn split_trace_id(id: &[u8]) -> (u64, u64) {
 }
 
 /// Decodes the top-level `TracerPayload` map.
-fn decode_tracer_payload(r: &mut &[u8]) -> Result<DecodedPayload, DecodeError> {
-    let mut strings = StringTable::new(r.len());
+fn decode_tracer_payload(r: &mut &[u8], resolved_bytes_per_payload_byte: usize) -> Result<DecodedPayload, DecodeError> {
+    let mut strings = StringTable::new(r.len(), resolved_bytes_per_payload_byte);
     let mut payload = DecodedPayload {
         container_id: MetaString::empty(),
         language_name: MetaString::empty(),

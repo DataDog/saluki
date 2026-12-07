@@ -11,6 +11,16 @@ pub struct SalukiKey {
 
 pub static SALUKI_KEYS: &[SalukiKey] = &[
     SalukiKey {
+        yaml_path: "data_plane.checks.max_message_size",
+        description: "Maximum checks IPC gRPC request size in bytes",
+        default: "33554432",
+        documentation: Some(
+            "Set a positive number of bytes. The checks IPC server rejects gRPC messages larger than this limit. \
+             Increase the limit only if checks send larger payloads, which can increase memory use. \
+             Restart ADP to apply a change.",
+        ),
+    },
+    SalukiKey {
         yaml_path: "data_plane.experimental.apm.enabled",
         description: "Run the experimental APM proxy in front of the trace-agent",
         default: "false",
@@ -58,6 +68,21 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
              JSON. As the trace-agent does, `/v0.2/traces`, `/v0.1/spans` and `/spans` reject MessagePack with \
              `415 Unsupported Media Type`. ADP still forwards the other trace endpoints to the trace-agent behind \
              the APM relay.",
+        ),
+    },
+    SalukiKey {
+        yaml_path: "data_plane.experimental.apm.resolved_bytes_per_payload_byte",
+        description: "Resolved string bytes allowed per v0.5 or v1.0 trace payload byte",
+        default: "512",
+        documentation: Some(
+            "The v0.5 and v1.0 trace formats send each string once and then refer to it by index. With the native \
+             trace intake, ADP bounds the total length of the strings that the references of a payload resolve to. \
+             The bound is this value times the length of the payload, and at least 1 MiB. ADP refuses a payload \
+             past the bound with `400 Bad Request`. The trace-agent has no such bound.
+
+\
+             A typical span has a ratio near 4. A batch of database spans that share a 5 KB query as resource and \
+             tag has a ratio near 200. Increase this value if your tracers share longer strings across many spans.",
         ),
     },
     SalukiKey {
@@ -191,12 +216,6 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
     SalukiKey {
         yaml_path: "otlp_config.traces.enable_otlp_compute_top_level_by_span_kind",
         description: "Enable OTLP top-level-by-span-kind",
-        default: "",
-        documentation: None,
-    },
-    SalukiKey {
-        yaml_path: "otlp_config.traces.ignore_missing_datadog_fields",
-        description: "Ignore missing Datadog fields in OTLP",
         default: "",
         documentation: None,
     },

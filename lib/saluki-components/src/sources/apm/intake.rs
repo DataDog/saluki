@@ -21,8 +21,8 @@
 //! | The strings every trace carries, times the traces, exceed their limit | 400                       |
 //! | Accepted                                                              | 200                       |
 //!
-//! The limit on the strings every trace carries, 512 times the body and at least 1 MiB, is one the trace-agent doesn't
-//! have.
+//! The limit on the strings every trace carries is one the trace-agent doesn't have. It is
+//! `resolved_bytes_per_payload_byte` times the body, and at least 1 MiB.
 //!
 //! A request opts in to 429 with the `429` APM feature or the `Datadog-Send-Real-Http-Status` header. Either way, the
 //! body is drained first.
@@ -114,6 +114,12 @@ pub struct TraceIntakeConfiguration {
     /// Time a request has to be read, from its arrival (`apm_config.receiver_timeout`, resolved).
     pub receiver_timeout: Duration,
 
+    /// Bytes the string references of a v0.5 or v1.0 payload may resolve to, for each byte of the payload
+    /// (`data_plane.experimental.apm.resolved_bytes_per_payload_byte`).
+    ///
+    /// A payload past the bound is refused with `400 Bad Request`. The trace-agent has no such bound.
+    pub resolved_bytes_per_payload_byte: usize,
+
     /// Whether a payload rejected for want of a decoder gets `429 Too Many Requests` rather than `200 OK`
     /// (`apm_config.features` contains `429`).
     pub reject_with_too_many_requests: bool,
@@ -122,6 +128,8 @@ pub struct TraceIntakeConfiguration {
     /// (`histogram_aggregates`, `histogram_percentiles`, `histogram_copy_to_distribution`).
     pub histogram: HistogramConfiguration,
 
+    /// Hostname attached to receiver telemetry metrics.
+    pub default_hostname: MetaString,
     /// The sampling rates by service the trace sampler publishes, sent back to tracers.
     pub service_rates: ServiceRates,
 }
@@ -192,7 +200,10 @@ impl TraceIntake {
     pub(super) fn new(config: TraceIntakeConfiguration, traces: mpsc::Sender<Vec<Trace>>) -> Self {
         Self {
             decoders: Arc::new(Semaphore::new(config.decoders.get())),
-            telemetry: Arc::new(ReceiverTelemetry::new(config.histogram.clone())),
+            telemetry: Arc::new(ReceiverTelemetry::new(
+                config.histogram.clone(),
+                config.default_hostname.clone(),
+            )),
             config: Arc::new(config),
             traces,
         }
@@ -262,11 +273,11 @@ impl TraceIntake {
         let body_len = body.len();
 
         let decoded = match (version, format) {
-            (EndpointVersion::V10, _) => decode_v1_payload(&body),
+            (EndpointVersion::V10, _) => decode_v1_payload(&body, self.config.resolved_bytes_per_payload_byte),
             // As in the trace-agent, a v0.1 body is decoded as JSON whatever the media type.
             (EndpointVersion::V01, _) => decode_v01_json(&body),
             // As in the trace-agent, a v0.5 payload is decoded whatever the media type.
-            (EndpointVersion::V05, _) => decode_v05_payload(&body),
+            (EndpointVersion::V05, _) => decode_v05_payload(&body, self.config.resolved_bytes_per_payload_byte),
             // As in the trace-agent, a v0.7 `TracerPayload` is decoded whatever the media type.
             (EndpointVersion::V07, _) => decode_v07_payload(&body),
             // `/v0.2/traces` never gets here with MessagePack: it is rejected above.
@@ -343,7 +354,7 @@ impl TraceIntake {
         // payload, so they are bounded once per trace, as the decoders bound the strings references resolve to.
         if let Some(first) = traces.first() {
             let per_trace = per_trace_string_bytes(&first.payload, container_id.as_ref(), &receiver);
-            let limit = resolved_limit(body_len);
+            let limit = resolved_limit(body_len, self.config.resolved_bytes_per_payload_byte);
             if per_trace.saturating_mul(traces.len()) > limit {
                 let error = DecodeError::ResolvedStringsTooLarge { limit };
                 debug!(%error, "Cannot decode {version:?} traces payload.");
@@ -733,7 +744,9 @@ mod tests {
             decoder_timeout: Duration::from_millis(50),
             receiver_timeout: Duration::from_secs(5),
             reject_with_too_many_requests: false,
+            resolved_bytes_per_payload_byte: 512,
             histogram: HistogramConfiguration::default(),
+            default_hostname: MetaString::empty(),
             service_rates: ServiceRates::default(),
         }
     }
@@ -1119,15 +1132,17 @@ mod tests {
                     .tags()
                     .into_iter()
                     .find_map(|tag| tag.strip_prefix("endpoint:").map(String::from));
-                (endpoint.unwrap(), metric.values().clone())
+                assert!(metric.values().all_timestamped(), "missing timestamp on {metric:?}");
+                let MetricValues::Gauge(points) = metric.values() else {
+                    panic!("max is not a gauge: {metric:?}");
+                };
+                let value: f64 = points.into_iter().map(|(_, value)| value).sum();
+                (endpoint.unwrap(), value)
             })
             .collect();
         assert_eq!(endpoints.len(), 2);
-        assert!(endpoints.contains(&("traces_v0.3".to_string(), MetricValues::gauge(3.0))));
-        assert!(endpoints.contains(&(
-            "traces_v0.4".to_string(),
-            MetricValues::gauge(PUBLISHED_RATES_BODY.len() as f64)
-        )));
+        assert!(endpoints.contains(&("traces_v0.3".to_string(), 3.0)));
+        assert!(endpoints.contains(&("traces_v0.4".to_string(), PUBLISHED_RATES_BODY.len() as f64)));
     }
 
     #[tokio::test]
@@ -1568,12 +1583,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is missing"))
         };
         let max = find("datadog.trace_agent.receiver.rate_response_bytes.max");
-        let tags: Vec<_> = max
-            .context()
-            .tags()
-            .into_iter()
-            .map(|tag| tag.to_string())
-            .collect();
+        let tags: Vec<_> = max.context().tags().into_iter().map(|tag| tag.to_string()).collect();
         assert_eq!(
             tags,
             [
@@ -1583,9 +1593,19 @@ mod tests {
                 "endpoint:traces_v1.0"
             ]
         );
-        assert_eq!(*max.values(), MetricValues::gauge(PUBLISHED_RATES_BODY.len() as f64));
+        assert!(max.values().all_timestamped(), "missing timestamp on {max:?}");
+        let MetricValues::Gauge(points) = max.values() else {
+            panic!("max is not a gauge: {max:?}");
+        };
+        let max_value: f64 = points.into_iter().map(|(_, value)| value).sum();
+        assert_eq!(max_value, PUBLISHED_RATES_BODY.len() as f64);
         let count = find("datadog.trace_agent.receiver.rate_response_bytes.count");
-        assert_eq!(*count.values(), MetricValues::rate(2.0, Duration::from_secs(1)));
+        assert!(count.values().all_timestamped(), "missing timestamp on {count:?}");
+        let MetricValues::Rate(points, interval) = count.values() else {
+            panic!("count is not a rate: {count:?}");
+        };
+        let count_value: f64 = points.into_iter().map(|(_, value)| value).sum();
+        assert_eq!((count_value, *interval), (2.0, Duration::from_secs(1)));
     }
 
     /// Returns the value of each counter the intake reported, by name, with its tags in order.

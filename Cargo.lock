@@ -1445,6 +1445,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "datadog-agent-event-platform"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "prost",
+ "saluki-common",
+ "saluki-error",
+]
+
+[[package]]
 name = "datadog-agent-metrics-v3"
 version = "0.1.0"
 dependencies = [
@@ -5879,6 +5889,7 @@ dependencies = [
  "criterion",
  "datadog-agent-apm",
  "datadog-agent-commons",
+ "datadog-agent-event-platform",
  "datadog-agent-metrics-v3",
  "datadog-protos",
  "ddsketch",
@@ -6126,6 +6137,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "saluki-metric-plan"
+version = "0.1.0"
+dependencies = [
+ "saluki-core",
+ "saluki-error",
+ "saluki-transform-kernels",
+ "serde",
+ "serde_json",
+ "snafu",
+]
+
+[[package]]
 name = "saluki-metrics"
 version = "0.1.0"
 dependencies = [
@@ -6178,7 +6201,6 @@ dependencies = [
  "saluki-error",
  "serde",
  "simdutf8",
- "smallvec",
  "stringtheory",
  "tracing",
 ]
