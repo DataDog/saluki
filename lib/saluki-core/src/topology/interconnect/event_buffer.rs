@@ -1,15 +1,97 @@
-use std::{collections::VecDeque, fmt};
-
-use crate::{
-    data_model::event::{Event, EventKind, EventType},
-    topology::interconnect::{dispatcher::DispatchBuffer, Dispatchable},
+use std::{
+    any::Any,
+    collections::{vec_deque, VecDeque},
+    fmt,
+    iter::{self, FusedIterator},
+    mem,
+    sync::{Arc, Mutex},
 };
 
+use crate::{
+    data_model::event::{metric::Metric, Event, EventKind, EventType},
+    topology::interconnect::{
+        dispatcher::{make_buffer, BufferFactory, DispatchBuffer},
+        Dispatchable,
+    },
+};
+
+enum Backing {
+    Metrics(VecDeque<Metric>),
+    Mixed(VecDeque<Event>),
+}
+
+impl Default for Backing {
+    fn default() -> Self {
+        Self::Metrics(VecDeque::new())
+    }
+}
+
+// Retain at most one empty allocation of each kind per producing component.
+#[derive(Default)]
+pub(super) struct EventBufferPool<const N: usize> {
+    metrics: Mutex<VecDeque<Metric>>,
+    mixed: Mutex<VecDeque<Event>>,
+}
+
+impl<const N: usize> EventBufferPool<N> {
+    pub(super) fn buffer(self: &Arc<Self>) -> FixedSizeEventBuffer<N> {
+        let mut buffer = FixedSizeEventBuffer::default();
+        buffer.recycler = Some(Arc::clone(self));
+        buffer
+    }
+}
+
+fn take_backing<T, const N: usize>(slot: Option<&Mutex<VecDeque<T>>>) -> VecDeque<T> {
+    if let Some(slot) = slot {
+        let mut idle = slot.lock().unwrap();
+        if idle.capacity() != 0 {
+            return mem::take(&mut *idle);
+        }
+    }
+    VecDeque::with_capacity(N)
+}
+
+fn recycle_backing<T, const N: usize>(slot: &Mutex<VecDeque<T>>, mut backing: VecDeque<T>) {
+    if backing.capacity() != N || N == 0 {
+        return;
+    }
+    backing.clear();
+    let mut idle = slot.lock().unwrap();
+    if idle.capacity() == 0 {
+        *idle = backing;
+    }
+}
+
+fn clone_backing<T: Clone, const N: usize>(backing: &VecDeque<T>, slot: Option<&Mutex<VecDeque<T>>>) -> VecDeque<T> {
+    // Partial clones only need space for their contents.
+    match slot {
+        Some(slot) if backing.len() == N && N != 0 => {
+            let mut clone = take_backing::<_, N>(Some(slot));
+            clone.extend(backing.iter().cloned());
+            clone
+        }
+        _ => backing.clone(),
+    }
+}
+
+fn metric_ref<T: EventKind>(metric: &Metric) -> Option<&T> {
+    (metric as &dyn Any).downcast_ref()
+}
+
+fn metric_mut<T: EventKind>(metric: &mut Metric) -> Option<&mut T> {
+    (metric as &mut dyn Any).downcast_mut()
+}
+
+fn into_metric_kind<T: EventKind>(metric: Metric) -> Option<T> {
+    // Move the metric out without constructing an `Event` or allocating a box.
+    (&mut Some(metric) as &mut dyn Any).downcast_mut::<Option<T>>()?.take()
+}
+
 /// A fixed-size event buffer.
-#[derive(Clone)]
 pub struct FixedSizeEventBuffer<const N: usize> {
-    events: VecDeque<Event>,
+    events: Backing,
     seen_event_types: EventType,
+    recycler: Option<Arc<EventBufferPool<N>>>,
 }
 
 impl<const N: usize> FixedSizeEventBuffer<N> {
@@ -20,12 +102,15 @@ impl<const N: usize> FixedSizeEventBuffer<N> {
 
     /// Returns the number of events in the event buffer.
     pub fn len(&self) -> usize {
-        self.events.len()
+        match &self.events {
+            Backing::Metrics(metrics) => metrics.len(),
+            Backing::Mixed(events) => events.len(),
+        }
     }
 
     /// Returns `true` if the event buffer contains no events.
     pub fn is_empty(&self) -> bool {
-        self.events.is_empty()
+        self.len() == 0
     }
 
     /// Returns `true` if the event buffer has no remaining capacity.
@@ -40,7 +125,10 @@ impl<const N: usize> FixedSizeEventBuffer<N> {
 
     /// Clears the event buffer, removing all events and resetting the seen event types.
     pub fn clear(&mut self) {
-        self.events.clear();
+        match &mut self.events {
+            Backing::Metrics(metrics) => metrics.clear(),
+            Backing::Mixed(events) => events.clear(),
+        }
         self.seen_event_types = EventType::none();
     }
 
@@ -52,40 +140,83 @@ impl<const N: usize> FixedSizeEventBuffer<N> {
             return Some(event);
         }
 
-        self.seen_event_types |= event.event_type();
-        self.events.push_back(event);
+        match (&mut self.events, event) {
+            (Backing::Metrics(metrics), Event::Metric(metric)) => {
+                if metrics.capacity() == 0 {
+                    *metrics = take_backing::<_, N>(self.recycler.as_ref().map(|pool| &pool.metrics));
+                }
+                metrics.push_back(metric);
+                self.seen_event_types = EventType::Metric;
+            }
+            (Backing::Mixed(events), Event::Metric(metric)) if events.is_empty() => {
+                let mut metrics = take_backing::<_, N>(self.recycler.as_ref().map(|pool| &pool.metrics));
+                if let Some(pool) = &self.recycler {
+                    recycle_backing::<_, N>(&pool.mixed, mem::take(events));
+                }
+                metrics.push_back(metric);
+                self.events = Backing::Metrics(metrics);
+                self.seen_event_types = EventType::Metric;
+            }
+            (Backing::Metrics(metrics), event) => {
+                let mut events = take_backing::<_, N>(self.recycler.as_ref().map(|pool| &pool.mixed));
+                events.extend(metrics.drain(..).map(Event::Metric));
+                if let Some(pool) = &self.recycler {
+                    recycle_backing::<_, N>(&pool.metrics, mem::take(metrics));
+                }
+                self.seen_event_types |= event.event_type();
+                events.push_back(event);
+                self.events = Backing::Mixed(events);
+            }
+            (Backing::Mixed(events), event) => {
+                self.seen_event_types |= event.event_type();
+                events.push_back(event);
+            }
+        }
         None
     }
 
     /// Returns an iterator over the events of type `T` in the event buffer.
     pub fn events<T: EventKind>(&self) -> impl Iterator<Item = &T> {
-        // Skip the scan entirely when no events of this type are present.
-        let len = if self.has_event_type(T::EVENT_TYPE) {
-            self.events.len()
-        } else {
-            0
+        let (metrics, events) = match &self.events {
+            Backing::Metrics(metrics) if T::EVENT_TYPE == EventType::Metric => {
+                (metrics.iter(), vec_deque::Iter::default())
+            }
+            Backing::Mixed(events) if self.has_event_type(T::EVENT_TYPE) => (vec_deque::Iter::default(), events.iter()),
+            _ => (vec_deque::Iter::default(), vec_deque::Iter::default()),
         };
-        self.events.range(..len).filter_map(T::try_from_event_ref)
+        metrics
+            .filter_map(metric_ref)
+            .chain(events.filter_map(T::try_from_event_ref))
     }
 
     /// Returns an iterator over mutable references to the events of type `T` in the event buffer.
     pub fn events_mut<T: EventKind>(&mut self) -> impl Iterator<Item = &mut T> {
-        // Skip the scan entirely when no events of this type are present.
-        let len = if self.has_event_type(T::EVENT_TYPE) {
-            self.events.len()
-        } else {
-            0
+        let has_event_type = self.has_event_type(T::EVENT_TYPE);
+        let (metrics, events) = match &mut self.events {
+            Backing::Metrics(metrics) if T::EVENT_TYPE == EventType::Metric => {
+                (metrics.iter_mut(), vec_deque::IterMut::default())
+            }
+            Backing::Mixed(events) if has_event_type => (vec_deque::IterMut::default(), events.iter_mut()),
+            _ => (vec_deque::IterMut::default(), vec_deque::IterMut::default()),
         };
-        self.events.range_mut(..len).filter_map(T::try_from_event_mut)
+        metrics
+            .filter_map(metric_mut)
+            .chain(events.filter_map(T::try_from_event_mut))
     }
 
     /// Consumes the event buffer, returning an iterator over the events of type `T` it held.
     ///
     /// Events of other types are dropped.
-    pub fn into_events<T: EventKind>(self) -> impl Iterator<Item = T> {
-        self.events
-            .into_iter()
-            .filter_map(|event| T::try_from_event(event).ok())
+    pub fn into_events<T: EventKind>(mut self) -> impl Iterator<Item = T> {
+        iter::from_fn(move || match &mut self.events {
+            Backing::Metrics(metrics) if T::EVENT_TYPE == EventType::Metric => {
+                metrics.pop_front().and_then(into_metric_kind)
+            }
+            Backing::Metrics(_) => None,
+            Backing::Mixed(events) => {
+                iter::from_fn(|| events.pop_front()).find_map(|event| T::try_from_event(event).ok())
+            }
+        })
     }
 
     /// Retains only the events of type `T` for which `predicate` returns `true`.
@@ -100,8 +231,18 @@ impl<const N: usize> FixedSizeEventBuffer<N> {
             return;
         }
 
+        let events = match &mut self.events {
+            Backing::Metrics(metrics) => {
+                metrics.retain_mut(|metric| metric_mut(metric).is_none_or(&mut predicate));
+                if metrics.is_empty() {
+                    self.seen_event_types = EventType::none();
+                }
+                return;
+            }
+            Backing::Mixed(events) => events,
+        };
         let mut seen_event_types = EventType::none();
-        self.events.retain_mut(|event| {
+        events.retain_mut(|event| {
             let keep = match T::try_from_event_mut(event) {
                 Some(value) => predicate(value),
                 None => true,
@@ -133,20 +274,38 @@ impl<const N: usize> FixedSizeEventBuffer<N> {
         if !self.has_event_type(T::EVENT_TYPE) {
             return extracted.into_iter();
         }
+        let events = match &mut self.events {
+            Backing::Metrics(metrics) => {
+                let mut i = 0;
+                while i < metrics.len() {
+                    if metric_ref(&metrics[i]).is_some_and(&mut predicate) {
+                        let metric = metrics.swap_remove_back(i).expect("index is in bounds");
+                        extracted.push(into_metric_kind(metric).expect("metric type was already checked"));
+                    } else {
+                        i += 1;
+                    }
+                }
+                if metrics.is_empty() {
+                    self.seen_event_types = EventType::none();
+                }
+                return extracted.into_iter();
+            }
+            Backing::Mixed(events) => events,
+        };
 
         // Check each event in place, and only move the ones we extract.
         let mut seen_event_types = EventType::none();
         let mut i = 0;
-        while i < self.events.len() {
-            if T::try_from_event_ref(&self.events[i]).is_some_and(&mut predicate) {
+        while i < events.len() {
+            if T::try_from_event_ref(&events[i]).is_some_and(&mut predicate) {
                 // This moves the last event into slot `i`, so we check the same index again next.
-                let event = self.events.swap_remove_back(i).expect("index is in bounds");
+                let event = events.swap_remove_back(i).expect("index is in bounds");
                 let Ok(value) = T::try_from_event(event) else {
                     unreachable!("event was already checked to be of type `T`");
                 };
                 extracted.push(value);
             } else {
-                seen_event_types |= self.events[i].event_type();
+                seen_event_types |= events[i].event_type();
                 i += 1;
             }
         }
@@ -158,8 +317,40 @@ impl<const N: usize> FixedSizeEventBuffer<N> {
 impl<const N: usize> Default for FixedSizeEventBuffer<N> {
     fn default() -> Self {
         Self {
-            events: VecDeque::with_capacity(N),
+            events: Backing::default(),
             seen_event_types: EventType::none(),
+            recycler: None,
+        }
+    }
+}
+
+impl<const N: usize> Clone for FixedSizeEventBuffer<N> {
+    fn clone(&self) -> Self {
+        let events = match &self.events {
+            Backing::Metrics(metrics) => Backing::Metrics(clone_backing::<_, N>(
+                metrics,
+                self.recycler.as_ref().map(|pool| &pool.metrics),
+            )),
+            Backing::Mixed(events) => Backing::Mixed(clone_backing::<_, N>(
+                events,
+                self.recycler.as_ref().map(|pool| &pool.mixed),
+            )),
+        };
+        Self {
+            events,
+            seen_event_types: self.seen_event_types,
+            recycler: self.recycler.clone(),
+        }
+    }
+}
+
+impl<const N: usize> Drop for FixedSizeEventBuffer<N> {
+    fn drop(&mut self) {
+        if let Some(pool) = &self.recycler {
+            match mem::take(&mut self.events) {
+                Backing::Metrics(metrics) => recycle_backing::<_, N>(&pool.metrics, metrics),
+                Backing::Mixed(events) => recycle_backing::<_, N>(&pool.mixed, events),
+            }
         }
     }
 }
@@ -197,12 +388,44 @@ impl<const N: usize> fmt::Debug for FixedSizeEventBuffer<N> {
 
 impl<const N: usize> IntoIterator for FixedSizeEventBuffer<N> {
     type Item = Event;
-    type IntoIter = std::collections::vec_deque::IntoIter<Event>;
+    type IntoIter = EventBufferIntoIter<N>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.events.into_iter()
+        EventBufferIntoIter(self)
     }
 }
+
+/// An owning iterator over the events in a fixed-size event buffer.
+#[derive(Clone, Debug)]
+pub struct EventBufferIntoIter<const N: usize>(FixedSizeEventBuffer<N>);
+
+impl<const N: usize> Iterator for EventBufferIntoIter<N> {
+    type Item = Event;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.0.events {
+            Backing::Metrics(metrics) => metrics.pop_front().map(Event::Metric),
+            Backing::Mixed(events) => events.pop_front(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.0.len();
+        (len, Some(len))
+    }
+}
+
+impl<const N: usize> DoubleEndedIterator for EventBufferIntoIter<N> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        match &mut self.0.events {
+            Backing::Metrics(metrics) => metrics.pop_back().map(Event::Metric),
+            Backing::Mixed(events) => events.pop_back(),
+        }
+    }
+}
+
+impl<const N: usize> ExactSizeIterator for EventBufferIntoIter<N> {}
+impl<const N: usize> FusedIterator for EventBufferIntoIter<N> {}
 
 /// An ergonomic wrapper over fallibly writing to fixed-size event buffers.
 ///
@@ -216,21 +439,30 @@ impl<const N: usize> IntoIterator for FixedSizeEventBuffer<N> {
 #[derive(Default)]
 pub struct EventBufferManager<const N: usize> {
     current: Option<FixedSizeEventBuffer<N>>,
+    buffer_factory: Option<BufferFactory<FixedSizeEventBuffer<N>>>,
 }
 
 impl<const N: usize> EventBufferManager<N> {
+    pub(super) fn with_factory(buffer_factory: Option<BufferFactory<FixedSizeEventBuffer<N>>>) -> Self {
+        Self {
+            current: None,
+            buffer_factory,
+        }
+    }
+
     /// Attempts to push an event into the current event buffer.
     ///
     /// If the event buffer is full, it's replaced with a new event buffer before pushing the event, and `Some(buffer)`
     /// is returned containing the old event buffer. Otherwise, `None` is returned.
     pub fn try_push(&mut self, event: Event) -> Option<FixedSizeEventBuffer<N>> {
-        let buffer = self.current.get_or_insert_default();
+        let factory = || make_buffer(self.buffer_factory.as_ref());
+        let buffer = self.current.get_or_insert_with(factory);
 
         match buffer.try_push(event) {
             Some(event) => {
                 // Our current buffer is full, so replace it with a new buffer before trying to write the event
                 // into it again, and return the old buffer to the caller.
-                let old_buffer = std::mem::take(buffer);
+                let old_buffer = mem::replace(buffer, factory());
 
                 if buffer.try_push(event).is_some() {
                     panic!("New event buffer is unexpectedly full.")
@@ -255,10 +487,39 @@ mod tests {
     use super::*;
     use crate::data_model::event::{
         eventd::EventD,
-        metric::Metric,
         service_check::{CheckStatus, ServiceCheck},
-        Event, EventType,
     };
+
+    #[test]
+    fn recycler_retains_at_most_one_empty_allocation_of_each_kind() {
+        fn backing_ptr(buffer: &FixedSizeEventBuffer<1>) -> *const () {
+            match &buffer.events {
+                Backing::Metrics(metrics) => std::ptr::from_ref(metrics.front().unwrap()).cast(),
+                Backing::Mixed(events) => std::ptr::from_ref(events.front().unwrap()).cast(),
+            }
+        }
+
+        let pool = Arc::new(EventBufferPool::<1>::default());
+        for event in [
+            Event::Metric(Metric::counter("metric", 1.0)),
+            Event::EventD(EventD::new("event", "event")),
+        ] {
+            let mut first = pool.buffer();
+            let mut second = pool.buffer();
+            assert!(first.try_push(event.clone()).is_none());
+            assert!(second.try_push(event.clone()).is_none());
+            let first_ptr = backing_ptr(&first);
+            assert_ne!(backing_ptr(&second), first_ptr);
+
+            drop(first);
+            drop(second);
+
+            let mut next = pool.buffer();
+            assert!(next.try_push(event.clone()).is_none());
+            assert_eq!(backing_ptr(&next), first_ptr);
+            assert_eq!(next.into_iter().collect::<Vec<_>>(), [event]);
+        }
+    }
 
     /// Builds a buffer holding metrics `a` and `c`, and events `b` and `d`, interleaved in that order.
     fn mixed_buffer() -> FixedSizeEventBuffer<8> {
@@ -281,6 +542,72 @@ mod tests {
     fn sorted(mut names: Vec<String>) -> Vec<String> {
         names.sort();
         names
+    }
+
+    #[test]
+    fn metric_backing_promotes_in_order_and_restarts_after_clear() {
+        let mut buffer = FixedSizeEventBuffer::<4>::default();
+        let first = Event::Metric(Metric::counter("first", 1.0));
+        let second = Event::Metric(Metric::counter("second", 1.0));
+        let eventd = Event::EventD(EventD::new("third", "third"));
+
+        assert!(buffer.try_push(first.clone()).is_none());
+        assert!(buffer.try_push(second.clone()).is_none());
+        let Backing::Metrics(metrics) = &buffer.events else {
+            panic!("metric-only batch should use compact backing");
+        };
+        assert_eq!(metrics.capacity(), buffer.capacity());
+        assert_eq!(buffer.events::<EventD>().count(), 0);
+
+        assert!(buffer.try_push(eventd.clone()).is_none());
+        assert!(matches!(&buffer.events, Backing::Mixed(_)));
+        let mut iter = buffer.clone().into_iter();
+        assert_eq!(iter.len(), 3);
+        assert_eq!(iter.next(), Some(first.clone()));
+        assert_eq!(iter.next_back(), Some(eventd));
+        assert_eq!(iter.next(), Some(second));
+        assert_eq!(iter.next(), None);
+
+        buffer.clear();
+        assert!(buffer.try_push(first.clone()).is_none());
+        assert!(matches!(&buffer.events, Backing::Metrics(_)));
+        assert_eq!(buffer.into_iter().next(), Some(first));
+    }
+
+    #[test]
+    fn compact_typed_views_filter_and_drain() {
+        let mut buffer = FixedSizeEventBuffer::<4>::default();
+        for name in ["a", "b", "c", "d"] {
+            assert!(buffer.try_push(Event::Metric(Metric::counter(name, 1.0))).is_none());
+        }
+        let eventd = Event::EventD(EventD::new("rejected", "rejected"));
+        assert_eq!(buffer.try_push(eventd.clone()), Some(eventd));
+        assert!(matches!(&buffer.events, Backing::Metrics(_)));
+        for metric in buffer.events_mut::<Metric>() {
+            metric.metadata_mut().set_unit("seconds");
+        }
+        assert!(buffer.events_mut::<EventD>().next().is_none());
+        assert!(buffer
+            .events::<Metric>()
+            .all(|metric| metric.metadata().unit() == Some("seconds")));
+        assert_eq!(buffer.take_events::<EventD>().count(), 0);
+
+        let extracted: Vec<_> = buffer
+            .extract_events::<Metric, _>(|metric| matches!(metric.context().name(), "a" | "c"))
+            .collect();
+        assert_eq!(metric_names(extracted.iter()), ["a", "c"]);
+        assert!(buffer.has_event_type(EventType::Metric));
+        assert_eq!(metric_names(buffer.events::<Metric>()), ["d", "b"]);
+        buffer.retain_events::<Metric, _>(|metric| metric.context().name() != "b");
+        assert_eq!(metric_names(buffer.events::<Metric>()), ["d"]);
+        assert_eq!(buffer.clone().into_events::<EventD>().count(), 0);
+        assert_eq!(
+            buffer.clone().into_events::<Metric>().next().unwrap().context().name(),
+            "d"
+        );
+        assert_eq!(buffer.take_events::<Metric>().count(), 1);
+        assert!(buffer.is_empty());
+        assert!(!buffer.has_event_type(EventType::Metric));
     }
 
     #[test]

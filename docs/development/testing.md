@@ -14,6 +14,14 @@ The Saluki testing strategy consists of four main pillars:
 Alongside these, we use fuzzing, Loom and Miri for concurrency and memory-model correctness, and Antithesis for
 fault-injected equivalence testing.
 
+## Architectures in CI
+
+Some CI test jobs have a variant for each architecture. Pushes to development branches, which include merge queue
+branches, run one variant of each: the arm64 variant where it exists. The other variants extend
+`.skip-on-development-push` (in `.gitlab-ci.yml`), so only pushes to `main` and release branches, tags, nightly
+pipelines, and pipelines from the web UI or the API run them. To run every variant for a pull request, run a pipeline
+for its branch from the GitLab UI.
+
 ## Unit tests
 
 These are found throughout the Rust codebase as you would expect. You can run them with `cargo test` or you can use
@@ -21,7 +29,8 @@ These are found throughout the Rust codebase as you would expect. You can run th
 skipped or compiled-out for platforms they're incompatible with. For conventions on test naming, table-driven tests,
 shared fixtures, and assertion density, see [Testing patterns](./testing-patterns.md).
 
-CI: `.gitlab/test.yml`—runs on both Linux (amd64/arm64) and macOS (amd64/arm64).
+CI: `.gitlab/test.yml`—runs on Linux and macOS. Development pushes run only the arm64 jobs. See
+[Architectures in CI](#architectures-in-ci).
 
 ### Property tests
 
@@ -35,7 +44,7 @@ In both cases, we either include or exclude property tests based on their name, 
 (`ci/tooling/property-test-targets.sh`) to figure out precisely _which_ packages have property tests to avoid
 building any crates that would be excluded once they're filtered at the point of calling `cargo nextest run ...`.
 
-CI runs `make test-property` on Linux (amd64/arm64).
+CI runs `make test-property` on Linux: arm64 on development pushes, and amd64 and arm64 on `main`.
 
 ### FIPS unit tests
 
@@ -179,7 +188,8 @@ already running on the host. The defaults live in `DEFAULT_ENV` in
 macOS, tests run as host processes, and ports from 49152 up are handed out as source ports for outbound connections.
 macOS refuses to bind a port that another user's process holds, so a listener in that range fails intermittently.
 
-CI: `.gitlab/e2e.yml`—same file as correctness, `e2e` stage. The Windows job is in `.gitlab/windows.yml`.
+CI: `.gitlab/e2e.yml`—same file as correctness, `e2e` stage. The Windows job is in `.gitlab/windows.yml`. The Linux
+and macOS jobs have an arm64 and an amd64 variant. See [Architectures in CI](#architectures-in-ci).
 
 The `panoramic` skill walks LLM agents through choosing and running a suite non-interactively.
 
@@ -266,7 +276,8 @@ Loom and Miri target concurrency and memory-model correctness rather than busine
 exhaustively explores how concurrent operations can interleave, to catch ordering bugs that are hard to hit through
 normal test runs. Run it with `make test-loom`. **Miri** runs tests under an interpreter that catches undefined
 behavior—data races, use-after-free, invalid memory access—that a normal test run wouldn't detect. Run it with `make
-test-miri`. Development and merge queue pushes run Miri on Linux but not on macOS. Nightly pipelines run both.
+test-miri`. Development and merge queue pushes run Miri only on Linux arm64. Pushes to `main` and nightly pipelines run
+it on Linux and macOS, on amd64 and arm64.
 
 ## Antithesis
 

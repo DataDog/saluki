@@ -191,6 +191,64 @@ impl CompiledFilters {
         let mut buf = NameBuf::new();
         self.key_filters.get(normalize_metric_name(&mut buf, metric_name)?)
     }
+
+    /// Returns the compiled rules that apply to `metric_name`, or `None` if no rule matches.
+    pub fn matching(&self, metric_name: &str) -> Option<MatchingFilters<'_>> {
+        let key_filter = self.key_filter(metric_name);
+        let value_filter = self.value_prefix_filters.get(metric_name);
+        (key_filter.is_some() || value_filter.is_some()).then_some(MatchingFilters {
+            key_filter,
+            value_filter,
+        })
+    }
+}
+
+/// Borrowed filter rules matching one metric name, ready to apply without repeating the rule lookup.
+pub struct MatchingFilters<'a> {
+    key_filter: Option<&'a CompiledKeyFilter>,
+    value_filter: Option<&'a CompiledValuePrefixFilter>,
+}
+
+impl MatchingFilters<'_> {
+    /// Applies the matching rules to `metric` and returns the total number of removed or replaced tags.
+    pub fn apply(&self, metric: &mut Metric, state: &mut TagSetMutViewState) -> usize {
+        let mut key_buf = TagBuf::new();
+        let mut tag_replacements = Vec::new();
+        let mut origin_tag_replacements = Vec::new();
+        let mut tag_set_view = metric.context_mut().tags_mut_view(state);
+        tag_set_view.retain_tags(|tag| {
+            filter_tag(
+                tag,
+                self.key_filter,
+                self.value_filter,
+                &mut key_buf,
+                &mut tag_replacements,
+            )
+        });
+        tag_set_view.retain_origin_tags(|tag| {
+            filter_tag(
+                tag,
+                self.key_filter,
+                self.value_filter,
+                &mut key_buf,
+                &mut origin_tag_replacements,
+            )
+        });
+        let total_removed = tag_set_view.finish();
+
+        if !tag_replacements.is_empty() || !origin_tag_replacements.is_empty() {
+            metric.context_mut().with_tag_sets_mut(|tags, origin_tags| {
+                for replacement in tag_replacements {
+                    tags.insert_tag(replacement);
+                }
+                for replacement in origin_tag_replacements {
+                    origin_tags.insert_tag(replacement);
+                }
+            });
+        }
+
+        total_removed
+    }
 }
 
 /// Normalizes `name` into `buf`, returning `None` if the intake never stores it. See [`metric_name::normalize_into`].
@@ -448,46 +506,12 @@ fn filter_tag(
 pub fn filter_metric_tags(
     metric: &mut Metric, state: &mut TagSetMutViewState, filters: &CompiledFilters,
 ) -> FilterMetricTagsOutcome {
-    let metric_name = metric.context().name();
-    let key_filter = filters.key_filter(metric_name);
-    let value_filter = filters.value_prefix_filters.get(metric_name);
-    if key_filter.is_none() && value_filter.is_none() {
+    let Some(matched) = filters.matching(metric.context().name()) else {
         return FilterMetricTagsOutcome::RuleMiss;
-    }
-
-    let mut key_buf = TagBuf::new();
-    let mut tag_replacements = Vec::new();
-    let mut origin_tag_replacements = Vec::new();
-    let mut tag_set_view = metric.context_mut().tags_mut_view(state);
-    tag_set_view.retain_tags(|tag| filter_tag(tag, key_filter, value_filter, &mut key_buf, &mut tag_replacements));
-    tag_set_view.retain_origin_tags(|tag| {
-        filter_tag(
-            tag,
-            key_filter,
-            value_filter,
-            &mut key_buf,
-            &mut origin_tag_replacements,
-        )
-    });
-    let total_removed = tag_set_view.finish();
-
-    if !tag_replacements.is_empty() || !origin_tag_replacements.is_empty() {
-        metric.context_mut().with_tag_sets_mut(|tags, origin_tags| {
-            for replacement in tag_replacements {
-                tags.insert_tag(replacement);
-            }
-            for replacement in origin_tag_replacements {
-                origin_tags.insert_tag(replacement);
-            }
-        });
-    }
-
-    if total_removed == 0 {
-        FilterMetricTagsOutcome::NoChange
-    } else {
-        FilterMetricTagsOutcome::Modified {
-            removed_tags: total_removed,
-        }
+    };
+    match matched.apply(metric, state) {
+        0 => FilterMetricTagsOutcome::NoChange,
+        removed_tags => FilterMetricTagsOutcome::Modified { removed_tags },
     }
 }
 

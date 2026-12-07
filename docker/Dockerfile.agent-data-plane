@@ -10,14 +10,10 @@
 # to do whatever it needs to do -- install packages, and so on -- while the "prepped" layer is basically just a pass-through
 # to an image that was built outside of this Dockerfile.
 
-ARG BUILDCACHE_IMAGE=scratch
 ARG SPDX_LICENSES_IMAGE=scratch
 ARG BUILD_IMAGE=ubuntu:26.04
 ARG BUILD_BASE=build-clean
 ARG APP_IMAGE=ubuntu:26.04
-
-# Buildcache stage: declare the buildcache "source" image so we can refer to it later on.
-FROM ${BUILDCACHE_IMAGE} AS buildcache-src
 
 # SPDX licenses stage: declare the optional prebuilt SPDX license "source" image, consumed by the
 # final-prep stage. Defaults to `scratch`; when left as the default, the license harvest fetches the
@@ -79,7 +75,6 @@ COPY . /adp
 # When the source (COPY . /adp) layer changes, this will invalidate this layer but it won't invalidate the caches
 # themselves, which should still allow for reusing previously cached build artifacts, if they exist.
 RUN --mount=type=bind,source=docker/scripts,target=/scripts \
-    --mount=type=bind,from=buildcache-src,source=/,target=/mnt/bcsrc \
     --mount=type=secret,id=aws-creds,target=/run/secrets/aws-creds.sh,required=false \
     --mount=type=cache,target=/adp/target,id=adp-target-${BUILD_TARGET}-${BUILD_PROFILE} \
     --mount=type=cache,target=/root/.cargo/registry,id=cargo-registry \
