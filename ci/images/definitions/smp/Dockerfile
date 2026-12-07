@@ -1,70 +1,44 @@
-# Builder stage: compile bloaty from source. Its build-only deps (cmake, ninja-build, g++) stay here.
-FROM registry.ddbuild.io/docker:24.0.4-jammy AS bloaty-builder
+# The `smp-ci` image, for the SMP jobs and `binary-size-analysis` in `.gitlab/benchmark.yml`. `base-ci` supplies the
+# Docker CLI, the AWS CLI, Git, and jq. This image adds the tools of the binary size analysis and the PR comments.
+#
+# The image pipeline builds this image as a child of `base-ci`, for amd64 only (see docs/development/ci-images.md).
+ARG BASE_IMAGE=registry.ddbuild.io/saluki/base-ci:latest
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    TZ=Etc/UTC
+# The install scripts, which `RUN` steps bind-mount, so that they don't go into a layer.
+FROM scratch AS ci-scripts
+COPY --chmod=+x ci/images/scripts/*.sh /
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl cmake ninja-build g++ bzip2 && \
-    rm -rf /var/lib/apt/lists/*
+# bloaty has no release binaries, so we build it from source. Its build tools stay in this stage.
+FROM ${BASE_IMAGE} AS bloaty-builder
 
-COPY ci/images/scripts/install-bloaty.sh /install-bloaty.sh
-RUN chmod +x /install-bloaty.sh && /install-bloaty.sh
+RUN --mount=type=bind,from=ci-scripts,target=/scripts \
+    apt-get update && \
+    apt-get install -y --no-install-recommends bzip2 cmake g++ ninja-build && \
+    /scripts/install-bloaty.sh
 
-# Builder stage: compile buildcache from source. Build-only deps (cmake, ninja-build, g++,
-# git for cloning the fork, libssl-dev for HTTPS remote-cache support) stay here.
-FROM registry.ddbuild.io/docker:24.0.4-jammy AS buildcache-builder
+FROM ${BASE_IMAGE}
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    TZ=Etc/UTC
-
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl git cmake ninja-build g++ libssl-dev && \
-    rm -rf /var/lib/apt/lists/*
-
-COPY ci/images/scripts/install-buildcache.sh /install-buildcache.sh
-RUN chmod +x /install-buildcache.sh && /install-buildcache.sh
-
-# Final stage: runtime-only dependencies. Build toolchain is not present here.
-FROM registry.ddbuild.io/docker:24.0.4-jammy
-
-ARG RUST_VERSION=1.96.0
-
-ENV DEBIAN_FRONTEND=noninteractive \
-    TZ=Etc/UTC
-
-# Runtime utilities for the benchmark/binary-size-analysis jobs. python3 + binutils are needed by
-# analyze-binary-size.py (objcopy / strip). No C/C++ toolchain here — bloaty is built in the
-# dedicated builder stage above and copied in below.
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends curl ca-certificates lsb-release git jq bc bzip2 python3 binutils && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
-RUN apt-get update && \
-    dd-package --bucket binaries-ddbuild-io-prod --package devtools/dd-package-dev --distribution "20.04" && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
-# Install Rust which is required by the Binary Size Analysis job.
-RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain ${RUST_VERSION}
 ENV PATH="/root/.cargo/bin:${PATH}"
 
-# Install pr-commenter for posting analysis reports back to GitHub.
-COPY ci/images/scripts/install-pr-commenter.sh /
-RUN chmod +x /install-pr-commenter.sh && /install-pr-commenter.sh
+# `analyze-binary-size.py` needs Python, and `objcopy` and `strip` from binutils.
+RUN --mount=type=bind,from=ci-scripts,target=/scripts \
+    apt-get update && \
+    apt-get install -y --no-install-recommends binutils python3 && \
+    /scripts/clean-temporary-caches.sh
 
-# Install AWS CLI for retrieiving credentials and settings for the SMP image registry location.
-COPY ci/images/scripts/install-awscli.sh /
-RUN chmod +x /install-awscli.sh && /install-awscli.sh
+# The Rust toolchain of `rust-toolchain.toml`, with its components, for `cargo metadata` in `analyze-binary-size.py`.
+# `rustup toolchain install` with no toolchain installs the one that the file names, with its components.
+RUN --mount=type=bind,source=rust-toolchain.toml,target=/tmp/rust/rust-toolchain.toml \
+    --mount=type=bind,from=ci-scripts,target=/scripts \
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none && \
+    cd /tmp/rust && rustup toolchain install && rustup show active-toolchain && \
+    /scripts/clean-temporary-caches.sh
 
-# Copy just the compiled bloaty binary from the builder stage.
+# The pr-commenter package installs its Python dependencies into its own virtual environment, so the externally managed
+# Python of Ubuntu 24.04 (PEP 668) doesn't block pip.
+RUN --mount=type=bind,from=ci-scripts,target=/scripts \
+    /scripts/install-pr-commenter.sh && \
+    rm -rf /root/.cache/pip && \
+    /scripts/clean-temporary-caches.sh
+
 COPY --from=bloaty-builder /usr/local/bin/bloaty /usr/local/bin/bloaty
-
-# Copy just the compiled buildcache binary from the builder stage.
-COPY --from=buildcache-builder /usr/local/bin/buildcache /usr/local/bin/buildcache
-
-COPY ci/images/definitions/smp/entrypoint.sh /
-RUN chmod +x /entrypoint.sh
-
-ENTRYPOINT [ "/entrypoint.sh" ]

@@ -1564,8 +1564,7 @@ The cases are the main test. A test of the harness alone covers what a passing c
   participant types.
 - No test pins the order of errors, or the text of help, listings or printed plans.
 - Each suite grows in the PR that adds what it tests. No PR is a tests PR.
-- The driver and the step tests are unit tests in the binary crate, because `make test` runs
-  `--lib --bins` and would skip a `tests/` directory.
+- The driver and the step tests are unit tests in the binary crate.
 - Tests that need a Docker daemon or a kind cluster are ignored, so `make test` and `make test-all`
   need neither. No CI job runs them; a person changing the mechanisms they cover runs them by hand.
 
