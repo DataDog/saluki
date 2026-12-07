@@ -352,6 +352,23 @@ mod tests {
     }
 
     #[test]
+    fn traces_differing_only_in_numeric_status_code_are_both_kept() {
+        let mut sampler = RareSampler::new(true, 5.0, Duration::from_secs(300), 200, SamplerCounters::new());
+        let trace_with_code = |code: i64| {
+            let mut span = make_top_level_span("svc", "op", "res");
+            span.attributes
+                .insert(MetaString::from("http.status_code"), AttributeValue::Int(code));
+            make_trace(vec![span])
+        };
+
+        assert!(sampler.sample(&mut trace_with_code(200), 0));
+        assert!(sampler.sample(&mut trace_with_code(404), 0));
+        // Each code is now known, so a repeat of either code is dropped.
+        assert!(!sampler.sample(&mut trace_with_code(200), 0));
+        assert!(!sampler.sample(&mut trace_with_code(404), 0));
+    }
+
+    #[test]
     fn non_top_level_span_not_considered() {
         let mut sampler = RareSampler::new(true, 5.0, Duration::from_secs(300), 200, SamplerCounters::new());
         // Span is NOT top-level and NOT measured.
