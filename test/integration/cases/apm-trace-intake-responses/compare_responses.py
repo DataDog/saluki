@@ -107,6 +107,7 @@ def wait_until_ready():
                 if send(address, "/v0.4/traces", MSGPACK, b"\x90", timeout=2).status == 200:
                     break
             except OSError:
+                # The server isn't listening yet: try again until the deadline.
                 pass
             if time.monotonic() > deadline:
                 raise RuntimeError(f"{address} never accepted an empty /v0.4/traces payload")
