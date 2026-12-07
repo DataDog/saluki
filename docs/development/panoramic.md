@@ -1161,11 +1161,12 @@ their difference as a defect.
 ### When only one intake receives a span
 
 Use `span.<field>` if the spans pair and one field differs. Use `paths: [spans]` only if an open gap explains why
-the entire span is on one side. For example, the Agent keeps `otlpprobe.conv.high.mixed_a` in the trace conversion
-case, but ADP drops it. There is no ADP span whose fields `compare` could check.
+the entire span is on one side. For example, the Agent keeps the second `feat.rare.status` trace in the trace
+obfuscation features case, but the rare sampler of ADP drops it. There is no ADP span whose fields `compare` could
+check.
 
-The entry for [this gap](https://github.com/DataDog/saluki/issues/3445) sets `kinds: [missing]` and lists the affected
-resources in `when`. Use `extra` for a span only ADP sends. A whole-span entry must set `kinds` to `[missing]` or
+The entry for [this gap](https://github.com/DataDog/saluki/issues/3578) sets `kinds: [missing]` and lists the affected
+span names in `when`. Use `extra` for a span only ADP sends. A whole-span entry must set `kinds` to `[missing]` or
 `[extra]` and select by `name` or `resource`; `service` alone is too broad. Panoramic matches `when` against the span on
 the side that has it. If ADP sends the span too, the `missing` path goes stale for that resource and `compare` checks
 the paired spans.
