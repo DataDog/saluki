@@ -41,13 +41,14 @@
 //!
 //! # Resolved string bytes
 //!
-//! Every reference is charged its string's length against a bound of 512 times the payload's length (at least
-//! 1 MiB), and a payload past it fails to decode ([`DecodeError::ResolvedStringsTooLarge`]), as a v1.0 payload does.
-//! Each resolved string is hashed into an attribute map here and again downstream, so without the bound a small
-//! payload that references one large string from many spans would cost work out of all proportion to its size. The
-//! trace-agent keeps its references as indexes and has no such bound: this is a deliberate deviation, which only
-//! payloads built to amplify meet. The payload's env, hostname, app version and attributes are charged once per
-//! trace, as every trace carries them.
+//! Each reference adds the length of its string to a total. The caller sets a bound on that total, as a number of bytes
+//! per byte of the payload, with a floor of 1 MiB. A payload past the bound fails to decode
+//! ([`DecodeError::ResolvedStringsTooLarge`]), as a v1.0 payload does. Each resolved string is hashed into an attribute
+//! map here and again downstream. Without the bound, a small payload that references one large string from many spans
+//! causes work far out of proportion to its size. The trace-agent keeps references as indexes and has no such bound.
+//! This bound is a deliberate deviation, and only payloads built to amplify reach it.
+//! Every trace carries the payload's env, hostname, app version and attributes, so the decoder charges them once per
+//! trace.
 //!
 //! # Promoted fields
 //!
@@ -110,11 +111,13 @@ const CONVERTED_V1_VALUE: MetaString = MetaString::from_static("v05");
 /// # Errors
 ///
 /// Returns a [`DecodeError`] if the input is not a well-formed v0.5 payload. Input that ends early is
-/// [`DecodeError::ShortBytes`].
-pub fn decode_v05_payload(bytes: &[u8]) -> Result<DecodedV1, DecodeError> {
+/// [`DecodeError::ShortBytes`]. A payload whose string references resolve to more than
+/// `resolved_bytes_per_payload_byte` bytes for each of its bytes is [`DecodeError::ResolvedStringsTooLarge`].
+pub fn decode_v05_payload(bytes: &[u8], resolved_bytes_per_payload_byte: usize) -> Result<DecodedV1, DecodeError> {
     let mut r = bytes;
     read::v0_read_array_len(&mut r, "payload")?;
-    let dictionary = Dictionary::read(&mut r, bytes.len())?;
+    let resolved = ResolvedBytes::for_payload(bytes.len(), resolved_bytes_per_payload_byte);
+    let dictionary = Dictionary::read(&mut r, resolved)?;
 
     let num_chunks = read::v0_read_array_len(&mut r, "trace list")?;
     let mut traces = Vec::with_capacity(read::preallocation(num_chunks));
@@ -171,8 +174,8 @@ struct Dictionary {
 }
 
 impl Dictionary {
-    /// Reads the dictionary of a payload of `payload_len` bytes.
-    fn read(r: &mut &[u8], payload_len: usize) -> Result<Self, DecodeError> {
+    /// Reads the dictionary of a payload, whose references may resolve to the bytes `resolved` allows.
+    fn read(r: &mut &[u8], resolved: ResolvedBytes) -> Result<Self, DecodeError> {
         let wire_len = read::v0_read_dictionary_len(r, "dictionary")?;
         // The count is backed by as many bytes, but a string takes more memory than its one-byte encoding: the table
         // grows as the strings decode.
@@ -200,7 +203,7 @@ impl Dictionary {
             strings,
             wire_len,
             zero_ref: zero_ref as u32,
-            resolved: ResolvedBytes::for_payload(payload_len),
+            resolved,
         })
     }
 

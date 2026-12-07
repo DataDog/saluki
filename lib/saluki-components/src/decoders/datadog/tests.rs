@@ -24,6 +24,9 @@ use super::{
     value,
 };
 
+/// Resolved string bytes allowed per payload byte, the native trace intake's default.
+pub(super) const RESOLVED_BYTES_PER_PAYLOAD_BYTE: usize = 512;
+
 /// Fixture cases, each pairing a base64-encoded payload with the value it must decode to.
 const FIXTURE_CASES_JSON: &str = include_str!("testdata/v1_decoder_cases.json");
 
@@ -234,8 +237,8 @@ fn check_case(case: &Case) {
     let bytes = general_purpose::STANDARD
         .decode(payload_base64)
         .unwrap_or_else(|e| panic!("case {name}: payload_base64 is not valid base64: {e}"));
-    let decoded =
-        decode_v1_payload(&bytes).unwrap_or_else(|e| panic!("case {name} ({description}): failed to decode: {e}"));
+    let decoded = decode_v1_payload(&bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE)
+        .unwrap_or_else(|e| panic!("case {name} ({description}): failed to decode: {e}"));
     let traces = decoded.traces;
 
     check!(name, traces.len(), expected.chunks.len());
@@ -328,7 +331,7 @@ fn check_case(case: &Case) {
 #[test]
 fn streaming_string_literal_then_reference() {
     // A literal string is added to the table; a later uint32 index resolves to the same value.
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
 
     let mut buf = Vec::new();
     encode::write_str(&mut buf, "abc").unwrap();
@@ -350,7 +353,7 @@ fn streaming_string_literal_then_reference() {
 
 #[test]
 fn streaming_string_unseen_index_rejected() {
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut buf = Vec::new();
     encode::write_uint(&mut buf, 5).unwrap();
     let mut r = buf.as_slice();
@@ -360,7 +363,7 @@ fn streaming_string_unseen_index_rejected() {
 
 #[test]
 fn attributes_array_not_multiple_of_three_rejected() {
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut buf = Vec::new();
     encode::write_array_len(&mut buf, 2).unwrap();
     encode::write_nil(&mut buf).unwrap();
@@ -372,7 +375,7 @@ fn attributes_array_not_multiple_of_three_rejected() {
 
 #[test]
 fn any_value_array_not_multiple_of_two_rejected() {
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut buf = Vec::new();
     encode::write_uint(&mut buf, 6).unwrap(); // array type
     encode::write_array_len(&mut buf, 3).unwrap();
@@ -386,7 +389,7 @@ fn any_value_array_not_multiple_of_two_rejected() {
 
 #[test]
 fn any_value_unknown_type_rejected() {
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut buf = Vec::new();
     encode::write_uint(&mut buf, 99).unwrap();
     let mut r = buf.as_slice();
@@ -407,7 +410,7 @@ fn unknown_field_number_is_skipped() {
     encode::write_uint(&mut buf, 2).unwrap(); // name
     encode::write_str(&mut buf, "op").unwrap();
 
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let span = decode_span(&mut r, &mut strings).unwrap();
     assert_eq!(span.service(), "svc");
@@ -426,7 +429,7 @@ fn unknown_field_inline_string_is_harvested() {
     encode::write_uint(&mut buf, 1).unwrap(); // service
     encode::write_uint(&mut buf, 1).unwrap(); // ...by reference to index 1
 
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let span = decode_span(&mut r, &mut strings).unwrap();
     assert_eq!(
@@ -455,7 +458,7 @@ fn unknown_field_nested_strings_are_harvested() {
     encode::write_uint(&mut buf, 2).unwrap(); // name
     encode::write_uint(&mut buf, 3).unwrap(); // ...-> "three"
 
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let span = decode_span(&mut r, &mut strings).unwrap();
     assert_eq!(strings.len(), 4, "three nested strings should have been harvested");
@@ -474,7 +477,7 @@ fn unknown_field_depth_cap_enforced() {
     }
     encode::write_uint(&mut buf, 0).unwrap();
 
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let err = decode_span(&mut r, &mut strings).unwrap_err();
     assert!(matches!(err, DecodeError::DepthExceeded { max: 64 }));
@@ -543,7 +546,7 @@ fn unknown_fields_at_every_level_are_harvested() {
     encode::write_uint(&mut buf, 2).unwrap(); // name
     encode::write_uint(&mut buf, 5).unwrap(); // -> "evt"
 
-    let traces = decode_v1_payload(&buf)
+    let traces = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE)
         .expect("payload with unknown fields should decode")
         .traces;
     assert_eq!(traces.len(), 1);
@@ -568,7 +571,7 @@ fn any_value_depth_cap_enforced() {
     encode::write_uint(&mut buf, 4).unwrap(); // innermost: int
     encode::write_sint(&mut buf, 0).unwrap();
 
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let err = value::read_any_value(&mut r, &mut strings).unwrap_err();
     assert!(matches!(err, DecodeError::DepthExceeded { max: 64 }));
@@ -617,7 +620,7 @@ fn implausibly_small_trace_chunks_rejected() {
     encode::write_map_len(&mut buf, 0).unwrap();
     encode::write_map_len(&mut buf, 0).unwrap();
 
-    let err = decode_v1_payload(&buf).unwrap_err();
+    let err = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     assert!(matches!(
         err,
         DecodeError::ImplausibleHeaderCount {
@@ -642,7 +645,7 @@ fn implausibly_small_spans_rejected() {
     encode::write_uint(&mut buf, 6).unwrap(); // traceID; makes the chunk itself large enough
     encode::write_bin(&mut buf, &[0; 16]).unwrap();
 
-    let err = decode_v1_payload(&buf).unwrap_err();
+    let err = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     assert!(matches!(
         err,
         DecodeError::ImplausibleHeaderCount {
@@ -709,7 +712,7 @@ fn overlong_trace_id_in_chunk_uses_final_16_bytes() {
     encode::write_uint(&mut buf, 5).unwrap(); // droppedTrace; keeps the chunk above its plausible minimum
     encode::write_bool(&mut buf, true).unwrap();
 
-    let traces = decode_v1_payload(&buf)
+    let traces = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE)
         .expect("payload with overlong trace ID should decode")
         .traces;
     assert_eq!(traces.len(), 1);
@@ -730,7 +733,7 @@ fn overlong_trace_id_in_span_link_uses_final_16_bytes() {
     encode::write_uint(&mut buf, 1).unwrap(); // traceID
     encode::write_bin(&mut buf, &id).unwrap();
 
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let span = decode_span(&mut r, &mut strings).unwrap();
     let (expected_high, expected_low) = split_trace_id(&id[1..]);
@@ -744,7 +747,7 @@ fn trailing_bytes_after_payload_rejected_reserved_marker() {
     encode::write_map_len(&mut buf, 0).unwrap(); // empty, otherwise-valid tracer payload
     buf.push(0xc1); // reserved MessagePack marker
 
-    let err = decode_v1_payload(&buf).unwrap_err();
+    let err = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     assert!(matches!(err, DecodeError::TrailingBytes { len: 1 }));
 }
 
@@ -754,7 +757,7 @@ fn trailing_bytes_after_payload_rejected_valid_value() {
     encode::write_map_len(&mut buf, 0).unwrap(); // empty, otherwise-valid tracer payload
     encode::write_uint(&mut buf, 42).unwrap(); // an otherwise-valid MessagePack value
 
-    let err = decode_v1_payload(&buf).unwrap_err();
+    let err = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     assert!(matches!(err, DecodeError::TrailingBytes { len: 1 }));
 }
 
@@ -826,7 +829,7 @@ fn decoded_payload_attributes_stay_apart_from_chunk_attributes() {
     encode::write_uint(&mut buf, 9).unwrap();
     write_string_attribute(&mut buf, "_dd.tags.process", "from-span");
 
-    let decoded = decode_v1_payload(&buf).expect("payload should decode");
+    let decoded = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).expect("payload should decode");
 
     assert_eq!(decoded.payload_attributes, attrs("_dd.tags.process", "from-payload"));
     assert_eq!(*decoded.traces[0].attributes, attrs("_dd.tags.process", "from-chunk"));
@@ -886,9 +889,9 @@ fn references_that_resolve_to_too_many_bytes_are_rejected() {
     }
 
     let start = std::time::Instant::now();
-    let error = decode_v1_payload(&buf).unwrap_err();
+    let error = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     let elapsed = start.elapsed();
-    let budget = buf.len() * read::RESOLVED_BYTES_PER_PAYLOAD_BYTE;
+    let budget = buf.len() * RESOLVED_BYTES_PER_PAYLOAD_BYTE;
     assert!(
         matches!(error, DecodeError::ResolvedStringsTooLarge { limit } if limit == budget),
         "{error:?}"
@@ -896,11 +899,11 @@ fn references_that_resolve_to_too_many_bytes_are_rejected() {
     assert!(elapsed < std::time::Duration::from_secs(5), "took {elapsed:?}");
 
     // A small table resolves at least `MIN_RESOLVED_BYTES`, however small the payload.
-    let strings = StringTable::new(0);
+    let strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     for _ in 0..read::MIN_RESOLVED_BYTES {
         strings.get(0).unwrap();
     }
-    let mut strings = StringTable::new(0);
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let index = strings.add(&"x".repeat(read::MIN_RESOLVED_BYTES));
     strings.get(index).unwrap();
     assert!(matches!(
@@ -915,7 +918,7 @@ proptest! {
     fn property_test_arbitrary_bytes_never_panic(input in prop::collection::vec(any::<u8>(), 0..2048)) {
         // The decoder must never panic on malformed input; it returns Ok or Err. This is not
         // exhaustive but catches simple robustness regressions on every test run.
-        let _ = decode_v1_payload(&input);
+        let _ = decode_v1_payload(&input, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     }
 }
 
@@ -925,7 +928,7 @@ fn truncated_v1_payload_is_short_input() {
     encode::write_map_len(&mut buf, 2).unwrap();
     encode::write_uint(&mut buf, 2).unwrap(); // container ID
     buf.extend_from_slice(&[0xa5, b'a', b'b']); // a 5-byte string cut after 2 bytes
-    let err = decode_v1_payload(&buf).unwrap_err();
+    let err = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     assert!(
         matches!(
             err,
@@ -941,7 +944,7 @@ fn truncated_v1_payload_is_short_input() {
     encode::write_map_len(&mut buf, 1).unwrap();
     encode::write_uint(&mut buf, 2).unwrap();
     encode::write_bool(&mut buf, true).unwrap();
-    let err = decode_v1_payload(&buf).unwrap_err();
+    let err = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     assert!(matches!(err, DecodeError::Msgpack { .. }), "{err:?}");
 }
 
@@ -976,8 +979,8 @@ fn payload_fields_and_attributes_are_charged_once_per_trace() {
     let large = "x".repeat(1 << 20);
     for (hostname, sha) in [(large.as_str(), "abc"), ("web-1", large.as_str())] {
         let bytes = fan_out_v1_payload(hostname, sha, 100_000);
-        let budget = bytes.len() * read::RESOLVED_BYTES_PER_PAYLOAD_BYTE;
-        let error = decode_v1_payload(&bytes).unwrap_err();
+        let budget = bytes.len() * RESOLVED_BYTES_PER_PAYLOAD_BYTE;
+        let error = decode_v1_payload(&bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
         assert!(
             matches!(error, DecodeError::ResolvedStringsTooLarge { limit } if limit == budget),
             "{error:?}"
@@ -986,7 +989,11 @@ fn payload_fields_and_attributes_are_charged_once_per_trace() {
 
     // Many traces with the usual sizes of hostname and commit SHA are well within the bound.
     let sha = "4f0e7c2a9b1d3e5f60718293a4b5c6d7e8f90123";
-    let decoded = decode_v1_payload(&fan_out_v1_payload("web-1.us-east-1.example.com", sha, 100_000)).unwrap();
+    let decoded = decode_v1_payload(
+        &fan_out_v1_payload("web-1.us-east-1.example.com", sha, 100_000),
+        RESOLVED_BYTES_PER_PAYLOAD_BYTE,
+    )
+    .unwrap();
     assert_eq!(decoded.traces.len(), 100_000);
     assert_eq!(decoded.traces[99_999].payload.hostname, "web-1.us-east-1.example.com");
     assert_eq!(
@@ -1016,7 +1023,7 @@ fn every_reference_to_a_string_shares_it() {
         }
     }
 
-    let decoded = decode_v1_payload(&buf).unwrap();
+    let decoded = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
     let spans = decoded.traces[0].spans();
     assert_eq!(spans[1].service(), service);
     assert_eq!(spans[0].service().as_ptr(), spans[1].service().as_ptr());
@@ -1035,13 +1042,13 @@ fn a_chunk_without_a_priority_has_priority_zero() {
     encode::write_uint(&mut buf, 2).unwrap(); // origin
     encode::write_str(&mut buf, "synthetics").unwrap();
 
-    let decoded = decode_v1_payload(&buf).unwrap();
+    let decoded = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
     assert_eq!(decoded.traces[0].priority, Some(0));
 }
 
 #[test]
-fn a_chunk_of_priority_none_has_no_priority() {
-    // As the reference's `GetSamplingPriorityV1`, which reads -128 as no priority.
+fn a_chunk_of_priority_none_keeps_its_priority() {
+    // The reference keeps -128 on the chunk. Its samplers, and ours, read it as no priority.
     let payload = |priority: i32| {
         let mut buf = Vec::new();
         encode::write_map_len(&mut buf, 1).unwrap(); // tracer payload
@@ -1054,6 +1061,18 @@ fn a_chunk_of_priority_none_has_no_priority() {
         encode::write_sint(&mut buf, priority.into()).unwrap();
         buf
     };
-    assert_eq!(decode_v1_payload(&payload(-128)).unwrap().traces[0].priority, None);
-    assert_eq!(decode_v1_payload(&payload(2)).unwrap().traces[0].priority, Some(2));
+    assert_eq!(
+        decode_v1_payload(&payload(-128), RESOLVED_BYTES_PER_PAYLOAD_BYTE)
+            .unwrap()
+            .traces[0]
+            .priority,
+        Some(-128)
+    );
+    assert_eq!(
+        decode_v1_payload(&payload(2), RESOLVED_BYTES_PER_PAYLOAD_BYTE)
+            .unwrap()
+            .traces[0]
+            .priority,
+        Some(2)
+    );
 }

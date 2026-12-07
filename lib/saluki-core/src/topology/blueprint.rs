@@ -28,7 +28,7 @@ use crate::{
         forwarders::ForwarderBuilder, relays::RelayBuilder, sources::SourceBuilder, transforms::TransformBuilder,
         BuildContext, ComponentContext, ComponentType,
     },
-    data_model::event::Event,
+    data_model::event::{metric::Metric, Event},
     health::HealthRegistry,
     runtime::{
         halt::HaltWatch,
@@ -561,10 +561,9 @@ impl TopologyBuildState {
         //
         // TODO: Somewhat fragile. Need to revisit this.
         // TODO: Add a firm subitem for payloads when we have payload interconnects.
-        let max_in_flight_event_buffers = ((live_transforms + live_destinations) * interconnect_capacity)
-            + self.sources.len()
-            + live_decoders
-            + live_transforms;
+        let event_buffer_producers = self.sources.len() + live_decoders + live_transforms;
+        let max_in_flight_event_buffers =
+            ((live_transforms + live_destinations) * interconnect_capacity) + event_buffer_producers;
 
         bounds_builder
             .firm()
@@ -580,6 +579,20 @@ impl TopologyBuildState {
                         UsageExpr::struct_size::<Event>("event"),
                         UsageExpr::constant("default event buffer capacity", DEFAULT_EVENTS_BUFFER_CAPACITY),
                     ),
+                ),
+            ))
+            // Each producing component's recycler can retain one idle metric-only backing and one idle mixed backing.
+            .with_expr(UsageExpr::product(
+                "event buffer recyclers",
+                UsageExpr::constant("event buffer producers", event_buffer_producers),
+                UsageExpr::product(
+                    "",
+                    UsageExpr::sum(
+                        "recycled event buffer backings",
+                        UsageExpr::struct_size::<Metric>("metric"),
+                        UsageExpr::struct_size::<Event>("event"),
+                    ),
+                    UsageExpr::constant("default event buffer capacity", DEFAULT_EVENTS_BUFFER_CAPACITY),
                 ),
             ));
     }
@@ -1147,7 +1160,7 @@ mod tests {
     use super::{TopologyBlueprint, TopologyReady, WorkerPoolConfiguration};
     use crate::accounting::{ComponentRegistry, MemoryBounds, MemoryBoundsBuilder, MemoryLimiter};
     use crate::components::BuildContext;
-    use crate::data_model::event::Event;
+    use crate::data_model::event::{metric::Metric, Event};
     use crate::runtime::{self, state::ResourceRegistry, Name};
     use crate::test_support::wait_until;
     use crate::topology::{ids::get_component_relative_identifier, topology_identifier, ComponentId};
@@ -2202,12 +2215,15 @@ mod tests {
         let total_interconnect_capacity = interconnect_capacity * (transforms + destinations);
         let expected_min = total_interconnect_capacity * std::mem::size_of::<EventsBuffer>();
 
-        // Firm: the maximum number of in-flight event buffers, each sized as one events-buffer container plus the
-        // events it holds at the default per-buffer capacity. The firm total is additive with the minimum.
-        let max_in_flight = ((transforms + destinations) * interconnect_capacity) + sources + decoders + transforms;
+        // Firm: the maximum number of in-flight event buffers plus each producer's retained recycler backings
+        // (one metric-only and one mixed allocation at default capacity). The firm total is additive with the minimum.
+        let producers = sources + decoders + transforms;
+        let max_in_flight = ((transforms + destinations) * interconnect_capacity) + producers;
         let per_buffer =
             std::mem::size_of::<EventsBuffer>() + (std::mem::size_of::<Event>() * DEFAULT_EVENTS_BUFFER_CAPACITY);
-        let expected_firm = expected_min + (max_in_flight * per_buffer);
+        let per_producer_recycler =
+            (std::mem::size_of::<Metric>() + std::mem::size_of::<Event>()) * DEFAULT_EVENTS_BUFFER_CAPACITY;
+        let expected_firm = expected_min + (max_in_flight * per_buffer) + (producers * per_producer_recycler);
 
         let bounds = {
             let guard = blueprint.build_state.lock().expect("topology blueprint mutex poisoned");

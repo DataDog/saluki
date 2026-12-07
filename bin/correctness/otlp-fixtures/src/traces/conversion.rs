@@ -54,7 +54,7 @@ const ZERO_SERVICE: &str = "probe-conv-zero";
 /// The service that a `service.name` span attribute gives a span of `SERVICE`.
 const SPAN_ATTRIBUTE_SERVICE: &str = "probe-conv-span-service";
 
-/// The service that a `datadog.service` span attribute gives a span of `SERVICE`.
+/// The value of the `datadog.service` span attribute of a span of `SERVICE`.
 const DATADOG_SPAN_SERVICE: &str = "probe-conv-dd-span-service";
 
 /// The low half of the trace IDs of `high_traces`, and the first of the low halves of its other traces.

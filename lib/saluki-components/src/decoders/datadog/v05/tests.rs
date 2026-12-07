@@ -9,8 +9,10 @@ use saluki_core::data_model::event::trace::{AttributeValue, Span};
 
 use super::{decode_v05_payload, Dictionary};
 use crate::decoders::datadog::json::tests::check_fixture;
+use crate::decoders::datadog::read::{self, ResolvedBytes};
+use crate::decoders::datadog::tests::RESOLVED_BYTES_PER_PAYLOAD_BYTE;
 use crate::decoders::datadog::v04::tests::{alloc_tracking, encode_value, s, string_attr, V};
-use crate::decoders::datadog::{read, DecodeError, DecodedV1};
+use crate::decoders::datadog::{DecodeError, DecodedV1};
 
 const FIXTURE_CASES: &str = include_str!("../testdata/v05_cases.json");
 
@@ -42,12 +44,17 @@ fn payload(dictionary: &[&str], chunks: Vec<Vec<V>>) -> Vec<u8> {
 }
 
 fn decode(bytes: &[u8]) -> DecodedV1 {
-    decode_v05_payload(bytes).expect("payload should decode")
+    decode_v05_payload(bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE).expect("payload should decode")
 }
 
 #[test]
 fn fixture_cases_decode_as_the_reference_decodes_them() {
-    check_fixture(FIXTURE_CASES, |_, body| decode_v05_payload(body), &[], false);
+    check_fixture(
+        FIXTURE_CASES,
+        |_, body| decode_v05_payload(body, RESOLVED_BYTES_PER_PAYLOAD_BYTE),
+        &[],
+        false,
+    );
 }
 
 const REFERENCE_DICTIONARY: &[&str] = &[
@@ -131,7 +138,11 @@ fn dictionary_is_rebuilt_as_the_reference_string_table() {
     ];
     for (input, table, zero_ref) in cases {
         let bytes = encode_value(&V::Arr(input.iter().map(|value| s(value)).collect()));
-        let dictionary = Dictionary::read(&mut bytes.as_slice(), bytes.len()).unwrap();
+        let dictionary = Dictionary::read(
+            &mut bytes.as_slice(),
+            ResolvedBytes::for_payload(bytes.len(), RESOLVED_BYTES_PER_PAYLOAD_BYTE),
+        )
+        .unwrap();
         let strings: Vec<&str> = dictionary.strings.iter().map(|value| value.as_ref()).collect();
         assert_eq!(&strings, table, "{input:?}");
         assert_eq!(dictionary.zero_ref, *zero_ref, "{input:?}");
@@ -161,7 +172,7 @@ fn reference_size_limits_and_string_refs_are_enforced() {
         b"\x9b\x91\xa20c\xdd\xe12]\x08\xf60\x9a\x9a\x9a",
     ];
     for bytes in limited {
-        let error = decode_v05_payload(bytes).unwrap_err();
+        let error = decode_v05_payload(bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
         assert!(
             matches!(error, DecodeError::OversizeHeader { .. }),
             "{bytes:?}: {error:?}"
@@ -169,7 +180,11 @@ fn reference_size_limits_and_string_refs_are_enforced() {
     }
 
     // TestUnmarshalMsgDictionaryRejectsInvalidStringRef.
-    let error = decode_v05_payload(b"\x91\x90\x91\x91\x9c\x0000000000\x80\x800").unwrap_err();
+    let error = decode_v05_payload(
+        b"\x91\x90\x91\x91\x9c\x0000000000\x80\x800",
+        RESOLVED_BYTES_PER_PAYLOAD_BYTE,
+    )
+    .unwrap_err();
     assert!(
         matches!(error, DecodeError::DictionaryIndexOutOfRange { index: 0 }),
         "{error:?}"
@@ -205,7 +220,8 @@ fn small_inputs_with_huge_counts_allocate_little() {
         ("meta", meta),
         ("meta half backed", half_backed),
     ] {
-        let (result, peak) = alloc_tracking::peak_during(|| decode_v05_payload(&bytes));
+        let (result, peak) =
+            alloc_tracking::peak_during(|| decode_v05_payload(&bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE));
         assert!(result.is_err(), "{name}");
         assert!(peak < 1 << 20, "{name}: peak {peak} bytes for {} bytes", bytes.len());
     }
@@ -252,10 +268,10 @@ fn references_that_resolve_to_too_many_bytes_are_rejected_quickly() {
     let large = "x".repeat(256 << 10);
     let chunks = vec![(0..100_000).map(|_| span([1; 4], [0; 3], &[(1, 1)], &[])).collect()];
     let bytes = payload(&["", &large], chunks);
-    let budget = bytes.len() * read::RESOLVED_BYTES_PER_PAYLOAD_BYTE;
+    let budget = bytes.len() * RESOLVED_BYTES_PER_PAYLOAD_BYTE;
 
     let start = std::time::Instant::now();
-    let error = decode_v05_payload(&bytes).unwrap_err();
+    let error = decode_v05_payload(&bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     let elapsed = start.elapsed();
     assert!(
         matches!(error, DecodeError::ResolvedStringsTooLarge { limit } if limit == budget),
@@ -263,6 +279,21 @@ fn references_that_resolve_to_too_many_bytes_are_rejected_quickly() {
     );
     // Decoding stops once the references have resolved to the bound, a few hundred spans in.
     assert!(elapsed < std::time::Duration::from_secs(5), "took {elapsed:?}");
+}
+
+#[test]
+fn the_resolved_bytes_bound_follows_the_given_ratio() {
+    // Two spans whose four string fields reference one 2 MiB string: about 2 MiB that resolves to 16 MiB, a ratio
+    // near 8.
+    let large = "x".repeat(2 << 20);
+    let bytes = payload(&["", &large], vec![vec![span([1; 4], [0; 3], &[], &[]); 2]]);
+
+    let error = decode_v05_payload(&bytes, 4).unwrap_err();
+    assert!(
+        matches!(error, DecodeError::ResolvedStringsTooLarge { limit } if limit == bytes.len() * 4),
+        "{error:?}"
+    );
+    assert!(decode_v05_payload(&bytes, 16).is_ok());
 }
 
 #[test]
@@ -316,7 +347,7 @@ fn payloads_that_share_long_strings_are_accepted() {
         .sum();
     let ratio = resolved / bytes.len();
     assert!(
-        (50..read::RESOLVED_BYTES_PER_PAYLOAD_BYTE / 2).contains(&ratio),
+        (50..RESOLVED_BYTES_PER_PAYLOAD_BYTE / 2).contains(&ratio),
         "ratio {ratio}"
     );
 }
@@ -347,13 +378,16 @@ fn short_input_is_distinguishable() {
         ("truncated full payload", &full[..full.len() - 3]),
     ];
     for (name, bytes) in cases {
-        let error = decode_v05_payload(bytes).unwrap_err();
+        let error = decode_v05_payload(bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
         assert!(matches!(error, DecodeError::ShortBytes { .. }), "{name}: {error:?}");
     }
 
     // Every strict prefix of a valid payload fails to decode.
     for len in 0..full.len() {
-        assert!(decode_v05_payload(&full[..len]).is_err(), "prefix of {len} bytes");
+        assert!(
+            decode_v05_payload(&full[..len], RESOLVED_BYTES_PER_PAYLOAD_BYTE).is_err(),
+            "prefix of {len} bytes"
+        );
     }
 }
 
@@ -404,7 +438,7 @@ proptest! {
     #[test]
     fn property_test_arbitrary_bytes_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
         // Any outcome is fine as long as decoding returns. Each decoded chunk takes at least one byte.
-        if let Ok(decoded) = decode_v05_payload(&bytes) {
+        if let Ok(decoded) = decode_v05_payload(&bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE) {
             prop_assert!(decoded.traces.len() <= bytes.len());
         }
     }
@@ -423,7 +457,7 @@ proptest! {
     ) {
         let dictionary: Vec<&str> = dictionary.iter().map(String::as_str).collect();
         let bytes = payload(&dictionary, chunks.clone());
-        let decoded = decode_v05_payload(&bytes);
+        let decoded = decode_v05_payload(&bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
         prop_assert!(decoded.is_ok(), "the unmutated payload must decode: {:?}", decoded.err());
         let decoded = decoded.unwrap();
         prop_assert_eq!(decoded.traces.len(), chunks.len());
@@ -440,7 +474,7 @@ proptest! {
             mutated.truncate(truncate_at.index(mutated.len() + 1));
         }
         // Any outcome is fine. The peak is only checked against a loose ceiling, to catch a runaway allocation.
-        let (_, peak) = alloc_tracking::peak_during(|| decode_v05_payload(&mutated));
+        let (_, peak) = alloc_tracking::peak_during(|| decode_v05_payload(&mutated, RESOLVED_BYTES_PER_PAYLOAD_BYTE));
         let bound = 2 * read::MAX_PREALLOCATED_ELEMENTS * std::mem::size_of::<Span>() + 2048 * mutated.len();
         prop_assert!(peak <= bound, "peak {} bytes for {} bytes (bound {})", peak, mutated.len(), bound);
     }
@@ -486,8 +520,8 @@ fn payload_fields_are_charged_once_per_trace() {
     // 1 TB of them downstream.
     let large = "x".repeat(1 << 20);
     let bytes = fan_out_payload(&large, &large, 500_000);
-    let budget = bytes.len() * read::RESOLVED_BYTES_PER_PAYLOAD_BYTE;
-    let error = decode_v05_payload(&bytes).unwrap_err();
+    let budget = bytes.len() * RESOLVED_BYTES_PER_PAYLOAD_BYTE;
+    let error = decode_v05_payload(&bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     assert!(
         matches!(error, DecodeError::ResolvedStringsTooLarge { limit } if limit == budget),
         "{error:?}"
