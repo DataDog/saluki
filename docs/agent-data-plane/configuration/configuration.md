@@ -1315,6 +1315,7 @@ The following settings are specific to ADP and have no equivalent in the core ag
 | `apm_config.obfuscation.sql.keep_sql_alias`                     | Preserve SQL aliases in obfuscation                               |                       |
 | `apm_config.obfuscation.sql.replace_digits`                     | Replace digits in SQL obfuscation                                 |                       |
 | `apm_config.obfuscation.sql.table_names`                        | Collect table names during obfuscation                            |                       |
+| `data_plane.checks.max_message_size`                            | Maximum checks IPC gRPC request size in bytes                     | 33554432              |
 | `data_plane.experimental.apm.enabled`                           | Run the experimental APM proxy in front of the trace-agent        | false                 |
 | `data_plane.experimental.apm.native_trace_intake`               | Serve the trace intake endpoints in ADP                           | false                 |
 | `data_plane.experimental.apm.proxy_destination`                 | HTTP or Unix socket URL of the relocated trace-agent              | http://127.0.0.1:8127 |
@@ -1341,10 +1342,13 @@ The following settings are specific to ADP and have no equivalent in the core ag
 | `otlp_cached_tagsets_limit`                                     | Max cached OTLP tagsets                                           |                       |
 | `otlp_config.receiver.protocols.http.transport`                 | OTLP HTTP receiver transport                                      |                       |
 | `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind` | Enable OTLP top-level-by-span-kind                                |                       |
-| `otlp_config.traces.ignore_missing_datadog_fields`              | Ignore missing Datadog fields in OTLP                             |                       |
 | `otlp_config.traces.string_interner_size`                       | OTLP trace string interner capacity                               |                       |
 | `otlp_string_interner_size`                                     | OTLP context interner capacity                                    |                       |
 | `serializer_max_metrics_per_payload`                            | Max metrics per payload                                           |                       |
+
+### `data_plane.checks.max_message_size`
+
+Set a positive number of bytes. The checks IPC server rejects gRPC messages larger than this limit. Increase the limit only if checks send larger payloads, which can increase memory use. Restart ADP to apply a change.
 
 ### `data_plane.experimental.apm.*`
 

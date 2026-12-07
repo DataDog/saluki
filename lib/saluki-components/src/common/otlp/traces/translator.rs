@@ -30,7 +30,6 @@ use crate::common::otlp::util::{
 use crate::common::otlp::value::otlp_value_to_string;
 use crate::common::otlp::Metrics;
 
-const DATADOG_HOSTNAME_ATTR: &str = "datadog.host.name";
 const TELEMETRY_SDK_LANGUAGE: &str = "telemetry.sdk.language";
 const TELEMETRY_SDK_VERSION: &str = "telemetry.sdk.version";
 
@@ -91,18 +90,18 @@ struct OtlpResourceMeta {
 /// All known fields are also inserted into the returned `attributes` map so that downstream code
 /// can use a single map lookup regardless of whether a field is explicitly modelled on `Trace`.
 fn extract_resource_meta(
-    attributes: &[otlp_common::KeyValue], ignore_missing_fields: bool, default_hostname: &MetaString,
+    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString,
     infra_attributes: Option<(&OtlpOriginTagResolver, ContainerTagPromotion)>, interner: &GenericMapInterner,
     string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> OtlpResourceMeta {
     // Reuse the existing normalizing helpers (span_attrs = empty, resource_attrs = full).
     let empty: &[otlp_common::KeyValue] = &[];
 
-    let env = get_otel_env(attributes, empty, ignore_missing_fields, interner, string_builder);
-    let app_version = get_otel_version(attributes, empty, ignore_missing_fields, interner, string_builder);
-    let container_id = get_otel_container_id(attributes, empty, ignore_missing_fields, interner, string_builder);
+    let env = get_otel_env(attributes, empty, interner, string_builder);
+    let app_version = get_otel_version(attributes, empty, interner, string_builder);
+    let container_id = get_otel_container_id(attributes, empty, interner, string_builder);
 
-    let hostname = resolve_hostname(attributes, ignore_missing_fields, default_hostname, interner);
+    let hostname = resolve_hostname(attributes, default_hostname, interner);
 
     let language_name = get_string_attribute(attributes, TELEMETRY_SDK_LANGUAGE)
         .filter(|s| !s.is_empty())
@@ -154,7 +153,7 @@ fn extract_resource_meta(
     // span's stats buckets, and no setting raises the tier yet.
     let mut span_attributes = Vec::new();
     if let Some((resolver, promotion)) = infra_attributes {
-        let infra_tags = resolver.resolve_resource_tags(attributes, OriginTagCardinality::Low);
+        let infra_tags = resolver.resolve_trace_resource_tags(attributes, OriginTagCardinality::Low);
         span_attributes = write_infra_tag_attributes(infra_tags, promotion, interner, &mut attr_map);
     }
 
@@ -179,18 +178,10 @@ fn extract_resource_meta(
 /// Resolves the payload hostname from the resource's source.
 ///
 /// A hostname source gives its identifier, a serverless source gives no hostname, and a resource with no source gets
-/// `default_hostname`. When missing Datadog fields are ignored, only an explicit `datadog.host.name` counts.
+/// `default_hostname`.
 fn resolve_hostname(
-    attributes: &[otlp_common::KeyValue], ignore_missing_fields: bool, default_hostname: &MetaString,
-    interner: &GenericMapInterner,
+    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, interner: &GenericMapInterner,
 ) -> MetaString {
-    if ignore_missing_fields {
-        return get_string_attribute(attributes, DATADOG_HOSTNAME_ATTR)
-            .filter(|s| !s.is_empty())
-            .map(|s| MetaString::from_interner(s, interner))
-            .unwrap_or_default();
-    }
-
     match resolve_source_from_attributes(attributes) {
         Some(source) if source.kind == SourceKind::Hostname => MetaString::from_interner(&source.identifier, interner),
         Some(_) => MetaString::default(),
@@ -246,9 +237,6 @@ pub struct OtlpTracesSettings {
     /// Whether spans are marked top-level by their span kind.
     pub enable_compute_top_level_by_span_kind: bool,
 
-    /// Whether spans missing intake-required fields are translated rather than rejected.
-    pub ignore_missing_datadog_fields: bool,
-
     /// Whether entity and global tags from the workload metadata store are enriched onto traces.
     pub infra_attributes_enabled: bool,
 
@@ -282,7 +270,6 @@ pub(crate) fn traces_settings() -> OtlpTracesSettings {
         string_interner_size: NonZeroUsize::new(512 * 1024).unwrap(),
         probabilistic_sampler_sampling_percentage: 0.0,
         enable_compute_top_level_by_span_kind: true,
-        ignore_missing_datadog_fields: false,
         infra_attributes_enabled: true,
         container_tag_promotion: ContainerTagPromotion::Off,
         span_name_as_resource_name: false,
@@ -326,7 +313,6 @@ impl OtlpTracesTranslator {
         let rate = config.probabilistic_sampler_sampling_percentage / 100.0;
         let receiver_sampling_rate = if rate > 0.0 && rate < 1.0 { rate } else { 1.0 };
         let conversion = SpanConversion {
-            ignore_missing_fields: config.ignore_missing_datadog_fields,
             compute_top_level_by_span_kind: config.enable_compute_top_level_by_span_kind,
             max_resource_len,
             naming: SpanNaming::select(
@@ -358,7 +344,6 @@ impl OtlpTracesTranslator {
 
     pub fn translate_spans(&mut self, resource_spans: ResourceSpans, metrics: &Metrics) -> impl Iterator<Item = Event> {
         let mut resource: OtlpResource = resource_spans.resource.unwrap_or_default();
-        let ignore_missing_fields = self.config.ignore_missing_datadog_fields;
         let receive_v1 = self.config.disable_receive_resource_spans_v2;
         let conversion = &self.conversion;
         let interner = &self.interner;
@@ -373,7 +358,6 @@ impl OtlpTracesTranslator {
             .then_some((&self.origin_tag_resolver, self.config.container_tag_promotion));
         let mut resource_meta = extract_resource_meta(
             &resource.attributes,
-            ignore_missing_fields,
             &self.default_hostname,
             infra_attributes,
             interner,
@@ -1124,23 +1108,6 @@ mod tests {
     }
 
     #[test]
-    fn translate_spans_honors_only_datadog_host_name_when_ignoring_missing_fields() {
-        let settings = OtlpTracesSettings {
-            ignore_missing_datadog_fields: true,
-            ..traces_settings()
-        };
-        assert_eq!(
-            translate_hostname(settings.clone(), vec![string_kv("host.name", "ignored")]),
-            ""
-        );
-        assert_eq!(translate_hostname(settings.clone(), vec![]), "");
-        assert_eq!(
-            translate_hostname(settings, vec![string_kv("datadog.host.name", "my-host")]),
-            "my-host"
-        );
-    }
-
-    #[test]
     fn translate_spans_groups_spans_by_trace_id() {
         let trace_a = [0xAAu8; 16];
         let trace_b = [0xBBu8; 16];
@@ -1398,6 +1365,40 @@ mod tests {
             !tags.iter().any(|tag| tag.starts_with("region:sender-r")),
             "got {tags:?}"
         );
+    }
+
+    #[test]
+    fn translate_spans_enriches_from_the_container_id_and_ignores_the_datadog_alias() {
+        let provider = || {
+            let mut provider = TestWorkloadProvider::new();
+            provider
+                .add_entity(EntityId::Container("container-a".into()), &["cloud.region:region-a"])
+                .add_entity(EntityId::Container("container-b".into()), &["cloud.region:region-b"]);
+            provider
+        };
+
+        // The payload and the enrichment both identify `container-a`.
+        let rs = build_resource_spans(
+            vec![
+                string_kv("container.id", "container-a"),
+                string_kv("datadog.container_id", "container-b"),
+            ],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate_with_enrichment(provider(), ContainerTagPromotion::Off, true, rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].payload.container_id.as_ref(), "container-a");
+        assert_eq!(attr(&traces[0], "cloud.region").as_deref(), Some("region-a"));
+
+        // The alias alone identifies no container.
+        let rs = build_resource_spans(
+            vec![string_kv("datadog.container_id", "container-b")],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate_with_enrichment(provider(), ContainerTagPromotion::Off, true, rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].payload.container_id.as_ref(), "");
+        assert_eq!(attr(&traces[0], "cloud.region"), None);
     }
 
     #[test]
