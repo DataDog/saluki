@@ -26,7 +26,8 @@ A pipeline for a branch that starts with `engraver-auto-bump-feature-` or
   the full suite.
 - `required-checks` passes when `check-devcontainer-only` passes.
 
-Merge queue branches don't match these names, so the merge queue runs the full suite.
+Merge queue branches don't match these names, so the merge queue runs the full suite. Like every development push, it
+runs only one architecture variant of each test job. See [Architectures in CI](./testing.md#architectures-in-ci).
 
 ## The required status
 

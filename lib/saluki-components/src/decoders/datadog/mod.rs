@@ -47,9 +47,6 @@ use crate::common::traces::{attribute_as_string, TAG_PROCESS_TAGS, TAG_SDK_OTLP_
 /// Plausible minimum average wire size of a trace chunk containing a span list and 16-byte trace ID.
 const MIN_BYTES_PER_TRACE_CHUNK: u32 = 22;
 
-/// Chunk priority that the trace-agent reads as no priority at all (`PriorityNone`).
-const PRIORITY_NONE: i32 = -128;
-
 /// Plausible minimum average wire size of a span containing a random span ID and epoch-nanosecond start time.
 const MIN_BYTES_PER_SPAN: u32 = 21;
 
@@ -101,8 +98,10 @@ pub fn decode_v1_payload(bytes: &[u8]) -> Result<DecodedV1, DecodeError> {
         trace.origin = chunk.origin;
         trace.payload = payload_fields.clone();
         trace.attributes = Arc::new(chunk.attributes);
-        // As the reference's `GetSamplingPriorityV1`, which reads `PriorityNone` as no priority.
-        trace.priority = (chunk.priority != PRIORITY_NONE).then_some(chunk.priority);
+        // The trace-agent keeps the chunk priority as it is, -128 (`PriorityNone`) included, and its samplers read
+        // -128 as no priority. The priority is always set, so that the sampler does not fall back to the
+        // `_sampling_priority_v1` metric of the spans, which the trace-agent does not read for a v1.0 chunk.
+        trace.priority = Some(chunk.priority);
         trace.dropped_trace = chunk.dropped_trace;
         trace.sampling_mechanism = chunk.sampling_mechanism;
         traces.push(trace);
