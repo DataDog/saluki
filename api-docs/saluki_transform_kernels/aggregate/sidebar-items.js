@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["AggregateMetricType"],"fn":["align_to_bucket_start","counter_values_to_rate","is_bucket_closed"],"struct":["AggregateContextSnapshotEntry","AggregateCore","FlushCursor"]};
+window.SIDEBAR_ITEMS = {"enum":["AggregateMetricType"],"fn":["align_to_bucket_start","counter_values_to_rate","expand_flushed_metric","is_bucket_closed"],"struct":["AggregateContextSnapshotEntry","AggregateCore","FlushCursor"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_OUT_PORT","SPLIT_TIMESTAMPED_PORT","SPLIT_UNTIMESTAMPED_PORT"],"enum":["Op","RouteFilterKind"],"struct":["Edge","MetricPlan","MetricPlanBuilder","Node","NodeId"]};

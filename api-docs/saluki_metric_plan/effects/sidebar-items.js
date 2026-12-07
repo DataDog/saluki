@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["PortArity"],"fn":["operator_spec"],"struct":["EffectFlags","OperatorSpec"]};

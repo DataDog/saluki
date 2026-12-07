@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["ValidationError"],"fn":["validate_plan"],"struct":["ValidatedPlan"]};
