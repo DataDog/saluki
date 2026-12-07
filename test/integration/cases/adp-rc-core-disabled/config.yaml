@@ -32,7 +32,7 @@ procedure:
   # The debug metric log shows that ADP polled and the Agent reported Remote Configuration unavailable.
   - step: log_contains
     on: adp
-    pattern: 'name: "adp.remote_config_polls_total".*outcome:unimplemented'
+    pattern: 'name: "data_plane.remote_config_polls_total".*outcome:unimplemented'
     regex: true
     timeout: 60s
   # Check the Remote Configuration client's info logs, not just its metrics.
@@ -44,6 +44,6 @@ procedure:
       - {step: process_stable_for, on: adp, process: adp, duration: 10s}
       - step: log_not_contains
         on: adp
-        pattern: "adp.remote_config_polls_total.*outcome:(ok|rpc_error|invalid_response)|Failed to poll the Agent|panic|PANIC"
+        pattern: "data_plane.remote_config_polls_total.*outcome:(ok|rpc_error|invalid_response)|Failed to poll the Agent|panic|PANIC"
         regex: true
         during: 10s

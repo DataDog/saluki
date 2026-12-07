@@ -1,9 +1,9 @@
 //! Metrics.
 
-use std::{sync::OnceLock, time::Duration};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use metrics::{gauge, Gauge, Level};
+use metrics::{Gauge, Level};
 use saluki_common::sync::shutdown::ShutdownHandle;
 use saluki_core::{
     observability::metrics::initialize_shared_metrics_state,
@@ -71,28 +71,6 @@ pub(crate) async fn initialize_metrics(
     supervisor.add_worker(runtime::supervisable(reflector).hosted().build());
 
     Ok(supervisor)
-}
-
-/// Emits the startup metrics for the application.
-///
-/// This is generally meant to be called after the application has been initialized, in order to indicate the
-/// application has completed start-up and is now running.
-///
-/// Must be called after the metrics subsystem has been initialized.
-pub fn emit_startup_metrics() {
-    // We hold the handle for the life of the process so it doesn't get idle reaped.
-    static RUNNING: OnceLock<Gauge> = OnceLock::new();
-
-    let app_details = saluki_metadata::get_app_details();
-    let app_version = if app_details.is_dev_build() {
-        format!("{}-dev-{}", app_details.version().raw(), app_details.git_hash(),)
-    } else {
-        app_details.version().raw().to_string()
-    };
-
-    // Emit a "running" metric to indicate that the application is running.
-    let running = RUNNING.get_or_init(|| gauge!("running", "version" => app_version));
-    running.set(1.0);
 }
 
 /// Collects Tokio runtime metrics from the given runtime handle.
