@@ -2,19 +2,20 @@
 
 """
 Script for running fuzz targets in the internal fuzzing infrastructure.
-This is called from .gitlab/fuzz.yml.
+The fuzz:infra job in .gitlab/fuzz.yml runs it through `make fuzz-infra`, which sets RUST_NIGHTLY_VERSION.
 
 If you want to run this locally, please set the VAULT_FUZZING_TOKEN environment variable (i.e: ddtool auth token security-fuzzing-platform --datacenter=us1.ddbuild.io)
+and run `make fuzz-infra`.
 
 """
 
 import os
+import sys
 from subprocess import Popen, PIPE
 import requests
-import toml
+import tomllib
 
 DEFAULT_FUZZING_SLACK_CHANNEL = "fuzzing-ops"
-DEFAULT_RUST_NIGHTLY_VERSION = "nightly-2026-04-11"
 
 # Lets reuse the token for all requests to avoid issues with rate limiting.
 # The process should be short lived enough that the token should be valid for the duration (it's only the uploading step)
@@ -58,7 +59,7 @@ def upload_fuzz(
     auth_header = get_auth_header()
     if not auth_header:
         print("❌ Failed to get auth header")
-        exit(1)
+        sys.exit(1)
 
     # We let the API handle package name length validation
     # It will be returned, truncated / reformated, if needed in the json response.
@@ -145,7 +146,11 @@ def upload_fuzz(
 
 
 def get_rust_nightly_version() -> str:
-    return os.getenv("RUST_NIGHTLY_VERSION", DEFAULT_RUST_NIGHTLY_VERSION)
+    version = os.getenv("RUST_NIGHTLY_VERSION")
+    if not version:
+        print("❌ RUST_NIGHTLY_VERSION isn't set. Run this script with `make fuzz-infra`.")
+        sys.exit(1)
+    return version
 
 
 def search_fuzz_tests(directory) -> list[str]:
@@ -176,8 +181,8 @@ def build_fuzz(directory, fuzz_test) -> bool:
 def is_fuzz_crate(cargo_toml_path) -> bool:
     """Check if a Cargo.toml file has cargo-fuzz = true in its metadata."""
     try:
-        with open(cargo_toml_path, "r") as f:
-            cargo_config = toml.load(f)
+        with open(cargo_toml_path, "rb") as f:
+            cargo_config = tomllib.load(f)
             return (
                 cargo_config.get("package", {})
                 .get("metadata", {})

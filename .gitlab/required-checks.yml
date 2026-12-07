@@ -3,6 +3,9 @@
 # with the same name. See docs/development/devcontainer-updates.md.
 #
 # `needs` can't name jobs of the generated correctness child pipeline, so this job gates on all of its cases.
+#
+# Jobs that extend `.skip-on-development-push` don't exist in development push pipelines, so they are `optional`.
+# Pipelines that run them, such as those for `main`, still gate on them.
 required-checks:
   stage: .post
   image: "${PUBLIC_BASE_IMAGE}"
@@ -29,25 +32,35 @@ required-checks:
       artifacts: false
     - job: check-features-linux-amd64
       artifacts: false
+      optional: true
     - job: check-features-linux-arm64
       artifacts: false
     - job: unit-tests-linux-amd64
       artifacts: false
+      optional: true
     - job: unit-tests-linux-arm64
       artifacts: false
     - job: property-tests-linux-amd64
       artifacts: false
+      optional: true
     - job: property-tests-linux-arm64
       artifacts: false
     - job: unit-tests-macos-amd64
       artifacts: false
+      optional: true
+    - job: unit-tests-macos-arm64
+      artifacts: false
     - job: unit-tests-miri-linux-amd64
       artifacts: false
+      optional: true
     - job: unit-tests-miri-linux-arm64
       artifacts: false
     - job: loom-tests
       artifacts: false
-    - job: test-integration
+    - job: test-integration-linux-amd64
+      artifacts: false
+      optional: true
+    - job: test-integration-linux-arm64
       artifacts: false
     - job: test-integration-macos-arm64
       artifacts: false

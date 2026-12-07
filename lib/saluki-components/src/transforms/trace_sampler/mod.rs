@@ -2261,6 +2261,26 @@ mod tests {
         assert_eq!(key.sampler, telemetry::SamplerName::NoPriority);
     }
 
+    /// The Agent reads a v1.0 chunk's priority only from the chunk. A chunk with the priority -128 goes to the sampler
+    /// for traces without a priority, even when a span has the `_sampling_priority_v1` metric.
+    #[test]
+    fn priority_none_ignores_the_span_priority() {
+        let mut sampler = create_test_sampler();
+        sampler.probabilistic_sampler_enabled = false;
+
+        let mut metrics = HashMap::new();
+        metrics.insert(SAMPLING_PRIORITY_METRIC_KEY.to_string(), PRIORITY_USER_KEEP as f64);
+        let mut trace = create_test_trace(vec![create_test_span_with_metrics(1, metrics)]);
+        trace.priority = Some(PRIORITY_NONE);
+
+        let SamplerOutcome { priority, .. } = sampler.run_samplers(&mut trace);
+        assert_eq!(priority, PRIORITY_NONE);
+
+        let decisions = sampler.telemetry.snapshot_decisions();
+        let (key, _) = decisions.iter().next().unwrap();
+        assert_eq!(key.sampler, telemetry::SamplerName::NoPriority);
+    }
+
     /// The Agent finds a priority for an OTLP trace with the priority -128, so its receiver does not apply its own
     /// rate to the trace. The sampler for traces without a priority decides, and the receiver rate does not.
     #[test]

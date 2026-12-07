@@ -5,15 +5,19 @@
 #
 # The floor is declared per target in `build/targets/<triple>.sh` (TARGET_MAX_GLIBC) which should be set to the oldest
 # supported glibc version for that platform, but can potentially become out-of-date. Ultimately, the glibc version used
-# is dependent on the Datadog Agent buildimage we base our `build-ci` image off of.
+# is dependent on the crosstool-NG toolchain that our `build-ci` image copies from the Datadog Agent buildimage.
 #
 # "Weak" undefined references are ignored: the dynamic loader leaves an absent weak symbol NULL and the referencing code
 # falls back. In essence, weak references won't lead to the resulting binary failing to start if the GLIBC version they
 # target is not present on the system.
+#
+# The first argument can name another binary. The CI image checks run it on a test binary (`glibc_floor` in
+# ci/images/definitions/verify-lib.sh).
 
 set -eu
 
-binary="/out/agent-data-plane"
+binary="${1:-/out/agent-data-plane}"
+name="${binary##*/}"
 
 script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 build_target="${BUILD_TARGET:-default}"
@@ -38,6 +42,12 @@ if ! command -v readelf >/dev/null 2>&1; then
     exit 1
 fi
 
+# The pipe below hides a readelf failure, so a missing binary would pass.
+if [ ! -f "${binary}" ]; then
+    echo "ERROR: ${binary} not found; cannot verify the glibc floor." >&2
+    exit 1
+fi
+
 floor_major="${max_glibc%%.*}"
 floor_minor="${max_glibc#*.}"
 
@@ -53,9 +63,9 @@ too_new="$(readelf --dyn-syms --wide "${binary}" \
         }' | sort -u)"
 
 if [ -n "${too_new}" ]; then
-    echo "ERROR: agent-data-plane imports non-weak glibc symbols newer than the GLIBC_${max_glibc} floor:" >&2
+    echo "ERROR: ${name} imports non-weak glibc symbols newer than the GLIBC_${max_glibc} floor:" >&2
     echo "${too_new}" | sed 's/^/  /' >&2
     exit 1
 fi
 
-echo "[*] glibc floor OK: agent-data-plane imports no non-weak symbol newer than GLIBC_${max_glibc}."
+echo "[*] glibc floor OK: ${name} imports no non-weak symbol newer than GLIBC_${max_glibc}."
