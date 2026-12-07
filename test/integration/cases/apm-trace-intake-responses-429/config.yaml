@@ -15,7 +15,10 @@ participants:
       DD_DATA_PLANE_STANDALONE_MODE: "true"
       DD_DATA_PLANE_DOGSTATSD_ENABLED: "false"
       DD_DATA_PLANE_EXPERIMENTAL_APM_ENABLED: "true"
-      DD_DATA_PLANE_EXPERIMENTAL_APM_PROXY_DESTINATION: "http://127.0.0.1:8127"
+      # ADP proxies to a port nothing listens on, so that only native intake can answer a trace request. If native
+      # intake didn't activate, ADP would proxy every request there and answer it with an error, and the case would
+      # fail. Proxied to the trace-agent instead, every answer would match.
+      DD_DATA_PLANE_EXPERIMENTAL_APM_PROXY_DESTINATION: "http://127.0.0.1:9"
       DD_DATA_PLANE_EXPERIMENTAL_APM_NATIVE_TRACE_INTAKE: "true"
       # Plain `DD_APM_*` variables reach both ADP and the trace-agent, so both receivers run with the same limits: a
       # small body limit for the 413 cases, and one decoder, given up on after 100 ms, so that a request whose body
@@ -24,8 +27,8 @@ participants:
       DD_APM_DECODERS: "1"
       DD_APM_DECODER_TIMEOUT: "100"
       DD_APM_FEATURES: "429"
-      # ADP takes over the trace-agent's receiver, so the trace-agent moves to the proxy destination, where the script
-      # sends it the same requests. `ADP_DD_*` variables only reach ADP (see
+      # ADP takes over the trace-agent's receiver, so the trace-agent moves to port 8127, where the script sends it
+      # the same requests. `ADP_DD_*` variables only reach ADP (see
       # `docker/cont-init.d/99-agent-data-plane.sh`). ADP gets a distinct socket path rather than an empty one, which
       # `s6-envdir` would unset.
       #
