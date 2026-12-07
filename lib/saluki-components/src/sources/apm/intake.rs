@@ -98,6 +98,8 @@ pub struct TraceIntakeConfiguration {
     /// (`histogram_aggregates`, `histogram_percentiles`, `histogram_copy_to_distribution`).
     pub histogram: HistogramConfiguration,
 
+    /// Hostname attached to receiver telemetry metrics.
+    pub default_hostname: MetaString,
     /// The sampling rates by service the trace sampler publishes, sent back to tracers.
     pub service_rates: ServiceRates,
 }
@@ -130,7 +132,10 @@ impl TraceIntake {
     pub(super) fn new(config: TraceIntakeConfiguration, traces: mpsc::Sender<Vec<Trace>>) -> Self {
         Self {
             decoders: Arc::new(Semaphore::new(config.decoders.get())),
-            telemetry: Arc::new(ReceiverTelemetry::new(config.histogram.clone())),
+            telemetry: Arc::new(ReceiverTelemetry::new(
+                config.histogram.clone(),
+                config.default_hostname.clone(),
+            )),
             config: Arc::new(config),
             traces,
         }
@@ -534,6 +539,7 @@ mod tests {
             receiver_timeout: Duration::from_secs(5),
             reject_with_too_many_requests: false,
             histogram: HistogramConfiguration::default(),
+            default_hostname: MetaString::empty(),
             service_rates: ServiceRates::default(),
         }
     }
@@ -708,12 +714,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is missing"))
         };
         let max = find("datadog.trace_agent.receiver.rate_response_bytes.max");
-        let tags: Vec<_> = max
-            .context()
-            .tags()
-            .into_iter()
-            .map(|tag| tag.to_string())
-            .collect();
+        let tags: Vec<_> = max.context().tags().into_iter().map(|tag| tag.to_string()).collect();
         assert_eq!(
             tags,
             [
@@ -723,9 +724,19 @@ mod tests {
                 "endpoint:traces_v1.0"
             ]
         );
-        assert_eq!(*max.values(), MetricValues::gauge(PUBLISHED_RATES_BODY.len() as f64));
+        assert!(max.values().all_timestamped(), "missing timestamp on {max:?}");
+        let MetricValues::Gauge(points) = max.values() else {
+            panic!("max is not a gauge: {max:?}");
+        };
+        let max_value: f64 = points.into_iter().map(|(_, value)| value).sum();
+        assert_eq!(max_value, PUBLISHED_RATES_BODY.len() as f64);
         let count = find("datadog.trace_agent.receiver.rate_response_bytes.count");
-        assert_eq!(*count.values(), MetricValues::rate(2.0, Duration::from_secs(1)));
+        assert!(count.values().all_timestamped(), "missing timestamp on {count:?}");
+        let MetricValues::Rate(points, interval) = count.values() else {
+            panic!("count is not a rate: {count:?}");
+        };
+        let count_value: f64 = points.into_iter().map(|(_, value)| value).sum();
+        assert_eq!((count_value, *interval), (2.0, Duration::from_secs(1)));
     }
 
     /// Returns the value of each counter the intake reported, by name, with its tags in order.

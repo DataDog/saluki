@@ -8,8 +8,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 # shellcheck source=ci/images/definitions/verify-lib.sh
 source "${repo_root}/ci/images/definitions/verify-lib.sh"
+cd "${repo_root}"
 
-rust_version="$(grep -m 1 '^channel' "${repo_root}/rust-toolchain.toml" | cut -d '"' -f 2)"
+rust_version="$(grep -m 1 '^channel' rust-toolchain.toml | cut -d '"' -f 2)"
 
 # Loads the entry point of pr-commenter with the interpreter of its script, and doesn't run it. Its `--help` exits
 # with an error.
@@ -26,23 +27,27 @@ for entry_point in found:
 sys.exit(0 if found else 1)'
 }
 
-check "that the job runs as root" test "$(id -u)" -eq 0
+# `analyze-binary-size.py` reads the workspace crates with `cargo metadata`. The toolchain must not download a
+# component of `rust-toolchain.toml`.
+workspace_metadata() {
+    offline cargo metadata --no-deps --format-version 1 >/dev/null
+}
+
+base_ci_checks
 check "bloaty" bloaty --version
 check "pr-commenter" pr_commenter_loads
 check "objcopy" objcopy --version
 check "strip" strip --version
 check "python3" offline python3 --version
+check "analyze-binary-size.py" offline python3 ci/tooling/analyze-binary-size.py --help
+check "build-smp-report.py" offline python3 ci/tooling/build-smp-report.py --help
 
-# rust-toolchain.toml also asks for clippy and rustfmt, which this image doesn't have. `RUSTUP_TOOLCHAIN` overrides the
-# file, so that rustup doesn't try to install them.
-check "rustc ${rust_version}" expect_output "rustc ${rust_version}" \
-    offline env RUSTUP_TOOLCHAIN="${rust_version}" rustc --version
-check "cargo ${rust_version}" expect_output "cargo ${rust_version}" \
-    offline env RUSTUP_TOOLCHAIN="${rust_version}" cargo --version
+check "rustc ${rust_version}" expect_output "rustc ${rust_version}" offline rustc --version
+check "cargo ${rust_version}" expect_output "cargo ${rust_version}" offline cargo --version
+check "clippy" offline cargo clippy --version
+check "rustfmt" offline cargo fmt --version
+check "cargo metadata of the workspace" workspace_metadata
 
-check "the AWS CLI" aws --version
-check "jq" jq --version
-check "Git" git --version
 check "the Docker daemon" docker version
 check "a buildx build with the docker-container driver" buildx_smoke_build
 

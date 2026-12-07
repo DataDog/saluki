@@ -22,6 +22,9 @@ pub const DEFAULT_ENABLE_GLOBAL_LIMITER: bool = true;
 /// Default Checks IPC endpoint.
 pub const DEFAULT_CHECKS_IPC_ENDPOINT: &str = "tcp://0.0.0.0:5105";
 
+/// Default maximum size, in bytes, of a Checks IPC request message.
+pub const DEFAULT_CHECKS_MAX_MESSAGE_SIZE: NonZeroUsize = NonZeroUsize::new(32 * 1024 * 1024).unwrap();
+
 /// Default length of an aggregation window.
 pub const DEFAULT_AGGREGATE_WINDOW_DURATION_SECONDS: NonZeroU64 = NonZeroU64::new(10).unwrap();
 

@@ -909,8 +909,8 @@ fn a_chunk_without_a_priority_has_priority_zero() {
 }
 
 #[test]
-fn a_chunk_of_priority_none_has_no_priority() {
-    // As the reference's `GetSamplingPriorityV1`, which reads -128 as no priority.
+fn a_chunk_of_priority_none_keeps_its_priority() {
+    // The reference keeps -128 on the chunk. Its samplers, and ours, read it as no priority.
     let payload = |priority: i32| {
         let mut buf = Vec::new();
         encode::write_map_len(&mut buf, 1).unwrap(); // tracer payload
@@ -923,6 +923,9 @@ fn a_chunk_of_priority_none_has_no_priority() {
         encode::write_sint(&mut buf, priority.into()).unwrap();
         buf
     };
-    assert_eq!(decode_v1_payload(&payload(-128)).unwrap().traces[0].priority, None);
+    assert_eq!(
+        decode_v1_payload(&payload(-128)).unwrap().traces[0].priority,
+        Some(-128)
+    );
     assert_eq!(decode_v1_payload(&payload(2)).unwrap().traces[0].priority, Some(2));
 }

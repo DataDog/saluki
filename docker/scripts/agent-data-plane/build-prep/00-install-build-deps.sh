@@ -6,10 +6,9 @@
 # AWS-LC in FIPS mode (golang-go), and protoc. Finally, it switches rustup to the minimal profile so
 # toolchain installs stay lean.
 #
-# This path is used by local `make build-adp-image*` builds and the benchmark job, which build on a
-# plain Ubuntu base for the native host/gnu target. Shipped artifacts are built on the Datadog Agent
-# build image instead (see ci/images/definitions/build/Dockerfile), which provides the old-glibc
-# crosstool-NG toolchain; nothing musl-specific is needed here.
+# This path is used by local `make build-adp-image*` builds, which build on a plain Ubuntu base for
+# the native host/gnu target. CI builds on `build-ci` instead (see ci/images/definitions/build/Dockerfile),
+# which provides the old-glibc crosstool-NG toolchain; nothing musl-specific is needed here.
 
 set -eu
 

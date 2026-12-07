@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Installs protoc (Protocol Buffers compiler) for CI builds.
+# Installs protoc (Protocol Buffers compiler) for CI builds, and the well-known types of the same release under
+# `/usr/include/google`, the default include path of protoc.
 # No guard because we want to override Ubuntu's old version in case it is
 # already installed by a dependency.
 #
@@ -43,7 +44,7 @@ get_arch() {
 
 install_protoc() {
     local version="$1"
-    local install_path="$2"
+    local install_prefix="$2"
 
     local base_url="https://github.com/protocolbuffers/protobuf/releases/download"
     local url="${base_url}/v${version}/protoc-${version}-$(get_platform)-$(get_arch).zip"
@@ -52,8 +53,10 @@ install_protoc() {
     curl -fsSL "${url}" -o "${download_path}"
     unzip -qq "${download_path}" -d "${TMP_DIR}"
 
-    mv "${TMP_DIR}/bin/protoc" "${install_path}"
-    chmod +x "${install_path}"
+    mv "${TMP_DIR}/bin/protoc" "${install_prefix}/bin/protoc"
+    chmod +x "${install_prefix}/bin/protoc"
+    mkdir -p "${install_prefix}/include"
+    cp -r "${TMP_DIR}/include/google" "${install_prefix}/include/"
 }
 
-install_protoc "${VERSION}" "/usr/bin/protoc"
+install_protoc "${VERSION}" "/usr"

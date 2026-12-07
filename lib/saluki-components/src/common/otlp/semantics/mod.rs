@@ -2,4 +2,4 @@
 
 pub mod accessor;
 
-pub(crate) use accessor::{DdSpanAccessor, OtelSpanAccessor, OtlpAttributesAccessor};
+pub(crate) use accessor::{DdSpanAccessor, OtelSpanAccessor};
