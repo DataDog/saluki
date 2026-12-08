@@ -126,9 +126,9 @@ impl OtlpMetricsTranslator {
 mod tests {
     use otlp_protos::opentelemetry::proto::common::v1::KeyValue as OtlpKeyValue;
     use otlp_protos::opentelemetry::proto::metrics::v1::number_data_point::Value as OtlpNumberDataPointValue;
-    use saluki_core::data_model::{event::metric::MetricValues, tags::Tag};
+    use saluki_core::data_model::event::metric::MetricValues;
 
-    use super::super::tests::nanos_from_seconds;
+    use super::super::tests::{nanos_from_seconds, scalar_value};
     use super::*;
     use crate::sources::otlp::Metrics;
 
@@ -603,16 +603,10 @@ mod tests {
             &MetricValues::counter((1, 20.0))
         );
         let metric2 = events[1].try_as_metric().unwrap();
-        assert_eq!(
-            metric2.context().tags().get_single_tag("key1"),
-            Some(&Tag::from("key1:valA"))
-        );
+        assert_eq!(metric2.context().tags().get_single_tag("key1"), Some("key1:valA"));
         assert_eq!(metric2.values(), &MetricValues::counter((1, 30.0)));
         let metric3 = events[2].try_as_metric().unwrap();
-        assert_eq!(
-            metric3.context().tags().get_single_tag("key1"),
-            Some(&Tag::from("key1:valB"))
-        );
+        assert_eq!(metric3.context().tags().get_single_tag("key1"), Some("key1:valB"));
         assert_eq!(metric3.values(), &MetricValues::counter((1, 40.0)));
     }
 
@@ -782,16 +776,10 @@ mod tests {
             &MetricValues::counter((1, 20.0))
         );
         let metric2 = events[1].try_as_metric().unwrap();
-        assert_eq!(
-            metric2.context().tags().get_single_tag("key1"),
-            Some(&Tag::from("key1:valA"))
-        );
+        assert_eq!(metric2.context().tags().get_single_tag("key1"), Some("key1:valA"));
         assert_eq!(metric2.values(), &MetricValues::counter((1, 30.0)));
         let metric3 = events[2].try_as_metric().unwrap();
-        assert_eq!(
-            metric3.context().tags().get_single_tag("key1"),
-            Some(&Tag::from("key1:valB"))
-        );
+        assert_eq!(metric3.context().tags().get_single_tag("key1"), Some("key1:valB"));
         assert_eq!(metric3.values(), &MetricValues::counter((1, 40.0)));
     }
 
@@ -1517,5 +1505,40 @@ mod tests {
         assert_eq!(metric2.values(), &MetricValues::gauge((start_ts_s + 3, 5.0)));
         let metric3 = events[2].try_as_metric().unwrap();
         assert_eq!(metric3.values(), &MetricValues::gauge((start_ts_s + 4, 5.0)));
+    }
+
+    // The translator mirrors the Agent's: it checks the value of a point and not the difference of two points, so it
+    // emits an overflowing difference as +Inf, and keeps the value of the point that overflowed. The encoder drops the
+    // +Inf point, so it does not reach the wire. This test pins the parity with the Agent. A translator-side fix is
+    // expected to change these assertions.
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/metrics_translator.go#L314-L338
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/ttlcache.go#L89-L113
+    #[test]
+    fn cumulative_monotonic_difference_that_overflows_emits_infinity_and_then_the_finite_recovery() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+
+        // The values are finite, and the difference of the first two does not fit in an `f64`. The start time is
+        // before the translator started, so `auto` does not report the first value.
+        let points = [-1e308, 1e308, 1.5e308]
+            .into_iter()
+            .zip(1..)
+            .map(|(value, number)| OtlpNumberDataPoint {
+                value: Some(OtlpNumberDataPointValue::AsDouble(value)),
+                start_time_unix_nano: nanos_from_seconds(1),
+                time_unix_nano: nanos_from_seconds(1 + number),
+                ..Default::default()
+            })
+            .collect();
+
+        let events = run_monotonic(&mut translator, "otlp.sum", points, &metrics);
+
+        let differences: Vec<f64> = events
+            .iter()
+            .map(|event| scalar_value(event.try_as_metric().expect("event should be a metric")))
+            .collect();
+        assert_eq!(differences.len(), 2, "{differences:?}");
+        assert_eq!(differences[0], f64::INFINITY);
+        assert!((differences[1] - 5e307).abs() < 1e293, "{}", differences[1]);
     }
 }

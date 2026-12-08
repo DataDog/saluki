@@ -6,6 +6,7 @@ use http::{uri::PathAndQuery, HeaderName, HeaderValue, Method, Uri};
 use piecemeal::{ScratchBuffer, ScratchWriter};
 use saluki_common::collections::{FastHashMap, FastIndexSet};
 use saluki_common::strings::StringBuilder;
+use saluki_core::data_model::event::trace::AttributeValueExt;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     components::{encoders::*, BuildContext},
@@ -46,11 +47,11 @@ use crate::common::datadog::{
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, KEY_ANALYZED_SPANS,
     TAG_DECISION_MAKER,
 };
-use crate::common::otlp::traces::normalize::{is_normalized_tag_value, normalize_tag_value_into_unchecked};
 use crate::common::otlp::util::{
     attributes_to_source, extract_trace_container_tags, Source as OtlpSource, SourceKind as OtlpSourceKind,
-    KEY_DATADOG_CONTAINER_TAGS,
 };
+use crate::common::traces::normalize::{is_normalized_tag_value, normalize_tag_value_into_unchecked};
+use crate::common::traces::{TAG_PROCESS_TAGS, TAG_SDK_OTLP_EXPORT};
 use crate::config::AgentEnv;
 
 const CONTAINER_TAGS_META_KEY: &str = "_dd.tags.container";
@@ -140,9 +141,6 @@ pub struct DatadogTraceConfiguration {
     /// Whether Error Tracking standalone mode is enabled.
     pub error_tracking_standalone: bool,
 
-    /// Whether spans missing intake-required fields are ingested rather than rejected.
-    pub ignore_missing_datadog_fields: bool,
-
     /// Default hostname of emitted payloads.
     ///
     /// If unset, payloads carry an empty hostname. See
@@ -177,7 +175,6 @@ impl DatadogTraceConfiguration {
             self.target_traces_per_second,
             self.errors_per_second,
             self.error_tracking_standalone,
-            self.ignore_missing_datadog_fields,
         )
         .with_container_tag_lookup(ContainerTagLookup(self.workload_provider.clone()))
     }
@@ -530,7 +527,6 @@ struct TraceEndpointEncoder {
     env: String,
     target_traces_per_second: f64,
     errors_per_second: f64,
-    ignore_missing_datadog_fields: bool,
     string_builder: StringBuilder,
     env_builder: StringBuilder,
     string_table: StringTable,
@@ -542,7 +538,7 @@ struct TraceEndpointEncoder {
 impl TraceEndpointEncoder {
     fn new(
         default_hostname: MetaString, version: String, env: String, target_traces_per_second: f64,
-        errors_per_second: f64, error_tracking_standalone: bool, ignore_missing_datadog_fields: bool,
+        errors_per_second: f64, error_tracking_standalone: bool,
     ) -> Self {
         let extra_headers = if error_tracking_standalone {
             vec![(
@@ -560,7 +556,6 @@ impl TraceEndpointEncoder {
             env,
             target_traces_per_second,
             errors_per_second,
-            ignore_missing_datadog_fields,
             string_builder: StringBuilder::new(),
             env_builder: StringBuilder::new(),
             string_table: StringTable::new(),
@@ -577,7 +572,13 @@ impl TraceEndpointEncoder {
     }
 
     fn encode_tracer_payload(&mut self, trace: &Trace, output_buffer: &mut Vec<u8>) -> std::io::Result<()> {
-        let source = attributes_to_source(&trace.attributes);
+        let is_otlp = matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. });
+        // Resource attributes only describe the source of OTLP traces.
+        let source = if is_otlp {
+            attributes_to_source(&trace.attributes)
+        } else {
+            None
+        };
 
         // OTLP traces report the receiver sampling rate and mark the tracer version as OTLP. Native traces keep
         // their tracer version as sent.
@@ -594,12 +595,6 @@ impl TraceEndpointEncoder {
             }
         };
 
-        // Resolve computed metadata strings (may produce strings not directly present on trace fields).
-        let container_tags = resolve_container_tags_from_attrs(
-            &trace.attributes,
-            trace.payload.resolved_container_tags(),
-            source.as_ref(),
-        );
         // The payload environment is normalized like any other tag value before it's interned.
         let payload_env: &str = if is_normalized_tag_value(&trace.payload.env) {
             &trace.payload.env
@@ -607,19 +602,35 @@ impl TraceEndpointEncoder {
             normalize_tag_value_into_unchecked(&trace.payload.env, &mut self.env_builder);
             self.env_builder.as_str()
         };
-        let env_str: Option<&str> = if !payload_env.is_empty() {
-            Some(payload_env)
-        } else if self.ignore_missing_datadog_fields {
-            Some("")
+        let env_str: Option<&str> = (!payload_env.is_empty()).then_some(payload_env);
+
+        // OTLP traces derive container tags from their resource, and their hostname is the one the translator resolved.
+        // Datadog traces carry what the receiver resolved, and an empty tracer hostname stays empty, as the trace-agent
+        // writer leaves it: the agent's own hostname is reported once, on the agent payload.
+        let otlp_container_tags = is_otlp
+            .then(|| {
+                resolve_container_tags_from_attrs(
+                    &trace.attributes,
+                    trace.payload.resolved_container_tags(),
+                    source.as_ref(),
+                )
+            })
+            .flatten();
+        let (container_tags, hostname_str): (Option<&str>, Option<&str>) = if is_otlp {
+            (
+                otlp_container_tags.as_deref(),
+                resolve_hostname(
+                    get_tracer_hostname(trace).map(|hostname| hostname.as_ref()),
+                    true,
+                    Some(self.default_hostname.as_ref()),
+                ),
+            )
         } else {
-            None
+            (
+                non_empty(&trace.payload.receiver().container_tags),
+                non_empty(&trace.payload.hostname),
+            )
         };
-        let hostname_str: Option<&str> = resolve_hostname(
-            get_tracer_hostname(trace).map(|hostname| hostname.as_ref()),
-            matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. }),
-            Some(self.default_hostname.as_ref()),
-            self.ignore_missing_datadog_fields,
-        );
         // The container's `version` tag fills in an application version that the payload leaves empty. The tags come
         // from the trace's own container-tag attributes and from the container's known tags, as they do for stats. They
         // are gathered only when the version is missing.
@@ -691,14 +702,39 @@ impl TraceEndpointEncoder {
                 tp.app_version_ref(self.string_table.intern(app_version))?;
             }
 
-            // Container tags go in the payload-level attributes map.
-            if let Some(ct) = &container_tags {
-                let k_ref = self.string_table.intern(CONTAINER_TAGS_META_KEY);
-                let v_ref = self.string_table.intern(ct);
-                tp.attributes().write_entry(k_ref, |av: &mut _| {
-                    av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
-                })?;
-            }
+            // The tracer's own payload attributes come first. The receiver-resolved metadata is written last, as
+            // the trace-agent sets it: a resolved value replaces a same-named attribute
+            // rather than duplicating it, and an unresolved one leaves the tracer's attribute in place.
+            let receiver = trace.payload.receiver();
+            let resolved = [
+                (CONTAINER_TAGS_META_KEY, container_tags),
+                (TAG_PROCESS_TAGS, non_empty(&receiver.process_tags)),
+                (TAG_SDK_OTLP_EXPORT, non_empty(&receiver.sdk_otlp_export)),
+            ];
+            tp.attributes(|attrs| {
+                for (k, v) in &receiver.payload_attributes {
+                    if resolved
+                        .iter()
+                        .any(|(key, value)| value.is_some() && *key == k.as_ref())
+                    {
+                        continue;
+                    }
+                    let k_ref = self.string_table.intern(k);
+                    attrs.write_entry(k_ref, |av: &mut _| {
+                        encode_etp_attribute_value(av, v, &mut self.string_table)
+                    })?;
+                }
+                for (key, value) in resolved {
+                    if let Some(value) = value {
+                        let k_ref = self.string_table.intern(key);
+                        let v_ref = self.string_table.intern(value);
+                        attrs.write_entry(k_ref, |av: &mut _| {
+                            av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
+                        })?;
+                    }
+                }
+                Ok(())
+            })?;
 
             // Single TraceChunk containing all spans.
             tp.add_chunks(|chunk| {
@@ -709,7 +745,7 @@ impl TraceEndpointEncoder {
                 }
 
                 // Write 128-bit trace ID.
-                chunk.trace_id(&trace_id_bytes)?;
+                chunk.trace_id(trace_id_bytes)?;
 
                 // Sampling mechanism (only write when non-zero).
                 if trace.sampling_mechanism != 0 {
@@ -737,15 +773,15 @@ impl TraceEndpointEncoder {
                             .error(span.error() != 0)?;
 
                         // Unified attribute map (replaces separate meta/metrics/meta_struct).
-                        {
-                            let mut attrs = s.attributes();
+                        s.attributes(|attrs| {
                             for (k, v) in &span.attributes {
                                 let k_ref = self.string_table.intern(k);
                                 attrs.write_entry(k_ref, |av: &mut _| {
                                     encode_etp_attribute_value(av, v, &mut self.string_table)
                                 })?;
                             }
-                        }
+                            Ok(())
+                        })?;
 
                         s.type_ref(type_ref)?;
 
@@ -759,7 +795,7 @@ impl TraceEndpointEncoder {
                             s.component_ref(cr)?;
                         }
                         if span.kind != 0 {
-                            s.kind(SpanKind::from(span.kind as i32))?;
+                            s.kind(SpanKind::try_from(span.kind as i32).unwrap_or(SpanKind::SPAN_KIND_UNSPECIFIED))?;
                         }
 
                         // Span links.
@@ -770,16 +806,16 @@ impl TraceEndpointEncoder {
                             let tracestate_ref = self.string_table.intern(link.tracestate());
 
                             s.add_links(|sl| {
-                                sl.trace_id(&link_trace_id_bytes)?.span_id(link.span_id())?;
-                                {
-                                    let mut lattrs = sl.attributes();
+                                sl.trace_id(link_trace_id_bytes)?.span_id(link.span_id())?;
+                                sl.attributes(|lattrs| {
                                     for (k, v) in link.attributes() {
                                         let k_ref = self.string_table.intern(k);
                                         lattrs.write_entry(k_ref, |av: &mut _| {
                                             encode_etp_attribute_value(av, v, &mut self.string_table)
                                         })?;
                                     }
-                                }
+                                    Ok(())
+                                })?;
                                 sl.tracestate_ref(tracestate_ref)?.flags(link.flags())?;
                                 Ok(())
                             })?;
@@ -790,15 +826,15 @@ impl TraceEndpointEncoder {
                             let name_ref = self.string_table.intern(event.name());
                             s.add_events(|se| {
                                 se.time(event.time_unix_nano())?.name_ref(name_ref)?;
-                                {
-                                    let mut eattrs = se.attributes();
+                                se.attributes(|eattrs| {
                                     for (k, v) in event.attributes() {
                                         let k_ref = self.string_table.intern(k);
                                         eattrs.write_entry(k_ref, |av: &mut _| {
                                             encode_etp_attribute_value(av, v, &mut self.string_table)
                                         })?;
                                     }
-                                }
+                                    Ok(())
+                                })?;
                                 Ok(())
                             })?;
                         }
@@ -807,9 +843,32 @@ impl TraceEndpointEncoder {
                     })?;
                 }
 
-                // Chunk attributes: decision maker, ETS tag, OTLP sampling rate.
-                {
-                    let mut cattrs = chunk.attributes();
+                // Chunk attributes: the tracer's own, then decision maker, ETS tag, OTLP sampling rate. An OTLP
+                // trace's attributes describe its resource, not its chunk, so they aren't written here. The
+                // encoder's own keys replace a same-named tracer attribute, as in the trace-agent.
+                let ets_error = self.error_tracking_standalone
+                    && trace.spans().iter().any(|span| {
+                        span.error() != 0
+                            || span
+                                .attributes
+                                .get("_dd.span_events.has_exception")
+                                .and_then(AttributeValue::as_string)
+                                .is_some_and(|v| v == "true")
+                    });
+                chunk.attributes(|cattrs| {
+                    if !is_otlp {
+                        for (k, v) in trace.attributes.iter() {
+                            let overwritten = (decision_maker.is_some() && k == TAG_DECISION_MAKER)
+                                || (ets_error && k == TAG_ETS_STANDALONE_ERROR_KEY);
+                            if overwritten {
+                                continue;
+                            }
+                            let k_ref = self.string_table.intern(k);
+                            cattrs.write_entry(k_ref, |av: &mut _| {
+                                encode_etp_attribute_value(av, v, &mut self.string_table)
+                            })?;
+                        }
+                    }
                     if let Some(dm) = decision_maker {
                         let k_ref = self.string_table.intern(TAG_DECISION_MAKER);
                         let v_ref = self.string_table.intern(dm);
@@ -817,22 +876,12 @@ impl TraceEndpointEncoder {
                             av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
                         })?;
                     }
-                    if self.error_tracking_standalone {
-                        let trace_has_error = trace.spans().iter().any(|span| {
-                            span.error() != 0
-                                || span
-                                    .attributes
-                                    .get("_dd.span_events.has_exception")
-                                    .and_then(AttributeValue::as_string)
-                                    .is_some_and(|v| v == "true")
-                        });
-                        if trace_has_error {
-                            let k_ref = self.string_table.intern(TAG_ETS_STANDALONE_ERROR_KEY);
-                            let v_ref = self.string_table.intern(TAG_ETS_STANDALONE_ERROR_VALUE);
-                            cattrs.write_entry(k_ref, |av: &mut _| {
-                                av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
-                            })?;
-                        }
+                    if ets_error {
+                        let k_ref = self.string_table.intern(TAG_ETS_STANDALONE_ERROR_KEY);
+                        let v_ref = self.string_table.intern(TAG_ETS_STANDALONE_ERROR_VALUE);
+                        cattrs.write_entry(k_ref, |av: &mut _| {
+                            av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
+                        })?;
                     }
                     if let Some(rate) = otlp_sampling_rate {
                         let k_ref = self.string_table.intern(TAG_OTLP_SAMPLING_RATE);
@@ -841,7 +890,9 @@ impl TraceEndpointEncoder {
                             av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
                         })?;
                     }
-                }
+
+                    Ok(())
+                })?;
 
                 if dropped_trace {
                     chunk.dropped_trace(true)?;
@@ -933,18 +984,22 @@ fn encode_etp_attribute_value<S: ScratchBuffer>(
         .map(|_| ())
 }
 
+fn non_empty(s: &str) -> Option<&str> {
+    (!s.is_empty()).then_some(s)
+}
+
 /// Resolves the hostname to report for a trace.
 ///
 /// `tracer_hostname` is the hostname the trace carries. Without one, OTLP traces report none: the translator already
 /// applied its source cascade, so an empty hostname means a serverless resource. Other traces fall back to
 /// `default_hostname`.
 fn resolve_hostname<'a>(
-    tracer_hostname: Option<&'a str>, is_otlp: bool, default_hostname: Option<&'a str>, ignore_missing_fields: bool,
+    tracer_hostname: Option<&'a str>, is_otlp: bool, default_hostname: Option<&'a str>,
 ) -> Option<&'a str> {
     if let Some(hostname) = tracer_hostname {
         return Some(hostname);
     }
-    if ignore_missing_fields || is_otlp {
+    if is_otlp {
         return Some("");
     }
     default_hostname
@@ -953,15 +1008,9 @@ fn resolve_hostname<'a>(
 fn resolve_container_tags_from_attrs(
     attributes: &FastHashMap<MetaString, AttributeValue>, resolved_tags: &[MetaString], source: Option<&OtlpSource>,
 ) -> Option<MetaString> {
-    // An explicit, non-empty `datadog.container_tags` attribute is always emitted, with the tags the source resolved
-    // from the resource appended. Everything reaches the payload regardless of how missing Datadog fields are
-    // treated, matching the trace agent's receiver, which extracts container tags unconditionally.
+    // The container tags come from the tags the source resolved, or from the trace's own container-tag attributes. A
+    // `datadog.container_tags` attribute is an ordinary attribute, so it adds no container tags.
     let mut flattened = String::new();
-    if let Some(AttributeValue::String(tags)) = attributes.get(KEY_DATADOG_CONTAINER_TAGS) {
-        if !tags.is_empty() {
-            flattened.push_str(tags.as_ref());
-        }
-    }
 
     let is_fargate_source = source.is_some_and(|src| src.kind == OtlpSourceKind::AwsEcsFargate);
     if resolved_tags.is_empty() {
@@ -1009,7 +1058,6 @@ fn trace_configuration(agent_env: AgentEnv) -> DatadogTraceConfiguration {
         target_traces_per_second: 10.0,
         errors_per_second: 10.0,
         error_tracking_standalone: false,
-        ignore_missing_datadog_fields: false,
         default_hostname: None,
         workload_provider: None,
     }
@@ -1022,7 +1070,7 @@ mod tests {
     use datadog_protos::traces::{idx, AgentPayload};
     use protobuf::Message as _;
     use saluki_core::data_model::event::{
-        trace::{Span as DdSpan, Trace, TraceIngestInfo},
+        trace::{ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo},
         Event,
     };
     use saluki_env::workload::providers::TestWorkloadProvider;
@@ -1137,7 +1185,6 @@ mod tests {
             DEFAULT_TARGET_TPS,
             DEFAULT_ERRORS_PER_SECOND,
             ets_enabled,
-            false,
         )
     }
 
@@ -1387,23 +1434,153 @@ mod tests {
         assert!(!has_tag, "ETS chunk tag should be absent when ETS is disabled");
     }
 
+    /// Resolves the hostname and string-valued payload attributes of the single ETP tracer payload in `buf`.
+    fn decode_etp_payload_metadata(buf: &[u8]) -> (String, HashMap<String, String>) {
+        let payload = AgentPayload::parse_from_bytes(buf).expect("AgentPayload should decode");
+        let [tp] = payload.idxTracerPayloads.as_slice() else {
+            panic!("expected one tracer payload");
+        };
+        let strings = tp.strings();
+        (
+            resolve_ref(strings, tp.hostnameRef()).to_string(),
+            string_attrs(tp.attributes(), strings),
+        )
+    }
+
+    #[test]
+    fn datadog_trace_with_empty_hostname_does_not_fall_back_to_agent_hostname() {
+        let mut encoder = make_encoder(false);
+        let mut buf = Vec::new();
+        encoder
+            .encode(&make_trace(TraceIngestInfo::Datadog), &mut buf)
+            .expect("encode should succeed");
+        let (hostname, _) = decode_etp_payload_metadata(&buf);
+        assert_eq!(hostname, "");
+
+        let mut trace = make_trace(TraceIngestInfo::Datadog);
+        trace.payload.hostname = MetaString::from("tracer-host");
+        buf.clear();
+        encoder.encode(&trace, &mut buf).expect("encode should succeed");
+        let (hostname, _) = decode_etp_payload_metadata(&buf);
+        assert_eq!(hostname, "tracer-host");
+    }
+
+    #[test]
+    fn datadog_trace_payload_metadata_becomes_payload_attributes() {
+        let mut encoder = make_encoder(false);
+        let mut buf = Vec::new();
+        encoder
+            .encode(&make_trace(TraceIngestInfo::Datadog), &mut buf)
+            .expect("encode should succeed");
+        let (_, attrs) = decode_etp_payload_metadata(&buf);
+        assert!(attrs.is_empty(), "empty metadata is not emitted: {attrs:?}");
+
+        let mut trace = make_trace(TraceIngestInfo::Datadog);
+        trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
+            container_tags: MetaString::from("image_tag:1.0,kube_namespace:prod"),
+            process_tags: MetaString::from("entrypoint.name:app"),
+            sdk_otlp_export: MetaString::from("false"),
+            ..ReceiverMetadata::new()
+        }));
+        // OTLP-style resource attributes don't describe Datadog traces, so they never become container tags.
+        Arc::make_mut(&mut trace.attributes).insert(
+            MetaString::from("container.id"),
+            AttributeValue::String(MetaString::from("abc123")),
+        );
+        buf.clear();
+        encoder.encode(&trace, &mut buf).expect("encode should succeed");
+        let (_, attrs) = decode_etp_payload_metadata(&buf);
+        assert_eq!(
+            attrs,
+            HashMap::from([
+                (
+                    "_dd.tags.container".to_string(),
+                    "image_tag:1.0,kube_namespace:prod".to_string()
+                ),
+                ("_dd.tags.process".to_string(), "entrypoint.name:app".to_string()),
+                ("_dd.sdk.otlp_export".to_string(), "false".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn datadog_trace_attributes_are_written_back_with_resolved_values_last() {
+        let string = |s: &str| AttributeValue::String(MetaString::from(s));
+        let mut trace = make_trace(TraceIngestInfo::Datadog);
+        trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
+            container_tags: MetaString::from("kube_namespace:prod"),
+            payload_attributes: vec![
+                (MetaString::from("_dd.apm_mode"), string("edge")),
+                (MetaString::from("_dd.tags.container"), string("from:tracer")),
+                // Unresolved by the receiver, so the tracer's value stays.
+                (MetaString::from("_dd.tags.process"), string("entrypoint.name:app")),
+            ],
+            ..ReceiverMetadata::new()
+        }));
+        trace.attributes = Arc::new(FastHashMap::from_iter([
+            (MetaString::from("_dd.p.dm"), string("-0")),
+            (MetaString::from("chunk.key"), string("chunk-value")),
+        ]));
+        trace.decision_maker = Some(MetaString::from("-4"));
+
+        let mut encoder = make_encoder(false);
+        let mut buf = Vec::new();
+        encoder.encode(&trace, &mut buf).expect("encode should succeed");
+
+        let (_, payload_attrs) = decode_etp_payload_metadata(&buf);
+        assert_eq!(
+            payload_attrs,
+            HashMap::from([
+                ("_dd.apm_mode".to_string(), "edge".to_string()),
+                ("_dd.tags.container".to_string(), "kube_namespace:prod".to_string()),
+                ("_dd.tags.process".to_string(), "entrypoint.name:app".to_string()),
+            ])
+        );
+        let chunk_attrs = decode_etp_chunk_attributes(&buf);
+        assert_eq!(
+            chunk_attrs[0],
+            HashMap::from([
+                ("_dd.p.dm".to_string(), "-4".to_string()),
+                ("chunk.key".to_string(), "chunk-value".to_string()),
+            ])
+        );
+
+        // A replaced value is skipped rather than written as a duplicate entry, so it never reaches the string table.
+        let payload = AgentPayload::parse_from_bytes(&buf).expect("AgentPayload should decode");
+        let strings = payload.idxTracerPayloads[0].strings();
+        for replaced in ["-0", "from:tracer"] {
+            assert!(
+                !strings.iter().any(|s| s == replaced),
+                "{replaced} should not be written"
+            );
+        }
+
+        // An OTLP trace's attributes describe its resource, so they never become chunk attributes.
+        let mut otlp = make_trace(TraceIngestInfo::Otlp {
+            receiver_sampling_rate: 1.0,
+        });
+        otlp.attributes = Arc::new(FastHashMap::from_iter([(MetaString::from("chunk.key"), string("x"))]));
+        buf.clear();
+        encoder.encode(&otlp, &mut buf).expect("encode should succeed");
+        assert!(!decode_etp_chunk_attributes(&buf)[0].contains_key("chunk.key"));
+    }
+
     #[test]
     fn resolve_hostname_prefers_the_trace_hostname_then_the_ingest_default() {
         // A hostname carried by the trace always wins.
         assert_eq!(
             Some("tracer-host"),
-            resolve_hostname(Some("tracer-host"), true, Some("default"), true)
+            resolve_hostname(Some("tracer-host"), true, Some("default"))
         );
-        // Without one, OTLP traces and ignored missing fields report an empty hostname.
-        assert_eq!(Some(""), resolve_hostname(None, true, Some("default"), false));
-        assert_eq!(Some(""), resolve_hostname(None, false, Some("default"), true));
+        // Without one, OTLP traces report an empty hostname.
+        assert_eq!(Some(""), resolve_hostname(None, true, Some("default")));
         // Other traces fall back to the default hostname, which may itself be absent.
-        assert_eq!(Some("default"), resolve_hostname(None, false, Some("default"), false));
-        assert_eq!(None, resolve_hostname(None, false, None, false));
+        assert_eq!(Some("default"), resolve_hostname(None, false, Some("default")));
+        assert_eq!(None, resolve_hostname(None, false, None));
     }
 
     #[test]
-    fn encoded_hostname_comes_from_the_payload_then_the_root_span_then_the_ingest_default() {
+    fn encoded_otlp_hostname_comes_from_the_payload_then_the_root_span() {
         let with_root_hostname = |payload_hostname: &str| {
             let mut attributes = FastHashMap::default();
             attributes.insert(
@@ -1411,7 +1588,12 @@ mod tests {
                 AttributeValue::String(MetaString::from("root-host")),
             );
             let span = DdSpan::new("svc", "op", "res", "web", 1, 0, 0, 1000, 0).with_attributes(attributes);
-            let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
+            let mut trace = Trace::new(
+                vec![span],
+                TraceIngestInfo::Otlp {
+                    receiver_sampling_rate: 1.0,
+                },
+            );
             trace.priority = Some(1);
             trace.payload.hostname = MetaString::from(payload_hostname);
             trace
@@ -1434,9 +1616,9 @@ mod tests {
         });
         assert_eq!(encoded_hostname(&trace), "");
 
-        // Other traces fall back to the encoder's default hostname.
+        // Datadog traces without one stay empty too, as the trace-agent writer leaves them.
         let trace = make_trace(TraceIngestInfo::Datadog);
-        assert_eq!(encoded_hostname(&trace), "test-host");
+        assert_eq!(encoded_hostname(&trace), "");
     }
 
     #[test]
@@ -1461,10 +1643,10 @@ mod tests {
     }
 
     #[test]
-    fn resolve_container_tags_merges_explicit_and_extracted_tags() {
+    fn resolve_container_tags_ignores_the_datadog_container_tags_attribute() {
         let mut attributes = FastHashMap::default();
         attributes.insert(
-            MetaString::from(KEY_DATADOG_CONTAINER_TAGS),
+            MetaString::from("datadog.container_tags"),
             AttributeValue::String(MetaString::from("team:core")),
         );
         attributes.insert(
@@ -1472,17 +1654,31 @@ mod tests {
             AttributeValue::String(MetaString::from("payments")),
         );
 
-        // An explicit, non-empty `datadog.container_tags` attribute is emitted, and the tags resolved from the
-        // resource are appended rather than replacing it.
-        let merged = resolve_container_tags_from_attrs(&attributes, &[], None).expect("container tags should resolve");
-        assert_eq!(merged.as_ref(), "team:core,kube_namespace:payments");
+        // `datadog.container_tags` is an ordinary attribute, so only the extracted tags resolve.
+        let resolved =
+            resolve_container_tags_from_attrs(&attributes, &[], None).expect("container tags should resolve");
+        assert_eq!(resolved.as_ref(), "kube_namespace:payments");
 
-        // The explicit attribute alone still resolves.
+        // The attribute alone gives no container tags.
         attributes.remove(&MetaString::from("kube_namespace"));
-        assert_eq!(
-            resolve_container_tags_from_attrs(&attributes, &[], None).map(|tags| tags.to_string()),
-            Some("team:core".to_string())
-        );
+        assert_eq!(resolve_container_tags_from_attrs(&attributes, &[], None), None);
+    }
+
+    #[test]
+    fn resolve_container_tags_reads_the_custom_container_tag_prefix() {
+        let attributes = FastHashMap::from_iter([
+            (
+                MetaString::from("datadog.container.tag.team"),
+                AttributeValue::String(MetaString::from("core")),
+            ),
+            (
+                MetaString::from("datadog.container_tags"),
+                AttributeValue::String(MetaString::from("ignored:tag")),
+            ),
+        ]);
+
+        let tags = resolve_container_tags_from_attrs(&attributes, &[], None).expect("tags");
+        assert_eq!(tags.as_ref(), "team:core");
     }
 
     #[test]
@@ -1510,22 +1706,143 @@ mod tests {
             tags.split(',').collect::<BTreeSet<_>>()
         );
 
-        // An explicit `datadog.container_tags` attribute is emitted along with the resolved tags.
-        let explicit = FastHashMap::from_iter([(
-            MetaString::from(KEY_DATADOG_CONTAINER_TAGS),
+        // A `datadog.container_tags` attribute adds nothing to the resolved tags.
+        let with_attribute = FastHashMap::from_iter([(
+            MetaString::from("datadog.container_tags"),
             AttributeValue::String(MetaString::from("region:us")),
         )]);
-        let merged = resolve_container_tags_from_attrs(&explicit, &resolved, None).expect("tags");
+        let tags = resolve_container_tags_from_attrs(&with_attribute, &resolved, None).expect("tags");
         assert_eq!(
-            BTreeSet::from(["region:us", "image_tag:v1", "kube_namespace:payments"]),
-            merged.split(',').collect::<BTreeSet<_>>()
+            BTreeSet::from(["image_tag:v1", "kube_namespace:payments"]),
+            tags.split(',').collect::<BTreeSet<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn otlp_sql_and_promoted_tags_survive_obfuscation_replacement_and_encoding() {
+        use std::num::NonZeroUsize;
+
+        use datadog_agent_apm::semantics::EMBEDDED_REGISTRY;
+        use libdd_trace_obfuscation::obfuscation_config::ObfuscationConfig;
+        use otlp_protos::opentelemetry::proto::{
+            common::v1::{any_value::Value, AnyValue, KeyValue},
+            resource::v1::Resource,
+            trace::v1::{span::SpanKind, Span as OtlpSpan},
+        };
+        use saluki_common::strings::StringBuilder;
+        use saluki_core::{
+            components::{transforms::SynchronousTransformBuilder, BuildContext},
+            topology::EventsBuffer,
+        };
+        use stringtheory::interning::GenericMapInterner;
+
+        use crate::common::otlp::traces::transform::{otel_span_to_dd_span, SpanConversion, SpanNaming};
+        use crate::transforms::{ReplaceRule, TraceObfuscationConfiguration, TraceTagReplacerConfiguration};
+
+        let conversion = SpanConversion {
+            compute_top_level_by_span_kind: true,
+            max_resource_len: 5000,
+            naming: SpanNaming::V2,
+            emit_otel_scope: true,
+        };
+        let interner = GenericMapInterner::new(NonZeroUsize::new(65536).unwrap());
+        let mut strings = StringBuilder::new().with_interner(interner.clone());
+        let mut obfuscator = TraceObfuscationConfiguration::new(ObfuscationConfig::default(), "mysql".into())
+            .build(BuildContext::test_transform("obfuscate"))
+            .await
+            .unwrap();
+        let rules = [
+            ("component", "private", "redacted"),
+            ("version", "private", "redacted"),
+            ("span.kind", "client", "server"),
+            ("*", "redacted", "redacted+"),
+        ]
+        .into_iter()
+        .map(|(name, pattern, repl)| ReplaceRule {
+            name: name.into(),
+            pattern: pattern.into(),
+            repl: repl.into(),
+        })
+        .collect();
+        let mut replacer = TraceTagReplacerConfiguration::new(rules, false)
+            .build(BuildContext::test_transform("replace"))
+            .await
+            .unwrap();
+        let kv = |key: &str, value: &str| KeyValue {
+            key: key.into(),
+            value: Some(AnyValue {
+                value: Some(Value::StringValue(value.into())),
+            }),
+        };
+
+        for (key, query, resource, expected) in [
+            ("db.statement", "SELECT 42", None, "SELECT ?"),
+            ("db.query.text", "SELECT 42", None, "SELECT ?"),
+            (
+                "db.statement",
+                "SELECT doc #>> '{a,b}' FROM t",
+                None,
+                "SELECT doc #>> ? FROM t",
+            ),
+            ("db.statement", "SELECT 42", Some("custom_resource"), "custom_resource"),
+        ] {
+            let mut attributes = vec![
+                kv("db.system", "postgresql"),
+                kv(key, query),
+                kv("component", "private"),
+                kv("service.version", "private"),
+            ];
+            if let Some(resource) = resource {
+                attributes.push(kv("resource.name", resource));
+            }
+            let otlp = OtlpSpan {
+                name: "query".into(),
+                kind: SpanKind::Client as i32,
+                attributes,
+                ..Default::default()
+            };
+            let span = otel_span_to_dd_span(
+                &otlp,
+                &Resource::default(),
+                None,
+                &conversion,
+                &EMBEDDED_REGISTRY,
+                &interner,
+                &mut strings,
+                None,
+            );
+            let mut events = EventsBuffer::default();
+            assert!(events
+                .try_push(Event::Trace(Trace::new(vec![span], TraceIngestInfo::Datadog)))
+                .is_none());
+            obfuscator.transform_buffer(&mut events);
+            replacer.transform_buffer(&mut events);
+            let trace = events.events::<Trace>().next().unwrap();
+            assert!(
+                !trace.spans()[0].attributes.contains_key("db.type"),
+                "temporary dialect hint must not leak"
+            );
+            let mut bytes = Vec::new();
+            make_encoder(false).encode(trace, &mut bytes).unwrap();
+            let payload = AgentPayload::parse_from_bytes(&bytes).unwrap();
+            let tracer = &payload.idxTracerPayloads[0];
+            let span = &tracer.chunks()[0].spans()[0];
+            assert_eq!(
+                resolve_ref(tracer.strings(), span.resourceRef()),
+                expected,
+                "{key}: {query}"
+            );
+            let attrs = string_attrs(span.attributes(), tracer.strings());
+            assert_eq!(attrs.get("component").map(String::as_str), Some("redacted+"));
+            assert_eq!(attrs.get("version").map(String::as_str), Some("redacted+"));
+            assert_eq!(attrs.get("span.kind").map(String::as_str), Some("server"));
+        }
     }
 
     /// Translates a single-span `ResourceSpans` with the given resource attributes, encodes the trace, and returns
     /// the decoded string-valued tracer payload attributes and span attributes.
     fn encode_translated_trace(
-        ignore_missing_fields: bool, encoder: TraceEndpointEncoder, resource_attrs: &[(&str, &str)],
+        encoder: TraceEndpointEncoder, resource_attrs: &[(&str, &str)],
     ) -> (HashMap<String, String>, Vec<HashMap<String, String>>) {
         use datadog_agent_apm::semantics::SemanticRegistryProvider;
         use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue};
@@ -1533,7 +1850,7 @@ mod tests {
         use otlp_protos::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span as OtlpSpan};
 
         use crate::common::otlp::origin::OtlpOriginTagResolver;
-        use crate::common::otlp::traces::translator::{traces_settings, OtlpTracesSettings, OtlpTracesTranslator};
+        use crate::common::otlp::traces::translator::{traces_settings, OtlpTracesTranslator};
         use crate::common::otlp::Metrics;
 
         let kv = |(key, value): (&str, &str)| KeyValue {
@@ -1560,12 +1877,8 @@ mod tests {
             ..Default::default()
         };
 
-        let settings = OtlpTracesSettings {
-            ignore_missing_datadog_fields: ignore_missing_fields,
-            ..traces_settings()
-        };
         let mut translator = OtlpTracesTranslator::new(
-            settings,
+            traces_settings(),
             5000,
             SemanticRegistryProvider::default(),
             OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
@@ -1593,39 +1906,30 @@ mod tests {
     }
 
     #[test]
-    fn consumed_resource_keys_reach_the_payload_container_tags_with_explicit_tags() {
-        // An explicit `datadog.container_tags` on the resource emits that string, and the resolved container tags
-        // are appended instead of replacing it. Neither reaches span meta.
+    fn a_datadog_container_tags_resource_attribute_is_an_ordinary_span_tag() {
+        // `datadog.container_tags` on the resource adds no payload container tags: they come from `kube_namespace`
+        // alone. The attribute stays on the span as an ordinary tag, and `kube_namespace` doesn't reach span meta.
         let (payload_attrs, span_attrs) = encode_translated_trace(
-            false,
             make_encoder(false),
             &[("datadog.container_tags", "team:core"), ("kube_namespace", "payments")],
         );
 
-        let container_tags = &payload_attrs[CONTAINER_TAGS_META_KEY];
-        assert_eq!(container_tags, "team:core,kube_namespace:payments");
+        assert_eq!(payload_attrs[CONTAINER_TAGS_META_KEY], "kube_namespace:payments");
+        assert!(span_attrs.iter().all(|attrs| !attrs.contains_key("kube_namespace")));
         assert!(span_attrs
             .iter()
-            .all(|attrs| !attrs.contains_key("kube_namespace") && !attrs.contains_key("datadog.container_tags")));
+            .any(|attrs| attrs.get("datadog.container_tags").map(String::as_str) == Some("team:core")));
     }
 
     #[test]
-    fn consumed_resource_keys_reach_the_payload_container_tags_when_ignoring_missing_fields() {
-        // Container tags are resolved even when missing Datadog fields are ignored, as the trace agent's receiver
-        // does: the setting does not gate extraction there.
-        let encoder = TraceEndpointEncoder::new(
-            MetaString::from("test-host"),
-            "0.0.0".to_string(),
-            "none".to_string(),
-            DEFAULT_TARGET_TPS,
-            DEFAULT_ERRORS_PER_SECOND,
-            false,
-            true,
-        );
-        let (payload_attrs, span_attrs) = encode_translated_trace(true, encoder, &[("kube_namespace", "payments")]);
+    fn the_custom_container_tag_prefix_still_reaches_the_payload_container_tags() {
+        let (payload_attrs, span_attrs) =
+            encode_translated_trace(make_encoder(false), &[("datadog.container.tag.team", "core")]);
 
-        assert_eq!(payload_attrs[CONTAINER_TAGS_META_KEY], "kube_namespace:payments");
-        assert!(span_attrs.iter().all(|attrs| !attrs.contains_key("kube_namespace")));
+        assert_eq!(payload_attrs[CONTAINER_TAGS_META_KEY], "team:core");
+        assert!(span_attrs
+            .iter()
+            .all(|attrs| !attrs.contains_key("datadog.container.tag.team")));
     }
 
     #[test]

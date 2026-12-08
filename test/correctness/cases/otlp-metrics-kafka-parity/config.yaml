@@ -1,6 +1,7 @@
 description: >-
-  ADP's OTLP receiver and the Agent's each receive the OTLP metrics a Kafka receiver produces over gRPC, and their
-  intakes must hold the same metrics.
+  ADP's OTLP receiver and the Agent's each receive the OTLP metrics a Kafka receiver produces over gRPC, with process,
+  JVM and runtime metrics, and their intakes must hold the same metrics. Neither side renames a metric or copies it
+  under another name.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -13,10 +14,8 @@ participants:
       DD_DATA_PLANE_ENABLED: "true"
       DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
-      # TODO(#2177): Replace these ADP-only overrides with canonical schema-provided endpoint keys
-      # once endpoint ownership prevents both processes from attempting to bind the same ports.
-      ADP_DD_DATA_PLANE_OTLP_RECEIVER_GRPC_ENDPOINT_TEMPORARY: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
-      ADP_DD_DATA_PLANE_OTLP_RECEIVER_HTTP_ENDPOINT_TEMPORARY: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
       DD_AGGREGATE_CONTEXT_LIMIT: "500000"
     files:
       datadog.yaml: {from: datadog.yaml, template: true}
@@ -42,4 +41,61 @@ procedure:
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent. Each side keeps the names of the
+  # fixture: a receiver that remaps or renames metrics sends a copy of a metric, or a metric under the prefix `otel.`,
+  # and so changes the count of the points under a prefix. The decoys are the only metrics under `otel.` and `runtime.`.
+  - parallel:
+      - step: compare
+        telemetry: metrics
+        comparison: intake-adp
+        baseline: intake-agent
+        # The fixture has 17 Kafka series, 4 under `process.`, 5 under `jvm.`, and the 2 decoys: 28 series. The
+        # comparison leaves out the series `system.cpu.utilization`, so the steps below read it on each intake. Both sides
+        # keep the Kafka names of the fixture.
+        metrics:
+          min_series: 28
+          series:
+            - {name: kafka.producer.request-rate}
+            - {name: kafka.producer.byte-rate}
+            - {name: kafka.purgatory.size}
+            # The other seven names of the collision list. A remapping receiver renames the collision names with the
+            # prefix `otel.`.
+            - {name: kafka.producer.response-rate, metric_type: gauge, tags: ["client-id:producer-1"]}
+            - {name: kafka.producer.request-latency-avg, metric_type: gauge, tags: ["client-id:producer-1"]}
+            - {name: kafka.producer.compression-rate, metric_type: gauge, tags: ["client-id:producer-1"]}
+            - {name: kafka.producer.record-retry-rate, metric_type: gauge, tags: ["client-id:producer-1"]}
+            - {name: kafka.producer.record-send-rate, metric_type: gauge, tags: ["client-id:producer-1"]}
+            - {name: kafka.producer.record-error-rate, metric_type: gauge, tags: ["client-id:producer-1"]}
+            - {name: kafka.consumer.fetch-size-avg, metric_type: gauge, tags: ["client-id:consumer-1"]}
+            # The process, JVM and runtime names keep their names and their tags.
+            - {name: process.cpu.time, metric_type: count, value: 12}
+            - {name: process.memory.usage, metric_type: gauge, value: 11}
+            - {name: jvm.gc.collections.count, metric_type: count, value: 4, tags: ["name:G1 Young Generation"]}
+            - {name: jvm.gc.collections.count, metric_type: count, value: 8, tags: ["name:G1 Old Generation"]}
+            - {name: jvm.gc.collections.elapsed, metric_type: count, value: 16, tags: ["name:G1 Young Generation"]}
+            - {name: jvm.gc.collections.elapsed, metric_type: count, value: 32, tags: ["name:G1 Old Generation"]}
+            - {name: process.runtime.go.goroutines, metric_type: gauge, value: 41}
+            - {name: jvm.thread.count, metric_type: gauge, value: 42}
+            - {name: process.runtime.jvm.threads.count, metric_type: gauge, value: 43}
+            - {name: otel.otlpprobe.mlabel.decoy, metric_type: gauge, value: 1}
+            - {name: runtime.otlpprobe.mlabel.decoy, metric_type: gauge, value: 1}
+      # The fixture has 17 points under `kafka.`: a copy of a Kafka metric adds a point.
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "kafka."}, sender: adp, count: 17, timeout: 1m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "kafka."}, sender: agent, count: 17, timeout: 1m}
+      # The 5 points under `jvm.` are the 4 of the collections and the thread count. A split of a collection by its
+      # collector, or a copy of the thread count, adds a point.
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "jvm."}, sender: adp, count: 5, timeout: 1m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "jvm."}, sender: agent, count: 5, timeout: 1m}
+      # The 4 points under `process.` are 2 process metrics and 2 runtime metrics. A rename with the prefix `otel.`
+      # removes a point from here.
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "process."}, sender: adp, count: 4, timeout: 1m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "process."}, sender: agent, count: 4, timeout: 1m}
+      # The decoy is the only point under each of `otel.` and `runtime.`: a rename or a copy adds a point.
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otel."}, sender: adp, count: 1, timeout: 1m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otel."}, sender: agent, count: 1, timeout: 1m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "runtime."}, sender: adp, count: 1, timeout: 1m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "runtime."}, sender: agent, count: 1, timeout: 1m}
+      # The comparison leaves out `system.`, so each intake is checked here. A rename with the prefix `otel.` removes
+      # this series.
+      - {step: intake_has_metric, on: intake-adp, name: system.cpu.utilization, metric_type: gauge, value: 0.25, tags: ["state:idle"], timeout: 1m}
+      - {step: intake_has_metric, on: intake-agent, name: system.cpu.utilization, metric_type: gauge, value: 0.25, tags: ["state:idle"], timeout: 1m}

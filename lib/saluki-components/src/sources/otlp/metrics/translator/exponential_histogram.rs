@@ -1,8 +1,9 @@
 //! Translation of OTLP exponential histogram data points.
 
+use ddsketch::DDSketch;
 use otlp_protos::opentelemetry::proto::metrics::v1::ExponentialHistogramDataPoint as OtlpExponentialHistogramDataPoint;
 use saluki_core::data_model::event::Event;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::histogram::HistogramInfo;
 use super::sketch::{convert_ddsketch_into_sketch, exponential_histogram_to_ddsketch};
@@ -16,6 +17,29 @@ impl OtlpMetricsTranslator {
     ) -> Vec<Event> {
         let mut events = Vec::new();
         for dp in data_points.iter() {
+            // The sketch limit applies to the whole point, including its aggregations. Summing in `f64` avoids
+            // overflowing a `u64` and is exact through the limit, which is below 2^53.
+            let observations = [dp.positive.as_ref(), dp.negative.as_ref()]
+                .into_iter()
+                .flatten()
+                .flat_map(|buckets| buckets.bucket_counts.iter())
+                .fold(dp.zero_count as f64, |total, &count| total + count as f64);
+            if observations > DDSketch::max_observation_count() as f64 {
+                // The whole point disappears, with its aggregations, not only its sketch, so the drop is a warning
+                // and not a debug log. The names come from the sender, so the warning is rate-limited, and the
+                // counter below counts every drop.
+                if self.exphist_observation_limit_warns.allow() {
+                    warn!(
+                        metric_name = base_dims.name,
+                        observations,
+                        "Dropping exponential histogram points with more observations than a sketch can hold, with \
+                         their aggregation metrics. This warning is rate-limited."
+                    );
+                }
+                self.translator_metrics.dropped_histogram_conversion().increment(1);
+                continue;
+            }
+
             let start_ts = dp.start_time_unix_nano;
             let ts = dp.time_unix_nano;
             let shadowing_resource_attributes = self
@@ -124,6 +148,20 @@ impl OtlpMetricsTranslator {
                 }
             };
 
+            // The bins hold observations that the exact count denies. No consumer can use such a sketch as a
+            // distribution, and its bins can shift the percentiles of valid points that it merges with.
+            //
+            // This differs from (improves upon) the Agent:
+            // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L320-L324
+            if hist_info.ok && hist_info.count == 0 && !agent_sketch.is_empty() {
+                debug!(
+                    metric_name = base_dims.name,
+                    "Dropping the distribution of an exponential histogram point with a count of zero and observations in its buckets."
+                );
+                self.translator_metrics.dropped_histogram_conversion().increment(1);
+                continue;
+            }
+
             if hist_info.ok {
                 agent_sketch.set_count(hist_info.count);
                 agent_sketch.set_sum(hist_info.sum);
@@ -165,10 +203,15 @@ mod tests {
         exponential_histogram_data_point::Buckets as OtlpExponentialHistogramBuckets, metric::Data as OtlpMetricData,
         AggregationTemporality, ExponentialHistogram as OtlpExponentialHistogram, Metric as OtlpMetric,
     };
+    use saluki_core::components::ComponentContext;
     use saluki_core::data_model::event::metric::MetricValues;
+    use saluki_metrics::test::TestRecorder;
 
-    use super::super::tests::{distribution_sketch, nanos_from_seconds, resource_metrics_with_metric};
+    use super::super::tests::{
+        distribution_sketch, metric_by_name, nanos_from_seconds, resource_metrics_with_metric, scalar_value,
+    };
     use super::*;
+    use crate::sources::otlp::metrics::telemetry::OtlpMetricsTranslatorMetrics;
     use crate::sources::otlp::Metrics;
 
     #[test]
@@ -280,6 +323,64 @@ mod tests {
     }
 
     #[test]
+    fn exponential_histogram_delta_with_count_zero_and_populated_buckets_emits_no_distribution() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator.config.with_send_histogram_aggregations(true);
+
+        let dp = OtlpExponentialHistogramDataPoint {
+            positive: Some(OtlpExponentialHistogramBuckets {
+                offset: 0,
+                bucket_counts: vec![2],
+            }),
+            ..exp_histogram_dp(0, 3.0, None, None)
+        };
+        let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp], true, &metrics);
+
+        assert_eq!(events.len(), 2, "expected the count and the sum, and no distribution");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.count")), 0.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.sum")), 3.0);
+    }
+
+    #[test]
+    fn exponential_histogram_delta_with_a_valid_sibling_drops_only_the_point_that_has_count_zero() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+
+        let contradictory = exp_histogram_dp(0, 3.0, None, None);
+        let valid = OtlpExponentialHistogramDataPoint {
+            time_unix_nano: nanos_from_seconds(2),
+            ..exp_histogram_dp(3, 6.0, None, None)
+        };
+        let events = run_exponential_histogram(
+            &mut translator,
+            "otlp.exphist",
+            vec![contradictory, valid],
+            true,
+            &metrics,
+        );
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(distribution_sketch(events[0].try_as_metric().unwrap()).count(), 3);
+    }
+
+    #[test]
+    fn exponential_histogram_delta_with_count_zero_and_no_buckets_emits_no_populated_sketch() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+
+        let dp = OtlpExponentialHistogramDataPoint {
+            positive: None,
+            ..exp_histogram_dp(0, 0.0, None, None)
+        };
+        let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp], true, &metrics);
+
+        assert_eq!(events.len(), 1, "a valid empty point keeps its empty sketch");
+        let sketch = distribution_sketch(events[0].try_as_metric().unwrap());
+        assert!(sketch.bins().is_empty());
+    }
+
+    #[test]
     fn exponential_histogram_aggregations_emit_count_sum_min_max_and_sketch() {
         let metrics = Metrics::for_tests();
         let mut translator = OtlpMetricsTranslator::for_tests();
@@ -346,5 +447,117 @@ mod tests {
             events.is_empty(),
             "cumulative exponential histogram must be dropped with no events emitted"
         );
+    }
+
+    // Like the reference implementation, the translator does not check the minimum of an exponential histogram point
+    // for a non-finite value before it emits the minimum as the gauge `.min`. The encoder drops the non-finite gauge,
+    // so it does not reach the wire. This test pins that parity. A fix in the translator changes these assertions.
+    #[test]
+    fn delta_exponential_histogram_emits_a_nan_minimum_next_to_finite_count_sum_and_maximum() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator
+            .config
+            .with_histogram_mode(HistogramMode::NoBuckets)
+            .with_send_histogram_aggregations(true);
+
+        let dp = exp_histogram_dp(2, 4.0, Some(f64::NAN), Some(3.0));
+        let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp], true, &metrics);
+
+        assert_eq!(events.len(), 4, "expected count, sum, min and max");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.count")), 2.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.sum")), 4.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.max")), 3.0);
+        assert!(scalar_value(metric_by_name(&events, "otlp.exphist.min")).is_nan());
+    }
+
+    fn dropped_histogram_conversions(recorder: &TestRecorder) -> Option<u64> {
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("reason", "histogram_conversion"),
+        ];
+        recorder.counter(("component_events_dropped_total", tags))
+    }
+
+    #[test]
+    fn point_over_observation_limit_is_dropped_with_its_aggregations() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = ::metrics::set_default_local_recorder(&recorder);
+        let translator_metrics =
+            OtlpMetricsTranslatorMetrics::from_component_context(&ComponentContext::test_source("otlp_test"));
+        let metrics = Metrics::for_tests();
+
+        for hist_mode in [HistogramMode::Distributions, HistogramMode::NoBuckets] {
+            let mut translator = OtlpMetricsTranslator::for_tests_with_translator_metrics(translator_metrics.clone());
+            translator.config = translator
+                .config
+                .with_histogram_mode(hist_mode)
+                .with_send_histogram_aggregations(true);
+
+            // One bin of a `DDSketch` holds at most 65535 observations, so this point needs about 7e13 bins.
+            let dp = OtlpExponentialHistogramDataPoint {
+                zero_count: 1 << 62,
+                positive: None,
+                ..exp_histogram_dp(1 << 62, 0.0, None, None)
+            };
+            let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp], true, &metrics);
+
+            assert!(events.is_empty(), "{:?}: {:?}", hist_mode, events);
+        }
+        assert_eq!(dropped_histogram_conversions(&recorder), Some(2));
+    }
+
+    #[test]
+    fn point_at_observation_limit_keeps_its_sketch() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        let limit = DDSketch::max_observation_count();
+
+        let dp = OtlpExponentialHistogramDataPoint {
+            zero_count: limit - 3,
+            positive: Some(OtlpExponentialHistogramBuckets {
+                offset: 0,
+                bucket_counts: vec![1, 1],
+            }),
+            negative: Some(OtlpExponentialHistogramBuckets {
+                offset: 0,
+                bucket_counts: vec![1],
+            }),
+            ..exp_histogram_dp(limit, 0.0, None, None)
+        };
+        let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp.clone()], true, &metrics);
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(distribution_sketch(events[0].try_as_metric().unwrap()).count(), limit);
+
+        let one_past_limit = OtlpExponentialHistogramDataPoint {
+            zero_count: limit - 2,
+            ..dp
+        };
+        let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![one_past_limit], true, &metrics);
+
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn point_with_an_unconvertible_bucket_keeps_its_aggregations() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator.config.with_send_histogram_aggregations(true);
+
+        // The second bucket has the index i32::MAX + 1.
+        let dp = OtlpExponentialHistogramDataPoint {
+            positive: Some(OtlpExponentialHistogramBuckets {
+                offset: i32::MAX,
+                bucket_counts: vec![1, 1],
+            }),
+            ..exp_histogram_dp(2, 4.0, None, None)
+        };
+        let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp], true, &metrics);
+
+        assert_eq!(events.len(), 2, "expected the count and the sum, and no distribution");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.count")), 2.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.exphist.sum")), 4.0);
     }
 }

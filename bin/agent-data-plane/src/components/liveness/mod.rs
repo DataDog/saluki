@@ -29,8 +29,8 @@ use tokio::{
 use tracing::{debug, warn};
 
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(15);
-const RUNNING_METRIC_NAME: &str = "datadog.agent_data_plane.running";
-const UP_SERVICE_CHECK_NAME: &str = "datadog.agent_data_plane.up";
+const RUNNING_METRIC_NAME: &str = "datadog.agent.data_plane.running";
+const UP_SERVICE_CHECK_NAME: &str = "datadog.agent.data_plane.up";
 
 /// Periodically emits Agent Data Plane liveness signals.
 pub struct LivenessConfiguration {
@@ -132,7 +132,7 @@ impl Liveness {
     fn metric_at_with_container_tags(&self, timestamp: u64, container_tags: Option<&SharedTagSet>) -> Event {
         let context = match container_tags {
             Some(container_tags) => {
-                let mut tags = self.metric_context.tags().clone();
+                let mut tags = self.metric_context.tags().to_mutable();
                 tags.merge_shared(container_tags);
                 self.metric_context.with_tags(tags)
             }
@@ -351,7 +351,7 @@ mod tests {
         let Event::Metric(metric) = metric else {
             panic!("expected metric event");
         };
-        assert_eq!(metric.context().name(), RUNNING_METRIC_NAME);
+        assert_eq!(metric.context().name(), "datadog.agent.data_plane.running");
         assert_eq!(metric.context().host(), Some("host-a"));
         assert!(metric.context().tags().has_tag("version:1.2.3"));
         assert_eq!(metric.values(), &MetricValues::gauge((0, 1.0)));
@@ -377,7 +377,7 @@ mod tests {
         let Event::ServiceCheck(service_check) = service_check else {
             panic!("expected service check event");
         };
-        assert_eq!(service_check.name(), UP_SERVICE_CHECK_NAME);
+        assert_eq!(service_check.name(), "datadog.agent.data_plane.up");
         assert_eq!(service_check.status(), CheckStatus::Ok);
         assert_eq!(service_check.hostname(), Some("host-a"));
     }

@@ -2,9 +2,10 @@
 
 use datadog_agent_apm::semantics::SemanticRegistryProvider;
 use saluki_common::collections::FastHashMap;
+use saluki_core::data_model::event::trace::AttributeValueExt;
 use saluki_core::data_model::{
     event::{
-        trace::{AttributeValue, Span},
+        trace::{AttributeValue, Span, TraceIngestInfo},
         trace_stats::{ClientStatsBucket, ClientStatsPayload},
     },
     tags::TagSet,
@@ -101,6 +102,9 @@ pub struct SpanConcentrator {
     /// Shared registry for aggregation keys.
     /// Keys are stored here and referenced by hash in individual buckets.
     key_registry: AggregationRegistry,
+
+    /// Number of spans placed in the current bucket because they end in a future one, since the last drain.
+    future_clamps: u64,
 }
 
 impl SpanConcentrator {
@@ -128,18 +132,31 @@ impl SpanConcentrator {
             buffer_len: DEFAULT_BUFFER_LEN,
             buckets: FastHashMap::default(),
             key_registry: AggregationRegistry::new(),
+            future_clamps: 0,
         }
     }
 
-    pub fn new_stat_span_from_span(&self, span: &Span) -> Option<StatSpan> {
-        self.new_stat_span(span)
+    /// Builds the stat span of `span`, of a trace ingested through `ingest_info`, if it is eligible for stats.
+    pub fn new_stat_span_from_span(&self, span: &Span, ingest_info: TraceIngestInfo) -> Option<StatSpan> {
+        self.new_stat_span(span, span_kind(span, ingest_info))
     }
 
+    /// Adds a span to the bucket of its end time.
+    ///
+    /// `now` is the current Unix timestamp in nanoseconds. A span that ends after the bucket of `now` goes into that
+    /// bucket instead, so that a span from a client with a skewed clock does not hold a future bucket until the clock
+    /// reaches it. `ApmStats::process_trace` reads the clock once per trace.
     pub fn add_span(
         &mut self, stat_span: &StatSpan, weight: f64, payload_key: &PayloadAggregationKey, infra_tags: &InfraTags,
-        origin: &str,
+        origin: &str, now: u64,
     ) {
-        self.add_span_internal(stat_span, weight, payload_key, infra_tags, origin);
+        self.add_span_internal(stat_span, weight, payload_key, infra_tags, origin, now);
+    }
+
+    /// Returns the number of spans that [`Self::add_span`] placed in the current bucket because they end in a future
+    /// one, and resets it.
+    pub fn drain_future_clamps(&mut self) -> u64 {
+        std::mem::take(&mut self.future_clamps)
     }
 
     /// Updates the peer tag names used to group subsequent spans when the provider's registry changes.
@@ -206,11 +223,11 @@ impl SpanConcentrator {
         sb
     }
 
-    fn is_span_eligible(&self, span: &Span) -> bool {
+    fn is_span_eligible(&self, span: &Span, span_kind: Option<&str>) -> bool {
         if span
             .attributes
             .get(METRIC_TOP_LEVEL)
-            .and_then(AttributeValue::as_num)
+            .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0)
         {
             return true;
@@ -218,21 +235,21 @@ impl SpanConcentrator {
         if span
             .attributes
             .get(METRIC_MEASURED)
-            .and_then(AttributeValue::as_num)
+            .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0)
         {
             return true;
         }
         if self.compute_stats_by_span_kind {
-            if let Some(kind) = span.attributes.get(TAG_SPAN_KIND).and_then(AttributeValue::as_string) {
+            if let Some(kind) = span_kind {
                 return compute_stats_for_span_kind(kind);
             }
         }
         false
     }
 
-    fn new_stat_span(&self, span: &Span) -> Option<StatSpan> {
-        if !self.is_span_eligible(span) {
+    fn new_stat_span(&self, span: &Span, span_kind: Option<MetaString>) -> Option<StatSpan> {
+        if !self.is_span_eligible(span, span_kind.as_deref()) {
             return None;
         }
 
@@ -240,18 +257,13 @@ impl SpanConcentrator {
             return None;
         }
 
-        let span_kind = span
-            .attributes
-            .get(TAG_SPAN_KIND)
-            .and_then(AttributeValue::as_string)
-            .cloned()
-            .unwrap_or_default();
+        let span_kind = span_kind.unwrap_or_default();
         let status_code = get_status_code(&span.attributes);
         let grpc_status_code = get_grpc_status_code(&span.attributes).to_metastring();
         let is_top_level = span
             .attributes
             .get(METRIC_TOP_LEVEL)
-            .and_then(AttributeValue::as_num)
+            .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0);
         let matching_peer_tags = self.matching_peer_tags(span, &span_kind);
 
@@ -321,10 +333,16 @@ impl SpanConcentrator {
     }
 
     fn add_span_internal(
-        &mut self, s: &StatSpan, weight: f64, agg_key: &PayloadAggregationKey, tags: &InfraTags, origin: &str,
+        &mut self, s: &StatSpan, weight: f64, agg_key: &PayloadAggregationKey, tags: &InfraTags, origin: &str, now: u64,
     ) {
-        let end = s.start + s.duration;
-        let btime = (end - end % self.bsize).max(self.oldest_ts);
+        // Wrap like the Agent's int64 sum: a span that overflows lands in the oldest open bucket.
+        let end = s.start.wrapping_add(s.duration);
+        let mut btime = (end - end % self.bsize).max(self.oldest_ts);
+        if btime > now {
+            // A future bucket does not flush until the clock reaches it, so use the current bucket, as the Agent does.
+            self.future_clamps += 1;
+            btime = align_ts(now, self.bsize).max(self.oldest_ts);
+        }
 
         let b = self
             .buckets
@@ -348,6 +366,29 @@ fn align_ts(ts: u64, bsize: u64) -> u64 {
     ts - ts % bsize
 }
 
+/// Returns the kind of a span, of a trace ingested through `ingest_info`.
+///
+/// Datadog traces use the span's kind field only, as the trace-agent does: an unspecified or unrecognized kind is
+/// `unknown`, which no kind-based rule selects. OTLP spans carry their kind as the `span.kind` attribute.
+fn span_kind(span: &Span, ingest_info: TraceIngestInfo) -> Option<MetaString> {
+    if let TraceIngestInfo::Otlp { .. } = ingest_info {
+        return span
+            .attributes
+            .get(TAG_SPAN_KIND)
+            .and_then(AttributeValue::as_string)
+            .cloned();
+    }
+    let name = match span.kind {
+        1 => "internal",
+        2 => "server",
+        3 => "client",
+        4 => "producer",
+        5 => "consumer",
+        _ => "unknown",
+    };
+    Some(MetaString::from_static(name))
+}
+
 pub const fn compute_stats_for_span_kind(kind: &str) -> bool {
     kind.eq_ignore_ascii_case("server")
         || kind.eq_ignore_ascii_case("client")
@@ -359,7 +400,7 @@ fn is_partial_snapshot(span: &Span) -> bool {
     match span
         .attributes
         .get(METRIC_PARTIAL_VERSION)
-        .and_then(AttributeValue::as_num)
+        .and_then(AttributeValue::as_f64)
     {
         Some(v) => v >= 0.0,
         None => false,
@@ -368,10 +409,74 @@ fn is_partial_snapshot(span: &Span) -> bool {
 
 #[cfg(test)]
 mod tests {
+    const OTLP: TraceIngestInfo = TraceIngestInfo::Otlp {
+        receiver_sampling_rate: 1.0,
+    };
+
     use datadog_agent_apm::semantics::test_util::TestRegistryPublisher;
     use datadog_agent_apm::semantics::{test_util::registry_json, Registry};
 
     use super::*;
+
+    #[test]
+    fn datadog_spans_use_the_kind_field_and_otlp_spans_the_attribute() {
+        let mut attrs = FastHashMap::default();
+        attrs.insert(
+            MetaString::from(TAG_SPAN_KIND),
+            AttributeValue::String(MetaString::from("client")),
+        );
+        let span = Span::default().with_attributes(attrs);
+        let datadog = TraceIngestInfo::Datadog;
+
+        // The attribute is ignored on a Datadog span: an unspecified kind is `unknown`.
+        assert_eq!(span_kind(&span, datadog).as_deref(), Some("unknown"));
+        assert_eq!(
+            span_kind(&span.clone().with_kind(2), datadog).as_deref(),
+            Some("server")
+        );
+        assert_eq!(
+            span_kind(&Span::default().with_kind(9), datadog).as_deref(),
+            Some("unknown")
+        );
+
+        // OTLP spans are unchanged: the attribute, whatever the field.
+        assert_eq!(span_kind(&span.clone().with_kind(2), OTLP).as_deref(), Some("client"));
+        assert_eq!(span_kind(&Span::default(), OTLP), None);
+    }
+
+    #[test]
+    fn a_datadog_span_of_unspecified_kind_is_not_selected_by_kind() {
+        let concentrator = SpanConcentrator::new(true, true, &[], Default::default(), 0);
+        let mut attrs = FastHashMap::default();
+        attrs.insert(
+            MetaString::from(TAG_SPAN_KIND),
+            AttributeValue::String(MetaString::from("client")),
+        );
+        let span = Span::default().with_attributes(attrs);
+
+        assert!(concentrator
+            .new_stat_span_from_span(&span, TraceIngestInfo::Datadog)
+            .is_none());
+        let otlp = concentrator
+            .new_stat_span_from_span(&span, OTLP)
+            .expect("eligible by kind");
+        assert_eq!(otlp.span_kind, "client");
+
+        let top_level = {
+            let mut span = span.clone();
+            span.attributes
+                .insert(MetaString::from(METRIC_TOP_LEVEL), AttributeValue::Float(1.0));
+            span
+        };
+        let datadog = concentrator
+            .new_stat_span_from_span(&top_level, TraceIngestInfo::Datadog)
+            .expect("eligible as top-level");
+        assert_eq!(datadog.span_kind, "unknown");
+        assert_eq!(
+            super::super::aggregation::SpanKind::from_str(&datadog.span_kind).to_metastring(),
+            "unknown"
+        );
+    }
 
     #[test]
     fn refresh_registry_rebuilds_peer_tag_keys_after_registry_change() {
@@ -431,9 +536,9 @@ mod tests {
                 Span::new("myservice", "postgres.query", "SELECT ...", "db", 1, 0, now, 75, 0).with_attributes(attrs);
 
             let stat_span = concentrator
-                .new_stat_span_from_span(&span)
+                .new_stat_span_from_span(&span, OTLP)
                 .expect("client span with peer tags should produce stats");
-            concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "");
+            concentrator.add_span(&stat_span, 1.0, &payload_key, &infra_tags, "", now);
         }
 
         let payloads = concentrator.flush(now + BUCKET_DURATION_NS * 3, true);
@@ -471,5 +576,130 @@ mod tests {
             "no peer tag may retain the raw IP, got: {:?}",
             peer_tags
         );
+    }
+
+    /// A measured span of `resource` that starts at `start` and lasts one second.
+    fn measured_span(resource: &str, start: u64) -> Span {
+        let mut attrs = FastHashMap::default();
+        attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+        Span::new("svc", "op", resource, "web", 1, 0, start, 1_000_000_000, 0).with_attributes(attrs)
+    }
+
+    /// The values of `now` to test the clamp at: on a bucket boundary, and inside a bucket.
+    const BOUNDARY_NOWS: [u64; 2] = [1_000 * BUCKET_DURATION_NS, 1_000 * BUCKET_DURATION_NS + 3_000_000_000];
+
+    /// Adds `spans` at `now`, flushes, and returns the start of each flushed bucket with the resources it holds.
+    fn add_and_flush(concentrator: &mut SpanConcentrator, spans: &[Span], now: u64) -> Vec<(u64, Vec<String>)> {
+        let payload_key = PayloadAggregationKey {
+            env: MetaString::from("test"),
+            ..Default::default()
+        };
+        for span in spans {
+            let stat_span = concentrator
+                .new_stat_span_from_span(span, TraceIngestInfo::Datadog)
+                .expect("a measured span should produce stats");
+            concentrator.add_span(&stat_span, 1.0, &payload_key, &InfraTags::default(), "", now);
+        }
+        // A bucket flushes once the clock is `buffer_len` buckets past its start.
+        let mut buckets = concentrator
+            .flush(now + DEFAULT_BUFFER_LEN * BUCKET_DURATION_NS, false)
+            .iter()
+            .flat_map(|payload| payload.stats())
+            .map(|bucket| {
+                let resources = bucket
+                    .stats()
+                    .iter()
+                    .map(|group| group.resource().to_string())
+                    .collect();
+                (bucket.start(), resources)
+            })
+            .collect::<Vec<_>>();
+        buckets.sort();
+        buckets
+    }
+
+    #[test]
+    fn a_span_that_ends_in_a_future_bucket_goes_into_the_current_bucket() {
+        let now = 1_000 * BUCKET_DURATION_NS + 3_000_000_000;
+        let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
+
+        let hour_ahead = now + 3_600 * 1_000_000_000;
+        let flushed = add_and_flush(&mut concentrator, &[measured_span("future", hour_ahead)], now);
+
+        assert_eq!(
+            flushed,
+            vec![(align_ts(now, BUCKET_DURATION_NS), vec!["future".to_string()])]
+        );
+        assert!(concentrator.buckets.is_empty(), "no future bucket may be left behind");
+        assert_eq!(concentrator.drain_future_clamps(), 1);
+        assert_eq!(concentrator.drain_future_clamps(), 0);
+    }
+
+    #[test]
+    fn a_span_that_ends_in_the_current_or_a_past_bucket_keeps_its_bucket() {
+        let now = 1_000 * BUCKET_DURATION_NS + 3_000_000_000;
+        let aligned_now = align_ts(now, BUCKET_DURATION_NS);
+        // Start the concentrator earlier, so that past buckets are still open.
+        let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now - 5 * BUCKET_DURATION_NS);
+
+        let spans = [
+            measured_span("current", aligned_now),
+            measured_span("past", aligned_now - 2 * BUCKET_DURATION_NS),
+            measured_span("too-old", aligned_now - 10 * BUCKET_DURATION_NS),
+        ];
+        let flushed = add_and_flush(&mut concentrator, &spans, now);
+
+        // A span older than the oldest open bucket goes into that bucket.
+        assert_eq!(
+            flushed,
+            vec![
+                (aligned_now - 5 * BUCKET_DURATION_NS, vec!["too-old".to_string()]),
+                (aligned_now - 2 * BUCKET_DURATION_NS, vec!["past".to_string()]),
+                (aligned_now, vec!["current".to_string()]),
+            ]
+        );
+        assert_eq!(concentrator.drain_future_clamps(), 0);
+    }
+
+    #[test]
+    fn a_span_that_ends_in_the_last_nanosecond_of_the_current_bucket_is_not_clamped() {
+        for now in BOUNDARY_NOWS {
+            let aligned_now = align_ts(now, BUCKET_DURATION_NS);
+            let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
+
+            let end = aligned_now + BUCKET_DURATION_NS - 1;
+            let flushed = add_and_flush(&mut concentrator, &[measured_span("current", end - 1_000_000_000)], now);
+
+            assert_eq!(flushed, vec![(aligned_now, vec!["current".to_string()])], "now = {now}");
+            assert_eq!(concentrator.drain_future_clamps(), 0, "now = {now}");
+        }
+    }
+
+    #[test]
+    fn a_span_that_ends_in_the_first_nanosecond_of_the_next_bucket_is_clamped() {
+        for now in BOUNDARY_NOWS {
+            let aligned_now = align_ts(now, BUCKET_DURATION_NS);
+            let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
+
+            let end = aligned_now + BUCKET_DURATION_NS;
+            let flushed = add_and_flush(&mut concentrator, &[measured_span("next", end - 1_000_000_000)], now);
+
+            assert_eq!(flushed, vec![(aligned_now, vec!["next".to_string()])], "now = {now}");
+            assert_eq!(concentrator.drain_future_clamps(), 1, "now = {now}");
+        }
+    }
+
+    #[test]
+    fn a_span_whose_end_overflows_goes_into_the_oldest_open_bucket() {
+        let now = 1_000 * BUCKET_DURATION_NS + 3_000_000_000;
+        let oldest = align_ts(now, BUCKET_DURATION_NS) - 5 * BUCKET_DURATION_NS;
+        let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), oldest);
+
+        // `validate_and_fix_duration` keeps a duration of 100 for a start of `u64::MAX`, so the end wraps to 99.
+        let overflowing = measured_span("overflow", u64::MAX).with_duration(100);
+        let flushed = add_and_flush(&mut concentrator, &[overflowing], now);
+
+        assert_eq!(flushed, vec![(oldest, vec!["overflow".to_string()])]);
+        assert_eq!(concentrator.drain_future_clamps(), 0);
     }
 }

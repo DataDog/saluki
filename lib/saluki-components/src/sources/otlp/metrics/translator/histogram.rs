@@ -4,7 +4,7 @@ use ddsketch::{Bucket, DDSketch};
 use otlp_protos::opentelemetry::proto::metrics::v1::{DataPointFlags, HistogramDataPoint as OtlpHistogramDataPoint};
 use saluki_core::data_model::event::Event;
 use saluki_error::{generic_error, GenericError};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::go_float::GoFloat;
 use super::{infer_delta_interval, is_skippable, DataType, Dimensions, OtlpMetricsTranslator, TranslationContext};
@@ -129,13 +129,21 @@ impl OtlpMetricsTranslator {
         }
 
         if hist_info.ok {
-            qa.set_count(hist_info.count);
-
+            // The bins hold observations that the exact count denies. No consumer can use such a sketch as a
+            // distribution, and its bins can shift the percentiles of valid points that it merges with.
+            //
+            // This differs from (improves upon) the Agent:
+            // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L469-L474
             if hist_info.count == 0 {
-                self.record_sketch_event(&point_dims, qa, ts, events, context, 0);
+                debug!(
+                    metric_name = point_dims.name,
+                    "Dropping the distribution of a histogram point with a count of zero and observations in its buckets."
+                );
+                self.translator_metrics.dropped_histogram_conversion().increment(1);
                 return Ok(());
             }
 
+            qa.set_count(hist_info.count);
             qa.set_sum(hist_info.sum);
             qa.set_avg(hist_info.sum / hist_info.count as f64);
         }
@@ -241,7 +249,11 @@ impl OtlpMetricsTranslator {
                     self.prev_pts
                         .diff(&count_dims, dp.start_time_unix_nano, dp.time_unix_nano, count_val);
 
-                if ok {
+                // A count that goes down is a reset and leaves no delta to report. The `as u64` cast would turn
+                // the negative delta into a zero, which the zero-count guard in `get_sketch_buckets` would take
+                // for a real count of zero. The Agent applies the same rule:
+                // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L103-L107
+                if ok && delta >= 0.0 {
                     hist_info.count = delta as u64;
                 } else {
                     hist_info.ok = false;
@@ -332,9 +344,16 @@ impl OtlpMetricsTranslator {
 
 #[cfg(test)]
 mod tests {
-    use saluki_core::data_model::{event::metric::MetricValues, tags::Tag};
+    use otlp_protos::opentelemetry::proto::metrics::v1::{
+        number_data_point::Value as OtlpNumberDataPointValue, NumberDataPoint as OtlpNumberDataPoint,
+    };
+    use saluki_core::data_model::{event::metric::MetricValues, tags::BorrowedTag};
+    use saluki_metrics::test::TestRecorder;
 
-    use super::super::tests::{distribution_sketch, nanos_from_seconds};
+    use super::super::tests::{
+        distribution_sketch, histogram_conversion_drops, metric_by_name, nanos_from_seconds, scalar_value,
+        test_translator_metrics,
+    };
     use super::*;
     use crate::sources::otlp::Metrics;
 
@@ -428,14 +447,11 @@ mod tests {
             let metric = event.try_as_metric().expect("event should be a metric");
             assert_eq!(metric.context().name(), "valid.histogram.bucket");
             assert_eq!(metric.values(), &MetricValues::counter((timestamp, *value)));
-            assert_eq!(
-                metric.context().tags().get_single_tag("lower_bound").unwrap().value(),
-                Some(lower)
-            );
-            assert_eq!(
-                metric.context().tags().get_single_tag("upper_bound").unwrap().value(),
-                Some(upper)
-            );
+            let tags = metric.context().tags();
+            let lower_bound = tags.get_single_tag("lower_bound").unwrap();
+            let upper_bound = tags.get_single_tag("upper_bound").unwrap();
+            assert_eq!(BorrowedTag::from(lower_bound).value(), Some(lower));
+            assert_eq!(BorrowedTag::from(upper_bound).value(), Some(upper));
         }
     }
 
@@ -492,9 +508,13 @@ mod tests {
     }
 
     #[test]
-    fn cumulative_histogram_preserves_interpolated_summary_when_exact_count_is_zero() {
+    fn cumulative_histogram_emits_no_distribution_when_exact_count_is_zero_and_buckets_are_populated() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
         let metrics = Metrics::for_tests();
-        let mut translator = OtlpMetricsTranslator::for_tests();
+        let mut translator =
+            OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(&recorder));
         let dims = Dimensions {
             name: "metric.example".to_string(),
             ..Default::default()
@@ -543,7 +563,7 @@ mod tests {
         translator
             .get_sketch_buckets(
                 &context,
-                dims,
+                dims.clone(),
                 &point,
                 false,
                 &mut events,
@@ -556,18 +576,47 @@ mod tests {
             )
             .expect("translating cumulative bucket deltas should succeed");
 
-        assert_eq!(events.len(), 1);
-        let metric = events[0].try_as_metric().expect("event should be a metric");
-        let MetricValues::Distribution(points) = metric.values() else {
-            panic!("cumulative histogram should produce a distribution");
+        assert!(
+            events.is_empty(),
+            "the point has no observations by count and some by bucket"
+        );
+        assert_eq!(
+            histogram_conversion_drops(&recorder),
+            1,
+            "the zero-count guard dropped the distribution"
+        );
+
+        // The count of the next point matches its bucket deltas of 3 and 2, so the deltas must build bins.
+        let next = OtlpHistogramDataPoint {
+            start_time_unix_nano: start_ts,
+            time_unix_nano: start_ts + nanos_from_seconds(3),
+            count: 5,
+            sum: Some(30.0),
+            bucket_counts: vec![3, 12],
+            explicit_bounds: vec![100.0],
+            ..Default::default()
         };
-        let (_, sketch) = points.into_iter().next().expect("distribution should contain a sketch");
-        assert_eq!(sketch.count(), 0);
-        assert!(!sketch.bins().is_empty());
-        assert!(sketch.stored_min() > 0.0);
-        assert!(sketch.stored_max() >= sketch.stored_min());
-        assert!(sketch.stored_sum() > 0.0);
-        assert!(sketch.stored_avg() > 0.0);
+        translator
+            .get_sketch_buckets(
+                &context,
+                dims,
+                &next,
+                false,
+                &mut events,
+                HistogramInfo {
+                    ok: true,
+                    count: 5,
+                    sum: 30.0,
+                    ..Default::default()
+                },
+            )
+            .expect("translating cumulative bucket deltas should succeed");
+
+        assert_eq!(events.len(), 1);
+        let sketch = distribution_sketch(events[0].try_as_metric().expect("event should be a metric"));
+        assert_eq!(sketch.count(), 5);
+        assert_eq!(bin_total(sketch), 5);
+        assert_eq!(histogram_conversion_drops(&recorder), 1);
     }
 
     fn run_histogram(
@@ -583,6 +632,191 @@ mod tests {
             metrics,
         };
         translator.map_histogram_metrics(dims, data_points, delta, &context)
+    }
+
+    /// The names of the distributions in `events`.
+    fn distribution_names(events: &[Event]) -> Vec<&str> {
+        events
+            .iter()
+            .filter_map(|event| event.try_as_metric())
+            .filter(|metric| matches!(metric.values(), MetricValues::Distribution(_)))
+            .map(|metric| metric.context().name())
+            .collect()
+    }
+
+    /// The total of the counts of the bins of `sketch`.
+    fn bin_total(sketch: &DDSketch) -> u32 {
+        sketch.bins().iter().map(|bin| bin.count()).sum()
+    }
+
+    fn three_bucket_point(
+        buckets: [u64; 3], count: u64, sum: f64, start_seconds: u64, seconds: u64,
+    ) -> OtlpHistogramDataPoint {
+        OtlpHistogramDataPoint {
+            start_time_unix_nano: nanos_from_seconds(start_seconds),
+            time_unix_nano: nanos_from_seconds(seconds),
+            count,
+            sum: Some(sum),
+            bucket_counts: buckets.to_vec(),
+            explicit_bounds: vec![10.0, 100.0],
+            ..Default::default()
+        }
+    }
+
+    fn translator_with_aggregations(recorder: &TestRecorder) -> OtlpMetricsTranslator {
+        let mut translator =
+            OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(recorder));
+        translator.config = translator.config.with_send_histogram_aggregations(true);
+        translator
+    }
+
+    #[test]
+    fn cumulative_histogram_emits_no_distribution_when_a_bucket_moves_and_the_count_does_not() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+        let metrics = Metrics::for_tests();
+        let mut translator = translator_with_aggregations(&recorder);
+
+        // Both points obey the count rule. A bucket goes down under one start time, so the count delta is 0 and the
+        // bucket deltas are -1, 0 and 1.
+        let points = vec![
+            three_bucket_point([5, 5, 0], 10, 100.0, 1, 2),
+            three_bucket_point([4, 5, 1], 10, 100.0, 1, 3),
+        ];
+        let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
+
+        assert!(distribution_names(&events).is_empty());
+        assert_eq!(events.len(), 2, "expected the count and the sum of the second point");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 0.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 0.0);
+        assert_eq!(
+            histogram_conversion_drops(&recorder),
+            1,
+            "the zero-count guard dropped the distribution"
+        );
+
+        // The next point has the count deltas of its buckets, 0, 1 and 2, so the deltas must build bins.
+        let next = three_bucket_point([4, 6, 3], 13, 130.0, 1, 4);
+        let events = run_histogram(&mut translator, "otlp.histogram", vec![next], false, &metrics);
+
+        assert_eq!(distribution_names(&events), vec!["otlp.histogram"]);
+        let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
+        assert_eq!(sketch.count(), 3);
+        assert_eq!(sketch.sum(), Some(30.0));
+        assert_eq!(bin_total(sketch), 3);
+        assert_eq!(histogram_conversion_drops(&recorder), 1);
+    }
+
+    #[test]
+    fn cumulative_histogram_reset_with_an_unknown_start_time_is_not_a_count_of_zero() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+        let metrics = Metrics::for_tests();
+        let mut translator = translator_with_aggregations(&recorder);
+
+        // Without a start time, the second point continues the first. Its count goes down from 100 to 3, which is a
+        // reset, and a bucket goes up from 0 to 3. The count delta is negative, not zero, so the guard must not fire.
+        let points = vec![
+            three_bucket_point([100, 0, 0], 100, 50.0, 0, 2),
+            three_bucket_point([0, 3, 0], 3, 20.0, 0, 3),
+        ];
+        let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
+
+        assert_eq!(histogram_conversion_drops(&recorder), 0);
+        assert_eq!(events.len(), 1, "a reset has no count or sum, only the sketch");
+        let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
+        assert_eq!(
+            sketch.count(),
+            3,
+            "the count is the total of the positive bucket deltas"
+        );
+        assert_eq!(bin_total(sketch), 3);
+    }
+
+    #[test]
+    fn delta_histogram_emits_no_distribution_when_count_is_zero_and_buckets_are_populated() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+        let metrics = Metrics::for_tests();
+        let mut translator = translator_with_aggregations(&recorder);
+
+        let point = three_bucket_point([0, 10, 0], 0, 12.5, 1, 2);
+        let events = run_histogram(&mut translator, "otlp.histogram", vec![point], true, &metrics);
+
+        assert!(distribution_names(&events).is_empty());
+        assert_eq!(events.len(), 2, "expected the count and the reported sum");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 0.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 12.5);
+        assert_eq!(histogram_conversion_drops(&recorder), 1);
+    }
+
+    #[test]
+    fn valid_empty_delta_histogram_emits_no_distribution_and_the_same_aggregations() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+        let metrics = Metrics::for_tests();
+        let mut translator = translator_with_aggregations(&recorder);
+
+        let empty_with_buckets = three_bucket_point([0, 0, 0], 0, 0.0, 1, 2);
+        let without_buckets = OtlpHistogramDataPoint {
+            bucket_counts: vec![],
+            explicit_bounds: vec![],
+            ..three_bucket_point([0, 0, 0], 0, 0.0, 1, 3)
+        };
+        let events = run_histogram(
+            &mut translator,
+            "otlp.histogram",
+            vec![empty_with_buckets, without_buckets],
+            true,
+            &metrics,
+        );
+
+        assert!(distribution_names(&events).is_empty());
+        assert_eq!(events.len(), 4, "expected the count and the sum of each point");
+        for name in ["otlp.histogram.count", "otlp.histogram.sum"] {
+            assert_eq!(scalar_value(metric_by_name(&events, name)), 0.0);
+        }
+        assert_eq!(
+            histogram_conversion_drops(&recorder),
+            0,
+            "a valid empty point is not a drop"
+        );
+    }
+
+    #[test]
+    fn a_dropped_distribution_does_not_drop_a_valid_sibling_point() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+        let metrics = Metrics::for_tests();
+        let mut translator = translator_with_aggregations(&recorder);
+
+        let contradictory = three_bucket_point([0, 10, 0], 0, 12.5, 1, 2);
+        let valid = three_bucket_point([1, 2, 3], 6, 300.0, 1, 3);
+        let events = run_histogram(
+            &mut translator,
+            "otlp.histogram",
+            vec![contradictory, valid],
+            true,
+            &metrics,
+        );
+
+        assert_eq!(distribution_names(&events), vec!["otlp.histogram"]);
+        let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
+        assert_eq!(sketch.count(), 6);
+        assert_eq!(sketch.sum(), Some(300.0));
+        let counts: Vec<f64> = events
+            .iter()
+            .filter_map(|event| event.try_as_metric())
+            .filter(|metric| metric.context().name() == "otlp.histogram.count")
+            .map(scalar_value)
+            .collect();
+        assert_eq!(counts, vec![0.0, 6.0]);
+        assert_eq!(histogram_conversion_drops(&recorder), 1);
     }
 
     #[test]
@@ -610,11 +844,11 @@ mod tests {
             assert_eq!(metric.context().name(), "otlp.histogram.bucket");
             assert_eq!(
                 metric.context().tags().get_single_tag("lower_bound"),
-                Some(&Tag::from(format!("lower_bound:{lower}").as_str()))
+                Some(format!("lower_bound:{lower}").as_str())
             );
             assert_eq!(
                 metric.context().tags().get_single_tag("upper_bound"),
-                Some(&Tag::from(format!("upper_bound:{upper}").as_str()))
+                Some(format!("upper_bound:{upper}").as_str())
             );
             assert_eq!(metric.values(), &MetricValues::counter((1, value)));
         }
@@ -706,5 +940,179 @@ mod tests {
 
         let events = run_histogram(&mut translator, "otlp.histogram", vec![dp], false, &metrics);
         assert!(events.is_empty());
+    }
+
+    // The translator mirrors the Agent's: it checks neither the minimum nor the maximum of a histogram point before it
+    // emits them as the gauges `.min` and `.max`. The encoder drops the non-finite gauges, so none reaches the wire.
+    // This test pins the parity with the Agent. A translator-side fix is expected to change these assertions.
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L133-L151
+    #[test]
+    fn delta_histogram_emits_non_finite_extrema_next_to_finite_count_and_sum() {
+        for (min, max) in [(f64::INFINITY, f64::NEG_INFINITY), (f64::NAN, 2.0)] {
+            let metrics = Metrics::for_tests();
+            let mut translator = OtlpMetricsTranslator::for_tests();
+            translator.config = translator
+                .config
+                .with_histogram_mode(HistogramMode::NoBuckets)
+                .with_send_histogram_aggregations(true);
+
+            let dp = OtlpHistogramDataPoint {
+                count: 2,
+                sum: Some(3.0),
+                min: Some(min),
+                max: Some(max),
+                bucket_counts: vec![1, 1],
+                explicit_bounds: vec![1.5],
+                time_unix_nano: nanos_from_seconds(1),
+                ..Default::default()
+            };
+
+            let events = run_histogram(&mut translator, "otlp.histogram", vec![dp], true, &metrics);
+
+            assert_eq!(events.len(), 4, "expected count, sum, min and max");
+            assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 2.0);
+            assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 3.0);
+            let (min_out, max_out) = (
+                scalar_value(metric_by_name(&events, "otlp.histogram.min")),
+                scalar_value(metric_by_name(&events, "otlp.histogram.max")),
+            );
+            assert_eq!(min_out.to_bits(), min.to_bits());
+            assert_eq!(max_out.to_bits(), max.to_bits());
+        }
+    }
+
+    // The translator mirrors the Agent's: it checks the sum of a cumulative histogram point and not the difference of two
+    // sums, so it emits an overflowing difference as +Inf. The cache keeps the value of the point that overflowed, so the
+    // next difference is finite. The encoder drops the +Inf point, so it does not reach the wire. This test pins the
+    // parity with the Agent. A translator-side fix is expected to change these assertions.
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L110-L121
+    #[test]
+    fn cumulative_histogram_sum_difference_that_overflows_emits_infinity_and_then_the_finite_recovery() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator
+            .config
+            .with_histogram_mode(HistogramMode::NoBuckets)
+            .with_send_histogram_aggregations(true);
+
+        // The values are finite, and the difference of the first two does not fit in an `f64`.
+        let points = [-1e308, 1e308, 1.5e308]
+            .into_iter()
+            .zip(1..)
+            .map(|(sum, number)| OtlpHistogramDataPoint {
+                count: number,
+                sum: Some(sum),
+                bucket_counts: vec![number],
+                start_time_unix_nano: nanos_from_seconds(1),
+                time_unix_nano: nanos_from_seconds(1 + number),
+                ..Default::default()
+            })
+            .collect();
+
+        let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
+
+        let scalars: Vec<(&str, f64)> = events
+            .iter()
+            .map(|event| {
+                let metric = event.try_as_metric().expect("event should be a metric");
+                (metric.context().name(), scalar_value(metric))
+            })
+            .collect();
+        // The first point reports nothing. The second reports a count of 1 and the overflowing sum, and the third
+        // reports a count of 1 and the finite difference.
+        assert_eq!(scalars.len(), 4, "{scalars:?}");
+        assert_eq!(scalars[0], ("otlp.histogram.count", 1.0));
+        assert_eq!(scalars[1], ("otlp.histogram.sum", f64::INFINITY));
+        assert_eq!(scalars[2], ("otlp.histogram.count", 1.0));
+        assert_eq!(scalars[3].0, "otlp.histogram.sum");
+        assert!((scalars[3].1 - 5e307).abs() < 1e293, "{}", scalars[3].1);
+    }
+
+    #[test]
+    fn delta_histogram_with_unsorted_bounds_emits_aggregations_and_one_sketch() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator.config.with_send_histogram_aggregations(true);
+
+        // The bounds 2 and 1 are not in order, but the bucket counts match them in number.
+        let dp = OtlpHistogramDataPoint {
+            count: 3,
+            sum: Some(4.0),
+            bucket_counts: vec![1, 1, 1],
+            explicit_bounds: vec![2.0, 1.0],
+            time_unix_nano: nanos_from_seconds(1),
+            ..Default::default()
+        };
+
+        let events = run_histogram(&mut translator, "otlp.histogram", vec![dp], true, &metrics);
+
+        assert_eq!(events.len(), 3, "expected count, sum and one sketch");
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 3.0);
+        assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 4.0);
+        assert_eq!(
+            distribution_sketch(metric_by_name(&events, "otlp.histogram")).count(),
+            3
+        );
+    }
+
+    // The translator caches the previous values of sums apart from the previous extrema of histograms. A cumulative
+    // monotonic sum that has the name of a derived series of a cumulative histogram, `.min`, reports its own
+    // differences.
+    #[test]
+    fn a_sum_named_like_the_minimum_of_a_cumulative_histogram_keeps_its_own_differences() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config = translator.config.with_send_histogram_aggregations(true);
+
+        let histogram_points = [(1, 1.0, 1.0, 1.0), (2, 3.0, 1.0, 2.0), (3, 6.0, 1.0, 3.0)]
+            .into_iter()
+            .zip(1..)
+            .map(|((count, sum, min, max), number)| OtlpHistogramDataPoint {
+                count,
+                sum: Some(sum),
+                min: Some(min),
+                max: Some(max),
+                bucket_counts: vec![count, 0],
+                explicit_bounds: vec![10.0],
+                start_time_unix_nano: nanos_from_seconds(1),
+                time_unix_nano: nanos_from_seconds(1 + number),
+                ..Default::default()
+            })
+            .collect();
+        let sum_points = [10.0, 20.0, 35.0]
+            .into_iter()
+            .zip(1..)
+            .map(|(value, number)| OtlpNumberDataPoint {
+                value: Some(OtlpNumberDataPointValue::AsDouble(value)),
+                start_time_unix_nano: nanos_from_seconds(1),
+                time_unix_nano: nanos_from_seconds(1 + number),
+                ..Default::default()
+            })
+            .collect();
+
+        let mut events = run_histogram(&mut translator, "collide", histogram_points, false, &metrics);
+        let context = TranslationContext {
+            resource_attributes: &[],
+            metrics: &metrics,
+        };
+        let dims = Dimensions {
+            name: "collide.min".to_string(),
+            ..Default::default()
+        };
+        events.extend(translator.map_number_monotonic_metrics(dims, sum_points, &context));
+
+        let total = |name: &str| -> f64 {
+            events
+                .iter()
+                .filter_map(|event| event.try_as_metric())
+                .filter(|metric| {
+                    metric.context().name() == name && !matches!(metric.values(), MetricValues::Distribution(_))
+                })
+                .map(scalar_value)
+                .sum()
+        };
+        assert_eq!(total("collide.count"), 2.0);
+        assert_eq!(total("collide.sum"), 5.0);
+        assert_eq!(total("collide.min"), 25.0);
     }
 }

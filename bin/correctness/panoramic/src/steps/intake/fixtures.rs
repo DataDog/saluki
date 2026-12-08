@@ -1,18 +1,37 @@
 //! Metric fixtures shared by the tests of the code that reads a dump.
 
 use serde_json::{json, Value};
-use stele::Metric;
+use stele::{Metric, MetricValue};
+
+/// A point value as the mock intake writes it, so a value that is not finite is a string.
+fn written(value: MetricValue) -> Value {
+    serde_json::to_value(value).expect("a metric value should serialize")
+}
 
 pub(crate) fn count(value: f64) -> Value {
-    json!({"mtype": "Count", "value": value})
+    written(MetricValue::Count { value })
 }
 
 pub(crate) fn rate(value: f64) -> Value {
-    json!({"mtype": "Rate", "interval": 10, "value": value})
+    written(MetricValue::Rate { interval: 10, value })
 }
 
 pub(crate) fn gauge(value: f64) -> Value {
-    json!({"mtype": "Gauge", "value": value})
+    written(MetricValue::Gauge { value })
+}
+
+/// A sketch point with one observation and the average `avg`, as the mock intake writes it.
+pub(crate) fn sketch(avg: f64) -> Value {
+    sketch_of(1, &[(1, 1)], avg)
+}
+
+/// A sketch point with the count `count`, the bins `bins` as keys and populations, and the average `avg`, as the mock
+/// intake writes it.
+pub(crate) fn sketch_of(count: u64, bins: &[(i16, u32)], avg: f64) -> Value {
+    let bins: Vec<Value> = bins.iter().map(|(k, n)| json!({"k": k, "n": n})).collect();
+    json!({"mtype": "Sketch", "sketch": {
+        "bins": bins, "count": count, "min": 1.0, "max": 1.0, "sum": 1.0, "avg": gauge(avg)["value"],
+    }})
 }
 
 /// Builds a dump entry as JSON, its values stamped in order starting at zero.

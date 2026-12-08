@@ -3,16 +3,19 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use datadog_agent_runtime::remote_agent::{StatusBuilder, StatusSectionProvider, StatusSectionWriter};
-use saluki_core::observability::metrics::{
-    get_shared_metrics_state, AggregatedMetricValue, AggregatedMetricsProcessor, AggregatedMetricsState, Reflector,
+use saluki_core::{
+    data_model::tags::BorrowedTag,
+    observability::metrics::{
+        get_shared_metrics_state, AggregatedMetricValue, AggregatedMetricsProcessor, AggregatedMetricsState, Reflector,
+    },
 };
 
 use crate::state::metrics::API_KEY_VALIDATION_TAG;
 
-const EVENTS_RECEIVED: &str = "adp.component_events_received_total";
-const PACKETS_RECEIVED: &str = "adp.component_packets_received_total";
-const BYTES_RECEIVED: &str = "adp.component_bytes_received_total";
-const ERRORS: &str = "adp.component_errors_total";
+const EVENTS_RECEIVED: &str = "data_plane.component_events_received_total";
+const PACKETS_RECEIVED: &str = "data_plane.component_packets_received_total";
+const BYTES_RECEIVED: &str = "data_plane.component_bytes_received_total";
+const ERRORS: &str = "data_plane.component_errors_total";
 const DSD_COMP_ID: &str = "component_id:dsd_in";
 const ERROR_DECODE: &str = "error_type:decode";
 const ERROR_FRAMING: &str = "error_type:framing";
@@ -23,19 +26,19 @@ const LISTENER_UDP: &str = "listener_type:udp";
 const LISTENER_UNIX: &str = "listener_type:unix";
 const LISTENER_UNIXGRAM: &str = "listener_type:unixgram";
 
-const HTTP_RETRY_QUEUE_SIZE: &str = "adp.network_http_retry_queue_size";
-const HTTP_REQUESTS_REQUEUED: &str = "adp.network_http_requests_requeued_total";
-const HTTP_REQUESTS_RETRIED: &str = "adp.network_http_requests_retries_total";
-const HTTP_REQUESTS_SUCCESS: &str = "adp.network_http_requests_success_total";
-const HTTP_REQUESTS_ERRORS: &str = "adp.network_http_requests_errors_total";
+const HTTP_RETRY_QUEUE_SIZE: &str = "data_plane.network_http_retry_queue_size";
+const HTTP_REQUESTS_REQUEUED: &str = "data_plane.network_http_requests_requeued_total";
+const HTTP_REQUESTS_RETRIED: &str = "data_plane.network_http_requests_retries_total";
+const HTTP_REQUESTS_SUCCESS: &str = "data_plane.network_http_requests_success_total";
+const HTTP_REQUESTS_ERRORS: &str = "data_plane.network_http_requests_errors_total";
 const ERROR_TYPE_CLIENT: &str = "client_error";
 const ERROR_TYPE_CANT_SEND: &str = "cant_send";
 const ERROR_TYPE_GT_400: &str = "gt_400";
 const ERROR_TYPE_SENT_REQUEST: &str = "sent_request_error";
 
-const MEMORY_LIMITER_CURRENT_BACKOFF: &str = "adp.memory_limiter.current_backoff_secs";
-const MEMORY_LIMITER_THROTTLED_CALLS: &str = "adp.memory_limiter.throttled_calls_total";
-const MEMORY_LIMITER_THROTTLED_NANOS: &str = "adp.memory_limiter.throttled_nanoseconds_total";
+const MEMORY_LIMITER_CURRENT_BACKOFF: &str = "data_plane.memory_limiter.current_backoff_secs";
+const MEMORY_LIMITER_THROTTLED_CALLS: &str = "data_plane.memory_limiter.throttled_calls_total";
+const MEMORY_LIMITER_THROTTLED_NANOS: &str = "data_plane.memory_limiter.throttled_nanoseconds_total";
 
 // ADP error types and the legacy `ErrorsByType` buckets the Core Agent maps them to. `cant_send` is deliberately not
 // listed: like the Core Agent, it counts toward the `Errors` total only.
@@ -242,14 +245,22 @@ fn write_forwarder_section(builder: &mut StatusBuilder, metrics: &AggregatedMetr
             if context.name() == HTTP_REQUESTS_SUCCESS && !context.tags().has_tag(API_KEY_VALIDATION_TAG) =>
         {
             success += value;
-            if let Some(endpoint) = context.tags().get_single_tag("endpoint").and_then(|tag| tag.value()) {
+            if let Some(endpoint) = context
+                .tags()
+                .get_single_tag("endpoint")
+                .and_then(|tag| BorrowedTag::from(tag).value())
+            {
                 add_to_breakdown(&mut success_by_endpoint, endpoint, *value);
             }
         }
         AggregatedMetricValue::Counter(value)
             if context.name() == HTTP_REQUESTS_ERRORS && !context.tags().has_tag(API_KEY_VALIDATION_TAG) =>
         {
-            let Some(error_type) = context.tags().get_single_tag("error_type").and_then(|tag| tag.value()) else {
+            let Some(error_type) = context
+                .tags()
+                .get_single_tag("error_type")
+                .and_then(|tag| BorrowedTag::from(tag).value())
+            else {
                 return;
             };
 
@@ -263,7 +274,11 @@ fn write_forwarder_section(builder: &mut StatusBuilder, metrics: &AggregatedMetr
             }
             if error_type == ERROR_TYPE_CLIENT {
                 http_errors += value;
-                if let Some(code) = context.tags().get_single_tag("code").and_then(|tag| tag.value()) {
+                if let Some(code) = context
+                    .tags()
+                    .get_single_tag("code")
+                    .and_then(|tag| BorrowedTag::from(tag).value())
+                {
                     add_to_breakdown(&mut http_errors_by_code, code, *value);
                 }
             }
@@ -444,6 +459,23 @@ mod tests {
     }
 
     #[test]
+    fn forwarder_section_uses_the_first_endpoint_tag() {
+        const CASES: &[(&[&str], Option<&str>)] = &[(&["endpoint", "endpoint:x"], None), (&["endpoint:x"], Some("x"))];
+
+        for &(tags, expected) in CASES {
+            let fields = forwarder_status_fields(vec![counter(HTTP_REQUESTS_SUCCESS, tags, 1.0)]);
+            assert!(
+                fields.iter().any(|(name, value)| name == "Success" && value == "1"),
+                "{fields:?}"
+            );
+            let endpoint = fields
+                .iter()
+                .find_map(|(name, _)| name.strip_prefix("Success by Endpoint: "));
+            assert_eq!(endpoint, expected, "tags={tags:?}");
+        }
+    }
+
+    #[test]
     fn forwarder_section_matches_core_status_fields_and_semantics() {
         const SERIES: &[&str] = &[
             "component_id:dd_out",
@@ -502,7 +534,7 @@ mod tests {
             counter(HTTP_REQUESTS_RETRIED, SERIES, 4.0),
             counter(HTTP_REQUESTS_RETRIED, SKETCHES, 1.0),
             // `Dropped` is intentionally not reported: ADP's counter omits retry-queue evictions.
-            counter("adp.network_http_requests_failed_total", SERIES, 1000.0),
+            counter("data_plane.network_http_requests_failed_total", SERIES, 1000.0),
             counter(HTTP_REQUESTS_ERRORS, &["error_type:cant_send"], 2.0),
             counter(HTTP_REQUESTS_ERRORS, &["error_type:gt_400"], 3.0),
             counter(HTTP_REQUESTS_ERRORS, &["error_type:sent_request_error"], 4.0),

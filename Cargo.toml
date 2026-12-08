@@ -10,15 +10,18 @@ members = [
   "bin/correctness/stele",
   "lib/agent-data-plane-config",
   "lib/agent-data-plane-config-system",
+  "lib/byteorder",
   "lib/datadog-agent/apm",
   "lib/datadog-agent/commons",
   "lib/datadog-agent/config",
   "lib/datadog-agent/config-corpus",
   "lib/datadog-agent/config-docs",
   "lib/datadog-agent/config-overlay-model",
+  "lib/datadog-agent/event-platform",
   "lib/datadog-agent/metrics-v3",
   "lib/datadog-agent/remote-config",
   "lib/datadog-agent/runtime",
+  "lib/datadog-agent/tag-normalization",
   "lib/ddsketch",
   "lib/go-duration",
   "lib/ottl",
@@ -38,9 +41,11 @@ members = [
   "lib/saluki-error",
   "lib/saluki-io",
   "lib/saluki-metadata",
+  "lib/saluki-metric-plan",
   "lib/saluki-metrics",
   "lib/saluki-metrics-macros",
   "lib/saluki-tls",
+  "lib/saluki-transform-kernels",
   "lib/stringtheory",
   "test/antithesis/harness",
   "test/antithesis/intake",
@@ -65,9 +70,11 @@ datadog-agent-config = { path = "lib/datadog-agent/config" }
 datadog-agent-config-corpus = { path = "lib/datadog-agent/config-corpus" }
 datadog-agent-config-docs = { path = "lib/datadog-agent/config-docs" }
 datadog-agent-config-overlay-model = { path = "lib/datadog-agent/config-overlay-model" }
+datadog-agent-event-platform = { path = "lib/datadog-agent/event-platform" }
 datadog-agent-metrics-v3 = { path = "lib/datadog-agent/metrics-v3" }
 datadog-agent-remote-config = { path = "lib/datadog-agent/remote-config" }
 datadog-agent-runtime = { path = "lib/datadog-agent/runtime" }
+datadog-agent-tag-normalization = { path = "lib/datadog-agent/tag-normalization" }
 datadog-protos = { path = "lib/protos/datadog" }
 containerd-protos = { path = "lib/protos/containerd" }
 ddsketch = { path = "lib/ddsketch" }
@@ -85,9 +92,11 @@ saluki-env = { path = "lib/saluki-env" }
 saluki-error = { path = "lib/saluki-error" }
 saluki-io = { path = "lib/saluki-io" }
 saluki-metadata = { path = "lib/saluki-metadata" }
+saluki-metric-plan = { path = "lib/saluki-metric-plan" }
 saluki-metrics = { path = "lib/saluki-metrics" }
 saluki-metrics-macros = { path = "lib/saluki-metrics-macros" }
 saluki-tls = { path = "lib/saluki-tls" }
+saluki-transform-kernels = { path = "lib/saluki-transform-kernels" }
 stele = { path = "bin/correctness/stele" }
 stringtheory = { path = "lib/stringtheory" }
 ottl = { path = "lib/ottl" }
@@ -95,12 +104,13 @@ otlp-protos = { path = "lib/protos/otlp" }
 anymap3 = { version = "1", default-features = false, features = ["std"] }
 async-trait = { version = "0.1", default-features = false }
 atty = { version = "0.2", default-features = false }
-# FIPS builds use the AWS-LC-FIPS 4.x module, which aws-lc-rs 1.18 and later bundle through `aws-lc-fips-sys` 0.14.
-# NIST CMVP certifies this module for FIPS 140-3:
+# FIPS builds use the AWS-LC FIPS 4 branch, which aws-lc-rs 1.18 and later bundle through `aws-lc-fips-sys` 0.14.
+# NIST CMVP certifies AWS-LC FIPS 4.0.0 from this branch for FIPS 140-3:
 # https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5595 and
 # https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596.
-# The AWS-LC-FIPS 5.x module is not certified. The `aws-lc-fips-sys` ban in deny.toml and
-# `ci/tooling/check-fips-module.sh` block that module until NIST certifies it.
+# `aws-lc-fips-sys` 0.14 bundles a later release from the same branch, which the certificates don't list. See
+# https://github.com/aws/aws-lc/issues/3830. No release of the AWS-LC FIPS 5 branch is certified. The
+# `aws-lc-fips-sys` ban in deny.toml and `ci/tooling/check-fips-module.sh` block that branch until NIST certifies it.
 aws-lc-rs = { version = "1.18", default-features = false }
 axum = { version = "0.8", default-features = false }
 bytes = { version = "1", default-features = false }
@@ -109,9 +119,11 @@ protobuf = { version = "3.7", default-features = false, features = [
   "with-bytes",
 ] }
 protobuf-codegen = { version = "3.7", default-features = false }
-piecemeal = { git = "https://github.com/tobz/piecemeal" }
-piecemeal-build = { git = "https://github.com/tobz/piecemeal" }
-libdd-trace-obfuscation = { git = "https://github.com/DataDog/libdatadog.git", rev = "2b4587ed49cbc539ff861ef549c9689baf86b920", default-features = false }
+piecemeal = { version = "0.1", default-features = false }
+piecemeal-build = { version = "0.1", default-features = false }
+libdd-trace-model = { git = "https://github.com/DataDog/libdatadog.git", rev = "6ec614a5e089018b2c45363cfba3e2ec594aec4e", default-features = false }
+libdd-trace-normalization = { git = "https://github.com/DataDog/libdatadog.git", rev = "6ec614a5e089018b2c45363cfba3e2ec594aec4e", default-features = false }
+libdd-trace-obfuscation = { git = "https://github.com/DataDog/libdatadog.git", rev = "6ec614a5e089018b2c45363cfba3e2ec594aec4e", default-features = false }
 serde = { version = "1", default-features = false, features = [
   "derive",
   "std",
@@ -145,6 +157,7 @@ hyper-rustls = { version = "0.27", default-features = false, features = [
   "rustls-native-certs",
 ] }
 hyper-util = { version = "0.1.20", default-features = false }
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 indexmap = { version = "2", default-features = false }
 memchr = { version = "2.8", default-features = false }
 metrics = { version = "0.24", default-features = false }
@@ -272,6 +285,7 @@ dtoa = { version = "1", default-features = false }
 itoa = { version = "1", default-features = false }
 vergen-gix = { version = "10", default-features = false }
 ryu = { version = "1", default-features = false }
+ryu-js = { version = "1.0.4", default-features = false }
 colored = { version = "3", default-features = false }
 tracing-appender = { version = "0.2", default-features = false }
 base64 = { version = "0.23.0", default-features = false, features = ["std"] }
@@ -322,7 +336,6 @@ mutable_key_type = "allow"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(system_allocator)'] }
 
 [patch.crates-io]
-# byteorder's `read_f64_into` asserts `align_of::<u64>() <= align_of::<f64>()`, which does not hold
-# on AIX, breaking the build. This unmerged fix (unlikely to land upstream) works around it; remove
-# once we can shed the byteorder dependency: https://github.com/BurntSushi/byteorder/pull/223
-byteorder = { git = "https://github.com/amy-kwan/byteorder", branch = "amyk/update-byteorder-aix" }
+# byteorder's `read_f64_into` asserts `align_of::<u64>() <= align_of::<f64>()`, which does not hold on AIX, breaking
+# the build: https://github.com/BurntSushi/byteorder/issues/221. We replace it with the subset our dependencies use.
+byteorder = { path = "lib/byteorder" }

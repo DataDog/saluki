@@ -8,7 +8,7 @@ use std::{
 
 use fnv::FnvHasher;
 use saluki_common::collections::{FastHashMap, PrehashedHashMap};
-use saluki_core::data_model::event::trace::AttributeValue;
+use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt};
 use stringtheory::MetaString;
 
 pub const BUCKET_DURATION_NS: u64 = 10_000_000_000;
@@ -39,6 +39,12 @@ pub enum SpanKind {
 
     /// Consumer span (receiving message from queue/topic).
     Consumer = 5,
+
+    /// Kind of a v1.0 Datadog span whose kind is 0 or unrecognized, which the trace-agent reports as `unknown`.
+    ///
+    /// Kept apart from [`Unspecified`][Self::Unspecified], which is the OTLP name for kind 0 and reads `unspecified`
+    /// in the stats.
+    Unknown = 6,
 }
 
 impl SpanKind {
@@ -56,6 +62,8 @@ impl SpanKind {
             Self::Consumer
         } else if s.eq_ignore_ascii_case("internal") {
             Self::Internal
+        } else if s.eq_ignore_ascii_case("unknown") {
+            Self::Unknown
         } else {
             Self::Unspecified
         }
@@ -70,6 +78,7 @@ impl SpanKind {
             Self::Client => MetaString::from_static("client"),
             Self::Producer => MetaString::from_static("producer"),
             Self::Consumer => MetaString::from_static("consumer"),
+            Self::Unknown => MetaString::from_static("unknown"),
         }
     }
 }
@@ -466,7 +475,7 @@ pub fn process_tags_hash(process_tags: &str) -> u64 {
 }
 
 pub fn get_status_code(attributes: &FastHashMap<MetaString, AttributeValue>) -> u32 {
-    if let Some(code) = attributes.get(TAG_STATUS_CODE).and_then(AttributeValue::as_num) {
+    if let Some(code) = attributes.get(TAG_STATUS_CODE).and_then(AttributeValue::as_f64) {
         return code as u32;
     }
 
@@ -498,7 +507,7 @@ pub fn get_grpc_status_code(attributes: &FastHashMap<MetaString, AttributeValue>
     }
 
     for key in STATUS_CODE_FIELDS {
-        if let Some(code) = attributes.get(*key).and_then(AttributeValue::as_num) {
+        if let Some(code) = attributes.get(*key).and_then(AttributeValue::as_f64) {
             return GrpcStatusCode::from_code(code as u8);
         }
     }
@@ -508,6 +517,12 @@ pub fn get_grpc_status_code(attributes: &FastHashMap<MetaString, AttributeValue>
 
 #[cfg(test)]
 mod tests {
+    use saluki_core::data_model::event::trace::TraceIngestInfo;
+
+    const OTLP: TraceIngestInfo = TraceIngestInfo::Otlp {
+        receiver_sampling_rate: 1.0,
+    };
+
     use saluki_core::data_model::event::trace::{AttributeValue as AV, Span};
 
     use super::*;
@@ -618,6 +633,49 @@ mod tests {
     }
 
     #[test]
+    fn grpc_status_name_and_number_share_one_stats_group() {
+        let bucket_key_for = |code: AV| {
+            let mut attrs: FastHashMap<MetaString, AV> = FastHashMap::default();
+            attrs.insert(MetaString::from("span.kind"), AV::String(MetaString::from("client")));
+            attrs.insert(MetaString::from("_dd.measured"), AV::Float(1.0));
+            attrs.insert(MetaString::from("rpc.grpc.status_code"), code);
+            let span = Span::default().with_service("a").with_attributes(attrs);
+
+            let concentrator = SpanConcentrator::new(true, false, &[], Default::default(), 0);
+            let stat_span = concentrator
+                .new_stat_span_from_span(&span, OTLP)
+                .expect("measured span should produce a stat span");
+            new_aggregation_from_span(&stat_span, "", PayloadAggregationKey::default()).bucket_key
+        };
+
+        let by_name = bucket_key_for(AV::String(MetaString::from("UNAVAILABLE")));
+        let by_pascal_name = bucket_key_for(AV::String(MetaString::from("Unavailable")));
+        let by_decimal_string = bucket_key_for(AV::String(MetaString::from("14")));
+        let by_number = bucket_key_for(AV::Float(14.0));
+
+        assert_eq!(by_name.grpc_status_code, GrpcStatusCode::Unavailable);
+        assert_eq!(by_name, by_pascal_name);
+        assert_eq!(by_name, by_decimal_string);
+        assert_eq!(by_name, by_number);
+    }
+
+    #[test]
+    fn grpc_status_decimal_with_fraction_is_not_grouped() {
+        // A fractional spelling such as "14.0" is neither an integer nor a status name, so it carries no gRPC status
+        // dimension. A numeric attribute with the same value does.
+        let mut attrs: FastHashMap<MetaString, AV> = FastHashMap::default();
+        attrs.insert(
+            MetaString::from("rpc.grpc.status_code"),
+            AV::String(MetaString::from("14.0")),
+        );
+        assert_eq!(get_grpc_status_code(&attrs), GrpcStatusCode::Unset);
+
+        let mut attrs: FastHashMap<MetaString, AV> = FastHashMap::default();
+        attrs.insert(MetaString::from("rpc.grpc.status_code"), AV::Float(14.0));
+        assert_eq!(get_grpc_status_code(&attrs), GrpcStatusCode::Unavailable);
+    }
+
+    #[test]
     fn new_aggregation() {
         // Helper to create a span with given service, meta, and metrics
         let make_span = |service: &str,
@@ -639,7 +697,7 @@ mod tests {
             let concentrator = SpanConcentrator::new(true, false, &[], Default::default(), 0);
             let metrics = with_measured(FastHashMap::default());
             let span = make_span("", FastHashMap::default(), metrics);
-            let stat_span = concentrator.new_stat_span_from_span(&span);
+            let stat_span = concentrator.new_stat_span_from_span(&span, OTLP);
             assert!(
                 stat_span.is_none() || {
                     let s = stat_span.unwrap();
@@ -658,7 +716,7 @@ mod tests {
             let metrics = with_measured(FastHashMap::default());
             let span = make_span("a", meta, metrics);
             let stat_span = concentrator
-                .new_stat_span_from_span(&span)
+                .new_stat_span_from_span(&span, OTLP)
                 .expect("measured span should always produce a stat span");
             let agg = new_aggregation_from_span(&stat_span, "", PayloadAggregationKey::default());
             assert_eq!(agg.bucket_key.service.as_ref(), "a");
@@ -680,7 +738,7 @@ mod tests {
             let metrics = with_measured(FastHashMap::default());
             let span = make_span("a", meta, metrics);
             let stat_span = concentrator
-                .new_stat_span_from_span(&span)
+                .new_stat_span_from_span(&span, OTLP)
                 .expect("measured span should always produce a stat span");
             let agg = new_aggregation_from_span(&stat_span, "", PayloadAggregationKey::default());
             assert_eq!(agg.bucket_key.service.as_ref(), "a");
@@ -702,7 +760,7 @@ mod tests {
             let metrics = with_measured(FastHashMap::default());
             let span = make_span("a", meta, metrics);
             let stat_span = concentrator
-                .new_stat_span_from_span(&span)
+                .new_stat_span_from_span(&span, OTLP)
                 .expect("measured span should always produce a stat span");
             let agg = new_aggregation_from_span(&stat_span, "", PayloadAggregationKey::default());
             assert_eq!(agg.bucket_key.service.as_ref(), "a");
@@ -726,7 +784,7 @@ mod tests {
             let metrics = with_measured(FastHashMap::default());
             let span = make_span("a", meta, metrics);
             let stat_span = concentrator
-                .new_stat_span_from_span(&span)
+                .new_stat_span_from_span(&span, OTLP)
                 .expect("measured span should always produce a stat span");
             let agg = new_aggregation_from_span(&stat_span, "", PayloadAggregationKey::default());
             assert_eq!(agg.bucket_key.service.as_ref(), "a");
@@ -769,7 +827,7 @@ mod tests {
         for (span_kind, should_have_peer_tags) in cases {
             let span = make_span_with_kind(span_kind);
             let stat_span = concentrator
-                .new_stat_span_from_span(&span)
+                .new_stat_span_from_span(&span, OTLP)
                 .expect("measured span should always produce a stat span");
             assert_eq!(
                 !stat_span.matching_peer_tags.is_empty(),
@@ -791,7 +849,7 @@ mod tests {
             attrs.insert(MetaString::from("_dd.measured"), AV::Float(1.0));
             let span = Span::default().with_parent_id(0).with_attributes(attrs);
             let stat_span = concentrator
-                .new_stat_span_from_span(&span)
+                .new_stat_span_from_span(&span, OTLP)
                 .expect("measured span should always produce a stat span");
             let agg = new_aggregation_from_span(&stat_span, "", PayloadAggregationKey::default());
             assert_eq!(agg.bucket_key.is_trace_root, Some(true));
@@ -803,7 +861,7 @@ mod tests {
             attrs.insert(MetaString::from("_dd.measured"), AV::Float(1.0));
             let span = Span::default().with_parent_id(123).with_attributes(attrs);
             let stat_span = concentrator
-                .new_stat_span_from_span(&span)
+                .new_stat_span_from_span(&span, OTLP)
                 .expect("measured span should always produce a stat span");
             let agg = new_aggregation_from_span(&stat_span, "", PayloadAggregationKey::default());
             assert_eq!(agg.bucket_key.is_trace_root, Some(false));

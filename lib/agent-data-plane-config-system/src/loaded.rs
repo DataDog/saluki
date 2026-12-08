@@ -409,6 +409,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn load_reads_a_file_that_starts_with_a_utf8_bom() {
+        // Regression: Windows tools such as PowerShell 5.1 `Out-File -Encoding UTF8` write a UTF-8 BOM
+        // (EF BB BF) at the start of the file. A YAML parser can read a BOM directly before a key as the
+        // start of a second document. That fails the load, and ADP exits at startup. The BOM must not
+        // fail the load or become part of the first key.
+        for (name, line_ending) in [("bom_lf", "\n"), ("bom_crlf", "\r\n")] {
+            let contents = [
+                "\u{feff}api_key: test-api-key",
+                "log_level: warn",
+                "dogstatsd_port: 9125",
+                "",
+            ]
+            .join(line_ending);
+            let loaded = load_from_file(name, &contents).await;
+            let config = loaded.local();
+
+            assert_eq!(config.shared.endpoints.api_key, "test-api-key", "{name}");
+            assert_eq!(config.control.logging.level, "warn", "{name}");
+            assert_eq!(config.domains.dogstatsd.listeners.port, 9125, "{name}");
+            assert!(loaded.yaml_fallback_error.is_none(), "{name}");
+        }
+    }
+
+    #[tokio::test]
     async fn load_rejects_translation_invalid_local_sources() {
         let path = std::env::temp_dir().join(format!("adp_local_bad_{}.yaml", std::process::id()));
         // The file parses, but typed translation rejects the value.
@@ -624,6 +648,52 @@ mod tests {
         std::env::remove_var("DD_DATA_PLANE_STANDALONE_MODE");
         std::fs::remove_file(&path).ok();
         assert!(loaded.local().control.standalone_mode);
+    }
+
+    #[test]
+    fn an_empty_otlp_endpoint_disables_its_receiver_only_from_the_file() {
+        // An empty variable is unset, as in the Agent, so it keeps the default endpoint. An empty file value
+        // disables the receiver. The Agent keeps the empty file value too, but its receiver then listens on a port
+        // that the system picks, which ADP doesn't copy.
+        //
+        // Where the Agent does this, at datadog-agent dfa0c764394a6331eb2e26140c62c1ac398562db and the OpenTelemetry
+        // Collector versions it uses:
+        //
+        // - An empty file value counts as configured, because only a nil value doesn't:
+        //   https://github.com/DataDog/datadog-agent/blob/dfa0c764394a6331eb2e26140c62c1ac398562db/pkg/config/nodetreemodel/config.go#L981-L982
+        // - It is copied into the receiver section, which keeps only the keys that are configured:
+        //   https://github.com/DataDog/datadog-agent/blob/dfa0c764394a6331eb2e26140c62c1ac398562db/comp/otelcol/otlp/configcheck/configcheck_common.go#L50-L55
+        // - The section reaches the OTLP receiver as it is:
+        //   https://github.com/DataDog/datadog-agent/blob/dfa0c764394a6331eb2e26140c62c1ac398562db/comp/otelcol/otlp/map_provider.go#L106-L110
+        // - The gRPC server then listens on its address (the HTTP server does the same through `ToListener`), which
+        //   runs `net.Listen("tcp", "")` for an empty endpoint:
+        //   https://github.com/open-telemetry/opentelemetry-collector/blob/receiver/otlpreceiver/v0.165.0/receiver/otlpreceiver/otlp.go#L138-L139
+        //   https://github.com/open-telemetry/opentelemetry-collector/blob/config/confignet/v1.71.0/config/confignet/confignet.go#L67-L73
+        // - Go reads an empty address as all interfaces and port 0, so the system picks the port:
+        //   https://github.com/golang/go/blob/go1.26.11/src/net/ipsock.go#L256-L264
+        //   https://github.com/golang/go/blob/go1.26.11/src/net/ipsock.go#L284-L286
+        //
+        // The same copying is why the Agent starts only the protocols that have a key under
+        // `otlp_config.receiver.protocols.<protocol>`: a protocol with no configured key isn't in the receiver
+        // section, and the receiver starts no server for a protocol that has no section:
+        //   https://github.com/open-telemetry/opentelemetry-collector/blob/receiver/otlpreceiver/v0.165.0/receiver/otlpreceiver/otlp.go#L110-L114
+        //   https://github.com/open-telemetry/opentelemetry-collector/blob/receiver/otlpreceiver/v0.165.0/receiver/otlpreceiver/otlp.go#L152-L156
+        let _guard = test_env_lock();
+        let path = std::env::temp_dir().join(format!("adp_otlp_empty_endpoint_{}.yaml", std::process::id()));
+        std::fs::write(
+            &path,
+            "otlp_config:\n  receiver:\n    protocols:\n      grpc:\n        endpoint: \"\"\n",
+        )
+        .unwrap();
+        std::env::set_var("DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT", "");
+
+        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+
+        std::env::remove_var("DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT");
+        std::fs::remove_file(&path).ok();
+        let receiver = &loaded.local().domains.otlp.receiver;
+        assert_eq!(receiver.grpc.endpoint, "");
+        assert_eq!(receiver.http.endpoint, "localhost:4318");
     }
 
     #[test]
@@ -985,6 +1055,7 @@ mod tests {
 
     #[test]
     fn a_saluki_only_sequence_still_splits_on_whitespace() {
+        // TODO(#3600): this grammar keeps an OTTL condition or statement with a space out of the environment.
         let loaded = load_with_environment(
             "saluki_sequence",
             "{}\n",
@@ -994,6 +1065,70 @@ mod tests {
         assert_eq!(
             loaded.local().domains.traces.ottl_filter.span_conditions,
             [r#"["a","b"]"#, "c"]
+        );
+    }
+
+    /// The settings of the Agent for `apm_config.features` read `DD_APM_FEATURES` with `ParseEnvSplitCommaThenSpace`,
+    /// which splits on commas when the value holds one, and on spaces otherwise.
+    #[test]
+    fn apm_features_from_the_environment_split_on_commas_then_spaces() {
+        use agent_data_plane_config::domains::traces::ApmFeature;
+
+        for (test, value) in [
+            ("apm_features_commas", "keep_sql_alias,table_names"),
+            ("apm_features_spaces", "keep_sql_alias table_names"),
+        ] {
+            let loaded =
+                load_with_environment(test, "{}\n", &[("DD_APM_FEATURES", value)]).expect("a list of features loads");
+            assert_eq!(
+                loaded.local().domains.traces.features,
+                [ApmFeature::KeepSqlAlias, ApmFeature::TableNames],
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn apm_features_from_the_environment_replace_those_of_the_file() {
+        use agent_data_plane_config::domains::traces::ApmFeature;
+
+        let loaded = load_with_environment(
+            "apm_features_replace",
+            "apm_config:\n  features: [sqllexer, disable_otel_scope_convention]\n",
+            &[("DD_APM_FEATURES", "keep_sql_alias")],
+        )
+        .expect("a list of features loads");
+        assert_eq!(loaded.local().domains.traces.features, [ApmFeature::KeepSqlAlias]);
+    }
+
+    #[test]
+    fn the_ottl_environment_variables_reach_the_model_as_one_condition_and_one_statement() {
+        // A list in the environment splits on whitespace, so a condition or a statement with no space is one item.
+        // TODO(#3600): a condition or a statement with a space can't be set from the environment.
+        use agent_data_plane_config::domains::traces::OttlErrorMode;
+
+        let loaded = load_with_environment(
+            "ottl_environment",
+            "{}\n",
+            &[
+                ("DD_OTTL_FILTER_CONFIG_ERROR_MODE", "silent"),
+                ("DD_OTTL_FILTER_CONFIG_TRACES_SPAN", r#"attributes["probe"]=="drop""#),
+                ("DD_OTTL_TRANSFORM_CONFIG_ERROR_MODE", "ignore"),
+                (
+                    "DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS",
+                    r#"set(attributes["probe"],"set")"#,
+                ),
+            ],
+        )
+        .expect("the OTTL variables load");
+
+        let traces = &loaded.local().domains.traces;
+        assert_eq!(traces.ottl_filter.error_mode, OttlErrorMode::Silent);
+        assert_eq!(traces.ottl_filter.span_conditions, [r#"attributes["probe"]=="drop""#]);
+        assert_eq!(traces.ottl_transform.error_mode, OttlErrorMode::Ignore);
+        assert_eq!(
+            traces.ottl_transform.trace_statements,
+            [r#"set(attributes["probe"],"set")"#]
         );
     }
 
@@ -1212,6 +1347,32 @@ mod tests {
         assert_eq!(control.logging.level, "debug");
         assert!(control.otlp);
         assert!(loaded.yaml_fallback_error.is_none());
+    }
+
+    // This test pins intended behavior, not a gap. `detect_receiver_tls` in the translator gives the reason. A
+    // null section is dropped while the file loads, so only this test can cover it.
+    #[tokio::test]
+    async fn empty_otlp_receiver_tls_sections_are_not_configured() {
+        let proxy = "data_plane:\n  experimental:\n    otlp:\n      proxy:\n        logs: true\n";
+        let receiver =
+            |tls: &str| format!("{proxy}otlp_config:\n  receiver:\n    protocols:\n      grpc:\n        {tls}\n");
+
+        for (index, (tls, expected)) in [
+            ("tls:", false),
+            ("tls: ~", false),
+            ("tls: {}", false),
+            ("tls: { cert_file: /etc/cert.pem }", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let loaded = load_from_file(&format!("receiver_tls_{index}"), &receiver(tls)).await;
+
+            let otlp = &loaded.local().domains.otlp;
+            assert!(otlp.proxy.enabled(), "{tls:?}");
+            assert_eq!(otlp.receiver.grpc.tls_configured, expected, "{tls:?}");
+            assert!(!otlp.receiver.http.tls_configured, "{tls:?}");
+        }
     }
 
     #[test]

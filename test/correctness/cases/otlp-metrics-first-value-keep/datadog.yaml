@@ -1,0 +1,23 @@
+# OTLP correctness test configuration: a receiver that keeps the first value of a cumulative monotonic sum, forgets a
+# series after 15 seconds, sends the histogram aggregations, sends no scope tags, and adds the provider tag.
+hostname: "correctness-testing"
+api_key: dummy-api-key-correctness-testing
+health_port: 5555
+
+# The Agent and ADP add `provider_kind:otlpprobe-kind` to every OTLP metric. They then ignore `otlp_config.metrics.tags`.
+provider_kind: otlpprobe-kind
+
+otlp_config:
+  metrics:
+    sums:
+      initial_cumulative_monotonic_value: keep
+    delta_ttl: 15
+    histograms:
+      mode: distributions
+      send_aggregation_metrics: true
+    instrumentation_scope_metadata_as_tags: false
+    tags: "otlpprobe_user:replaced"
+  receiver:
+    protocols:
+      grpc:
+        endpoint: "0.0.0.0:{{ self.endpoints.agent_otlp_grpc.port }}"

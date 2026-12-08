@@ -1,12 +1,3 @@
-# Property tests build every test binary with the release profile (thin LTO, full debuginfo). At the
-# end of a cold build, the `saluki-components`, `panoramic`, and `agent-data-plane` test binaries
-# compile and link at the same time, and together peak at about 14GB, which exceeds the 12Gi limit
-# of the heavy test job.
-.property-tests-memory:
-  variables:
-    KUBERNETES_MEMORY_REQUEST: "16Gi"
-    KUBERNETES_MEMORY_LIMIT: "20Gi"
-
 # Writes a JUnit report and uploads it to Datadog Test Optimization, which detects flaky tests.
 .upload-test-results:
   variables:
@@ -22,11 +13,26 @@
     reports:
       junit: target/nextest/ci/junit.xml
 
+# Builds the unit tests with line tables only, and no other debug information. Backtraces keep their file and line
+# numbers. The debug information of the test binaries makes linking use much more memory, and a full build of the unit
+# tests can exceed the memory limit of the Linux test jobs.
+.unit-test-debuginfo:
+  variables:
+    CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+
 unit-tests-linux-amd64:
-  extends: [.linux-amd64-test-job-heavy, .upload-test-results]
+  extends: [.linux-amd64-test-job-heavy, .upload-test-results, .unit-test-debuginfo, .skip-on-development-push]
   stage: test
   script:
     - make test
+
+# Runs the unit tests of crates with FIPS-specific behavior in a FIPS build, so FIPS-only code paths and FIPS
+# compliance checks are tested and not only compiled.
+unit-tests-fips-linux-amd64:
+  extends: [.linux-amd64-test-job-heavy, .upload-test-results, .unit-test-debuginfo]
+  stage: test
+  script:
+    - make test-fips
 
 check-schema-overlay:
   extends: .linux-arm64-test-job-heavy
@@ -36,31 +42,31 @@ check-schema-overlay:
     - git diff --exit-code && test -z "$(git status --porcelain)" || (echo "Schema overlay output not up-to-date. Run 'make build-schema-overlay' locally and commit."; exit 1)
 
 property-tests-linux-amd64:
-  extends: [.linux-amd64-test-job-heavy, .property-tests-memory, .upload-test-results]
+  extends: [.linux-amd64-test-job-heavy, .upload-test-results, .skip-on-development-push]
   stage: test
   script:
     - make test-property
 
 unit-tests-miri-linux-amd64:
-  extends: .linux-amd64-test-job-heavy
+  extends: [.linux-amd64-test-job-heavy, .skip-on-development-push]
   stage: test
   script:
     - make test-miri
 
 check-features-linux-amd64:
-  extends: .linux-amd64-test-job-heavy
+  extends: [.linux-amd64-test-job-heavy, .skip-on-development-push]
   stage: test
   script:
     - make check-features
 
 unit-tests-linux-arm64:
-  extends: [.linux-arm64-test-job-heavy, .upload-test-results]
+  extends: [.linux-arm64-test-job-heavy, .upload-test-results, .unit-test-debuginfo]
   stage: test
   script:
     - make test
 
 property-tests-linux-arm64:
-  extends: [.linux-arm64-test-job-heavy, .property-tests-memory, .upload-test-results]
+  extends: [.linux-arm64-test-job-heavy, .upload-test-results]
   stage: test
   script:
     - make test-property
@@ -78,25 +84,25 @@ check-features-linux-arm64:
     - make check-features
 
 unit-tests-macos-amd64:
-  extends: [.macos-amd64-test-job, .upload-test-results]
+  extends: [.macos-amd64-test-job, .upload-test-results, .unit-test-debuginfo, .skip-on-development-push]
   stage: test
   script:
     - make test
 
 unit-tests-miri-macos-amd64:
-  extends: .macos-amd64-test-job
+  extends: [.macos-amd64-test-job, .skip-on-development-push]
   stage: test
   script:
     - make test-miri
 
 unit-tests-macos-arm64:
-  extends: [.macos-arm64-test-job, .upload-test-results]
+  extends: [.macos-arm64-test-job, .upload-test-results, .unit-test-debuginfo]
   stage: test
   script:
     - make test
 
 unit-tests-miri-macos-arm64:
-  extends: .macos-arm64-test-job
+  extends: [.macos-arm64-test-job, .skip-on-development-push]
   stage: test
   script:
     - make test-miri
@@ -155,6 +161,7 @@ check-correctness-fixtures:
   extends: .linux-arm64-test-job
   stage: test
   script:
+    - python3 -m unittest -v ci/tooling/test_panoramic_junit.py
     - make generate-correctness-fixtures
     - git diff --exit-code || (echo "Correctness case fixtures not up-to-date. Run 'make generate-correctness-fixtures' locally and commit."; exit 1)
 
@@ -176,6 +183,12 @@ check-docs:
   stage: test
   script:
     - make check-docs
+
+test-devcontainer-updates:
+  extends: .linux-arm64-test-job
+  stage: test
+  script:
+    - make test-devcontainer-updates
 
 # Every pipeline validates `.datadog-agent-version.json`. Branch rules need the pull request's destination, so the
 # Agent version GitHub workflow checks those.

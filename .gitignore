@@ -9,6 +9,7 @@ test/lading
 test/one-off/__pycache__
 ci/tooling/__pycache__
 ci/tooling/update-agent-version/__pycache__
+ci/tooling/devcontainer-updates/__pycache__
 dhat-heap.json
 .DS_Store
 dist/

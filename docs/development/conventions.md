@@ -147,7 +147,7 @@ That's by design.
 ## Internal telemetry
 
 <!-- review:telemetry -->
-- `agent-data-plane` adds the `adp.` prefix to internal metric names at bootstrap, through
+- `agent-data-plane` adds the `data_plane.` prefix to internal metric names at bootstrap, through
   `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Remap rules
   match the prefixed name, which is correct.
 - A metric measures what its name says, in that unit, and its type fits. A counter of events doesn't count payloads.
@@ -201,6 +201,10 @@ internal metrics registry.
   Encoders translate the model into output, so one encoder works for events from every source. `DDSketch` and the
   `serde_json::Value` in log properties are part of the model. Payload types under `src/data_model/payload/` are
   transport-level and can hold types such as `http::Request`.
+- `Opaque` events are the exception to the rule above. An `Opaque` holds a type name and encoded bytes, so that
+  payloads outside the model can move through the topology. `saluki-common` defines it, and `src/data_model/event/`
+  re-exports it. Don't flag its `Bytes` field. Flag an `Opaque` payload that a modeled event type can hold, and code
+  that decodes `Opaque` data directly instead of with `try_decode`, which checks the type name first.
 - When behavior depends on the input protocol, the event holds it in a typed field that the source sets at
   construction, as `TraceIngestInfo` does. Flag a new event method that gets the protocol from tags or attributes,
   because transforms can change or remove them.

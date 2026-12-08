@@ -3,8 +3,6 @@ use std::{future::Future, io, sync::Arc, time::Duration};
 
 #[cfg(unix)]
 use saluki_common::sync::work_queue::{self, WorkQueueReceiver};
-#[cfg(unix)]
-use saluki_core::accounting::MemoryLimiter;
 #[cfg(target_os = "linux")]
 use saluki_env::workload::providers::TestWorkloadProvider;
 #[cfg(unix)]
@@ -13,7 +11,6 @@ use saluki_io::net::Stream;
 use tokio::{
     io::AsyncWriteExt as _,
     net::{UnixDatagram, UnixStream},
-    sync::mpsc,
     task::{yield_now, JoinHandle},
     time::timeout,
 };
@@ -22,8 +19,7 @@ use super::*;
 use crate::sources::dogstatsd::should_drop_oversized_named_pipe_frame;
 #[cfg(unix)]
 use crate::sources::dogstatsd::{
-    build_io_buffer_pool, receive_connected_stream, receive_connectionless_stream, received_payload,
-    DatagramSocketContext, QueuedDatagram,
+    build_io_buffer_pool, drive_connected_stream, drive_connectionless_stream, received_payload, QueuedDatagram,
 };
 #[cfg(target_os = "linux")]
 use crate::sources::dogstatsd::{
@@ -35,32 +31,11 @@ use crate::sources::dogstatsd::{
 const RECV_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[cfg(unix)]
-fn test_datagram_socket_context(listen_addr: ListenAddress) -> Arc<DatagramSocketContext> {
-    Arc::new(DatagramSocketContext {
-        metrics: build_metrics(&listen_addr, &test_component_context(), false),
-        listen_addr,
-        eol_required: false,
-        packet_forwarder: None,
-    })
-}
-
-#[cfg(unix)]
-async fn recv_datagram(packets_rx: &mut WorkQueueReceiver<QueuedDatagram>) -> ReceivedBuffer {
+async fn recv_datagram(packets_rx: &mut WorkQueueReceiver<QueuedDatagram>) -> QueuedDatagram {
     timeout(RECV_TIMEOUT, packets_rx.recv())
         .await
         .expect("packet should be received")
         .expect("reader should remain active")
-        .result
-        .expect("receive should succeed")
-}
-
-#[cfg(unix)]
-async fn recv_stream(packets_rx: &mut mpsc::Receiver<io::Result<ReceivedBuffer>>) -> ReceivedBuffer {
-    timeout(RECV_TIMEOUT, packets_rx.recv())
-        .await
-        .expect("read should finish")
-        .expect("reader should remain active")
-        .expect("read should succeed")
 }
 
 /// Closes the queue of a reader, wakes the reader with `wake`, and waits for it to stop.
@@ -85,15 +60,14 @@ async fn uds_datagram_reader_is_bounded_by_io_buffer_pool() {
     let (pool, _shrinker) = build_io_buffer_pool(1, 2, TEST_BUFFER_SIZE);
     let (packets_tx, mut packets_rx) = work_queue::bounded(std::num::NonZeroUsize::MIN, 3);
     let mut packets_rx = packets_rx.pop().expect("one decoder queue");
-    let reader = tokio::spawn(receive_connectionless_stream(
+    let listener_state = ListenerState {
+        io_buffer_pool: pool,
+        ..test_listener_state(ListenAddress::Unixgram(socket_path.clone()))
+    };
+    let reader = tokio::spawn(drive_connectionless_stream(
         Stream::from(receiver),
-        pool,
-        MemoryLimiter::noop(),
-        false,
-        TrafficCapture::new(PathBuf::new(), 1),
-        None,
         packets_tx,
-        test_datagram_socket_context(ListenAddress::Unixgram(socket_path.clone())),
+        Arc::new(listener_state),
     ));
     let payloads: [&[u8]; 3] = [b"first", b"second", b"third"];
 
@@ -114,7 +88,7 @@ async fn uds_datagram_reader_is_bounded_by_io_buffer_pool() {
     assert_eq!(packets_rx.len(), 2);
 
     let first = recv_datagram(&mut packets_rx).await;
-    assert_eq!(received_payload(first.buffer(), first.bytes_read), payloads[0]);
+    assert_eq!(received_payload(&first.buffer, first.received.bytes_read), payloads[0]);
     drop(first);
 
     timeout(RECV_TIMEOUT, async {
@@ -126,8 +100,8 @@ async fn uds_datagram_reader_is_bounded_by_io_buffer_pool() {
     .expect("returning a buffer should allow the third packet to be read");
 
     for expected in &payloads[1..] {
-        let received = recv_datagram(&mut packets_rx).await;
-        assert_eq!(received_payload(received.buffer(), received.bytes_read), *expected);
+        let queued = recv_datagram(&mut packets_rx).await;
+        assert_eq!(received_payload(&queued.buffer, queued.received.bytes_read), *expected);
     }
 
     stop_reader(packets_rx, reader, sender.send_to(b"shutdown", &socket_path)).await;
@@ -145,45 +119,46 @@ async fn uds_datagram_reader_pins_origin_before_decode() {
     let stream = listener.accept().await.expect("listener should yield its socket");
     let sender = UnixDatagram::unbound().expect("sender should be created");
     let process_id = std::process::id();
-    let original_entity = EntityId::from_local_data("ci-original-container").expect("container entity");
-    let reused_entity = EntityId::from_local_data("ci-reused-container").expect("container entity");
-    let capture_entity_resolver = Arc::new(CaptureTestEntityResolver::with_pid_mapping(
+    let original_entity = EntityId::Container("original-container".into());
+    let reused_entity = EntityId::Container("reused-container".into());
+    let pid_provider = Arc::new(PidTestWorkloadProvider::with_pid_mapping(
         process_id,
         original_entity.clone(),
     ));
     let (pool, _shrinker) = build_io_buffer_pool(1, 1, TEST_BUFFER_SIZE);
     let (packets_tx, mut packets_rx) = work_queue::bounded(std::num::NonZeroUsize::MIN, 1);
     let mut packets_rx = packets_rx.pop().expect("one decoder queue");
-    let reader = tokio::spawn(receive_connectionless_stream(
+    let listener_state = ListenerState {
+        io_buffer_pool: pool,
+        decoder_context: test_decoder_context(true),
+        workload_provider: Some(pid_provider.clone()),
+        ..test_listener_state(listen_addr)
+    };
+    let reader = tokio::spawn(drive_connectionless_stream(
         stream,
-        pool,
-        MemoryLimiter::noop(),
-        true,
-        TrafficCapture::new(PathBuf::new(), 1),
-        Some(capture_entity_resolver.clone()),
         packets_tx,
-        test_datagram_socket_context(listen_addr),
+        Arc::new(listener_state),
     ));
 
     sender
         .send_to(b"test.metric:1|c", &socket_path)
         .await
         .expect("payload should send");
-    let received = recv_datagram(&mut packets_rx).await;
+    let queued = recv_datagram(&mut packets_rx).await;
     assert_eq!(
-        received.process_origin,
+        queued.received.process_origin,
         Some(ProcessOrigin::Pinned(Some(original_entity.clone())))
     );
-    assert_eq!(capture_entity_resolver.resolution_count(), 1);
+    assert_eq!(pid_provider.resolution_count(), 1);
 
     // Simulate the sender exiting and its PID being reused before a decoder worker reaches the queued packet.
-    capture_entity_resolver.set_pid_mapping(process_id, reused_entity.clone());
+    pid_provider.set_pid_mapping(process_id, reused_entity.clone());
 
     let mut workload_provider = TestWorkloadProvider::new();
     workload_provider.add_entity(original_entity, &["container:original"]);
     workload_provider.add_entity(reused_entity, &["container:reused"]);
     let origin_config = OriginEnrichmentConfiguration {
-        enabled: true,
+        origin_detection_uds: true,
         ..OriginEnrichmentConfiguration::for_test()
     };
     let origin_resolver =
@@ -192,7 +167,7 @@ async fn uds_datagram_reader_pins_origin_before_decode() {
     let metric = handle_metric_packet(
         parse_metric(b"test.metric:1|c"),
         &mut context_resolvers,
-        received.process_origin.as_ref(),
+        queued.received.process_origin.as_ref(),
         &[],
         &MetaString::from_static("default-host"),
     )
@@ -201,72 +176,125 @@ async fn uds_datagram_reader_pins_origin_before_decode() {
     assert!(metric.context().origin_tags().has_tag("container:original"));
     assert!(!metric.context().origin_tags().has_tag("container:reused"));
 
-    drop(received);
+    drop(queued);
     stop_reader(packets_rx, reader, sender.send_to(b"shutdown", &socket_path)).await;
 }
 
-/// Spawns a connected stream reader over one end of a socket pair with a single-buffer pool, returning the other end.
+/// Drives a UDS stream connection over one end of a socket pair, with a single-buffer pool, until the other end closes.
+///
+/// Returns the other end of the pair, the handler, and the metrics output the handler dispatches to.
 #[cfg(unix)]
-fn spawn_connected_reader() -> (
-    UnixStream,
-    mpsc::Receiver<io::Result<ReceivedBuffer>>,
-    JoinHandle<()>,
-    impl Future<Output = ()>,
-) {
+fn spawn_connected_stream() -> (UnixStream, JoinHandle<()>, Outputs<EventsBuffer>) {
+    spawn_connected_stream_for(Arc::new(test_listener_state(ListenAddress::Unix(
+        "/tmp/dsd.socket".into(),
+    ))))
+}
+
+/// Drives a UDS stream connection of `listener_state` over one end of a socket pair, until the other end closes.
+#[cfg(unix)]
+fn spawn_connected_stream_for(
+    listener_state: Arc<ListenerState>,
+) -> (UnixStream, JoinHandle<()>, Outputs<EventsBuffer>) {
     let (sender, receiver) = UnixStream::pair().expect("stream pair should be created");
-    let (pool, shrinker) = build_io_buffer_pool(1, 1, TEST_BUFFER_SIZE);
-    let (packets_tx, packets_rx) = mpsc::channel(1);
-    let reader = tokio::spawn(receive_connected_stream(
-        Stream::from(receiver),
-        pool,
-        MemoryLimiter::noop(),
-        false,
-        TrafficCapture::new(PathBuf::new(), 1),
-        None,
-        packets_tx,
-    ));
-    (sender, packets_rx, reader, shrinker)
+    let source = test_source_context();
+    let handler =
+        tokio::spawn(
+            async move { drive_connected_stream(Stream::from(receiver), source.context, &listener_state).await },
+        );
+    (sender, handler, source.outputs)
+}
+
+/// Waits for the handler to stop, and returns the names of every metric it dispatched, in order.
+#[cfg(unix)]
+async fn dispatched_metric_names(handler: JoinHandle<()>, mut outputs: Outputs<EventsBuffer>) -> Vec<String> {
+    timeout(RECV_TIMEOUT, handler)
+        .await
+        .expect("handler should stop once the peer closes the stream")
+        .expect("handler should not panic");
+
+    let mut metrics_rx = outputs.take_named_output("metrics");
+    let mut names = Vec::new();
+    while let Some(buffer) = metrics_rx.try_next() {
+        for event in buffer {
+            let metric = event.try_into_metric().expect("should be a metric");
+            names.push(metric.context().name().to_string());
+        }
+    }
+    names
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn connection_oriented_reader_preserves_partial_frames() {
-    let (mut sender, mut packets_rx, reader, _shrinker) = spawn_connected_reader();
+async fn connected_stream_reassembles_frames_split_across_reads() {
+    let (mut sender, handler, outputs) = spawn_connected_stream();
 
-    sender.write_all(b"partial").await.expect("first payload should send");
-    let first = recv_stream(&mut packets_rx).await;
-    assert_eq!(first.buffer().chunk(), b"partial");
-    drop(first);
+    let frame = length_delimited(b"split.metric:1|c");
+    let (head, tail) = frame.split_at(frame.len() / 2);
+    sender.write_all(head).await.expect("first half should send");
+    sender.flush().await.expect("first half should flush");
+    // Let the handler read the first half on its own before the rest arrives.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    sender.write_all(tail).await.expect("second half should send");
+    drop(sender);
 
-    sender.write_all(b"-frame").await.expect("second payload should send");
-    let second = recv_stream(&mut packets_rx).await;
-    assert_eq!(second.bytes_read, b"-frame".len());
-    assert_eq!(second.buffer().chunk(), b"partial-frame");
-    drop(second);
-
-    stop_reader(packets_rx, reader, sender.write_all(b"shutdown")).await;
+    assert_eq!(dispatched_metric_names(handler, outputs).await, ["split.metric"]);
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn connection_oriented_reader_releases_drained_buffer_before_reacquiring() {
-    let (mut sender, mut packets_rx, reader, _shrinker) = spawn_connected_reader();
+async fn connected_stream_flushes_decoded_events_while_waiting_for_a_buffer() {
+    // The two connections share a single-buffer pool. The first holds the buffer while it waits to read, so the second
+    // queues for it. Once the first decodes a frame and returns its drained buffer, the second takes it and holds it,
+    // and the first waits for a buffer with its decoded event still buffered.
+    let listener_state = Arc::new(test_listener_state(ListenAddress::Unix("/tmp/dsd.socket".into())));
+    let (mut first, first_handler, mut first_outputs) = spawn_connected_stream_for(Arc::clone(&listener_state));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (second, second_handler, _second_outputs) = spawn_connected_stream_for(listener_state);
+    tokio::time::sleep(Duration::from_millis(50)).await;
 
-    sender.write_all(b"first").await.expect("first payload should send");
-    let mut first = recv_stream(&mut packets_rx).await;
-    let bytes_read = first.bytes_read;
-    first.buffer_mut().advance(bytes_read);
-    drop(first);
+    first
+        .write_all(&length_delimited(b"waiting.metric:1|c"))
+        .await
+        .expect("frame should send");
 
-    // The pool holds a single buffer, so the reader can only read again once it gets the drained one back.
-    sender.write_all(b"second").await.expect("second payload should send");
-    let mut second = recv_stream(&mut packets_rx).await;
-    let bytes_read = second.bytes_read;
-    assert_eq!(received_payload(second.buffer(), bytes_read), b"second");
-    second.buffer_mut().advance(bytes_read);
-    drop(second);
+    let mut metrics_rx = first_outputs.take_named_output("metrics");
+    let buffer = timeout(RECV_TIMEOUT, metrics_rx.next())
+        .await
+        .expect("the flush tick should dispatch the decoded event while the handler waits for a buffer")
+        .expect("metrics output should remain connected");
+    assert_eq!(buffer.len(), 1);
 
-    stop_reader(packets_rx, reader, sender.write_all(b"shutdown")).await;
+    drop((first, second));
+    for handler in [first_handler, second_handler] {
+        timeout(RECV_TIMEOUT, handler)
+            .await
+            .expect("handler should stop once the peer closes the stream")
+            .expect("handler should not panic");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn connected_stream_returns_a_drained_buffer_before_reading_again() {
+    // The pool holds a single buffer, so the handler can only read the second frame once it has given the first
+    // read's buffer back.
+    let (mut sender, handler, outputs) = spawn_connected_stream();
+
+    sender
+        .write_all(&length_delimited(b"first.metric:1|c"))
+        .await
+        .expect("first frame should send");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    sender
+        .write_all(&length_delimited(b"second.metric:1|c"))
+        .await
+        .expect("second frame should send");
+    drop(sender);
+
+    assert_eq!(
+        dispatched_metric_names(handler, outputs).await,
+        ["first.metric", "second.metric"]
+    );
 }
 
 #[test]
