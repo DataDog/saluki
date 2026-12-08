@@ -176,13 +176,6 @@ procedure:
               kinds: [extra]
               when: {service: [probe-conv], resource: [SELECT id FROM conv_legacy, SELECT id FROM conv_modern, SELECT id FROM conv_statement, SELECT id FROM conv_namespace]}
               reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
-            # The metadata of the payload.
-            - gap: gap/otlp-payload-metadata
-              issue: 3446
-              paths: [span.tracer_metadata.tags._dd.tags.container]
-              kinds: [value]
-              when: {service: [probe-conv-fargate], resource: [otlpprobe.conv.resource.fargate]}
-              reason: ADP writes the `task_arn` container tag of a Fargate task twice. The Agent writes it once.
             # Spans that ADP splits into traces of their own.
             - gap: gap/otlp-split-high-trace-ids
               issue: 3445

@@ -47,9 +47,7 @@ use crate::common::datadog::{
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, KEY_ANALYZED_SPANS,
     TAG_DECISION_MAKER,
 };
-use crate::common::otlp::util::{
-    attributes_to_source, extract_trace_container_tags, Source as OtlpSource, SourceKind as OtlpSourceKind,
-};
+use crate::common::otlp::util::extract_trace_container_tags;
 use crate::common::traces::normalize::{is_normalized_tag_value, normalize_tag_value_into_unchecked};
 use crate::common::traces::{TAG_PROCESS_TAGS, TAG_SDK_OTLP_EXPORT};
 use crate::config::AgentEnv;
@@ -573,12 +571,6 @@ impl TraceEndpointEncoder {
 
     fn encode_tracer_payload(&mut self, trace: &Trace, output_buffer: &mut Vec<u8>) -> std::io::Result<()> {
         let is_otlp = matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. });
-        // Resource attributes only describe the source of OTLP traces.
-        let source = if is_otlp {
-            attributes_to_source(&trace.attributes)
-        } else {
-            None
-        };
 
         // OTLP traces report the receiver sampling rate and mark the tracer version as OTLP. Native traces keep
         // their tracer version as sent.
@@ -608,13 +600,7 @@ impl TraceEndpointEncoder {
         // Datadog traces carry what the receiver resolved, and an empty tracer hostname stays empty, as the trace-agent
         // writer leaves it: the agent's own hostname is reported once, on the agent payload.
         let otlp_container_tags = is_otlp
-            .then(|| {
-                resolve_container_tags_from_attrs(
-                    &trace.attributes,
-                    trace.payload.resolved_container_tags(),
-                    source.as_ref(),
-                )
-            })
+            .then(|| resolve_container_tags_from_attrs(&trace.attributes, trace.payload.resolved_container_tags()))
             .flatten();
         let (container_tags, hostname_str): (Option<&str>, Option<&str>) = if is_otlp {
             (
@@ -1006,13 +992,12 @@ fn resolve_hostname<'a>(
 }
 
 fn resolve_container_tags_from_attrs(
-    attributes: &FastHashMap<MetaString, AttributeValue>, resolved_tags: &[MetaString], source: Option<&OtlpSource>,
+    attributes: &FastHashMap<MetaString, AttributeValue>, resolved_tags: &[MetaString],
 ) -> Option<MetaString> {
     // The container tags come from the tags the source resolved, or from the trace's own container-tag attributes. A
     // `datadog.container_tags` attribute is an ordinary attribute, so it adds no container tags.
     let mut flattened = String::new();
 
-    let is_fargate_source = source.is_some_and(|src| src.kind == OtlpSourceKind::AwsEcsFargate);
     if resolved_tags.is_empty() {
         let mut container_tags = TagSet::default();
         extract_trace_container_tags(resolved_tags, attributes, &mut container_tags);
@@ -1023,11 +1008,6 @@ fn resolve_container_tags_from_attrs(
         // The resolved tags are already deduplicated, so append them instead of copying them into a tag set.
         for tag in resolved_tags {
             append_tags(&mut flattened, tag.as_ref());
-        }
-    }
-    if is_fargate_source {
-        if let Some(src) = source {
-            append_tags(&mut flattened, &src.tag());
         }
     }
 
@@ -1655,13 +1635,12 @@ mod tests {
         );
 
         // `datadog.container_tags` is an ordinary attribute, so only the extracted tags resolve.
-        let resolved =
-            resolve_container_tags_from_attrs(&attributes, &[], None).expect("container tags should resolve");
+        let resolved = resolve_container_tags_from_attrs(&attributes, &[]).expect("container tags should resolve");
         assert_eq!(resolved.as_ref(), "kube_namespace:payments");
 
         // The attribute alone gives no container tags.
         attributes.remove(&MetaString::from("kube_namespace"));
-        assert_eq!(resolve_container_tags_from_attrs(&attributes, &[], None), None);
+        assert_eq!(resolve_container_tags_from_attrs(&attributes, &[]), None);
     }
 
     #[test]
@@ -1677,7 +1656,7 @@ mod tests {
             ),
         ]);
 
-        let tags = resolve_container_tags_from_attrs(&attributes, &[], None).expect("tags");
+        let tags = resolve_container_tags_from_attrs(&attributes, &[]).expect("tags");
         assert_eq!(tags.as_ref(), "team:core");
     }
 
@@ -1685,7 +1664,7 @@ mod tests {
     fn resolve_container_tags_returns_none_without_container_attributes() {
         // With no container attributes, resolved tags, or Fargate source there is nothing to emit.
         let attributes = FastHashMap::default();
-        assert_eq!(None, resolve_container_tags_from_attrs(&attributes, &[], None));
+        assert_eq!(None, resolve_container_tags_from_attrs(&attributes, &[]));
     }
 
     #[test]
@@ -1700,7 +1679,7 @@ mod tests {
         )]);
 
         // The resolved tags stand in for the attributes, which would otherwise yield `team:core`.
-        let tags = resolve_container_tags_from_attrs(&attributes, &resolved, None).expect("tags");
+        let tags = resolve_container_tags_from_attrs(&attributes, &resolved).expect("tags");
         assert_eq!(
             BTreeSet::from(["image_tag:v1", "kube_namespace:payments"]),
             tags.split(',').collect::<BTreeSet<_>>()
@@ -1711,7 +1690,7 @@ mod tests {
             MetaString::from("datadog.container_tags"),
             AttributeValue::String(MetaString::from("region:us")),
         )]);
-        let tags = resolve_container_tags_from_attrs(&with_attribute, &resolved, None).expect("tags");
+        let tags = resolve_container_tags_from_attrs(&with_attribute, &resolved).expect("tags");
         assert_eq!(
             BTreeSet::from(["image_tag:v1", "kube_namespace:payments"]),
             tags.split(',').collect::<BTreeSet<_>>()
@@ -1919,6 +1898,31 @@ mod tests {
         assert!(span_attrs
             .iter()
             .any(|attrs| attrs.get("datadog.container_tags").map(String::as_str) == Some("team:core")));
+    }
+
+    #[test]
+    fn a_fargate_task_arn_is_one_container_tag() {
+        const TASK_ARN: &str = "arn:aws:ecs:us-east-1:123456789012:task/cluster/0123456789abcdef";
+
+        // The task ARN reaches the container tags from its resource attribute alone. The Fargate source of the resource
+        // adds no second `task_arn`.
+        let (payload_attrs, _) = encode_translated_trace(
+            make_encoder(false),
+            &[
+                ("cloud.provider", "aws"),
+                ("cloud.platform", "aws_ecs"),
+                ("aws.ecs.launchtype", "fargate"),
+                ("aws.ecs.task.arn", TASK_ARN),
+            ],
+        );
+
+        assert_eq!(
+            BTreeSet::from(["cloud_provider:aws", format!("task_arn:{TASK_ARN}").as_str()]),
+            payload_attrs[CONTAINER_TAGS_META_KEY]
+                .split(',')
+                .collect::<BTreeSet<_>>()
+        );
+        assert_eq!(payload_attrs[CONTAINER_TAGS_META_KEY].matches("task_arn:").count(), 1);
     }
 
     #[test]
