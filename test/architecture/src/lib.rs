@@ -371,7 +371,8 @@ mod tests {
     #[test]
     fn only_saluki_app_accounting_reads_cgroup_memory_files() {
         const OWNER: &str = "lib/saluki-app/src/accounting.rs";
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let workspace = workspace();
+        let root = workspace.root();
         let owner = root.join(OWNER);
         let guarded = BTreeSet::from([
             "memory.max".to_string(),
@@ -385,7 +386,7 @@ mod tests {
 
         assert_no_mentions(
             &format!("only `CgroupMemoryParser` in `{OWNER}` may name cgroup memory files {guarded:?}"),
-            &root,
+            root,
             &mentions,
         );
     }
