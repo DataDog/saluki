@@ -285,6 +285,9 @@ fn get_dd_endpoint_name(uri: &Uri) -> Option<MetaString> {
 }
 
 #[cfg(test)]
+mod shutdown_tests;
+
+#[cfg(test)]
 mod tests {
     use saluki_core::runtime::test_util::TestSupervisor;
 

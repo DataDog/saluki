@@ -21,7 +21,7 @@
 //! When the schema and recording justify a platform-specific default, `platform_defaults.rs` computes
 //! its expectation. Otherwise, this table still applies.
 
-use super::expectations::Tier::{Bootstrap, Derived, Deserialize, Leaf, Translate};
+use super::expectations::Tier::{Bootstrap, Deserialize, Leaf, Translate};
 use super::expectations::{intentional, known_bug, Adp, Cause, Entry, Expectation};
 
 /// Returns the table of expectations.
@@ -497,15 +497,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
                 "error translating config key `otlp_config.traces.infra_attributes.container_tag_promotion`: unknown container tag promotion mode `cr-b`; expected `off`, `duplicate`, or `rename`",
             ),
             cause: AGENT_CONSUMER_REJECTS_VALUE,
-        }),
-        known_bug(Entry {
-            origin: "cli-stop-timeout-not-recomputed",
-            tier: Derived,
-            at: "snapshot",
-            getter: "GetInt",
-            key: "data_plane.stop_timeout",
-            adp: Adp::value("8"),
-            cause: STOP_TIMEOUT_RECOMPUTED,
         }),
         intentional(Entry {
             origin: "core-agent-disabled-payloads",
@@ -2076,15 +2067,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             ),
             cause: COLLECTION_SHAPE_MISMATCH,
         }),
-        known_bug(Entry {
-            origin: "derived-stop-timeout-default-source",
-            tier: Derived,
-            at: "final",
-            getter: "GetInt",
-            key: "data_plane.stop_timeout",
-            adp: Adp::value("16"),
-            cause: STOP_TIMEOUT_RECOMPUTED,
-        }),
         intentional(Entry {
             origin: "derived-stop-timeout-default-source",
             tier: Bootstrap,
@@ -2428,12 +2410,6 @@ const SCALAR_GIVEN_COLLECTION: Cause = Cause {
     name: "scalar-given-collection",
     why: "a map or list for a scalar key; the Agent's getter casts it to the zero value, ADP rejects",
     issue: Some(2755),
-};
-
-const STOP_TIMEOUT_RECOMPUTED: Cause = Cause {
-    name: "stop-timeout-recomputed",
-    why: "the Agent computes data_plane.stop_timeout once at load; ADP recomputes it from later inputs",
-    issue: Some(2757),
 };
 
 const TRANSLATOR_REJECTS_VALUE: Cause = Cause {

@@ -163,7 +163,14 @@ async fn create_topology(
     let config_system = agent.config().system();
     let config = config_system.config();
     let mut blueprint = TopologyBlueprint::new("primary", agent.component_registry());
-    blueprint.with_shutdown_timeout(dp.stop_timeout());
+    let stop_timeout = dp.stop_timeout();
+    if stop_timeout.is_zero() {
+        warn!(
+            "`data_plane.stop_timeout` is 0, so ADP doesn't wait for its components to stop at shutdown. Telemetry that \
+            isn't flushed yet, such as open aggregation windows and pending transactions, is lost at shutdown."
+        );
+    }
+    blueprint.with_shutdown_timeout(stop_timeout);
     let shared = config.shared.clone();
 
     let RemoteConfigSubscriptions {
