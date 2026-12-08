@@ -104,7 +104,7 @@ otlp-protos = { path = "lib/protos/otlp" }
 anymap3 = { version = "1", default-features = false, features = ["std"] }
 async-trait = { version = "0.1", default-features = false }
 atty = { version = "0.2", default-features = false }
-# FIPS builds use the AWS-LC FIPS 4 branch, which aws-lc-rs 1.18 and later bundle through `aws-lc-fips-sys` 0.14.
+# FIPS builds use the AWS-LC FIPS 4 branch, which aws-lc-rs 1.18 and 1.19 bundle through `aws-lc-fips-sys` 0.14.
 # NIST CMVP certifies AWS-LC FIPS 4.0.0 from this branch for FIPS 140-3:
 # https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5595 and
 # https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596.
