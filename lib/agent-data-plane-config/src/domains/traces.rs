@@ -146,6 +146,19 @@ pub struct Domain {
     /// Whether stats are aggregated by peer tags.
     pub peer_tags_aggregation: bool,
 
+    /// Span tags that become extra APM stats dimensions, from `apm_config.span_derived_primary_tags`
+    /// (`DD_APM_SPAN_DERIVED_PRIMARY_TAGS`).
+    ///
+    /// Defaults to empty. The trace-agent honors this setting only in a serverless context: use
+    /// [`Domain::effective_span_derived_primary_tags`] to read it.
+    pub span_derived_primary_tags: Vec<String>,
+
+    /// Whether `serverless.enabled` is set.
+    ///
+    /// Defaults to `false`. ADP doesn't otherwise support serverless environments: it reads this setting only to decide
+    /// whether `apm_config.span_derived_primary_tags` applies.
+    pub serverless_enabled: bool,
+
     /// Whether error spans are sampled independently of the base sampler. (not in Datadog Agent
     /// config schema)
     pub error_sampling_enabled: bool,
@@ -302,6 +315,8 @@ impl Default for Domain {
             compute_stats_by_span_kind: false,
             peer_tags: Vec::new(),
             peer_tags_aggregation: false,
+            span_derived_primary_tags: Vec::new(),
+            serverless_enabled: false,
             error_tracking_standalone_enabled: false,
             errors_per_second: 0.0,
             target_traces_per_second: 0.0,
@@ -325,6 +340,21 @@ impl Default for Domain {
             rare_sampler: RareSampler::default(),
             ottl_filter: OttlFilter::default(),
             ottl_transform: OttlTransform::default(),
+        }
+    }
+}
+
+impl Domain {
+    /// Returns the span tags that become extra APM stats dimensions.
+    ///
+    /// Like the trace-agent, ADP honors `apm_config.span_derived_primary_tags` only when the process runs in the
+    /// Datadog Azure App Services extension or `serverless.enabled` is set. Otherwise the result is empty, whatever the
+    /// setting says. `azure_app_services_extension` says whether the extension is detected.
+    pub fn effective_span_derived_primary_tags(&self, azure_app_services_extension: bool) -> &[String] {
+        if azure_app_services_extension || self.serverless_enabled {
+            &self.span_derived_primary_tags
+        } else {
+            &[]
         }
     }
 }
@@ -608,6 +638,45 @@ pub struct OttlTransform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn domain_with_span_derived_tags(tags: &[&str], serverless_enabled: bool) -> Domain {
+        Domain {
+            span_derived_primary_tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            serverless_enabled,
+            ..Domain::default()
+        }
+    }
+
+    #[test]
+    fn span_derived_primary_tags_apply_only_in_the_app_services_extension_or_serverless() {
+        let tags = ["aas.resource.group", "aas.site.name"];
+
+        // Neither the extension nor `serverless.enabled`: the setting is ignored.
+        assert!(domain_with_span_derived_tags(&tags, false)
+            .effective_span_derived_primary_tags(false)
+            .is_empty());
+
+        // Either one alone makes the setting apply.
+        assert_eq!(
+            domain_with_span_derived_tags(&tags, false).effective_span_derived_primary_tags(true),
+            tags
+        );
+        assert_eq!(
+            domain_with_span_derived_tags(&tags, true).effective_span_derived_primary_tags(false),
+            tags
+        );
+        assert_eq!(
+            domain_with_span_derived_tags(&tags, true).effective_span_derived_primary_tags(true),
+            tags
+        );
+    }
+
+    #[test]
+    fn span_derived_primary_tags_default_to_none_even_in_the_extension() {
+        let domain = Domain::default();
+        assert!(!domain.serverless_enabled);
+        assert!(domain.effective_span_derived_primary_tags(true).is_empty());
+    }
 
     #[test]
     fn known_feature_ids_map_to_their_variants() {

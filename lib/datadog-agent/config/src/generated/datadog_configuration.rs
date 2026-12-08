@@ -548,6 +548,9 @@ pub struct DatadogConfiguration {
     #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
     pub serializer_zstd_compressor_level: i64,
 
+    #[serde(default)]
+    pub serverless: Serverless,
+
     #[serde(default = "defaults::datadog_configuration_site")]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
     pub site: String,
@@ -764,6 +767,7 @@ impl Default for DatadogConfiguration {
                 4194304,
             >(),
             serializer_zstd_compressor_level: defaults::default_u64::<i64, 1>(),
+            serverless: Default::default(),
             site: defaults::datadog_configuration_site(),
             skip_ssl_validation: Default::default(),
             sslkeylogfile: Default::default(),
@@ -937,6 +941,10 @@ pub struct ApmConfig {
     #[serde(deserialize_with = "crate::list_de::deserialize_json_array_or_string")]
     pub replace_tags: Vec<HashMap<String, String>>,
 
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    #[serde(deserialize_with = "crate::list_de::deserialize_space_separated_or_seq")]
+    pub span_derived_primary_tags: Vec<String>,
+
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
     pub sql_obfuscation_mode: String,
@@ -992,6 +1000,7 @@ impl Default for ApmConfig {
             receiver_socket: platform_defaults::apm_config_receiver_socket(),
             receiver_timeout: Default::default(),
             replace_tags: Default::default(),
+            span_derived_primary_tags: Default::default(),
             sql_obfuscation_mode: Default::default(),
             target_traces_per_second: defaults::datadog_configuration_apm_config_target_traces_per_second(),
             telemetry: Default::default(),
@@ -2440,6 +2449,21 @@ impl Default for SerializerExperimentalUseV3ApiSketches {
             max_uncompressed_payload_size: Default::default(),
             shadow_sample_rate: defaults::datadog_configuration_serializer_experimental_use_v3_api_sketches_shadow_sample_rate(),
             shadow_sites: defaults::datadog_configuration_serializer_experimental_use_v3_api_sketches_shadow_sites(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Serverless {
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub enabled: bool,
+}
+
+impl Default for Serverless {
+    fn default() -> Self {
+        Self {
+            enabled: Default::default(),
         }
     }
 }

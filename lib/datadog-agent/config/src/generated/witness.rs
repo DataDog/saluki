@@ -78,6 +78,7 @@ pub trait DatadogConfigWitness {
     fn consume_apm_config_receiver_socket(&mut self, value: String);
     fn consume_apm_config_receiver_timeout(&mut self, value: i64);
     fn consume_apm_config_replace_tags(&mut self, value: Vec<HashMap<String, String>>);
+    fn consume_apm_config_span_derived_primary_tags(&mut self, value: Vec<String>);
     fn consume_apm_config_sql_obfuscation_mode(&mut self, value: String);
     fn consume_apm_config_target_traces_per_second(&mut self, value: f64);
     fn consume_apm_config_telemetry_enabled(&mut self, value: bool);
@@ -297,6 +298,7 @@ pub trait DatadogConfigWitness {
     fn consume_serializer_max_series_uncompressed_payload_size(&mut self, value: i64);
     fn consume_serializer_max_uncompressed_payload_size(&mut self, value: i64);
     fn consume_serializer_zstd_compressor_level(&mut self, value: i64);
+    fn consume_serverless_enabled(&mut self, value: bool);
     fn consume_site(&mut self, value: String);
     fn consume_skip_ssl_validation(&mut self, value: bool);
     fn consume_sslkeylogfile(&mut self, value: String);
@@ -436,6 +438,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_apm_config_receiver_socket(config.apm_config.receiver_socket.clone());
     consumer.consume_apm_config_receiver_timeout(config.apm_config.receiver_timeout.clone());
     consumer.consume_apm_config_replace_tags(config.apm_config.replace_tags.clone());
+    consumer.consume_apm_config_span_derived_primary_tags(config.apm_config.span_derived_primary_tags.clone());
     consumer.consume_apm_config_sql_obfuscation_mode(config.apm_config.sql_obfuscation_mode.clone());
     consumer.consume_apm_config_target_traces_per_second(config.apm_config.target_traces_per_second.clone());
     consumer.consume_apm_config_telemetry_enabled(config.apm_config.telemetry.enabled.clone());
@@ -841,6 +844,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     );
     consumer.consume_serializer_max_uncompressed_payload_size(config.serializer_max_uncompressed_payload_size.clone());
     consumer.consume_serializer_zstd_compressor_level(config.serializer_zstd_compressor_level.clone());
+    consumer.consume_serverless_enabled(config.serverless.enabled.clone());
     consumer.consume_site(config.site.clone());
     consumer.consume_skip_ssl_validation(config.skip_ssl_validation.clone());
     consumer.consume_sslkeylogfile(config.sslkeylogfile.clone());

@@ -333,6 +333,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Json,
     },
     EnvKey {
+        env_vars: &["DD_APM_SPAN_DERIVED_PRIMARY_TAGS"],
+        path: &["apm_config", "span_derived_primary_tags"],
+        decode: EnvDecode::Json,
+    },
+    EnvKey {
         env_vars: &["DD_APM_SQL_OBFUSCATION_MODE"],
         path: &["apm_config", "sql_obfuscation_mode"],
         decode: EnvDecode::RawString,
@@ -1456,6 +1461,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_SERIALIZER_ZSTD_COMPRESSOR_LEVEL"],
         path: &["serializer_zstd_compressor_level"],
         decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_SERVERLESS_ENABLED"],
+        path: &["serverless", "enabled"],
+        decode: EnvDecode::Bool,
     },
     EnvKey {
         env_vars: &["DD_SITE"],

@@ -863,6 +863,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.traces.replace_tags = rules;
     }
 
+    fn consume_apm_config_span_derived_primary_tags(&mut self, value: Vec<String>) {
+        self.config.domains.traces.span_derived_primary_tags = value;
+    }
+
     fn consume_apm_config_sql_obfuscation_mode(&mut self, value: String) {
         // The trace-agent defines the recovery: it warns and falls back to the default obfuscator.
         self.config.domains.traces.obfuscation.sql_obfuscation_mode = value.parse().unwrap_or_else(|error| {
@@ -2093,6 +2097,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         }
     }
 
+    fn consume_serverless_enabled(&mut self, value: bool) {
+        self.config.domains.traces.serverless_enabled = value;
+    }
+
     fn consume_site(&mut self, value: String) {
         let provenance = self.sources.provenance("site");
         self.config.shared.endpoints.site = ConfigValue::new(value, provenance);
@@ -2588,6 +2596,30 @@ mod tests {
         assert!(errors.is_none());
         assert!(!config.domains.otlp.traces.span_name_as_resource_name);
         assert!(config.domains.otlp.traces.span_name_remappings.is_empty());
+    }
+
+    #[test]
+    fn span_derived_primary_tags_and_serverless_enabled_translate_and_default_to_off() {
+        let (config, errors) = translate_explicit(json!({
+            "apm_config": { "span_derived_primary_tags": ["aas.site.name", "aas.resource.group"] },
+            "serverless": { "enabled": true }
+        }));
+        assert!(errors.is_none(), "translation should succeed: {errors:?}");
+
+        let traces = &config.domains.traces;
+        assert_eq!(
+            traces.span_derived_primary_tags,
+            ["aas.site.name".to_owned(), "aas.resource.group".to_owned()]
+        );
+        assert!(traces.serverless_enabled);
+
+        // Unset, both arrive at their schema defaults, and neither context applies the tags.
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none());
+        let traces = &config.domains.traces;
+        assert!(traces.span_derived_primary_tags.is_empty());
+        assert!(!traces.serverless_enabled);
+        assert!(traces.effective_span_derived_primary_tags(true).is_empty());
     }
 
     #[test]

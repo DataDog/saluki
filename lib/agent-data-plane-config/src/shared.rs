@@ -520,6 +520,21 @@ pub struct GlobalTags {
     pub expected_tags_duration: Duration,
 }
 
+impl GlobalTags {
+    /// Returns the tags of `_dd.tags.function`: `tags`, then `extra_tags`, joined by commas.
+    ///
+    /// Mirrors the Agent's `GetConfiguredTags` without the DogStatsD tags, and the `strings.Join` of the payload
+    /// modifier. The result is empty when no tag is configured.
+    pub fn function_tags(&self) -> String {
+        self.tags
+            .iter()
+            .chain(&self.extra_tags)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
 /// Tagging options for basic liveness telemetry.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct BasicTelemetry {
@@ -792,7 +807,9 @@ pub struct AutoscalingFailover {
 
 #[cfg(test)]
 mod tests {
-    use super::{AltTracesIntake, Compression, Endpoints, Forwarder, Secrets, TracesIntake, V3SeriesMode};
+    use super::{
+        AltTracesIntake, Compression, Endpoints, Forwarder, GlobalTags, Secrets, TracesIntake, V3SeriesMode,
+    };
     use crate::defaults::DEFAULT_ZSTD_COMPRESSOR_LEVEL;
     use crate::ConfigValue;
 
@@ -809,6 +826,28 @@ mod tests {
             traces,
             ..Endpoints::default()
         }
+    }
+
+    fn global_tags(tags: &[&str], extra_tags: &[&str]) -> GlobalTags {
+        GlobalTags {
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            extra_tags: extra_tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            ..GlobalTags::default()
+        }
+    }
+
+    #[test]
+    fn function_tags_join_tags_then_extra_tags_with_commas() {
+        let tags = global_tags(&["env:prod", "team:apm"], &["site:a", "owner:me"]);
+        assert_eq!(tags.function_tags(), "env:prod,team:apm,site:a,owner:me");
+
+        assert_eq!(global_tags(&["env:prod"], &[]).function_tags(), "env:prod");
+        assert_eq!(global_tags(&[], &["site:a"]).function_tags(), "site:a");
+    }
+
+    #[test]
+    fn function_tags_are_empty_without_configured_tags() {
+        assert_eq!(GlobalTags::default().function_tags(), "");
     }
 
     #[test]
