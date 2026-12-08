@@ -653,11 +653,20 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         .with_environment_provider(env_provider.clone())
         .await?;
     dd_traces_config.workload_provider = Some(workload_provider.clone());
-    let trace_sampler_config = trace_sampler_configuration(
+    let mut trace_sampler_config = trace_sampler_configuration(
         &config.domains.traces,
         agent_env.clone(),
         trace_sampling.unwrap_or_default(),
         service_rates,
+    );
+    // The sampler's telemetry carries the Agent's hostname, as the trace-agent's metrics do.
+    trace_sampler_config.default_hostname = Some(
+        env_provider
+            .host()
+            .get_hostname()
+            .await
+            .error_context("Failed to get default hostname for the trace sampler.")?
+            .into(),
     );
 
     let trace_obfuscation_config = TraceObfuscationConfiguration::new(
