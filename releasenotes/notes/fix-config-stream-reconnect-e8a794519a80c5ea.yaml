@@ -1,0 +1,5 @@
+fixes:
+  - |
+    After the Datadog Agent rejects an Agent Data Plane configuration stream's session ID,
+    wait for re-registration instead of reconnecting with the rejected ID. Log routine
+    HTTP/2 body-read resets at debug level instead of error level.
