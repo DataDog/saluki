@@ -12,7 +12,7 @@ use saluki_metric_plan::ir::{
 use saluki_transform_kernels::{
     filterlist::MetricNameFilter,
     histogram::HistogramConfiguration,
-    mapper::DogStatsDMapperProfile,
+    mapper::{DogStatsDMapperProfile, MapperKernel},
     routing_filter::MetricMirroring,
     tag_filter::{MetricTagFilterEntry, MetricTagValueAllowlistEntry},
 };
@@ -37,6 +37,9 @@ pub const STREAM_LIVENESS: &str = "liveness";
 
 /// Logical stream name for trace-sampler metrics.
 pub const STREAM_TRACE_SAMPLER: &str = "trace_sampler";
+
+/// Logical stream name for native trace-normalizer metrics.
+pub const STREAM_TRACE_NORMALIZER: &str = "trace_normalizer";
 
 /// Logical emit target name for the primary Datadog metrics encoder.
 pub const TARGET_PRIMARY: &str = "primary";
@@ -197,7 +200,11 @@ pub fn lower_native_pipeline(config: &NativePipelineConfig) -> MetricPlan {
         let mapper = b.add_node(
             "dsd_mapper",
             Op::Map {
-                profiles: config.mapper_profiles.clone(),
+                // Match the native DogStatsD mapper fallback: if any profile fails compilation, disable mapping and
+                // pass metrics through rather than rejecting the pipeline.
+                profiles: MapperKernel::compile(&config.mapper_profiles)
+                    .map(|_| config.mapper_profiles.clone())
+                    .unwrap_or_default(),
             },
         );
         b.add_edge(cursor, mapper.clone());

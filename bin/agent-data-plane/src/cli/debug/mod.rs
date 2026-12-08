@@ -23,6 +23,14 @@ pub struct DebugCommand {
     subcommand: DebugSubcommand,
 }
 
+impl DebugCommand {
+    /// Returns `true` when this debug subcommand writes structured output to stdout and must suppress bootstrap
+    /// console logs.
+    pub fn suppresses_console_logs(&self) -> bool {
+        matches!(&self.subcommand, DebugSubcommand::ExplainMetricPlan(cmd) if cmd.json)
+    }
+}
+
 #[derive(FromArgs, Debug)]
 #[argh(subcommand)]
 enum DebugSubcommand {

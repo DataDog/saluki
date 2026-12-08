@@ -12,7 +12,7 @@ use saluki_metric_plan::{explain_plan, MetricPlan, TelemetryContract};
 
 use self::lowering::{
     lower_native_pipeline, NativePipelineConfig, RoutingPolicySpec, STREAM_CHECKS, STREAM_LIVENESS, STREAM_OTLP,
-    STREAM_TRACE_SAMPLER,
+    STREAM_TRACE_NORMALIZER, STREAM_TRACE_SAMPLER,
 };
 use crate::{
     component_inputs::{
@@ -41,6 +41,9 @@ pub fn native_pipeline_config(config: &SalukiConfiguration) -> Result<NativePipe
     }
     if matches!(otlp.routes().metrics, OtlpRoute::Internal) {
         passthrough_streams.push(STREAM_OTLP.to_string());
+    }
+    if dp.native_trace_intake_enabled() {
+        passthrough_streams.push(STREAM_TRACE_NORMALIZER.to_string());
     }
     if dp.traces_pipeline_required(&otlp) {
         passthrough_streams.push(STREAM_TRACE_SAMPLER.to_string());
@@ -116,16 +119,14 @@ pub fn lower_from_saluki_config(config: &SalukiConfiguration) -> Result<MetricPl
     Ok(lower_native_pipeline(&native))
 }
 
-/// Representative Datadog Agent health and internal telemetry series checked by `explain-metric-plan` to warn when
-/// a namespace prefix or metric filterlist would accidentally drop or rename core Agent liveness/telemetry series.
+/// Liveness metrics emitted by ADP's liveness source into the metrics subtopology. Checked by `explain-metric-plan`
+/// to warn if a namespace prefix or filterlist would accidentally drop or rename them.
 fn default_internal_telemetry() -> TelemetryContract {
     TelemetryContract::new(
-        "internal_telemetry",
+        "liveness_telemetry",
         vec![
-            "datadog.agent.running".to_string(),
-            "datadog.dogstatsd.running".to_string(),
-            "aggregator.processed".to_string(),
-            "aggregator.flushed".to_string(),
+            "datadog.agent.data_plane.running".to_string(),
+            "datadog.agent.data_plane.up".to_string(),
         ],
     )
 }
