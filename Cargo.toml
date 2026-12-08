@@ -187,7 +187,10 @@ rustls = { version = "0.23", default-features = false, features = [
 rustls-cng-crypto = { version = "0.3.1", git = "https://github.com/DataDog/rustls-cng-crypto", rev = "5870f3c319130b681f45607eb280ee7f93c24eb6", default-features = false, features = [
   "tls12",
 ] }
-rustls-webpki = { version = "0.103", default-features = false }
+# `saluki-tls` relies on `rustls-webpki` to distrust the compromised eMudhra/emSign intermediate keys
+# (RUSTSEC-2026-0382), which 0.103.16 and later do. It has no local copy of the distrust list. The minimum is the version
+# that the distrust tests run against.
+rustls-webpki = { version = "0.103.17", default-features = false }
 schemars = { version = "0.8", default-features = false }
 similar-asserts = { version = "2.0", default-features = false }
 slab = { version = "0.4.12", default-features = false }
