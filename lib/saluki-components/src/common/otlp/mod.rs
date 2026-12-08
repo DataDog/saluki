@@ -81,11 +81,10 @@ pub struct Metrics {
     spans_received: ClientSpanCounters,
     traces_dropped_span_id_zero: Counter,
     spans_dropped_span_id_zero: Counter,
-    metrics_errors_decode: Counter,
     metrics_errors_channel: Counter,
     metrics_errors_dispatch: Counter,
     metrics_errors_flush: Counter,
-    traces_errors_bad_request: Counter,
+    errors_bad_request: Counter,
     spans_dropped_invalid_trace_id: Counter,
     spans_malformed_peer_service_truncate: Counter,
     spans_malformed_peer_service_invalid: Counter,
@@ -129,10 +128,6 @@ impl Metrics {
         &self.bytes_received
     }
 
-    pub fn metrics_errors_decode(&self) -> &Counter {
-        &self.metrics_errors_decode
-    }
-
     pub fn metrics_errors_channel(&self) -> &Counter {
         &self.metrics_errors_channel
     }
@@ -145,9 +140,9 @@ impl Metrics {
         &self.metrics_errors_flush
     }
 
-    /// Counter for traces requests rejected because the request itself is invalid.
-    pub fn traces_errors_bad_request(&self) -> &Counter {
-        &self.traces_errors_bad_request
+    /// Counter for requests of any signal rejected because the request itself is invalid.
+    pub fn errors_bad_request(&self) -> &Counter {
+        &self.errors_bad_request
     }
 
     /// Spans dropped because their trace has an invalid trace ID: a length other than 0 or 16 bytes, or a zero low half.
@@ -187,11 +182,10 @@ impl Metrics {
             spans_received: ClientSpanCounters::new(MetricsBuilder::default()),
             traces_dropped_span_id_zero: Counter::noop(),
             spans_dropped_span_id_zero: Counter::noop(),
-            metrics_errors_decode: Counter::noop(),
             metrics_errors_channel: Counter::noop(),
             metrics_errors_dispatch: Counter::noop(),
             metrics_errors_flush: Counter::noop(),
-            traces_errors_bad_request: Counter::noop(),
+            errors_bad_request: Counter::noop(),
             spans_dropped_invalid_trace_id: Counter::noop(),
             spans_malformed_peer_service_truncate: Counter::noop(),
             spans_malformed_peer_service_invalid: Counter::noop(),
@@ -233,12 +227,10 @@ pub fn build_metrics(component_context: &ComponentContext) -> Metrics {
                 "message_type:otlp_spans",
             ],
         ),
-        metrics_errors_decode: builder.register_counter_with_tags("component_errors_total", [("reason", "decode")]),
         metrics_errors_channel: builder.register_counter_with_tags("component_errors_total", [("reason", "channel")]),
         metrics_errors_dispatch: builder.register_counter_with_tags("component_errors_total", [("reason", "dispatch")]),
         metrics_errors_flush: builder.register_counter_with_tags("component_errors_total", [("reason", "flush")]),
-        traces_errors_bad_request: builder
-            .register_counter_with_tags("component_errors_total", [("reason", "bad_request")]),
+        errors_bad_request: builder.register_counter_with_tags("component_errors_total", [("reason", "bad_request")]),
         spans_dropped_invalid_trace_id: builder.register_counter_with_tags(
             "component_events_dropped_total",
             [("message_type", "otlp_spans"), ("reason", "invalid_trace_id")],
@@ -802,10 +794,7 @@ async fn http_metrics_handler<H: OtlpHandler>(
 
     match handler.handle_metrics(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => {
-            error!(error = %e, "Failed to handle OTLP metrics.");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
-        }
+        Err(e) => http_failure("metrics", &e),
     }
 }
 
@@ -819,10 +808,7 @@ async fn http_logs_handler<H: OtlpHandler>(
 
     match handler.handle_logs(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => {
-            error!(error = %e, "Failed to handle OTLP logs.");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
-        }
+        Err(e) => http_failure("logs", &e),
     }
 }
 
@@ -844,11 +830,19 @@ async fn http_traces_handler<H: OtlpHandler>(
 ///
 /// A request that is at fault gets `400`. Every other failure gets `500`.
 fn http_traces_failure(error: &GenericError) -> (StatusCode, &'static str) {
+    http_failure("traces", error)
+}
+
+/// Returns the HTTP answer for a request of the given signal that failed.
+///
+/// A request that is at fault gets `400`, as the OpenTelemetry Collector's OTLP receiver answers it. Every other
+/// failure gets `500`.
+fn http_failure(signal: &str, error: &GenericError) -> (StatusCode, &'static str) {
     if error.downcast_ref::<BadRequestError>().is_some() {
-        warn!(error = %error, "Rejected invalid OTLP traces request.");
+        warn!(error = %error, "Rejected invalid OTLP {signal} request.");
         (StatusCode::BAD_REQUEST, "Invalid request")
     } else {
-        error!(error = %error, "Failed to handle OTLP traces.");
+        error!(error = %error, "Failed to handle OTLP {signal}.");
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
     }
 }
@@ -1108,23 +1102,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_metrics_and_logs_requests_fail_a_bad_request_with_500() {
-        let servers = TestServers::start(
-            "metrics-logs-failure",
-            TestServers::configuration(),
-            FailingHandler { bad_request: true },
-        )
-        .await;
+    async fn http_metrics_and_logs_request_status_follows_the_error() {
+        for (bad_request, expected) in [
+            (true, StatusCode::BAD_REQUEST),
+            (false, StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            let servers = TestServers::start(
+                &format!("metrics-logs-failure-{bad_request}"),
+                TestServers::configuration(),
+                FailingHandler { bad_request },
+            )
+            .await;
 
-        for signal in [Signal::Metrics, Signal::Logs] {
-            assert_eq!(
-                http_export_status(servers.http_port, signal, Vec::new()).await,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "{signal:?}"
-            );
+            for signal in [Signal::Metrics, Signal::Logs] {
+                assert_eq!(
+                    http_export_status(servers.http_port, signal, Vec::new()).await,
+                    expected,
+                    "{signal:?}, bad request: {bad_request}"
+                );
+            }
+
+            servers.shutdown().await;
         }
-
-        servers.shutdown().await;
     }
 
     fn assert_bytes_received(recorder: &TestRecorder, expected_size: u64) {
