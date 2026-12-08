@@ -170,8 +170,10 @@ Regressions that only affect tail latency (p95, p99) also count. In production c
   which turns expiry off.
 - a per-connection or per-request value in a task name, metric tag, or component ID. Each value makes a new metric
   series.
-- cgroup memory reads that don't use the closest cgroup with both a limit and usage. Check the process's cgroup
-  first, then its parents in order. Never combine a limit from one cgroup with usage from another.
+
+When code reads cgroup memory limits and usage, flag a read that doesn't use the closest cgroup with both values.
+Check the process's cgroup first, then its parents in order. Combining a limit from one cgroup with usage from
+another produces a wrong ratio.
 
 ### Concurrency and lifecycle
 
