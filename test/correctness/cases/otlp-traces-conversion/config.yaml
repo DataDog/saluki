@@ -179,24 +179,6 @@ procedure:
             # The metadata of the payload.
             - gap: gap/otlp-payload-metadata
               issue: 3446
-              paths: [span.tracer_metadata.language_name, span.tracer_metadata.tracer_version]
-              kinds: [value]
-              when: {service: [probe-conv-meta, probe-conv-meta-span], resource: [otlpprobe.conv.resource.from_resource, otlpprobe.conv.resource.from_span]}
-              reason: The Agent normalizes the SDK language and version of the resource. ADP sends them as they are.
-            - gap: gap/otlp-payload-metadata
-              issue: 3446
-              paths: [span.tracer_metadata.app_version]
-              kinds: [value]
-              when: {service: [probe-conv-meta-span, probe-conv-span-env, probe-conv-dd-env], resource: [otlpprobe.conv.resource.from_span, otlpprobe.conv.resource.span_only, otlpprobe.conv.resource.datadog_env_version]}
-              reason: The Agent takes the version of the payload from its first span. ADP takes it from the resource, and leaves it empty when the resource has none.
-            - gap: gap/otlp-payload-metadata
-              issue: 3446
-              paths: [span.tracer_metadata.env]
-              kinds: [value]
-              when: {service: [probe-conv-span-env, probe-conv-dd-env], resource: [otlpprobe.conv.resource.span_only, otlpprobe.conv.resource.datadog_env_version]}
-              reason: The Agent takes the environment of the payload from its first span when the resource has none. ADP leaves it empty.
-            - gap: gap/otlp-payload-metadata
-              issue: 3446
               paths: [span.tracer_metadata.tags._dd.tags.container]
               kinds: [value]
               when: {service: [probe-conv-fargate], resource: [otlpprobe.conv.resource.fargate]}
