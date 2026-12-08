@@ -12,7 +12,7 @@ use otlp_protos::opentelemetry::proto::{
 };
 use prost::Message as _;
 
-use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string};
+use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string, LAMBDA_ARN};
 
 /// 2026-10-29T10:00:00Z, in nanoseconds.
 const BASE_TIME_NANOS: u64 = 1_793_268_000_000_000_000;
@@ -254,6 +254,25 @@ pub fn attributes_fixture() -> Vec<u8> {
         ),
     ]);
 
+    // Doubles in Go's layout, as `3` and `-0` for `3.0` and `-0.0`. The comparison parses the content, so it tells `3`
+    // from `3.0` in attributes, and a body becomes the message through `AsString`, which it compares as text.
+    let mut doubles = record(
+        36,
+        "go-doubles",
+        vec![
+            kv("attr_whole_double", double(3.0)),
+            kv("attr_negative_zero", double(-0.0)),
+            kv("attr_tiny_double", double(1e-7)),
+        ],
+    );
+    doubles.body = Some(map(vec![
+        kv("whole", double(1.0)),
+        kv("big", double(1e20)),
+        kv("tiny", double(1e-7)),
+        kv("doubles", array(vec![double(2.0), double(2.5), double(-0.0)])),
+    ]));
+    records.push(doubles);
+
     let resource_attributes = |extra: Vec<KeyValue>| {
         let mut attributes = vec![
             kv("service.name", string("fixture-attributes")),
@@ -360,7 +379,7 @@ pub fn attributes_fixture() -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Severity, timestamps, and bodies.
+/// Severity, timestamps, bodies, and processing rules.
 pub fn severity_body_fixture() -> Vec<u8> {
     let mut records = Vec::new();
     let mut index = 0;
@@ -434,6 +453,21 @@ pub fn severity_body_fixture() -> Vec<u8> {
             array(vec![int(1), string("two"), map(vec![kv("k", boolean(false))])]),
         ),
         ("body-empty", empty()),
+        // In `AsString`, absent values and empty bytes inside an array or map are `null`. A NaN makes the whole string
+        // empty, unless a later entry with the same map key replaces it.
+        (
+            "body-map-nulls",
+            map(vec![kv("absent", empty()), kv("eb", bytes(b"")), kv("s", string("x"))]),
+        ),
+        ("body-array-nulls", array(vec![int(1), empty(), bytes(b"")])),
+        (
+            "body-map-nan",
+            map(vec![kv("a", string("x")), kv("nan", double(f64::NAN))]),
+        ),
+        (
+            "body-map-nan-overwritten",
+            map(vec![kv("k", double(f64::NAN)), kv("k", string("last wins"))]),
+        ),
     ] {
         let mut with_body = next(id.to_string(), vec![]);
         with_body.body = Some(body);
@@ -442,6 +476,13 @@ pub fn severity_body_fixture() -> Vec<u8> {
     let mut no_body = next("body-missing".to_string(), vec![]);
     no_body.body = None;
     records.push(no_body);
+
+    // Keep all severity, timestamp, and body cases through the include rule. The additional records exercise both
+    // filtering and masking without adding another correctness case and its container startup cost.
+    for record in &mut records {
+        record.attributes.push(kv("marker", string("keep")));
+    }
+    records.extend(processing_rule_records(index));
 
     request(
         vec![
@@ -500,6 +541,20 @@ pub fn resource_host_fixture() -> Vec<u8> {
                 vec![record(0, "resource-types", vec![])],
             )],
         ),
+        // Resource maps with an absent value and empty bytes, which `AsString` writes as `null`, and with a whole double,
+        // which it writes as `1`.
+        resource_logs(
+            vec![
+                kv("service.name", string("fixture-resource")),
+                kv("host.name", string("resource-host")),
+                kv(
+                    "res_map_nulls",
+                    map(vec![kv("absent", empty()), kv("eb", bytes(b"")), kv("s", string("x"))]),
+                ),
+                kv("res_map_double", map(vec![kv("w", double(1.0))])),
+            ],
+            vec![scope_logs(no_scope(), vec![record(68, "resource-map-nulls", vec![])])],
+        ),
         // gap/as-string-coercion: a non-string `service.name` uses `AsString`.
         resource_logs(
             vec![kv("service.name", int(12)), kv("host.name", string("resource-host"))],
@@ -537,6 +592,80 @@ pub fn resource_host_fixture() -> Vec<u8> {
             ],
             vec![scope_logs(no_scope(), vec![record(9, "log-source-resource", vec![])])],
         ),
+        // gap/log-source-attribute: resource and scope attributes become strings, so any non-empty value sets the source.
+        resource_logs(
+            vec![
+                kv("service.name", string("fixture-log-source")),
+                kv("host.name", string("resource-host")),
+                kv("datadog.log.source", int(1)),
+            ],
+            vec![scope_logs(
+                no_scope(),
+                vec![record(65, "log-source-resource-int", vec![])],
+            )],
+        ),
+        resource_logs(
+            vec![
+                kv("service.name", string("fixture-log-source")),
+                kv("host.name", string("resource-host")),
+            ],
+            vec![
+                scope_logs(
+                    InstrumentationScope {
+                        attributes: vec![kv("datadog.log.source", string("scope-source"))],
+                        ..Default::default()
+                    },
+                    vec![record(66, "log-source-scope", vec![])],
+                ),
+                // Record bytes become base64, and a record map flattens into the `datadog.log.source` key.
+                scope_logs(
+                    no_scope(),
+                    vec![
+                        record(
+                            69,
+                            "log-source-record-bytes",
+                            vec![kv("datadog.log.source", bytes(&[0xff, 0x00, b'a']))],
+                        ),
+                        record(
+                            70,
+                            "log-source-record-nested",
+                            vec![kv("datadog.log", map(vec![kv("source", string("nested-source"))]))],
+                        ),
+                    ],
+                ),
+            ],
+        ),
+        // The scope attribute overwrites the resource attribute.
+        resource_logs(
+            vec![
+                kv("service.name", string("fixture-log-source")),
+                kv("host.name", string("resource-host")),
+                kv("datadog.log.source", string("resource-source")),
+            ],
+            vec![scope_logs(
+                InstrumentationScope {
+                    attributes: vec![kv("datadog.log.source", string("scope-source"))],
+                    ..Default::default()
+                },
+                vec![record(67, "log-source-scope-over-resource", vec![])],
+            )],
+        ),
+        // An empty resource attribute overwrites the record attribute, so the default source applies.
+        resource_logs(
+            vec![
+                kv("service.name", string("fixture-log-source")),
+                kv("host.name", string("resource-host")),
+                kv("datadog.log.source", string("")),
+            ],
+            vec![scope_logs(
+                no_scope(),
+                vec![record(
+                    68,
+                    "log-source-resource-empty-over-record",
+                    vec![kv("datadog.log.source", string("record-source"))],
+                )],
+            )],
+        ),
         // gap/host-resolution: the record-level host and service fallbacks carry over to later records of the same resource,
         // including records in a later `ScopeLogs`.
         resource_logs(
@@ -558,6 +687,51 @@ pub fn resource_host_fixture() -> Vec<u8> {
                 ),
                 scope_logs(no_scope(), vec![record(5, "carry-over-next-scope", vec![])]),
             ],
+        ),
+        // The record-level host fallback resolves the record's source like a resource's: `datadog.host.name` wins and
+        // sticks.
+        resource_logs(
+            vec![],
+            vec![scope_logs(
+                no_scope(),
+                vec![
+                    record(
+                        60,
+                        "carry-over-datadog-host",
+                        vec![
+                            kv("datadog.host.name", string("record-datadog-host")),
+                            kv("host.name", string("record-host")),
+                        ],
+                    ),
+                    record(61, "carry-over-datadog-host-second", vec![]),
+                ],
+            )],
+        ),
+        // A serverless record has no host, so the host of a later record sticks.
+        resource_logs(
+            vec![],
+            vec![scope_logs(
+                no_scope(),
+                vec![
+                    record(
+                        62,
+                        "carry-over-serverless",
+                        vec![
+                            kv("cloud.platform", string("azure.functions")),
+                            kv("service.name", string("record-function")),
+                            kv("cloud.account.id", string("sub-1")),
+                            kv("azure.resource_group.name", string("rg-1")),
+                            kv("host.name", string("serverless-host")),
+                        ],
+                    ),
+                    record(
+                        63,
+                        "carry-over-after-serverless",
+                        vec![kv("host.name", string("later-host"))],
+                    ),
+                    record(64, "carry-over-after-serverless-second", vec![]),
+                ],
+            )],
         ),
     ];
 
@@ -688,6 +862,218 @@ pub fn resource_host_fixture() -> Vec<u8> {
         resources.push(resource_logs(
             attributes,
             vec![scope_logs(no_scope(), vec![record(20 + index as u64, id, vec![])])],
+        ));
+    }
+
+    // Serverless sources take precedence over the resource's `host.name`, and non-string literal `host` values.
+    let azure = |platform: &str| {
+        vec![
+            kv("cloud.platform", string(platform)),
+            kv("cloud.account.id", string("sub-1")),
+            kv("azure.resource_group.name", string("rg-1")),
+        ]
+    };
+    let gcp = |platform: &str| {
+        vec![
+            kv("cloud.platform", string(platform)),
+            kv("cloud.account.id", string("project-1")),
+            kv("cloud.region", string("us-central1")),
+            kv("faas.name", string("svc-1")),
+            kv("faas.instance", string("instance-1")),
+            kv("faas.version", string("rev-1")),
+        ]
+    };
+    let without = |mut attributes: Vec<KeyValue>, key: &str| {
+        attributes.retain(|attribute| attribute.key != key);
+        attributes
+    };
+    let with = |mut attributes: Vec<KeyValue>, attribute: KeyValue| {
+        attributes.push(attribute);
+        attributes
+    };
+    let source_cases: Vec<(&str, Vec<KeyValue>)> = vec![
+        ("source-azure-functions", azure("azure.functions")),
+        (
+            "source-azure-functions-incomplete",
+            without(azure("azure.functions"), "azure.resource_group.name"),
+        ),
+        ("source-azure-app-service", azure("azure.app_service")),
+        (
+            "source-azure-app-service-incomplete",
+            without(azure("azure.app_service"), "cloud.account.id"),
+        ),
+        (
+            "source-azure-container-apps",
+            with(
+                azure("azure.container_apps"),
+                kv("azure.container_app.instance.id", string("replica-1")),
+            ),
+        ),
+        ("source-azure-container-apps-no-replica", azure("azure.container_apps")),
+        ("source-gcp-cloud-run", gcp("gcp_cloud_run")),
+        ("source-gcp-cloud-functions", gcp("gcp_cloud_functions")),
+        (
+            "source-gcp-cloud-run-incomplete",
+            without(gcp("gcp_cloud_run"), "faas.instance"),
+        ),
+        (
+            "source-gcp-cloud-run-job",
+            with(gcp("gcp_cloud_run"), kv("gcp.cloud_run.job.execution", string("job-1"))),
+        ),
+        (
+            "source-aws-lambda",
+            vec![
+                kv("cloud.provider", string("aws")),
+                kv("cloud.platform", string("aws_lambda")),
+                kv("faas.id", string(LAMBDA_ARN)),
+            ],
+        ),
+        ("source-literal-host-int", vec![kv("host", int(5))]),
+        ("source-literal-host-bool", vec![kv("host", boolean(true))]),
+        ("source-literal-host-double", vec![kv("host", double(1.5))]),
+    ];
+    for (index, (id, mut attributes)) in source_cases.into_iter().enumerate() {
+        attributes.push(kv("service.name", string("fixture-source")));
+        attributes.push(kv("host.name", string("source-host")));
+        resources.push(resource_logs(
+            attributes,
+            vec![scope_logs(no_scope(), vec![record(40 + index as u64, id, vec![])])],
+        ));
+    }
+
+    ExportLogsServiceRequest {
+        resource_logs: resources,
+    }
+    .encode_to_vec()
+}
+
+/// Logs for the processing rules in the case's `datadog.yaml`.
+///
+/// The rules match the rendered content of each log, so they see its properties as well as its message. Every log
+/// whose `fixture_id` starts with `keep` matches the include rule through that property, unless the exclude rule
+/// drops it first. The `attr-include` record matches through a separate property. Only string values are used, so
+/// that no other gap changes the content.
+///
+/// The last records are masked differently by the Agent and ADP, through gaps of the processing rules themselves.
+fn processing_rule_records(start_index: u64) -> Vec<LogRecord> {
+    let record = |index: u64, id: &str, attributes: Vec<KeyValue>| record(start_index + index, id, attributes);
+    let with_body = |index: u64, id: &str, body: &str, attributes: Vec<KeyValue>| LogRecord {
+        body: Some(string(body)),
+        ..record(index, id, attributes)
+    };
+    vec![
+        // Kept by every rule, and left as it is.
+        record(0, "keep-plain", vec![]),
+        // Masked in the message, with and without a capture group in the placeholder.
+        with_body(1, "keep-card", "paid with card=1234-5678 today", vec![]),
+        with_body(2, "keep-user", "login by user=alice from the web", vec![]),
+        // Masked in a property, across its key and value.
+        record(3, "keep-token", vec![kv("token", string("secret-abc123"))]),
+        // Matched by the include rule only through a property, so kept.
+        record(4, "attr-include", vec![kv("marker", string("keep"))]),
+        // Dropped by the exclude rule, through the message and through a property.
+        with_body(5, "keep-body-exclude", "healthcheck ok", vec![]),
+        record(6, "keep-attr-exclude", vec![kv("probe", string("healthcheck"))]),
+        // Dropped by the include rule.
+        record(7, "drop-no-marker", vec![]),
+        // gap/regex-dialect: `\w` matches only ASCII letters in Go, so the Agent leaves the `é` unmasked.
+        with_body(8, "keep-regex-dialect", "ordered word=café today", vec![]),
+        // gap/placeholder-expansion: Go expands `$01` to nothing, where ADP expands it to the first group.
+        with_body(9, "keep-placeholder-expansion", "linked ref=abc today", vec![]),
+        // gap/json-encoding: the Agent's content escapes `<` and `>` as `\u003c` and `\u003e`, which the pattern
+        // matches, while ADP's content holds them as they are.
+        with_body(10, "keep-json-encoding", "rendered <b> today", vec![]),
+    ]
+}
+
+/// Builds the fixture of the `otlp-logs-enrichment` and `otlp-logs-enrichment-ddtags` cases.
+///
+/// Both sides set `DD_PROVIDER_KIND`, so the tagger's global entity carries `provider_kind`. Each resource exercises
+/// how the infra attributes processor places that global tag, and which unified service tag attributes it has.
+pub fn enrichment_fixture() -> Vec<u8> {
+    let no_scope = InstrumentationScope::default;
+    let cases: Vec<(&str, Vec<KeyValue>)> = vec![
+        // gap/infra-attributes: the global tag becomes a resource attribute, and so a content property.
+        (
+            "enrich-all-service-tags",
+            vec![
+                kv("service.name", string("enrich-service")),
+                kv("deployment.environment", string("enrich-env")),
+                kv("service.version", string("1.2.3")),
+            ],
+        ),
+        ("enrich-no-service-tags", vec![]),
+        (
+            "enrich-env-name",
+            vec![
+                kv("service.name", string("enrich-service")),
+                kv("deployment.environment.name", string("enrich-env-name")),
+            ],
+        ),
+        (
+            "enrich-both-env-spellings",
+            vec![
+                kv("deployment.environment", string("enrich-env")),
+                kv("deployment.environment.name", string("enrich-env-name")),
+            ],
+        ),
+        // gap/infra-attributes: a global tag overwrites a resource attribute with the same key.
+        (
+            "enrich-provider-kind-collision",
+            vec![kv("provider_kind", string("resource-value"))],
+        ),
+        // gap/infra-attributes: a container ID that the tagger doesn't know adds no tags, and stays as it is.
+        (
+            "enrich-unknown-container-id",
+            vec![kv(
+                "container.id",
+                string("0000000000000000000000000000000000000000000000000000000000000000"),
+            )],
+        ),
+        // gap/origin-detection: a process ID that doesn't exist adds no `container.id`.
+        ("enrich-unknown-process-id", vec![kv("process.pid", int(2_147_483_647))]),
+        // gap/tags-as-ddtags: an existing resource attribute with a known key survives enrichment, whether or not custom
+        // tags become `ddtags`. Unit tests cover known keys that come from the tagger.
+        (
+            "enrich-known-key",
+            vec![kv("kube_namespace", string("enrich-namespace"))],
+        ),
+    ];
+
+    let mut resources = Vec::new();
+    for (index, (id, mut attributes)) in cases.into_iter().enumerate() {
+        attributes.push(kv("host.name", string("enrich-host")));
+        resources.push(resource_logs(
+            attributes,
+            vec![scope_logs(no_scope(), vec![record(index as u64, id, vec![])])],
+        ));
+    }
+
+    // gap/tags-as-ddtags: custom tags merge into the `ddtags` that a record already has. The Agent merges them into the
+    // first attribute named exactly `ddtags`, or adds one at the end, and its translator reads the last `ddtags`
+    // attribute in any case. So with a later `ddtags` attribute, the custom tags are lost.
+    let record_cases: Vec<(&str, Vec<KeyValue>)> = vec![
+        ("enrich-record-ddtags", vec![kv("ddtags", string("record:tag"))]),
+        (
+            "enrich-record-ddtags-twice",
+            vec![kv("ddtags", string("first:tag")), kv("ddtags", string("second:tag"))],
+        ),
+        (
+            "enrich-record-ddtags-other-case",
+            vec![kv("DDTAGS", string("upper:tag"))],
+        ),
+        (
+            "enrich-record-ddtags-then-other-case",
+            vec![kv("ddtags", string("exact:tag")), kv("DDTags", string("later:tag"))],
+        ),
+    ];
+    for (id, attributes) in record_cases {
+        resources.push(resource_logs(
+            vec![kv("host.name", string("enrich-host"))],
+            vec![scope_logs(
+                no_scope(),
+                vec![record(resources.len() as u64, id, attributes)],
+            )],
         ));
     }
 

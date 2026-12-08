@@ -180,12 +180,12 @@ mod tests {
 
     use super::*;
 
-    const HEADER: &str = r#"{"agent_commit":"281d921619d52ce7b99aef40607285992c9c2e89","container_image":"i","containerized":false,"features":[],"format":1,"go_version":"go1.26.7","goarch":"arm64","goos":"linux","inputs_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","type":"header"}"#;
+    const HEADER: &str = r#"{"agent_commit":"281d921619d52ce7b99aef40607285992c9c2e89","container_image":"i","containerized":false,"features":[],"format":2,"go_version":"go1.26.7","goarch":"arm64","goos":"linux","inputs_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","type":"header"}"#;
 
     const BASELINE: &str = r#"{"case":"baseline-default","group":"baseline","inputs":{},"origin":"datadog.yaml","type":"case","why":[]}
-{"case":"baseline-default","key":"a","reads":{"snapshot":{"getters":[{"getter":"GetInt","result":1}],"go_type":"int"}},"snapshot":{"source":"default","value":1},"type":"key"}
-{"case":"baseline-default","key":"b","reads":{"snapshot":{"getters":[{"getter":"GetString","result":"x"}],"go_type":"string"}},"snapshot":{"source":"default","value":"x"},"type":"key"}
-{"case":"baseline-default","key":"c","reads":{"snapshot":{"getters":[{"getter":"GetBool","result":true}],"go_type":"bool"}},"snapshot":{"source":"default","value":true},"type":"key"}"#;
+{"key":"a","reads":{"snapshot":{"getters":["GetInt"],"go_type":"int"}},"snapshot":{"source":"default","value":1},"type":"key"}
+{"key":"b","reads":{"snapshot":{"getters":["GetString"],"go_type":"string"}},"snapshot":{"source":"default","value":"x"},"type":"key"}
+{"key":"c","reads":{"snapshot":{"getters":["GetBool"],"go_type":"bool"}},"snapshot":{"source":"default","value":true},"type":"key"}"#;
 
     /// Builds a tiny in-memory corpus from `HEADER` and `BASELINE` plus the caller's own lines,
     /// through the strict reader (never by hand-building `#[non_exhaustive]` model structs).
@@ -545,7 +545,7 @@ mod tests {
     #[test]
     fn absent_side_effects_and_null_snapshots_both_remove_baseline_keys() {
         let lines = r#"{"case":"z-removed-keys","group":"behavior","inputs":{},"origin":"datadog.yaml","side_effects":[{"absent":true,"key":"a"}],"type":"case","why":["w"]}
-{"case":"z-removed-keys","key":"b","reads":{"snapshot":{"getters":[{"getter":"GetString","result":"x"}],"go_type":"string","source":"unknown"}},"snapshot":null,"type":"key"}"#;
+{"key":"b","reads":{"snapshot":{"getters":[{"getter":"GetString","result":"x"}],"go_type":"string","source":"unknown"}},"snapshot":null,"type":"key"}"#;
         let corpus = corpus_with(lines);
 
         let CaseEvents::Started(events) = build_events(&corpus, "z-removed-keys", 1).expect("case started") else {
@@ -562,7 +562,7 @@ mod tests {
     fn a_non_representable_number_is_an_error_not_a_rounding() {
         // 2^53 + 1: the smallest positive integer with no exact f64 representation.
         let lines = r#"{"case":"z-huge-number","group":"behavior","inputs":{"yaml":"f: 9007199254740993\n"},"origin":"datadog.yaml","type":"case","why":["w"]}
-{"case":"z-huge-number","key":"f","reads":{"snapshot":{"getters":[{"getter":"GetInt64","result":9007199254740993}],"go_type":"int64"}},"snapshot":{"source":"file","value":9007199254740993},"type":"key"}"#;
+{"key":"f","reads":{"snapshot":{"getters":["GetInt64"],"go_type":"int64"}},"snapshot":{"source":"file","value":9007199254740993},"type":"key"}"#;
         let corpus = corpus_with(lines);
 
         let err = build_events(&corpus, "z-huge-number", 1).expect_err("non-representable number must error");
@@ -600,8 +600,8 @@ mod tests {
         // candidate) and key "e"'s event (which no update names) must give `update` explicitly.
         // Both land on the same update, same seq: the same absolute sequence_id from two keys.
         let lines = r#"{"case":"z-duplicate-seq","group":"behavior","inputs":{"updates":[{"key":"d","source":"remote-config","value":2}]},"origin":"datadog.yaml","type":"case","updates":[{"seq_delta":1}],"why":["w"]}
-{"case":"z-duplicate-seq","events":[{"seq":1,"source":"remote-config","value":2}],"key":"d","reads":{"final":{"getters":[{"getter":"GetInt","result":2}],"go_type":"int"},"snapshot":{"getters":[{"getter":"GetInt","result":1}],"go_type":"int"}},"snapshot":{"source":"default","value":1},"type":"key"}
-{"case":"z-duplicate-seq","events":[{"seq":1,"source":"remote-config","update":0,"value":3}],"key":"e","reads":{"final":{"getters":[{"getter":"GetInt","result":3}],"go_type":"int"},"snapshot":{"getters":[{"getter":"GetInt","result":1}],"go_type":"int"}},"snapshot":{"source":"default","value":1},"type":"key"}"#;
+{"events":[{"seq":1,"source":"remote-config","value":2}],"key":"d","reads":{"final":{"getters":["GetInt"],"go_type":"int"},"snapshot":{"getters":["GetInt"],"go_type":"int"}},"snapshot":{"source":"default","value":1},"type":"key"}
+{"events":[{"seq":1,"source":"remote-config","update":0,"value":3}],"key":"e","reads":{"final":{"getters":["GetInt"],"go_type":"int"},"snapshot":{"getters":["GetInt"],"go_type":"int"}},"snapshot":{"source":"default","value":1},"type":"key"}"#;
         let corpus = corpus_with(lines);
 
         let err = build_events(&corpus, "z-duplicate-seq", 1).expect_err("duplicate sequence_id must error");
@@ -611,7 +611,7 @@ mod tests {
     #[test]
     fn an_events_sequence_id_offsets_by_every_earlier_updates_seq_delta() {
         let lines = r#"{"case":"z-offset","group":"behavior","inputs":{"updates":[{"key":"a","source":"remote-config","value":9},{"key":"g","source":"remote-config","value":5}]},"origin":"datadog.yaml","type":"case","updates":[{"seq_delta":3},{"seq_delta":2}],"why":["w"]}
-{"case":"z-offset","events":[{"seq":2,"source":"remote-config","value":5}],"key":"g","reads":{"final":{"getters":[{"getter":"GetInt","result":5}],"go_type":"int"},"snapshot":{"getters":[{"getter":"GetInt","result":0}],"go_type":"int","source":"unknown"}},"snapshot":null,"type":"key"}"#;
+{"events":[{"seq":2,"source":"remote-config","value":5}],"key":"g","reads":{"final":{"getters":["GetInt"],"go_type":"int"},"snapshot":{"getters":[{"getter":"GetInt","result":0}],"go_type":"int","source":"unknown"}},"snapshot":null,"type":"key"}"#;
         let corpus = corpus_with(lines);
 
         let CaseEvents::Started(events) = build_events(&corpus, "z-offset", 100).expect("case started") else {
@@ -628,7 +628,7 @@ mod tests {
     #[test]
     fn moved_conversions_turn_loader_events_into_the_expected_config_update_shapes() {
         let lines = r#"{"case":"z-shapes","group":"behavior","inputs":{"updates":[{"key":"a","source":"remote-config","value":9}]},"origin":"datadog.yaml","type":"case","updates":[{"seq_delta":1}],"why":["w"]}
-{"case":"z-shapes","events":[{"seq":1,"source":"remote-config","value":9}],"key":"a","reads":{"final":{"getters":[{"getter":"GetInt","result":9}],"go_type":"int"},"snapshot":{"getters":[{"getter":"GetInt","result":1}],"go_type":"int"}},"snapshot":{"source":"default","value":1},"type":"key"}"#;
+{"events":[{"seq":1,"source":"remote-config","value":9}],"key":"a","reads":{"final":{"getters":["GetInt"],"go_type":"int"},"snapshot":{"getters":["GetInt"],"go_type":"int"}},"snapshot":{"source":"default","value":1},"type":"key"}"#;
         let corpus = corpus_with(lines);
 
         let CaseEvents::Started(events) = build_events(&corpus, "z-shapes", 1).expect("case started") else {

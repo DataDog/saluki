@@ -49,9 +49,8 @@ export GO_APP_IMAGE ?= ubuntu:24.04
 SALUKI_TEST_OUTPUT_DIR ?= $(CURDIR)/target/test-output
 export PANORAMIC_LOG_DIR ?= $(SALUKI_TEST_OUTPUT_DIR)/panoramic
 
-# Pinned nightly toolchain shared by the Miri tests and API-doc generation, both of which rely on
-# nightly-only features. Keeping it in one variable ensures the two stay in lockstep; bump here to
-# move both at once.
+# Pinned nightly toolchain for the targets that need nightly-only features: fmt, check-fmt, generate-api-docs, the
+# Miri targets, and fuzz-infra. A bump here moves all of them.
 export RUST_NIGHTLY_VERSION ?= nightly-2026-04-11
 
 # Pinned nightly toolchain for the AIX cross-check. AIX has no prebuilt standard library, so the check builds it from
@@ -66,22 +65,23 @@ export CARGO_BINSTALL_STRATEGIES ?= crate-meta-data,compile
 ifeq ($(CI),true)
 	override CARGO_BINSTALL_STRATEGIES = compile
 endif
-export CARGO_TOOL_VERSION_cargo-binstall ?= 1.18.1
-export CARGO_TOOL_VERSION_dd-rust-license-tool ?= 1.0.6
-export CARGO_TOOL_VERSION_cargo-deny ?= 0.18.9
-export CARGO_TOOL_VERSION_cargo-hack ?= 0.6.30
+export CARGO_TOOL_VERSION_cargo-binstall ?= 1.28.0
+export CARGO_TOOL_VERSION_dd-rust-license-tool ?= 1.0.7
+export CARGO_TOOL_VERSION_cargo-deny ?= 0.22.0
+export CARGO_TOOL_VERSION_cargo-hack ?= 0.6.46
 export CARGO_TOOL_VERSION_cargo-nextest ?= 0.9.152
-export CARGO_TOOL_VERSION_cargo-xwin ?= 0.22.0
-export CARGO_TOOL_VERSION_cargo-autoinherit ?= 0.1.5
+export CARGO_TOOL_VERSION_cargo-xwin ?= 0.24.1
+export CARGO_TOOL_VERSION_cargo-autoinherit ?= 0.1.6
 export CARGO_TOOL_VERSION_cargo-sort ?= 1.0.9
-export CARGO_TOOL_VERSION_dummyhttp ?= 1.1.0
-export CARGO_TOOL_VERSION_cargo-machete ?= 0.9.1
-export CARGO_TOOL_VERSION_rustfilt ?= 0.2.1
-export CARGO_TOOL_VERSION_cargo-auditable ?= 0.7.4
+export CARGO_TOOL_VERSION_dummyhttp ?= 1.1.3
+export CARGO_TOOL_VERSION_cargo-machete ?= 0.9.2
+export CARGO_TOOL_VERSION_rustfilt ?= 0.2.2
+export CARGO_TOOL_VERSION_cargo-auditable ?= 0.7.7
+export CARGO_TOOL_VERSION_cargo-fuzz ?= 0.13.2
 # renovate: datasource=github-releases depName=DataDog/ddprof
-export DDPROF_VERSION ?= 0.20.0
+export DDPROF_VERSION ?= 0.27.1
 # renovate: datasource=github-releases depName=DataDog/lading
-export LADING_VERSION ?= 0.33.0
+export LADING_VERSION ?= 0.34.0
 
 # Windows cross-compilation settings. These targets currently assume a local macOS host.
 export WINDOWS_CROSS_TARGET ?= x86_64-pc-windows-msvc
@@ -592,7 +592,7 @@ sync-docs-config: ## Synchronizes the Vale configuration, updating configured st
 test: check-rust-build-tools cargo-install-cargo-nextest
 test: ## Runs all unit tests
 	@echo "[*] Running unit tests..."
-	cargo nextest run --lib --bins --no-fail-fast -E 'not test(/property_test_*/)'
+	cargo nextest run --lib --bins --tests --no-fail-fast -E 'not test(/property_test_*/)'
 
 .PHONY: test-container-daemon
 test-container-daemon: check-rust-build-tools cargo-install-cargo-nextest build-courier
@@ -610,7 +610,20 @@ test-kind: ## Runs the unit tests that need a kind cluster
 test-property: check-rust-build-tools cargo-install-cargo-nextest
 test-property: ## Runs all property tests
 	@echo "[*] Running property tests..."
-	cargo nextest run --lib --bins --no-fail-fast --release -E 'test(/property_test_*/)'
+	@set -eu; \
+		targets=$$(./ci/tooling/property-test-targets.sh); \
+		set -x; \
+		cargo nextest run --no-fail-fast --release $$targets -E 'test(/property_test_*/)'
+
+# The crates that have FIPS-specific code, or that build TLS configurations and check them for FIPS compliance.
+FIPS_TEST_PACKAGES := saluki-tls saluki-io saluki-app saluki-components datadog-agent-commons
+
+.PHONY: test-fips
+test-fips: check-rust-build-tools cargo-install-cargo-nextest
+test-fips: ## Runs the unit tests of crates with FIPS-specific behavior in a FIPS build (needs Go and CMake)
+	@echo "[*] Running unit tests of FIPS-specific crates in a FIPS build..."
+	cargo nextest run --lib --tests --no-fail-fast $(addprefix -p ,$(FIPS_TEST_PACKAGES)) \
+		--features saluki-tls/fips,saluki-components/fips -E 'not test(/property_test_*/)'
 
 .PHONY: test-docs
 test-docs: check-rust-build-tools
@@ -693,6 +706,12 @@ build-adp-host: ## Builds the agent-data-plane binary for the current host (Carg
 		APP_BUILD_TIME="$(APP_BUILD_TIME)" \
 		cargo $(ADP_CARGO_BUILD_SUBCMD) --profile $(BUILD_PROFILE) --bin agent-data-plane
 
+.PHONY: build-correctness-tools-host
+build-correctness-tools-host: check-rust-build-tools
+build-correctness-tools-host: ## Builds datadog-intake and millstone for the current host, where the macOS integration cases run them
+	@echo "[*] Building datadog-intake and millstone (release, host target)..."
+	@cargo build --profile release --bin datadog-intake --bin millstone
+
 .PHONY: build-adp-aix
 build-adp-aix: BUILD_PROFILE ?= aix-optimized-release
 build-adp-aix: ## Builds a release agent-data-plane binary natively on AIX (optimized settings without LTO)
@@ -720,12 +739,12 @@ package-adp-host: ## Packages agent-data-plane into a release tarball under targ
 # build-panoramic always builds with --profile release, same as linux's build-panoramic-binary.
 # Cases take the two binaries with --set.
 test-integration-macos-run: BUILD_PROFILE ?= release
-test-integration-macos-run: ## Runs the macOS host-process integration tests using already-built binaries (assumes target/$$BUILD_PROFILE/agent-data-plane and target/release/panoramic exist). Defaults to all `mac`-runtime-eligible tests; narrow with CASE=<name>.
+test-integration-macos-run: ## Runs the macOS host-process integration tests using already-built binaries (assumes target/$$BUILD_PROFILE/agent-data-plane, target/release/datadog-intake, target/release/millstone and target/release/panoramic exist). Defaults to all macOS integration cases (host processes); narrow with CASE=<name>.
 	@echo "[*] Running macOS host-process integration tests..."
 	@target/release/panoramic run -d "$(CURDIR)/test/integration/cases" \
 		--set "target/release/agent-data-plane=$(CURDIR)/target/$(BUILD_PROFILE)/agent-data-plane" \
 		--set "/tmp/saluki-dda/datadog-agent/bin/agent/agent=$(MACOS_TEST_AGENT_INSTALL_DIR)/bin/agent/agent" \
-		$(if $(CASE),-t $(CASE)) --no-tui -p 1 \
+		$(if $(CASE),-t $(CASE)) --no-tui \
 		$(if $(PANORAMIC_LOG_DIR),-l $(PANORAMIC_LOG_DIR))
 
 .PHONY: provision-macos-test-env
@@ -768,31 +787,44 @@ provision-macos-test-env: ## Installs the macOS Datadog Agent named in .datadog-
 	@echo "[*] Agent binary: $(MACOS_TEST_AGENT_INSTALL_DIR)/bin/agent/agent"
 
 .PHONY: test-integration-macos-ci
-test-integration-macos-ci: build-panoramic build-adp-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the `mac`-runtime integration tests
+test-integration-macos-ci: build-panoramic build-adp-host build-correctness-tools-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
+
+# Installs the Rust toolchain $(1) with the components $(2), unless rustup already has all of them. `rustup toolchain
+# install` downloads the channel manifest even when nothing is missing, so this check lets a machine or an image that
+# has the toolchain work offline. `rustup component list` adds the target to most names, as in `rustfmt-<triple>`.
+ensure_rust_toolchain = \
+	if rustup toolchain list | grep -Eq '^$(1)(-| |$$)' && \
+		installed="$$(rustup component list --toolchain $(1) --installed 2>/dev/null)" && \
+		$(foreach component,$(2),printf '%s\n' "$$installed" | grep -Eq '^$(component)(-|$$)' &&) true; then \
+		echo "[*] Rust $(1) is already installed, with $(2)."; \
+	else \
+		echo "[*] Installing Rust $(1), with $(2)..."; \
+		rustup toolchain install $(1) --profile minimal $(addprefix --component ,$(2)); \
+	fi
 
 .PHONY: ensure-rust-nightly
 ensure-rust-nightly:
 ifeq ($(shell command -v rustup >/dev/null || echo not-found), not-found)
 	$(error "Rustup must be present to install the nightly toolchain: https://www.rust-lang.org/tools/install")
 endif
-	@echo "[*] Installing/updating nightly Rust ($(RUST_NIGHTLY_VERSION))..."
-	@rustup toolchain install $(RUST_NIGHTLY_VERSION) --profile minimal --component rustfmt
+	@$(call ensure_rust_toolchain,$(RUST_NIGHTLY_VERSION),rustfmt)
 
 .PHONY: ensure-rust-aix-nightly
 ensure-rust-aix-nightly:
 ifeq ($(shell command -v rustup >/dev/null || echo not-found), not-found)
 	$(error "Rustup must be present to install the nightly toolchain: https://www.rust-lang.org/tools/install")
 endif
-	@echo "[*] Installing/updating nightly Rust for AIX cross-checks ($(RUST_AIX_NIGHTLY_VERSION))..."
 # Build scripts run under this toolchain too, and some format the code they generate with `rustfmt`. Without it,
 # they'd fall back to writing unformatted code over checked-in files.
-	@rustup toolchain install $(RUST_AIX_NIGHTLY_VERSION) --profile minimal --component rust-src --component rustfmt
+	@$(call ensure_rust_toolchain,$(RUST_AIX_NIGHTLY_VERSION),rust-src rustfmt)
+
+.PHONY: ensure-rust-miri-toolchain
+ensure-rust-miri-toolchain: ensure-rust-nightly
+	@$(call ensure_rust_toolchain,$(RUST_NIGHTLY_VERSION),miri rust-src)
 
 .PHONY: ensure-rust-miri
-ensure-rust-miri: ensure-rust-nightly
-	@echo "[*] Installing/updating Miri component..."
-	@rustup component add miri --toolchain $(RUST_NIGHTLY_VERSION)
-	@echo "[*] Ensuring Miri is setup..."
+ensure-rust-miri: ensure-rust-miri-toolchain
+	@echo "[*] Ensuring Miri is set up..."
 	@cargo +$(RUST_NIGHTLY_VERSION) miri setup
 
 ##@ Antithesis
@@ -859,7 +891,7 @@ endif
 	@DD_API_KEY=api-key-adp-profiling DD_HOSTNAME=adp-profiling DD_DD_URL=http://127.0.0.1:9095 \
 	DD_DATA_PLANE_STANDALONE_MODE=true \
 	DD_DOGSTATSD_PORT=9191 DD_DOGSTATSD_SOCKET=/tmp/adp-dogstatsd-dgram.sock DD_DOGSTATSD_STREAM_SOCKET=/tmp/adp-dogstatsd-stream.sock \
-	DD_ADP_OTLP_ENABLED=true DD_OTLP_CONFIG="{}" \
+	DD_DATA_PLANE_OTLP_ENABLED=true DD_OTLP_CONFIG="{}" \
 	./test/ddprof/bin/ddprof --service adp --environment local --service-version $(GIT_COMMIT) \
 	--url unix:///var/run/datadog/apm.socket \
 	--inlined-functions true --timeline --upload-period 10 --preset cpu_live_heap \
@@ -935,6 +967,16 @@ bump-adp-version: ## Creates a PR branch that bumps the ADP patch version
 	@git commit -m "chore(agent-data-plane): bump version to $(NEW_VERSION)"
 	@echo "[*] Created branch 'bump-adp-version-$(NEW_VERSION)' with version bump commit."
 
+.PHONY: fuzz-infra
+fuzz-infra: check-rust-build-tools ensure-rust-nightly cargo-install-cargo-fuzz
+fuzz-infra: ## Builds the fuzz targets and starts them in the internal fuzzing platform (used for CI)
+	@echo "[*] Building fuzz targets and starting them in the fuzzing platform..."
+# There's a bug with `cargo-fuzz` not actually respecting .cargo/config.toml where we normally define the unstable
+# config flag for `tokio`, which we need to properly compile things.
+#
+# https://github.com/rust-fuzz/cargo-fuzz/issues/429
+	@RUSTFLAGS="$${RUSTFLAGS:-} --cfg tokio_unstable" $(PYTHON) ci/tooling/fuzz_infra.py
+
 ##@ Docs
 
 .PHONY: check-js-build-tools
@@ -997,6 +1039,10 @@ render-release-notes: ## Renders VERSION=X.Y.Z Reno notes as GitHub-flavored Mar
 test-agent-version: ## Runs unit tests for the Agent version tooling
 	@$(PYTHON) -m unittest ci/tooling/test_agent_version.py ci/tooling/update-agent-version/test_discover_agent_version.py \
 		ci/tooling/update-agent-version/test_propose_agent_version.py ci/tooling/test_install_macos_agent.py
+
+.PHONY: test-devcontainer-updates
+test-devcontainer-updates: ## Runs unit tests for the devcontainer update pull request tooling
+	@$(PYTHON) -m unittest ci/tooling/devcontainer-updates/test_devcontainer_updates.py -v
 
 .PHONY: check-agent-version
 check-agent-version: ## Validates .datadog-agent-version.json and .datadog-agent-release-lines.jsonl
@@ -1077,9 +1123,14 @@ setup-hooks: ## Configure Git to use the committed hooks in .githooks/
 cargo-preinstall: cargo-install-dd-rust-license-tool cargo-install-cargo-deny cargo-install-cargo-hack
 cargo-preinstall: cargo-install-cargo-nextest cargo-install-cargo-autoinherit cargo-install-cargo-sort
 cargo-preinstall: cargo-install-dummyhttp cargo-install-cargo-machete cargo-install-rustfilt
-cargo-preinstall: cargo-install-cargo-auditable
+cargo-preinstall: cargo-install-cargo-auditable cargo-install-cargo-fuzz
 cargo-preinstall: ## Pre-installs all necessary Cargo tools (used for CI)
 	@echo "[*] Pre-installed all necessary Cargo tools!"
+
+.PHONY: toolchain-preinstall
+toolchain-preinstall: ensure-rust-nightly ensure-rust-aix-nightly ensure-rust-miri
+toolchain-preinstall: ## Pre-installs the pinned nightly toolchains and the Miri sysroot (used for CI)
+	@echo "[*] Pre-installed the pinned nightly toolchains!"
 
 # Outside CI, a tool that is already installed is kept, whatever its version. In CI, a tool that cargo doesn't list at
 # its pinned version is installed again. This lets a version bump reach runners and images that keep their tools between

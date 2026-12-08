@@ -3,6 +3,11 @@ version = 2
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
+# Report unsound and unmaintained advisories for every crate in the graph, not only for direct dependencies. Since
+# cargo-deny 0.19 (`unsound`) and 0.22 (`unmaintained`), the default scope is `workspace`. We review these advisories
+# for transitive crates too, so a new one fails the check until we fix it or add an ignore with a reason.
+unsound = "all"
+unmaintained = "all"
 ignore = [
   # RUSTSEC-2024-0449: unsafe-libyaml (via the deprecated serde_yaml, and lading-payload) is unmaintained. No known
   # vulnerability. Migrating to serde-saphyr needs reworking our serde_yaml::Value usage and coordinating with lading.
@@ -35,11 +40,13 @@ features = ["fips"]
 [bans]
 multiple-versions = "allow"
 deny = [
-  # `aws-lc-fips-sys` bundles the AWS-LC FIPS module. 0.14.x bundles AWS-LC-FIPS 4.x, which is FIPS 140-3 certified.
-  # A later version can move to AWS-LC-FIPS 5.x, which is not certified. This ban and `ci/tooling/check-fips-module.sh`
-  # keep FIPS builds on a certified module. Lift the ban only after NIST certifies the module that the new version
-  # bundles. See the comment next to the `aws-lc-rs` workspace dependency in Cargo.toml.
-  { crate = "aws-lc-fips-sys@>=0.15", reason = "may bundle AWS-LC-FIPS 5.x, which is not certified; see aws-lc-rs in Cargo.toml" },
+  # `aws-lc-fips-sys` bundles the AWS-LC FIPS module. 0.14.x bundles a release from the AWS-LC FIPS 4 branch. NIST
+  # certifies the 4.0.0 release of that branch for FIPS 140-3.
+  # No 0.15 release exists yet. aws-lc-rs plans to move to the AWS-LC FIPS 5 branch, which has no certified release, and
+  # that move needs a semver-incompatible `aws-lc-fips-sys` release. This ban and `ci/tooling/check-fips-module.sh` keep
+  # FIPS builds on a branch with a certified release. Before you lift the ban, check which branch the new version
+  # bundles and confirm that NIST certifies a release of it. See the comment next to `aws-lc-rs` in Cargo.toml.
+  { crate = "aws-lc-fips-sys@>=0.15", reason = "expected to bundle the AWS-LC FIPS 5 branch, which has no certified release; see aws-lc-rs in Cargo.toml" },
   { crate = "chrono-tz", reason = "unmaintained (RUSTSEC-2026-0555); use saluki_common::time for time zones" },
   { crate = "chrono", wrappers = ["lading-payload"], reason = "unmaintained (RUSTSEC-2026-0543); use saluki_common::time" },
   # Older jiff versions come in through third-party crates, so the ban only covers 1.x.
@@ -81,14 +88,8 @@ allow-git = [
   # while the crate is consumed from GitHub directly.
   "https://github.com/DataDog/rustls-cng-crypto",
 
-  # Yet-to-be-published version of incremental Protocol Buffers encoding library.
-  "https://github.com/tobz/piecemeal.git",
-
-  # Datadog-maintained trace obfuscation crate (`libdd-trace-obfuscation`), shared with Datadog's other trace
-  # obfuscation implementations. The version we need is not on crates.io yet, so it is consumed from GitHub and pinned
-  # to a specific revision in Cargo.toml.
+  # Datadog-maintained trace crates (`libdd-trace-model`, `libdd-trace-normalization`, and `libdd-trace-obfuscation`),
+  # shared with Datadog's other trace implementations. The versions we need are not on crates.io yet, so we consume
+  # them from GitHub and pin them to a specific revision in Cargo.toml.
   "https://github.com/DataDog/libdatadog.git",
-
-  # Unmerged fix for byteorder's AIX alignment assertion; see the `[patch.crates-io]` entry in Cargo.toml for details.
-  "https://github.com/amy-kwan/byteorder",
 ]

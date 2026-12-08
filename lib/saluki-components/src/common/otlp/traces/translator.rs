@@ -1,4 +1,3 @@
-use std::collections::hash_map::IntoIter;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -9,18 +8,19 @@ use otlp_protos::opentelemetry::proto::resource::v1::Resource as OtlpResource;
 use otlp_protos::opentelemetry::proto::trace::v1::ResourceSpans;
 use saluki_common::collections::FastHashMap;
 use saluki_common::strings::StringBuilder;
-use saluki_core::data_model::event::trace::{AttributeValue, Span as DdSpan, Trace, TraceIngestInfo};
+use saluki_core::data_model::event::trace::{AttributeValue, ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo};
 use saluki_core::data_model::event::Event;
 use saluki_core::data_model::origin::OriginTagCardinality;
 use stringtheory::interning::GenericMapInterner;
 use stringtheory::MetaString;
 
 use crate::common::datadog::SAMPLING_PRIORITY_METRIC_KEY;
+use crate::common::otlp::infra_attributes::ContainerTagPromotion;
 use crate::common::otlp::origin::OtlpOriginTagResolver;
 use crate::common::otlp::source::resolve_source_from_attributes;
 use crate::common::otlp::traces::transform::{
-    bytes_to_hex_lowercase, get_otel_container_id, get_otel_env, get_otel_version, normalize_peer_service_tags,
-    otel_span_to_dd_span, otel_span_to_dd_span_v1, SpanConversion, SpanNaming,
+    bytes_to_hex_lowercase, get_otel_container_id, get_otel_env, get_otel_version, normalize_http_status_code_tag,
+    normalize_peer_service_tags, otel_span_to_dd_span, otel_span_to_dd_span_v1, SpanConversion, SpanNaming,
 };
 use crate::common::otlp::util::{
     get_string_attribute, is_datadog_container_tag_attribute, resolve_otlp_trace_container_tags,
@@ -29,7 +29,6 @@ use crate::common::otlp::util::{
 use crate::common::otlp::value::otlp_value_to_string;
 use crate::common::otlp::Metrics;
 
-const DATADOG_HOSTNAME_ATTR: &str = "datadog.host.name";
 const TELEMETRY_SDK_LANGUAGE: &str = "telemetry.sdk.language";
 const TELEMETRY_SDK_VERSION: &str = "telemetry.sdk.version";
 
@@ -90,18 +89,18 @@ struct OtlpResourceMeta {
 /// All known fields are also inserted into the returned `attributes` map so that downstream code
 /// can use a single map lookup regardless of whether a field is explicitly modelled on `Trace`.
 fn extract_resource_meta(
-    attributes: &[otlp_common::KeyValue], ignore_missing_fields: bool, default_hostname: &MetaString,
+    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString,
     infra_attributes: Option<(&OtlpOriginTagResolver, ContainerTagPromotion)>, interner: &GenericMapInterner,
     string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> OtlpResourceMeta {
     // Reuse the existing normalizing helpers (span_attrs = empty, resource_attrs = full).
     let empty: &[otlp_common::KeyValue] = &[];
 
-    let env = get_otel_env(attributes, empty, ignore_missing_fields, interner, string_builder);
-    let app_version = get_otel_version(attributes, empty, ignore_missing_fields, interner, string_builder);
-    let container_id = get_otel_container_id(attributes, empty, ignore_missing_fields, interner, string_builder);
+    let env = get_otel_env(attributes, empty, interner, string_builder);
+    let app_version = get_otel_version(attributes, empty, interner, string_builder);
+    let container_id = get_otel_container_id(attributes, empty, interner, string_builder);
 
-    let hostname = resolve_hostname(attributes, ignore_missing_fields, default_hostname, interner);
+    let hostname = resolve_hostname(attributes, default_hostname, interner);
 
     let language_name = get_string_attribute(attributes, TELEMETRY_SDK_LANGUAGE)
         .filter(|s| !s.is_empty())
@@ -153,7 +152,7 @@ fn extract_resource_meta(
     // span's stats buckets, and no setting raises the tier yet.
     let mut span_attributes = Vec::new();
     if let Some((resolver, promotion)) = infra_attributes {
-        let infra_tags = resolver.resolve_resource_tags(attributes, OriginTagCardinality::Low);
+        let infra_tags = resolver.resolve_trace_resource_tags(attributes, OriginTagCardinality::Low);
         span_attributes = write_infra_tag_attributes(infra_tags, promotion, interner, &mut attr_map);
     }
 
@@ -178,18 +177,10 @@ fn extract_resource_meta(
 /// Resolves the payload hostname from the resource's source.
 ///
 /// A hostname source gives its identifier, a serverless source gives no hostname, and a resource with no source gets
-/// `default_hostname`. When missing Datadog fields are ignored, only an explicit `datadog.host.name` counts.
+/// `default_hostname`.
 fn resolve_hostname(
-    attributes: &[otlp_common::KeyValue], ignore_missing_fields: bool, default_hostname: &MetaString,
-    interner: &GenericMapInterner,
+    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, interner: &GenericMapInterner,
 ) -> MetaString {
-    if ignore_missing_fields {
-        return get_string_attribute(attributes, DATADOG_HOSTNAME_ATTR)
-            .filter(|s| !s.is_empty())
-            .map(|s| MetaString::from_interner(s, interner))
-            .unwrap_or_default();
-    }
-
     match resolve_source_from_attributes(attributes) {
         Some(source) if source.kind == SourceKind::Hostname => MetaString::from_interner(&source.identifier, interner),
         Some(_) => MetaString::default(),
@@ -197,17 +188,148 @@ fn resolve_hostname(
     }
 }
 
+/// Resource attribute reporting that APM stats were already computed for the resource's spans.
+const KEY_STATS_COMPUTED: &str = "_dd.stats_computed";
+
+/// Returns whether APM stats were already computed for a resource, as the trace-agent's OTLP receiver decides it.
+///
+/// Any non-empty value other than `false`, in any case, means computed. The trace-agent falls back to the
+/// `Datadog-Client-Computed-Stats` header when the attribute is absent; the OTLP source doesn't read that header, so
+/// absence means not computed.
+fn resolve_client_computed_stats(attributes: &[otlp_common::KeyValue]) -> bool {
+    let Some(kv) = attributes.iter().find(|kv| kv.key == KEY_STATS_COMPUTED) else {
+        return false;
+    };
+    match kv.value.as_ref().and_then(|v| v.value.as_ref()) {
+        None => false,
+        Some(OtlpValue::StringValue(s)) => !s.is_empty() && !s.eq_ignore_ascii_case("false"),
+        Some(OtlpValue::BoolValue(b)) => *b,
+        Some(OtlpValue::BytesValue(b)) => !b.is_empty(),
+        // Numbers, arrays, and maps always render as a non-empty string.
+        Some(_) => true,
+    }
+}
+
 struct TraceEntry {
+    /// Low 8 bytes of the trace ID. It identifies the trace.
+    trace_id_low: u64,
+    /// High 8 bytes of the trace ID: the first non-zero high half of the trace's spans, or zero if none has one.
+    trace_id_high: u64,
     spans: Vec<DdSpan>,
     priority: Option<i32>,
-    trace_id_hex: Option<MetaString>,
-    /// High 8 bytes of the 128-bit trace ID (captured from the first span).
-    trace_id_high: u64,
+    /// The hex form of the trace ID, for the spans with a zero high half (first) and for the spans with a non-zero one
+    /// (second). A trace has at most one non-zero high half, so these two cover all of its spans.
+    trace_id_hex: [Option<MetaString>; 2],
     /// Set when any span in the trace has a span ID of zero. Mirrors `normalizeV1`
     /// (`pkg/trace/agent/normalizer.go`), which drops such a span along with the chunk containing it.
     dropped: bool,
-    /// Whether the group failed the full trace ID consistency check and must be dropped whole.
+    /// Whether the group has an invalid trace ID and must be dropped whole.
     rejected: bool,
+}
+
+impl TraceEntry {
+    /// Returns the hex form of the trace ID of a span of this trace, given as the span's raw trace ID bytes.
+    ///
+    /// Spans of the same ID share one string. A span of the trace with another high half gets the hex form of its own
+    /// ID, so that each span names its own trace ID.
+    fn trace_id_hex(&mut self, trace_id: &[u8]) -> Option<MetaString> {
+        let cached = &mut self.trace_id_hex[usize::from(convert_trace_id_high(trace_id) != 0)];
+        if let Some(hex) = cached {
+            return Some(hex.clone());
+        }
+
+        let hex = trace_id_hex_meta(trace_id)?;
+        *cached = Some(hex.clone());
+        Some(hex)
+    }
+
+    fn new(trace_id_high: u64, trace_id_low: u64) -> Self {
+        Self {
+            trace_id_low,
+            trace_id_high,
+            spans: Vec::new(),
+            priority: None,
+            trace_id_hex: [None, None],
+            dropped: false,
+            rejected: false,
+        }
+    }
+}
+
+/// The traces of one `ResourceSpans`, in order of first appearance.
+///
+/// The low 64 bits of a trace ID identify a trace. The high 64 bits are an optional extension: a hop that only
+/// understands 64-bit IDs drops them, so spans of one trace can arrive with a high half and others without one (zero).
+/// A zero high half therefore means "absent" and is compatible with any high half. Spans that share a low half are only
+/// split into separate traces when they carry two different non-zero high halves, which is positive evidence of two
+/// traces. A span with a zero high half joins the first such trace by order of first appearance, so the result does not
+/// depend on hashing.
+#[derive(Default)]
+struct TraceGroups {
+    traces: Vec<TraceEntry>,
+    /// The first trace of each low half, by order of first appearance. A span with a zero high half joins it. Its high
+    /// half is zero until a span that carries one joins it.
+    first_trace_by_low_half: FastHashMap<u64, usize>,
+    /// The traces that have a non-zero high half, by their full trace ID. A span with a non-zero high half finds its
+    /// trace here, so many traces that share a low half cost no more than one trace does.
+    traces_by_full_id: FastHashMap<(u64, u64), usize>,
+}
+
+impl TraceGroups {
+    fn with_capacity(capacity: usize) -> Self {
+        let mut first_trace_by_low_half = FastHashMap::default();
+        first_trace_by_low_half.reserve(capacity);
+        Self {
+            traces: Vec::with_capacity(capacity),
+            first_trace_by_low_half,
+            traces_by_full_id: FastHashMap::default(),
+        }
+    }
+
+    /// Returns the trace that a span with the given raw trace ID bytes belongs to, creating it if needed.
+    ///
+    /// This is the only place that looks at the halves of a span's trace ID. It also validates the ID: a trace ID is
+    /// either empty or exactly 16 bytes, and its low half must be non-zero. A span with an invalid ID marks its whole
+    /// trace as rejected.
+    fn trace_for(&mut self, trace_id: &[u8]) -> &mut TraceEntry {
+        let trace_id_low = convert_trace_id(trace_id);
+        let trace_id_high = convert_trace_id_high(trace_id);
+        let is_valid = (trace_id.is_empty() || trace_id.len() == 16) && trace_id_low != 0;
+
+        let index = if trace_id_high == 0 {
+            // A zero high half is absent, so the span joins the first trace of its low half.
+            match self.first_trace_by_low_half.get(&trace_id_low) {
+                Some(&index) => index,
+                None => self.push_trace(0, trace_id_low),
+            }
+        } else if let Some(&index) = self.traces_by_full_id.get(&(trace_id_high, trace_id_low)) {
+            index
+        } else {
+            let index = match self.first_trace_by_low_half.get(&trace_id_low) {
+                // The first trace of this low half has no high half yet, so this span gives it one.
+                Some(&index) if self.traces[index].trace_id_high == 0 => {
+                    self.traces[index].trace_id_high = trace_id_high;
+                    index
+                }
+                // Any other trace of this low half has a different non-zero high half, so this span starts a new one.
+                _ => self.push_trace(trace_id_high, trace_id_low),
+            };
+            self.traces_by_full_id.insert((trace_id_high, trace_id_low), index);
+            index
+        };
+
+        let entry = &mut self.traces[index];
+        entry.rejected |= !is_valid;
+        entry
+    }
+
+    /// Adds a trace and returns its index.
+    fn push_trace(&mut self, trace_id_high: u64, trace_id_low: u64) -> usize {
+        let index = self.traces.len();
+        self.traces.push(TraceEntry::new(trace_id_high, trace_id_low));
+        self.first_trace_by_low_half.entry(trace_id_low).or_insert(index);
+        index
+    }
 }
 
 /// Settings of OTLP trace translation.
@@ -222,9 +344,6 @@ pub struct OtlpTracesSettings {
 
     /// Whether spans are marked top-level by their span kind.
     pub enable_compute_top_level_by_span_kind: bool,
-
-    /// Whether spans missing intake-required fields are translated rather than rejected.
-    pub ignore_missing_datadog_fields: bool,
 
     /// Whether entity and global tags from the workload metadata store are enriched onto traces.
     pub infra_attributes_enabled: bool,
@@ -252,20 +371,6 @@ pub struct OtlpTracesSettings {
     pub disable_otel_scope_convention: bool,
 }
 
-/// How custom infrastructure tags are promoted into container tags on OTLP traces.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ContainerTagPromotion {
-    /// Writes tags as-is. Only convention keys reach container tags; custom keys remain plain resource attributes.
-    #[default]
-    Off,
-
-    /// Writes both the original key and a `datadog.container.tag.` prefixed copy.
-    Duplicate,
-
-    /// Writes only the `datadog.container.tag.` form.
-    Rename,
-}
-
 /// Returns trace translation settings carrying the configuration defaults.
 #[cfg(test)]
 pub(crate) fn traces_settings() -> OtlpTracesSettings {
@@ -273,7 +378,6 @@ pub(crate) fn traces_settings() -> OtlpTracesSettings {
         string_interner_size: NonZeroUsize::new(512 * 1024).unwrap(),
         probabilistic_sampler_sampling_percentage: 0.0,
         enable_compute_top_level_by_span_kind: true,
-        ignore_missing_datadog_fields: false,
         infra_attributes_enabled: true,
         container_tag_promotion: ContainerTagPromotion::Off,
         span_name_as_resource_name: false,
@@ -317,7 +421,6 @@ impl OtlpTracesTranslator {
         let rate = config.probabilistic_sampler_sampling_percentage / 100.0;
         let receiver_sampling_rate = if rate > 0.0 && rate < 1.0 { rate } else { 1.0 };
         let conversion = SpanConversion {
-            ignore_missing_fields: config.ignore_missing_datadog_fields,
             compute_top_level_by_span_kind: config.enable_compute_top_level_by_span_kind,
             max_resource_len,
             naming: SpanNaming::select(
@@ -349,7 +452,6 @@ impl OtlpTracesTranslator {
 
     pub fn translate_spans(&mut self, resource_spans: ResourceSpans, metrics: &Metrics) -> impl Iterator<Item = Event> {
         let mut resource: OtlpResource = resource_spans.resource.unwrap_or_default();
-        let ignore_missing_fields = self.config.ignore_missing_datadog_fields;
         let receive_v1 = self.config.disable_receive_resource_spans_v2;
         let conversion = &self.conversion;
         let interner = &self.interner;
@@ -364,7 +466,6 @@ impl OtlpTracesTranslator {
             .then_some((&self.origin_tag_resolver, self.config.container_tag_promotion));
         let mut resource_meta = extract_resource_meta(
             &resource.attributes,
-            ignore_missing_fields,
             &self.default_hostname,
             infra_attributes,
             interner,
@@ -386,9 +487,8 @@ impl OtlpTracesTranslator {
             std::mem::take(&mut resource_meta.span_attributes),
         );
 
-        let mut traces_by_id: FastHashMap<u64, TraceEntry> = FastHashMap::default();
         let trace_count_hint = resource_spans.scope_spans.len();
-        traces_by_id.reserve(trace_count_hint);
+        let mut trace_groups = TraceGroups::with_capacity(trace_count_hint);
 
         // The sender's SDK identity, from before enrichment could replace those attributes with its own tags.
         let spans_received = metrics
@@ -400,16 +500,7 @@ impl OtlpTracesTranslator {
             let scope_ref = scope.as_ref();
             spans_received.increment(scope_spans.spans.len() as u64);
             for span in scope_spans.spans {
-                let trace_id = convert_trace_id(&span.trace_id);
-                let trace_id_high = convert_trace_id_high(&span.trace_id);
-                let entry = traces_by_id.entry(trace_id).or_insert_with(|| TraceEntry {
-                    spans: Vec::new(),
-                    priority: None,
-                    trace_id_hex: None,
-                    trace_id_high,
-                    dropped: false,
-                    rejected: false,
-                });
+                let entry = trace_groups.trace_for(&span.trace_id);
 
                 // Once a trace is headed for the drop bin, skip the remaining spans entirely rather
                 // than paying for their conversion only to discard the results at emit time.
@@ -418,21 +509,7 @@ impl OtlpTracesTranslator {
                     continue;
                 }
 
-                // Trace ID validity: a trace ID is either empty or exactly 16 bytes, and its
-                // low half must be nonzero. An invalid ID rejects the whole group.
-                if (!span.trace_id.is_empty() && span.trace_id.len() != 16) || trace_id == 0 {
-                    entry.rejected = true;
-                }
-
-                // Full trace ID consistency: spans in a group must carry the same full trace ID
-                // as the group's first span.
-                if entry.trace_id_high != trace_id_high {
-                    entry.rejected = true;
-                }
-
-                if entry.trace_id_hex.is_none() {
-                    entry.trace_id_hex = trace_id_hex_meta(&span.trace_id);
-                }
+                let trace_id_hex = entry.trace_id_hex(&span.trace_id);
 
                 let dd_span = if receive_v1 {
                     otel_span_to_dd_span_v1(
@@ -442,7 +519,7 @@ impl OtlpTracesTranslator {
                         conversion,
                         interner,
                         string_builder,
-                        entry.trace_id_hex.as_ref(),
+                        trace_id_hex.as_ref(),
                     )
                 } else {
                     otel_span_to_dd_span(
@@ -453,17 +530,18 @@ impl OtlpTracesTranslator {
                         registry,
                         interner,
                         string_builder,
-                        entry.trace_id_hex.as_ref(),
+                        trace_id_hex.as_ref(),
                     )
                 };
 
                 // Malformed self-parented spans (parent == span == trace ID) get their parent
                 // cleared so root selection treats them as roots.
-                let mut dd_span = if dd_span.parent_id() == trace_id && dd_span.parent_id() == dd_span.span_id() {
-                    dd_span.with_parent_id(0)
-                } else {
-                    dd_span
-                };
+                let mut dd_span =
+                    if dd_span.parent_id() == entry.trace_id_low && dd_span.parent_id() == dd_span.span_id() {
+                        dd_span.with_parent_id(0)
+                    } else {
+                        dd_span
+                    };
 
                 // A zero span ID rejects the whole group; a wrong-length OTLP span ID also
                 // decodes to zero.
@@ -475,7 +553,7 @@ impl OtlpTracesTranslator {
                 if let Some(priority) = dd_span
                     .attributes
                     .get(SAMPLING_PRIORITY_METRIC_KEY)
-                    .and_then(AttributeValue::as_num)
+                    .and_then(AttributeValue::as_f64)
                 {
                     entry.priority = Some(priority as i32);
                 }
@@ -497,6 +575,7 @@ impl OtlpTracesTranslator {
                 }
 
                 normalize_peer_service_tags(&mut dd_span, registry, interner, string_builder, metrics);
+                normalize_http_status_code_tag(&mut dd_span, metrics);
                 entry.spans.push(dd_span);
             }
         }
@@ -505,8 +584,15 @@ impl OtlpTracesTranslator {
             ingest_info: TraceIngestInfo::Otlp {
                 receiver_sampling_rate: self.receiver_sampling_rate,
             },
+            // The trace-agent's OTLP receiver reports top-level spans as client-computed exactly when it marks them by
+            // span kind.
+            receiver: Arc::new(ReceiverMetadata {
+                client_computed_stats: resolve_client_computed_stats(&resource.attributes),
+                client_computed_top_level: conversion.compute_top_level_by_span_kind,
+                ..ReceiverMetadata::new()
+            }),
             resource_meta,
-            entries: traces_by_id.into_iter(),
+            entries: trace_groups.traces.into_iter(),
             metrics: metrics.clone(),
         }
     }
@@ -514,8 +600,9 @@ impl OtlpTracesTranslator {
 
 struct OtlpTraceEventsIter {
     ingest_info: TraceIngestInfo,
+    receiver: Arc<ReceiverMetadata>,
     resource_meta: OtlpResourceMeta,
-    entries: IntoIter<u64, TraceEntry>,
+    entries: std::vec::IntoIter<TraceEntry>,
     metrics: Metrics,
 }
 
@@ -523,15 +610,15 @@ impl Iterator for OtlpTraceEventsIter {
     type Item = Event;
 
     fn next(&mut self) -> Option<Self::Item> {
-        for (trace_id_low, entry) in self.entries.by_ref() {
+        for entry in self.entries.by_ref() {
             if entry.dropped {
                 continue;
             }
 
             if entry.rejected {
-                // Two different traces glued together by a shared low half: drop the group whole.
+                // An invalid trace ID: drop the group whole.
                 self.metrics
-                    .spans_dropped_foreign_trace()
+                    .spans_dropped_invalid_trace_id()
                     .increment(entry.spans.len() as u64);
                 continue;
             }
@@ -546,7 +633,7 @@ impl Iterator for OtlpTraceEventsIter {
             // this is the first point where a complete (spans + resource metadata + priority)
             // picture is available for a single trace. Resource metadata is shared across all
             // traces in a ResourceSpans batch, so it lives on the iterator rather than per-entry.
-            trace.trace_id_low = trace_id_low;
+            trace.trace_id_low = entry.trace_id_low;
             trace.trace_id_high = entry.trace_id_high;
             trace.priority = entry.priority;
             trace.payload.env = self.resource_meta.env.clone();
@@ -555,6 +642,7 @@ impl Iterator for OtlpTraceEventsIter {
             trace.payload.app_version = self.resource_meta.app_version.clone();
             trace.payload.language_name = self.resource_meta.language_name.clone();
             trace.payload.tracer_version = self.resource_meta.tracer_version.clone();
+            trace.payload.receiver = Some(Arc::clone(&self.receiver));
             trace.payload.container_tags = self.resource_meta.container_tags.clone();
             trace.attributes = Arc::clone(&self.resource_meta.attributes);
 
@@ -612,7 +700,7 @@ pub(crate) fn translate_custom_status_code(translator: &mut OtlpTracesTranslator
     traces[0].spans()[0]
         .attributes
         .get("http.status_code")
-        .and_then(AttributeValue::as_num)
+        .and_then(AttributeValue::as_f64)
 }
 
 /// Returns a registry document that maps `http.status_code` from `custom.status_code`.
@@ -633,6 +721,7 @@ mod tests {
     use otlp_protos::opentelemetry::proto::resource::v1::Resource;
     use otlp_protos::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span as OtlpSpan};
     use saluki_core::components::ComponentContext;
+    use saluki_core::data_model::event::trace::AttributeValueExt;
     use saluki_core::data_model::tags::TagSet;
     use saluki_env::workload::{providers::TestWorkloadProvider, EntityId};
     use saluki_metrics::test::TestRecorder;
@@ -838,6 +927,37 @@ mod tests {
     }
 
     #[test]
+    fn translate_spans_deletes_an_invalid_http_status_code_tag_on_both_receive_paths() {
+        for disable_receive_resource_spans_v2 in [false, true] {
+            let mut translator = OtlpTracesTranslator::new(
+                OtlpTracesSettings {
+                    disable_receive_resource_spans_v2,
+                    ..translator_config()
+                },
+                MAX_RESOURCE_LEN,
+                SemanticRegistryProvider::default(),
+                OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
+            );
+            let spans = vec![
+                span([1; 16], [1; 8], vec![string_kv("http.status_code", "abc")]),
+                span([2; 16], [2; 8], vec![string_kv("http.status_code", "99x")]),
+            ];
+            let traces: Vec<Trace> = translator
+                .translate_spans(build_resource_spans(vec![], spans), &Metrics::for_tests())
+                .filter_map(Event::try_into_trace)
+                .collect();
+
+            assert_eq!(traces.len(), 2);
+            for trace in &traces {
+                assert!(
+                    !trace.spans()[0].attributes.contains_key("http.status_code"),
+                    "receive v2 disabled: {disable_receive_resource_spans_v2}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn translate_spans_uses_registry_published_after_construction() {
         let (publisher, provider) = TestRegistryPublisher::new();
         let mut translator = OtlpTracesTranslator::new(
@@ -862,7 +982,7 @@ mod tests {
             traces[0].spans()[0]
                 .attributes
                 .get("http.status_code")
-                .and_then(AttributeValue::as_num)
+                .and_then(AttributeValue::as_f64)
         };
 
         assert_eq!(
@@ -1070,23 +1190,6 @@ mod tests {
             string_kv("host.name", "ignored"),
         ];
         assert_eq!(translate_hostname(traces_settings(), fargate), "");
-    }
-
-    #[test]
-    fn translate_spans_honors_only_datadog_host_name_when_ignoring_missing_fields() {
-        let settings = OtlpTracesSettings {
-            ignore_missing_datadog_fields: true,
-            ..traces_settings()
-        };
-        assert_eq!(
-            translate_hostname(settings.clone(), vec![string_kv("host.name", "ignored")]),
-            ""
-        );
-        assert_eq!(translate_hostname(settings.clone(), vec![]), "");
-        assert_eq!(
-            translate_hostname(settings, vec![string_kv("datadog.host.name", "my-host")]),
-            "my-host"
-        );
     }
 
     #[test]
@@ -1350,6 +1453,40 @@ mod tests {
     }
 
     #[test]
+    fn translate_spans_enriches_from_the_container_id_and_ignores_the_datadog_alias() {
+        let provider = || {
+            let mut provider = TestWorkloadProvider::new();
+            provider
+                .add_entity(EntityId::Container("container-a".into()), &["cloud.region:region-a"])
+                .add_entity(EntityId::Container("container-b".into()), &["cloud.region:region-b"]);
+            provider
+        };
+
+        // The payload and the enrichment both identify `container-a`.
+        let rs = build_resource_spans(
+            vec![
+                string_kv("container.id", "container-a"),
+                string_kv("datadog.container_id", "container-b"),
+            ],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate_with_enrichment(provider(), ContainerTagPromotion::Off, true, rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].payload.container_id.as_ref(), "container-a");
+        assert_eq!(attr(&traces[0], "cloud.region").as_deref(), Some("region-a"));
+
+        // The alias alone identifies no container.
+        let rs = build_resource_spans(
+            vec![string_kv("datadog.container_id", "container-b")],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate_with_enrichment(provider(), ContainerTagPromotion::Off, true, rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].payload.container_id.as_ref(), "");
+        assert_eq!(attr(&traces[0], "cloud.region"), None);
+    }
+
+    #[test]
     fn translate_spans_keeps_an_enriched_image_tag_at_its_attribute_position() {
         // Enrichment replaces the value of `container.image.tag`, not its place among the sender's attributes, so
         // the first valid image tag still wins in attribute order.
@@ -1425,6 +1562,28 @@ mod tests {
             !tags.iter().any(|tag| tag.starts_with("image_tag:sender")),
             "got {tags:?}"
         );
+    }
+
+    #[test]
+    fn translate_spans_sets_client_computed_flags() {
+        let translate_stats_computed = |attrs: Vec<KeyValue>| {
+            let traces = translate(build_resource_spans(attrs, vec![span([1u8; 16], [1u8; 8], vec![])]));
+            let receiver = traces[0].payload.receiver();
+            assert!(
+                receiver.client_computed_top_level,
+                "top-level follows the span-kind setting"
+            );
+            receiver.client_computed_stats
+        };
+
+        assert!(!translate_stats_computed(vec![]));
+        assert!(translate_stats_computed(vec![string_kv("_dd.stats_computed", "true")]));
+        assert!(translate_stats_computed(vec![int_kv("_dd.stats_computed", 1)]));
+        assert!(!translate_stats_computed(vec![string_kv(
+            "_dd.stats_computed",
+            "False"
+        )]));
+        assert!(!translate_stats_computed(vec![string_kv("_dd.stats_computed", "")]));
     }
 
     /// Returns a provider holding one convention tag and one custom tag for the given container.
@@ -1854,8 +2013,8 @@ mod tests {
     }
 
     #[test]
-    fn convert_trace_id_uses_agent_grouping_key() {
-        // Pins the grouping key we derive from the upstream OTLP ingest: the low 8 bytes of the
+    fn convert_trace_id_splits_the_grouping_key_into_halves() {
+        // Pins the two halves of the grouping key: the low 8 bytes and the high 8 bytes of the
         // 16-byte big-endian trace ID.
         let id: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
         assert_eq!(
@@ -1873,52 +2032,264 @@ mod tests {
         assert_eq!(convert_trace_id_high(&[0xAA; 8]), 0);
     }
 
+    const LOW_HALF: u64 = 0xAAAA_AAAA_AAAA_AAAA;
+
+    /// Returns the span IDs of a trace, as the first byte of each, in span order.
+    fn span_id_bytes(trace: &Trace) -> Vec<u8> {
+        trace
+            .spans()
+            .iter()
+            .map(|span| span.span_id().to_be_bytes()[0])
+            .collect()
+    }
+
     #[test]
-    fn translate_spans_rejects_groups_with_mixed_full_trace_ids() {
-        let low = u64::from_be_bytes([0xAA; 8]);
+    fn translate_spans_keeps_a_zero_and_a_nonzero_high_half_of_one_low_half_in_one_trace() {
+        // A zero high half is absent, so it is compatible with a non-zero one in either span order. The trace carries
+        // the non-zero high half.
+        for (first, second) in [(0, 5), (5, 0)] {
+            let rs = build_resource_spans(
+                vec![],
+                vec![
+                    span(trace_id16(first, LOW_HALF), [1u8; 8], vec![]),
+                    span(trace_id16(second, LOW_HALF), [2u8; 8], vec![]),
+                ],
+            );
+
+            let traces = translate(rs);
+            assert_eq!(traces.len(), 1, "high halves {first} and {second} are one trace");
+            assert_eq!(span_id_bytes(&traces[0]), vec![1, 2]);
+            assert_eq!(traces[0].trace_id_low, LOW_HALF);
+            assert_eq!(traces[0].trace_id_high, 5);
+        }
+    }
+
+    #[test]
+    fn translate_spans_splits_two_different_nonzero_high_halves_of_one_low_half() {
         let rs = build_resource_spans(
             vec![],
             vec![
-                span(trace_id16(0x0101_0101_0101_0101, low), [1u8; 8], vec![]),
-                span(trace_id16(0x0202_0202_0202_0202, low), [2u8; 8], vec![]),
+                span(trace_id16(1, LOW_HALF), [1u8; 8], vec![]),
+                span(trace_id16(2, LOW_HALF), [2u8; 8], vec![]),
                 span(trace_id16(0, 0x0BBB_BBBB_BBBB_BBBB), [3u8; 8], vec![]),
             ],
         );
 
         let traces = translate(rs);
+        assert_eq!(traces.len(), 3, "each trace is kept, in order of first appearance");
+
+        assert_eq!((traces[0].trace_id_high, traces[0].trace_id_low), (1, LOW_HALF));
+        assert_eq!(span_id_bytes(&traces[0]), vec![1]);
+        assert_eq!((traces[1].trace_id_high, traces[1].trace_id_low), (2, LOW_HALF));
+        assert_eq!(span_id_bytes(&traces[1]), vec![2]);
         assert_eq!(
-            traces.len(),
-            1,
-            "the mixed group is dropped; the unrelated trace survives"
+            (traces[2].trace_id_high, traces[2].trace_id_low),
+            (0, 0x0BBB_BBBB_BBBB_BBBB)
         );
-        assert_eq!(traces[0].trace_id_low, 0x0BBB_BBBB_BBBB_BBBB);
+        assert_eq!(span_id_bytes(&traces[2]), vec![3]);
+    }
+
+    // A request can carry many spans whose trace IDs share a low half and differ in a non-zero high half. Each span must
+    // find its trace directly, not by scanning the traces before it, or one request could make grouping quadratic.
+    #[test]
+    fn trace_groups_find_each_of_many_high_halves_of_one_low_half_directly() {
+        let count = 20_000u64;
+        let mut groups = TraceGroups::with_capacity(0);
+
+        for high in 1..=count {
+            assert_eq!(groups.trace_for(&trace_id16(high, LOW_HALF)).trace_id_high, high);
+        }
+        for high in (1..=count).rev() {
+            assert_eq!(groups.trace_for(&trace_id16(high, LOW_HALF)).trace_id_high, high);
+        }
+
+        assert_eq!(groups.traces.len(), count as usize);
     }
 
     #[test]
-    fn translate_spans_rejects_mixed_zero_and_nonzero_high_halves() {
-        // A zero high half and a nonzero high half are different full trace IDs, in either span
-        // order. Both IDs are canonical 16-byte OTLP IDs here; the OTLP spans always carry the
-        // full 128-bit ID, so unlike legacy tracer chunks the high halves are always compared.
-        let id_zero_high = trace_id16(0, u64::from_be_bytes([0xAA; 8])).to_vec();
-        let id_full = trace_id16(0x0101_0101_0101_0101, u64::from_be_bytes([0xAA; 8])).to_vec();
+    fn trace_groups_apply_the_zero_high_half_rule() {
+        let mut groups = TraceGroups::with_capacity(0);
 
-        let zero_high_first = build_resource_spans(
+        // A zero high half creates a trace, and a later non-zero one joins it and gives it its high half.
+        assert_eq!(groups.trace_for(&trace_id16(0, LOW_HALF)).trace_id_high, 0);
+        assert_eq!(groups.trace_for(&trace_id16(5, LOW_HALF)).trace_id_high, 5);
+        assert_eq!(groups.traces.len(), 1);
+
+        // A different non-zero high half is another trace, and each is found again by its own high half.
+        assert_eq!(groups.trace_for(&trace_id16(6, LOW_HALF)).trace_id_high, 6);
+        assert_eq!(groups.traces.len(), 2);
+        assert_eq!(groups.trace_for(&trace_id16(5, LOW_HALF)).trace_id_high, 5);
+        assert_eq!(groups.trace_for(&trace_id16(6, LOW_HALF)).trace_id_high, 6);
+        assert_eq!(groups.traces.len(), 2);
+
+        // A zero high half joins the first trace of its low half by order of appearance.
+        assert_eq!(groups.trace_for(&trace_id16(0, LOW_HALF)).trace_id_high, 5);
+        assert_eq!(groups.traces.len(), 2);
+
+        // Another low half is independent.
+        assert_eq!(groups.trace_for(&trace_id16(0, LOW_HALF + 1)).trace_id_high, 0);
+        assert_eq!(groups.traces.len(), 3);
+    }
+
+    #[test]
+    fn trace_groups_reject_an_invalid_trace_id_for_its_whole_trace() {
+        // A valid ID, then the invalid ones: no ID (its low half is zero), a wrong length, and a zero low half.
+        assert!(!TraceGroups::default().trace_for(&trace_id16(5, LOW_HALF)).rejected);
+        assert!(TraceGroups::default().trace_for(&[]).rejected);
+        assert!(TraceGroups::default().trace_for(&[0xAA; 8]).rejected);
+        assert!(TraceGroups::default().trace_for(&trace_id16(5, 0)).rejected);
+
+        // The rejection stays with the trace: a valid span of the same trace does not undo it.
+        let mut groups = TraceGroups::default();
+        assert!(!groups.trace_for(&trace_id16(5, LOW_HALF)).rejected);
+        assert!(groups.trace_for(&[0xAA; 8]).rejected);
+        assert!(groups.trace_for(&trace_id16(5, LOW_HALF)).rejected);
+    }
+
+    // The hex form of a trace ID is shared by the spans that have the same ID, also in a trace whose spans do not all
+    // carry the same high half.
+    #[test]
+    fn trace_entries_share_one_hex_string_for_each_high_half_of_a_mixed_trace() {
+        let mut entry = TraceEntry::new(0, LOW_HALF);
+        let without_high = trace_id16(0, LOW_HALF);
+        let with_high = trace_id16(5, LOW_HALF);
+
+        let first_without_high = entry.trace_id_hex(&without_high).unwrap();
+        let first_with_high = entry.trace_id_hex(&with_high).unwrap();
+        let second_with_high = entry.trace_id_hex(&with_high).unwrap();
+        let second_without_high = entry.trace_id_hex(&without_high).unwrap();
+
+        assert_ne!(first_without_high, first_with_high, "each span names its own trace ID");
+        assert_eq!(first_with_high.as_ptr(), second_with_high.as_ptr());
+        assert_eq!(first_without_high.as_ptr(), second_without_high.as_ptr());
+    }
+
+    #[test]
+    fn translate_spans_puts_a_zero_high_half_in_the_first_nonzero_trace_by_appearance() {
+        // The span with a zero high half joins the trace of the first non-zero high half to appear, wherever it sits
+        // among the spans. The spans have the span IDs 1, 2 and 3 in the order they are sent.
+        for (high_halves, expected) in [
+            // Zero first: high half 1 appears first among the non-zero ones.
+            ([0, 1, 2], [(1, vec![1, 2]), (2, vec![3])]),
+            ([1, 0, 2], [(1, vec![1, 2]), (2, vec![3])]),
+            ([1, 2, 0], [(1, vec![1, 3]), (2, vec![2])]),
+            ([2, 1, 0], [(2, vec![1, 3]), (1, vec![2])]),
+        ] {
+            let spans = high_halves
+                .into_iter()
+                .zip(1u8..)
+                .map(|(high, span_id)| span(trace_id16(high, LOW_HALF), [span_id; 8], vec![]))
+                .collect();
+
+            let traces = translate(build_resource_spans(vec![], spans));
+            let actual: Vec<(u64, Vec<u8>)> = traces
+                .iter()
+                .map(|trace| (trace.trace_id_high, span_id_bytes(trace)))
+                .collect();
+            assert_eq!(actual, expected, "high halves {high_halves:?}");
+        }
+    }
+
+    #[test]
+    fn translate_spans_tags_each_span_with_its_own_trace_id() {
+        // Spans of one trace that carry different high halves keep the hex form of their own ID.
+        let rs = build_resource_spans(
             vec![],
             vec![
-                span_raw(id_zero_high.clone(), [1u8; 8], vec![]),
-                span_raw(id_full.clone(), [2u8; 8], vec![]),
+                span(trace_id16(0, LOW_HALF), [1u8; 8], vec![]),
+                span(trace_id16(5, LOW_HALF), [2u8; 8], vec![]),
+                span(trace_id16(5, LOW_HALF), [3u8; 8], vec![]),
             ],
         );
-        assert_eq!(translate(zero_high_first).len(), 0);
 
-        let full_first = build_resource_spans(
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        let hex = |index: usize| {
+            traces[0].spans()[index]
+                .attributes
+                .get("otel.trace_id")
+                .and_then(AttributeValue::as_string)
+                .map(|value| value.to_string())
+        };
+        assert_eq!(hex(0).as_deref(), Some("0000000000000000aaaaaaaaaaaaaaaa"));
+        assert_eq!(hex(1).as_deref(), Some("0000000000000005aaaaaaaaaaaaaaaa"));
+        assert_eq!(hex(2).as_deref(), Some("0000000000000005aaaaaaaaaaaaaaaa"));
+    }
+
+    #[test]
+    fn translate_spans_groups_spans_with_the_same_full_trace_id() {
+        let id = trace_id16(0x0101_0101_0101_0101, LOW_HALF);
+        let rs = build_resource_spans(vec![], vec![span(id, [1u8; 8], vec![]), span(id, [2u8; 8], vec![])]);
+
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].spans().len(), 2);
+        assert_eq!(traces[0].trace_id_high, 0x0101_0101_0101_0101);
+        assert_eq!(traces[0].trace_id_low, LOW_HALF);
+    }
+
+    #[test]
+    fn translate_spans_merges_equal_nonzero_high_halves_across_scope_spans() {
+        // Grouping covers every scope of one ResourceSpans: equal non-zero high halves and a zero one share a trace,
+        // and a different non-zero high half does not.
+        let scope = |spans| ScopeSpans {
+            spans,
+            ..Default::default()
+        };
+        let rs = ResourceSpans {
+            scope_spans: vec![
+                scope(vec![
+                    span(trace_id16(1, LOW_HALF), [1u8; 8], vec![]),
+                    span(trace_id16(2, LOW_HALF), [2u8; 8], vec![]),
+                ]),
+                scope(vec![
+                    span(trace_id16(1, LOW_HALF), [3u8; 8], vec![]),
+                    span(trace_id16(0, LOW_HALF), [4u8; 8], vec![]),
+                ]),
+            ],
+            ..Default::default()
+        };
+
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 2);
+        assert_eq!(traces[0].trace_id_high, 1);
+        assert_eq!(span_id_bytes(&traces[0]), vec![1, 3, 4]);
+        assert_eq!(traces[1].trace_id_high, 2);
+        assert_eq!(span_id_bytes(&traces[1]), vec![2]);
+    }
+
+    #[test]
+    fn translate_spans_drops_only_the_zero_span_id_trace_among_same_low_half_traces() {
+        // The span ID zero rule applies to the trace the span belongs to, not to every trace with the same low half.
+        let rs = build_resource_spans(
             vec![],
             vec![
-                span_raw(id_full, [1u8; 8], vec![]),
-                span_raw(id_zero_high, [2u8; 8], vec![]),
+                span(trace_id16(1, LOW_HALF), [0u8; 8], vec![]),
+                span(trace_id16(2, LOW_HALF), [2u8; 8], vec![]),
             ],
         );
-        assert_eq!(translate(full_first).len(), 0);
+
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].trace_id_high, 2);
+    }
+
+    #[test]
+    fn translate_spans_drops_a_zero_high_span_with_a_zero_span_id_with_its_trace() {
+        // A span with a zero high half and a zero span ID belongs to the trace it is compatible with, so that whole
+        // trace is dropped, while a trace with another non-zero high half survives.
+        let rs = build_resource_spans(
+            vec![],
+            vec![
+                span(trace_id16(1, LOW_HALF), [1u8; 8], vec![]),
+                span(trace_id16(2, LOW_HALF), [2u8; 8], vec![]),
+                span(trace_id16(0, LOW_HALF), [0u8; 8], vec![]),
+            ],
+        );
+
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].trace_id_high, 2);
     }
 
     #[test]
@@ -2009,6 +2380,114 @@ mod tests {
         let traces = translate(rs);
         assert_eq!(traces.len(), 1, "duplicate span IDs are tolerated");
         assert_eq!(traces_spans_len(&traces), 2);
+    }
+
+    /// A span ID that is not 8 bytes long decodes to zero, so its trace is dropped as for a zero span ID. A trace in the
+    /// same request survives. The Agent rejects the whole request when it decodes such an ID, so this is a known
+    /// difference of the receivers, which `otlp-rcv-http` checks.
+    #[test]
+    fn translate_spans_drops_trace_with_non_canonical_span_id() {
+        for raw_span_id in [vec![0xABu8; 4], vec![0xABu8; 9]] {
+            let recorder = TestRecorder::default();
+            let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+            let mut translator = OtlpTracesTranslator::new(
+                OtlpTracesSettings {
+                    string_interner_size: std::num::NonZeroUsize::new(64 * 1024).unwrap(),
+                    ..traces_settings()
+                },
+                5000,
+                SemanticRegistryProvider::default(),
+                OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
+            );
+            let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+
+            let bad_trace = [0xEEu8; 16];
+            let good_trace = [0xFFu8; 16];
+            let mut wrong_length = span(bad_trace, [2u8; 8], vec![]);
+            wrong_length.span_id = raw_span_id.clone();
+            let rs = build_resource_spans(
+                vec![],
+                vec![
+                    span(bad_trace, [1u8; 8], vec![]),
+                    wrong_length,
+                    span(good_trace, [3u8; 8], vec![]),
+                ],
+            );
+
+            let traces: Vec<Trace> = translator
+                .translate_spans(rs, &metrics)
+                .filter_map(Event::try_into_trace)
+                .collect();
+            let length = raw_span_id.len();
+            assert_eq!(
+                traces.len(),
+                1,
+                "span ID of {length} bytes: only the sibling trace survives"
+            );
+            assert_eq!(traces[0].trace_id_low, u64::from_be_bytes([0xFF; 8]));
+            assert_eq!(traces[0].spans().len(), 1);
+
+            // One trace is dropped. Its two spans are counted, the span that was already accepted and the one with
+            // the wrong length.
+            let trace_tags: &[(&str, &str)] = &[
+                ("component_id", "otlp_test"),
+                ("component_type", "source"),
+                ("intentional", "true"),
+                ("drop_reason", "span_id_zero"),
+            ];
+            assert_eq!(
+                recorder.counter(("component_events_dropped_total", trace_tags)),
+                Some(1),
+                "span ID of {length} bytes"
+            );
+            let span_tags: &[(&str, &str)] = &[
+                ("component_id", "otlp_test"),
+                ("component_type", "source"),
+                ("intentional", "true"),
+                ("drop_reason", "span_id_zero"),
+                ("message_type", "otlp_spans"),
+            ];
+            assert_eq!(
+                recorder.counter(("component_events_dropped_total", span_tags)),
+                Some(2),
+                "span ID of {length} bytes"
+            );
+        }
+    }
+
+    /// A parent ID that is not 8 bytes long decodes to zero, so the span becomes a root and the trace keeps it. The
+    /// Agent rejects the whole request when it decodes such an ID, so this is a known difference of the receivers,
+    /// which `otlp-rcv-http` checks.
+    #[test]
+    fn translate_spans_turns_non_canonical_parent_id_into_root() {
+        let trace = trace_id16(0, 1);
+        let root = span(trace, [1u8; 8], vec![]);
+        let child = span_with_parent(trace, [2u8; 8], [1u8; 8], vec![]);
+        let mut short_parent = span(trace, [3u8; 8], vec![]);
+        short_parent.parent_span_id = vec![1u8; 4];
+        let mut long_parent = span(trace, [4u8; 8], vec![]);
+        long_parent.parent_span_id = vec![1u8; 9];
+
+        let traces = translate(build_resource_spans(
+            vec![],
+            vec![root, child, short_parent, long_parent],
+        ));
+        assert_eq!(traces.len(), 1, "the trace is kept");
+
+        let spans = traces[0].spans();
+        assert_eq!(spans.len(), 4, "every span is kept");
+        let parent_of = |id: u8| {
+            spans
+                .iter()
+                .find(|s| s.span_id() == u64::from_be_bytes([id; 8]))
+                .expect("the span is present")
+                .parent_id()
+        };
+        assert_eq!(parent_of(1), 0);
+        assert_eq!(parent_of(2), u64::from_be_bytes([1; 8]), "a valid parent is kept");
+        assert_eq!(parent_of(3), 0, "a parent of 4 bytes becomes a root");
+        assert_eq!(parent_of(4), 0, "a parent of 9 bytes becomes a root");
     }
 
     fn traces_spans_len(traces: &[Trace]) -> usize {

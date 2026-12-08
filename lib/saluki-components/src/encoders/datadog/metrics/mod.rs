@@ -1684,7 +1684,7 @@ pub(super) fn metric_has_emittable_values(metric: &Metric) -> bool {
 
 fn write_metric_to_v3(
     writer: &mut V3Writer, metric: &Metric, additional_tags: &SharedTagSet,
-    tags_deduplicator: &mut ReusableDeduplicator<Tag>,
+    tags_deduplicator: &mut ReusableDeduplicator<str>,
 ) {
     if !metric_has_emittable_values(metric) {
         debug!(metric_name = %metric.context().name(), "Dropping metric with no emittable values.");
@@ -1701,17 +1701,9 @@ fn write_metric_to_v3(
 
     let mut builder = writer.write(metric_type, metric.context().name());
 
-    // Tags - chain instrumented + additional + origin tags
-    let chained_tags = metric
-        .context()
-        .tags()
-        .into_iter()
-        .chain(additional_tags)
-        .chain(metric.context().origin_tags());
     let all_tags = tags_deduplicator
-        .deduplicated(chained_tags)
-        .filter(|t| is_sketch || !is_v3_series_resource_tag(t) && !is_v3_series_device_tag(t))
-        .map(|t| t.as_str());
+        .deduplicated(metric_tags(metric, additional_tags))
+        .filter(|tag| is_sketch || !is_v3_series_resource_tag(tag) && !is_v3_series_device_tag(tag));
     builder.set_tags(all_tags);
 
     // Resources - extract host and, for series, promoted resource tags.
@@ -1725,13 +1717,14 @@ fn write_metric_to_v3(
             .context()
             .origin_tags()
             .into_iter()
+            .map(Tag::as_str)
             .chain(metric.context().tags())
-            .chain(additional_tags);
+            .chain(additional_tags.into_iter().map(Tag::as_str));
         for tag in tags_deduplicator.deduplicated(chained_tags) {
-            if is_v3_series_device_tag(tag) {
-                device_resource = tag.value().filter(|device| !device.is_empty());
-            } else if is_v3_series_resource_tag(tag) {
-                if let Some((rtype, rname)) = tag.value().and_then(|value| value.split_once(':')) {
+            if let Some(device) = tag.strip_prefix("device:") {
+                device_resource = Some(device).filter(|device| !device.is_empty());
+            } else if let Some(resource) = tag.strip_prefix("dd.internal.resource:") {
+                if let Some((rtype, rname)) = resource.split_once(':') {
                     if !rtype.is_empty() && !rname.is_empty() {
                         resources.push((rtype, rname));
                     }
@@ -1855,12 +1848,33 @@ fn emittable_scalar_point(point: f64) -> bool {
     point.is_finite()
 }
 
-fn is_v3_series_device_tag(tag: &Tag) -> bool {
-    tag.name() == "device" && tag.value().is_some()
+/// Returns `true` if `tag` is a `device:<value>` tag.
+///
+/// V3 series promote this tag to a `device` resource and remove it from the tag list. An empty value adds no resource.
+fn is_v3_series_device_tag(tag: &str) -> bool {
+    tag.strip_prefix("device:").is_some()
 }
 
-fn is_v3_series_resource_tag(tag: &Tag) -> bool {
-    tag.name() == "dd.internal.resource" && tag.value().is_some()
+/// Returns `true` if `tag` is a `dd.internal.resource:<value>` tag.
+///
+/// V3 series promote this tag to a resource and remove it from the tag list. A value without both a type and a name
+/// adds no resource.
+fn is_v3_series_resource_tag(tag: &str) -> bool {
+    tag.strip_prefix("dd.internal.resource:").is_some()
+}
+
+/// Returns every tag of `metric` for the series and sketch encoders, in chain order.
+///
+/// The chain order is the instrumented tags of the context, then `additional_tags`, then the origin tags of the
+/// context. Callers pass the result through a `ReusableDeduplicator`, which keeps the first copy of each tag. Thus, a
+/// duplicate keeps the position of its first source in that order: instrumented, then additional, then origin.
+fn metric_tags<'a>(metric: &'a Metric, additional_tags: &'a SharedTagSet) -> impl Iterator<Item = &'a str> {
+    metric
+        .context()
+        .tags()
+        .into_iter()
+        .chain(additional_tags.into_iter().map(Tag::as_str))
+        .chain(metric.context().origin_tags().into_iter().map(Tag::as_str))
 }
 
 /// Creates a V3 HTTP request from encoded payload data.
@@ -2398,6 +2412,33 @@ mod tests {
         assert_eq!(column(VALUE_SINT64_FIELD_NUMBER), Some(&[2, 4, 6, 8, 6, 2][..]));
         assert_eq!(encoded.stats.value_encoding_stats.sint64, 6);
         assert_eq!(encoded.stats.value_encoding_stats.float64, 0);
+    }
+
+    // A metric of only non-finite points is not written, and the finite metric of the same context is, whatever the
+    // order. The Agent writes these points as they are. It picks the value column of a series from the kinds of its
+    // points: a NaN is a float64 value, and an infinity is a float32 value. ADP writes neither.
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/serializer/internal/metrics/iterable_series_v3.go#L510-L545
+    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/serializer/internal/metrics/iterable_series_v3.go#L1202-L1229
+    #[test]
+    fn v3_drops_a_metric_of_only_non_finite_points_and_writes_a_finite_metric_of_the_same_context() {
+        let context = Context::from_static_parts("overflow.series", &[]);
+        let non_finite = Metric::from_parts(
+            context.clone(),
+            MetricValues::counter([(1, f64::NAN), (2, f64::INFINITY), (3, f64::NEG_INFINITY)]),
+            MetricMetadata::default(),
+        );
+        let finite = Metric::from_parts(context, MetricValues::counter((4, 5e307)), MetricMetadata::default());
+
+        for metrics in [[non_finite.clone(), finite.clone()], [finite, non_finite]] {
+            let encoded =
+                encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("metrics should encode to V3");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert_eq!(metric_data.numPoints, vec![1]);
+            assert_eq!(metric_data.valsFloat64, vec![5e307]);
+            assert!(metric_data.valsFloat32.is_empty());
+            assert!(metric_data.valsSint64.is_empty());
+        }
     }
 
     #[test]
@@ -2992,6 +3033,34 @@ mod tests {
     }
 
     #[test]
+    fn v3_series_keeps_bare_tags_and_drops_empty_promotions() {
+        let context = Context::from_static_parts(
+            "series.tags",
+            &["env:prod", "device", "device:eth0", "dd.internal.resource"],
+        )
+        .with_origin_tags(tag_set(["env:stage", "dd.internal.resource:pod:namespace:pod-a"]));
+        let additional_tags = SharedTagSet::from(tag_set([
+            "env:prod",
+            "device:",
+            "dd.internal.resource:",
+            "dd.internal.resource::pod-a",
+            "dd.internal.resource:pod:",
+        ]));
+        let metric = Metric::gauge(context, 1.0);
+
+        let mut writer = V3Writer::new();
+        let mut expected = writer.write(V3MetricType::Gauge, "series.tags");
+        expected.set_tags(["env:prod", "device", "dd.internal.resource", "env:stage"].into_iter());
+        expected.set_resources(&[("pod", "namespace:pod-a")]);
+        expected.add_point(0, 1.0);
+        expected.close();
+
+        let expected = writer.finalize().expect("expected V3 payload should encode");
+        let actual = encode_v3_metrics_batch(&[metric], &additional_tags).expect("V3 series should encode");
+        assert_eq!(actual.payload, expected.payload);
+    }
+
+    #[test]
     fn v3_sketch_keeps_device_and_internal_resource_tags_as_tags() {
         let context = Context::from_static_parts(
             "sketch.resources",
@@ -3015,6 +3084,62 @@ mod tests {
             0x04, b'h', b'o', b's', b't', 0x06, b'h', b'o', b's', b't', b'-', b'a',
         ];
         assert_contains_bytes(&payload, &expected_resource_dict);
+    }
+
+    #[test]
+    fn v3_sketch_writes_a_host_resource_only_for_a_non_empty_host() {
+        // The Agent writes the host resource of a sketch only when the host is not empty
+        // (`pkg/serializer/internal/metrics/iterable_series_v3.go:581` at `92824ec3d3`).
+        let host_a_dict: &[u8] = &[0x04, b'h', b'o', b's', b't', 0x06, b'h', b'o', b's', b't', b'-', b'a'];
+        let cases: [(Option<&'static str>, &[u8]); 3] = [(None, &[]), (Some(""), &[]), (Some("host-a"), host_a_dict)];
+
+        for (host, expected_dict) in cases {
+            let mut sketch = DDSketch::default();
+            sketch.insert_n(1.0, 6);
+            let context =
+                Context::from_static_parts("sketch.resources", &[]).with_host(host.map(MetaString::from_static));
+            let metric = Metric::from_parts(
+                context,
+                MetricValues::distribution((123_u64, sketch)),
+                MetricMetadata::default(),
+            );
+
+            let encoded =
+                encode_v3_metrics_batch(&[metric], &SharedTagSet::default()).expect("V3 sketch should encode");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert_eq!(metric_data.dictResourceStr, expected_dict, "host {host:?}");
+        }
+    }
+
+    #[test]
+    fn v3_series_and_sketch_without_origin_write_no_source_type_name() {
+        // The Agent keeps an empty source type name out of the dictionary, and sets none on an OTLP series
+        // (`iterable_series_v3.go:1176` and `serializerexporter/consumer.go:384-391` at `92824ec3d3`).
+        let mut sketch = DDSketch::default();
+        sketch.insert_n(1.0, 6);
+        let metrics = [
+            Metric::from_parts(
+                Context::from_static_parts("otlp.series", &[]),
+                MetricValues::gauge([1.0_f64]),
+                MetricMetadata::default(),
+            ),
+            Metric::from_parts(
+                Context::from_static_parts("otlp.sketch", &[]),
+                MetricValues::distribution((123_u64, sketch)),
+                MetricMetadata::default(),
+            ),
+        ];
+
+        for metric in metrics {
+            let name = metric.context().name().to_string();
+            let encoded =
+                encode_v3_metrics_batch(&[metric], &SharedTagSet::default()).expect("V3 metric should encode");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert!(metric_data.dictSourceTypeName.is_empty(), "{name}");
+            assert!(metric_data.sourceTypeNameRefs.iter().all(|index| *index == 0), "{name}");
+        }
     }
 
     /// Distinct inputs for a [`run_request_builder`] integration test.

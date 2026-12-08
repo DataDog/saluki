@@ -14,6 +14,14 @@ The Saluki testing strategy consists of four main pillars:
 Alongside these, we use fuzzing, Loom and Miri for concurrency and memory-model correctness, and Antithesis for
 fault-injected equivalence testing.
 
+## Architectures in CI
+
+Some CI test jobs have a variant for each architecture. Pushes to development branches, which include merge queue
+branches, run one variant of each: the arm64 variant where it exists. The other variants extend
+`.skip-on-development-push` (in `.gitlab-ci.yml`), so only pushes to `main` and release branches, tags, nightly
+pipelines, and pipelines from the web UI or the API run them. To run every variant for a pull request, run a pipeline
+for its branch from the GitLab UI.
+
 ## Unit tests
 
 These are found throughout the Rust codebase as you would expect. You can run them with `cargo test` or you can use
@@ -21,7 +29,29 @@ These are found throughout the Rust codebase as you would expect. You can run th
 skipped or compiled-out for platforms they're incompatible with. For conventions on test naming, table-driven tests,
 shared fixtures, and assertion density, see [Testing patterns](./testing-patterns.md).
 
-CI: `.gitlab/test.yml`—runs on both Linux (amd64/arm64) and macOS (amd64/arm64).
+CI: `.gitlab/test.yml`—runs on Linux and macOS. Development pushes run only the arm64 jobs. See
+[Architectures in CI](#architectures-in-ci).
+
+### Property tests
+
+Property tests are gated behind their own Make target: `make test-property`. We build property tests using the
+`release` profile so that we can run more test cases in the same amount of time, otherwise the execution time
+would grow in a nearly exponential way. Doing this requires an isolated Make target so that we don't build unit
+tests in release mode as well.
+
+In both cases, we either include or exclude property tests based on their name, so name them as 
+[Property-based tests](./testing-patterns.md#property-based-tests) describes. We use a helper script
+(`ci/tooling/property-test-targets.sh`) to figure out precisely _which_ packages have property tests to avoid
+building any crates that would be excluded once they're filtered at the point of calling `cargo nextest run ...`.
+
+CI runs `make test-property` on Linux: arm64 on development pushes, and amd64 and arm64 on `main`.
+
+### FIPS unit tests
+
+`make test-fips` runs the unit tests of the crates with FIPS-specific behavior in a FIPS build, which links the AWS-LC
+FIPS module. Those crates are the ones that have FIPS-only code, or that build TLS configurations and check them for
+FIPS compliance. Building the FIPS module needs Go and CMake, so `make test-all` doesn't include this target. CI runs it
+on Linux (amd64). Run it when you change TLS configuration or FIPS-specific code.
 
 ### Tests that need a Docker daemon
 
@@ -61,7 +91,8 @@ used to assert correctness.
 **Terminology Note:** Correctness tests ***are integration tests*** in the sense that they run the entire system.
 However, in our repository, *integration tests* refer to a specific set of smoke tests [below](#integration-tests-panoramic).
 
-Correctness test cases are specified by YAML configuration files found in `test/correctness/cases`.
+Correctness test cases are specified by YAML configuration files found in `test/correctness/cases`. For the case
+format, the steps, and how to read results, see [Panoramic cases](./panoramic.md).
 
 ### Binaries and program flow
 
@@ -69,7 +100,7 @@ All binaries live under `bin/correctness/`:
 
 | Binary             | Purpose                                                                                  |
 |--------------------|------------------------------------------------------------------------------------------|
-| **panoramic**      | Unified test runner for both correctness and integration tests.                          |
+| **panoramic**      | Test runner for the correctness and integration tests.                                   |
 | **millstone**      | Deterministic load generator.                                                            |
 | **`otlp-fixtures`** | Builds the static OTLP payloads of some correctness cases.                              |
 | **datadog-intake** | Mock Datadog API: receives test output                                                   |
@@ -102,19 +133,46 @@ The `test-correctness` target handles building all of the necessary prerequisite
 
 Correctness tests are run in the `e2e` stage in CI (`.gitlab/e2e.yml`).
 
+### OTLP receiver endpoints
+
+A correctness case that sends OTLP to ADP and to the Agent leaves `otlp_config.receiver.protocols.*.endpoint` unset in
+`datadog.yaml`. The `adp` participant's environment sets `DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_{GRPC,HTTP}_ENDPOINT`, and
+ADP and the Agent in its container read the same value. The `agent` participant takes the harness default, which
+setting the key in `datadog.yaml` would withdraw.
+
 ### Static fixtures
 
-Some cases send a fixed request through a `static_base64` payload in their `millstone.yaml`.
-`bin/correctness/otlp-fixtures` builds that request, with a module for each OTLP signal that has static payloads: edit
-the fixture there, then run `make generate-correctness-fixtures` to rewrite the payloads. Don't edit the payloads by
-hand. The `check-correctness-fixtures` CI job runs the same target and fails if it changes any committed payload.
+Some cases send a fixed request through a `static_base64` payload in a sender config, such as a correctness case's
+`millstone.yaml`. `bin/correctness/otlp-fixtures` builds that request, with a module for each OTLP signal that has
+static payloads: edit the fixture there, then run `make generate-correctness-fixtures` to rewrite the payloads. Don't
+edit the payloads by hand. To add a fixture, create the sender config with a `static_base64: ""` placeholder, then add
+a table entry in `main.rs` with the config's path from the repository root. The `check-correctness-fixtures` CI job
+runs the same target and fails if it changes any committed payload.
+
+Name every sender config that `otlp-fixtures` writes `millstone*.yaml`, such as `millstone.yaml` or
+`millstone-traces-grpc.yaml`. Millstone's `every_test_case_config_parses` test only checks files with that name, so a
+differently named config skips the parse and validation check. `otlp-fixtures` refuses a target with another name.
+The trace builder in `traces.rs` takes a seed for the trace and span IDs: give each fixture that can reach the same
+destination its own seed, such as one per protocol.
+
+The `otlp-rcv-http` case sends each request with `http_request`, which reads the body from a file in the `bodies/`
+directory of the case. `otlp-fixtures` writes these files with the same command. A file holds the bytes of the request
+body: protobuf, or the OTLP JSON form of the same request. `rcv_http.rs` lists the files. To add a body, create an
+empty file for it, then add it to the list. `otlp-fixtures` refuses a body file that doesn't exist.
 
 ## Integration tests (panoramic)
 
-Integration tests run a containerized ADP instance and assert high-level invariants: process stability, expected log
-output, port availability, exit behavior. They catch regressions from enabling new features or settings that cause
-crashes or early exits. They don't test output correctness. This type of test is often known as a "smoke test." For
-integration tests that check system output, see [correctness tests](#correctness-tests-panoramic) above.
+Integration tests run ADP, with the Datadog Agent where a case needs it, and assert high-level invariants: process
+stability, expected log output, port availability, exit behavior, and the metrics that reach a mock intake. Each case
+runs on the OSes it declares: in Linux and Windows containers, and as host processes on macOS. They catch regressions
+from enabling new features or settings that cause crashes or early exits. They don't compare ADP's output with the
+Datadog Agent's. This type of test is often known as a "smoke test." For tests that compare the two, see
+[correctness tests](#correctness-tests-panoramic) above.
+
+Test cases live in `test/integration/cases/`, one directory for each case, and the runner is **panoramic**
+(`bin/correctness/panoramic/`). Panoramic runs integration and correctness cases the same way: the directory says
+what a case is for. See [The two suites](./panoramic.md#the-two-suites). [Panoramic cases](./panoramic.md) explains how to write a case, run one, and read its
+results.
 
 ### Running
 
@@ -124,124 +182,16 @@ make test-integration-quick  # skip image builds
 make list-integration-tests  # list available tests
 ```
 
-### Test case config
+Panoramic moves every port the Datadog Agent and ADP bind off its default value, so tests don't collide with an Agent
+already running on the host. The defaults live in `DEFAULT_ENV` in
+`bin/correctness/panoramic/src/participants/datadog_agent.rs`. A port that a test binds **MUST** be below 49152. On
+macOS, tests run as host processes, and ports from 49152 up are handed out as source ports for outbound connections.
+macOS refuses to bind a port that another user's process holds, so a listener in that range fails intermittently.
 
-Test cases live in `test/integration/cases/` as `config.yaml` files. The runner is **panoramic**
-(`bin/correctness/panoramic/`).
-
-Each test defines a container and a list of high-level assertions. Assertions run sequentially by default but can also
-be configured to run in `parallel`.
-
-Panoramic moves every port the Core Agent and ADP bind off its default value, so tests don't collide with an Agent
-already running on the host. The defaults live in `bin/correctness/panoramic/src/test_env.rs`. A port that a test binds
-**MUST** be below 49152. On macOS, tests run as host processes, and ports from 49152 up are handed out as source ports
-for outbound connections. macOS refuses to bind a port that another user's process holds, so a listener in that range
-fails intermittently.
-
-CI: `.gitlab/e2e.yml`—same file as correctness, `e2e` stage, 10 min timeout, retry 2.
-
-### Step deadlines
-
-Each step uses its `timeout`, `duration`, or `during` as its budget. The `dogstatsd_replay` action uses a whole-action
-budget of `4 × timeout + capture_duration + 50ms`. The driver allows 10 seconds beyond that budget for the step to
-report its result, then stops it as `errored`. This makes the test a harness error (exit code 2), unless a parallel
-member failed. Case timeout or run cancellation interrupts unfinished steps and preserves completed results.
-
-Each polling attempt (an HTTP request, Docker exec, or intake poll) is limited to the shorter of 10 seconds or the
-step's remaining time. Timed-out probes are retried while the step has time left. A step is `errored` if harness failures
-(such as Docker API or intake sidecar errors) prevent evaluation, or its configuration is invalid. An unmet expectation
-remains `failed` after any product observation, even if later probes encounter harness errors.
-
-## Panoramic CLI and environment
-
-Both suites run through the same `panoramic` binary.
-
-```bash
-cargo run --release --bin panoramic -- --help
-```
-
-`panoramic plan <case directory> --subject-os <os>` reads a case written in the participant case schema, the one
-without a top-level `type:` key, and prints what it does on that OS as JSON, without starting anything: each
-participant's realization, image, command, environment and files with their contents, each endpoint and connection
-with its address, and the order participants are created and started in, with what each one waits for. `--text` prints
-the same plan in a format for people. It plans the case for every OS in its `subject_os`, so a field that can't be
-honored on any of them is an error on any host. The rejected case files under
-`bin/correctness/panoramic/testdata/bad/` show a few of these errors.
-
-`panoramic list` and `panoramic run` read participant cases beside legacy ones, telling them apart by the top-level
-`type:` key. A run selects one subject OS with `--subject-os`, or `--runtime`, which names the same OS (`mac` is
-`macos`); both default to the host's, and a `--runtime` that names no OS is an error. A participant case that doesn't
-declare that OS is reported as `skipped`, with its reason. `--set <name>=<reference>`, or `PANORAMIC_SET` as a
-comma-separated list, runs `<reference>` wherever a case names the image or host program `<name>`; `plan` takes it too
-and shows both. Before the first case, the run checks once that the selected participant cases can run: a Docker daemon
-for their Linux containers, every image they run, which it pulls if the daemon lacks it, and the courier, which `make
-build-courier` builds. For host processes, it checks that the runner host runs the OS the case declares and finds each
-program that is not the participant's own file. A participant case that doesn't pass writes its plan as `plan.json` in
-its log directory.
+CI: `.gitlab/e2e.yml`—same file as correctness, `e2e` stage. The Windows job is in `.gitlab/windows.yml`. The Linux
+and macOS jobs have an arm64 and an amd64 variant. See [Architectures in CI](#architectures-in-ci).
 
 The `panoramic` skill walks LLM agents through choosing and running a suite non-interactively.
-
-### Reading panoramic results
-
-The Make targets write artifacts beneath `target/test-output/panoramic/` by default. Set `SALUKI_TEST_OUTPUT_DIR` to
-relocate the shared test-output root, or `PANORAMIC_LOG_DIR` to override the location for panoramic only. Each run
-creates a timestamped `panoramic-*` directory beneath the base, and stdout and `run.json` identify the directory for a
-run. `make clean-test-logs` deletes the panoramic directory, and `make clean` includes that target.
-
-Exit codes distinguish the run-level result:
-
-| Code | Meaning |
-|------|---------|
-| 0 | Every test passed; run completed |
-| 1 | Assertion failure, unless code 2 applies |
-| 2 | Harness error, `timed_out` test, or interrupted run |
-| 3 | Empty selection, unmatched test name, or every test skipped |
-
-An `errored` step couldn't be evaluated. Inspect test `error`, `timeout`, `cause`, and step `message` fields.
-
-Check `run.json` first: it's updated during execution, so passing entries don't prove the run finished. Inspect
-completeness before individual results, and treat unknown states, outcomes, or statuses as non-passing:
-
-```bash
-jq '{state, interrupted_reason, running, not_run}' run.json
-jq -r '.tests[] | select(.outcome != "passed" or (.issues | length) > 0) | "\(.name) \(.outcome) \(.log_dir)"' run.json
-```
-
-Follow the selected tests' `log_dir` to `result.json`. Use `outcome` for the test result and `assertions[].status` for
-each step. Check `issues` even on passes; they don't change `outcome`. Open reported artifact paths and
-`diagnostic_lines` sources for context and uncapped details.
-
-Follow report types in `bin/correctness/panoramic/src/machine_output.rs` for semantics. For precedence rules, see
-`TestResult::from_steps` in `reporter.rs` and `exit_code` in `collector.rs`. Check `schema_version` and `run.json`'s
-`build_revision` against the working tree.
-
-On Unix, send SIGINT or SIGTERM to stop a run with cleanup. A second signal may leave containers behind.
-
-### Resource cleanup
-
-After every test, the runner attempts cleanup and records each resource as `reclaimed`, `leaked`, or `unsettled` under
-`reclaim` in `result.json`. Docker containers, their shared volume, and network share one isolation-group entry; host
-processes and the state directory have separate entries. Correctness tests have one isolation-group entry per container
-group, or one `namespace:` entry per kind namespace, and the runner stops their background tasks first. Failed or
-skipped removal adds a `resource_leaked` issue; unconfirmed removal adds `resource_unsettled`. These issues leave the
-test outcome unchanged.
-
-The runner saves host-process `stdout.log` and `stderr.log` after reclaim drains the log pumps, including shutdown
-output. Setup failures and cancelled cases also retain these logs.
-
-### Reading traffic artifacts
-
-Traffic captures live under `<log_dir>/traffic/`. Start with `traffic/manifest.json`: it lists each capture, whether its
-file is still on disk, and why any capture is missing. Take file names from the manifest rather than guessing them.
-Captures are zstd-compressed JSON Lines:
-
-```bash
-jq -r '(.input // empty), .decoded[] | select(.file.present) | .file.name' traffic/manifest.json
-zstd -dc traffic/<file-name> | head -5
-```
-
-The module docs in `bin/correctness/panoramic/src/traffic.rs` explain each artifact, its retention, and record ordering.
-For intake sidecar captures, see "Intake artifacts" in `test/integration/README.md`.
 
 ## Benchmark tests: Single Machine Performance (SMP)
 
@@ -326,7 +276,8 @@ Loom and Miri target concurrency and memory-model correctness rather than busine
 exhaustively explores how concurrent operations can interleave, to catch ordering bugs that are hard to hit through
 normal test runs. Run it with `make test-loom`. **Miri** runs tests under an interpreter that catches undefined
 behavior—data races, use-after-free, invalid memory access—that a normal test run wouldn't detect. Run it with `make
-test-miri`.
+test-miri`. Development and merge queue pushes run Miri only on Linux arm64. Pushes to `main` and nightly pipelines run
+it on Linux and macOS, on amd64 and arm64.
 
 ## Antithesis
 
@@ -349,7 +300,7 @@ agents drive runs there.
 
 # custom test tooling
 bin/correctness/
-├── panoramic/             : unified test runner (correctness + integration)
+├── panoramic/             : test runner (correctness + integration)
 ├── millstone/             : load generator
 ├── otlp-fixtures/         : static OTLP payload builder
 ├── datadog-intake/        : mock Datadog API

@@ -7,11 +7,10 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::events::TestEvent;
-use crate::utils::strip_ansi_codes;
 
 pub const DEFAULT_CLUSTER_NAME: &str = "saluki-correctness";
 
-/// Manages the lifecycle of a kind cluster used for kind-runtime correctness tests.
+/// Manages the lifecycle of a kind cluster used by the pod backend.
 ///
 /// On construction, ensures a cluster is running (creating one if needed) and loads
 /// all required images into it. On teardown, optionally deletes the cluster.
@@ -58,11 +57,16 @@ impl KindLifecycle {
 }
 
 async fn check_kind_installed() -> Result<(), GenericError> {
-    let output = Command::new("kind").arg("version").output().await.map_err(|_| {
-        generic_error!(
+    let output = Command::new("kind")
+        .arg("version")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|_| {
+            generic_error!(
             "'kind' not found in PATH. Install it from https://kind.sigs.k8s.io/docs/user/quick-start/#installation"
         )
-    })?;
+        })?;
     if !output.status.success() {
         return Err(generic_error!(
             "'kind version' exited with status {}; is kind installed correctly?",
@@ -209,4 +213,23 @@ async fn load_images(
     }
 
     Ok(())
+}
+
+/// Removes ANSI escape sequences (`ESC[...letter`) from a byte slice.
+fn strip_ansi_codes(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] == 0x1b && input.get(i + 1) == Some(&b'[') {
+            i += 2;
+            while i < input.len() && !input[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            i += 1;
+        } else {
+            out.push(input[i]);
+            i += 1;
+        }
+    }
+    out
 }

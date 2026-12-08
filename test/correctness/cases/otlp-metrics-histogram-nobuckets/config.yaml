@@ -1,6 +1,8 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive OTLP histograms in nobuckets mode over gRPC, and their intakes must
-  hold the same metrics.
+  hold the same metrics. The histograms cover the points that a receiver skips, a histogram with no buckets, cumulative
+  histograms that rise and fall, and an exponential histogram. The known differences cover the malformed points and the
+  exponential histograms on which the receivers differ.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -11,12 +13,9 @@ participants:
     env:
       DD_API_KEY: correctness-test
       DD_DATA_PLANE_ENABLED: "true"
-      DD_DATA_PLANE_STANDALONE_MODE: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
-      # ADP binds its own receiver; container initialization moves the Core Agent's.
-      # TODO(#2177): Replace this ADP-only override with the canonical schema-provided endpoint key
-      # once endpoint ownership prevents both processes from attempting to bind the same port.
-      ADP_DD_DATA_PLANE_OTLP_RECEIVER_GRPC_ENDPOINT_TEMPORARY: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
       DD_AGGREGATE_CONTEXT_LIMIT: "500000"
     files:
       datadog.yaml: {from: datadog.yaml, template: true}
@@ -42,4 +41,105 @@ procedure:
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
+  - parallel:
+      - step: compare
+        telemetry: metrics
+        comparison: intake-adp
+        baseline: intake-agent
+        # Each side sends the `.count` and `.sum` of each of the 8 histograms and of `exp`, and the gauges `.min` and
+        # `.max` of `delta_minmax`: 9 * 2 + 2 = 20. The Agent also sends the `.count` and `.sum` of the 2 `malformed`
+        # probes and the sketch of `exp`, 25 in all. ADP also sends the `.count` and `.sum` of `flagged_exp`, 22 in all.
+        metrics:
+          min_series: 22
+          series:
+            # A receiver sends the count and the sum of each histogram, and no buckets.
+            - {name: otlp.histogram.count, metric_type: count, value: 6}
+            - {name: otlp.histogram.sum, metric_type: count, value: 23.5}
+            # A delta histogram with a minimum and a maximum also sends them, as gauges.
+            - {name: otlpprobe.mdist.delta_minmax.count, metric_type: count, value: 7}
+            - {name: otlpprobe.mdist.delta_minmax.sum, metric_type: count, value: 30}
+            - {name: otlpprobe.mdist.delta_minmax.min, metric_type: gauge, value: 0.5}
+            - {name: otlpprobe.mdist.delta_minmax.max, metric_type: gauge, value: 12}
+            # A cumulative histogram reports the differences of its points, with no minimum and no maximum. Its first
+            # point reports nothing.
+            - {name: otlpprobe.mdist.cumulative.rise.count, metric_type: count, value: 27}
+            - {name: otlpprobe.mdist.cumulative.rise.sum, metric_type: count, value: 70}
+            # The count falls at point 2, which is a reset, so point 2 reports nothing. Point 3 continues from point 2:
+            # 47 - 7 and 260 - 20.
+            - {name: otlpprobe.mdist.cumulative.fall.count, metric_type: count, value: 40}
+            - {name: otlpprobe.mdist.cumulative.fall.sum, metric_type: count, value: 240}
+            - {name: otlpprobe.mdist.bounds_format.count, metric_type: count, value: 127}
+            - {name: otlpprobe.mdist.bounds_format.sum, metric_type: count, value: 3000000}
+            # A histogram with no buckets still has a count and a sum.
+            - {name: otlpprobe.mdist.bucketless.count, metric_type: count, value: 5}
+            - {name: otlpprobe.mdist.bucketless.sum, metric_type: count, value: 10}
+            # A receiver skips the flagged point of `no_recorded`, and takes the sum of a point without one as 0.
+            - {name: otlpprobe.mdist.no_recorded.count, metric_type: count, value: 1}
+            - {name: otlpprobe.mdist.no_recorded.sum, metric_type: count, value: 0.5}
+            - {name: otlpprobe.mdist.no_sum.count, metric_type: count, value: 3}
+            - {name: otlpprobe.mdist.no_sum.sum, metric_type: count, value: 0}
+            # An exponential histogram has a count and a sum too.
+            - {name: otlpprobe.mdist.exp.count, metric_type: count, value: 4}
+            - {name: otlpprobe.mdist.exp.sum, metric_type: count, value: 7.5}
+          # The baseline is the Agent, and the comparison is ADP. One entry for each series, so that each one goes stale
+          # on its own.
+          known_differences:
+            # This mode reads no bucket, so the Agent does not check the buckets of a point, and sends its count and
+            # its sum.
+            - gap: gap/otlp-histogram-malformed-buckets
+              issue: 3561
+              names: [otlpprobe.mdist.malformed.length.count]
+              difference: {missing: {baseline: 3}}
+              reason: ADP drops a point whose bucket counts and bounds have mismatched lengths, with its aggregations
+            - gap: gap/otlp-histogram-malformed-buckets
+              issue: 3561
+              names: [otlpprobe.mdist.malformed.length.sum]
+              difference: {missing: {baseline: 12}}
+              reason: ADP drops a point whose bucket counts and bounds have mismatched lengths, with its aggregations
+            - gap: gap/otlp-histogram-malformed-buckets
+              issue: 3561
+              names: [otlpprobe.mdist.malformed.empty_counts.count]
+              difference: {missing: {baseline: 4}}
+              reason: ADP drops a point that has bounds and no bucket counts, with its aggregations
+            - gap: gap/otlp-histogram-malformed-buckets
+              issue: 3561
+              names: [otlpprobe.mdist.malformed.empty_counts.sum]
+              difference: {missing: {baseline: 9}}
+              reason: ADP drops a point that has bounds and no bucket counts, with its aggregations
+            # The value of a sketch is its count.
+            - gap: gap/otlp-exponential-sketch-in-nobuckets
+              issue: 3562
+              names: [otlpprobe.mdist.exp]
+              difference: {missing: {baseline: 4}}
+              reason: The Agent sends the sketch of an exponential histogram in every mode, and ADP not in this one
+            - gap: gap/otlp-exponential-no-recorded-value
+              issue: 3563
+              names: [otlpprobe.mdist.flagged_exp.count]
+              difference: {extra: {comparison: 2}}
+              reason: ADP translates an exponential point flagged with no recorded value, and the Agent drops it
+            - gap: gap/otlp-exponential-no-recorded-value
+              issue: 3563
+              names: [otlpprobe.mdist.flagged_exp.sum]
+              difference: {extra: {comparison: 3}}
+              reason: ADP translates an exponential point flagged with no recorded value, and the Agent drops it
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlp.histogram"}
+        sender: adp
+        timeout: 1m
+      # Each side sends the probes itself. The steps have no count, because a receiver can split or merge the points of
+      # a series into requests as it likes.
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mdist."}
+        sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.mdist."}
+        sender: agent
+        timeout: 1m

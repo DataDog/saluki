@@ -45,9 +45,12 @@ export default defineConfig({
                     { text: "How We Review", link: "/development/how-we-review" },
                     { text: "Code Review", link: "/development/code-review" },
                     { text: "Testing", link: "/development/testing" },
+                    { text: "Panoramic Cases", link: "/development/panoramic" },
                     { text: "Testing Patterns", link: "/development/testing-patterns" },
                     { text: "Configuration System", link: "/development/configuration-system" },
                     { text: "Datadog Agent Version", link: "/development/agent-version" },
+                    { text: "CI Images", link: "/development/ci-images" },
+                    { text: "Devcontainer Updates", link: "/development/devcontainer-updates" },
                 ],
             },
             {

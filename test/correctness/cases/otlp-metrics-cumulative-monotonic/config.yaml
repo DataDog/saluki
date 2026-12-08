@@ -1,6 +1,9 @@
 description: >-
-  ADP's OTLP receiver and the Agent's each receive cumulative monotonic OTLP sums over gRPC, and their intakes must hold
-  the same metrics.
+  ADP's OTLP receiver and the Agent's each receive OTLP sums over gRPC, and their intakes must hold the same metrics.
+  The sums cover the reset and the order of the points of a cumulative series, the sums that a receiver reports as a
+  gauge of their rate, the first value of a series that starts before or after the receiver, and delta and
+  non-monotonic sums. A gauge, a summary and a histogram control the other types.
+  One sum differs in type, and the other sums are compared by value.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -11,9 +14,9 @@ participants:
     env:
       DD_API_KEY: correctness-test
       DD_DATA_PLANE_ENABLED: "true"
-      DD_DATA_PLANE_STANDALONE_MODE: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
-      ADP_DD_DATA_PLANE_OTLP_RECEIVER_GRPC_ENDPOINT_TEMPORARY: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
       DD_AGGREGATE_CONTEXT_LIMIT: "500000"
     files:
       datadog.yaml: {from: datadog.yaml, template: true}
@@ -39,4 +42,120 @@ procedure:
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
+  - parallel:
+      - step: compare
+        telemetry: metrics
+        comparison: intake-adp
+        baseline: intake-agent
+        # Each probe sets a total that fails if a receiver reports a point that it must drop, or drops a point that it
+        # must report. The first point of a cumulative series reports nothing unless the series starts after the
+        # receiver started, so a total is the sum of the differences, except for `first.future`.
+        # `otlp.cumulative.monotonic` counts the difference of its two points.
+        #
+        # The series are the 2 sums of the type gap, the 18 probes of the sums and gauges, the 14 sums that become a
+        # gauge of their rate, the 5 series of the summary (`.count`, `.sum` and 3 quantiles), and the sketch of the
+        # histogram: 2 + 18 + 14 + 5 + 1 = 40. The sum with an unspecified temporality has no series on either side, so
+        # `compare` fails if only one side sends one.
+        metrics:
+          min_series: 40
+          series:
+            - {name: otlp.cumulative.monotonic, metric_type: count, value: 15}
+            - {name: raymond.test.cumulative.as.gauge}
+            # The differences 1, 2 and 4.
+            - {name: otlpprobe.msum.cum.basic, metric_type: count, value: 7}
+            # The fall to 4 is a reset. The differences are 8 and 16.
+            - {name: otlpprobe.msum.cum.reset_value, metric_type: count, value: 24}
+            # A new start time is a reset, although the value rises. The differences are 32 and 64.
+            - {name: otlpprobe.msum.cum.reset_start, metric_type: count, value: 96}
+            # A point that starts at its own time is a reset, although its start time is the same as before. The one
+            # difference is 32.
+            - {name: otlpprobe.msum.cum.start_eq_time, metric_type: count, value: 32}
+            # A point with no start time continues the sequence, and only a fall in the value is a reset. The
+            # differences are 1, 2 and 8.
+            - {name: otlpprobe.msum.cum.zero_start, metric_type: count, value: 11}
+            # A point older than the last one is dropped. The differences are 2 and 4.
+            - {name: otlpprobe.msum.cum.out_of_order, metric_type: count, value: 6}
+            # A point with the time of the last one is dropped. The differences are 16 and 32.
+            - {name: otlpprobe.msum.cum.dup_ts, metric_type: count, value: 48}
+            - {name: otlpprobe.msum.cum.int, metric_type: count, value: 64}
+            # Two pods send one series each, 4 and 8. The tags do not hold the pod, so the intake holds one series.
+            - {name: otlpprobe.msum.cum.pods, metric_type: count, value: 12}
+            # The default setting reports the first value of a series only if the series starts after the receiver
+            # started. `first.past` starts before it, so its total is the difference 3. `first.future` starts in 2100,
+            # so its total is the first value 2000 and the difference 5.
+            - {name: otlpprobe.msum.first.past, metric_type: count, value: 3}
+            - {name: otlpprobe.msum.first.future, metric_type: count, value: 2005}
+            # A non-monotonic cumulative sum is a gauge, and a gauge holds its latest value.
+            - {name: otlpprobe.msum.cum.nonmono, metric_type: gauge, value: 3}
+            # A delta sum is a count, monotonic or not. A point that records no value reports nothing.
+            - {name: otlpprobe.msum.delta.mono, metric_type: count, value: 7}
+            - {name: otlpprobe.msum.delta.nonmono, metric_type: count, value: 6}
+            - {name: otlpprobe.msum.delta.no_recorded, metric_type: count, value: 3}
+            - {name: otlpprobe.msum.delta.exemplar, metric_type: count, value: 16}
+            - {name: otlpprobe.msum.gauge.no_value, metric_type: gauge, value: 0}
+            - {name: otlpprobe.msum.gauge.last, metric_type: gauge, value: 2}
+            # The rates of the points are 1 and 2 per second, and the series holds the latest.
+            - {name: kafka.net.bytes_out.rate, metric_type: gauge, value: 2}
+            - {name: kafka.net.bytes_in.rate, metric_type: gauge, value: 2}
+            - {name: kafka.replication.isr_shrinks.rate, metric_type: gauge, value: 2}
+            - {name: kafka.replication.isr_expands.rate, metric_type: gauge, value: 2}
+            - {name: kafka.replication.leader_elections.rate, metric_type: gauge, value: 2}
+            - {name: jvm.gc.minor_collection_count, metric_type: gauge, value: 2}
+            - {name: jvm.gc.major_collection_count, metric_type: gauge, value: 2}
+            - {name: jvm.gc.minor_collection_time, metric_type: gauge, value: 2}
+            - {name: jvm.gc.major_collection_time, metric_type: gauge, value: 2}
+            - {name: kafka.messages_in.rate, metric_type: gauge, value: 2}
+            - {name: kafka.request.produce.failed.rate, metric_type: gauge, value: 2}
+            - {name: kafka.request.fetch.failed.rate, metric_type: gauge, value: 2}
+            - {name: kafka.replication.unclean_leader_elections.rate, metric_type: gauge, value: 2}
+            - {name: kafka.log.flush_rate.rate, metric_type: gauge, value: 2}
+            # The summary counts and sums are cumulative, so each series holds the difference of the two points. Each
+            # quantile is a gauge with the value of the second point.
+            - {name: otlpprobe.msum.summary.count, metric_type: count, value: 15}
+            - {name: otlpprobe.msum.summary.sum, metric_type: count, value: 160}
+            - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 14, tags: ["quantile:0.5"]}
+            - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 30, tags: ["quantile:0.99"]}
+            - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 31, tags: ["quantile:1.0"]}
+            # The default mode sends the sketch of a delta histogram, and no `.count` or `.sum` series.
+            - {name: otlpprobe.msum.histogram, metric_type: sketch}
+          known_differences:
+            - gap: gap/otlp-rate-as-gauge-test-name
+              issue: 3406
+              names: [raymond.test.cumulative.as.gauge]
+              difference: type
+              reason: ADP reports this sum as a gauge of its rate, and the Agent reports it as a count
+      # The known difference takes the gauge sum out of the comparison, so each side's value is checked here. The
+      # Agent counts the difference of the two points, and ADP reports its rate over the ten seconds between them.
+      - step: intake_has_metric
+        on: intake-agent
+        name: raymond.test.cumulative.as.gauge
+        metric_type: count
+        value: 30
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-adp
+        name: raymond.test.cumulative.as.gauge
+        metric_type: gauge
+        value: 3
+        timeout: 1m
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlp.cumulative.monotonic"}
+        sender: adp
+        timeout: 1m
+      # Each side sends the probes itself. The steps have no count, because a receiver can split or merge the points of
+      # a series into requests as it likes.
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.msum."}
+        sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.msum."}
+        sender: agent
+        timeout: 1m

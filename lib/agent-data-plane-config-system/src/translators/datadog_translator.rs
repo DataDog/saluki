@@ -25,9 +25,11 @@ use std::time::Duration;
 use agent_data_plane_config::domains::dogstatsd::{
     FilterAction, MapperProfile, MetricMapping, MetricPrefixRule, MetricTagFilterEntry, OriginTagCardinality,
 };
+use agent_data_plane_config::domains::logs::{ProcessingRuleEntry, ProcessingRules};
 use agent_data_plane_config::domains::otlp::{
-    ContainerTagPromotion, CumulativeMonotonicMode, GrpcTransport, HistogramMode, InitialCumulativeMonotonicValue,
-    SummaryMode, DEFAULT_GRPC_KEEPALIVE_TIME, DEFAULT_GRPC_KEEPALIVE_TIMEOUT, DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
+    ContainerTagPromotion, CumulativeMonotonicMode, DebugVerbosity, GrpcTransport, HistogramMode,
+    InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_GRPC_KEEPALIVE_TIME, DEFAULT_GRPC_KEEPALIVE_TIMEOUT,
+    DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
 };
 use agent_data_plane_config::domains::traces::{ApmFeature, ReplaceRule, SqlObfuscationMode, TagFilter};
 use agent_data_plane_config::shared::{ForwarderHttpProtocol, V3SeriesMode};
@@ -80,8 +82,10 @@ impl<'a> DatadogTranslator<'a> {
         let datadog = self.datadog;
         let errors = drive(datadog, &mut self).err();
         self.apply_deprecated_max_tps_alias();
+        self.detect_receiver_tls();
         self.resolve_v3_sketch_payload_limits();
         self.drop_regex_tag_filters_shadowed_by_exact_ones();
+        self.warn_on_alternate_traces_intake_without_url();
         (self.config, errors)
     }
 
@@ -112,6 +116,29 @@ impl<'a> DatadogTranslator<'a> {
         self.config.domains.traces.target_traces_per_second = self.max_traces_per_second;
     }
 
+    /// Records, for each OTLP receiver protocol, whether an input explicitly set any `tls` value.
+    ///
+    /// This reads the merged sources, not the typed TLS fields. Those fields omit some `tls` keys, and they
+    /// hold an explicit empty value as the default.
+    fn detect_receiver_tls(&mut self) {
+        // ADP detects receiver TLS only from explicitly set `tls.<field>` leaves. This is intentionally
+        // narrower than the Agent's `ValidateDataPlaneProxy`
+        // (comp/otelcol/otlp/configcheck/configcheck_common.go). The Agent also rejects `tls:`, `tls: null`,
+        // and `tls: {}`.
+        //
+        // Those shapes never reach ADP. Configuration arrives as leaves, and empty or null sections carry none.
+        //
+        // Missing them is safe. The Agent rejects those shapes, so its OTLP ingest and relocated listeners
+        // don't start. An empty TLS section never configured TLS, so ADP downgrades nothing.
+        let receiver = &mut self.config.domains.otlp.receiver;
+        receiver.grpc.tls_configured = self
+            .sources
+            .has_explicit_under("otlp_config.receiver.protocols.grpc.tls");
+        receiver.http.tls_configured = self
+            .sources
+            .has_explicit_under("otlp_config.receiver.protocols.http.tls");
+    }
+
     /// Drops each `filter_tags_regex` rule whose key a `filter_tags` rule in the same list already has.
     ///
     /// The trace-agent skips those rules when it reads `filter_tags_regex`, so the exact rule wins.
@@ -124,6 +151,28 @@ impl<'a> DatadogTranslator<'a> {
         regex
             .reject
             .retain(|rule| !exact.reject.iter().any(|exact| exact.key == rule.key));
+    }
+
+    /// Warns when the alternate traces intake that takes effect has no URL.
+    ///
+    /// Only the first enabled intake takes effect, so a later one isn't mentioned. ADP then sends traces to the endpoint
+    /// that applies without an alternate intake, which the warning names.
+    fn warn_on_alternate_traces_intake_without_url(&self) {
+        let endpoints = &self.config.shared.endpoints;
+        let traces = &endpoints.traces;
+        let enabled = [
+            ("observability_pipelines_worker", &traces.opw_intake),
+            ("vector", &traces.vector_intake),
+        ]
+        .into_iter()
+        .find(|(_, intake)| intake.enabled);
+        if let Some((prefix, _)) = enabled.filter(|(_, intake)| intake.url.is_empty()) {
+            warn!(
+                endpoint = endpoints.traces_primary_endpoint(),
+                "`{prefix}.traces.enabled` is set but `{prefix}.traces.url` is empty: sending traces to the endpoint \
+                 that applies without it."
+            );
+        }
     }
 
     /// Records a translation error encountered while consuming.
@@ -277,6 +326,44 @@ fn non_empty_trimmed(s: String) -> Option<String> {
     }
 }
 
+/// Reads `logs_config.processing_rules` as the Agent's `GlobalProcessingRules` does
+/// (`comp/logs/agent/config/config.go`).
+///
+/// A sequence is decoded into entries here, as [`ProcessingRuleEntry::from_sequence_value`] describes, and only the
+/// shape of each rule is checked. Like `mapstructure`, a single map is read as a sequence of that rule, and an empty
+/// map as no rules. A string is kept as it is: like the Agent, ADP decodes and validates the rules when it starts the
+/// logs pipeline, so that invalid rules don't affect the other pipelines.
+fn parse_processing_rules(key: &str, raw: serde_json::Value) -> Result<ProcessingRules> {
+    use serde_json::Value;
+    let rules = match raw {
+        Value::Null => return Ok(ProcessingRules::default()),
+        Value::String(json) => return Ok(ProcessingRules::Json(json)),
+        Value::Array(rules) => rules,
+        Value::Object(rule) if rule.is_empty() => Vec::new(),
+        rule @ Value::Object(_) => vec![rule],
+        other => {
+            return Err(TranslateError::new(
+                key,
+                format!("Invalid processing rules: expected a sequence or a JSON string, got `{other}`"),
+            ))
+        }
+    };
+    rules
+        .iter()
+        .enumerate()
+        .map(|(index, rule)| {
+            ProcessingRuleEntry::from_sequence_value(rule).map_err(|error| {
+                TranslateError::new_with_context(
+                    key,
+                    format!("Invalid processing rules: processing rule {index}"),
+                    error,
+                )
+            })
+        })
+        .collect::<Result<_>>()
+        .map(ProcessingRules::Entries)
+}
+
 /// Parses one `dogstatsd_mapper_profiles` object into a [`MapperProfile`].
 ///
 /// The vendored Datadog schema declares `dogstatsd_mapper_profiles` (and `metric_tag_filterlist`)
@@ -368,62 +455,20 @@ fn parse_tag_filter_entry(key: &str, raw: serde_json::Value) -> Result<MetricTag
 /// Returns an error for the first field holding a value `mapstructure` cannot convert: a list or a map
 /// where a string is expected, or a non-empty map where a list is expected.
 fn parse_metric_prefix_rules(entries: &[serde_json::Map<String, serde_json::Value>]) -> Result<Vec<MetricPrefixRule>> {
-    fn field<'a>(entry: &'a serde_json::Map<String, serde_json::Value>, name: &str) -> &'a serde_json::Value {
-        entry
-            .get(name)
-            .or_else(|| {
-                entry
-                    .iter()
-                    .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value))
-            })
-            .unwrap_or(&serde_json::Value::Null)
-    }
+    use agent_data_plane_config::agent_decode::{field, string, string_list, DecodeError, Decoder};
 
-    fn string(path: &str, value: &serde_json::Value) -> Result<String> {
-        use serde_json::Value;
-        match value {
-            Value::Null => Ok(String::new()),
-            Value::String(value) => Ok(value.clone()),
-            Value::Bool(value) => Ok(if *value { "1" } else { "0" }.to_string()),
-            // Go's `FormatFloat(f, 'f', -1, 64)`, like Rust's `Display`, never uses an exponent.
-            Value::Number(value) if value.is_f64() => Ok(value.as_f64().unwrap_or_default().to_string()),
-            Value::Number(value) => Ok(value.to_string()),
-            Value::Array(_) => Err(TranslateError::new_with_message(
-                "metric_filterlist_prefix",
-                format!("`{path}` expected a string, got a list"),
-            )),
-            Value::Object(_) => Err(TranslateError::new_with_message(
-                "metric_filterlist_prefix",
-                format!("`{path}` expected a string, got a map"),
-            )),
-        }
-    }
-
-    fn string_list(path: &str, value: &serde_json::Value) -> Result<Vec<String>> {
-        use serde_json::Value;
-        match value {
-            Value::Null => Ok(Vec::new()),
-            Value::String(value) if value.is_empty() => Ok(Vec::new()),
-            Value::String(value) => Ok(value.split(',').map(str::to_string).collect()),
-            Value::Array(items) => items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| string(&format!("{path}[{index}]"), item))
-                .collect(),
-            Value::Object(map) if map.is_empty() => Ok(Vec::new()),
-            other => Ok(vec![string(&format!("{path}[0]"), other)?]),
-        }
-    }
-
+    let invalid = |error: DecodeError| TranslateError::new_with_message("metric_filterlist_prefix", error.to_string());
     entries
         .iter()
         .enumerate()
         .map(|(index, entry)| {
             let path = format!("metric_filterlist_prefix[{index}]");
+            let list = |name| string_list(&format!("{path}.{name}"), field(entry, name));
             Ok(MetricPrefixRule {
-                prefix: string(&format!("{path}.prefix"), field(entry, "prefix"))?,
-                except_prefix: string_list(&format!("{path}.except_prefix"), field(entry, "except_prefix"))?,
-                except_exact: string_list(&format!("{path}.except_exact"), field(entry, "except_exact"))?,
+                prefix: string(&format!("{path}.prefix"), field(entry, "prefix"), Decoder::Mapstructure)
+                    .map_err(invalid)?,
+                except_prefix: list("except_prefix").map_err(invalid)?,
+                except_exact: list("except_exact").map_err(invalid)?,
             })
         })
         .collect()
@@ -475,6 +520,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.shared.endpoints.api_key = value;
     }
 
+    fn consume_apm_config_additional_endpoints(&mut self, value: HashMap<String, Vec<String>>) {
+        self.config.shared.endpoints.traces.additional_endpoints = value;
+    }
+
     fn consume_apm_config_analyzed_rate_by_service(&mut self, value: HashMap<String, f64>) {
         self.config.domains.traces.analyzed_rate_by_service = value;
     }
@@ -509,9 +558,19 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.traces.analyzed_spans_by_service = rates_by_service;
     }
 
+    fn consume_apm_config_apm_dd_url(&mut self, value: String) {
+        self.config.shared.endpoints.traces.apm_dd_url = value.trim().to_string();
+    }
+
     fn consume_apm_config_apm_non_local_traffic(&mut self, value: bool) {
         let provenance = self.sources.provenance("apm_config.apm_non_local_traffic");
         self.config.domains.apm.non_local_traffic = ConfigValue::new(value, provenance);
+    }
+
+    fn consume_apm_config_connection_reset_interval(&mut self, value: i64) {
+        self.config.shared.endpoints.traces.connection_reset_interval = Duration::from_secs(u64::from(
+            non_positive_as_zero("apm_config.connection_reset_interval", value),
+        ));
     }
 
     fn consume_apm_config_compute_stats_by_span_kind(&mut self, value: bool) {
@@ -526,6 +585,16 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             } else {
                 0
             };
+    }
+
+    fn consume_apm_config_decoder_timeout(&mut self, value: i64) {
+        self.config.domains.apm.decoder_timeout = non_positive_as_zero("apm_config.decoder_timeout", value);
+    }
+
+    fn consume_apm_config_decoders(&mut self, value: i64) {
+        // The trace-agent panics on a negative count, but only when it builds the receiver: a translation error here
+        // would stop every pipeline, so a negative count reads as `0`, the automatic size, instead.
+        self.config.domains.apm.decoders = non_positive_as_zero("apm_config.decoders", value);
     }
 
     fn consume_apm_config_enable_rare_sampler(&mut self, value: bool) {
@@ -797,7 +866,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
                 config_key = "apm_config.sql_obfuscation_mode",
                 "{error}; falling back to the default obfuscator."
             );
-            SqlObfuscationMode::Default
+            SqlObfuscationMode::Legacy
         });
     }
 
@@ -807,6 +876,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_apm_config_telemetry_enabled(&mut self, value: bool) {
         self.config.domains.apm.telemetry_enabled = value;
+    }
+
+    fn consume_apm_config_traces_send_to_main_endpoint(&mut self, value: bool) {
+        self.config.shared.endpoints.traces.skip_main_endpoint = !value;
     }
 
     fn consume_auth_token_file_path(&mut self, value: String) {
@@ -924,6 +997,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_data_plane_experimental_otlp_proxy_agent_receiver_grpc_endpoint(&mut self, value: String) {
         self.config.domains.otlp.proxy.grpc_endpoint = value;
+    }
+
+    fn consume_data_plane_experimental_otlp_proxy_agent_receiver_http_endpoint(&mut self, value: String) {
+        self.config.domains.otlp.proxy.http_endpoint = value;
     }
 
     fn consume_data_plane_experimental_otlp_proxy_logs(&mut self, value: bool) {
@@ -1488,6 +1565,18 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.control.logging.to_syslog = value;
     }
 
+    fn consume_logs_config_processing_rules(&mut self, value: serde_json::Value) {
+        // The Agent only reads the rules when its logs agent runs. `control.logs_enabled` may not be set yet, since
+        // `logs_enabled` is consumed after this key, so read the keys that enable the logs agent directly.
+        if !(self.datadog.logs_enabled || self.datadog.log_enabled) {
+            return;
+        }
+        match parse_processing_rules("logs_config.processing_rules", value) {
+            Ok(rules) => self.config.domains.logs.processing_rules = rules,
+            Err(error) => self.record_error(error),
+        }
+    }
+
     fn consume_logs_enabled(&mut self, value: bool) {
         // See `consume_log_enabled`.
         self.config.control.logs_enabled |= value;
@@ -1564,12 +1653,39 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.shared.endpoints.opw_intake.use_v3_series = value;
     }
 
+    fn consume_observability_pipelines_worker_traces_enabled(&mut self, value: bool) {
+        self.config.shared.endpoints.traces.opw_intake.enabled = value;
+    }
+
+    fn consume_observability_pipelines_worker_traces_url(&mut self, value: String) {
+        self.config.shared.endpoints.traces.opw_intake.url = value.trim().to_string();
+    }
+
     fn consume_origin_detection_unified(&mut self, value: bool) {
         self.config.domains.dogstatsd.origin.unified = value;
     }
 
+    fn consume_otlp_config_debug_verbosity(&mut self, value: String) {
+        // The schema default is `basic`, which would turn the output on for every user, so only a configured value
+        // counts. A section declared without a `verbosity` is indistinguishable from an unset one, and stays off.
+        if self.sources.provenance("otlp_config.debug.verbosity") != Provenance::Explicit {
+            return;
+        }
+
+        // An unrecognized value leaves the output off and doesn't stop ADP from starting: this is an optional
+        // diagnostic setting, and a translation error would fail the whole configuration.
+        match value.parse::<DebugVerbosity>() {
+            Ok(verbosity) => self.config.domains.otlp.debug.verbosity = verbosity,
+            Err(error) => warn!(%error, "Invalid `otlp_config.debug.verbosity`; OTLP debug output stays off."),
+        }
+    }
+
     fn consume_otlp_config_logs_enabled(&mut self, value: bool) {
         self.config.domains.otlp.receiver.logs_enabled = value;
+    }
+
+    fn consume_otlp_config_logs_infra_attributes_tags_as_ddtags(&mut self, value: bool) {
+        self.config.domains.otlp.logs.tags_as_ddtags = value;
     }
 
     fn consume_otlp_config_metrics_delta_ttl(&mut self, value: i64) {
@@ -2047,6 +2163,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.shared.endpoints.vector_intake.use_v3_series = value;
     }
 
+    fn consume_vector_traces_enabled(&mut self, value: bool) {
+        self.config.shared.endpoints.traces.vector_intake.enabled = value;
+    }
+
+    fn consume_vector_traces_url(&mut self, value: String) {
+        self.config.shared.endpoints.traces.vector_intake.url = value.trim().to_string();
+    }
+
     fn consume_vsock_addr(&mut self, value: String) {
         self.config.control.ipc.vsock_addr = value;
     }
@@ -2074,15 +2198,16 @@ mod tests {
     use agent_data_plane_config::defaults::DEFAULT_ZSTD_COMPRESSOR_LEVEL;
     use agent_data_plane_config::domains::{
         dogstatsd::{MetricFilter, MetricPrefixRule, OriginTagCardinality},
+        logs::{ProcessingRuleEntry, ProcessingRules, SourceMatch},
         otlp::{
-            CumulativeMonotonicMode, InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_DELTA_TTL,
+            CumulativeMonotonicMode, DebugVerbosity, InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_DELTA_TTL,
             DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
         },
         traces::{ApmFeature, SqlObfuscationMode, TagFilter},
     };
     use agent_data_plane_config::shared::V3SeriesMode;
     use agent_data_plane_config::{ConfigValue, SalukiConfiguration};
-    use datadog_agent_config::{DatadogConfiguration, TranslateErrors};
+    use datadog_agent_config::{apply_datadog_env_vars, DatadogConfiguration, TranslateErrors};
     use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
     use serde_json::{json, Value};
 
@@ -2137,6 +2262,12 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// Returns whether `config` records receiver TLS for the gRPC and HTTP protocols, in that order.
+    fn receiver_tls_configured(config: &SalukiConfiguration) -> (bool, bool) {
+        let receiver = &config.domains.otlp.receiver;
+        (receiver.grpc.tls_configured, receiver.http.tls_configured)
     }
 
     /// Asserts that `actual` was set explicitly and holds `expected`.
@@ -2284,7 +2415,8 @@ mod tests {
                     "logs": logs,
                     "metrics": metrics,
                     "traces": traces,
-                    "agent_receiver_grpc_endpoint": "127.0.0.1:5000"
+                    "agent_receiver_grpc_endpoint": "127.0.0.1:5000",
+                    "agent_receiver_http_endpoint": "127.0.0.1:5001"
                 }}}}
             }));
             assert!(errors.is_none(), "translation should succeed: {errors:?}");
@@ -2295,6 +2427,7 @@ mod tests {
                 (logs, metrics, traces)
             );
             assert_eq!(proxy.grpc_endpoint, "127.0.0.1:5000");
+            assert_eq!(proxy.http_endpoint, "127.0.0.1:5001");
             assert!(proxy.enabled());
         }
     }
@@ -2310,6 +2443,91 @@ mod tests {
         assert!(!proxy.traces_enabled);
         assert!(!proxy.enabled());
         assert_eq!(proxy.grpc_endpoint, "127.0.0.1:4319");
+        assert_eq!(proxy.http_endpoint, "127.0.0.1:4320");
+    }
+
+    #[test]
+    fn otlp_receiver_tls_is_configured_by_an_explicit_value_in_a_local_file() {
+        // `cert_file` has a model field and `client_ca_file` has none, but either sets TLS up.
+        for protocol in ["grpc", "http"] {
+            for field in ["cert_file", "client_ca_file"] {
+                let (config, errors) = translate_explicit(json!({
+                    "otlp_config": { "receiver": { "protocols": { protocol: { "tls": { field: "/etc/tls.pem" } } } } }
+                }));
+                assert!(errors.is_none(), "translation should succeed: {errors:?}");
+                assert_eq!(
+                    receiver_tls_configured(&config),
+                    (protocol == "grpc", protocol == "http"),
+                    "{protocol} {field} should configure TLS for that protocol only"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn otlp_receiver_tls_is_configured_by_an_environment_variable() {
+        let vars = [(
+            "DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_TLS_CERT_FILE".to_string(),
+            "/etc/cert.pem".to_string(),
+        )];
+        let mut base = json!({});
+        apply_datadog_env_vars(&mut base, vars, true).expect("environment variables decode");
+
+        let (config, errors) = translate_explicit(base);
+        assert!(errors.is_none(), "translation should succeed: {errors:?}");
+        assert_eq!(receiver_tls_configured(&config), (true, false));
+    }
+
+    #[test]
+    fn otlp_receiver_tls_is_configured_by_an_agent_setting_from_a_file() {
+        // The Agent reports `source: file` for a value its configuration file set.
+        let (config, errors) = translate_stream(&[(
+            "otlp_config.receiver.protocols.http.tls.key_file",
+            json!("/etc/key.pem"),
+            StreamProvenance::Explicit,
+        )]);
+        assert!(errors.is_none(), "translation should succeed: {errors:?}");
+        assert_eq!(receiver_tls_configured(&config), (false, true));
+    }
+
+    #[test]
+    fn otlp_receiver_tls_is_not_configured_by_defaults() {
+        // The Agent streams every key it knows, so its defaults must not count.
+        let (config, errors) = translate_stream(&[
+            (
+                "otlp_config.receiver.protocols.grpc.tls.cert_file",
+                json!(""),
+                StreamProvenance::Default,
+            ),
+            (
+                "otlp_config.receiver.protocols.http.tls.key_file",
+                json!(""),
+                StreamProvenance::Default,
+            ),
+        ]);
+        assert!(errors.is_none(), "translation should succeed: {errors:?}");
+        assert_eq!(receiver_tls_configured(&config), (false, false));
+
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none(), "translation should succeed: {errors:?}");
+        assert_eq!(receiver_tls_configured(&config), (false, false));
+    }
+
+    // This test pins intended behavior, not a gap. `detect_receiver_tls` gives the reason. A null section is
+    // dropped while the local file loads. See `empty_otlp_receiver_tls_sections_are_not_configured` in
+    // `loaded.rs`.
+    #[test]
+    fn otlp_receiver_tls_is_not_configured_by_an_empty_section() {
+        let (config, errors) = translate_explicit(json!({
+            "data_plane": { "experimental": { "otlp": { "proxy": { "logs": true } } } },
+            "otlp_config": { "receiver": { "protocols": {
+                "grpc": { "tls": {} },
+                "http": { "tls": {} },
+            } } }
+        }));
+        assert!(errors.is_none(), "translation should succeed: {errors:?}");
+        assert!(config.domains.otlp.proxy.enabled());
+        assert_eq!(receiver_tls_configured(&config), (false, false));
     }
 
     #[test]
@@ -2661,6 +2879,8 @@ mod tests {
         assert_eq!(apm.connection_limit, 0);
         assert_eq!(apm.receiver_timeout, 0);
         assert_eq!(apm.max_payload_size, 25 * 1024 * 1024);
+        assert_eq!(apm.decoders, 0);
+        assert_eq!(apm.decoder_timeout, 1000);
         assert_defaulted(&apm.max_memory, 5e8);
         assert_defaulted(&apm.max_cpu_percent, 50.0);
         assert!(apm.telemetry_enabled);
@@ -2683,6 +2903,8 @@ mod tests {
                 "connection_limit": 100,
                 "receiver_timeout": 7,
                 "max_payload_size": 1024,
+                "decoders": 3,
+                "decoder_timeout": 250,
                 "max_memory": 1e9,
                 "max_cpu_percent": 200,
                 "telemetry": { "enabled": false },
@@ -2701,6 +2923,8 @@ mod tests {
         assert_eq!(apm.connection_limit, 100);
         assert_eq!(apm.receiver_timeout, 7);
         assert_eq!(apm.max_payload_size, 1024);
+        assert_eq!(apm.decoders, 3);
+        assert_eq!(apm.decoder_timeout, 250);
         assert_explicit(&apm.max_memory, 1e9);
         assert_explicit(&apm.max_cpu_percent, 200.0);
         assert!(!apm.telemetry_enabled);
@@ -2721,11 +2945,15 @@ mod tests {
     fn negative_trace_agent_limits_recover_as_the_trace_agent_does() {
         // The trace-agent applies no connection limit and its default timeout for any value up to 0.
         let (config, errors) = translate_explicit(json!({
-            "apm_config": { "connection_limit": -1, "receiver_timeout": -5 },
+            "apm_config": { "connection_limit": -1, "receiver_timeout": -5, "decoders": -1, "decoder_timeout": -1 },
         }));
         assert!(errors.is_none());
         assert_eq!(config.domains.apm.connection_limit, 0);
         assert_eq!(config.domains.apm.receiver_timeout, 0);
+        // A wait of up to 0 rejects a payload at once, whenever no decoder is free.
+        assert_eq!(config.domains.apm.decoder_timeout, 0);
+        // The trace-agent panics on a negative decoder count; ADP sizes the pool automatically instead.
+        assert_eq!(config.domains.apm.decoders, 0);
 
         // A negative payload size has no recovery: the trace-agent would reject every request.
         let (_, errors) = translate_explicit(json!({ "apm_config": { "max_payload_size": -1 } }));
@@ -2735,8 +2963,20 @@ mod tests {
 
     #[test]
     fn an_unknown_sql_obfuscation_mode_falls_back_to_the_default_obfuscator() {
-        let (config, errors) = translate_explicit(json!({ "apm_config": { "sql_obfuscation_mode": "obfuscate" } }));
+        for features in [json!([]), json!(["sqllexer"])] {
+            let (config, errors) = translate_explicit(json!({
+                "apm_config": { "sql_obfuscation_mode": "typo", "features": features }
+            }));
+            assert!(errors.is_none());
+            assert_eq!(
+                config.domains.traces.obfuscation.sql_obfuscation_mode,
+                SqlObfuscationMode::Legacy
+            );
+        }
 
+        let (config, errors) = translate_explicit(json!({
+            "apm_config": { "sql_obfuscation_mode": "", "features": ["sqllexer"] }
+        }));
         assert!(errors.is_none());
         assert_eq!(
             config.domains.traces.obfuscation.sql_obfuscation_mode,
@@ -2925,6 +3165,176 @@ mod tests {
         assert!(error.to_string().contains("greater than or equal to 0"));
     }
 
+    fn processing_rule_entry(rule_type: &str, name: &str, pattern: &str) -> ProcessingRuleEntry {
+        ProcessingRuleEntry {
+            rule_type: rule_type.into(),
+            name: name.into(),
+            pattern: pattern.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn logs_processing_rules_translate_from_a_sequence() {
+        let rules = json!([
+            { "type": "exclude_at_match", "name": "exclude", "pattern": "^debug" },
+            { "type": "mask_sequences", "name": "mask", "pattern": "(id=)[0-9]+", "replace_placeholder": "${1}x" },
+            {
+                "type": "remap_source",
+                "name": "remap",
+                "matching": [{ "attribute": "vendor", "value": "acme", "new_source": "acme_logs" }]
+            },
+        ]);
+        let (config, errors) =
+            translate_explicit(json!({ "logs_enabled": true, "logs_config": { "processing_rules": rules } }));
+
+        assert!(errors.is_none(), "unexpected errors: {errors:?}");
+        assert_eq!(
+            config.domains.logs.processing_rules,
+            ProcessingRules::Entries(vec![
+                processing_rule_entry("exclude_at_match", "exclude", "^debug"),
+                ProcessingRuleEntry {
+                    replace_placeholder: "${1}x".into(),
+                    ..processing_rule_entry("mask_sequences", "mask", "(id=)[0-9]+")
+                },
+                ProcessingRuleEntry {
+                    matching: vec![SourceMatch {
+                        attribute: "vendor".into(),
+                        value: "acme".into(),
+                        new_source: "acme_logs".into(),
+                    }],
+                    ..processing_rule_entry("remap_source", "remap", "")
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn logs_processing_rules_keep_a_string_as_it_is() {
+        // Like the Agent, ADP decodes a string when it starts the logs pipeline, so a string that isn't JSON doesn't fail
+        // translation.
+        for rules in [
+            r#"[{"type": "exclude_at_match", "name": "exclude", "pattern": "^debug"}]"#,
+            "- type: exclude_at_match\n  name: exclude\n  pattern: ^debug",
+            "",
+        ] {
+            let (config, errors) =
+                translate_explicit(json!({ "logs_enabled": true, "logs_config": { "processing_rules": rules } }));
+
+            assert!(errors.is_none(), "unexpected errors for {rules:?}: {errors:?}");
+            assert_eq!(
+                config.domains.logs.processing_rules,
+                ProcessingRules::Json(rules.into()),
+                "{rules:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn null_logs_processing_rule_fields_read_as_empty() {
+        // A YAML field with no value is null. Like the Agent, read it as an empty value.
+        let rule = json!({ "type": "mask_sequences", "name": "strip", "pattern": null, "matching": null });
+        let (config, errors) =
+            translate_explicit(json!({ "logs_enabled": true, "logs_config": { "processing_rules": [rule] } }));
+
+        assert!(errors.is_none(), "unexpected errors: {errors:?}");
+        assert_eq!(
+            config.domains.logs.processing_rules,
+            ProcessingRules::Entries(vec![processing_rule_entry("mask_sequences", "strip", "")])
+        );
+    }
+
+    #[test]
+    fn logs_processing_rules_are_only_read_when_the_logs_agent_is_enabled() {
+        // Like the Agent, the rules aren't read unless `logs_enabled` or `log_enabled` turns on the logs agent, so even a
+        // value of the wrong type doesn't fail translation.
+        for rules in [json!([{ "type": "exclude_truncated", "name": "truncated" }]), json!(7)] {
+            let (config, errors) = translate_explicit(json!({ "logs_config": { "processing_rules": rules } }));
+            assert!(errors.is_none(), "unexpected errors for {rules}: {errors:?}");
+            assert_eq!(config.domains.logs.processing_rules, ProcessingRules::default());
+        }
+
+        let rules = json!([{ "type": "exclude_truncated", "name": "truncated" }]);
+        for enabling_key in ["logs_enabled", "log_enabled"] {
+            let (config, errors) =
+                translate_explicit(json!({ enabling_key: true, "logs_config": { "processing_rules": rules } }));
+            assert!(errors.is_none(), "unexpected errors with {enabling_key}: {errors:?}");
+            assert_eq!(
+                config.domains.logs.processing_rules,
+                ProcessingRules::Entries(vec![processing_rule_entry("exclude_truncated", "truncated", "")]),
+                "{enabling_key}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_logs_processing_rules_translate_without_errors() {
+        // The rules are validated when the logs pipeline starts, so an invalid rule doesn't fail translation.
+        let rules = json!([
+            { "type": "exclude_at_match", "name": "no_pattern" },
+            { "type": "drop_everything", "name": "unknown" },
+            { "type": "mask_sequences", "name": "bad_pattern", "pattern": "(" },
+        ]);
+        let (config, errors) =
+            translate_explicit(json!({ "logs_enabled": true, "logs_config": { "processing_rules": rules } }));
+
+        assert!(errors.is_none(), "unexpected errors: {errors:?}");
+        let ProcessingRules::Entries(entries) = config.domains.logs.processing_rules else {
+            panic!("expected entries");
+        };
+        assert_eq!(entries.len(), 3);
+    }
+
+    #[test]
+    fn undecodable_logs_processing_rules_fail_naming_the_rule() {
+        let rules = json!([
+            { "type": "exclude_truncated", "name": "valid" },
+            { "type": "exclude_at_match", "name": ["a"], "pattern": "a" },
+        ]);
+        let (config, errors) =
+            translate_explicit(json!({ "logs_enabled": true, "logs_config": { "processing_rules": rules } }));
+
+        let error = errors.expect("an undecodable rule should fail").to_string();
+        assert!(
+            error.contains("`logs_config.processing_rules`, Invalid processing rules: processing rule 1: `name` expected a string, got a list"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(config.domains.logs.processing_rules, ProcessingRules::default());
+    }
+
+    #[test]
+    fn a_logs_processing_rules_map_reads_as_one_rule() {
+        // Like `mapstructure`, which reads a map where a list is expected as a list of that map.
+        for (rules, expected) in [
+            (
+                json!({ "type": "exclude_at_match", "name": "exclude", "pattern": "^debug" }),
+                vec![processing_rule_entry("exclude_at_match", "exclude", "^debug")],
+            ),
+            (json!({}), vec![]),
+        ] {
+            let (config, errors) =
+                translate_explicit(json!({ "logs_enabled": true, "logs_config": { "processing_rules": rules } }));
+
+            assert!(errors.is_none(), "unexpected errors for {rules}: {errors:?}");
+            assert_eq!(
+                config.domains.logs.processing_rules,
+                ProcessingRules::Entries(expected),
+                "{rules}"
+            );
+        }
+    }
+
+    #[test]
+    fn logs_processing_rules_of_another_type_fail() {
+        let (_, errors) = translate_explicit(json!({ "logs_enabled": true, "logs_config": { "processing_rules": 7 } }));
+
+        let error = errors.expect("a number should fail").to_string();
+        assert!(
+            error.contains("expected a sequence or a JSON string"),
+            "unexpected error: {error}"
+        );
+    }
+
     #[test]
     fn dogstatsd_mapper_profiles_translate_from_a_sequence_or_json_string() {
         let profiles = json!([{
@@ -2987,6 +3397,89 @@ mod tests {
         assert!(errors.is_none());
         assert_eq!(config.domains.dogstatsd.mapper.profiles.len(), 1);
         assert!(config.domains.dogstatsd.mapper.profiles[0].mappings.is_empty());
+    }
+
+    #[test]
+    fn traces_intake_settings_translate_apart_from_the_shared_endpoints() {
+        let (config, errors) = translate_explicit(json!({
+            "additional_endpoints": { "https://shared.example.com": ["shared-key"] },
+            "apm_config": {
+                "apm_dd_url": " https://apm.example.com ",
+                "additional_endpoints": {
+                    "https://apm-additional.example.com": ["key-a", "key-b"],
+                },
+            },
+            "observability_pipelines_worker": { "traces": { "enabled": true, "url": " https://opw.example.com " } },
+            "vector": { "traces": { "enabled": true, "url": "https://vector.example.com" } },
+        }));
+
+        assert!(errors.is_none());
+        let endpoints = &config.shared.endpoints;
+        assert_eq!("https://apm.example.com", endpoints.traces.apm_dd_url);
+        assert_eq!(
+            HashMap::from([(
+                "https://apm-additional.example.com".to_string(),
+                vec!["key-a".to_string(), "key-b".to_string()],
+            )]),
+            endpoints.traces.additional_endpoints
+        );
+        assert!(endpoints.traces.opw_intake.enabled);
+        assert_eq!("https://opw.example.com", endpoints.traces.opw_intake.url);
+        assert!(endpoints.traces.vector_intake.enabled);
+        assert_eq!("https://vector.example.com", endpoints.traces.vector_intake.url);
+
+        // The shared endpoints and the metrics intakes don't see them.
+        assert_eq!(
+            HashMap::from([("https://shared.example.com".to_string(), vec!["shared-key".to_string()])]),
+            endpoints.additional_endpoints
+        );
+        assert!(!endpoints.opw_intake.enabled);
+        assert!(!endpoints.vector_intake.enabled);
+    }
+
+    #[test]
+    fn the_traces_connection_reset_interval_reads_seconds_and_recovers_from_negatives() {
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none());
+        assert_eq!(Duration::ZERO, config.shared.endpoints.traces.connection_reset_interval);
+
+        for (value, expected) in [(30, 30), (0, 0), (-1, 0)] {
+            let (config, errors) = translate_explicit(json!({
+                "apm_config": { "connection_reset_interval": value },
+            }));
+
+            assert!(errors.is_none());
+            assert_eq!(
+                Duration::from_secs(expected),
+                config.shared.endpoints.traces.connection_reset_interval,
+                "{value}"
+            );
+            // Only traces follow the key: the shared forwarder keeps its own interval.
+            assert_eq!(0, config.shared.endpoints.forwarder.connection_reset_interval);
+        }
+    }
+
+    #[test]
+    fn the_main_traces_endpoint_is_skipped_when_the_setting_is_false() {
+        for (value, expected) in [(false, true), (true, false)] {
+            let (config, errors) = translate_explicit(json!({
+                "apm_config": { "traces_send_to_main_endpoint": value },
+            }));
+
+            assert!(errors.is_none());
+            assert_eq!(expected, config.shared.endpoints.traces.skip_main_endpoint, "{value}");
+        }
+    }
+
+    #[test]
+    fn traces_intake_settings_are_unset_by_default() {
+        let (config, errors) = translate_explicit(json!({}));
+
+        assert!(errors.is_none());
+        assert_eq!(
+            agent_data_plane_config::shared::TracesIntake::default(),
+            config.shared.endpoints.traces
+        );
     }
 
     #[test]
@@ -4313,5 +4806,64 @@ mod tests {
         let errors = errors.expect("zero delta_ttl should record a translation error");
         assert!(errors.to_string().contains("otlp_config.metrics.delta_ttl"));
         assert!(errors.to_string().contains("time to live must be positive"));
+    }
+
+    #[test]
+    fn otlp_debug_verbosity_translates_each_explicit_level() {
+        for (configured, expected) in [
+            ("none", DebugVerbosity::None),
+            ("basic", DebugVerbosity::Basic),
+            ("normal", DebugVerbosity::Normal),
+            ("detailed", DebugVerbosity::Detailed),
+            ("Basic", DebugVerbosity::Basic),
+            ("DETAILED", DebugVerbosity::Detailed),
+        ] {
+            let (config, errors) = translate_explicit(json!({
+                "otlp_config": { "debug": { "verbosity": configured } }
+            }));
+
+            assert!(errors.is_none());
+            assert_eq!(config.domains.otlp.debug.verbosity, expected);
+        }
+    }
+
+    #[test]
+    fn otlp_debug_verbosity_is_off_when_unset() {
+        let (config, errors) = translate_explicit(json!({}));
+
+        assert!(errors.is_none());
+        assert_eq!(config.domains.otlp.debug.verbosity, DebugVerbosity::None);
+    }
+
+    #[test]
+    fn otlp_debug_verbosity_stays_off_when_the_stream_supplies_its_default() {
+        // The stream carries the schema default `basic` for every user who configured nothing.
+        let (config, errors) =
+            translate_stream(&[("otlp_config.debug.verbosity", json!("basic"), StreamProvenance::Default)]);
+
+        assert!(errors.is_none());
+        assert_eq!(config.domains.otlp.debug.verbosity, DebugVerbosity::None);
+    }
+
+    #[test]
+    fn otlp_debug_verbosity_honors_an_explicit_value_from_the_stream() {
+        let (config, errors) = translate_stream(&[(
+            "otlp_config.debug.verbosity",
+            json!("detailed"),
+            StreamProvenance::Explicit,
+        )]);
+
+        assert!(errors.is_none());
+        assert_eq!(config.domains.otlp.debug.verbosity, DebugVerbosity::Detailed);
+    }
+
+    #[test]
+    fn otlp_debug_verbosity_unknown_value_stays_off_without_failing_translation() {
+        let (config, errors) = translate_explicit(json!({
+            "otlp_config": { "debug": { "verbosity": "loud" } }
+        }));
+
+        assert_eq!(config.domains.otlp.debug.verbosity, DebugVerbosity::None);
+        assert!(errors.is_none(), "an unknown verbosity must not fail the configuration");
     }
 }

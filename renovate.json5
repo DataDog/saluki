@@ -134,9 +134,22 @@
         "**cargo-auditable** — Also update `$CargoAuditableVersion` and `$CargoAuditableSha256` in `ci/tooling/windows-build-adp.ps1`.",
       ],
     },
+    // cargo-machete 0.10 calls `Path::is_empty`, which is unstable in the
+    // pinned Rust toolchain, so it doesn't compile. Remove this rule when the
+    // toolchain in `rust-toolchain.toml` has a stable `Path::is_empty`. See
+    // https://github.com/bnjbvr/cargo-machete/issues/298.
+    {
+      matchManagers: [
+        "custom.regex",
+      ],
+      matchPackageNames: [
+        "cargo-machete",
+      ],
+      allowedVersions: "<0.10",
+    },
     // A new version of a tool that the build CI image installs (`make
     // cargo-preinstall`) is built from source in each CI job until the image
-    // is regenerated.
+    // pipeline rebuilds the image.
     {
       matchManagers: [
         "custom.regex",
@@ -145,7 +158,7 @@
         "crate",
       ],
       prBodyNotes: [
-        "**Cargo tool update** — After merging, run the `generate-build-ci-image` and `promote-build-ci-image` jobs, so that CI jobs stop building the new versions from source.",
+        "**Cargo tool update** — Until the nightly image pipeline rebuilds `build-ci`, CI jobs build the new versions from source. To update the image sooner, a maintainer can run a pipeline on `main` with `BUILD_HELPER_IMAGES=true` after this merges.",
       ],
     },
     // Use Cargo's semver interpretation for all Cargo dependencies. Cargo
@@ -219,6 +232,20 @@
         "rust-toolchain",
       ],
       enabled: false,
+    },
+    // aws-lc-rs selects the AWS-LC FIPS module through its `aws-lc-fips-sys` dependency, and it has only moved to a
+    // new FIPS module in a minor release (1.18.0 moved from FIPS 3 to FIPS 4). FIPS builds must stay on a certified
+    // module, and the `aws-lc-fips-sys` ban in deny.toml fails CI for an uncertified one. Without this rule, a minor
+    // release that moves to the uncertified AWS-LC-FIPS 5 module would fail the weekly non-major group PR. Allow patch
+    // releases, and raise this bound by hand after checking which module the next minor release bundles.
+    {
+      matchManagers: [
+        "cargo",
+      ],
+      matchPackageNames: [
+        "aws-lc-rs",
+      ],
+      allowedVersions: "<1.20",
     },
     // smallvec 1.16 is blocked transitively: serde-saphyr 0.0.29 (via kube-client, used by panoramic)
     // requires `smallvec <1.16`. Renovate cannot generate a Cargo.lock for this bump, and a single failed

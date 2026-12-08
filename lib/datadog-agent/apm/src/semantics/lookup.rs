@@ -151,6 +151,52 @@ pub fn lookup_string<A: Accessor>(registry: &Registry, accessor: &A, concept: Co
     None
 }
 
+/// A concept value in the type it was stored with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LookupValue<'a> {
+    /// A non-empty string value.
+    Str(&'a str),
+    /// An integer value.
+    Int(i64),
+    /// A floating-point value.
+    Float(f64),
+}
+
+/// Look up a concept without converting the value to another type.
+///
+/// Resolves the same attribute as [`lookup_string`] (same precedence and `when` gating) but returns the value as it
+/// is stored, so callers can avoid allocating a string for it.
+pub fn lookup_value<'a, A: Accessor>(
+    registry: &Registry, accessor: &'a A, concept: Concept,
+) -> Option<LookupValue<'a>> {
+    let tags = registry.get_attribute_precedence(concept)?;
+    for tag in tags {
+        if !conditions_match(accessor, tag) {
+            continue;
+        }
+        match tag.value_type {
+            ValueType::String => {
+                if let Some(s) = accessor.get_string(&tag.name) {
+                    if !s.is_empty() {
+                        return Some(LookupValue::Str(s));
+                    }
+                }
+            }
+            ValueType::Int64 => {
+                if let Some(v) = accessor.get_int64(&tag.name) {
+                    return Some(LookupValue::Int(v));
+                }
+            }
+            ValueType::Float64 => {
+                if let Some(v) = accessor.get_float64(&tag.name) {
+                    return Some(LookupValue::Float(v));
+                }
+            }
+        }
+    }
+    None
+}
+
 // Mirror Go's `strconv.FormatFloat(v, 'f', -1, 64)`: integer-valued floats
 // print without a fractional part, otherwise the shortest decimal form.
 fn format_float(v: f64) -> String {
@@ -205,6 +251,75 @@ mod tests {
                 _ => None,
             }
         }
+    }
+
+    #[test]
+    fn value_returns_stored_type() {
+        let attrs = vec![("rpc.grpc.status_code", Value::Int(14))];
+        let a = TestAccessor::new(&attrs);
+        assert_eq!(
+            lookup_value(&EMBEDDED_REGISTRY, &a, Concept::RpcGrpcStatusCode),
+            Some(LookupValue::Int(14))
+        );
+
+        let attrs = vec![("rpc.grpc.status_code", Value::String("14.0".into()))];
+        let a = TestAccessor::new(&attrs);
+        assert_eq!(
+            lookup_value(&EMBEDDED_REGISTRY, &a, Concept::RpcGrpcStatusCode),
+            Some(LookupValue::Str("14.0"))
+        );
+
+        let attrs = vec![("_dd.top_level", Value::Double(1.5))];
+        let a = TestAccessor::new(&attrs);
+        assert_eq!(
+            lookup_value(&EMBEDDED_REGISTRY, &a, Concept::DdTopLevel),
+            Some(LookupValue::Float(1.5))
+        );
+    }
+
+    #[test]
+    fn value_skips_empty_string_and_keeps_precedence() {
+        // An empty string is skipped, so the next tag in the precedence list wins.
+        let attrs = vec![
+            ("rpc.grpc.status_code", Value::String(String::new())),
+            ("grpc.code", Value::Int(14)),
+        ];
+        let a = TestAccessor::new(&attrs);
+        assert_eq!(
+            lookup_value(&EMBEDDED_REGISTRY, &a, Concept::RpcGrpcStatusCode),
+            Some(LookupValue::Int(14))
+        );
+
+        // The earlier string tag wins over a later integer tag.
+        let attrs = vec![
+            ("rpc.grpc.status_code", Value::String("UNAVAILABLE".into())),
+            ("grpc.code", Value::Int(14)),
+        ];
+        let a = TestAccessor::new(&attrs);
+        assert_eq!(
+            lookup_value(&EMBEDDED_REGISTRY, &a, Concept::RpcGrpcStatusCode),
+            Some(LookupValue::Str("UNAVAILABLE"))
+        );
+    }
+
+    #[test]
+    fn value_when_condition_failure_skips_fallback() {
+        let attrs = vec![
+            ("rpc.response.status_code", Value::Int(14)),
+            ("rpc.system", Value::String("apache_dubbo".into())),
+        ];
+        let a = TestAccessor::new(&attrs);
+        assert_eq!(lookup_value(&EMBEDDED_REGISTRY, &a, Concept::RpcGrpcStatusCode), None);
+
+        let attrs = vec![
+            ("rpc.response.status_code", Value::Int(14)),
+            ("rpc.system.name", Value::String("grpc".into())),
+        ];
+        let a = TestAccessor::new(&attrs);
+        assert_eq!(
+            lookup_value(&EMBEDDED_REGISTRY, &a, Concept::RpcGrpcStatusCode),
+            Some(LookupValue::Int(14))
+        );
     }
 
     #[test]

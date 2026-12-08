@@ -208,6 +208,9 @@ reviewed pull requests. Once a line has the file, removing the file or `target` 
   sync and pipeline creation to occur.
 - The pipeline should progress through the `test`, `build`, `correctness`, and `release` stages without issue,
   including the `check-release-agent-version` job.
+- If `check-adp-app-base-freshness` shows a warning, the base of the public images can be out of date, or have a
+  different Ubuntu release than this branch. See
+  [The freshness check](../development/ci-images.md#the-freshness-check) before you publish.
 - Once all stages have completed, the `release` stage will have a number of blocked jobs: standalone image publishing,
   release tarball publishing, and so on. These jobs perform any necessary final packaging and publish ADP release
   artifacts, in their various forms, to the relevant container registries and object storage. They _must_ be triggered

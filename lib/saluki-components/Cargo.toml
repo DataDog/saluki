@@ -40,6 +40,7 @@ http-serde-ext = { workspace = true }
 hyper = { workspace = true, features = ["client"] }
 hyper-http-proxy = { workspace = true }
 itoa = { workspace = true }
+libdd-trace-normalization = { workspace = true }
 libdd-trace-obfuscation = { workspace = true }
 lru-slab = { workspace = true }
 memchr = { workspace = true }
@@ -61,6 +62,7 @@ rmp-serde = { workspace = true }
 
 # TLS dependencies used by the OTLP receiver to configure server-side TLS.
 rustls = { workspace = true }
+ryu-js = { workspace = true }
 saluki-antithesis = { workspace = true }
 saluki-api = { workspace = true }
 saluki-common = { workspace = true }
@@ -72,6 +74,7 @@ saluki-io = { workspace = true }
 saluki-metadata = { workspace = true }
 saluki-metrics = { workspace = true }
 saluki-tls = { workspace = true }
+saluki-transform-kernels = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -102,7 +105,10 @@ zstd = { workspace = true }
 
 [dev-dependencies]
 async-compression = { workspace = true, features = ["gzip", "tokio"] }
+axum = { workspace = true, features = ["http2"] }
+criterion = { workspace = true }
 datadog-agent-apm = { workspace = true, features = ["test-util"] }
+datadog-agent-event-platform = { workspace = true }
 proptest = { workspace = true }
 saluki-config = { workspace = true, features = ["test-util"] }
 saluki-core = { workspace = true, features = ["test-util"] }
@@ -114,3 +120,17 @@ tempfile = { workspace = true }
 test-strategy = { workspace = true }
 tokio = { workspace = true, features = ["time", "io-util", "net", "rt", "test-util"] }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
+
+[target.'cfg(not(target_os = "aix"))'.dev-dependencies]
+dhat = { workspace = true }
+
+# Run the allocation test without the libtest harness, so that the lazy initializations of the harness don't count as
+# allocations of the code under test. See issue #625.
+[[bench]]
+name = "dd_trace_normalizer"
+harness = false
+
+[[test]]
+name = "dd_trace_normalizer_allocations"
+path = "tests/dd_trace_normalizer_allocations.rs"
+harness = false

@@ -1,5 +1,23 @@
 include:
-  - .gitlab/*.yml
+  # CI base container image update pipeline.
+  #
+  # Only runs on a schedule / manual invocation for building/promotion of updated base container images
+  # used in our CI jobs.
+  - local: .gitlab/images/ci-images.yml
+  # Devcontainer update pipeline.
+  #
+  # Only runs on branches/PRs related to updating our devcontainer configuration.
+  - local: .gitlab/devcontainer/pipeline.yml
+    rules:
+      - if: $BUILD_HELPER_IMAGES != "true" && $CI_COMMIT_REF_NAME =~ /^engraver-auto-(bump-feature|workspaces-devcontainer-update)-/
+  # Baseline pipeline for Saluki / Agent Data Plane.
+  #
+  # Our wildcard usage doesn't include subdirectories in `.gitlab`, which lets us avoid including the above
+  # pipelines as part of this include.
+  - local: .gitlab/*.yml
+    rules:
+      - if: $BUILD_HELPER_IMAGES != "true" && $CI_COMMIT_REF_NAME !~ /^engraver-auto-(bump-feature|workspaces-devcontainer-update)-/
+  # Configures Slack notifications for pipeline failures.
   - 'https://gitlab-templates.ddbuild.io/slack-notifier/v3-sdm/template.yml'
 
 stages:
@@ -54,20 +72,21 @@ variables:
   # output artifacts like ADP itself.
   SALUKI_IMAGE_REPO_PREFIX: "saluki"
   SALUKI_IMAGE_REPO_BASE: "${IMAGE_REGISTRY}/${SALUKI_IMAGE_REPO_PREFIX}"
+  SALUKI_BASE_CI_IMAGE: "${SALUKI_IMAGE_REPO_BASE}/base-ci:latest"
   SALUKI_BUILD_CI_IMAGE: "${SALUKI_IMAGE_REPO_BASE}/build-ci:latest"
   SALUKI_GENERAL_CI_IMAGE: "${SALUKI_IMAGE_REPO_BASE}/general-ci:latest"
   SALUKI_SMP_CI_IMAGE: "${SALUKI_IMAGE_REPO_BASE}/smp-ci:latest"
-  SALUKI_BUILDCACHE_CI_IMAGE: "${SALUKI_IMAGE_REPO_BASE}/buildcache-ci:latest"
+  SALUKI_ADP_APP_BASE_IMAGE: "${SALUKI_IMAGE_REPO_BASE}/adp-app-base:latest"
   SPDX_LICENSES_IMAGE: "registry.ddbuild.io/images/spdx-license-list-data:3.28.0"
 
   # Base images to copy Agent Data Plane into, depending on whether the image is meant for our internal environment or
-  # public registries.
+  # public registries. The public base is `PUBLIC_BASE_IMAGE` plus CA certificates (see docs/development/ci-images.md).
   ADP_INTERNAL_BASE_IMAGE: "${GBI_BASE_IMAGE}"
-  ADP_PUBLIC_BASE_IMAGE: "${PUBLIC_BASE_IMAGE}"
+  ADP_PUBLIC_BASE_IMAGE: "${SALUKI_ADP_APP_BASE_IMAGE}"
 
-  # Our build image (see ci/images/definitions/build/Dockerfile) is based on the Datadog Agent's Linux build image,
-  # which ships crosstool-NG cross-toolchains targeting an old glibc (x86_64 -> 2.17, aarch64 -> 2.23). ADP links and
-  # compiles against those toolchains so it runs on every OS the Datadog Agent supports.
+  # Our build image (see ci/images/definitions/build/Dockerfile) has the crosstool-NG toolchains of the Datadog Agent's
+  # Linux build image, which target an old glibc (x86_64 -> 2.17, aarch64 -> 2.23). ADP links and compiles against
+  # those toolchains so it runs on every OS the Datadog Agent supports.
   ADP_BUILD_IMAGE: "${SALUKI_BUILD_CI_IMAGE}"
 
   ADP_IMAGE_REPO_NAME: "${SALUKI_IMAGE_REPO_PREFIX}/agent-data-plane"
@@ -211,3 +230,16 @@ default:
   tags: ["macos:tart"]
   image: 486234852809.dkr.ecr.us-east-1.amazonaws.com/ci/ci-platform-machine-images/tart-vm:saluki-sonoma-latest
   interruptible: true
+
+# Skips a job on pushes to development branches, which include merge queue branches. Use it for a job whose
+# coverage another job mostly repeats, such as the amd64 variant of a test job that also runs on arm64. Pushes to
+# `main` and release branches, tags, schedules, and pipelines from the web UI or the API still run the job. A
+# `needs` entry that names the job must be `optional`.
+.skip-on-development-push:
+  rules:
+    # A job without `rules` never runs in a merge request pipeline. Keep that behavior.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "external_pull_request_event") && $CI_COMMIT_TAG == null && $CI_COMMIT_BRANCH != "main" && $CI_COMMIT_BRANCH !~ /^releases\//
+      when: never
+    - when: on_success

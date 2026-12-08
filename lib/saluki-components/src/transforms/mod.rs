@@ -23,6 +23,9 @@ pub use self::host_enrichment::HostEnrichmentConfiguration;
 mod dogstatsd_mapper;
 pub use self::dogstatsd_mapper::{DogStatsDMapperConfiguration, DogStatsDMapperProfile, DogStatsDMetricMapping};
 
+mod logs_processing_rules;
+pub use self::logs_processing_rules::{LogsProcessingRule, LogsProcessingRulesConfiguration};
+
 mod metric_router;
 pub use self::metric_router::MetricRouterConfiguration;
 
@@ -36,10 +39,8 @@ pub use self::apm_stats::ApmStatsTransformConfiguration;
 
 mod trace_obfuscation;
 pub use self::trace_obfuscation::TraceObfuscationConfiguration;
-pub use crate::common::datadog::obfuscation::{
-    CreditCardObfuscationConfig, EsObfuscationConfig, HttpObfuscationConfig, MemcachedObfuscationConfig,
-    MongoObfuscationConfig, ObfuscationConfig, OpenSearchObfuscationConfig, RedisObfuscationConfig,
-    SqlObfuscationConfig, ValkeyObfuscationConfig,
-};
+mod dd_trace_normalizer;
+pub use self::dd_trace_normalizer::DatadogTraceNormalizerConfiguration;
+
 mod trace_tag_replacer;
 pub use self::trace_tag_replacer::{ReplaceRule, TraceTagReplacerConfiguration};

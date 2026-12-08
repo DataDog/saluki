@@ -1,0 +1,9 @@
+seed: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131]
+target: "{{ self.connections.comparison_target.url }}/opentelemetry.proto.collector.trace.v1.TraceService/Export"
+aggregation_bucket_width_secs: 10
+volume: 1
+corpus:
+  size: 1
+  payload:
+    # ExportTraceServiceRequest with the `ottl.*` transform probes.
+    static_base64: "CogFCigKJgoMc2VydmljZS5uYW1lEhYKFHByb2JlLW90dGwtdHJhbnNmb3JtEtsEEnAKEAAAAAAAAAAAAAAAAAAAExESCAAAExEAAAABKghvdHRsLnN0cjACOQAAKjb+nJcXQUBLdjb+nJcXShwKDm9wZXJhdGlvbi5uYW1lEgoKCG90dGwuc3RyShYKCHByb2JlLmlkEgoKCG90dGwuc3RyEnAKEAAAAAAAAAAAAAAAAAAAExISCAAAExIAAAABKghvdHRsLmludDACOQAAKjb+nJcXQUBLdjb+nJcXShwKDm9wZXJhdGlvbi5uYW1lEgoKCG90dGwuaW50ShYKCHByb2JlLmlkEgoKCG90dGwuaW50EnkKEAAAAAAAAAAAAAAAAAAAExMSCAAAExMAAAABKgtvdHRsLmRvdWJsZTACOQAAKjb+nJcXQUBLdjb+nJcXSh8KDm9wZXJhdGlvbi5uYW1lEg0KC290dGwuZG91YmxlShkKCHByb2JlLmlkEg0KC290dGwuZG91YmxlEn8KEAAAAAAAAAAAAAAAAAAAExQSCAAAExQAAAABKg1vdHRsLnByaW9yaXR5MAI5AAAqNv6clxdBQEt2Nv6clxdKIQoOb3BlcmF0aW9uLm5hbWUSDwoNb3R0bC5wcmlvcml0eUobCghwcm9iZS5pZBIPCg1vdHRsLnByaW9yaXR5EnkKEAAAAAAAAAAAAAAAAAAAExUSCAAAExUAAAABKgtvdHRsLnRpbWluZzACOQAAKjb+nJcXQUBLdjb+nJcXSh8KDm9wZXJhdGlvbi5uYW1lEg0KC290dGwudGltaW5nShkKCHByb2JlLmlkEg0KC290dGwudGltaW5n"

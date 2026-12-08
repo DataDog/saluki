@@ -3,7 +3,6 @@ pub mod config;
 pub mod endpoints;
 pub mod io;
 pub mod middleware;
-pub mod obfuscation;
 pub mod protocol;
 pub(crate) mod proxy;
 pub mod request_builder;
@@ -19,9 +18,15 @@ pub mod validation;
 pub(crate) mod version_data;
 
 use saluki_common::collections::FastHashMap;
-use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace};
+use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt, Span, Trace, TraceIngestInfo};
 use stringtheory::MetaString;
 use tracing::debug;
+
+/// Lowest valid HTTP status code.
+pub(crate) const MIN_HTTP_STATUS_CODE: u64 = 100;
+
+/// Exclusive upper bound of valid HTTP status codes.
+pub(crate) const MAX_HTTP_STATUS_CODE: u64 = 600;
 
 /// Metric key used to store Datadog sampling priority (`_sampling_priority_v1`).
 pub const SAMPLING_PRIORITY_METRIC_KEY: &str = "_sampling_priority_v1";
@@ -91,6 +96,9 @@ pub const TOP_LEVEL_KEY: &str = "_top_level";
 /// Span attribute key used to mark spans that sampling kept as standalone events (`_dd.analyzed`).
 pub const KEY_ANALYZED_SPANS: &str = "_dd.analyzed";
 
+/// Span attribute key a tracer uses to mark the spans it considers top-level (`_dd.top_level`).
+pub const TRACER_TOP_LEVEL_KEY: &str = "_dd.top_level";
+
 /// Decision maker value for probabilistic sampling (matches Datadog Agent).
 pub const DECISION_MAKER_PROBABILISTIC: &str = "-9";
 
@@ -120,7 +128,15 @@ pub fn sample_by_rate(trace_id: u64, rate: f64) -> bool {
     }
 }
 
+/// Returns the env a trace is sampled under.
+///
+/// A Datadog trace is sampled under its tracer payload's env, as `processedTraceV1` sets `TracerEnv` from
+/// `TracerPayload.Env()` (`agent.go`): the env attributes a v0.x payload's spans keep are ignored. An OTLP trace is
+/// sampled under its root span's env, else the first span env, else the payload env, as `traceutil.GetEnv`.
 pub fn get_trace_env(trace: &Trace, root_span_idx: usize) -> Option<&MetaString> {
+    if trace.ingest_info() == TraceIngestInfo::Datadog {
+        return (!trace.payload.env.is_empty()).then_some(&trace.payload.env);
+    }
     // logic taken from here: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/traceutil/trace.go#L19-L20
     let env = trace
         .spans()
@@ -193,6 +209,39 @@ pub fn get_root_span_index(spans: &[Span]) -> Option<usize> {
     Some(length - 1)
 }
 
+/// Marks the spans the tracer flagged as top-level (`_dd.top_level` = 1) with `_top_level`, in-place.
+///
+/// Used instead of [`compute_top_level`] when the client already computed top-level spans. Datadog traces read the
+/// flag through [`as_double_value`]. OTLP traces read it as a number only, as the trace-agent reads span metrics on
+/// its OTLP path.
+pub fn update_tracer_top_level(spans: &mut [Span], ingest_info: TraceIngestInfo) {
+    let read_flag = match ingest_info {
+        TraceIngestInfo::Datadog => as_double_value,
+        TraceIngestInfo::Otlp { .. } => AttributeValue::as_f64,
+    };
+    for span in spans {
+        if span.attributes.get(TRACER_TOP_LEVEL_KEY).and_then(read_flag) == Some(1.0) {
+            span.attributes
+                .insert(MetaString::from_static(TOP_LEVEL_KEY), AttributeValue::Float(1.0));
+        }
+    }
+}
+
+/// Reads an attribute as a float the way the trace-agent does: numbers as-is, a string parsed as a float, and a bool
+/// as 1 or 0. Other types read as `None`.
+///
+/// shortcut: Rust's float parsing rejects the hexadecimal (`0x1p0`) and underscore forms the trace-agent accepts,
+/// upgrade if a tracer sends them.
+pub fn as_double_value(value: &AttributeValue) -> Option<f64> {
+    match value {
+        AttributeValue::String(s) => s.parse().ok(),
+        AttributeValue::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        AttributeValue::Float(f) => Some(*f),
+        AttributeValue::Int(i) => Some(*i as f64),
+        AttributeValue::Bytes(_) | AttributeValue::Array(_) | AttributeValue::KeyValueList(_) => None,
+    }
+}
+
 /// Computes top-level marks from the span relationships themselves, marking spans in-place.
 ///
 /// A span is top-level when it is a root span, its parent is missing from the trace (the entry
@@ -228,8 +277,6 @@ pub fn compute_top_level(spans: &mut [Span]) {
 
 #[cfg(test)]
 mod tests {
-    use saluki_core::data_model::event::trace::TraceIngestInfo;
-
     use super::*;
 
     fn span(span_id: u64, parent_id: u64, hostname: Option<&str>) -> Span {
@@ -276,5 +323,43 @@ mod tests {
             TraceIngestInfo::Datadog,
         );
         assert_eq!(tracer_hostname(&trace), Some("local-root-host"));
+    }
+
+    #[test]
+    fn as_double_value_mirrors_go_any_value() {
+        let string = |s: &str| AttributeValue::String(MetaString::from(s));
+        assert_eq!(as_double_value(&AttributeValue::Float(1.0)), Some(1.0));
+        assert_eq!(as_double_value(&AttributeValue::Int(1)), Some(1.0));
+        assert_eq!(as_double_value(&string("1")), Some(1.0));
+        assert_eq!(as_double_value(&string("1.5e0")), Some(1.5));
+        assert_eq!(as_double_value(&string("abc")), None);
+        assert_eq!(as_double_value(&AttributeValue::Bool(true)), Some(1.0));
+        assert_eq!(as_double_value(&AttributeValue::Bool(false)), Some(0.0));
+        assert_eq!(as_double_value(&AttributeValue::Bytes(vec![1])), None);
+    }
+
+    #[test]
+    fn datadog_traces_are_sampled_under_their_payload_env_and_otlp_under_their_span_env() {
+        let span = Span::default().with_attributes(FastHashMap::from_iter([(
+            MetaString::from("env"),
+            AttributeValue::String(MetaString::from("Span-Env")),
+        )]));
+        let trace = |ingest_info, payload_env: &str| {
+            let mut trace = Trace::new(vec![span.clone()], ingest_info);
+            trace.payload.env = MetaString::from(payload_env);
+            trace
+        };
+        let otlp = TraceIngestInfo::Otlp {
+            receiver_sampling_rate: 1.0,
+        };
+
+        // A v0.4 span keeps its `env` tag as an attribute; the normalized payload env wins, as `TracerEnv` does.
+        let datadog = trace(TraceIngestInfo::Datadog, "payload-env");
+        assert_eq!(get_trace_env(&datadog, 0).map(|env| env.as_ref()), Some("payload-env"));
+        assert_eq!(get_trace_env(&trace(TraceIngestInfo::Datadog, ""), 0), None);
+        assert_eq!(
+            get_trace_env(&trace(otlp, "payload-env"), 0).map(|env| env.as_ref()),
+            Some("Span-Env")
+        );
     }
 }

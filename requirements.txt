@@ -9,5 +9,6 @@
 # template engine could reformat its output and fail a check for reasons that have nothing to do
 # with the change under review.
 Jinja2==3.1.6
-PyYAML==6.0.3
+PyYAML==6.0.4
 reno==4.1.0
+requests==2.34.2
