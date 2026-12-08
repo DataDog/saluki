@@ -176,6 +176,8 @@ Regressions that only affect tail latency (p95, p99) also count. In production c
 Components run concurrently on Tokio, under supervisors, with explicit startup and shutdown. Flag:
 
 - a blocking call in async code, such as `std::fs` I/O
+- a caller-registered reclamation or eviction callback that runs synchronously on a hot path or under a lock.
+  Reservation and admission are hot paths. Run reclamation in advance on the owner's background thread instead.
 - a spawned task that nothing joins or cancels
 - a final flush or shutdown path that reuses a steady-state condition, such as an idle timeout, and so leaves buffered
   data unsent. A lifecycle change has a test that stops the component right after input and checks the output.
