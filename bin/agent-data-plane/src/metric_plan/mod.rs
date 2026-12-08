@@ -6,7 +6,6 @@ use agent_data_plane_config::SalukiConfiguration;
 use saluki_components::{
     config::{AutoscalingFailoverConfiguration, ClusterAgentConfiguration, MetricsEndpointRoutingConfiguration},
     sources::OtlpRoute,
-    transforms::{DogStatsDMapperProfile, DogStatsDMetricMapping},
 };
 use saluki_error::{ErrorContext as _, GenericError};
 use saluki_metric_plan::{explain_plan, MetricPlan, TelemetryContract};
@@ -17,7 +16,8 @@ use self::lowering::{
 };
 use crate::{
     component_inputs::{
-        metric_mirroring, metric_name_filter, mrf_configuration, tag_filter_entries, tag_value_allowlist,
+        dogstatsd_mapper_profiles, metric_mirroring, metric_name_filter, mrf_configuration, tag_filter_entries,
+        tag_value_allowlist,
     },
     config::{DataPlaneConfiguration, OtlpPlan},
 };
@@ -46,25 +46,7 @@ pub fn native_pipeline_config(config: &SalukiConfiguration) -> Result<NativePipe
         passthrough_streams.push(STREAM_TRACE_SAMPLER.to_string());
     }
 
-    let mapper_profiles = dsd
-        .mapper
-        .profiles
-        .iter()
-        .map(|profile| DogStatsDMapperProfile {
-            name: profile.name.clone(),
-            prefix: profile.prefix.clone(),
-            mappings: profile
-                .mappings
-                .iter()
-                .map(|mapping| DogStatsDMetricMapping {
-                    metric_match: mapping.metric_match.clone(),
-                    match_type: mapping.match_type.clone(),
-                    name: mapping.name.clone(),
-                    tags: mapping.tags.clone(),
-                })
-                .collect(),
-        })
-        .collect();
+    let mapper_profiles = dogstatsd_mapper_profiles(&dsd.mapper);
 
     let endpoint_routing = MetricsEndpointRoutingConfiguration::new(
         &config.domains.metrics_endpoint_routing.metric_allowlists,
@@ -134,6 +116,8 @@ pub fn lower_from_saluki_config(config: &SalukiConfiguration) -> Result<MetricPl
     Ok(lower_native_pipeline(&native))
 }
 
+/// Representative Datadog Agent health and internal telemetry series checked by `explain-metric-plan` to warn when
+/// a namespace prefix or metric filterlist would accidentally drop or rename core Agent liveness/telemetry series.
 fn default_internal_telemetry() -> TelemetryContract {
     TelemetryContract::new(
         "internal_telemetry",
@@ -169,7 +153,7 @@ mod tests {
     use saluki_common::sync::live::Live;
     use saluki_components::transforms::{
         aggregate_context_snapshot_channel, AggregateConfiguration, DogStatsDMapperConfiguration,
-        DogStatsDMapperProfile, DogStatsDMetricMapping, HistogramConfiguration,
+        HistogramConfiguration,
     };
     use saluki_core::{
         components::{
@@ -177,12 +161,9 @@ mod tests {
             transforms::SynchronousTransformBuilder as _,
             BuildContext,
         },
-        data_model::{
-            event::{
-                metric::{context::Context, Metric, MetricValues},
-                Event,
-            },
-            tags::{SharedTagSet, Tag},
+        data_model::event::{
+            metric::{context::Context, Metric, MetricValues},
+            Event,
         },
         topology::EventsBuffer,
     };
@@ -208,25 +189,7 @@ mod tests {
         let histogram = &config.shared.metrics_encoding.histogram;
 
         // 1. Mapper (synchronous transform).
-        let mapper_profiles = dsd
-            .mapper
-            .profiles
-            .iter()
-            .map(|p| DogStatsDMapperProfile {
-                name: p.name.clone(),
-                prefix: p.prefix.clone(),
-                mappings: p
-                    .mappings
-                    .iter()
-                    .map(|m| DogStatsDMetricMapping {
-                        metric_match: m.metric_match.clone(),
-                        match_type: m.match_type.clone(),
-                        name: m.name.clone(),
-                        tags: m.tags.clone(),
-                    })
-                    .collect(),
-            })
-            .collect();
+        let mapper_profiles = dogstatsd_mapper_profiles(&dsd.mapper);
         let mapper_cfg =
             DogStatsDMapperConfiguration::new(NonZeroUsize::new(64 * 1024).unwrap(), 1024, mapper_profiles);
         let mut mapper = mapper_cfg
@@ -484,10 +447,10 @@ mod tests {
         let parsed = MetricPlan::from_json(&json).expect("json roundtrip");
         assert!(validate_plan(&parsed).is_ok());
 
-        // Exercise runtime binding constants for completeness.
-        let bindings = RuntimeBindings::default()
-            .with_host_tags(HOST_TAGS_BINDING, SharedTagSet::from_iter([Tag::from("host:a")]))
-            .with_mirroring_signal(MRF_SIGNAL_BINDING, Default::default());
-        assert!(bindings.host_tags.contains_key(HOST_TAGS_BINDING));
+        // Verify lowered plan wires expected runtime bindings when host tags are enabled.
+        config.shared.tags.expected_tags_duration = Duration::from_secs(60);
+        let with_host_tags = render_plan_explanation(&config, false).expect("explain with host tags should succeed");
+        assert!(with_host_tags.contains(&format!("binding={HOST_TAGS_BINDING}")));
+        let _ = MRF_SIGNAL_BINDING;
     }
 }

@@ -8,7 +8,10 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use crate::{
     effects::operator_spec,
-    ir::{MetricPlan, Node, NodeId, Op, RouteFilterKind},
+    ir::{
+        MetricPlan, Node, NodeId, Op, RouteFilterKind, DEFAULT_OUT_PORT, SPLIT_TIMESTAMPED_PORT,
+        SPLIT_UNTIMESTAMPED_PORT,
+    },
     telemetry_check::{analyze_telemetry_contracts, TelemetryContract},
     validate::validate_plan,
 };
@@ -65,7 +68,7 @@ pub fn explain_plan(plan: &MetricPlan, contracts: &[TelemetryContract]) -> Strin
 
     let mut outgoing: BTreeMap<&NodeId, Vec<String>> = BTreeMap::new();
     for edge in &plan.edges {
-        let label = if edge.from_port == crate::ir::DEFAULT_OUT_PORT {
+        let label = if edge.from_port == DEFAULT_OUT_PORT {
             edge.to.to_string()
         } else {
             format!("{}->{}", edge.from_port, edge.to)
@@ -135,11 +138,7 @@ fn summarize_op(op: &Op) -> String {
             filter.values.len(),
             filter.prefix_rules.len()
         ),
-        Op::TimestampSplit => format!(
-            "ports=({},{})",
-            crate::ir::SPLIT_UNTIMESTAMPED_PORT,
-            crate::ir::SPLIT_TIMESTAMPED_PORT
-        ),
+        Op::TimestampSplit => format!("ports=({SPLIT_UNTIMESTAMPED_PORT},{SPLIT_TIMESTAMPED_PORT})"),
         Op::TagFilter {
             entries,
             value_allowlists,

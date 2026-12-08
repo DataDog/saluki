@@ -152,7 +152,7 @@ impl Default for NativePipelineConfig {
             metric_prefix: String::new(),
             metric_prefix_blocklist: Vec::new(),
             metric_filter: MetricNameFilter::default(),
-            no_aggregation_pipeline: true,
+            no_aggregation_pipeline: false,
             tag_filter_entries: Vec::new(),
             tag_value_allowlists: Vec::new(),
             aggregate_window_duration_secs: NonZeroU64::new(10).expect("10 is non-zero"),
