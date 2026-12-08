@@ -14,6 +14,7 @@
 //! Symbol guards restrict which names code may mention, enforcing boundaries within a crate that dependency guards
 //! can't express. [`symbols::SourceTree`] parses every `.rs` file under selected directories, including test code.
 //! It matches names in paths, imports, and macro or attribute tokens, but ignores comments, doc text, and strings.
+//! [`symbols::SourceTree::string_literal_mentions`] checks only string literals, which symbol guards ignore.
 //! Guards can also collect aliases with [`symbols::SourceTree::aliases`]. Matches report the source location;
 //! unreadable, invalid, or missing sources fail the scan.
 //!
@@ -363,6 +364,29 @@ mod tests {
             "the binary must not name the raw configuration map",
             workspace.root(),
             &tree.mentions(&names),
+        );
+    }
+
+    /// Only the accounting module's cgroup memory parser names cgroup memory files.
+    #[test]
+    fn only_saluki_app_accounting_reads_cgroup_memory_files() {
+        const OWNER: &str = "lib/saluki-app/src/accounting.rs";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let owner = root.join(OWNER);
+        let guarded = BTreeSet::from([
+            "memory.max".to_string(),
+            "memory.current".to_string(),
+            "memory.limit_in_bytes".to_string(),
+            "memory.usage_in_bytes".to_string(),
+        ]);
+        let tree = SourceTree::read(&[root.join("bin"), root.join("lib")]).unwrap_or_else(|error| panic!("{error}"));
+        let mut mentions = tree.string_literal_mentions(&guarded);
+        mentions.retain(|mention| mention.path != owner);
+
+        assert_no_mentions(
+            &format!("only `CgroupMemoryParser` in `{OWNER}` may name cgroup memory files {guarded:?}"),
+            &root,
+            &mentions,
         );
     }
 }
