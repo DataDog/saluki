@@ -50,8 +50,33 @@ fn format_float(f: f64) -> String {
 /// Returns the interval of a telemetry window that started at `started`, for reporting its counts as rates.
 ///
 /// The trace-agent's counts reach the backend as DogStatsD rates over the flush interval, so trace telemetry reports
-/// counts as rates over the window it measured. The interval is rounded to whole seconds, at least one, because the
-/// encoder sends whole seconds: the backend then recovers the exact count from the rate.
-pub(crate) fn telemetry_window_interval(started: Instant) -> Duration {
-    Duration::from_secs(started.elapsed().as_secs_f64().round().max(1.0) as u64)
+/// counts as rates over the window it measured. The interval is rounded to whole seconds, because the encoder sends
+/// whole seconds: the backend then recovers the exact count from the rate.
+///
+/// The interval is never shorter than `window`. DogStatsD flushes every count over its full flush interval, so a short
+/// window, such as the final one at shutdown, is reported over a full window too. A shorter interval would turn a few
+/// events into a high per-second rate.
+pub(crate) fn telemetry_window_interval(started: Instant, window: Duration) -> Duration {
+    Duration::from_secs(started.elapsed().as_secs_f64().round() as u64).max(window)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_window_interval_is_at_least_the_window() {
+        let window = Duration::from_secs(10);
+        // As the final window at shutdown, reported soon after it starts.
+        assert_eq!(telemetry_window_interval(Instant::now(), window), window);
+        assert_eq!(
+            telemetry_window_interval(Instant::now() - Duration::from_millis(4_200), window),
+            window
+        );
+        // A window that a slow dispatch delays keeps its measured length.
+        assert_eq!(
+            telemetry_window_interval(Instant::now() - Duration::from_millis(13_400), window),
+            Duration::from_secs(13)
+        );
+    }
 }
