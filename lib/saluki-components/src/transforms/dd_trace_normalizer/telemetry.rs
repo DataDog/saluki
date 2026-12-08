@@ -195,7 +195,7 @@ impl NormalizerWindow {
     }
 
     fn take_window_events_at(&mut self, timestamp: u64) -> Vec<Event> {
-        let interval = telemetry_window_interval(self.started);
+        let interval = telemetry_window_interval(self.started, WINDOW);
         self.started = Instant::now();
         let mut events = Vec::new();
         for (tags, counts) in self.counts.drain() {
@@ -260,7 +260,7 @@ mod tests {
                 && metric.context().host() == Some(HOST)
                 && metric.context().tags().len() == tags.len()
                 && tags.iter().all(|tag| metric.context().tags().has_tag(tag))
-                && *metric.values() == MetricValues::rate((TS, value), Duration::from_secs(1))
+                && *metric.values() == MetricValues::rate((TS, value), WINDOW)
         })
     }
 
