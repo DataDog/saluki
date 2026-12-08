@@ -773,15 +773,18 @@ mod tests {
         fn canonical_key(m: &Metric) -> (String, Vec<String>, &'static str, String) {
             let mut tags: Vec<String> = m.context().tags().into_iter().map(str::to_owned).collect();
             tags.sort();
-            let kind = match m.values() {
-                MetricValues::Counter(_) => "counter",
-                MetricValues::Rate(_, _) => "rate",
-                MetricValues::Gauge(_) => "gauge",
-                MetricValues::Set(_) => "set",
-                MetricValues::Histogram(_) => "histogram",
-                MetricValues::Distribution(_) => "distribution",
+            let (kind, value_repr) = match m.values() {
+                MetricValues::Counter(_) => ("counter", format!("{:?}", m.values())),
+                MetricValues::Rate(_, _) => ("rate", format!("{:?}", m.values())),
+                MetricValues::Gauge(_) => ("gauge", format!("{:?}", m.values())),
+                MetricValues::Set(points) => {
+                    let counts: Vec<_> = points.into_iter().collect();
+                    ("set", format!("{counts:?}"))
+                }
+                MetricValues::Histogram(_) => ("histogram", format!("{:?}", m.values())),
+                MetricValues::Distribution(_) => ("distribution", format!("{:?}", m.values())),
             };
-            (m.context().name().to_string(), tags, kind, format!("{:?}", m.values()))
+            (m.context().name().to_string(), tags, kind, value_repr)
         }
 
         proptest! {
