@@ -644,9 +644,17 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     // The trace encoder and the stats transform look up container tags to fill in missing version data. Stats also
     // carry those tags as infra tags.
     let workload_provider = Arc::new(env_provider.workload().clone());
-    let mut dd_traces_config = trace_configuration(&config.domains.traces, &config.shared, agent_env.clone())
-        .with_environment_provider(env_provider.clone())
-        .await?;
+    // The Azure App Services extension adds function tags to trace payloads, and makes the span-derived primary tags
+    // apply.
+    let azure_app_services_extension = features::is_azure_app_services_extension();
+    let mut dd_traces_config = trace_configuration(
+        &config.domains.traces,
+        &config.shared,
+        agent_env.clone(),
+        azure_app_services_extension,
+    )
+    .with_environment_provider(env_provider.clone())
+    .await?;
     dd_traces_config.workload_provider = Some(workload_provider.clone());
     // The trace encoder and the stats transform share one buffer, so they share its cap and its deny list.
     let container_tags_buffer = container_tags_buffer(
@@ -675,10 +683,14 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         .with_transform_builder("trace_tag_replacer", trace_tag_replacer_config);
     let apm_onboarding_config =
         ChainedConfiguration::default().with_transform_builder("apm_onboarding", ApmOnboardingConfiguration);
-    let mut apm_stats_transform_config =
-        apm_stats_configuration(&config.domains.traces, agent_env.clone(), semantic_registry)
-            .with_environment_provider(env_provider.clone())
-            .await?;
+    let mut apm_stats_transform_config = apm_stats_configuration(
+        &config.domains.traces,
+        agent_env.clone(),
+        semantic_registry,
+        azure_app_services_extension,
+    )
+    .with_environment_provider(env_provider.clone())
+    .await?;
     apm_stats_transform_config.workload_provider = Some(workload_provider);
     apm_stats_transform_config.container_tags_buffer = container_tags_buffer;
     let dd_apm_stats_encoder = DatadogApmStatsEncoderConfiguration::new(agent_env)

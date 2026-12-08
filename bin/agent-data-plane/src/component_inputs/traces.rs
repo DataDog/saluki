@@ -25,8 +25,11 @@ use tracing::warn;
 use crate::components::ottl::ErrorMode;
 
 /// Builds the trace encoder settings, without a default hostname or workload provider.
+///
+/// `azure_app_services_extension` says whether the process runs in the Azure App Services extension, which is the only
+/// place where the encoder writes function tags.
 pub(crate) fn trace_configuration(
-    traces: &traces::Domain, shared: &SharedConfiguration, agent_env: AgentEnv,
+    traces: &traces::Domain, shared: &SharedConfiguration, agent_env: AgentEnv, azure_app_services_extension: bool,
 ) -> DatadogTraceConfiguration {
     let compression = &shared.endpoints.compression;
 
@@ -41,6 +44,10 @@ pub(crate) fn trace_configuration(
         default_hostname: None,
         workload_provider: None,
         container_tags_buffer: None,
+        function_tags: shared
+            .tags
+            .function_tags(azure_app_services_extension)
+            .map(MetaString::from),
     }
 }
 
@@ -74,13 +81,23 @@ pub(crate) fn trace_sampler_configuration(
 }
 
 /// Builds the APM stats transform settings, without a default hostname or workload provider.
+///
+/// `azure_app_services_extension` says whether the process runs in the Azure App Services extension. With
+/// `serverless.enabled`, it makes `apm_config.span_derived_primary_tags` apply.
 pub(crate) fn apm_stats_configuration(
     traces: &traces::Domain, agent_env: AgentEnv, semantic_registry: SemanticRegistryProvider,
+    azure_app_services_extension: bool,
 ) -> ApmStatsTransformConfiguration {
     ApmStatsTransformConfiguration {
         compute_stats_by_span_kind: traces.compute_stats_by_span_kind,
         peer_tags_aggregation: traces.peer_tags_aggregation,
         peer_tags: traces.peer_tags.iter().cloned().map(MetaString::from).collect(),
+        span_derived_primary_tags: traces
+            .effective_span_derived_primary_tags(azure_app_services_extension)
+            .iter()
+            .cloned()
+            .map(MetaString::from)
+            .collect(),
         agent_env,
         default_hostname: None,
         workload_provider: None,
@@ -216,7 +233,7 @@ mod tests {
     use std::collections::HashMap;
 
     use agent_data_plane_config::{
-        shared::{Compression, Endpoints, MetricsEncoding},
+        shared::{Compression, Endpoints, GlobalTags, MetricsEncoding},
         ConfigValue,
     };
 
@@ -233,6 +250,8 @@ mod tests {
             compute_stats_by_span_kind: true,
             peer_tags: vec!["peer.tag".to_string()],
             peer_tags_aggregation: false,
+            span_derived_primary_tags: vec!["span.derived.tag".to_string()],
+            serverless_enabled: false,
             error_sampling_enabled: false,
             error_tracking_standalone_enabled: true,
             errors_per_second: 1.5,
@@ -278,7 +297,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let config = trace_configuration(&distinct_traces(), &shared, agent_env());
+        let config = trace_configuration(&distinct_traces(), &shared, agent_env(), false);
 
         assert_eq!("gzip", config.compressor_kind);
         // ADP's own level wins over the Agent's when both are explicit.
@@ -291,6 +310,7 @@ mod tests {
         assert_eq!(None, config.default_hostname);
         assert!(config.workload_provider.is_none());
         assert!(config.container_tags_buffer.is_none());
+        assert_eq!(None, config.function_tags);
     }
 
     #[test]
@@ -350,6 +370,28 @@ mod tests {
     }
 
     #[test]
+    fn trace_configuration_sets_function_tags_only_in_the_app_services_extension() {
+        let shared = SharedConfiguration {
+            tags: GlobalTags {
+                tags: vec!["env:prod".to_string(), "team:apm".to_string()],
+                extra_tags: vec!["site:a".to_string()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let outside = trace_configuration(&distinct_traces(), &shared, agent_env(), false);
+        assert_eq!(None, outside.function_tags);
+
+        let inside = trace_configuration(&distinct_traces(), &shared, agent_env(), true);
+        assert_eq!(Some(MetaString::from("env:prod,team:apm,site:a")), inside.function_tags);
+
+        // Inside the extension with no configured tags, there are no function tags to write.
+        let untagged = trace_configuration(&distinct_traces(), &SharedConfiguration::default(), agent_env(), true);
+        assert_eq!(None, untagged.function_tags);
+    }
+
+    #[test]
     fn trace_sampler_configuration_comes_from_resolved_configuration() {
         let config = trace_sampler_configuration(&distinct_traces(), agent_env(), TraceSamplingSubscription::default());
 
@@ -396,15 +438,51 @@ mod tests {
 
     #[test]
     fn apm_stats_configuration_comes_from_resolved_configuration() {
-        let config = apm_stats_configuration(&distinct_traces(), agent_env(), SemanticRegistryProvider::default());
+        let config = apm_stats_configuration(
+            &distinct_traces(),
+            agent_env(),
+            SemanticRegistryProvider::default(),
+            true,
+        );
 
         assert!(config.compute_stats_by_span_kind);
         assert!(!config.peer_tags_aggregation);
         assert_eq!(vec![MetaString::from("peer.tag")], config.peer_tags);
+        assert_eq!(
+            vec![MetaString::from("span.derived.tag")],
+            config.span_derived_primary_tags
+        );
         assert_eq!("prod", config.agent_env.as_str());
         assert_eq!(None, config.default_hostname);
         assert!(config.workload_provider.is_none());
         assert!(config.container_tags_buffer.is_none());
+    }
+
+    #[test]
+    fn apm_stats_configuration_applies_span_derived_primary_tags_only_in_a_serverless_context() {
+        let tags = |serverless_enabled: bool, azure_app_services_extension: bool| {
+            let traces = traces::Domain {
+                span_derived_primary_tags: vec!["a.tag".to_string(), "b.tag".to_string()],
+                serverless_enabled,
+                ..Default::default()
+            };
+            apm_stats_configuration(
+                &traces,
+                agent_env(),
+                SemanticRegistryProvider::default(),
+                azure_app_services_extension,
+            )
+            .span_derived_primary_tags
+        };
+
+        assert!(tags(false, false).is_empty());
+        for (serverless_enabled, azure_app_services_extension) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(
+                vec![MetaString::from("a.tag"), MetaString::from("b.tag")],
+                tags(serverless_enabled, azure_app_services_extension),
+                "serverless: {serverless_enabled}, extension: {azure_app_services_extension}"
+            );
+        }
     }
 
     fn json_query(name: &str) -> traces::JsonQueryObfuscation {
