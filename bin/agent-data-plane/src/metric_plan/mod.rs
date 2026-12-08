@@ -22,15 +22,15 @@ use crate::{
     config::{DataPlaneConfiguration, OtlpPlan},
 };
 
-/// Translates `config` into a model-independent [`NativePipelineConfig`].
-pub fn native_pipeline_config(config: &SalukiConfiguration) -> Result<NativePipelineConfig, GenericError> {
+/// Translates `config` and resolved `otlp` routes into a model-independent [`NativePipelineConfig`].
+pub fn native_pipeline_config(
+    config: &SalukiConfiguration, otlp: &OtlpPlan,
+) -> Result<NativePipelineConfig, GenericError> {
     let dp = DataPlaneConfiguration::from_configuration(config);
     let shared = &config.shared;
     let dsd = &config.domains.dogstatsd;
     let aggregation = &dsd.aggregation;
     let histogram = &shared.metrics_encoding.histogram;
-
-    let otlp = OtlpPlan::without_loop_check(&dp);
 
     let mut passthrough_streams = Vec::new();
     if !dp.standalone_mode() {
@@ -45,7 +45,7 @@ pub fn native_pipeline_config(config: &SalukiConfiguration) -> Result<NativePipe
     if dp.native_trace_intake_enabled() {
         passthrough_streams.push(STREAM_TRACE_NORMALIZER.to_string());
     }
-    if dp.traces_pipeline_required(&otlp) {
+    if dp.traces_pipeline_required(otlp) {
         passthrough_streams.push(STREAM_TRACE_SAMPLER.to_string());
     }
 
@@ -113,13 +113,13 @@ pub fn native_pipeline_config(config: &SalukiConfiguration) -> Result<NativePipe
     })
 }
 
-/// Lowers `config` into a complete, standalone [`MetricPlan`].
-pub fn lower_from_saluki_config(config: &SalukiConfiguration) -> Result<MetricPlan, GenericError> {
-    let native = native_pipeline_config(config)?;
+/// Lowers `config` and resolved `otlp` routes into a complete, standalone [`MetricPlan`].
+pub fn lower_from_saluki_config(config: &SalukiConfiguration, otlp: &OtlpPlan) -> Result<MetricPlan, GenericError> {
+    let native = native_pipeline_config(config, otlp)?;
     Ok(lower_native_pipeline(&native))
 }
 
-/// Liveness metrics emitted by ADP's liveness source into the metrics subtopology. Checked by `explain-metric-plan`
+/// Liveness metrics emitted by ADP's liveness source into the metrics topology. Checked by `explain-metric-plan`
 /// to warn if a namespace prefix or filterlist would accidentally drop or rename them.
 fn default_internal_telemetry() -> TelemetryContract {
     TelemetryContract::new(
@@ -132,8 +132,10 @@ fn default_internal_telemetry() -> TelemetryContract {
 }
 
 /// Renders either the human-readable `explain` report or pretty-printed JSON for the lowered metric plan.
-pub fn render_plan_explanation(config: &SalukiConfiguration, as_json: bool) -> Result<String, GenericError> {
-    let plan = lower_from_saluki_config(config)?;
+pub fn render_plan_explanation(
+    config: &SalukiConfiguration, otlp: &OtlpPlan, as_json: bool,
+) -> Result<String, GenericError> {
+    let plan = lower_from_saluki_config(config, otlp)?;
     if as_json {
         plan.to_json_pretty()
             .error_context("Failed to serialize lowered metric plan as JSON.")
@@ -406,7 +408,9 @@ mod tests {
         let native_out = run_native_dogstatsd_chain(&config, input.clone()).await;
 
         // 2. Lower `SalukiConfiguration` -> `MetricPlan` and run via `ReferenceInterpreter`.
-        let plan = lower_from_saluki_config(&config).expect("lowering should succeed");
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+        let plan = lower_from_saluki_config(&config, &otlp).expect("lowering should succeed");
         let validated = validate_plan(&plan).expect("lowered plan must validate");
         let mut interp = ReferenceInterpreter::new(&validated, RuntimeBindings::default()).expect("interpreter init");
 
@@ -440,17 +444,20 @@ mod tests {
     fn explain_renders_default_saluki_configuration() {
         let mut config = SalukiConfiguration::default();
         config.control.dogstatsd = true;
-        let rendered = render_plan_explanation(&config, false).expect("explain should succeed");
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+        let rendered = render_plan_explanation(&config, &otlp, false).expect("explain should succeed");
         assert!(rendered.contains("Status: VALID"));
         assert!(rendered.contains("dsd_agg"));
 
-        let json = render_plan_explanation(&config, true).expect("json explain should succeed");
+        let json = render_plan_explanation(&config, &otlp, true).expect("json explain should succeed");
         let parsed = MetricPlan::from_json(&json).expect("json roundtrip");
         assert!(validate_plan(&parsed).is_ok());
 
         // Verify lowered plan wires expected runtime bindings when host tags are enabled.
         config.shared.tags.expected_tags_duration = Duration::from_secs(60);
-        let with_host_tags = render_plan_explanation(&config, false).expect("explain with host tags should succeed");
+        let with_host_tags =
+            render_plan_explanation(&config, &otlp, false).expect("explain with host tags should succeed");
         assert!(with_host_tags.contains(&format!("binding={HOST_TAGS_BINDING}")));
         let _ = MRF_SIGNAL_BINDING;
     }

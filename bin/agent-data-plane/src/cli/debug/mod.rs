@@ -92,7 +92,9 @@ pub struct SetMetricLevelCommand {
 /// Entrypoint for the `debug` commands.
 pub async fn handle_debug_command(local_config: LoadedConfiguration, cmd: DebugCommand) {
     if let DebugSubcommand::ExplainMetricPlan(explain_cmd) = cmd.subcommand {
-        match render_plan_explanation(local_config.local(), explain_cmd.json) {
+        let dp = crate::config::DataPlaneConfiguration::from_configuration(local_config.local());
+        let otlp = crate::config::OtlpPlan::resolve(&dp).await;
+        match render_plan_explanation(local_config.local(), &otlp, explain_cmd.json) {
             Ok(rendered) => println!("{rendered}"),
             Err(e) => {
                 error!("Failed to explain metrics plan: {:#}", e);
