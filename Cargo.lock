@@ -1542,10 +1542,12 @@ name = "datadog-intake"
 version = "0.1.0"
 dependencies = [
  "async-compression",
+ "async-stream",
  "axum",
  "base64 0.23.1",
  "datadog-protos",
  "http-body-util",
+ "prost",
  "protobuf",
  "rmp-serde",
  "saluki-common",
@@ -1555,6 +1557,10 @@ dependencies = [
  "socket2",
  "stele",
  "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
  "tower",
  "tower-http 0.7.1",
  "tracing",

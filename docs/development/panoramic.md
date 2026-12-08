@@ -326,9 +326,16 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   Panoramic replaces the base image's entrypoint with one that starts the Agent and then ADP, writes their logs and
   exit records, and restarts nothing. It keeps the container up after both exit, so panoramic can read what they left.
 
-**`datadog-intake`.** It takes no `with`. It has the endpoints `api` (HTTP) and `dogstatsd_forward` (UDP), and the
-operation `dump`. Connect an `agent-adp` or `agent` participant to its `api` endpoint as `intake`. On macOS and Windows,
-only `agent-adp` takes `intake`.
+**`datadog-intake`.** It has the endpoints `api` (HTTP) and `dogstatsd_forward` (UDP), and the operation `dump`.
+Connect an `agent-adp` or `agent` participant to its `api` endpoint as `intake`. On macOS and Windows, only `agent-adp`
+takes `intake`.
+
+- *`with`.* `grpc: true` makes the intake also accept gRPC, on a `grpc` endpoint. Without it the intake has no such
+  endpoint, and plans as it always has. The listener serves the transport of the `StatefulIntake` service: it accepts
+  each batch of a stream without decoding the batch's data, and acknowledges the batches in order. It records the
+  headers of each stream, with the values of credentials replaced, and the id and size of each batch. The recording is
+  at `/grpc/dump_requests` on the `api` endpoint. The `dump` operation does not include it. No participant type
+  connects to the `grpc` endpoint yet.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.

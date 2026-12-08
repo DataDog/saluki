@@ -22,6 +22,9 @@ use tracing_subscriber::{
 mod app;
 use crate::app::{initialize_app_router, DogStatsDForwardingState};
 
+mod grpc;
+use crate::grpc::GrpcIntakeState;
+
 /// The address of the HTTP intake, and the variable that overrides it.
 const HTTP_LISTEN_ADDR: &str = "0.0.0.0:2049";
 const HTTP_LISTEN_ADDR_VAR: &str = "INTAKE_HTTP_LISTEN_ADDR";
@@ -30,6 +33,9 @@ const HTTP_LISTEN_ADDR_VAR: &str = "INTAKE_HTTP_LISTEN_ADDR";
 const DOGSTATSD_FORWARDING_LISTEN_ADDR: &str = "0.0.0.0:9125";
 const DOGSTATSD_FORWARDING_LISTEN_ADDR_VAR: &str = "INTAKE_DOGSTATSD_LISTEN_ADDR";
 const MAX_UDP_PACKET_SIZE: usize = 65535;
+
+/// The variable that gives the address of the gRPC listener. The intake serves no gRPC when it is unset.
+const GRPC_LISTEN_ADDR_VAR: &str = "INTAKE_GRPC_LISTEN_ADDR";
 
 #[tokio::main]
 async fn main() {
@@ -80,12 +86,30 @@ async fn run() -> Result<(), GenericError> {
 
     info!("DogStatsD forwarding capture started: listening on {dogstatsd_forwarding_listen_addr}.");
 
+    let mut router = initialize_app_router(dogstatsd_forwarding_state);
+
+    if let Some(grpc_listen_addr) = optional_listen_addr(GRPC_LISTEN_ADDR_VAR)? {
+        let grpc_state = GrpcIntakeState::new();
+        let grpc_listener = TcpListener::bind(&grpc_listen_addr).await.with_error_context(|| {
+            format!("Failed to bind gRPC intake listener on {grpc_listen_addr} ({GRPC_LISTEN_ADDR_VAR}).")
+        })?;
+        info!("datadog-intake gRPC started: listening on {grpc_listen_addr}.");
+
+        let serving_state = grpc_state.clone();
+        tokio::spawn(async move {
+            if let Err(e) = grpc::serve(grpc_listener, serving_state).await {
+                error!(error = %e, "The gRPC listener stopped.");
+            }
+        });
+        router = router.merge(grpc::build_dump_router(grpc_state));
+    }
+
     let listener = TcpListener::bind(&http_listen_addr).await.with_error_context(|| {
         format!("Failed to bind HTTP intake listener on {http_listen_addr} ({HTTP_LISTEN_ADDR_VAR}).")
     })?;
     info!("datadog-intake started: listening on {http_listen_addr}.");
 
-    axum::serve(listener, initialize_app_router(dogstatsd_forwarding_state))
+    axum::serve(listener, router)
         .with_graceful_shutdown(async move { shutdown_rx.recv().await.unwrap_or(()) })
         .await
         .map_err(Into::into)
@@ -96,6 +120,15 @@ fn listen_addr(var: &str, default: &str) -> Result<String, GenericError> {
     match env::var(var) {
         Ok(addr) => Ok(addr),
         Err(VarError::NotPresent) => Ok(default.to_string()),
+        Err(e) => Err(generic_error!("Failed to read {var}: {e}")),
+    }
+}
+
+/// Reads a listen address from the environment variable `var`, or returns `None` when it is unset.
+fn optional_listen_addr(var: &str) -> Result<Option<String>, GenericError> {
+    match env::var(var) {
+        Ok(addr) => Ok(Some(addr)),
+        Err(VarError::NotPresent) => Ok(None),
         Err(e) => Err(generic_error!("Failed to read {var}: {e}")),
     }
 }

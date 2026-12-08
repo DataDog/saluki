@@ -1,0 +1,41 @@
+// The transport layer of the `datadog.intake.stateful.StatefulIntake` service, which the mock intake serves over gRPC.
+//
+// This is the subset of the service definition that describes how batches travel: the stream, the acknowledgements and
+// the stateless call. The `data` of a batch is opaque here: the intake accepts it without decoding it.
+//
+// The package, service, method and field numbers must stay identical to the full definition of the service, because a
+// gRPC method is identified on the wire by its path (`/datadog.intake.stateful.StatefulIntake/StatefulStream`), and
+// protobuf messages by their field numbers.
+syntax = "proto3";
+
+package datadog.intake.stateful;
+
+message StatefulBatch {
+  // Monotonically increasing batch id for the stream, starting at 0.
+  uint32 batch_id = 1;
+
+  // Bytes of a serialized and compressed sequence of data.
+  bytes data = 2;
+}
+
+message BatchStatus {
+  uint32 batch_id = 1;
+
+  enum Status {
+    UNKNOWN = 0;
+    OK = 1;
+  }
+  Status status = 2;
+}
+
+message StatelessRequest {
+  bytes snapshot = 1;
+  bytes data = 2;
+}
+
+message StatelessResponse {}
+
+service StatefulIntake {
+  rpc StatefulStream(stream StatefulBatch) returns (stream BatchStatus);
+  rpc Stateless(StatelessRequest) returns (StatelessResponse);
+}
