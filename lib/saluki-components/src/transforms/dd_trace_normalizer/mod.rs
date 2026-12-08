@@ -93,10 +93,12 @@ impl MemoryBounds for DatadogTraceNormalizerConfiguration {
             .minimum()
             .with_single_value::<DatadogTraceNormalizer>("component struct");
         // The telemetry window starts empty and grows up to its key cap.
-        builder.firm().with_map::<telemetry::TracerTags, ReasonCounts>(
-            "normalizer telemetry window",
-            telemetry::MAX_TAG_KEYS + 1,
-        );
+        builder
+            .firm()
+            .with_map::<crate::common::traces::TracerTags, ReasonCounts>(
+                "normalizer telemetry window",
+                telemetry::MAX_TAG_KEYS + 1,
+            );
     }
 }
 
@@ -159,6 +161,8 @@ impl DatadogTraceNormalizer {
             lang: receiver.as_deref().map_or("", |receiver| receiver.lang.as_ref()),
             component2name: self.component2name,
         };
+        // As the trace-agent's `SpansDropped`, a dropped trace counts the spans it held before normalization.
+        let spans = trace.spans().len();
         let result = normalize_chunk_with(trace, &opts, counts);
 
         // The trace-agent counts duplicate span IDs as it normalizes each span, so only the spans that it reached.
@@ -166,7 +170,7 @@ impl DatadogTraceNormalizer {
             count_duplicate_span_ids(trace, &mut self.seen_span_ids, counts);
         }
         if let Err(reason) = result {
-            counts.drop(reason);
+            counts.drop(reason, spans);
         }
         result
     }
