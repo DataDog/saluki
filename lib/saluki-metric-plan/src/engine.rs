@@ -409,14 +409,18 @@ impl FusedMetricEngine {
                 agg_next,
                 passthrough_next,
             } => {
+                let mut timestamped = Vec::new();
                 for metric in batch {
                     let outcome = split_for_no_aggregation(metric);
                     if let (Some(m), Some(next_idx)) = (outcome.aggregate, *agg_next) {
                         self.inboxes[next_idx].push(m);
                     }
-                    if let (Some(m), Some(next_idx)) = (outcome.passthrough, *passthrough_next) {
-                        self.inboxes[next_idx].push(m);
+                    if let Some(m) = outcome.passthrough {
+                        timestamped.push(m);
                     }
+                }
+                if let Some(next_idx) = *passthrough_next {
+                    self.inboxes[next_idx].extend(timestamped);
                 }
             }
             CompiledOp::TagFilter { kernel, next } => {
@@ -611,6 +615,40 @@ mod tests {
         assert_eq!(zero_engine.stateful_count(), 0);
         assert_eq!(zero_engine.shortest_window_secs(), None);
         let out = collect_engine_outputs(&mut zero_engine, "otlp", 10, vec![Metric::gauge("g", 1.0)], None);
+        assert_eq!(out["primary"].len(), 1);
+
+        // 1 stateful operator.
+        let one_plan = MetricPlan::builder()
+            .node(
+                "in",
+                Op::Source {
+                    stream: "dsd".to_string(),
+                },
+            )
+            .node(
+                "agg",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(10).unwrap(),
+                    context_limit: 100,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node(
+                "out",
+                Op::Emit {
+                    target: "primary".to_string(),
+                },
+            )
+            .edge("in", "agg")
+            .edge("agg", "out")
+            .build();
+        let one_validated = validate_plan(&one_plan).unwrap();
+        let mut one_engine = FusedMetricEngine::compile(&one_validated, RuntimeBindings::default()).unwrap();
+        assert_eq!(one_engine.stateful_count(), 1);
+        assert_eq!(one_engine.shortest_window_secs(), Some(10));
+        let out = collect_engine_outputs(&mut one_engine, "dsd", 12, vec![Metric::gauge("g", 2.0)], Some(20));
         assert_eq!(out["primary"].len(), 1);
 
         // 2 chained stateful operators (10-second -> 60-second).
