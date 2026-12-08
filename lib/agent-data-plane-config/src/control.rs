@@ -66,10 +66,10 @@ pub struct ControlConfiguration {
     /// Grace period the aggregator is given to flush before shutdown.
     pub aggregator_stop_timeout: Duration,
 
-    /// Override for the topology shutdown grace period.
+    /// Topology shutdown backstop, set only when `data_plane.stop_timeout` is set explicitly.
     ///
-    /// Defaults to `None`. When absent, the topology timeout is the sum of
-    /// `aggregator_stop_timeout` and `forwarder_stop_timeout`.
+    /// See [`SalukiConfiguration::stop_timeout`][crate::SalukiConfiguration::stop_timeout] for how the topology
+    /// timeout is derived from it.
     pub stop_timeout: Option<Duration>,
 
     /// Process memory ceiling, in bytes, that bounds validation and the global limiter work against.

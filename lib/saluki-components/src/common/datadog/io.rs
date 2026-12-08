@@ -2025,7 +2025,10 @@ mod tests {
         protocol::MetricsPayloadInfo,
         routing::{MetricsRoutingTargets, RoutingTargetCatalog, RoutingTargetKind, RoutingTargetSet},
         sketch_shadow::{SketchShadowDestination, SketchShadowMetadata},
-        test_util::{forwarder_configuration, LiveConfiguration, LiveRoot, DEFAULT_PRIMARY_ENDPOINT, TEST_API_KEY},
+        test_util::{
+            forwarder_configuration, LiveConfiguration, LiveRoot, COMPONENT_STOP_TIMEOUTS, DEFAULT_PRIMARY_ENDPOINT,
+            TEST_API_KEY,
+        },
     };
     use crate::common::datadog::{
         METRICS_SERIES_V1_PATH, METRICS_SERIES_V2_PATH, METRICS_SERIES_V3_BETA_PATH, METRICS_SERIES_V3_PATH,
@@ -3755,10 +3758,7 @@ mod tests {
         persisted
     }
 
-    /// ADP's default topology shutdown timeout: `aggregator_stop_timeout + forwarder_stop_timeout`.
-    const DEFAULT_TOPOLOGY_STOP_TIMEOUT: Duration = Duration::from_secs(4);
-
-    struct DefaultTimeoutOutcome {
+    struct ComponentTimeoutsOutcome {
         result: Result<(), runtime::SupervisorError>,
         /// Time from the shutdown signal until the forwarder's worker stopped.
         elapsed: Duration,
@@ -3766,15 +3766,15 @@ mod tests {
         persisted: usize,
     }
 
-    /// Runs a forwarder with the Agent's default settings and disk persistence, as a worker that the default topology
-    /// timeout bounds.
+    /// Runs a forwarder with the Agent's default settings and disk persistence, as a worker that
+    /// [`COMPONENT_STOP_TIMEOUTS`] bounds.
     ///
     /// The forwarder first sends `first`. When `then` is not empty, it waits until the endpoint has answered `first`,
     /// and then sends `then`. It shuts down once the endpoint has received `in_flight_at_shutdown` requests.
-    async fn shut_down_within_the_default_timeout(
+    async fn shut_down_within_the_component_timeouts(
         statuses: Vec<StatusCode>, response_delay: Duration, stop_wait_for_inflight: bool, first: &[&'static str],
         then: &[&'static str], in_flight_at_shutdown: usize,
-    ) -> DefaultTimeoutOutcome {
+    ) -> ComponentTimeoutsOutcome {
         let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
         let storage_path = temp_dir.path().to_path_buf();
         let (server_url, answered, mut requests) =
@@ -3804,8 +3804,7 @@ mod tests {
         let queue_id = generate_retry_queue_id(forwarder.io.context.clone(), endpoint.endpoint());
 
         let (txn_tx, mut txn_rx) = mpsc::channel::<Transaction<FrozenChunkedBytesBuffer>>(16);
-        let supervisor =
-            TestSupervisor::start_with_worker_timeout("test_forwarder", DEFAULT_TOPOLOGY_STOP_TIMEOUT).await;
+        let supervisor = TestSupervisor::start_with_worker_timeout("test_forwarder", COMPONENT_STOP_TIMEOUTS).await;
         supervisor.spawn_worker("forwarder", move |shutdown| async move {
             let handle = forwarder.spawn();
             tokio::pin!(shutdown);
@@ -3853,7 +3852,7 @@ mod tests {
         let started = std::time::Instant::now();
         let result = supervisor.shutdown().await;
         let elapsed = started.elapsed();
-        DefaultTimeoutOutcome {
+        ComponentTimeoutsOutcome {
             result,
             elapsed,
             answered: answered.load(Ordering::SeqCst),
@@ -3868,13 +3867,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shutdown_against_an_unresponsive_endpoint_persists_within_the_default_timeout() {
+    async fn shutdown_against_an_unresponsive_endpoint_persists_within_the_component_timeouts() {
         // Requests in flight share the grace, which elapses before the endpoint answers. The forwarder then cancels
         // them and persists their transactions, before the topology timeout halts it.
         let finals = [FINAL_SERIES_URI, FINAL_SKETCHES_URI, FINAL_EVENTS_URI];
-        let outcome =
-            shut_down_within_the_default_timeout(vec![StatusCode::OK], Duration::from_secs(60), true, &finals, &[], 3)
-                .await;
+        let outcome = shut_down_within_the_component_timeouts(
+            vec![StatusCode::OK],
+            Duration::from_secs(60),
+            true,
+            &finals,
+            &[],
+            3,
+        )
+        .await;
 
         assert!(
             outcome.result.is_ok(),
@@ -3883,17 +3888,17 @@ mod tests {
         );
         let grace = forwarder_configuration().stop_timeout;
         assert!(outcome.elapsed >= grace, "{:?}", outcome.elapsed);
-        assert!(outcome.elapsed < DEFAULT_TOPOLOGY_STOP_TIMEOUT, "{:?}", outcome.elapsed);
+        assert!(outcome.elapsed < COMPONENT_STOP_TIMEOUTS, "{:?}", outcome.elapsed);
         assert_eq!(outcome.answered, 0);
         assert_eq!(outcome.persisted, 3);
     }
 
     #[tokio::test]
     async fn shutdown_against_a_failing_endpoint_persists_without_waiting_for_backoff() {
-        // The first request fails and opens the circuit breaker with the Agent's default backoff, which is longer than
-        // the topology timeout. The final flush is queued behind it.
+        // The first request fails and opens the circuit breaker with the Agent's default backoff of at least two
+        // seconds. The final flush is queued behind it.
         for stop_wait_for_inflight in [false, true] {
-            let outcome = shut_down_within_the_default_timeout(
+            let outcome = shut_down_within_the_component_timeouts(
                 vec![StatusCode::SERVICE_UNAVAILABLE],
                 Duration::ZERO,
                 stop_wait_for_inflight,
@@ -3921,7 +3926,7 @@ mod tests {
         // waiting, they are cancelled at once and persisted.
         let finals = [FINAL_SERIES_URI, FINAL_SKETCHES_URI, FINAL_EVENTS_URI];
         for stop_wait_for_inflight in [false, true] {
-            let outcome = shut_down_within_the_default_timeout(
+            let outcome = shut_down_within_the_component_timeouts(
                 vec![StatusCode::OK],
                 Duration::from_millis(300),
                 stop_wait_for_inflight,

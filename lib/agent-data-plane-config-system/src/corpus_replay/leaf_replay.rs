@@ -184,29 +184,6 @@ impl Isolator {
     }
 }
 
-/// The name of a leaf's `LeafValue` variant, which groups the rows a report prints.
-pub(crate) fn kind_name(leaf: &LeafValue<'_>) -> &'static str {
-    match leaf {
-        LeafValue::Bool(_) => "Bool",
-        LeafValue::Duration(_) => "Duration",
-        LeafValue::F64(_) => "F64",
-        LeafValue::F64Map(_) => "F64Map",
-        LeafValue::I64(_) => "I64",
-        LeafValue::Json(_) => "Json",
-        LeafValue::JsonList(_) => "JsonList",
-        LeafValue::JsonMap(_) => "JsonMap",
-        LeafValue::JsonMapList(_) => "JsonMapList",
-        LeafValue::OptionI64(_) => "OptionI64",
-        LeafValue::OptionStr(_) => "OptionStr",
-        LeafValue::Str(_) => "Str",
-        LeafValue::StringList(_) => "StringList",
-        LeafValue::StringListMap(_) => "StringListMap",
-        LeafValue::StringMap(_) => "StringMap",
-        LeafValue::StringMapList(_) => "StringMapList",
-        LeafValue::Uncompared => "Uncompared",
-    }
-}
-
 /// What one row says about a key at a checkpoint.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RowResult {

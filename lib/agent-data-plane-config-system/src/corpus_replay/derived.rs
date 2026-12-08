@@ -1,40 +1,29 @@
 //! Compares values ADP computes from settings with the Agent's recorded getter results.
 //!
-//! ADP may combine settings, as it does for the shutdown timeout, or parse a setting, as it does
-//! for byte sizes. Comparing deserialized settings alone cannot catch differences in those computed
-//! values: equal size strings, for example, can produce different byte counts. For each case that
-//! records such a key, this comparison applies every update, translates the resulting sources at
-//! each recorded checkpoint, and compares the computed value with each recorded getter read. A
-//! difference means ADP runs with a value that the Agent's getter does not return.
+//! ADP may parse a setting, as it does for byte sizes. Comparing deserialized settings alone cannot
+//! catch differences in those computed values: equal size strings, for example, can produce
+//! different byte counts. For each case that records such a key, this comparison applies every
+//! update, translates the resulting sources at each recorded checkpoint, and compares the computed
+//! value with each recorded getter read. A difference means ADP runs with a value that the Agent's
+//! getter does not return.
 //!
 //! [`DERIVATIONS`] lists the derivations this tier replays; [`NOT_REPLAYED`] lists the ones it does
 //! not, and why.
 
 use std::fmt;
-use std::time::Duration;
 
 use agent_data_plane_config::SalukiConfiguration;
-use datadog_agent_config::LeafValue;
 use datadog_agent_config_corpus::{Corpus, Getter, GetterRead, GetterResult, Outcome};
 use serde_json::Value;
 
-use super::compare::{compare_byte_count, compare_result, Reason, Verdict};
+use super::compare::{compare_byte_count, Reason, Verdict};
 use super::guard;
-use super::leaf_replay::{fold_case, kind_name, lookup, one_line, reads_at, Checkpoint};
+use super::leaf_replay::{fold_case, lookup, one_line, reads_at, Checkpoint};
 use crate::system::translate_strict;
 
 /// A value ADP derives, expressed in the type of the getter it is compared with.
 #[derive(Clone, Debug)]
 pub(crate) enum Derived {
-    /// The value, exactly representable as the getter's result.
-    Exact(LeafValue<'static>),
-    /// A value the integer getter cannot represent exactly: never a match, whatever the Agent returns.
-    NotWhole {
-        /// The nearest integer, which the Agent's result is rendered against.
-        nearest: i64,
-        /// The exact value, rendered.
-        exact: String,
-    },
     /// A byte count, compared only with `GetSizeInBytes`.
     Bytes(u64),
 }
@@ -52,11 +41,6 @@ pub(crate) struct Derivation {
 /// Every derivation this tier replays.
 pub(crate) const DERIVATIONS: &[Derivation] = &[
     Derivation {
-        key: "data_plane.stop_timeout",
-        getter: Getter::GetInt,
-        derive: stop_timeout,
-    },
-    Derivation {
         key: "log_file_max_size",
         getter: Getter::GetSizeInBytes,
         derive: log_file_max_size,
@@ -70,6 +54,12 @@ pub(crate) const DERIVATIONS: &[Derivation] = &[
 
 /// Every value ADP computes but this comparison does not replay, each with a name and reason.
 pub(crate) const NOT_REPLAYED: &[(&str, &str)] = &[
+    (
+        "topology-stop-timeout",
+        "ADP's topology timeout is a backstop, max(data_plane.stop_timeout or 15s, aggregator_stop_timeout + \
+         forwarder_stop_timeout); the Agent's getter returns its own budget for ADP, the load-time sum from \
+         ComputeDataPlaneStopTimeout (pkg/config/setup/config.go); see #2757",
+    ),
     (
         "api-key-trim",
         "ADP trims `api_key` on every update; comparing it needs the protocol tier (what is sent), not a getter",
@@ -175,11 +165,6 @@ pub(crate) const NOT_REPLAYED: &[(&str, &str)] = &[
     ),
 ];
 
-/// The topology shutdown timeout, which `GetInt` returns in whole seconds.
-fn stop_timeout(config: &SalukiConfiguration) -> Derived {
-    whole_seconds(config.stop_timeout())
-}
-
 /// The size in bytes at which ADP rotates its own log file, translated from `log_file_max_size`.
 fn log_file_max_size(config: &SalukiConfiguration) -> Derived {
     Derived::Bytes(config.control.logging.file_max_size.value)
@@ -191,27 +176,10 @@ fn dogstatsd_log_file_max_size(config: &SalukiConfiguration) -> Derived {
     Derived::Bytes(config.domains.dogstatsd.debug_log.log_file_max_size)
 }
 
-/// Expresses `duration` as whole seconds, or as [`Derived::NotWhole`] if it has a fractional second or
-/// more seconds than an `i64` holds.
-fn whole_seconds(duration: Duration) -> Derived {
-    let secs = match i64::try_from(duration.as_secs()) {
-        Ok(secs) if duration.subsec_nanos() == 0 => return Derived::Exact(LeafValue::I64(secs)),
-        Ok(secs) => secs,
-        Err(_) => i64::MAX,
-    };
-    let round_up = duration.subsec_nanos() >= 500_000_000;
-    Derived::NotWhole {
-        nearest: if round_up { secs.saturating_add(1) } else { secs },
-        exact: format!("{duration:?}"),
-    }
-}
-
 impl Derived {
-    /// The name of the value's `LeafValue` variant, or `ByteCount` for a byte count.
+    /// The name of the value's kind.
     fn kind(&self) -> &'static str {
         match self {
-            Derived::Exact(leaf) => kind_name(leaf),
-            Derived::NotWhole { .. } => kind_name(&LeafValue::I64(0)),
             Derived::Bytes(_) => "ByteCount",
         }
     }
@@ -225,26 +193,10 @@ pub(crate) fn compare_derived(value: &Derived, reads: &[GetterRead]) -> Vec<(Get
         .collect()
 }
 
-/// Compares a derived value against one recorded getter result, through [`compare_result`].
-///
-/// A [`Derived::NotWhole`] value is compared as its nearest integer and then reported with its exact
-/// rendering, so a match of the nearest integer is a difference. A [`Derived::Bytes`] value is
-/// compared through [`compare_byte_count`] instead.
+/// Compares a derived value against one recorded getter result.
 fn compare_derived_result(value: &Derived, getter: Getter, result: &GetterResult) -> Verdict {
     match value {
         Derived::Bytes(adp) => compare_byte_count(*adp, getter, result),
-        Derived::Exact(leaf) => compare_result(*leaf, getter, result),
-        Derived::NotWhole { nearest, exact } => match compare_result(LeafValue::I64(*nearest), getter, result) {
-            Verdict::Match => Verdict::Differs {
-                adp: exact.clone(),
-                agent: nearest.to_string(),
-            },
-            Verdict::Differs { agent, .. } => Verdict::Differs {
-                adp: exact.clone(),
-                agent,
-            },
-            verdict => verdict,
-        },
     }
 }
 
@@ -256,7 +208,7 @@ pub(crate) struct DerivedRow {
     /// The Agent key the derivation stands for.
     pub(crate) key: &'static str,
     pub(crate) getter: Getter,
-    /// The derived value's `LeafValue` variant name.
+    /// The derived value's kind.
     pub(crate) kind: &'static str,
     /// The value at `key`'s path in the folded tree at this checkpoint, or `None` if the tree does not
     /// hold it.
@@ -385,107 +337,15 @@ pub(crate) fn corpus_derived_rows(corpus: &Corpus) -> (Vec<DerivedRow>, Vec<Stri
 mod tests {
     use datadog_agent_config_corpus::Number;
 
-    use super::super::compare::LeafKind;
     use super::*;
-
-    /// The stop-timeout derivation of [`DERIVATIONS`].
-    fn stop_timeout_row() -> &'static Derivation {
-        DERIVATIONS
-            .iter()
-            .find(|d| d.key == "data_plane.stop_timeout")
-            .expect("the table has the stop timeout")
-    }
-
-    /// A recorded `GetInt` result of `value`.
-    fn get_int(value: i64) -> GetterResult {
-        GetterResult::Int(Number {
-            value,
-            token: value.to_string(),
-        })
-    }
-
-    /// A configuration whose component stop timeouts are 3 and 7 seconds, with the given `stop_timeout`.
-    fn config_with(stop_timeout: Option<Duration>) -> SalukiConfiguration {
-        let mut config = SalukiConfiguration::default();
-        config.control.stop_timeout = stop_timeout;
-        config.control.aggregator_stop_timeout = Duration::from_secs(3);
-        config.shared.endpoints.forwarder.stop_timeout = Duration::from_secs(7);
-        config
-    }
-
-    fn derive_and_compare(config: &SalukiConfiguration, agent: i64) -> Verdict {
-        let row = stop_timeout_row();
-        compare_derived_result(&(row.derive)(config), row.getter, &get_int(agent))
-    }
 
     #[test]
     fn every_derivation_is_expressed_for_its_recorded_getter() {
         let config = SalukiConfiguration::default();
         for derivation in DERIVATIONS {
             match (derivation.derive)(&config) {
-                Derived::Exact(leaf) => assert!(
-                    LeafKind::of(&leaf).is_some_and(|kind| kind.emulated().contains(&derivation.getter)),
-                    "{}: a {} value is not compared with {}",
-                    derivation.key,
-                    kind_name(&leaf),
-                    derivation.getter
-                ),
                 Derived::Bytes(_) => assert_eq!(derivation.getter, Getter::GetSizeInBytes, "{}", derivation.key),
-                Derived::NotWhole { .. } => panic!("{}: the default derives an exact value", derivation.key),
             }
-        }
-    }
-
-    #[test]
-    fn stop_timeout_row_uses_the_configured_value() {
-        let config = config_with(Some(Duration::from_secs(11)));
-        assert!(matches!(
-            (stop_timeout_row().derive)(&config),
-            Derived::Exact(LeafValue::I64(11))
-        ));
-        assert_eq!(derive_and_compare(&config, 11), Verdict::Match);
-    }
-
-    #[test]
-    fn stop_timeout_row_sums_component_timeouts_otherwise() {
-        let config = config_with(None);
-        assert!(matches!(
-            (stop_timeout_row().derive)(&config),
-            Derived::Exact(LeafValue::I64(10))
-        ));
-        assert_eq!(derive_and_compare(&config, 10), Verdict::Match);
-        assert_eq!(
-            derive_and_compare(&config, 4),
-            Verdict::Differs {
-                adp: "10".to_string(),
-                agent: "4".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn stop_timeout_row_renders_a_non_whole_second_as_a_difference_from_the_nearest_integer() {
-        for (millis, nearest) in [(4_400, 4), (4_600, 5)] {
-            let config = config_with(Some(Duration::from_millis(millis)));
-            let exact = format!("{:?}", Duration::from_millis(millis));
-            assert!(matches!(
-                (stop_timeout_row().derive)(&config),
-                Derived::NotWhole { nearest: n, exact: e } if n == nearest && e == exact
-            ));
-            assert_eq!(
-                derive_and_compare(&config, nearest),
-                Verdict::Differs {
-                    adp: exact.clone(),
-                    agent: nearest.to_string()
-                }
-            );
-            assert_eq!(
-                derive_and_compare(&config, 9),
-                Verdict::Differs {
-                    adp: exact,
-                    agent: "9".to_string()
-                }
-            );
         }
     }
 
@@ -540,15 +400,6 @@ mod tests {
                 "{key}"
             );
         }
-    }
-
-    #[test]
-    fn whole_seconds_saturates_beyond_the_integer_range() {
-        let exact = format!("{:?}", Duration::from_secs(u64::MAX));
-        assert!(matches!(
-            whole_seconds(Duration::from_secs(u64::MAX)),
-            Derived::NotWhole { nearest: i64::MAX, exact: e } if e == exact
-        ));
     }
 }
 

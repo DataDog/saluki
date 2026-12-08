@@ -1,0 +1,127 @@
+description: "Stops ADP while its intake is unreachable, and asserts that ADP exits 0, persists its final flush to disk, and sends it to datadog-intake after a restart"
+timeout: 300s
+subject_os: [linux]
+
+participants:
+  intake:
+    type: datadog-intake
+  # Waits for ADP's declared UDP listener, then sends the gauge once and exits.
+  sender:
+    type: millstone-sender
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect:
+      target: adp.dogstatsd_udp
+  adp:
+    type: agent-adp
+    subject: true
+    connect:
+      intake: intake.api
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-final-flush-persisted-on-stop"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_DOGSTATSD_NON_LOCAL_TRAFFIC: "true"
+      DD_DOGSTATSD_ORIGIN_DETECTION: "false"
+      # `ADP_DD_*` variables reach only ADP (see `docker/cont-init.d/99-agent-data-plane.sh`).
+      #
+      # The final flush includes the open aggregation window.
+      ADP_DD_DOGSTATSD_FLUSH_INCOMPLETE_BUCKETS: "true"
+      # No periodic flush runs while the case does, so the gauge leaves the aggregator only in the final flush.
+      ADP_DD_AGGREGATE_FLUSH_INTERVAL: "1h"
+      ADP_DD_FORWARDER_STORAGE_MAX_SIZE_IN_BYTES: "10485760"
+      ADP_DD_FORWARDER_STORAGE_PATH: "/opt/datadog-agent/run/adp-transactions-to-retry"
+      # The container's disk is the host's, so the default ratio of 0.8 makes the limit depend on the host.
+      ADP_DD_FORWARDER_STORAGE_MAX_DISK_RATIO: "1"
+      # Liveness sends to the intake as soon as ADP starts, before the case changes `/etc/hosts`. With no idle
+      # connections kept, each send opens a new connection, so the change applies to every later send. Request
+      # concurrency stays the same.
+      ADP_DD_FORWARDER_NUM_WORKERS: "0"
+
+procedure:
+  # The intake is unreachable from ADP until the restart, so no send of the final flush can succeed. With a reachable
+  # intake, a send that starts before the input of the forwarder closes can finish, and nothing is persisted.
+  #
+  # The intake's name now resolves to 127.0.0.1, and nothing in the container listens on the intake's port. ADP resolves
+  # the name for each new connection, through `/etc/hosts`, and keeps no idle connection, so no later send reaches the
+  # intake. The retry queue ID comes from the endpoint URL, so the restart reads the same queue.
+  - step: exec
+    on: adp
+    command: ["/bin/sh", "-c", "cp /etc/hosts /tmp/hosts.orig && echo '127.0.0.1 intake' >> /etc/hosts"]
+    timeout: 10s
+  - step: exec
+    on: adp
+    # Exit code 7 means that the connection was refused.
+    command: ["/bin/sh", "-c", "curl -s -m 5 -o /dev/null http://intake:{{ intake.endpoints.api.port }}/ready; test $? -eq 7"]
+    timeout: 10s
+  - step: exits_with
+    on: sender
+    process: main
+    code: 0
+    timeout: 60s
+  # Only the final flush can deliver the metric if no periodic flush runs.
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.dogstatsd.aggregation.flush_interval.secs, value: 3600, timeout: 60s}
+  # A UDP send can succeed when the datagram is dropped, and ADP doesn't read its socket after it starts to stop. Wait
+  # until the aggregator holds the metric before the stop. The Agent sends its own metrics to ADP too, so a count of
+  # received metrics is no evidence.
+  - step: exec
+    on: adp
+    command:
+      - "/bin/sh"
+      - "-c"
+      - >-
+        until /opt/datadog-agent/embedded/bin/agent-data-plane --config /etc/datadog-agent/datadog.yaml dogstatsd top
+        --num-metrics 100000
+        | grep -qF 'integration.final_flush.persisted'; do sleep 0.5; done
+    timeout: 30s
+  # s6 sends SIGTERM. The finish script disables the service when ADP exits 0, so s6 doesn't start it again.
+  - step: exec
+    on: adp
+    command: ["/bin/s6-svc", "-d", "/var/run/s6/services/data-plane/"]
+    timeout: 10s
+  - step: exits_with
+    on: adp
+    process: adp
+    code: 0
+    timeout: 30s
+  # The stop persisted at least one transaction.
+  - step: exec
+    on: adp
+    command: ["/bin/sh", "-c", "find /opt/datadog-agent/run/adp-transactions-to-retry -name 'retry-*.json' | grep ."]
+    timeout: 10s
+  # `/etc/hosts` is a bind mount, so write it in place.
+  - step: exec
+    on: adp
+    command: ["/bin/sh", "-c", "cat /tmp/hosts.orig > /etc/hosts"]
+    timeout: 10s
+  # The finish script disables the service, so start ADP only after it ends.
+  - step: exec
+    on: adp
+    command:
+      - "/bin/sh"
+      - "-c"
+      - "s6-svwait -D -t 30000 /var/run/s6/services/data-plane/ && /bin/s6-svc -u /var/run/s6/services/data-plane/"
+    timeout: 40s
+  # The sender sent the gauge once, before the stop, and the intake was unreachable until now, so the gauge can come
+  # only from the persisted final flush. A gauge keeps its latest value, so a second send can't change it.
+  - step: intake_has_metric
+    on: intake
+    name: "integration.final_flush.persisted"
+    metric_type: gauge
+    value: 42
+    tags: ["source:integration-test"]
+    timeout: 60s
+  # The failed send went to the retry queue at once: the forwarder didn't retry or wait for a backoff until its stop
+  # grace elapsed, and the topology halted no worker. The exit record keeps the first exit, so `process_stable_for`
+  # can't follow the restarted ADP.
+  - parallel:
+      - step: log_not_contains
+        on: adp
+        pattern: "didn't stop within its shutdown timeout|Forwarder stop timeout elapsed"
+        regex: true
+        during: 5s
+      # The persisted queue dropped no transaction.
+      - {step: log_not_contains, on: adp, pattern: "Maximum disk space for retry transactions is reached", during: 5s}
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 5s}

@@ -633,6 +633,7 @@ default values.
 | `apm_config.sql_obfuscation_mode`                               | SQL obfuscator mode                              |
 | `apm_config.telemetry.enabled`                                  | Enable the tracer telemetry proxy                |
 | `cri_socket_path`                                               | containerd/CRI socket path                       |
+| `data_plane.stop_timeout`                                       | ADP graceful shutdown timeout                    |
 | `dd_url`                                                        | Override intake endpoint URL                     |
 | `dogstatsd_mapper_cache_size`                                   | Mapper result LRU cache size                     |
 | `dogstatsd_queue_size`                                          | Packet channel buffer size                       |
@@ -680,13 +681,12 @@ checks, and related data to the forwarder before stopping. If `dogstatsd_flush_i
 is enabled, the same timeout also bounds draining in-flight DogStatsD time sampler batches before
 that final flush.
 
-ADP uses `aggregator_stop_timeout` together with `forwarder_stop_timeout` to configure its
-topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-`data_plane.stop_timeout` to override the combined timeout directly.
+ADP uses the sum of `aggregator_stop_timeout` and `forwarder_stop_timeout` only as the smallest
+value of its topology-wide shutdown timeout. See `data_plane.stop_timeout`.
 
-Support is partial because ADP does not apply this timeout only to an aggregator component.
-Shutdown is coordinated by the Saluki topology: sources stop first, downstream inputs close,
-and the aggregate transform performs its final flush when its input stream ends. Whether open
+Support is partial because ADP does not apply this timeout to its aggregator. Shutdown is
+coordinated by the Saluki topology: sources stop first, downstream inputs close, and the
+aggregate transform performs its final flush when its input stream ends. Whether open
 aggregation windows are included is controlled by `dogstatsd_flush_incomplete_buckets`.
 
 ### `apm_config.connection_limit`
@@ -896,6 +896,22 @@ undetected.
 
 Container ID resolution through cgroups is independent of this key and is unaffected.
 
+### `data_plane.stop_timeout`
+
+ADP uses this value as the topology-wide shutdown timeout. The timeout starts when shutdown
+starts, and ADP halts each component that is still running when it elapses. Components stop
+as soon as they finish. When this key is not set explicitly, ADP uses 15 seconds. The timeout
+is never less than `aggregator_stop_timeout + forwarder_stop_timeout`, so a smaller value is
+raised to that sum.
+
+The forwarder stop grace starts later, when the input of the forwarder closes after the final
+flush of the aggregator. ADP doesn't bound that flush with `aggregator_stop_timeout`. If the
+flush is slow, this timeout can halt the forwarder before it persists its retry queue to disk.
+
+Support is partial because the core Agent derives this key from that sum when it is not set,
+and uses the value as written, as its own budget for ADP to stop. ADP ignores the derived
+value.
+
 ### `dd_url`
 
 ADP sends metrics, events, and service checks to `dd_url` as the core Agent does.
@@ -1093,12 +1109,11 @@ cancels its requests in flight and keeps their payloads in its retry queue. The 
 then persisted to disk if disk storage is enabled, unless the topology-wide timeout halts the
 forwarder first. A value of `0` gives no grace.
 
-ADP also uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure
-its topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-`data_plane.stop_timeout` to override the combined timeout directly.
+ADP also uses the sum of `aggregator_stop_timeout` and `forwarder_stop_timeout` as the
+smallest value of its topology-wide shutdown timeout. See `data_plane.stop_timeout`.
 
-Support is partial because this timeout also bounds graceful shutdown for the full Saluki
-topology.
+Support is partial because the core Agent applies this timeout to the whole forwarder, while
+ADP applies it to each endpoint.
 
 ### `log_enabled`
 
@@ -1588,7 +1603,6 @@ The following settings work in ADP with the same behavior as the core agent.
 | `data_plane.remote_agent_enabled`                                                          | Enable remote agent mode                           |
 | `data_plane.secure_api_listen_address`                                                     | mTLS-authenticated privileged API address          |
 | `data_plane.serializer_zstd_compressor_level`                                              | ADP zstd compression level                         |
-| `data_plane.stop_timeout`                                                                  | ADP graceful shutdown timeout                      |
 | `data_plane.use_new_config_stream_endpoint`                                                | Use new config stream endpoint                     |
 | `disable_file_logging`                                                                     | Disable writing logs to a file                     |
 | `dogstatsd_buffer_size`                                                                    | Receive buffer size (bytes)                        |
@@ -1941,11 +1955,6 @@ it explicitly, and otherwise uses its own default of 3. Level 3 achieves approxi
 smaller payloads (65.3 MB versus 69.3 MB) without a net CPU increase, since ADP is more
 efficient than the Agent and can afford higher compression. Configure it under `data_plane`
 or with `DD_DATA_PLANE_SERIALIZER_ZSTD_COMPRESSOR_LEVEL`.
-
-### `data_plane.stop_timeout`
-
-ADP uses an explicitly configured value as its topology-wide graceful shutdown timeout. When
-unset, it derives the timeout from `aggregator_stop_timeout + forwarder_stop_timeout`.
 
 ### `data_plane.use_new_config_stream_endpoint`
 

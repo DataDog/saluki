@@ -450,6 +450,12 @@ impl Transform for Aggregate {
                     None => {
                         // We've reached the end of our input stream, so mark ourselves for a final flush and reset the
                         // interval so it ticks immediately on the next loop iteration.
+                        //
+                        // TODO: Bound the final flush with a configurable deadline, as the Datadog Agent does. The
+                        // Agent gives one shared deadline to the flush of open windows, when it flushes them, and to
+                        // the final flush downstream. When it elapses, the Agent logs an error and goes on
+                        // stopping. The candidate point here is the final `flush_period`, from when input closes. Until
+                        // then, the topology timeout bounds this flush.
                         final_primary_flush = true;
                         primary_flush.reset_immediately();
 

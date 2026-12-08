@@ -9,10 +9,11 @@ per key. `JsonMapList` takes its rule from the only consumer of that kind (decis
 - Compared: one `LeafValue` read from `DatadogConfiguration` through `LEAVES` against one recorded
   `GetterRead` of the same key, at one checkpoint (`reads.snapshot` or `reads.final`), for a key of
   the recorded surface (§10).
-- Not compared here: values agent-data-plane computes from settings, such as its stop timeout or a
-  byte size parsed from a string. The derived tier (`derived.rs`) compares each one against the Agent
-  getter that computes the same value: `GetInt` on `data_plane.stop_timeout`, and `GetSizeInBytes` on
-  a byte-size key. A leaf that matches as a string can still differ as the value ADP uses.
+- Not compared here: values agent-data-plane computes from settings, such as a byte size parsed from
+  a string. The derived tier (`derived.rs`) compares each one against the Agent getter that computes
+  the same value, such as `GetSizeInBytes` on a byte-size key. A leaf that matches as a string can
+  still differ as the value ADP uses. `NOT_REPLAYED` in `derived.rs` lists the computed values that
+  have no matching getter, such as the topology stop timeout.
 - Not compared: validation of the translated configuration. A validation failure is an observed
   step result the replay checks like any other, not an early return. The shape comparisons fold
   every event into the typed configuration independently of whether validation accepts it, while
