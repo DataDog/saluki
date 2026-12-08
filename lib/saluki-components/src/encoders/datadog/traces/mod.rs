@@ -57,6 +57,11 @@ use self::size::estimated_size;
 
 const CONTAINER_TAGS_META_KEY: &str = "_dd.tags.container";
 
+/// The tracer payload attribute that holds the function tags of the payload.
+///
+/// The Azure App Services extension sets it, and the backend reads it to compute stats.
+const FUNCTION_TAGS_META_KEY: &str = "_dd.tags.function";
+
 const MAX_TRACES_PER_PAYLOAD: usize = 10000;
 static CONTENT_TYPE_PROTOBUF: HeaderValue = HeaderValue::from_static("application/x-protobuf");
 
@@ -160,6 +165,13 @@ pub struct DatadogTraceConfiguration {
     /// The stats transform shares this buffer and its cap. This encoder declares the cap in its memory bounds, which
     /// bounds the pending bytes of both components.
     pub container_tags_buffer: Option<ContainerTagsBuffer>,
+
+    /// Function tags that the encoder writes to every tracer payload as `_dd.tags.function`, comma separated.
+    ///
+    /// `None` writes no function tags. The trace-agent sets them only in the Azure App Services extension. A payload
+    /// that already has a different `_dd.tags.function` gets this value instead, and the encoder logs the
+    /// replacement.
+    pub function_tags: Option<MetaString>,
 }
 
 impl DatadogTraceConfiguration {
@@ -184,6 +196,7 @@ impl DatadogTraceConfiguration {
             self.errors_per_second,
             self.error_tracking_standalone,
         )
+        .with_function_tags(self.function_tags.clone())
     }
 }
 
@@ -646,6 +659,7 @@ struct TraceEndpointEncoder {
     string_table: StringTable,
     error_tracking_standalone: bool,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
+    function_tags: Option<MetaString>,
 }
 
 impl TraceEndpointEncoder {
@@ -674,7 +688,14 @@ impl TraceEndpointEncoder {
             string_table: StringTable::new(),
             error_tracking_standalone,
             extra_headers,
+            function_tags: None,
         }
+    }
+
+    /// Sets the function tags that every tracer payload gets as `_dd.tags.function`.
+    fn with_function_tags(mut self, function_tags: Option<MetaString>) -> Self {
+        self.function_tags = function_tags;
+        self
     }
 
     fn encode_tracer_payload(&mut self, trace: &Trace, output_buffer: &mut Vec<u8>) -> std::io::Result<()> {
@@ -808,10 +829,15 @@ impl TraceEndpointEncoder {
             // the trace-agent sets it: a resolved value replaces a same-named attribute
             // rather than duplicating it, and an unresolved one leaves the tracer's attribute in place.
             let receiver = trace.payload.receiver();
+            let function_tags = self.function_tags.as_deref();
+            if let Some(function_tags) = function_tags {
+                log_replaced_function_tags(&receiver.payload_attributes, function_tags);
+            }
             let resolved = [
                 (CONTAINER_TAGS_META_KEY, container_tags),
                 (TAG_PROCESS_TAGS, non_empty(&receiver.process_tags)),
                 (TAG_SDK_OTLP_EXPORT, non_empty(&receiver.sdk_otlp_export)),
+                (FUNCTION_TAGS_META_KEY, function_tags),
             ];
             tp.attributes(|attrs| {
                 for (k, v) in &receiver.payload_attributes {
@@ -1130,6 +1156,22 @@ fn resolve_container_tags_from_attrs(
     (!flattened.is_empty()).then(|| MetaString::from(flattened))
 }
 
+/// Logs the replacement of a `_dd.tags.function` attribute that the tracer sent with another value.
+fn log_replaced_function_tags(payload_attributes: &[(MetaString, AttributeValue)], function_tags: &str) {
+    let existing = payload_attributes
+        .iter()
+        .find(|(key, _)| key.as_ref() == FUNCTION_TAGS_META_KEY);
+    if let Some((_, existing)) = existing {
+        if existing.as_string().map(AsRef::as_ref) != Some(function_tags) {
+            debug!(
+                existing = ?existing,
+                replacement = function_tags,
+                "The trace payload already has function tags. Replacing them."
+            );
+        }
+    }
+}
+
 fn append_tags(target: &mut String, tags: &str) {
     if tags.is_empty() {
         return;
@@ -1160,6 +1202,7 @@ fn trace_configuration(agent_env: AgentEnv) -> DatadogTraceConfiguration {
         default_hostname: None,
         workload_provider: None,
         container_tags_buffer: None,
+        function_tags: None,
     }
 }
 
@@ -1664,6 +1707,125 @@ mod tests {
         buf.clear();
         encoder.encode(&otlp, &mut buf).expect("encode should succeed");
         assert!(!decode_etp_chunk_attributes(&buf)[0].contains_key("chunk.key"));
+    }
+
+    const FUNCTION_TAGS: &str = "env:prod,team:apm";
+
+    fn make_function_tags_encoder() -> TraceEndpointEncoder {
+        make_encoder(false).with_function_tags(Some(MetaString::from(FUNCTION_TAGS)))
+    }
+
+    /// Returns a Datadog trace whose tracer sent `_dd.tags.function` with the given value.
+    fn trace_with_tracer_function_tags(value: &str) -> Trace {
+        let mut trace = make_trace(TraceIngestInfo::Datadog);
+        trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
+            payload_attributes: vec![(
+                MetaString::from("_dd.tags.function"),
+                AttributeValue::String(MetaString::from(value)),
+            )],
+            ..ReceiverMetadata::new()
+        }));
+        trace
+    }
+
+    #[test]
+    fn function_tags_are_written_to_every_payload_when_configured() {
+        let mut encoder = make_function_tags_encoder();
+        for trace in [
+            make_trace(TraceIngestInfo::Datadog),
+            make_trace(TraceIngestInfo::Otlp {
+                receiver_sampling_rate: 1.0,
+            }),
+        ] {
+            let mut buf = Vec::new();
+            encoder.encode(&trace, &mut buf).expect("encode should succeed");
+            let (_, attrs) = decode_etp_payload_metadata(&buf);
+            assert_eq!(
+                attrs,
+                HashMap::from([("_dd.tags.function".to_string(), FUNCTION_TAGS.to_string())])
+            );
+        }
+    }
+
+    #[test]
+    fn function_tags_are_absent_without_configuration() {
+        // Without function tags, a payload carries none, and a value that the tracer sent stays as it is.
+        let mut encoder = make_encoder(false);
+        let mut buf = Vec::new();
+        encoder
+            .encode(&make_trace(TraceIngestInfo::Datadog), &mut buf)
+            .expect("encode should succeed");
+        let (_, attrs) = decode_etp_payload_metadata(&buf);
+        assert!(!attrs.contains_key("_dd.tags.function"), "{attrs:?}");
+
+        buf.clear();
+        encoder
+            .encode(&trace_with_tracer_function_tags("from:tracer"), &mut buf)
+            .expect("encode should succeed");
+        let (_, attrs) = decode_etp_payload_metadata(&buf);
+        assert_eq!(
+            attrs,
+            HashMap::from([("_dd.tags.function".to_string(), "from:tracer".to_string())])
+        );
+    }
+
+    /// Runs `encode` with debug logs captured, and returns the number of times that the encoder logged a replacement.
+    fn count_function_tags_replacements(encode: impl FnOnce()) -> usize {
+        let logs = tempfile::NamedTempFile::new().expect("log file should be created");
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.reopen().expect("log file should reopen"))
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .without_time()
+            .finish();
+        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+
+        encode();
+
+        std::fs::read_to_string(logs.path())
+            .expect("logs should be readable")
+            .matches("The trace payload already has function tags. Replacing them.")
+            .count()
+    }
+
+    #[test]
+    fn function_tags_replace_a_different_value_from_the_tracer_and_log_it() {
+        let mut encoder = make_function_tags_encoder();
+        let trace = trace_with_tracer_function_tags("from:tracer");
+        let mut buf = Vec::new();
+
+        let replacements = count_function_tags_replacements(|| {
+            encoder.encode(&trace, &mut buf).expect("encode should succeed");
+        });
+
+        assert_eq!(replacements, 1);
+        let (_, attrs) = decode_etp_payload_metadata(&buf);
+        assert_eq!(
+            attrs,
+            HashMap::from([("_dd.tags.function".to_string(), FUNCTION_TAGS.to_string())])
+        );
+        // The tracer's value is replaced rather than written next to ours.
+        let payload = AgentPayload::parse_from_bytes(&buf).expect("AgentPayload should decode");
+        assert!(!payload.idxTracerPayloads[0]
+            .strings()
+            .iter()
+            .any(|s| s == "from:tracer"));
+    }
+
+    #[test]
+    fn function_tags_do_not_log_when_the_tracer_sent_the_same_value_or_none() {
+        let mut encoder = make_function_tags_encoder();
+        let same_value = trace_with_tracer_function_tags(FUNCTION_TAGS);
+        let no_value = make_trace(TraceIngestInfo::Datadog);
+        let mut buf = Vec::new();
+
+        let replacements = count_function_tags_replacements(|| {
+            encoder.encode(&same_value, &mut buf).expect("encode should succeed");
+            buf.clear();
+            encoder.encode(&no_value, &mut buf).expect("encode should succeed");
+        });
+
+        assert_eq!(replacements, 0);
     }
 
     #[test]
