@@ -484,16 +484,22 @@ impl ConfigStream {
                 }
                 Some(Err(e)) if config_session_rejected(&e, session_id) => {
                     // The registry's next refresh also rejects this session and starts re-registration.
-                    debug!("Config stream session expired; waiting for re-registration.");
+                    info!(
+                        session_id = %session_id,
+                        "Config stream session expired; waiting for re-registration."
+                    );
                     self.rejected_session = self.events.take().map(|(session_id, _)| session_id);
                 }
+                // `tonic` 0.14.9 (`Status::from_hyper_error` / `Status::from_h2_error`) formats h2 errors with this
+                // prefix, and `hyper` 1.13.0 (`Kind::Body`, which has no public predicate) formats body-read resets as
+                // "error reading a body from connection".
                 Some(Err(e)) if e.message() == "h2 protocol error: error reading a body from connection" => {
                     debug!(error = %e, "Config stream connection interrupted; reconnecting.");
                 }
                 Some(Err(e)) if e.message().starts_with("h2 protocol error: ") => {
                     warn!(error = %e, "Config stream connection interrupted; reconnecting.");
                 }
-                Some(Err(e)) => error!("Error while reading config event stream: {}.", e),
+                Some(Err(e)) => error!(error = %e, "Error while reading config event stream."),
                 None => debug!("Config stream ended; reconnecting."),
             }
 
@@ -1819,9 +1825,9 @@ mod tests {
                 "session_id 'session-1' no longer registered",
             )))
             .unwrap();
-        drop(first);
         second.send(Ok(update_event("after_re_registration"))).unwrap();
         assert_eq!(next_key(&mut updates).await, "after_re_registration");
+        assert!(first.is_closed(), "the rejected config stream should be closed");
         assert_eq!(
             agent.calls(),
             vec![
@@ -1846,12 +1852,63 @@ mod tests {
                 "h2 protocol error: error reading a body from connection",
             )))
             .unwrap();
-        drop(first);
         second.send(Ok(update_event("from_reopened_stream"))).unwrap();
 
         assert_eq!(next_key(&mut updates).await, "from_reopened_stream");
+        assert!(first.is_closed(), "the failed config stream should be closed");
         let open = || Call::Open("session-1".to_string());
         assert_eq!(agent.calls(), vec![(0, open()), (5, open())]);
+    }
+
+    #[test]
+    fn config_session_rejected_matches_only_current_session_permission_denied() {
+        let session_id = SessionId::new("session-1").unwrap();
+        let cases = [
+            (
+                Code::PermissionDenied,
+                "session_id 'session-1' no longer registered",
+                true,
+            ),
+            (
+                Code::PermissionDenied,
+                "session_id 'session-1' not found: remote agent must register with RAR before subscribing to config stream",
+                true,
+            ),
+            (
+                Code::PermissionDenied,
+                "session_id 'session-2' no longer registered",
+                false,
+            ),
+            (
+                Code::PermissionDenied,
+                "session_id 'session-10' no longer registered",
+                false,
+            ),
+            (
+                Code::PermissionDenied,
+                "session_id 'session-10' not found: remote agent must register with RAR before subscribing to config stream",
+                false,
+            ),
+            (
+                Code::Unauthenticated,
+                "session_id 'session-1' no longer registered",
+                false,
+            ),
+            (
+                Code::Unavailable,
+                "session_id 'session-1' not found: remote agent must register with RAR before subscribing to config stream",
+                false,
+            ),
+        ];
+
+        for (code, message, expected) in cases {
+            let status = Status::new(code, message);
+            assert_eq!(
+                config_session_rejected(&status, &session_id),
+                expected,
+                "unexpected match result for ({code:?}, {message:?})"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
