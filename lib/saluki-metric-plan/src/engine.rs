@@ -344,27 +344,23 @@ impl FusedMetricEngine {
                 self.execute_step(idx, current_time_secs, batch, &mut emit);
             }
 
-            let next_target = match &mut self.steps[idx] {
-                CompiledOp::Aggregate {
-                    core,
-                    flush_open_windows,
-                    next,
-                    ..
-                } => {
-                    if !core.is_empty() {
-                        let flush_open = shutdown && *flush_open_windows;
-                        if let Some(next_idx) = *next {
-                            let dest = &mut self.inboxes[next_idx];
-                            core.flush_into(current_time_secs, flush_open, |metric| dest.push(metric));
-                        } else {
-                            core.flush_into(current_time_secs, flush_open, |_| {});
-                        }
+            if let CompiledOp::Aggregate {
+                core,
+                flush_open_windows,
+                next,
+                ..
+            } = &mut self.steps[idx]
+            {
+                if !core.is_empty() {
+                    let flush_open = shutdown && *flush_open_windows;
+                    if let Some(next_idx) = *next {
+                        let dest = &mut self.inboxes[next_idx];
+                        core.flush_into(current_time_secs, flush_open, |metric| dest.push(metric));
+                    } else {
+                        core.flush_into(current_time_secs, flush_open, |_| {});
                     }
-                    *next
                 }
-                _ => None,
-            };
-            let _ = next_target;
+            }
         }
     }
 
@@ -514,8 +510,7 @@ mod tests {
         interpreter::ReferenceInterpreter,
         ir::MetricPlan,
         test_plans::{
-            build_test_plan, TestPlanSpec, HOST_TAGS_BINDING, MIRROR_SIGNAL_BINDING, STREAM_INGRESS,
-            STREAM_PASSTHROUGH, TARGET_PRIMARY,
+            build_test_plan, TestPlanSpec, HOST_TAGS_BINDING, MIRROR_SIGNAL_BINDING, STREAM_INGRESS, STREAM_PASSTHROUGH,
         },
         validate::validate_plan,
     };
@@ -795,7 +790,7 @@ mod tests {
             /// compiled `FusedMetricEngine` must produce the exact same metrics on every output target as the
             /// raw `ReferenceInterpreter`.
             #[test]
-            fn fused_engine_matches_reference_interpreter_across_random_timelines(
+            fn property_test_fused_engine_matches_reference_interpreter_across_random_timelines(
                 no_agg in any::<bool>(),
                 use_prefix in any::<bool>(),
                 use_filter in any::<bool>(),
@@ -925,13 +920,12 @@ mod tests {
                     }
                 }
 
-                // Final shutdown flush must match identically on every target (including TARGET_PRIMARY).
+                // Final shutdown flush must match identically on every target.
                 let expected = interp.flush(now + 1, true);
                 let mut actual: BTreeMap<String, Vec<Metric>> = BTreeMap::new();
                 engine.flush(now + 1, true, |t_idx, m| {
                     actual.entry(target_names[t_idx].clone()).or_default().push(m);
                 });
-                let _ = TARGET_PRIMARY;
                 assert_step_eq(now + 1, expected, actual)?;
             }
         }
