@@ -104,8 +104,10 @@ Regressions that only affect tail latency (p95, p99) also count. In production c
   which turns expiry off.
 - a per-connection or per-request value in a task name, metric tag, or component ID. Each value makes a new metric
   series.
-- a cgroup v2 memory measurement that counts `inactive_file` page cache. Subtract `inactive_file` from
-  `memory.current` with saturating subtraction to measure the working set.
+
+When code measures memory usage from cgroup v2, flag a value that counts `inactive_file` page cache. Subtract
+`inactive_file` from `memory.current` with saturating subtraction to measure the working set, because the kernel
+evicts inactive file cache under pressure.
 <!-- /review -->
 
 ## Concurrency and lifecycle
