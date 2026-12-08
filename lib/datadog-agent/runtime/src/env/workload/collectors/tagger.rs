@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use datadog_agent_commons::ipc::{client::RemoteAgentClient, config::RemoteAgentClientConfiguration};
 use datadog_protos::agent::{EntityId as RemoteEntityId, EventType, TagCardinality as RemoteTagCardinality};
-use futures::{StreamExt as _, TryStreamExt as _};
+use futures::StreamExt as _;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     data_model::{
@@ -12,14 +12,15 @@ use saluki_core::{
 };
 use saluki_env::workload::{collectors::MetadataCollector, EntityId, MetadataAction, MetadataOperation};
 use saluki_error::GenericError;
-use saluki_io::net::util::tonic::StatusError;
 use saluki_metrics::{static_metrics, Counter};
 use stringtheory::{
     interning::{GenericMapInterner, Interner as _},
     MetaString,
 };
-use tokio::{select, sync::mpsc};
+use tokio::{pin, select, sync::mpsc};
 use tracing::{debug, trace, warn};
+
+use crate::env::workload::reconnecting_stream;
 
 /// Entity ID prefixes that we subscribe to and convert into an [`EntityId`].
 ///
@@ -155,15 +156,15 @@ impl MetadataCollector for RemoteAgentTaggerMetadataCollector {
     async fn watch(&mut self, operations_tx: &mut mpsc::Sender<MetadataOperation>) -> Result<(), GenericError> {
         self.health.mark_ready();
 
-        let prefixes = HANDLED_ENTITY_ID_PREFIXES
-            .iter()
-            .map(|prefix| prefix.to_string())
-            .collect();
-        let mut entity_stream = self
-            .client
-            .get_tagger_stream(RemoteTagCardinality::High, Some(prefixes))
-            .map_err(StatusError::from);
-        debug!("Established tagger entity stream.");
+        let mut client = self.client.clone();
+        let entity_stream = reconnecting_stream(self.name(), self.telemetry.rpc_errors_total(), move || {
+            let prefixes = HANDLED_ENTITY_ID_PREFIXES
+                .iter()
+                .map(|prefix| prefix.to_string())
+                .collect();
+            client.get_tagger_stream(RemoteTagCardinality::High, Some(prefixes))
+        });
+        pin!(entity_stream);
 
         loop {
             select! {
@@ -240,10 +241,7 @@ impl MetadataCollector for RemoteAgentTaggerMetadataCollector {
 
                         trace!("Processed tagger stream event.");
                     },
-                    Some(Err(e)) => {
-                        self.telemetry.rpc_errors_total().increment(1);
-                        return Err(e.into())
-                    },
+                    Some(Err(e)) => return Err(e.into()),
                     None => break,
                 }
             }

@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Agent Data Plane resumes workload metadata collection and tag enrichment after a temporary Core Agent disconnection.
+    A Core Agent restart no longer requires restarting Agent Data Plane to restore enrichment.
