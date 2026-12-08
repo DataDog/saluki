@@ -104,8 +104,10 @@ Regressions that only affect tail latency (p95, p99) also count. In production c
   which turns expiry off.
 - a per-connection or per-request value in a task name, metric tag, or component ID. Each value makes a new metric
   series.
-- a second memory limit calculation alongside `MemoryLimiter`
-- a memory mode that throttles or drops data but reports at startup that memory limiting is off
+
+For memory limiting, flag a second memory limit calculation alongside `MemoryLimiter`, because two calculations can
+disagree on the effective limit. Also flag a memory mode that throttles or drops data while reporting at startup that
+memory limiting is off.
 <!-- /review -->
 
 ## Concurrency and lifecycle
