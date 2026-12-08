@@ -6,12 +6,14 @@
 //! there as the sender wrote them, so any pipeline that sends protobuf over gRPC can be read back from the record.
 //!
 //! A call to a method that nothing handles ends with `UNIMPLEMENTED`, after the listener has read and kept every
-//! message of it. A decoder for a method registers a [`MessageHandler`] for its path, and answers the messages itself.
+//! message of it. A decoder for a method implements [`method::Method`], with the protobuf messages of the method as its
+//! types, and is registered with [`GrpcIntakeState::with_method`]: the listener starts a new call of it for each call it
+//! gets, so a call keeps its own state, and answers the messages with what the call returns.
 //!
 //! Nothing here starts unless the intake is given a gRPC listen address.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -38,29 +40,15 @@ use tonic::{
 };
 use tracing::{debug, info};
 
+pub mod method;
+use self::method::{GrpcMethod, Headers, Method};
+
 /// The largest message that the listener accepts. A compressed batch of telemetry is well below this, and tonic's
 /// own default of 4 MiB would turn a larger one away.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Headers that carry credentials. Their values are not kept.
 const REDACTED_HEADERS: [&str; 3] = ["dd-api-key", "dd-application-key", "authorization"];
-
-/// Answers the messages of a call to one method.
-///
-/// The listener calls the handler once for each message of the call, in the order that the messages arrive, and sends
-/// the messages it returns back to the caller, in order. That is enough for a unary call, which gets one reply, and
-/// for a stream that is acknowledged message by message. A call with a handler ends with `OK` when the caller closes
-/// its side, and with the status of the first message that a handler refuses.
-// Nothing registers a handler yet: this is where a decoder for a method plugs in, and the tests use it.
-#[cfg_attr(not(test), allow(dead_code))]
-pub trait MessageHandler: Send + Sync + 'static {
-    /// Handles one message of a call, and returns the messages to send back for it.
-    ///
-    /// # Errors
-    ///
-    /// If the message cannot be handled, the status that ends the call.
-    fn handle(&self, message: &Bytes) -> Result<Vec<Bytes>, Status>;
-}
 
 /// What the intake saw of one call.
 #[derive(Clone, Debug, Serialize)]
@@ -69,7 +57,7 @@ pub struct CallRecord {
     path: String,
 
     /// The headers of the call, by name. The values of credentials are replaced.
-    headers: BTreeMap<String, String>,
+    headers: Headers,
 
     /// The messages of the call, as the sender wrote them, in the order that they arrived. The dump shows each as
     /// base64.
@@ -81,29 +69,30 @@ fn as_base64<S: Serializer>(messages: &[Bytes], serializer: S) -> Result<S::Ok, 
     serializer.collect_seq(messages.iter().map(|message| STANDARD.encode(message)))
 }
 
-/// The calls that the listener has seen, and the handlers that answer them.
+/// The calls that the listener has seen, and the methods that answer them.
 #[derive(Clone)]
 pub struct GrpcIntakeState {
     calls: Arc<Mutex<Vec<CallRecord>>>,
-    handlers: Arc<HashMap<String, Arc<dyn MessageHandler>>>,
+    methods: Arc<HashMap<String, Arc<dyn GrpcMethod>>>,
 }
 
 impl GrpcIntakeState {
-    /// Creates a state that has seen no calls and has no handlers.
+    /// Creates a state that has seen no calls and has no methods.
     pub fn new() -> Self {
         Self {
             calls: Arc::new(Mutex::new(Vec::new())),
-            handlers: Arc::new(HashMap::new()),
+            methods: Arc::new(HashMap::new()),
         }
     }
 
-    /// Returns the state with `handler` answering the calls to `path`.
+    /// Returns the state with `method` answering the calls to its path. A method of the same path that was there
+    /// before is replaced.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn with_handler(self, path: impl Into<String>, handler: impl MessageHandler) -> Self {
-        let mut handlers = (*self.handlers).clone();
-        handlers.insert(path.into(), Arc::new(handler));
+    pub fn with_method<M: Method>(self, method: M) -> Self {
+        let mut methods = (*self.methods).clone();
+        methods.insert(M::PATH.to_string(), Arc::new(method));
         Self {
-            handlers: Arc::new(handlers),
+            methods: Arc::new(methods),
             ..self
         }
     }
@@ -114,7 +103,7 @@ impl GrpcIntakeState {
     }
 
     /// Records a call that opened, and returns where to find it again.
-    fn open_call(&self, path: &str, headers: BTreeMap<String, String>) -> usize {
+    fn open_call(&self, path: &str, headers: Headers) -> usize {
         let mut calls = self.calls.lock().unwrap();
         calls.push(CallRecord {
             path: path.to_string(),
@@ -168,14 +157,14 @@ impl Decoder for RawCodec {
     }
 }
 
-/// One call: it keeps what the call sends, and answers it with the handler of its path, if there is one.
-struct Call {
+/// One call: it keeps what the call sends, and answers it with the method of its path, if there is one.
+struct CallService {
     state: GrpcIntakeState,
     path: String,
-    headers: BTreeMap<String, String>,
+    headers: Headers,
 }
 
-impl StreamingService<Bytes> for Call {
+impl StreamingService<Bytes> for CallService {
     type Response = Bytes;
     type ResponseStream = Pin<Box<dyn Stream<Item = Result<Bytes, Status>> + Send>>;
     type Future = Pin<Box<dyn Future<Output = Result<GrpcResponse<Self::ResponseStream>, Status>> + Send>>;
@@ -183,8 +172,9 @@ impl StreamingService<Bytes> for Call {
     fn call(&mut self, request: GrpcRequest<Streaming<Bytes>>) -> Self::Future {
         let state = self.state.clone();
         let path = self.path.clone();
+        // The call is the method's own: nothing of it is shared with another call, and it ends with this one.
+        let mut handler = state.methods.get(&path).map(|method| method.start_call(&self.headers));
         let call = state.open_call(&path, std::mem::take(&mut self.headers));
-        let handler = state.handlers.get(&path).cloned();
         info!(call, path, handled = handler.is_some(), "Accepted a gRPC call.");
 
         Box::pin(async move {
@@ -193,14 +183,21 @@ impl StreamingService<Bytes> for Call {
                 while let Some(message) = inbound.message().await? {
                     debug!(call, len = message.len(), "Received a message.");
                     state.record_message(call, message.clone());
-                    if let Some(handler) = &handler {
-                        for reply in handler.handle(&message)? {
+                    if let Some(handler) = handler.as_mut() {
+                        for reply in handler.on_message(message)? {
                             yield reply;
                         }
                     }
                 }
-                if handler.is_none() {
-                    Err::<(), _>(Status::unimplemented(format!("The mock intake has no handler for {path}.")))?;
+                match handler.as_mut() {
+                    Some(handler) => {
+                        for reply in handler.on_close()? {
+                            yield reply;
+                        }
+                    }
+                    None => {
+                        Err::<(), _>(Status::unimplemented(format!("The mock intake has no handler for {path}.")))?;
+                    }
                 }
             };
             Ok(GrpcResponse::new(Box::pin(outbound) as Self::ResponseStream))
@@ -212,7 +209,7 @@ impl StreamingService<Bytes> for Call {
 async fn handle_call(State(state): State<GrpcIntakeState>, request: Request) -> Response {
     let path = request.uri().path().to_string();
     let headers = capture_headers(request.headers());
-    let call = Call { state, path, headers };
+    let call = CallService { state, path, headers };
 
     Grpc::new(RawCodec)
         .max_decoding_message_size(MAX_MESSAGE_BYTES)
@@ -222,7 +219,7 @@ async fn handle_call(State(state): State<GrpcIntakeState>, request: Request) -> 
 }
 
 /// Copies the headers of a call, without the values of credentials.
-fn capture_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+fn capture_headers(headers: &HeaderMap) -> Headers {
     headers
         .iter()
         .map(|(name, value)| {
@@ -264,37 +261,108 @@ async fn handle_dump_requests(State(state): State<GrpcIntakeState>) -> Json<Vec<
 mod tests {
     use axum::{body::Body, http::StatusCode};
     use http_body_util::BodyExt as _;
+    use prost::Message as _;
     use tonic::{client::Grpc as GrpcClient, transport::Channel};
     use tower::ServiceExt as _;
 
-    use super::*;
+    use super::{
+        method::{Method, TypedCall},
+        *,
+    };
 
     const ANY_METHOD: &str = "/example.Anything/AnyMethod";
     const OTHER_METHOD: &str = "/example.Other/OtherMethod";
 
-    /// Answers every message with its bytes reversed, and one more message that says how long it was.
-    struct Reverser;
+    /// A request and a response that are protobuf, without a `.proto` file.
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct Greeting {
+        #[prost(string, tag = "1")]
+        name: String,
+    }
 
-    impl MessageHandler for Reverser {
-        fn handle(&self, message: &Bytes) -> Result<Vec<Bytes>, Status> {
-            let reversed: Vec<u8> = message.iter().rev().copied().collect();
-            Ok(vec![
-                Bytes::from(reversed),
-                Bytes::from(format!("len={}", message.len()).into_bytes()),
-            ])
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct Welcome {
+        #[prost(string, tag = "1")]
+        text: String,
+        #[prost(uint32, tag = "2")]
+        seen: u32,
+    }
+
+    /// A method that welcomes each greeting and counts the greetings of the call so far, and that says goodbye when
+    /// the call closes. The count is the state of one call.
+    struct Welcomer;
+
+    impl Method for Welcomer {
+        const PATH: &'static str = "/example.Welcomer/Welcome";
+        type Request = Greeting;
+        type Response = Welcome;
+        type Call = Welcoming;
+
+        fn start(&self, headers: &Headers) -> Welcoming {
+            Welcoming {
+                encoding: headers.get("dd-content-encoding").cloned().unwrap_or_default(),
+                api_key: headers.get("dd-api-key").cloned().unwrap_or_default(),
+                seen: 0,
+            }
         }
     }
 
-    /// Refuses a message that says `refuse`.
+    struct Welcoming {
+        encoding: String,
+        api_key: String,
+        seen: u32,
+    }
+
+    impl TypedCall<Greeting, Welcome> for Welcoming {
+        fn on_message(&mut self, greeting: Greeting) -> Result<Vec<Welcome>, Status> {
+            self.seen += 1;
+            Ok(vec![Welcome {
+                text: format!("hello {} ({}, key {})", greeting.name, self.encoding, self.api_key),
+                seen: self.seen,
+            }])
+        }
+
+        fn on_close(&mut self) -> Result<Vec<Welcome>, Status> {
+            Ok(vec![Welcome {
+                text: "goodbye".to_string(),
+                seen: self.seen,
+            }])
+        }
+    }
+
+    /// A method that refuses a greeting from `refuse`, and that ends a call that closed well with one last message.
     struct Refuser;
 
-    impl MessageHandler for Refuser {
-        fn handle(&self, message: &Bytes) -> Result<Vec<Bytes>, Status> {
-            if message.as_ref() == b"refuse" {
+    impl Method for Refuser {
+        const PATH: &'static str = "/example.Refuser/Refuse";
+        type Request = Greeting;
+        type Response = Welcome;
+        type Call = Refusing;
+
+        fn start(&self, _: &Headers) -> Refusing {
+            Refusing
+        }
+    }
+
+    struct Refusing;
+
+    impl TypedCall<Greeting, Welcome> for Refusing {
+        fn on_message(&mut self, greeting: Greeting) -> Result<Vec<Welcome>, Status> {
+            if greeting.name == "refuse" {
                 Err(Status::invalid_argument("refused"))
             } else {
-                Ok(vec![message.clone()])
+                Ok(vec![Welcome {
+                    text: greeting.name,
+                    seen: 0,
+                }])
             }
+        }
+
+        fn on_close(&mut self) -> Result<Vec<Welcome>, Status> {
+            Ok(vec![Welcome {
+                text: "closed".to_string(),
+                seen: 0,
+            }])
         }
     }
 
@@ -312,7 +380,7 @@ mod tests {
         (GrpcClient::new(channel), state)
     }
 
-    /// Calls `path` with `messages`, and returns what the listener answered, up to the status that ended the call.
+    /// Calls `path` with `request`, and returns what the listener answered, up to the status that ended the call.
     async fn call(
         client: &mut GrpcClient<Channel>, path: &'static str,
         request: GrpcRequest<impl Stream<Item = Bytes> + Send + 'static>,
@@ -340,6 +408,22 @@ mod tests {
         ))
     }
 
+    fn greetings(names: &[&str]) -> GrpcRequest<impl Stream<Item = Bytes>> {
+        GrpcRequest::new(tokio_stream::iter(
+            names
+                .iter()
+                .map(|name| Bytes::from(Greeting { name: name.to_string() }.encode_to_vec()))
+                .collect::<Vec<_>>(),
+        ))
+    }
+
+    fn welcomes(replies: &[Bytes]) -> Vec<Welcome> {
+        replies
+            .iter()
+            .map(|reply| Welcome::decode(reply.clone()).unwrap())
+            .collect()
+    }
+
     #[tokio::test]
     async fn keeps_every_message_of_a_call_to_a_method_it_knows_nothing_about() {
         let (mut client, state) = start(GrpcIntakeState::new()).await;
@@ -356,42 +440,113 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn answers_each_message_with_the_handler_of_the_path() {
-        let state = GrpcIntakeState::new().with_handler(ANY_METHOD, Reverser);
+    async fn gives_each_path_its_own_method_and_leaves_the_others_unhandled() {
+        let state = GrpcIntakeState::new().with_method(Welcomer).with_method(Refuser);
         let (mut client, state) = start(state).await;
 
-        let (replies, status) = call(&mut client, ANY_METHOD, messages(&[b"abc", b"xy"])).await;
+        let (welcomed, welcomer) = call(&mut client, Welcomer::PATH, greetings(&["a"])).await;
+        let (refused, refuser) = call(&mut client, Refuser::PATH, greetings(&["a"])).await;
+        let (_, unhandled) = call(&mut client, OTHER_METHOD, greetings(&["a"])).await;
 
-        assert!(status.is_none());
-        let replies: Vec<&[u8]> = replies.iter().map(AsRef::as_ref).collect();
-        assert_eq!(replies, [&b"cba"[..], &b"len=3"[..], &b"yx"[..], &b"len=2"[..]]);
-        // The handler answers the call, and the call is still kept.
-        assert_eq!(state.dump_requests()[0].messages.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn gives_each_path_its_own_handler_and_leaves_the_others_unhandled() {
-        let state = GrpcIntakeState::new().with_handler(ANY_METHOD, Reverser);
-        let (mut client, _state) = start(state).await;
-
-        let (_, handled) = call(&mut client, ANY_METHOD, messages(&[b"a"])).await;
-        let (_, unhandled) = call(&mut client, OTHER_METHOD, messages(&[b"a"])).await;
-
-        assert!(handled.is_none());
+        // Each path is answered by its own method, and a path that has none is unimplemented.
+        assert!(welcomer.is_none() && refuser.is_none());
+        assert_eq!(welcomes(&welcomed)[0].text, "hello a (, key )");
+        assert_eq!(welcomes(&refused)[0].text, "a");
         assert_eq!(unhandled.unwrap().code(), tonic::Code::Unimplemented);
+        // Every call is kept, handled or not.
+        assert_eq!(state.dump_requests().len(), 3);
     }
 
     #[tokio::test]
-    async fn ends_the_call_with_the_status_a_handler_refuses_with() {
-        let state = GrpcIntakeState::new().with_handler(ANY_METHOD, Refuser);
+    async fn ends_the_call_with_the_status_a_method_refuses_with() {
+        let state = GrpcIntakeState::new().with_method(Refuser);
         let (mut client, state) = start(state).await;
 
-        let (replies, status) = call(&mut client, ANY_METHOD, messages(&[b"ok", b"refuse", b"never"])).await;
+        let (replies, status) = call(&mut client, Refuser::PATH, greetings(&["ok", "refuse", "never"])).await;
 
-        assert_eq!(replies, [Bytes::from_static(b"ok")]);
+        // A call that was refused does not get the last message of a call that closed well.
+        let replies: Vec<_> = welcomes(&replies).into_iter().map(|w| w.text).collect();
+        assert_eq!(replies, ["ok"]);
         assert_eq!(status.unwrap().code(), tonic::Code::InvalidArgument);
         // The message that was refused is kept. The one after it was not read.
         assert_eq!(state.dump_requests()[0].messages.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn sends_the_last_messages_of_a_call_when_the_caller_closes_it() {
+        let state = GrpcIntakeState::new().with_method(Refuser);
+        let (mut client, _state) = start(state).await;
+
+        let (replies, status) = call(&mut client, Refuser::PATH, greetings(&["one", "two"])).await;
+
+        assert!(status.is_none());
+        let replies: Vec<_> = welcomes(&replies).into_iter().map(|w| w.text).collect();
+        assert_eq!(replies, ["one", "two", "closed"]);
+    }
+
+    #[tokio::test]
+    async fn decodes_and_encodes_the_messages_of_a_protobuf_method() {
+        let state = GrpcIntakeState::new().with_method(Welcomer);
+        let (mut client, state) = start(state).await;
+
+        let mut request = greetings(&["ada", "grace"]);
+        request.metadata_mut().insert("dd-api-key", "secret".parse().unwrap());
+        request
+            .metadata_mut()
+            .insert("dd-content-encoding", "zstd".parse().unwrap());
+        let (replies, status) = call(&mut client, Welcomer::PATH, request).await;
+
+        assert!(status.is_none());
+        let replies = welcomes(&replies);
+        let texts: Vec<_> = replies.iter().map(|w| (w.text.as_str(), w.seen)).collect();
+        // The call is given the headers, with the credentials already replaced, and its own state.
+        assert_eq!(
+            texts,
+            [
+                ("hello ada (zstd, key <redacted>)", 1),
+                ("hello grace (zstd, key <redacted>)", 2),
+                ("goodbye", 2),
+            ]
+        );
+        // The listener keeps the messages as they arrived, protobuf or not.
+        assert_eq!(state.dump_requests()[0].messages.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn gives_each_call_of_a_protobuf_method_its_own_state() {
+        let state = GrpcIntakeState::new().with_method(Welcomer);
+        let (client, _state) = start(state).await;
+
+        // Two calls at once, and one after them. A state that was shared would count all of them together.
+        let mut first = client.clone();
+        let mut second = client.clone();
+        let mut third = client;
+        let (first, second) = tokio::join!(
+            call(&mut first, Welcomer::PATH, greetings(&["a", "b", "c"])),
+            call(&mut second, Welcomer::PATH, greetings(&["d", "e"])),
+        );
+        let third = call(&mut third, Welcomer::PATH, greetings(&["f"])).await;
+
+        let counts = |(replies, _): &(Vec<Bytes>, Option<Status>)| -> Vec<u32> {
+            welcomes(replies).iter().map(|w| w.seen).collect()
+        };
+        assert_eq!(counts(&first), [1, 2, 3, 3]);
+        assert_eq!(counts(&second), [1, 2, 2]);
+        assert_eq!(counts(&third), [1, 1]);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_message_that_is_not_the_request_of_a_protobuf_method() {
+        let state = GrpcIntakeState::new().with_method(Welcomer);
+        let (mut client, state) = start(state).await;
+
+        // A field with a tag that claims 255 bytes follow, and nothing does.
+        let (replies, status) = call(&mut client, Welcomer::PATH, messages(&[b"\x0a\xff"])).await;
+
+        assert!(replies.is_empty());
+        assert_eq!(status.unwrap().code(), tonic::Code::InvalidArgument);
+        // The bytes are kept anyway, so what was sent can still be looked at.
+        assert_eq!(state.dump_requests()[0].messages[0].as_ref(), b"\x0a\xff");
     }
 
     #[tokio::test]

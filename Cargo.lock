@@ -1549,6 +1549,7 @@ dependencies = [
  "datadog-protos",
  "http",
  "http-body-util",
+ "prost",
  "protobuf",
  "rmp-serde",
  "saluki-common",

@@ -335,8 +335,10 @@ takes `intake`.
   every message of it as the sender wrote it, without decoding one. For each call the intake records the method path,
   the headers, with the values of credentials replaced, and the messages, as base64. The record is at
   `/grpc/dump_requests` on the `api` endpoint, and the `dump` operation does not include it. A call to a method that
-  has no handler ends with `UNIMPLEMENTED` once the intake has read it. A decoder for a method registers a handler for
-  its path in the intake. No participant type connects to the `grpc` endpoint yet.
+  has no handler ends with `UNIMPLEMENTED` once the intake has read it. A decoder for a method implements the `Method`
+  trait of the intake's `grpc` module, with the protobuf messages of the method as its types, and is registered with the
+  listener. The intake starts a new call of it for each call it gets, so a call keeps its own state. No participant type
+  connects to the `grpc` endpoint yet.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
