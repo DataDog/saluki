@@ -1,7 +1,7 @@
 //! Syntax-level scan of Rust sources for names.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt, fs, io,
     path::{Path, PathBuf},
 };
@@ -11,7 +11,7 @@ use snafu::{ResultExt as _, Snafu};
 use syn::{
     ext::IdentExt as _,
     visit::{self, Visit},
-    Item, UseTree, Visibility,
+    Attribute, Item, UseTree, Visibility,
 };
 
 /// An error reading or parsing sources.
@@ -158,6 +158,20 @@ impl SourceFile {
         finder.found
     }
 
+    fn scan_os_threads(&self, mentions: &mut Vec<Mention>, modules: &mut BTreeMap<PathBuf, bool>) {
+        let module_dir = match self.path.file_name().and_then(|name| name.to_str()) {
+            Some("lib.rs" | "main.rs" | "mod.rs" | "build.rs") => self.path.parent().unwrap().to_path_buf(),
+            _ => self.path.with_extension(""),
+        };
+        ThreadFinder {
+            path: &self.path,
+            module_dir,
+            mentions,
+            modules,
+        }
+        .visit_file(&self.syntax);
+    }
+
     /// Adds cross-file aliases to `out`, following private alias chains within this file.
     /// [`SourceTree::aliases`] defines which bindings count across files.
     fn exported_aliases(
@@ -195,9 +209,13 @@ impl SourceTree {
     ///
     /// Returns an error if a directory or file can't be read, a file doesn't parse, or `dirs` hold no `.rs` file.
     pub fn read(dirs: &[PathBuf]) -> Result<Self, Error> {
+        Self::read_dirs(dirs, true)
+    }
+
+    fn read_dirs(dirs: &[PathBuf], include_tests: bool) -> Result<Self, Error> {
         let mut paths = Vec::new();
         for dir in dirs {
-            collect_rust_files(dir, &mut paths)?;
+            collect_rust_files(dir, include_tests, &mut paths)?;
         }
         if paths.is_empty() {
             return NoSourcesSnafu { dirs: dirs.to_vec() }.fail();
@@ -268,7 +286,43 @@ impl SourceTree {
     }
 }
 
-fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
+/// Reports references to the standard library's OS thread spawn APIs under `dir`.
+///
+/// Checks `thread::spawn`, `thread::scope`, and `thread::Builder` paths and imports, with or without `std::`.
+/// A renamed import of `std::thread` counts at the import site, so the scanner does not need to resolve aliases.
+///
+/// Skips `tests/` directories and items with `#[cfg(test)]` or `#[test]`.
+/// Also skips `#[cfg(test)]` local bindings and macro statements.
+/// Detects test-only modules at their default paths.
+/// The scanner does not expand macros, resolve `#[path]`, or evaluate other `cfg` predicates.
+///
+/// # Errors
+///
+/// Returns an error if a directory or file cannot be read, a file cannot be parsed, or no sources remain.
+pub fn production_os_thread_mentions(dir: &Path) -> Result<Vec<Mention>, Error> {
+    let tree = SourceTree::read_dirs(&[dir.to_path_buf()], false)?;
+    let mut mentions = Vec::new();
+    let mut modules = BTreeMap::new();
+    for file in &tree.files {
+        file.scan_os_threads(&mut mentions, &mut modules);
+    }
+    let test_modules: Vec<_> = modules
+        .into_iter()
+        .filter(|(_, test_only)| *test_only)
+        .map(|(dir, _)| (dir.with_extension("rs"), dir))
+        .collect();
+    mentions.retain(|mention| {
+        !test_modules
+            .iter()
+            .any(|(file, dir)| mention.path == *file || mention.path.starts_with(dir))
+    });
+    Ok(mentions)
+}
+
+fn collect_rust_files(dir: &Path, include_tests: bool, out: &mut Vec<PathBuf>) -> Result<(), Error> {
+    if !include_tests && dir.file_name().is_some_and(|name| name == "tests") {
+        return Ok(());
+    }
     let mut entries = fs::read_dir(dir)
         .context(ReadSnafu { path: dir })?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -277,12 +331,169 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
     entries.sort();
     for path in entries {
         if path.is_dir() {
-            collect_rust_files(&path, out)?;
+            collect_rust_files(&path, include_tests, out)?;
         } else if path.extension().is_some_and(|extension| extension == "rs") {
             out.push(path);
         }
     }
     Ok(())
+}
+
+fn is_test_only(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("test")
+            || (attr.path().is_ident("cfg") && attr.parse_args::<syn::Path>().is_ok_and(|path| path.is_ident("test")))
+    })
+}
+
+fn thread_path(segments: &[Ident]) -> Option<(&Ident, &[Ident])> {
+    let segments = match segments {
+        [std, rest @ ..] if std.unraw() == "std" => rest,
+        path => path,
+    };
+    segments.split_first().filter(|(thread, _)| thread.unraw() == "thread")
+}
+
+struct ThreadFinder<'a> {
+    path: &'a Path,
+    module_dir: PathBuf,
+    mentions: &'a mut Vec<Mention>,
+    modules: &'a mut BTreeMap<PathBuf, bool>,
+}
+
+impl ThreadFinder<'_> {
+    fn record(&mut self, ident: &Ident, form: Form) {
+        let start = ident.span().start();
+        self.mentions.push(Mention {
+            path: self.path.to_path_buf(),
+            line: start.line,
+            column: start.column + 1,
+            name: ident.unraw().to_string(),
+            form,
+        });
+    }
+
+    fn check(&mut self, segments: &[Ident], form: Form) {
+        if let Some((_, [api, ..])) = thread_path(segments) {
+            if api.unraw() == "spawn" || api.unraw() == "scope" || api.unraw() == "Builder" {
+                self.record(api, form);
+            }
+        }
+    }
+
+    fn check_use(&mut self, path: &[Ident], leaf: UseLeaf) {
+        match (thread_path(path), leaf) {
+            (Some((thread, [])), UseLeaf::Glob | UseLeaf::Rename) => self.record(thread, Form::Use),
+            (Some((thread, [name])), UseLeaf::Rename) if name == "self" => self.record(thread, Form::Use),
+            _ => self.check(path, Form::Use),
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for ThreadFinder<'_> {
+    fn visit_file(&mut self, file: &'ast syn::File) {
+        if !is_test_only(&file.attrs) {
+            visit::visit_file(self, file);
+        }
+    }
+
+    fn visit_item(&mut self, item: &'ast Item) {
+        let attrs = match item {
+            Item::Const(item) => &item.attrs,
+            Item::Enum(item) => &item.attrs,
+            Item::ExternCrate(item) => &item.attrs,
+            Item::Fn(item) => &item.attrs,
+            Item::ForeignMod(item) => &item.attrs,
+            Item::Impl(item) => &item.attrs,
+            Item::Macro(item) => &item.attrs,
+            Item::Static(item) => &item.attrs,
+            Item::Struct(item) => &item.attrs,
+            Item::Trait(item) => &item.attrs,
+            Item::TraitAlias(item) => &item.attrs,
+            Item::Type(item) => &item.attrs,
+            Item::Union(item) => &item.attrs,
+            Item::Use(item) => &item.attrs,
+            _ => return visit::visit_item(self, item),
+        };
+        if !is_test_only(attrs) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        let module_dir = self.module_dir.join(item.ident.unraw().to_string());
+        let test_only = is_test_only(&item.attrs);
+        if item.content.is_none() {
+            if !item.attrs.iter().any(|attr| attr.path().is_ident("path")) {
+                self.modules
+                    .entry(module_dir)
+                    .and_modify(|only| *only &= test_only)
+                    .or_insert(test_only);
+            }
+        } else if !test_only {
+            let previous_dir = std::mem::replace(&mut self.module_dir, module_dir);
+            visit::visit_item_mod(self, item);
+            self.module_dir = previous_dir;
+        }
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+        use syn::ImplItem;
+
+        let attrs = match item {
+            ImplItem::Const(item) => &item.attrs,
+            ImplItem::Fn(item) => &item.attrs,
+            ImplItem::Macro(item) => &item.attrs,
+            ImplItem::Type(item) => &item.attrs,
+            _ => return visit::visit_impl_item(self, item),
+        };
+        if !is_test_only(attrs) {
+            visit::visit_impl_item(self, item);
+        }
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
+        use syn::TraitItem;
+
+        let attrs = match item {
+            TraitItem::Const(item) => &item.attrs,
+            TraitItem::Fn(item) => &item.attrs,
+            TraitItem::Macro(item) => &item.attrs,
+            TraitItem::Type(item) => &item.attrs,
+            _ => return visit::visit_trait_item(self, item),
+        };
+        if !is_test_only(attrs) {
+            visit::visit_trait_item(self, item);
+        }
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if !is_test_only(&local.attrs) {
+            visit::visit_local(self, local);
+        }
+    }
+
+    fn visit_stmt_macro(&mut self, statement: &'ast syn::StmtMacro) {
+        if !is_test_only(&statement.attrs) {
+            visit::visit_stmt_macro(self, statement);
+        }
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        use_paths(&item.tree, &mut Vec::new(), &mut |path, leaf| {
+            self.check_use(path, leaf)
+        });
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        let segments: Vec<_> = path.segments.iter().map(|segment| segment.ident.clone()).collect();
+        self.check(&segments, Form::Path);
+        visit::visit_path(self, path);
+    }
+
+    fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
+        token_paths(tokens, &mut |segments| self.check(segments, Form::Token));
+    }
 }
 
 struct MentionFinder<'a> {
@@ -426,55 +637,60 @@ impl ModuleFinder<'_> {
             form: Form::Path,
         });
     }
+}
 
-    fn use_tree(&mut self, tree: &UseTree, prefix: &mut Vec<Ident>) {
-        match tree {
-            UseTree::Path(path) => {
-                prefix.push(path.ident.clone());
-                self.use_tree(&path.tree, prefix);
-                prefix.pop();
-            }
-            UseTree::Name(name) => self.use_leaf(prefix, &name.ident),
-            UseTree::Rename(rename) => self.use_leaf(prefix, &rename.ident),
-            UseTree::Glob(_) => self.check(prefix),
-            UseTree::Group(group) => {
-                for tree in &group.items {
-                    self.use_tree(tree, prefix);
-                }
-            }
+enum UseLeaf {
+    Name,
+    Rename,
+    Glob,
+}
+
+fn use_paths(tree: &UseTree, path: &mut Vec<Ident>, check: &mut impl FnMut(&[Ident], UseLeaf)) {
+    let (ident, leaf) = match tree {
+        UseTree::Path(next) => {
+            path.push(next.ident.clone());
+            use_paths(&next.tree, path, check);
+            path.pop();
+            return;
         }
-    }
+        UseTree::Group(group) => {
+            for tree in &group.items {
+                use_paths(tree, path, check);
+            }
+            return;
+        }
+        UseTree::Glob(_) => return check(path, UseLeaf::Glob),
+        UseTree::Name(name) => (&name.ident, UseLeaf::Name),
+        UseTree::Rename(rename) => (&rename.ident, UseLeaf::Rename),
+    };
+    path.push(ident.clone());
+    check(path, leaf);
+    path.pop();
+}
 
-    fn use_leaf(&mut self, prefix: &mut Vec<Ident>, ident: &Ident) {
-        prefix.push(ident.clone());
-        self.check(prefix);
-        prefix.pop();
-    }
-
-    /// Checks every `a::b::c` run of identifiers in a token stream.
-    fn tokens(&mut self, tokens: &TokenStream) {
-        let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
-        let mut i = 0;
-        while i < tokens.len() {
-            match &tokens[i] {
-                TokenTree::Ident(ident) => {
-                    let mut segments = vec![ident.clone()];
-                    while let (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)), Some(TokenTree::Ident(next))) =
-                        (tokens.get(i + 1), tokens.get(i + 2), tokens.get(i + 3))
-                    {
-                        if a.as_char() != ':' || b.as_char() != ':' {
-                            break;
-                        }
-                        segments.push(next.clone());
-                        i += 3;
+/// Visits every `a::b::c` run of identifiers in a token stream.
+fn token_paths(tokens: &TokenStream, check: &mut impl FnMut(&[Ident])) {
+    let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
+    let mut i = 0;
+    while i < tokens.len() {
+        match &tokens[i] {
+            TokenTree::Ident(ident) => {
+                let mut segments = vec![ident.clone()];
+                while let (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)), Some(TokenTree::Ident(next))) =
+                    (tokens.get(i + 1), tokens.get(i + 2), tokens.get(i + 3))
+                {
+                    if a.as_char() != ':' || b.as_char() != ':' {
+                        break;
                     }
-                    self.check(&segments);
+                    segments.push(next.clone());
+                    i += 3;
                 }
-                TokenTree::Group(group) => self.tokens(&group.stream()),
-                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+                check(&segments);
             }
-            i += 1;
+            TokenTree::Group(group) => token_paths(&group.stream(), check),
+            TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
+        i += 1;
     }
 }
 
@@ -488,7 +704,7 @@ impl<'ast> Visit<'ast> for ModuleFinder<'_> {
     }
 
     fn visit_item_use(&mut self, i: &'ast syn::ItemUse) {
-        self.use_tree(&i.tree, &mut Vec::new());
+        use_paths(&i.tree, &mut Vec::new(), &mut |path, _| self.check(path));
     }
 
     fn visit_path(&mut self, i: &'ast syn::Path) {
@@ -499,7 +715,7 @@ impl<'ast> Visit<'ast> for ModuleFinder<'_> {
 
     // Macro bodies, attribute arguments, and unparsed syntax.
     fn visit_token_stream(&mut self, i: &'ast TokenStream) {
-        self.tokens(i);
+        token_paths(i, &mut |segments| self.check(segments));
     }
 }
 
@@ -750,6 +966,119 @@ mod tests {
             assert_eq!(found.len(), expected, "{path}: {text}: {found:?}");
             assert!(found.iter().all(|mention| mention.name == "guarded"), "{found:?}");
         }
+    }
+
+    #[test]
+    fn os_thread_scan_reports_spawn_paths_and_imports() {
+        let cases = [
+            ("fn f() { std::thread::spawn(|| {}); }", Form::Path, "spawn"),
+            (
+                "fn f() { std::thread::scope(|scope| { scope.spawn(|| {}); }); }",
+                Form::Path,
+                "scope",
+            ),
+            ("fn f() { ::std::thread::Builder::new(); }", Form::Path, "Builder"),
+            ("fn f() { thread::spawn(|| {}); }", Form::Path, "spawn"),
+            ("fn f() { thread::Builder::new(); }", Form::Path, "Builder"),
+            (
+                "use std::thread::Builder; fn f() { Builder::new(); }",
+                Form::Use,
+                "Builder",
+            ),
+            ("use std::thread as t; fn f() { t::spawn(|| {}); }", Form::Use, "thread"),
+            (
+                "use std::{thread::{spawn as start}, time::Duration};",
+                Form::Use,
+                "spawn",
+            ),
+            (
+                "use std::{thread::{Builder as B}, time::Duration};",
+                Form::Use,
+                "Builder",
+            ),
+            ("use std::thread::{self as t};", Form::Use, "thread"),
+            ("use std::thread::*;", Form::Use, "thread"),
+            ("fn f() { dbg!(std::thread::spawn(|| {})); }", Form::Token, "spawn"),
+            ("trait T { fn f() { std::thread::spawn(|| {}); } }", Form::Path, "spawn"),
+            (
+                "struct S; impl S { fn f() { std::thread::spawn(|| {}); } }",
+                Form::Path,
+                "spawn",
+            ),
+            ("fn f() { let _ = std::thread::spawn(|| {}); }", Form::Path, "spawn"),
+            ("mod a { fn f() { std::thread::spawn(|| {}); } }", Form::Path, "spawn"),
+        ];
+        for (source, form, name) in cases {
+            let mut mentions = Vec::new();
+            file("lib.rs", source).scan_os_threads(&mut mentions, &mut BTreeMap::new());
+            assert!(
+                mentions
+                    .iter()
+                    .any(|mention| mention.line == 1 && mention.form == form && mention.name == name),
+                "{source}: expected {form} `{name}`, found {mentions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn os_thread_scan_ignores_test_items_and_unrelated_names() {
+        let cases = [
+            "#[cfg(test)] mod tests { fn f() { std::thread::spawn(|| {}); } }",
+            "#[cfg(test)] fn helper() { thread::Builder::new(); }",
+            "#[cfg(test)] use std::thread::{spawn, Builder};",
+            "#![cfg(test)] use std::thread as t; fn f() { t::spawn(|| {}); }",
+            "struct S; impl S { #[cfg(test)] fn helper() { std::thread::Builder::new(); } }",
+            "trait T { #[cfg(test)] fn f() { std::thread::spawn(|| {}); } }",
+            "#[test] fn check() { std::thread::spawn(|| {}); }",
+            "fn f() { #[cfg(test)] let _ = std::thread::spawn(|| {}); }",
+            "fn f() { #[cfg(test)] dbg!(std::thread::spawn(|| {})); }",
+            "struct Builder; fn f() { http::Request::builder(); Builder::new(); }",
+            "fn f() { loom::thread::spawn(|| {}); std::thread::current(); }",
+            r#"fn f() { println!("std::thread::spawn"); }"#,
+        ];
+        for source in cases {
+            let mut mentions = Vec::new();
+            file("lib.rs", source).scan_os_threads(&mut mentions, &mut BTreeMap::new());
+            assert!(mentions.is_empty(), "{source}: {mentions:?}");
+        }
+    }
+
+    #[test]
+    fn os_thread_scan_skips_external_test_modules_and_tests_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("tests")).unwrap();
+        fs::create_dir(root.join("fixtures")).unwrap();
+        fs::create_dir(root.join("parent")).unwrap();
+        fs::write(
+            root.join("lib.rs"),
+            r#"
+                #[cfg(test)] mod fixtures;
+                #[cfg(test)] mod helper;
+                #[cfg(test)] #[path = "other.rs"] mod redirected;
+                #[cfg(test)] mod production;
+                #[cfg(not(test))] mod production;
+                mod parent;
+            "#,
+        )
+        .unwrap();
+        fs::write(root.join("parent.rs"), "#[cfg(test)] mod child;").unwrap();
+        fs::write(root.join("other.rs"), "").unwrap();
+        for path in [
+            "tests/integration.rs",
+            "fixtures/mod.rs",
+            "fixtures/child.rs",
+            "production.rs",
+            "helper.rs",
+            "parent/child.rs",
+            "redirected.rs",
+        ] {
+            fs::write(root.join(path), "fn f() { std::thread::spawn(|| {}); }").unwrap();
+        }
+
+        let mentions = production_os_thread_mentions(root).unwrap();
+        let paths: Vec<_> = mentions.into_iter().map(|mention| mention.path).collect();
+        assert_eq!(paths, [root.join("production.rs"), root.join("redirected.rs")]);
     }
 
     fn tree(files: &[(&str, &str)]) -> SourceTree {
