@@ -93,10 +93,12 @@ impl MemoryBounds for DatadogTraceNormalizerConfiguration {
             .minimum()
             .with_single_value::<DatadogTraceNormalizer>("component struct");
         // The telemetry window starts empty and grows up to its key cap.
-        builder.firm().with_map::<telemetry::TracerTags, ReasonCounts>(
-            "normalizer telemetry window",
-            telemetry::MAX_TAG_KEYS + 1,
-        );
+        builder
+            .firm()
+            .with_map::<crate::common::traces::TracerTags, ReasonCounts>(
+                "normalizer telemetry window",
+                telemetry::MAX_TAG_KEYS + 1,
+            );
     }
 }
 
