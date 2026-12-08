@@ -34,6 +34,8 @@ Reviewers check the scope of each PR:
 - Large refactors that a pull request makes possible belong in later pull requests. Don't flag their absence.
 - Flag code that nothing in the pull request uses, such as a speculative helper or a feature that no caller connects.
   This is fine when the pull request description names the stacked pull request that uses the code.
+- Flag an optimization that widens a core type's public API or depends on another crate's internal representation.
+  Accept it only with measured results in the pull request description. Otherwise, ask for a split or a removal.
 - If the change leaves a known hazard or a known performance gap, suggest a `TODO` comment that names it, or an issue,
   in a "Not blocking:" comment. Skip this when the pull request description already names the gap and the pull request
   that closes it.

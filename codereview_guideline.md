@@ -310,6 +310,7 @@ In tests and harness code, flag only an ignored error that lets a test pass when
 
 ### Tests
 
+- Flag a performance optimization if the pull request description lacks measured benchmark or SMP results.
 - Flag a property test whose name doesn't start with `property_test_`. The Make targets select property tests by this
   name, so a property test with another name can run in the unit test job instead.
 - Report a new test function whose name starts with `test_` as a nit.
@@ -390,6 +391,8 @@ Also:
 - Large refactors that a pull request makes possible belong in later pull requests. Don't flag their absence.
 - Flag code that nothing in the pull request uses, such as a speculative helper or a feature that no caller connects.
   This is fine when the pull request description names the stacked pull request that uses the code.
+- Flag an optimization that widens a core type's public API or depends on another crate's internal representation.
+  Accept it only with measured results in the pull request description. Otherwise, ask for a split or a removal.
 - If the change leaves a known hazard or a known performance gap, suggest a `TODO` comment that names it, or an issue,
   in a "Not blocking:" comment. Skip this when the pull request description already names the gap and the pull request
   that closes it.

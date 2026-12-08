@@ -274,6 +274,7 @@ You **SHOULD** write a proper benchmark, whether through an actual benchmarking 
 Reviewers check the tests in a pull request, and the tests that its production changes need.
 
 <!-- review:review-checklist -->
+- Flag a performance optimization if the pull request description lacks measured benchmark or SMP results.
 - Flag a property test whose name doesn't start with `property_test_`. The Make targets select property tests by this
   name, so a property test with another name can run in the unit test job instead.
 - Report a new test function whose name starts with `test_` as a nit.
