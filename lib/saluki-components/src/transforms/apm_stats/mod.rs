@@ -86,6 +86,12 @@ pub struct ApmStatsTransformConfiguration {
     /// Custom span tags promoted to peer tags, in addition to those from the semantic registry.
     pub peer_tags: Vec<MetaString>,
 
+    /// Span tags whose values become extra stats dimensions, from `apm_config.span_derived_primary_tags`.
+    ///
+    /// The list is empty unless the setting applies: the trace-agent honors it only in the Azure App Services
+    /// extension or with `serverless.enabled`. The stats carry the values of these tags as `additional_metric_tags`.
+    pub span_derived_primary_tags: Vec<MetaString>,
+
     /// Environment used for traces whose spans and payload carry none.
     pub agent_env: AgentEnv,
 
@@ -141,7 +147,8 @@ impl TransformBuilder for ApmStatsTransformConfiguration {
             &self.peer_tags,
             self.semantic_registry.clone(),
             now_nanos(),
-        );
+        )
+        .with_additional_metric_tag_keys(&self.span_derived_primary_tags);
 
         let tag_resolver = container_tags::resolver(
             self.workload_provider.clone(),
@@ -754,6 +761,7 @@ mod tests {
             compute_stats_by_span_kind: false,
             peer_tags_aggregation: false,
             peer_tags: Vec::new(),
+            span_derived_primary_tags: Vec::new(),
             agent_env,
             default_hostname: None,
             workload_provider: None,
@@ -880,6 +888,87 @@ mod tests {
             }
         }
         assert_eq!(peer_tags, ["custom.remote.service:billing"]);
+    }
+
+    /// Runs one trace per value through a transform built from `config`, and returns the additional metric tags of
+    /// the stats groups that come out, in sorted order.
+    async fn additional_metric_tags_of_stats(
+        config: ApmStatsTransformConfiguration, values: &[Option<&str>],
+    ) -> Vec<Vec<String>> {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        let (control, mut outputs) = TestComponentDriver::transform(config)
+            .await
+            .expect("the transform should start");
+        for (index, value) in values.iter().enumerate() {
+            let mut meta = FastHashMap::default();
+            if let Some(value) = value {
+                meta.insert(MetaString::from("aas.site.name"), MetaString::from(*value));
+            }
+            let span = make_top_level_span(
+                align_ts(now_nanos(), BUCKET_DURATION_NS),
+                index as u64 + 1,
+                100,
+                0,
+                "svc",
+                "resource",
+                0,
+                Some(meta),
+            );
+            control
+                .send_event(Event::Trace(Trace::new(vec![span], TraceIngestInfo::Datadog)))
+                .await;
+        }
+        control.shutdown().await.expect("run should succeed");
+
+        let mut tags = Vec::new();
+        for event in outputs.default_output().collect_events().await {
+            let Event::TraceStats(stats) = event else { continue };
+            for grouped in stats
+                .stats()
+                .iter()
+                .flat_map(|payload| payload.stats())
+                .flat_map(|bucket| bucket.stats())
+            {
+                tags.push(
+                    grouped
+                        .additional_metric_tags()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                );
+            }
+        }
+        tags.sort();
+        tags
+    }
+
+    #[tokio::test]
+    async fn span_derived_primary_tags_become_stats_dimensions_through_the_configuration() {
+        let config = ApmStatsTransformConfiguration {
+            span_derived_primary_tags: vec![MetaString::from("aas.site.name")],
+            ..stats_configuration(AgentEnv::resolve(None, Some("prod"), &[], &[]))
+        };
+
+        let tags = additional_metric_tags_of_stats(config, &[Some("site-a"), Some("site-b"), None]).await;
+
+        assert_eq!(
+            tags,
+            vec![
+                Vec::<String>::new(),
+                vec!["aas.site.name:site-a".to_string()],
+                vec!["aas.site.name:site-b".to_string()],
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_span_derived_primary_tags_the_stats_have_no_extra_dimensions() {
+        let config = stats_configuration(AgentEnv::resolve(None, Some("prod"), &[], &[]));
+
+        let tags = additional_metric_tags_of_stats(config, &[Some("site-a"), Some("site-b"), None]).await;
+
+        assert_eq!(tags, vec![Vec::<String>::new()], "the three spans share one group");
     }
 
     #[tokio::test]

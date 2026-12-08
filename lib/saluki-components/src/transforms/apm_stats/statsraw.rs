@@ -42,6 +42,7 @@ struct GroupedStats {
     /// Many services have few or no errors, so this avoids allocating a full sketch in those cases.
     err_distribution: Option<Box<ApmDDSketch>>,
     peer_tags: Vec<MetaString>,
+    additional_metric_tags: Vec<MetaString>,
 }
 
 impl GroupedStats {
@@ -55,6 +56,7 @@ impl GroupedStats {
             ok_distribution: ApmDDSketch::default(),
             err_distribution: None,
             peer_tags: Vec::new(),
+            additional_metric_tags: Vec::new(),
         }
     }
 
@@ -82,6 +84,7 @@ impl GroupedStats {
             .with_grpc_status_code(bucket_agg_key.grpc_status_code.to_metastring())
             .with_http_method(bucket_agg_key.http_method.to_metastring())
             .with_http_endpoint(bucket_agg_key.http_endpoint)
+            .with_additional_metric_tags(self.additional_metric_tags)
     }
 }
 
@@ -157,6 +160,7 @@ impl RawBucket {
             registry.insert_or_increment(key_hash, aggr);
             let mut gs = GroupedStats::new();
             gs.peer_tags = span.matching_peer_tags.clone();
+            gs.additional_metric_tags = span.matching_additional_metric_tags.clone();
             gs
         });
 
@@ -242,6 +246,7 @@ pub(super) fn new_aggregation_from_span(
             is_trace_root,
             grpc_status_code: GrpcStatusCode::from_str(span.grpc_status_code.as_ref()),
             peer_tags_hash: tags_fnv_hash(&span.matching_peer_tags),
+            additional_metric_tags_hash: tags_fnv_hash(&span.matching_additional_metric_tags),
             http_method: HttpMethod::from_str(span.http_method.as_ref()),
             http_endpoint: span.http_endpoint.clone(),
         },
@@ -364,6 +369,7 @@ mod tests {
             duration: 0,
             is_top_level: false,
             matching_peer_tags: Vec::new(),
+            matching_additional_metric_tags: Vec::new(),
             grpc_status_code: MetaString::default(),
             http_method: MetaString::default(),
             http_endpoint: MetaString::default(),
@@ -405,6 +411,7 @@ mod tests {
                 duration: 0,
                 is_top_level: false,
                 matching_peer_tags: Vec::new(), // no peer tags
+                matching_additional_metric_tags: Vec::new(),
                 grpc_status_code: MetaString::default(),
                 http_method: MetaString::default(),
                 http_endpoint: MetaString::default(),
@@ -442,6 +449,7 @@ mod tests {
                     MetaString::from("peer.service:aws-s3"),
                     MetaString::from("aws.s3.bucket:bucket-a"),
                 ],
+                matching_additional_metric_tags: Vec::new(),
                 grpc_status_code: MetaString::default(),
                 http_method: MetaString::default(),
                 http_endpoint: MetaString::default(),
@@ -480,6 +488,7 @@ mod tests {
                     MetaString::from("db.instance:dynamo.test.us1"),
                     MetaString::from("db.system:dynamodb"),
                 ],
+                matching_additional_metric_tags: Vec::new(),
                 grpc_status_code: MetaString::default(),
                 http_method: MetaString::default(),
                 http_endpoint: MetaString::default(),
@@ -515,6 +524,7 @@ mod tests {
             duration: 0,
             is_top_level: false,
             matching_peer_tags: Vec::new(),
+            matching_additional_metric_tags: Vec::new(),
             grpc_status_code: MetaString::default(),
             http_method: MetaString::default(),
             http_endpoint: MetaString::default(),
