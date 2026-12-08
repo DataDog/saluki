@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Fix rapid retries and repeated error logs when the containerd event subscription fails or disconnects.
+    Agent Data Plane now waits longer between retries until it receives a valid event.

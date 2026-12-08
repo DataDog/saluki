@@ -17,12 +17,14 @@ use crate::workload::{
     entity::EntityId,
     helpers::containerd::{
         events::{ContainerdEvent, ContainerdTopic},
-        ContainerdClient, ContainerdConfiguration,
+        ClientError, ContainerdClient, ContainerdConfiguration,
     },
     metadata::MetadataOperation,
 };
 
 static CONTAINERD_WATCH_EVENTS: &[ContainerdTopic] = &[ContainerdTopic::TaskStarted, ContainerdTopic::TaskDeleted];
+const MIN_EVENT_RECONNECT_DELAY: Duration = Duration::from_secs(1);
+const MAX_EVENT_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 
 #[static_metrics(prefix = containerd_metadata_collector, labels(namespace))]
 #[derive(Clone)]
@@ -180,33 +182,47 @@ impl NamespaceWatcher {
             }
 
             // Now watch for events.
+            let mut retry_delay = MIN_EVENT_RECONNECT_DELAY;
             loop {
                 // TODO: We should be creating this stream -- and polling it! -- before we build our initial metadata
                 // operations in order to ensure that we have an overlap between new events and the initial scan.
-                let mut event_stream = match self.client.watch_events(CONTAINERD_WATCH_EVENTS, &self.namespace).await {
-                    Ok(stream) => stream,
-                    Err(e) => {
-                        self.telemetry.rpc_errors_total().increment(1);
-                        error!(namespace = self.namespace.name, error = %e, "Error watching container events.");
-
-                        sleep(Duration::from_secs(1)).await;
-                        continue;
+                let rpc_error = match self.client.watch_events(CONTAINERD_WATCH_EVENTS, &self.namespace).await {
+                    Ok(mut event_stream) => loop {
+                        match event_stream.next().await {
+                            Some(Ok(event)) => {
+                                retry_delay = MIN_EVENT_RECONNECT_DELAY;
+                                if let Some(operation) = self.process_event(event).await {
+                                    yield operation;
+                                }
+                            }
+                            Some(Err(e @ ClientError::InvalidEvent { .. })) => {
+                                debug!(namespace = self.namespace.name, error = %e, "Ignoring an invalid container event.");
+                            }
+                            Some(Err(e @ ClientError::Response { .. })) => break Some(e),
+                            None => break None,
+                        }
                     },
+                    Err(e) => Some(e),
                 };
 
-                while let Some(event_result) = event_stream.next().await {
-                    let event = match event_result {
-                        Ok(event) => event,
-                        Err(e) => {
-                            error!(namespace = self.namespace.name, error = %e, "Error watching container events.");
-                            continue;
-                        },
-                    };
-
-                    if let Some(operation) = self.process_event(event).await {
-                        yield operation;
-                    }
+                if let Some(e) = rpc_error {
+                    self.telemetry.rpc_errors_total().increment(1);
+                    error!(
+                        namespace = self.namespace.name,
+                        error = %e,
+                        retry_in_secs = retry_delay.as_secs(),
+                        "Error watching container events."
+                    );
+                } else {
+                    warn!(
+                        namespace = self.namespace.name,
+                        retry_in_secs = retry_delay.as_secs(),
+                        "Container event stream ended unexpectedly."
+                    );
                 }
+
+                sleep(retry_delay).await;
+                retry_delay = (retry_delay * 2).min(MAX_EVENT_RECONNECT_DELAY);
             }
         })
     }
