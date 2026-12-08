@@ -57,7 +57,7 @@ use super::read::{self, MSGP_MAX_COLLECTION_SIZE};
 use super::DecodedV1;
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;
 
 /// The `msgp:limit` of a span's `meta_struct` map and of each of its values.
 const META_STRUCT_MAX_SIZE: u32 = 10 << 20;

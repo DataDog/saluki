@@ -48,7 +48,7 @@ enum Expected {
 }
 
 /// Classifies an error as the trace-agent's receiver tags it and as it counts the dropped traces.
-pub(in crate::decoders::datadog) fn classify(error: &DecodeError) -> (&'static str, &'static str) {
+fn classify(error: &DecodeError) -> (&'static str, &'static str) {
     match error {
         DecodeError::UnexpectedEof => ("unexpected-eof", "unexpected_eof"),
         DecodeError::ShortBytes { .. } => ("decoding-error", "msgp_short_bytes"),
@@ -57,7 +57,7 @@ pub(in crate::decoders::datadog) fn classify(error: &DecodeError) -> (&'static s
 }
 
 /// Renders decoded traces in the fixtures' form.
-pub(in crate::decoders::datadog) fn dump(decoded: &DecodedV1) -> Value {
+fn dump(decoded: &DecodedV1) -> Value {
     let payload = decoded
         .traces
         .first()
@@ -151,7 +151,7 @@ fn dump_value(value: &AttributeValue) -> Value {
 }
 
 /// Turns the fixtures' doubles, which are Go's text for them, into numbers.
-pub(in crate::decoders::datadog) fn parse_doubles(value: &mut Value) {
+fn parse_doubles(value: &mut Value) {
     match value {
         Value::Object(map) => {
             if let (1, Some(Value::String(text))) = (map.len(), map.get("double")) {
@@ -270,7 +270,7 @@ pub(in crate::decoders::datadog) fn check_fixture(
 }
 
 /// Sorts a dumped payload's chunks by their rendering.
-pub(in crate::decoders::datadog) fn sort_chunks(payload: &mut Value) {
+fn sort_chunks(payload: &mut Value) {
     if let Some(Value::Array(chunks)) = payload.get_mut("chunks") {
         chunks.sort_by_cached_key(|chunk| chunk.to_string());
     }
@@ -389,7 +389,7 @@ fn empty_span_payloads_allocate_in_proportion_to_their_size() {
 }
 
 /// Arbitrary JSON values, including the field names the decoder looks for.
-pub(in crate::decoders::datadog) fn json_strategy() -> impl Strategy<Value = Value> {
+fn json_strategy() -> impl Strategy<Value = Value> {
     let key = prop_oneof![
         Just("service".to_string()),
         Just("trace_id".to_string()),

@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use saluki_common::collections::FastHashMap;
+use hashbrown::{hash_table::Entry, HashTable};
+use saluki_common::{collections::FastHashMap, hash::hash_single_fast};
 use stringtheory::MetaString;
 
 use super::error::DecodeError;
@@ -19,8 +20,11 @@ use super::read::{repair_utf8, ResolvedBytes};
 /// to the payload's [`ResolvedBytes`] budget.
 pub struct StringTable {
     strings: Vec<MetaString>,
-    /// Index of each valid UTF-8 string, by its text.
-    indexes: FastHashMap<MetaString, u32>,
+    /// Index of each string sent as valid UTF-8, hashed by its text.
+    ///
+    /// The table holds only the indexes, and compares a candidate with the string at its index, so that no string is
+    /// stored twice.
+    indexes: HashTable<u32>,
     /// Index of each string sent with invalid UTF-8, by the bytes sent: two can repair to the same text.
     repaired: FastHashMap<Box<[u8]>, u32>,
     resolved: ResolvedBytes,
@@ -32,8 +36,8 @@ impl StringTable {
     /// The payload's references may resolve to `resolved_bytes_per_payload_byte` bytes for each of its bytes; see
     /// [`ResolvedBytes`].
     pub fn new(payload_len: usize, resolved_bytes_per_payload_byte: usize) -> Self {
-        let mut indexes = FastHashMap::default();
-        indexes.insert(MetaString::empty(), 0);
+        let mut indexes = HashTable::new();
+        indexes.insert_unique(hash_text(""), 0, |_| hash_text(""));
         Self {
             strings: vec![MetaString::empty()],
             indexes,
@@ -44,14 +48,16 @@ impl StringTable {
 
     /// Adds a string, sent as `raw`, to the table and returns its index.
     ///
-    /// As in the trace-agent, for a streaming string, a string the table already holds keeps its index rather than
-    /// taking a new one: an encoder sends each string as a literal once, but a payload that sends one again, or sends
-    /// the empty string, mustn't shift the indexes of the strings after it. Strings are told apart by their bytes, as
-    /// the trace-agent holds them, though invalid UTF-8 is repaired (see [`repair_utf8`](super::read::repair_utf8)).
+    /// As in the trace-agent, a streaming string that the table already holds keeps its index. An encoder sends each
+    /// string as a literal only once. A payload that sends a string again, or sends the empty string, must not shift
+    /// the indexes of later strings. The table tells strings apart by the bytes sent, as the trace-agent does. It
+    /// repairs invalid UTF-8 (see [`repair_utf8`](super::read::repair_utf8)).
     pub fn add(&mut self, raw: &[u8]) -> u32 {
         let text = simdutf8::basic::from_utf8(raw).ok();
         let existing = match text {
-            Some(text) => self.indexes.get(text),
+            Some(text) => self
+                .indexes
+                .find(hash_text(text), |&index| self.strings[index as usize] == text),
             None => self.repaired.get(raw),
         };
         match existing {
@@ -76,9 +82,20 @@ impl StringTable {
         let index = self.strings.len() as u32;
         let value = match text {
             Some(text) => {
-                let value = shared(text);
-                self.indexes.insert(value.clone(), index);
-                value
+                let strings = &self.strings;
+                let hash = hash_text(text);
+                match self.indexes.entry(
+                    hash,
+                    |&existing| strings[existing as usize] == text,
+                    |&existing| hash_text(&strings[existing as usize]),
+                ) {
+                    // A duplicate from the string table field: later references to the string take the new index.
+                    Entry::Occupied(mut entry) => *entry.get_mut() = index,
+                    Entry::Vacant(entry) => {
+                        entry.insert(index);
+                    }
+                }
+                shared(text)
             }
             None => {
                 self.repaired.insert(raw.into(), index);
@@ -113,6 +130,11 @@ impl StringTable {
     pub fn len(&self) -> usize {
         self.strings.len()
     }
+}
+
+/// Hashes the text of a string for [`StringTable::indexes`].
+fn hash_text(text: &str) -> u64 {
+    hash_single_fast(text)
 }
 
 /// Returns `s` inlined, or else in one shared allocation.
