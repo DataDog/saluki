@@ -2,7 +2,9 @@
 //!
 //! This matches the trace-agent's normalizer counters, which it publishes as
 //! `datadog.trace_agent.normalizer.traces_dropped` and `datadog.trace_agent.normalizer.spans_malformed` with a `reason`
-//! tag, plus the receiver tags of the payload. As with the trace sampler, counts accumulate for one window and are
+//! tag, plus the receiver tags of the payload. It also reports the spans of the dropped traces as
+//! `datadog.trace_agent.receiver.spans_dropped`, with the receiver tags only. The trace-agent publishes that count for
+//! every tag combination, zero or not; the normalizer only reports it when positive. As with the trace sampler, counts accumulate for one window and are
 //! reported through the transform's metrics output, so the metrics reach the backend under their published names.
 
 use std::time::{Duration, Instant};
@@ -33,6 +35,7 @@ pub(super) const MAX_TAG_KEYS: usize = 1_000;
 
 const METRIC_TRACES_DROPPED: &str = "datadog.trace_agent.normalizer.traces_dropped";
 const METRIC_SPANS_MALFORMED: &str = "datadog.trace_agent.normalizer.spans_malformed";
+const METRIC_SPANS_DROPPED: &str = "datadog.trace_agent.receiver.spans_dropped";
 
 /// Returns the index of `reason` in [`ReasonCounts`].
 ///
@@ -67,26 +70,32 @@ const fn malformed_index(reason: MalformedReason) -> usize {
     }
 }
 
-/// Per-reason counts of dropped traces and malformed spans.
+/// Per-reason counts of dropped traces and malformed spans, and the count of spans in the dropped traces.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ReasonCounts {
     dropped: [u64; DropReason::ALL.len()],
     malformed: [u64; MalformedReason::ALL.len()],
+    spans_dropped: u64,
 }
 
 impl ReasonCounts {
-    pub(super) fn drop(&mut self, reason: DropReason) {
+    /// Counts a trace of `spans` spans that is dropped for `reason`.
+    pub(super) fn drop(&mut self, reason: DropReason, spans: usize) {
         self.dropped[drop_index(reason)] += 1;
+        self.spans_dropped += spans as u64;
     }
 
     fn is_empty(&self) -> bool {
-        self.dropped
-            .iter()
-            .chain(self.malformed.iter())
-            .all(|count| *count == 0)
+        self.spans_dropped == 0
+            && self
+                .dropped
+                .iter()
+                .chain(self.malformed.iter())
+                .all(|count| *count == 0)
     }
 
     fn merge(&mut self, other: &Self) {
+        self.spans_dropped += other.spans_dropped;
         for (total, count) in self.dropped.iter_mut().zip(other.dropped) {
             *total += count;
         }
@@ -132,8 +141,8 @@ impl TracerTags {
         }
     }
 
-    /// Assembles the tag set with the given reason, omitting empty tags as the trace-agent does.
-    fn tag_set(&self, reason: &str) -> TagSet {
+    /// Assembles the tag set with the given reason, if any, omitting empty tags as the trace-agent does.
+    fn tag_set(&self, reason: Option<&str>) -> TagSet {
         let mut tag_set = TagSet::with_capacity(9);
         for (name, value) in [
             ("lang", &self.lang),
@@ -149,7 +158,9 @@ impl TracerTags {
                 tag_set.insert_tag(MetaString::from(format!("{}:{}", name, value)));
             }
         }
-        tag_set.insert_tag(MetaString::from(format!("reason:{}", reason)));
+        if let Some(reason) = reason {
+            tag_set.insert_tag(MetaString::from(format!("reason:{}", reason)));
+        }
         tag_set
     }
 }
@@ -199,13 +210,23 @@ impl NormalizerWindow {
         self.started = Instant::now();
         let mut events = Vec::new();
         for (tags, counts) in self.counts.drain() {
+            if counts.spans_dropped > 0 {
+                events.push(counter_event(
+                    METRIC_SPANS_DROPPED,
+                    self.hostname.clone(),
+                    tags.tag_set(None),
+                    timestamp,
+                    counts.spans_dropped,
+                    interval,
+                ));
+            }
             for reason in DropReason::ALL {
                 let count = counts.dropped[drop_index(reason)];
                 if count > 0 {
                     events.push(counter_event(
                         METRIC_TRACES_DROPPED,
                         self.hostname.clone(),
-                        tags.tag_set(reason.as_str()),
+                        tags.tag_set(Some(reason.as_str())),
                         timestamp,
                         count,
                         interval,
@@ -218,7 +239,7 @@ impl NormalizerWindow {
                     events.push(counter_event(
                         METRIC_SPANS_MALFORMED,
                         self.hostname.clone(),
-                        tags.tag_set(reason.as_str()),
+                        tags.tag_set(Some(reason.as_str())),
                         timestamp,
                         count,
                         interval,
@@ -293,7 +314,7 @@ mod tests {
             ..PayloadFields::default()
         };
         let mut counts = ReasonCounts::default();
-        counts.drop(DropReason::TraceIdZero);
+        counts.drop(DropReason::TraceIdZero, 3);
         counts.malformed(MalformedReason::ServiceEmpty);
         counts.malformed(MalformedReason::ServiceEmpty);
 
@@ -302,7 +323,20 @@ mod tests {
         window.record(&payload, &ReasonCounts::default());
         let events = window.take_window_events_at(TS);
 
-        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events.len(), 3, "{events:?}");
+        assert!(has_counter(
+            &events,
+            METRIC_SPANS_DROPPED,
+            &[
+                "lang:python",
+                "interpreter:CPython",
+                "tracer_version:2.0.0",
+                "endpoint_version:v0.4",
+                "connection_type:uds",
+                "service:checkout",
+            ],
+            3.0
+        ));
         assert!(has_counter(
             &events,
             METRIC_TRACES_DROPPED,
@@ -337,7 +371,7 @@ mod tests {
     #[test]
     fn counts_are_rates_over_the_measured_window() {
         let mut counts = ReasonCounts::default();
-        counts.drop(DropReason::SpanIdZero);
+        counts.drop(DropReason::SpanIdZero, 1);
         // As when a slow dispatch delays the window's report.
         let mut window = NormalizerWindow {
             started: Instant::now() - Duration::from_millis(13_400),
