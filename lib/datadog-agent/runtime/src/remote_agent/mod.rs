@@ -1841,6 +1841,37 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn config_stream_reopens_with_new_session_when_rejection_arrives_after_re_registration() {
+        let agent = FakeAgent::new();
+        let first = agent.add_stream();
+        let second = agent.add_stream();
+        let session_id = session("session-1");
+        let (mut updates, _worker) = config_stream_worker(&agent, &session_id);
+
+        first.send(Ok(update_event("before_expiry"))).unwrap();
+        assert_eq!(next_key(&mut updates).await, "before_expiry");
+
+        // Re-registration publishes the new session before the old stream reports its rejection.
+        session_id.update(Some(SessionId::new("session-2").unwrap()));
+        first
+            .send(Err(Status::permission_denied(
+                "session_id 'session-1' no longer registered",
+            )))
+            .unwrap();
+        second.send(Ok(update_event("after_late_rejection"))).unwrap();
+
+        assert_eq!(next_key(&mut updates).await, "after_late_rejection");
+        assert!(first.is_closed(), "the rejected config stream should be closed");
+        assert_eq!(
+            agent.calls(),
+            vec![
+                (0, Call::Open("session-1".to_string())),
+                (5, Call::Open("session-2".to_string())),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn config_stream_reconnects_after_a_transient_h2_error() {
         let agent = FakeAgent::new();
         let first = agent.add_stream();
