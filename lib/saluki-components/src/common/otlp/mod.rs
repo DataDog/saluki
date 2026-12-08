@@ -794,7 +794,7 @@ async fn http_metrics_handler<H: OtlpHandler>(
 
     match handler.handle_metrics(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => http_failure(Signal::Metrics, &e),
+        Err(e) => http_failure("metrics", &e),
     }
 }
 
@@ -808,7 +808,7 @@ async fn http_logs_handler<H: OtlpHandler>(
 
     match handler.handle_logs(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => http_failure(Signal::Logs, &e),
+        Err(e) => http_failure("logs", &e),
     }
 }
 
@@ -822,20 +822,27 @@ async fn http_traces_handler<H: OtlpHandler>(
 
     match handler.handle_traces(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => http_failure(Signal::Traces, &e),
+        Err(e) => http_traces_failure(&e),
     }
 }
 
-/// Returns the HTTP answer for a request that failed.
+/// Returns the HTTP answer for a traces request that failed.
+///
+/// A request that is at fault gets `400`. Every other failure gets `500`.
+fn http_traces_failure(error: &GenericError) -> (StatusCode, &'static str) {
+    http_failure("traces", error)
+}
+
+/// Returns the HTTP answer for a request of the given signal that failed.
 ///
 /// A request that is at fault gets `400`, as the OpenTelemetry Collector's OTLP receiver answers it. Every other
 /// failure gets `500`.
-fn http_failure(signal: Signal, error: &GenericError) -> (StatusCode, &'static str) {
+fn http_failure(signal: &str, error: &GenericError) -> (StatusCode, &'static str) {
     if error.downcast_ref::<BadRequestError>().is_some() {
-        warn!(error = %error, ?signal, "Rejected invalid OTLP request.");
+        warn!(error = %error, "Rejected invalid OTLP {signal} request.");
         (StatusCode::BAD_REQUEST, "Invalid request")
     } else {
-        error!(error = %error, ?signal, "Failed to handle OTLP request.");
+        error!(error = %error, "Failed to handle OTLP {signal}.");
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
     }
 }
