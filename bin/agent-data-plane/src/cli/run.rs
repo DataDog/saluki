@@ -242,6 +242,7 @@ async fn create_topology(
         add_baseline_metrics_pipeline_to_blueprint(
             &mut blueprint,
             config_system,
+            otlp,
             remote_agent_client_config,
             &shared,
             &routing_targets,
@@ -323,6 +324,7 @@ async fn create_topology(
             remote_agent_client_config,
             semantic_registry,
             service_rates,
+            metrics_entry_component(dp),
         )
         .await?;
     }
@@ -380,7 +382,7 @@ async fn add_checks_pipeline_to_blueprint(
 }
 
 async fn add_baseline_metrics_pipeline_to_blueprint(
-    blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
+    blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem, otlp: &OtlpPlan,
     remote_agent_client_config: Option<&RemoteAgentClientConfiguration>, shared: &SharedConfiguration,
     routing_targets: &Arc<RoutingTargetCatalog>, env_provider: &RemoteAgentEnvironmentProvider,
 ) -> Result<(), GenericError> {
@@ -392,6 +394,7 @@ async fn add_baseline_metrics_pipeline_to_blueprint(
         return add_programmable_metrics_pipeline_to_blueprint(
             blueprint,
             config_system,
+            otlp,
             remote_agent_client_config,
             shared,
             routing_targets,
@@ -431,7 +434,7 @@ async fn add_baseline_metrics_pipeline_to_blueprint(
 /// Wires the single-region programmable metrics topology frame:
 /// Sources -> `metrics_region` (one fused task) -> Encoders / Forwarders.
 async fn add_programmable_metrics_pipeline_to_blueprint(
-    blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
+    blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem, otlp: &OtlpPlan,
     remote_agent_client_config: Option<&RemoteAgentClientConfiguration>, shared: &SharedConfiguration,
     routing_targets: &Arc<RoutingTargetCatalog>,
 ) -> Result<(), GenericError> {
@@ -447,7 +450,7 @@ async fn add_programmable_metrics_pipeline_to_blueprint(
         bindings = bindings.with_host_tags(HOST_TAGS_BINDING, filter_metric_host_tags(host_tags_reply.system));
     }
 
-    let region_config = build_metric_region_configuration(&config, bindings)?;
+    let region_config = build_metric_region_configuration(&config, otlp, bindings)?;
     blueprint.add_transform(PROGRAMMABLE_METRICS_REGION, region_config)?;
 
     // Primary and endpoint-routed encoders connect directly to the region's outputs.
@@ -1209,7 +1212,7 @@ async fn add_dsd_pipeline_to_blueprint(
 async fn add_apm_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, agent_client: Option<&RemoteAgentClientConfiguration>,
-    semantic_registry: SemanticRegistryProvider, service_rates: ServiceRates,
+    semantic_registry: SemanticRegistryProvider, service_rates: ServiceRates, metrics_destination: &str,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
     let default_hostname: MetaString = env_provider
@@ -1245,7 +1248,7 @@ async fn add_apm_pipeline_to_blueprint(
             // The normalizer and the intake report their telemetry as metric events, as the sampler does.
             .connect_components(
                 ["dd_traces_in.metrics", "dd_traces_normalize.metrics"],
-                "metrics_enrich",
+                metrics_destination,
             )?;
     } else {
         // Without native intake the source proxies trace payloads and emits nothing on its traces output. A topology
