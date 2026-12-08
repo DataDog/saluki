@@ -9,14 +9,14 @@
 //! and metric name, because the core Agent and ADP can share `run_path`.
 
 use std::{
-    fs,
-    io::{self, Write as _},
-    path::Path,
+    io,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
+use saluki_common::time::{Clock, SystemClock};
 use saluki_components::sources::DogStatsDListening;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
@@ -29,13 +29,11 @@ use saluki_core::{
 };
 use saluki_error::GenericError;
 use stringtheory::MetaString;
-use tempfile::NamedTempFile;
 use tokio::{
-    pin, select,
-    task::spawn_blocking,
+    fs, pin, select,
     time::{interval_at, Instant, MissedTickBehavior},
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// Name of the heartbeat file under `run_path`.
 ///
@@ -43,23 +41,12 @@ use tracing::{debug, info, warn};
 const HEARTBEAT_FILE_NAME: &str = "agent_data_plane_heartbeat";
 
 /// Name of the gauge that holds the offline duration, in seconds.
-const OFFLINE_DURATION_METRIC_NAME: &str = "datadog.agent_data_plane.dogstatsd.offline_duration_seconds";
+///
+/// The `datadog.agent.adp.` prefix matches the names that ADP telemetry gets when the Datadog Agent forwards it.
+const OFFLINE_DURATION_METRIC_NAME: &str = "datadog.agent.adp.dogstatsd.offline_duration_seconds";
 
 /// Minimum time between two logs of a failed heartbeat write.
 const WRITE_FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(60);
-
-/// Source of the current time. Tests replace it to control the values that the reporter writes and reports.
-pub(crate) trait Clock: Send + Sync {
-    fn now(&self) -> SystemTime;
-}
-
-struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> SystemTime {
-        SystemTime::now()
-    }
-}
 
 /// Offline reporter source.
 ///
@@ -67,7 +54,7 @@ impl Clock for SystemClock {
 /// listeners accept traffic.
 pub struct OfflineReporterConfiguration {
     hostname: MetaString,
-    heartbeat_path: Arc<Path>,
+    heartbeat_path: PathBuf,
     heartbeat_interval: Duration,
     listening: DogStatsDListening,
     clock: Arc<dyn Clock>,
@@ -76,13 +63,14 @@ pub struct OfflineReporterConfiguration {
 impl OfflineReporterConfiguration {
     /// Creates a reporter that writes its heartbeat file in `run_path` every `heartbeat_interval`.
     ///
-    /// The reporter sends the offline duration with `hostname` after `listening` is raised.
+    /// The reporter sends the offline duration with `hostname` after `listening` is raised. Metrics carry their own
+    /// hostname: the metrics pipeline doesn't add one.
     pub fn new(
         hostname: MetaString, run_path: &Path, heartbeat_interval: Duration, listening: DogStatsDListening,
     ) -> Self {
         Self {
             hostname,
-            heartbeat_path: run_path.join(HEARTBEAT_FILE_NAME).into(),
+            heartbeat_path: run_path.join(HEARTBEAT_FILE_NAME),
             heartbeat_interval,
             listening,
             clock: Arc::new(SystemClock),
@@ -101,7 +89,7 @@ impl SourceBuilder for OfflineReporterConfiguration {
     async fn build(&self, _context: BuildContext) -> Result<Box<dyn Source + Send>, GenericError> {
         Ok(Box::new(OfflineReporter {
             metric_context: Context::from_static_name(OFFLINE_DURATION_METRIC_NAME).with_host(self.hostname.clone()),
-            heartbeat_path: Arc::clone(&self.heartbeat_path),
+            heartbeat_path: self.heartbeat_path.clone(),
             heartbeat_interval: self.heartbeat_interval,
             listening: self.listening.clone(),
             clock: Arc::clone(&self.clock),
@@ -125,7 +113,7 @@ impl MemoryBounds for OfflineReporterConfiguration {
 
 struct OfflineReporter {
     metric_context: Context,
-    heartbeat_path: Arc<Path>,
+    heartbeat_path: PathBuf,
     heartbeat_interval: Duration,
     listening: DogStatsDListening,
     clock: Arc<dyn Clock>,
@@ -135,15 +123,14 @@ impl OfflineReporter {
     /// Writes the current time to the heartbeat file, and logs a failure at most once per
     /// [`WRITE_FAILURE_LOG_INTERVAL`].
     async fn write_heartbeat(&self, last_failure_log: &mut Option<Instant>) {
-        let path = Arc::clone(&self.heartbeat_path);
         let now = unix_seconds(self.clock.now());
-        let Err(error) = blocking(move || write_heartbeat_file(&path, now)).await else {
+        let Err(error) = write_heartbeat_file(&self.heartbeat_path, now).await else {
             return;
         };
 
         let now = Instant::now();
         if last_failure_log.is_none_or(|last| now.duration_since(last) >= WRITE_FAILURE_LOG_INTERVAL) {
-            warn!(path = %self.heartbeat_path.display(), error = %error, "Failed to write the heartbeat file.");
+            warn!(path = %self.heartbeat_path.display(), %error, "Failed to write the heartbeat file.");
             *last_failure_log = Some(now);
         }
     }
@@ -176,13 +163,10 @@ impl Source for OfflineReporter {
         // The heartbeat records the last time DogStatsD accepted traffic, so nothing is written until DogStatsD accepts
         // traffic again. A process that stops before then, or that runs without listeners, leaves the previous value in
         // place, and the next report covers the whole time that DogStatsD couldn't accept traffic.
-        let path = Arc::clone(&self.heartbeat_path);
-        let previous = blocking(move || read_heartbeat_file(&path))
-            .await
-            .unwrap_or_else(|error| {
-                warn!(path = %self.heartbeat_path.display(), error = %error, "Failed to read the previous heartbeat.");
-                None
-            });
+        let previous = read_heartbeat_file(&self.heartbeat_path).await.unwrap_or_else(|error| {
+            warn!(path = %self.heartbeat_path.display(), %error, "Failed to read the previous heartbeat.");
+            None
+        });
 
         let listening = self.listening.wait();
         pin!(listening);
@@ -204,9 +188,9 @@ impl Source for OfflineReporter {
         let mut last_failure_log = None;
         self.write_heartbeat(&mut last_failure_log).await;
         if let Some(metric) = previous.and_then(|previous| self.offline_duration_metric(previous)) {
-            info!("DogStatsD accepts traffic. Reporting the offline duration.");
+            debug!("DogStatsD accepts traffic. Reporting the offline duration.");
             if let Err(error) = context.dispatcher().dispatch_one(metric).await {
-                warn!(error = %error, "Failed to dispatch the offline duration metric.");
+                warn!(%error, "Failed to dispatch the offline duration metric.");
             }
         }
 
@@ -227,16 +211,9 @@ impl Source for OfflineReporter {
     }
 }
 
-/// Runs blocking file I/O off the async worker threads.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {
-    spawn_blocking(f)
-        .await
-        .unwrap_or_else(|error| Err(io::Error::other(error)))
-}
-
 /// Reads the Unix time in the heartbeat file. Returns `Ok(None)` if the file doesn't exist.
-fn read_heartbeat_file(path: &Path) -> io::Result<Option<u64>> {
-    let contents = match fs::read_to_string(path) {
+async fn read_heartbeat_file(path: &Path) -> io::Result<Option<u64>> {
+    let contents = match fs::read_to_string(path).await {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         result => result?,
     };
@@ -251,13 +228,12 @@ fn read_heartbeat_file(path: &Path) -> io::Result<Option<u64>> {
 
 /// Replaces the Unix time in the heartbeat file.
 ///
-/// The value goes to a temporary file that only its owner can read or write, and a rename then replaces the heartbeat
-/// file. Thus, a reader never sees a partial write. The temporary file is deleted if the write fails.
-fn write_heartbeat_file(path: &Path, unix_seconds: u64) -> io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let mut temporary = NamedTempFile::new_in(dir)?;
-    temporary.write_all(unix_seconds.to_string().as_bytes())?;
-    temporary.persist(path).map(drop).map_err(|error| error.error)
+/// The value goes to a temporary file next to the heartbeat file, and a rename then replaces the heartbeat file. Thus,
+/// a reader never sees a partial write.
+async fn write_heartbeat_file(path: &Path, unix_seconds: u64) -> io::Result<()> {
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, unix_seconds.to_string()).await?;
+    fs::rename(&temporary, path).await
 }
 
 fn unix_seconds(time: SystemTime) -> u64 {
@@ -268,11 +244,9 @@ fn unix_seconds(time: SystemTime) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        path::PathBuf,
-        sync::atomic::{AtomicU64, Ordering},
-    };
+    use std::fs as std_fs;
 
+    use saluki_common::time::ManualClock;
     use saluki_core::{
         components::test_util::{ComponentControl, NoInput, Outputs, TestComponentDriver},
         data_model::event::metric::MetricValues,
@@ -287,25 +261,6 @@ mod tests {
     // A blocking file write holds time still until it finishes.
 
     const INTERVAL: Duration = Duration::from_secs(5);
-
-    /// Clock that returns a time the test sets, in milliseconds since the Unix epoch.
-    struct ManualClock(AtomicU64);
-
-    impl ManualClock {
-        fn at_millis(unix_millis: u64) -> Arc<Self> {
-            Arc::new(Self(AtomicU64::new(unix_millis)))
-        }
-
-        fn set_millis(&self, unix_millis: u64) {
-            self.0.store(unix_millis, Ordering::SeqCst);
-        }
-    }
-
-    impl Clock for ManualClock {
-        fn now(&self) -> SystemTime {
-            UNIX_EPOCH + Duration::from_millis(self.0.load(Ordering::SeqCst))
-        }
-    }
 
     struct Fixture {
         run_path: TempDir,
@@ -325,7 +280,7 @@ mod tests {
         }
 
         fn write_previous_heartbeat(&self, contents: &str) {
-            fs::write(self.heartbeat_path(), contents).expect("previous heartbeat should be written");
+            std_fs::write(self.heartbeat_path(), contents).expect("previous heartbeat should be written");
         }
 
         async fn start(
@@ -342,7 +297,7 @@ mod tests {
     }
 
     fn read(path: &Path) -> Option<String> {
-        fs::read_to_string(path).ok()
+        std_fs::read_to_string(path).ok()
     }
 
     /// Waits until the file at `path` holds `expected`.
@@ -371,7 +326,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write_previous_heartbeat("1700000000");
 
-        let clock = ManualClock::at_millis(1_700_000_030_000);
+        let clock = Arc::new(ManualClock::at_unix_millis(1_700_000_030_000));
         let (control, mut outputs) = fixture.start(fixture.run_path.path(), Arc::clone(&clock)).await;
 
         // Before DogStatsD accepts traffic, many intervals pass without a report or a heartbeat write.
@@ -380,7 +335,7 @@ mod tests {
         assert_eq!(read(&fixture.heartbeat_path()).as_deref(), Some("1700000000"));
 
         // The offline duration ends when DogStatsD accepts traffic, not when the reporter started.
-        clock.set_millis(1_700_000_042_500);
+        clock.set_unix_millis(1_700_000_042_500);
         fixture.listening.mark_listening_for_test();
 
         let events = outputs
@@ -409,7 +364,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write_previous_heartbeat("1700000000");
 
-        let clock = ManualClock::at_millis(1_700_000_030_000);
+        let clock = Arc::new(ManualClock::at_unix_millis(1_700_000_030_000));
         let (control, outputs) = fixture.start(fixture.run_path.path(), clock).await;
         advance(INTERVAL * 10).await;
 
@@ -427,7 +382,7 @@ mod tests {
             }
             fixture.listening.mark_listening_for_test();
 
-            let clock = ManualClock::at_millis(1_700_000_000_000);
+            let clock = Arc::new(ManualClock::at_unix_millis(1_700_000_000_000));
             let (control, outputs) = fixture.start(fixture.run_path.path(), clock).await;
 
             wait_for_heartbeat(&fixture.heartbeat_path(), "1700000000").await;
@@ -440,12 +395,12 @@ mod tests {
         let fixture = Fixture::new();
         fixture.listening.mark_listening_for_test();
 
-        let clock = ManualClock::at_millis(1_700_000_000_000);
+        let clock = Arc::new(ManualClock::at_unix_millis(1_700_000_000_000));
         let (control, outputs) = fixture.start(fixture.run_path.path(), Arc::clone(&clock)).await;
         wait_for_heartbeat(&fixture.heartbeat_path(), "1700000000").await;
 
         for second in [5, 10] {
-            clock.set_millis(1_700_000_000_000 + second * 1000);
+            clock.set_unix_millis(1_700_000_000_000 + second * 1000);
             advance(INTERVAL).await;
             wait_for_heartbeat(&fixture.heartbeat_path(), &format!("{}", 1_700_000_000 + second)).await;
         }
@@ -459,7 +414,7 @@ mod tests {
         fixture.listening.mark_listening_for_test();
         let missing = fixture.run_path.path().join("missing");
 
-        let clock = ManualClock::at_millis(1_700_000_000_000);
+        let clock = Arc::new(ManualClock::at_unix_millis(1_700_000_000_000));
         let (control, outputs) = fixture.start(&missing, Arc::clone(&clock)).await;
 
         // Failed writes don't stop the reporter, and don't create the directory.
@@ -468,42 +423,34 @@ mod tests {
         assert!(!missing.exists());
 
         // The next interval write succeeds once the directory exists.
-        fs::create_dir(&missing).expect("run path should be created");
-        clock.set_millis(1_700_000_060_000);
+        std_fs::create_dir(&missing).expect("run path should be created");
+        clock.set_unix_millis(1_700_000_060_000);
         advance(INTERVAL).await;
         wait_for_heartbeat(&missing.join(HEARTBEAT_FILE_NAME), "1700000060").await;
 
         assert!(shutdown_and_collect(control, outputs).await.is_empty());
     }
 
-    #[test]
-    fn heartbeat_file_round_trips_and_is_owner_only() {
+    #[tokio::test]
+    async fn heartbeat_file_round_trips() {
         let run_path = tempfile::tempdir().expect("temp directory should be created");
         let path = run_path.path().join(HEARTBEAT_FILE_NAME);
 
-        assert_eq!(read_heartbeat_file(&path).expect("a missing file is a first run"), None);
-        write_heartbeat_file(&path, 1_700_000_000).expect("the heartbeat should be written");
-        write_heartbeat_file(&path, 1_700_000_005).expect("the heartbeat should be replaced");
-        assert_eq!(
-            read_heartbeat_file(&path).expect("the heartbeat should be read"),
-            Some(1_700_000_005)
-        );
+        let read = || read_heartbeat_file(&path);
+        assert_eq!(read().await.expect("a missing file is a first run"), None);
+        write_heartbeat_file(&path, 1_700_000_000)
+            .await
+            .expect("the heartbeat should be written");
+        write_heartbeat_file(&path, 1_700_000_005)
+            .await
+            .expect("the heartbeat should be replaced");
+        assert_eq!(read().await.expect("the heartbeat should be read"), Some(1_700_000_005));
 
-        // Only the heartbeat file remains: no temporary file is left behind.
-        let entries: Vec<_> = fs::read_dir(run_path.path())
+        // Only the heartbeat file remains: the rename moves the temporary file into place.
+        let entries: Vec<_> = std_fs::read_dir(run_path.path())
             .expect("run path should be readable")
             .map(|entry| entry.expect("entry should be readable").file_name())
             .collect();
         assert_eq!(entries, [HEARTBEAT_FILE_NAME]);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = fs::metadata(&path)
-                .expect("metadata should be read")
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
     }
 }
