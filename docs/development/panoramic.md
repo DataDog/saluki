@@ -331,11 +331,12 @@ Connect an `agent-adp` or `agent` participant to its `api` endpoint as `intake`.
 takes `intake`.
 
 - *`with`.* `grpc: true` makes the intake also accept gRPC, on a `grpc` endpoint. Without it the intake has no such
-  endpoint, and plans as it always has. The listener serves the transport of the `StatefulIntake` service: it accepts
-  each batch of a stream without decoding the batch's data, and acknowledges the batches in order. It records the
-  headers of each stream, with the values of credentials replaced, and the id and size of each batch. The recording is
-  at `/grpc/dump_requests` on the `api` endpoint. The `dump` operation does not include it. No participant type
-  connects to the `grpc` endpoint yet.
+  endpoint, and plans as it always has. The listener knows no service: it accepts a call to any method path and keeps
+  every message of it as the sender wrote it, without decoding one. For each call the intake records the method path,
+  the headers, with the values of credentials replaced, and the messages, as base64. The record is at
+  `/grpc/dump_requests` on the `api` endpoint, and the `dump` operation does not include it. A call to a method that
+  has no handler ends with `UNIMPLEMENTED` once the intake has read it. A decoder for a method registers a handler for
+  its path in the intake. No participant type connects to the `grpc` endpoint yet.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.

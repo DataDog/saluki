@@ -48,8 +48,8 @@ const GRPC_PORT: u16 = 2050;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct With {
-    /// Whether the intake also accepts gRPC, on its `grpc` endpoint. It does not by default, and then it has no such
-    /// endpoint, so the cases that never ask for it plan as they always did.
+    /// Whether the intake also accepts gRPC calls, on its `grpc` endpoint. It does not by default, and then it has no
+    /// such endpoint, so the cases that never ask for it plan as they always did.
     #[serde(default)]
     grpc: bool,
 }
