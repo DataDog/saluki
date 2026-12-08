@@ -2,6 +2,8 @@
 
 pub mod lowering;
 
+use std::fmt::Write as _;
+
 use agent_data_plane_config::SalukiConfiguration;
 use saluki_components::{
     config::{AutoscalingFailoverConfiguration, ClusterAgentConfiguration, MetricsEndpointRoutingConfiguration},
@@ -155,7 +157,6 @@ pub fn render_plan_explanation(
     } else {
         let mut rendered = explain_plan(&plan, &[default_internal_telemetry()]);
         if let Some(report) = opt_report {
-            use std::fmt::Write as _;
             let _ = writeln!(rendered, "\nOptimization:");
             if report.eliminated_nodes.is_empty() && report.folded_drops.is_empty() {
                 let _ = writeln!(rendered, "  no nodes eliminated or folded");
@@ -493,7 +494,7 @@ mod tests {
         // Verify lowered plan wires expected runtime bindings when host tags are enabled.
         config.shared.tags.expected_tags_duration = Duration::from_secs(60);
         let with_host_tags =
-            render_plan_explanation(&config, &otlp, false).expect("explain with host tags should succeed");
+            render_plan_explanation(&config, &otlp, false, false).expect("explain with host tags should succeed");
         assert!(with_host_tags.contains(&format!("binding={HOST_TAGS_BINDING}")));
         let _ = MRF_SIGNAL_BINDING;
     }
