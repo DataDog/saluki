@@ -9,7 +9,11 @@ use saluki_core::health::Health;
 use saluki_error::GenericError;
 use saluki_metrics::{static_metrics, Counter};
 use stringtheory::interning::{GenericMapInterner, Interner as _};
-use tokio::{select, sync::mpsc, time::sleep};
+use tokio::{
+    select,
+    sync::mpsc,
+    time::{sleep, Instant},
+};
 use tracing::{debug, error, warn};
 
 use super::MetadataCollector;
@@ -187,24 +191,30 @@ impl NamespaceWatcher {
                 // TODO: We should be creating this stream -- and polling it! -- before we build our initial metadata
                 // operations in order to ensure that we have an overlap between new events and the initial scan.
                 let rpc_error = match self.client.watch_events(CONTAINERD_WATCH_EVENTS, &self.namespace).await {
-                    Ok(mut event_stream) => loop {
-                        match event_stream.next().await {
-                            Some(Ok(event)) => {
-                                retry_delay = MIN_EVENT_RECONNECT_DELAY;
-                                if let Some(operation) = self.process_event(event).await {
-                                    yield operation;
+                    Ok(mut event_stream) => {
+                        let connected_at = Instant::now();
+                        let err = loop {
+                            match event_stream.next().await {
+                                Some(Ok(event)) => {
+                                    retry_delay = MIN_EVENT_RECONNECT_DELAY;
+                                    if let Some(operation) = self.process_event(event).await {
+                                        yield operation;
+                                    }
                                 }
+                                Some(Err(e @ ClientError::InvalidEvent { .. })) => {
+                                    warn!(namespace = self.namespace.name, error = %e, "Ignoring an invalid container event.");
+                                }
+                                Some(Err(e @ ClientError::Response { .. })) => break Some(e),
+                                None => break None,
                             }
-                            Some(Err(e @ ClientError::InvalidEvent { .. })) => {
-                                debug!(namespace = self.namespace.name, error = %e, "Ignoring an invalid container event.");
-                            }
-                            Some(Err(e @ ClientError::Response { .. })) => break Some(e),
-                            None => break None,
+                        };
+                        if connected_at.elapsed() >= MAX_EVENT_RECONNECT_DELAY {
+                            retry_delay = MIN_EVENT_RECONNECT_DELAY;
                         }
-                    },
+                        err
+                    }
                     Err(e) => Some(e),
                 };
-
                 if let Some(e) = rpc_error {
                     self.telemetry.rpc_errors_total().increment(1);
                     error!(
