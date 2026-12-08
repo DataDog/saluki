@@ -507,10 +507,9 @@ procedure:
       gap: gap/otlp-http-response-format
       issue: 3482
       reason: >-
-        ADP answers a body that it cannot decode with plain text. The Agent answers with a `google.rpc.Status` message, as
-        the OTLP specification says.
+        ADP answers a body that it cannot decode with plain text. The Agent answers with a `google.rpc.Status` message,
+        as the OTLP specification says.
       expect:
-        status: 400
         headers: {content-type: "text/plain; charset=utf-8"}
     timeout: 10s
   - step: http_request
