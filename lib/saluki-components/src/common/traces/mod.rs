@@ -3,7 +3,9 @@
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
-use saluki_core::data_model::event::trace::AttributeValue;
+use saluki_core::data_model::event::trace::{AttributeValue, PayloadFields};
+use saluki_core::data_model::tags::TagSet;
+use stringtheory::MetaString;
 
 pub mod normalize;
 
@@ -45,6 +47,62 @@ fn format_float(f: f64) -> String {
     // Rust's `Display` already prints the shortest round-tripping form without an exponent, and `NaN` as the
     // trace-agent does.
     f.to_string()
+}
+
+/// The tags the trace-agent keeps its receiver stats under: the tags the receiver resolved for the payload.
+///
+/// As in the trace-agent, the language and tracer tags come from the request headers rather than the payload body.
+/// The trace normalizer and sampler report their counts under these tags.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub(crate) struct TracerTags {
+    lang: MetaString,
+    lang_version: MetaString,
+    lang_vendor: MetaString,
+    interpreter: MetaString,
+    tracer_version: MetaString,
+    endpoint_version: MetaString,
+    connection_type: MetaString,
+    service: MetaString,
+}
+
+impl TracerTags {
+    pub(crate) fn from_payload(payload: &PayloadFields) -> Self {
+        let receiver = payload.receiver();
+        Self {
+            lang: receiver.lang.clone(),
+            lang_version: receiver.lang_version.clone(),
+            lang_vendor: receiver.lang_vendor.clone(),
+            interpreter: receiver.interpreter.clone(),
+            tracer_version: receiver.tracer_version.clone(),
+            endpoint_version: receiver.endpoint_version.clone(),
+            connection_type: receiver.connection_type.clone(),
+            service: receiver.service.clone(),
+        }
+    }
+
+    /// Assembles the tag set in the trace-agent's tag order, omitting empty tags as it does, then appends the `extra`
+    /// tag, if any, as a name and a value.
+    pub(crate) fn tag_set(&self, extra: Option<(&str, &str)>) -> TagSet {
+        let mut tag_set = TagSet::with_capacity(9);
+        for (name, value) in [
+            ("lang", &self.lang),
+            ("lang_version", &self.lang_version),
+            ("lang_vendor", &self.lang_vendor),
+            ("interpreter", &self.interpreter),
+            ("tracer_version", &self.tracer_version),
+            ("endpoint_version", &self.endpoint_version),
+            ("connection_type", &self.connection_type),
+            ("service", &self.service),
+        ] {
+            if !value.is_empty() {
+                tag_set.insert_tag(MetaString::from(format!("{}:{}", name, value)));
+            }
+        }
+        if let Some((name, value)) = extra {
+            tag_set.insert_tag(MetaString::from(format!("{}:{}", name, value)));
+        }
+        tag_set
+    }
 }
 
 /// Returns the interval of a telemetry window that started at `started`, for reporting its counts as rates.

@@ -22,7 +22,7 @@ use saluki_core::data_model::{
 };
 use stringtheory::MetaString;
 
-use crate::common::traces::telemetry_window_interval;
+use crate::common::traces::{telemetry_window_interval, TracerTags};
 
 /// How long a telemetry window accumulates counts before reporting.
 pub(super) const WINDOW: Duration = Duration::from_secs(10);
@@ -111,60 +111,6 @@ impl NormalizeObserver for ReasonCounts {
     }
 }
 
-/// The tags a count is reported under: the tags the receiver resolved for the payload.
-///
-/// As in the trace-agent, the language and tracer tags come from the request headers rather than the payload body.
-#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
-pub(super) struct TracerTags {
-    lang: MetaString,
-    lang_version: MetaString,
-    lang_vendor: MetaString,
-    interpreter: MetaString,
-    tracer_version: MetaString,
-    endpoint_version: MetaString,
-    connection_type: MetaString,
-    service: MetaString,
-}
-
-impl TracerTags {
-    fn from_payload(payload: &PayloadFields) -> Self {
-        let receiver = payload.receiver();
-        Self {
-            lang: receiver.lang.clone(),
-            lang_version: receiver.lang_version.clone(),
-            lang_vendor: receiver.lang_vendor.clone(),
-            interpreter: receiver.interpreter.clone(),
-            tracer_version: receiver.tracer_version.clone(),
-            endpoint_version: receiver.endpoint_version.clone(),
-            connection_type: receiver.connection_type.clone(),
-            service: receiver.service.clone(),
-        }
-    }
-
-    /// Assembles the tag set with the given reason, if any, omitting empty tags as the trace-agent does.
-    fn tag_set(&self, reason: Option<&str>) -> TagSet {
-        let mut tag_set = TagSet::with_capacity(9);
-        for (name, value) in [
-            ("lang", &self.lang),
-            ("lang_version", &self.lang_version),
-            ("lang_vendor", &self.lang_vendor),
-            ("interpreter", &self.interpreter),
-            ("tracer_version", &self.tracer_version),
-            ("endpoint_version", &self.endpoint_version),
-            ("connection_type", &self.connection_type),
-            ("service", &self.service),
-        ] {
-            if !value.is_empty() {
-                tag_set.insert_tag(MetaString::from(format!("{}:{}", name, value)));
-            }
-        }
-        if let Some(reason) = reason {
-            tag_set.insert_tag(MetaString::from(format!("reason:{}", reason)));
-        }
-        tag_set
-    }
-}
-
 /// Counts accumulated over one telemetry window, keyed by tracer tags.
 pub(super) struct NormalizerWindow {
     started: Instant,
@@ -226,7 +172,7 @@ impl NormalizerWindow {
                     events.push(counter_event(
                         METRIC_TRACES_DROPPED,
                         self.hostname.clone(),
-                        tags.tag_set(Some(reason.as_str())),
+                        tags.tag_set(Some(("reason", reason.as_str()))),
                         timestamp,
                         count,
                         interval,
@@ -239,7 +185,7 @@ impl NormalizerWindow {
                     events.push(counter_event(
                         METRIC_SPANS_MALFORMED,
                         self.hostname.clone(),
-                        tags.tag_set(Some(reason.as_str())),
+                        tags.tag_set(Some(("reason", reason.as_str()))),
                         timestamp,
                         count,
                         interval,
