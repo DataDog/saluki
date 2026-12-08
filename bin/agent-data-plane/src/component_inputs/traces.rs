@@ -40,7 +40,7 @@ pub(crate) fn trace_configuration(
     }
 }
 
-/// Builds the trace sampler settings.
+/// Builds the trace sampler settings, without a default hostname.
 pub(crate) fn trace_sampler_configuration(
     traces: &traces::Domain, agent_env: AgentEnv, remote_sampling: TraceSamplingSubscription,
 ) -> TraceSamplerConfiguration {
@@ -66,6 +66,7 @@ pub(crate) fn trace_sampler_configuration(
         analyzed_rate_by_service: traces.analyzed_rate_by_service.clone(),
         max_events_per_second: traces.max_events_per_second,
         remote_sampling,
+        default_hostname: None,
     }
 }
 
