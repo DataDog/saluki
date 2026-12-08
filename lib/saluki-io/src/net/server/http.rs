@@ -768,8 +768,11 @@ async fn drive_connection<I>(
 
                 match timeout(drain_deadline, conn.as_mut()).await {
                     Ok(Ok(())) => {},
+                    Ok(Err(e)) if is_benign_connection_error(e.as_ref()) => {
+                        debug!(%listen_addr, error = %e, "The HTTP connection closed early during drain.");
+                    },
                     Ok(Err(e)) => warn!(%listen_addr, error = %e, "Failed to drain HTTP connection."),
-                    Err(_) => warn!(%listen_addr, "Failed to gracefully drain HTTP connection after {:?}.", drain_deadline)
+                    Err(_) => warn!(%listen_addr, "Failed to gracefully drain HTTP connection after {:?}.", drain_deadline),
                 }
 
                 return;
