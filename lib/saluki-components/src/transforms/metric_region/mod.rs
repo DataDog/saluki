@@ -118,7 +118,25 @@ impl TransformBuilder for MetricRegionConfiguration {
 
 impl MemoryBounds for MetricRegionConfiguration {
     fn specify_bounds(&self, builder: &mut MemoryBoundsBuilder) {
+        use saluki_core::accounting::UsageExpr;
+        use saluki_transform_kernels::aggregate::AggregateCore;
+
         builder.minimum().with_single_value::<MetricRegion>("component struct");
+        for node in &self.plan.plan().nodes {
+            if let Op::Aggregate { context_limit, .. } = &node.op {
+                builder
+                    .firm()
+                    .with_fixed_amount(
+                        "partially filled and spare aggregation pages",
+                        AggregateCore::<()>::page_overhead_bytes(),
+                    )
+                    .with_expr(UsageExpr::product(
+                        "aggregation storage",
+                        UsageExpr::constant("dense row and index slot", AggregateCore::<()>::entry_size_bytes()),
+                        UsageExpr::config("aggregate_context_limit", *context_limit),
+                    ));
+            }
+        }
     }
 }
 

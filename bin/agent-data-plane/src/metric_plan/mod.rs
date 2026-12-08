@@ -15,13 +15,8 @@ use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_metric_plan::{explain_plan, optimize_plan, validate_plan, MetricPlan, RuntimeBindings, TelemetryContract};
 
 use self::lowering::{
-<<<<<<< HEAD
-    lower_native_pipeline, NativePipelineConfig, RoutingPolicySpec, STREAM_CHECKS, STREAM_LIVENESS, STREAM_OTLP,
-    STREAM_TRACE_NORMALIZER, STREAM_TRACE_SAMPLER,
-=======
     lower_native_pipeline, NativePipelineConfig, RoutingPolicySpec, STREAM_CHECKS, STREAM_DOGSTATSD, STREAM_LIVENESS,
-    STREAM_OTLP, STREAM_TRACE_SAMPLER,
->>>>>>> e1ff8f2bbc (feat(agent-data-plane): gate single-region programmable metrics behind boot-time flag)
+    STREAM_OTLP, STREAM_TRACE_NORMALIZER, STREAM_TRACE_SAMPLER,
 };
 use crate::{
     component_inputs::{
