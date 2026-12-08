@@ -242,6 +242,7 @@ impl MetadataCollector for RemoteAgentTaggerMetadataCollector {
                         trace!("Processed tagger stream event.");
                     },
                     Some(Err(e)) => return Err(e.into()),
+                    // `reconnecting_stream` only ends after yielding an `Err`, which returns above.
                     None => break,
                 }
             }

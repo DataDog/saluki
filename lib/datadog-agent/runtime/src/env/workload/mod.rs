@@ -333,7 +333,12 @@ where
             let mut disconnects = 0u32;
             loop {
                 let error = match stream.next().await {
-                    Some(Ok(response)) => return Ok(Some((response, (open, stream, backoff)))),
+                    Some(Ok(response)) => {
+                        if disconnects > 0 {
+                            debug!(collector_name, "Reconnected Core Agent stream.");
+                        }
+                        return Ok(Some((response, (open, stream, backoff))));
+                    }
                     Some(Err(status)) => {
                         rpc_errors.increment(1);
                         let code = status.code();
