@@ -233,7 +233,7 @@ impl ReceiverTelemetry {
 
     fn take_window_events_at(&self, timestamp: u64) -> Vec<Event> {
         let window = std::mem::take(&mut *self.window.lock().unwrap_or_else(PoisonError::into_inner));
-        let interval = telemetry_window_interval(window.started);
+        let interval = telemetry_window_interval(window.started, WINDOW);
         let mut events = Vec::new();
 
         for (tags, mut stats) in window.stats {
@@ -386,8 +386,6 @@ fn counter(
 mod tests {
     use super::*;
 
-    /// The interval of a window reported as soon as it starts.
-    const SECOND: Duration = Duration::from_secs(1);
     const HOST: &str = "test-host";
     const TS: u64 = 1_700_000_000;
 
@@ -469,7 +467,7 @@ mod tests {
         for ((name, tags, values), (expected_name, expected_value)) in reported.iter().zip(expected) {
             assert_eq!(name, expected_name);
             assert_eq!(tags, &expected_tags);
-            assert_eq!(*values, MetricValues::rate((TS, expected_value), SECOND), "{name}");
+            assert_eq!(*values, MetricValues::rate((TS, expected_value), WINDOW), "{name}");
         }
         assert!(telemetry.take_window_events_at(TS).is_empty(), "the window resets");
     }
@@ -513,11 +511,11 @@ mod tests {
             dropped_tags,
             &["lang:go", "endpoint_version:v1.0", "reason:unexpected_eof"]
         );
-        assert_eq!(*dropped, MetricValues::rate((TS, 3.0), SECOND));
+        assert_eq!(*dropped, MetricValues::rate((TS, 3.0), WINDOW));
 
         let (_, error_tags, errors) = find("datadog.trace_agent.receiver.error");
         assert_eq!(error_tags, &["handler:traces", "v:v1.0", "error:unexpected-eof"]);
-        assert_eq!(*errors, MetricValues::rate((TS, 2.0), SECOND));
+        assert_eq!(*errors, MetricValues::rate((TS, 2.0), WINDOW));
 
         // The serve time is summarized as DogStatsD summarizes histograms.
         let (_, serve_tags, avg) = find("datadog.trace_agent.receiver.serve_traces_ms.avg");
@@ -529,7 +527,7 @@ mod tests {
         );
         assert_eq!(
             find("datadog.trace_agent.receiver.serve_traces_ms.count").2,
-            MetricValues::rate((TS, 2.0), SECOND)
+            MetricValues::rate((TS, 2.0), WINDOW)
         );
         assert!(!reported
             .iter()
