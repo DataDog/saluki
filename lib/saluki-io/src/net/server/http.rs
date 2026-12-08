@@ -2,7 +2,9 @@
 
 use std::{
     convert::Infallible,
+    error::Error,
     future::Future,
+    io,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
@@ -736,7 +738,11 @@ async fn drive_connection<I>(
         select! {
             result = conn.as_mut() => {
                 if let Err(e) = result {
-                    error!(%listen_addr, error = %e, "Failed to serve HTTP connection.");
+                    if is_benign_connection_error(e.as_ref()) {
+                        debug!(%listen_addr, error = %e, "The HTTP connection closed early.");
+                    } else {
+                        error!(%listen_addr, error = %e, "Failed to serve HTTP connection.");
+                    }
                 }
 
                 return;
@@ -770,6 +776,34 @@ async fn drive_connection<I>(
             },
         }
     }
+}
+
+fn is_benign_connection_error(error: &(dyn Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(error) = error.downcast_ref::<hyper::Error>() {
+            // A service or response body can report an I/O error unrelated to the peer connection.
+            if error.is_user() {
+                return false;
+            }
+            if error.is_incomplete_message() {
+                return true;
+            }
+        }
+        if let Some(error) = error.downcast_ref::<io::Error>() {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+            ) {
+                return true;
+            }
+            // An I/O error's source skips the error that it wraps.
+            current = error.get_ref().map(|inner| inner as _);
+        } else {
+            current = error.source();
+        }
+    }
+    false
 }
 
 /// An executor that runs `hyper`'s work as supervised children.
@@ -984,7 +1018,7 @@ mod tests {
     use saluki_core::runtime::SupervisorError;
     use saluki_metrics::test::TestRecorder;
     use saluki_tls::test_util::SelfSignedCert;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::{duplex, join, AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpStream;
     use tokio::time::{timeout, Instant};
     use tower::util::service_fn;
@@ -1065,15 +1099,113 @@ mod tests {
         }
     }
 
-    /// Builds a connection builder for the tests that only inspect its configuration.
+    /// Builds the default server connection configuration for tests that do not spawn background work.
     fn test_conn_builder(http2_only: bool) -> ConnBuilder {
-        let supervisor = Supervisor::new("alpn-test").expect("test supervisor name should be valid");
+        let supervisor = Supervisor::new("connection-test").expect("test supervisor name should be valid");
 
         build_conn_builder(
             SupervisedExecutor::new(supervisor.handle(), None),
             Http2Config::default(),
             http2_only,
         )
+    }
+
+    async fn request_connection_error(
+        request: &[u8], router: Router, close_write_half: bool,
+    ) -> Box<dyn Error + Send + Sync> {
+        // Both the request and the server's response fit without a concurrent reader.
+        let (mut client, server) = duplex(1024);
+        client.write_all(request).await.expect("should write the request bytes");
+        if close_write_half {
+            client.shutdown().await.expect("should close the client write half");
+        }
+        serve_connection_error(TokioIo::new(server), router).await
+    }
+
+    async fn serve_connection_error<I>(io: I, router: Router) -> Box<dyn Error + Send + Sync>
+    where
+        I: Read + Write + Unpin + Send + 'static,
+    {
+        let builder = test_conn_builder(false);
+        let connection = builder.serve_connection(io, TowerToHyperService::new(router));
+        timeout(TEST_TIMEOUT, connection)
+            .await
+            .expect("serving the request should finish before timeout")
+            .expect_err("serving the request should fail")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn incomplete_request_is_benign_but_malformed_request_is_not() {
+        let incomplete = request_connection_error(b"GET / HTTP/1.1\r\nHost: localhost\r\n", Router::new(), true).await;
+        assert!(incomplete
+            .downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_incomplete_message));
+        assert!(is_benign_connection_error(incomplete.as_ref()), "{incomplete:?}");
+
+        let malformed =
+            request_connection_error(b"GET / HTTP/1.1\r\nInvalid Header: value\r\n\r\n", Router::new(), false).await;
+        assert!(malformed
+            .downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_parse));
+        assert!(!is_benign_connection_error(malformed.as_ref()), "{malformed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hyper_connection_errors_preserve_broken_pipe_as_a_benign_cause() {
+        for (protocol, input) in [
+            ("HTTP/1.1", b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".as_slice()),
+            ("HTTP/2", b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".as_slice()),
+        ] {
+            // Keep the peer's write half open so only the server's writes fail.
+            let (mut peer, server_read) = duplex(1024);
+            let (closed_peer, server_write) = duplex(1024);
+            drop(closed_peer);
+            peer.write_all(input).await.expect("should write the client bytes");
+
+            let error = serve_connection_error(TokioIo::new(join(server_read, server_write)), Router::new()).await;
+            let hyper_error = error
+                .downcast_ref::<hyper::Error>()
+                .expect("should get a Hyper connection error");
+            let cause = hyper_error
+                .source()
+                .and_then(|error| error.downcast_ref::<io::Error>())
+                .expect("Hyper should preserve the transport error");
+            assert_eq!(cause.kind(), io::ErrorKind::BrokenPipe, "{protocol}: {error:?}");
+            assert!(is_benign_connection_error(error.as_ref()), "{protocol}: {error:?}");
+        }
+    }
+
+    #[test]
+    fn transport_disconnects_are_benign_but_other_io_errors_are_not() {
+        for (kind, expected) in [
+            (io::ErrorKind::ConnectionReset, true),
+            (io::ErrorKind::BrokenPipe, true),
+            (io::ErrorKind::UnexpectedEof, true),
+            (io::ErrorKind::PermissionDenied, false),
+        ] {
+            let error = io::Error::from(kind);
+            assert_eq!(is_benign_connection_error(&error), expected, "{kind:?}");
+            assert_eq!(
+                is_benign_connection_error(&io::Error::other(error)),
+                expected,
+                "wrapped {kind:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn response_body_io_failure_is_not_a_peer_disconnect() {
+        let router = Router::new().fallback(|| async {
+            axum::body::Body::from_stream(futures::stream::once(async {
+                Err::<bytes::Bytes, _>(io::Error::from(io::ErrorKind::UnexpectedEof))
+            }))
+        });
+        let error = request_connection_error(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", router, false).await;
+        assert!(
+            error.downcast_ref::<hyper::Error>().is_some_and(hyper::Error::is_user),
+            "{error:?}"
+        );
+        assert!(!is_benign_connection_error(error.as_ref()), "{error:?}");
     }
 
     /// Reserves a loopback port and releases it, yielding an address a server can bind.
