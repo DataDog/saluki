@@ -82,6 +82,7 @@ impl GroupedStats {
             .with_grpc_status_code(bucket_agg_key.grpc_status_code.to_metastring())
             .with_http_method(bucket_agg_key.http_method.to_metastring())
             .with_http_endpoint(bucket_agg_key.http_endpoint)
+            .with_service_source(bucket_agg_key.service_source)
     }
 }
 
@@ -244,6 +245,7 @@ pub(super) fn new_aggregation_from_span(
             peer_tags_hash: tags_fnv_hash(&span.matching_peer_tags),
             http_method: HttpMethod::from_str(span.http_method.as_ref()),
             http_endpoint: span.http_endpoint.clone(),
+            service_source: span.service_source.clone(),
         },
     }
 }
@@ -367,6 +369,7 @@ mod tests {
             grpc_status_code: MetaString::default(),
             http_method: MetaString::default(),
             http_endpoint: MetaString::default(),
+            service_source: MetaString::default(),
         };
         let aggr = new_aggregation_from_span(
             &s,
@@ -408,6 +411,7 @@ mod tests {
                 grpc_status_code: MetaString::default(),
                 http_method: MetaString::default(),
                 http_endpoint: MetaString::default(),
+                service_source: MetaString::default(),
             };
             let aggr = new_aggregation_from_span(
                 &s,
@@ -445,6 +449,7 @@ mod tests {
                 grpc_status_code: MetaString::default(),
                 http_method: MetaString::default(),
                 http_endpoint: MetaString::default(),
+                service_source: MetaString::default(),
             };
             let aggr = new_aggregation_from_span(
                 &s,
@@ -483,6 +488,7 @@ mod tests {
                 grpc_status_code: MetaString::default(),
                 http_method: MetaString::default(),
                 http_endpoint: MetaString::default(),
+                service_source: MetaString::default(),
             };
             let aggr = new_aggregation_from_span(
                 &s,
@@ -518,6 +524,7 @@ mod tests {
             grpc_status_code: MetaString::default(),
             http_method: MetaString::default(),
             http_endpoint: MetaString::default(),
+            service_source: MetaString::default(),
         };
 
         // With synthetics origin

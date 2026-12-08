@@ -751,6 +751,10 @@ ADP recognizes these values:
   identifiers.
 - `keep_sql_alias` keeps SQL aliases instead of removing them.
 - `dollar_quoted_func` treats `$func$` dollar-quoted strings specially in PostgreSQL queries.
+- `disable_cid_stats` leaves the container ID out of APM stats, so traces from different containers
+  share stats, and the stats carry no container tags.
+- `disable_process_stats` leaves the process tags and their hash out of APM stats, so traces from
+  different processes share stats, and the stats carry no process tags.
 - `table_names` is ignored with a warning: ADP can't collect SQL table names, so it doesn't set
   the `sql.tables` tag.
 

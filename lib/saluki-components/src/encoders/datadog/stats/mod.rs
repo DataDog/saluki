@@ -407,6 +407,7 @@ fn convert_client_grouped_stats(grouped: &ClientGroupedStats) -> ProtoClientGrou
     proto_grouped.set_GRPC_status_code(grouped.grpc_status_code().to_string());
     proto_grouped.set_HTTP_method(grouped.http_method().to_string());
     proto_grouped.set_HTTP_endpoint(grouped.http_endpoint().to_string());
+    proto_grouped.set_service_source(grouped.service_source().to_string());
     proto_grouped
 }
 
@@ -509,6 +510,32 @@ mod tests {
             let payload: ProtoStatsPayload = rmp_serde::from_slice(&buf).expect("StatsPayload should decode");
             assert_eq!(payload.splitPayload(), is_split);
         }
+    }
+
+    #[test]
+    fn grouped_stats_carry_the_service_source_under_the_agents_msgpack_key() {
+        // The Agent's `ClientGroupedStats` names the key `srv_src`, not `ServiceSource`.
+        let grouped = ClientGroupedStats::new("svc", "op", "res").with_service_source("m");
+        let bucket = ClientStatsBucket::new(1000, 10_000_000_000, vec![grouped]);
+        let stats = TraceStats::new(vec![
+            ClientStatsPayload::new("host", "env", "1.0.0").with_stats(vec![bucket])
+        ]);
+        let config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(None, Some("prod"), &[], &[]));
+        let mut buf = Vec::new();
+        config
+            .endpoint_encoder()
+            .encode(&stats, &mut buf)
+            .expect("encode should succeed");
+
+        let contains = |needle: &[u8]| buf.windows(needle.len()).any(|window| window == needle);
+        assert!(contains(b"srv_src"), "the payload names the key `srv_src`");
+        assert!(
+            !contains(b"ServiceSource"),
+            "the payload does not name the key `ServiceSource`"
+        );
+
+        let payload: ProtoStatsPayload = rmp_serde::from_slice(&buf).expect("StatsPayload should decode");
+        assert_eq!(payload.stats()[0].stats()[0].stats()[0].service_source(), "m");
     }
 
     fn make_client_payload(entries_per_bucket: &[usize]) -> ClientStatsPayload {

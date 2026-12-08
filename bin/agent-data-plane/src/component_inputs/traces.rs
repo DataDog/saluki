@@ -81,6 +81,8 @@ pub(crate) fn apm_stats_configuration(
         default_hostname: None,
         workload_provider: None,
         semantic_registry,
+        disable_cid_stats: traces.features.contains(&traces::ApmFeature::DisableCidStats),
+        disable_process_stats: traces.features.contains(&traces::ApmFeature::DisableProcessStats),
     }
 }
 
@@ -330,6 +332,30 @@ mod tests {
         assert_eq!("prod", config.agent_env.as_str());
         assert_eq!(None, config.default_hostname);
         assert!(config.workload_provider.is_none());
+    }
+
+    #[test]
+    fn apm_stats_configuration_turns_off_dimensions_with_the_disable_features() {
+        let settings = |features: &[traces::ApmFeature]| {
+            let traces = traces::Domain {
+                features: features.to_vec(),
+                ..Default::default()
+            };
+            let config = apm_stats_configuration(&traces, agent_env(), SemanticRegistryProvider::default());
+            (config.disable_cid_stats, config.disable_process_stats)
+        };
+
+        assert_eq!(settings(&[]), (false, false));
+        assert_eq!(settings(&[traces::ApmFeature::TableNames]), (false, false));
+        assert_eq!(settings(&[traces::ApmFeature::DisableCidStats]), (true, false));
+        assert_eq!(settings(&[traces::ApmFeature::DisableProcessStats]), (false, true));
+        assert_eq!(
+            settings(&[
+                traces::ApmFeature::DisableCidStats,
+                traces::ApmFeature::DisableProcessStats
+            ]),
+            (true, true)
+        );
     }
 
     fn json_query(name: &str) -> traces::JsonQueryObfuscation {

@@ -15,7 +15,7 @@ use stringtheory::MetaString;
 use super::aggregation::AggregationRegistry;
 use super::aggregation::{
     get_grpc_status_code, get_status_code, process_tags_hash, PayloadAggregationKey, BUCKET_DURATION_NS,
-    TAG_BASE_SERVICE, TAG_SPAN_KIND,
+    TAG_BASE_SERVICE, TAG_SERVICE_SOURCE, TAG_SPAN_KIND,
 };
 use super::peer_ip_quantize::quantize_peer_ip_addresses;
 use super::peer_tags::PeerTagKeys;
@@ -69,6 +69,7 @@ pub(crate) struct StatSpan {
     pub(super) grpc_status_code: MetaString,
     pub(super) http_method: MetaString,
     pub(super) http_endpoint: MetaString,
+    pub(super) service_source: MetaString,
 }
 
 pub struct SpanConcentrator {
@@ -266,6 +267,13 @@ impl SpanConcentrator {
             .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0);
         let matching_peer_tags = self.matching_peer_tags(span, &span_kind);
+        // The Agent reads `_dd.svc_src` from the span's meta, and uses an empty string when it is missing.
+        let service_source = span
+            .attributes
+            .get(TAG_SERVICE_SOURCE)
+            .and_then(AttributeValue::as_string)
+            .cloned()
+            .unwrap_or_default();
 
         Some(StatSpan {
             service: MetaString::from(span.service()),
@@ -283,6 +291,7 @@ impl SpanConcentrator {
             grpc_status_code,
             http_method: MetaString::default(),
             http_endpoint: MetaString::default(),
+            service_source,
         })
     }
 
@@ -583,6 +592,51 @@ mod tests {
         let mut attrs = FastHashMap::default();
         attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
         Span::new("svc", "op", resource, "web", 1, 0, start, 1_000_000_000, 0).with_attributes(attrs)
+    }
+
+    /// A measured span of the service `svc` that has the given `_dd.svc_src`, if any.
+    fn span_with_service_source(service_source: Option<&str>) -> Span {
+        let mut attrs = FastHashMap::default();
+        attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+        if let Some(source) = service_source {
+            attrs.insert(
+                MetaString::from(TAG_SERVICE_SOURCE),
+                AttributeValue::String(MetaString::from(source)),
+            );
+        }
+        Span::new("svc", "op", "res", "web", 1, 0, 0, 1_000_000_000, 0).with_attributes(attrs)
+    }
+
+    #[test]
+    fn spans_that_differ_only_in_service_source_land_in_separate_groups() {
+        let now = 1_000 * BUCKET_DURATION_NS;
+        let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
+        let payload_key = PayloadAggregationKey {
+            env: MetaString::from("test"),
+            ..Default::default()
+        };
+        // Two spans of one source, one of another, and two without one: an absent source is the empty string.
+        for source in [Some("m"), Some("m"), Some("opt.mcp"), None, Some("")] {
+            let span = span_with_service_source(source);
+            let stat_span = concentrator
+                .new_stat_span_from_span(&span, TraceIngestInfo::Datadog)
+                .expect("a measured span should produce stats");
+            concentrator.add_span(&stat_span, 1.0, &payload_key, &InfraTags::default(), "", now);
+        }
+
+        let payloads = concentrator.flush(now + 3 * BUCKET_DURATION_NS, true);
+        assert_eq!(payloads.len(), 1, "the sources share one payload");
+        let mut groups: Vec<(String, u64)> = payloads[0]
+            .stats()
+            .iter()
+            .flat_map(|bucket| bucket.stats())
+            .map(|group| (group.service_source().to_string(), group.hits()))
+            .collect();
+        groups.sort();
+        assert_eq!(
+            groups,
+            vec![(String::new(), 2), ("m".to_string(), 2), ("opt.mcp".to_string(), 1)]
+        );
     }
 
     /// The values of `now` to test the clamp at: on a bucket boundary, and inside a bucket.
