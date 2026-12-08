@@ -177,11 +177,12 @@ pub fn render_plan_explanation(
     }
 }
 
-/// Lowers and validates `config` into a boot-time [`MetricRegionConfiguration`] hosting the single fused region.
+/// Lowers and validates `config` and resolved `otlp` routes into a boot-time [`MetricRegionConfiguration`] hosting
+/// the single fused region.
 pub fn build_metric_region_configuration(
-    config: &SalukiConfiguration, bindings: RuntimeBindings,
+    config: &SalukiConfiguration, otlp: &OtlpPlan, bindings: RuntimeBindings,
 ) -> Result<MetricRegionConfiguration, GenericError> {
-    let native = native_pipeline_config(config)?;
+    let native = native_pipeline_config(config, otlp)?;
     let plan = lower_native_pipeline(&native);
     let validated = validate_plan(&plan).map_err(|errors| {
         let messages: Vec<String> = errors.into_iter().map(|e| e.to_string()).collect();
@@ -208,19 +209,21 @@ pub fn build_metric_region_configuration(
     )
     .with_bindings(bindings);
 
-    // When both DogStatsD and passthrough sources (OTLP, checks, liveness, trace sampler) feed the single fused
-    // region, route DogStatsD-origin metrics into the aggregation branch and all other metrics into the shared
-    // passthrough enrichment branch.
+    // When both DogStatsD and passthrough sources (OTLP, checks, liveness, trace normalizer/sampler) feed the single
+    // fused region (Saluki's `Transform` currently exposes a single input consumer), route DogStatsD-ingested metrics
+    // (which emit `MetricOrigin::OriginMetadata`, covering both `dogstatsd()` and `jmx_check(...)`) into the
+    // aggregation branch and all other metrics (`None` or `MetricOrigin::SourceType`) into the passthrough branch.
     if native.dogstatsd_enabled && !native.passthrough_streams.is_empty() {
         let passthrough_stream: &'static str = match native.passthrough_streams[0].as_str() {
             STREAM_LIVENESS => STREAM_LIVENESS,
             STREAM_CHECKS => STREAM_CHECKS,
             STREAM_OTLP => STREAM_OTLP,
+            STREAM_TRACE_NORMALIZER => STREAM_TRACE_NORMALIZER,
             STREAM_TRACE_SAMPLER => STREAM_TRACE_SAMPLER,
             _ => STREAM_DOGSTATSD,
         };
         region = region.with_stream_classifier(Arc::new(move |metric: &Metric| {
-            if metric.metadata().origin().is_some_and(MetricOrigin::is_dogstatsd) {
+            if matches!(metric.metadata().origin(), Some(MetricOrigin::OriginMetadata { .. })) {
                 STREAM_DOGSTATSD
             } else {
                 passthrough_stream
@@ -527,7 +530,9 @@ mod tests {
         // 3. Also run the exact same lowered plan through `MetricRegionTransform` (single fused Tokio task).
         let mut standalone_config = config.clone();
         standalone_config.control.standalone_mode = true;
-        let region_cfg = build_metric_region_configuration(&standalone_config, RuntimeBindings::default())
+        let dp = DataPlaneConfiguration::from_configuration(&standalone_config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+        let region_cfg = build_metric_region_configuration(&standalone_config, &otlp, RuntimeBindings::default())
             .expect("metric region config");
         let (control, mut outputs) = TestComponentDriver::options()
             .with_component_id("metrics_region")
