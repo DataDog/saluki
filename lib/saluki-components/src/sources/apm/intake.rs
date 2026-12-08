@@ -1248,7 +1248,10 @@ mod tests {
             panic!("count is not a rate: {count:?}");
         };
         let count_value: f64 = points.into_iter().map(|(_, value)| value).sum();
-        assert_eq!((count_value, *interval), (2.0, Duration::from_secs(1)));
+        assert_eq!(
+            (count_value, *interval),
+            (2.0, super::super::receiver_telemetry::WINDOW)
+        );
     }
 
     /// Returns the value of each counter the intake reported, by name, with its tags in order.
