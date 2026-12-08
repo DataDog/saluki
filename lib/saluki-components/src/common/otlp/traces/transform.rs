@@ -2297,6 +2297,16 @@ pub(crate) fn get_otel_env(
     MetaString::empty()
 }
 
+/// Returns a string attribute of a resource, normalized as a tag value.
+///
+/// An absent or empty attribute gives an empty string, and so does a value that normalizes to nothing.
+pub(crate) fn get_otel_resource_tag_value(
+    attributes: &[KeyValue], key: &str, interner: &GenericMapInterner,
+    string_builder: &mut StringBuilder<GenericMapInterner>,
+) -> MetaString {
+    use_both_maps(attributes, &[], true, key, interner, string_builder).unwrap_or_default()
+}
+
 // GetOTelVersion returns the version based on OTel span and resource attributes, with span taking precedence.
 pub(crate) fn get_otel_version(
     span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
