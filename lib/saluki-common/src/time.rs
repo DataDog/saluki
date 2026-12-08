@@ -395,6 +395,53 @@ fn write_date_time(f: &mut fmt::Formatter<'_>, dt: &jiff::civil::DateTime) -> fm
     )
 }
 
+/// Source of the current wall-clock time.
+///
+/// Code that reads the time through a `Clock` can run against a clock that a test controls, such as `ManualClock`.
+pub trait Clock: Send + Sync {
+    /// Returns the current time.
+    fn now(&self) -> SystemTime;
+}
+
+/// The system's wall clock.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// Clock that returns a time the caller sets, for tests.
+#[cfg(any(test, feature = "test-util"))]
+#[derive(Debug, Default)]
+pub struct ManualClock {
+    unix_millis: AtomicU64,
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl ManualClock {
+    /// Creates a clock that returns `unix_millis` milliseconds after the Unix epoch.
+    pub fn at_unix_millis(unix_millis: u64) -> Self {
+        Self {
+            unix_millis: AtomicU64::new(unix_millis),
+        }
+    }
+
+    /// Sets the time the clock returns, in milliseconds after the Unix epoch.
+    pub fn set_unix_millis(&self, unix_millis: u64) {
+        self.unix_millis.store(unix_millis, Relaxed);
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl Clock for ManualClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_millis(self.unix_millis.load(Relaxed))
+    }
+}
+
 /// Writes a year with at least four digits, and a sign only when it's negative.
 fn write_year(f: &mut fmt::Formatter<'_>, year: i16) -> fmt::Result {
     if year < 0 {
@@ -408,6 +455,18 @@ mod tests {
     use std::{thread::sleep, time::Duration};
 
     use super::*;
+
+    #[test]
+    fn manual_clock_returns_the_time_it_is_set_to() {
+        let clock = ManualClock::at_unix_millis(1_700_000_000_500);
+        assert_eq!(
+            clock.now(),
+            SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_500)
+        );
+
+        clock.set_unix_millis(1_700_000_042_000);
+        assert_eq!(clock.now(), SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_042));
+    }
 
     // 2024-12-31T23:59:59Z
     const SECS: i64 = 1_735_689_599;

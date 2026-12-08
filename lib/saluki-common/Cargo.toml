@@ -8,6 +8,10 @@ repository = { workspace = true }
 [lints]
 workspace = true
 
+[features]
+# Exposes test-only helpers, such as `time::ManualClock`, so downstream crates can use them in their own tests.
+test-util = []
+
 [dependencies]
 arc-swap = { workspace = true }
 bytes = { workspace = true }

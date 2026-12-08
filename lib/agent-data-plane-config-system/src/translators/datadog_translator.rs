@@ -2145,8 +2145,8 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         // turns the offline reporter off.
         let interval = go_duration::parse_duration_or_nanos(&value).unwrap_or_else(|error| {
             warn!(
-                value = %value,
-                error = %error,
+                %value,
+                %error,
                 "Invalid `telemetry.offlinereporter.heartbeat_interval`. Treating it as zero."
             );
             Duration::ZERO
