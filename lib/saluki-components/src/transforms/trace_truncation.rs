@@ -150,8 +150,8 @@ fn rule(key: &str, value: &AttributeValue, legacy: bool) -> Rule {
 /// append a second ellipsis, so on OTLP spans a string within `limit + 3` bytes that ends in `...` is taken as already
 /// truncated.
 ///
-/// TODO: this misreads an untruncated value of exactly this shape. Remove the check once OTLP translation stops
-/// truncating attributes.
+/// TODO: this misreads a value of exactly this shape that was never truncated. Remove the check once OTLP translation
+/// stops truncating attributes.
 fn needs_truncation(s: &str, limit: usize, legacy: bool) -> bool {
     s.len() > limit && !(legacy && s.len() <= limit + ELLIPSIS.len() && s.ends_with(ELLIPSIS))
 }
