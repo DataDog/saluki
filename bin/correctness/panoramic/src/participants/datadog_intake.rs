@@ -51,7 +51,54 @@ struct With {
     /// Whether the intake also accepts gRPC calls, on its `grpc` endpoint. It does not by default, and then it has no
     /// such endpoint, so the cases that never ask for it plan as they always did.
     #[serde(default)]
-    grpc: bool,
+    grpc: Grpc,
+}
+
+/// How the case asks for gRPC: `true` or `false`, or a table that says which protocols the intake decodes.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Grpc {
+    Flag(bool),
+    Protocols(GrpcProtocols),
+}
+
+impl Default for Grpc {
+    fn default() -> Self {
+        Self::Flag(false)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrpcProtocols {
+    /// The names of the protocols that the intake decodes, which it knows by name. With none, the intake accepts calls
+    /// and keeps them, and answers every one as unimplemented.
+    #[serde(default)]
+    methods: Vec<String>,
+}
+
+impl Grpc {
+    fn enabled(&self) -> bool {
+        match self {
+            Self::Flag(on) => *on,
+            Self::Protocols(_) => true,
+        }
+    }
+
+    fn methods(&self) -> &[String] {
+        match self {
+            Self::Flag(_) => &[],
+            Self::Protocols(protocols) => &protocols.methods,
+        }
+    }
+}
+
+/// Whether `name` is a name the intake can be given, which also keeps it from being read as a template or as a list.
+fn is_protocol_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 pub(crate) struct DatadogIntake;
@@ -72,6 +119,12 @@ impl ParticipantType for DatadogIntake {
 
     fn spec(&self, cx: &SpecContext<'_>) -> Result<ParticipantSpec, String> {
         let With { grpc } = cx.with()?;
+        if let Some(name) = grpc.methods().iter().find(|name| !is_protocol_name(name)) {
+            return Err(format!(
+                "with.grpc.methods: '{}' is not the name of a protocol, which is lowercase letters, digits and '_'",
+                name
+            ));
+        }
         let endpoint = |protocol, port| EndpointSpec {
             protocol,
             address: Address::Port(port),
@@ -114,7 +167,7 @@ impl ParticipantType for DatadogIntake {
                 },
             ),
         ]);
-        if grpc {
+        if grpc.enabled() {
             // The listener is a gRPC server, so a request to it by HTTP is not an answer. The intake's own line says
             // it is bound, and a container, which has its own network, needs only to accept a connection.
             let grpc_ready = match cx.realization.enclosure {
@@ -128,6 +181,12 @@ impl ParticipantType for DatadogIntake {
                 "INTAKE_GRPC_LISTEN_ADDR".to_string(),
                 Template::parse(format!("{}:{{{{ self.endpoints.grpc.port }}}}", host))?,
             );
+            if !grpc.methods().is_empty() {
+                env.insert(
+                    "INTAKE_GRPC_METHODS".to_string(),
+                    Template::parse(grpc.methods().join(","))?,
+                );
+            }
             endpoints.insert("grpc".to_string(), endpoint(Protocol::Grpc, GRPC_PORT));
             ready.insert("grpc".to_string(), grpc_ready);
         }
@@ -260,6 +319,44 @@ mod tests {
         // The other endpoints are as they were.
         assert!(intake.endpoints.contains_key("api"));
         assert!(intake.endpoints.contains_key("dogstatsd_forward"));
+    }
+
+    #[test]
+    fn the_intake_is_told_which_grpc_protocols_to_decode() {
+        let plans = plan_intake("    with: {grpc: {methods: [first, second_protocol]}}\n").unwrap();
+        let intake = &plans[&Os::Linux];
+
+        assert!(intake.endpoints.contains_key("grpc"));
+        assert_eq!(intake.env["INTAKE_GRPC_METHODS"].to_string(), "first,second_protocol");
+
+        // A table with no methods is still gRPC, and names nothing.
+        let plans = plan_intake("    with: {grpc: {}}\n").unwrap();
+        assert!(plans[&Os::Linux].endpoints.contains_key("grpc"));
+        assert!(!plans[&Os::Linux].env.contains_key("INTAKE_GRPC_METHODS"));
+
+        // Just turning gRPC on names nothing either.
+        let plans = plan_intake("    with: {grpc: true}\n").unwrap();
+        assert!(!plans[&Os::Linux].env.contains_key("INTAKE_GRPC_METHODS"));
+    }
+
+    #[test]
+    fn the_intake_refuses_a_grpc_protocol_name_that_could_be_read_as_something_else() {
+        for name in ["\"a,b\"", "\"{{ self.dir }}\"", "\"Upper\"", "\"has space\"", "\"\""] {
+            let errors = plan_intake(&format!("    with: {{grpc: {{methods: [{name}]}}}}\n")).unwrap_err();
+
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.contains("is not the name of a protocol")),
+                "{name}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_intake_refuses_a_grpc_option_it_does_not_know() {
+        assert!(plan_intake("    with: {grpc: {protocols: [x]}}\n").is_err());
+        assert!(plan_intake("    with: {grpc: \"yes\"}\n").is_err());
     }
 
     #[test]

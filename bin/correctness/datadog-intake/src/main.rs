@@ -37,6 +37,9 @@ const MAX_UDP_PACKET_SIZE: usize = 65535;
 /// The variable that gives the address of the gRPC listener. The intake serves no gRPC when it is unset.
 const GRPC_LISTEN_ADDR_VAR: &str = "INTAKE_GRPC_LISTEN_ADDR";
 
+/// The variable that names the gRPC protocols to decode, separated by commas. See `grpc::protocols`.
+const GRPC_METHODS_VAR: &str = "INTAKE_GRPC_METHODS";
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -89,7 +92,9 @@ async fn run() -> Result<(), GenericError> {
     let mut router = initialize_app_router(dogstatsd_forwarding_state);
 
     if let Some(grpc_listen_addr) = optional_listen_addr(GRPC_LISTEN_ADDR_VAR)? {
-        let grpc_state = GrpcIntakeState::new();
+        let protocols = names(&env::var(GRPC_METHODS_VAR).unwrap_or_default());
+        let grpc_state = grpc::protocols::register(GrpcIntakeState::new(), &protocols)
+            .with_error_context(|| format!("Failed to turn on the gRPC protocols named in {GRPC_METHODS_VAR}."))?;
         let grpc_listener = TcpListener::bind(&grpc_listen_addr).await.with_error_context(|| {
             format!("Failed to bind gRPC intake listener on {grpc_listen_addr} ({GRPC_LISTEN_ADDR_VAR}).")
         })?;
@@ -122,6 +127,15 @@ fn listen_addr(var: &str, default: &str) -> Result<String, GenericError> {
         Err(VarError::NotPresent) => Ok(default.to_string()),
         Err(e) => Err(generic_error!("Failed to read {var}: {e}")),
     }
+}
+
+/// Splits a list of names separated by commas, without the spaces around a name or the names that are empty.
+fn names(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(ToString::to_string)
+        .collect()
 }
 
 /// Reads a listen address from the environment variable `var`, or returns `None` when it is unset.
@@ -185,5 +199,17 @@ async fn capture_dogstatsd_forwarded_packets(socket: UdpSocket, state: DogStatsD
             Ok((bytes_read, _peer_addr)) => state.record_packet(&buffer[..bytes_read]),
             Err(e) => warn!(error = %e, "Failed to receive DogStatsD forwarded packet."),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names;
+
+    #[test]
+    fn splits_a_list_of_names_and_ignores_the_blanks() {
+        assert_eq!(names("one, two ,,three,"), ["one", "two", "three"]);
+        assert!(names("").is_empty());
+        assert!(names(" , ").is_empty());
     }
 }

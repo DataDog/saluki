@@ -10,6 +10,8 @@
 //! types, and is registered with [`GrpcIntakeState::with_method`]: the listener starts a new call of it for each call it
 //! gets, so a call keeps its own state, and answers the messages with what the call returns.
 //!
+//! The protocols that a case can turn on are listed in [`protocols`], by name.
+//!
 //! Nothing here starts unless the intake is given a gRPC listen address.
 
 use std::{
@@ -41,6 +43,7 @@ use tonic::{
 use tracing::{debug, info};
 
 pub mod method;
+pub mod protocols;
 use self::method::{GrpcMethod, Headers, Method};
 
 /// The largest message that the listener accepts. A compressed batch of telemetry is well below this, and tonic's

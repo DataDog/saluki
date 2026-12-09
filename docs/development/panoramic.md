@@ -335,10 +335,11 @@ takes `intake`.
   every message of it as the sender wrote it, without decoding one. For each call the intake records the method path,
   the headers, with the values of credentials replaced, and the messages, as base64. The record is at
   `/grpc/dump_requests` on the `api` endpoint, and the `dump` operation does not include it. A call to a method that
-  has no handler ends with `UNIMPLEMENTED` once the intake has read it. A decoder for a method implements the `Method`
-  trait of the intake's `grpc` module, with the protobuf messages of the method as its types, and is registered with the
-  listener. The intake starts a new call of it for each call it gets, so a call keeps its own state. No participant type
-  connects to the `grpc` endpoint yet.
+  no protocol handles ends with `UNIMPLEMENTED` once the intake has read it. `grpc: {methods: [<name>, ...]}` also
+  names the protocols that the intake decodes, which it knows by name: see
+  [Adding a gRPC protocol to the intake](#adding-a-grpc-protocol-to-the-intake). A name the intake does not know
+  stops it at startup, with the names it does, so the case fails at once. No participant type connects to the `grpc`
+  endpoint yet.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
@@ -360,6 +361,24 @@ them. Each participant type picks them for the realization:
 | Linux container, pod | `/usr/local/bin/datadog-intake` and `/usr/local/bin/millstone` in `saluki-images/correctness-tools:latest`, which `make build-correctness-tools-image` builds. |
 | macOS host process | `target/release/datadog-intake` and `target/release/millstone`, which `make build-correctness-tools-host` builds. Each runs as its own participant. `--set` replaces each path. |
 | Windows container | `C:\tools\datadog-intake.exe` and `C:\tools\millstone.exe` in `saluki-images/correctness-tools:testing-windows`, which `ci/tooling/windows-integration-tests.ps1` builds. One image holds both, and each participant runs in its own container. |
+
+### Adding a gRPC protocol to the intake
+
+A protocol is a folder of the intake, `bin/correctness/datadog-intake/src/grpc/<name>/`, and everything that reads its
+payloads lives in it. Nothing outside the folder needs to know what the payloads mean.
+
+1. `mod.rs` implements the `Method` trait of the `grpc` module. A method names the protobuf messages that it receives
+   and answers with, and returns a call each time it is called. The call gets each request decoded, returns the
+   responses to send back, and keeps whatever it must remember of its stream. The decoder that interprets the messages,
+   its tests and its fixtures go in the same folder.
+2. The message types come from a crate that has them, or from `.proto` files in a `proto/` folder of the protocol.
+   Rust does not find `.proto` files by itself: list them in the `build.rs` of the intake.
+3. Declare the folder in `grpc/protocols.rs`, and add `("<name>", register)` to its table.
+4. Name the protocol in a case: `with: {grpc: {methods: [<name>]}}` on the `datadog-intake` participant. Panoramic
+   gives the names to the intake in `INTAKE_GRPC_METHODS`.
+
+The intake starts a new call of the method for each gRPC call it gets, so a call keeps its own state. Its tests start a
+real gRPC client against the listener: follow the ones in `grpc.rs`.
 
 ## Steps
 
