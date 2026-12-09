@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["Error","Form"],"struct":["Mention","SourceTree"]};
+window.SIDEBAR_ITEMS = {"enum":["Error","Form"],"fn":["production_os_thread_mentions"],"struct":["Mention","SourceTree"]};
