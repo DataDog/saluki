@@ -216,12 +216,6 @@ procedure:
               kinds: [missing]
               when: {service: [probe-feat-sql, probe-feat-http, probe-feat-cache, probe-feat-json, probe-feat-card, probe-feat-stack, probe-feat-component, probe-feat-big, probe-feat-rare]}
               reason: With `apm_config.mode`, the Agent writes the payload tag `_dd.apm_mode`. ADP does not read the key.
-            - gap: gap/otlp-gateway-payload-tag
-              issue: 3581
-              paths: [span.agent_metadata.tags._dd.otel.gateway]
-              kinds: [missing]
-              when: {service: [probe-feat-sql, probe-feat-http, probe-feat-cache, probe-feat-json, probe-feat-card, probe-feat-stack, probe-feat-component, probe-feat-big, probe-feat-rare]}
-              reason: With `otelcollector.gateway.mode`, the Agent writes the payload tag `_dd.otel.gateway`. ADP does not read the key.
             - gap: gap/otlp-ecs-origin
               issue: 2398
               paths: [span.trace_chunk_metadata.origin]

@@ -223,6 +223,7 @@ pub trait DatadogConfigWitness {
     fn consume_observability_pipelines_worker_traces_enabled(&mut self, value: bool);
     fn consume_observability_pipelines_worker_traces_url(&mut self, value: String);
     fn consume_origin_detection_unified(&mut self, value: bool);
+    fn consume_otelcollector_gateway_mode(&mut self, value: bool);
     fn consume_otlp_config_debug_verbosity(&mut self, value: String);
     fn consume_otlp_config_logs_enabled(&mut self, value: bool);
     fn consume_otlp_config_logs_infra_attributes_tags_as_ddtags(&mut self, value: bool);
@@ -621,6 +622,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer
         .consume_observability_pipelines_worker_traces_url(config.observability_pipelines_worker.traces.url.clone());
     consumer.consume_origin_detection_unified(config.origin_detection_unified.clone());
+    consumer.consume_otelcollector_gateway_mode(config.otelcollector.gateway.mode.clone());
     consumer.consume_otlp_config_debug_verbosity(config.otlp_config.debug.verbosity.clone());
     consumer.consume_otlp_config_logs_enabled(config.otlp_config.logs.enabled.clone());
     consumer.consume_otlp_config_logs_infra_attributes_tags_as_ddtags(

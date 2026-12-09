@@ -38,6 +38,7 @@ pub(crate) fn trace_configuration(
         target_traces_per_second: traces.target_traces_per_second,
         errors_per_second: traces.errors_per_second,
         error_tracking_standalone: traces.error_tracking_standalone_enabled,
+        otel_gateway: traces.otel_gateway_mode,
         default_hostname: None,
         workload_provider: None,
         container_tags_buffer: None,
@@ -247,6 +248,7 @@ mod tests {
             max_catalog_entries: 11,
             features: vec![traces::ApmFeature::ProbabilisticSamplerFullTraceId],
             enable_rare_sampler: true,
+            otel_gateway_mode: true,
             rare_sampler: traces::RareSampler {
                 cardinality: 12,
                 cooldown: 5.5,
@@ -288,6 +290,7 @@ mod tests {
         assert_eq!(2.5, config.target_traces_per_second);
         assert_eq!(1.5, config.errors_per_second);
         assert!(config.error_tracking_standalone);
+        assert!(config.otel_gateway);
         assert_eq!(None, config.default_hostname);
         assert!(config.workload_provider.is_none());
         assert!(config.container_tags_buffer.is_none());

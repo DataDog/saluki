@@ -3376,6 +3376,11 @@ inventory:
     pipelines: [dogstatsd]
     description: "Unified origin detection mode"
 
+  otelcollector.gateway.mode:
+    support: full
+    pipelines: [traces]
+    description: "Tag trace payloads as sent by an OTel gateway"
+
   otlp_config.debug.verbosity:
     support: partial
     pipelines: [otlp]
@@ -6132,7 +6137,6 @@ excluded:
   otelcollector.extension_url: "ignored in initial audit 2026-04-23"
   otelcollector.flare.timeout: "ignored in initial audit 2026-04-23"
   otelcollector.gateway.daemonset: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
-  otelcollector.gateway.mode: "ignored in initial audit 2026-04-23"
   otelcollector.installation_method: "ignored in initial audit 2026-04-23"
   otelcollector.opamp.endpoint: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
   otelcollector.opamp.reports_raw_config: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."

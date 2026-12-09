@@ -68,6 +68,9 @@ const DEFAULT_CHUNK_PRIORITY: i32 = 1; // PRIORITY_AUTO_KEEP
 const TAG_ETS_STANDALONE_ERROR_KEY: &str = "_dd.error_tracking_standalone.error";
 const TAG_ETS_STANDALONE_ERROR_VALUE: &str = "true";
 
+// Payload-level tag key. The tag value is `true`.
+const TAG_OTEL_GATEWAY: &str = "_dd.otel.gateway";
+
 /// String interning table for the ETP (Efficient Trace Payload) tracer payload format.
 ///
 /// Index 0 is always the empty string. All other strings are assigned indices in insertion order.
@@ -137,6 +140,11 @@ pub struct DatadogTraceConfiguration {
     /// Whether Error Tracking standalone mode is enabled.
     pub error_tracking_standalone: bool,
 
+    /// Whether the core agent runs as an OpenTelemetry gateway (`otelcollector.gateway.mode`).
+    ///
+    /// When set, each payload carries the tag `_dd.otel.gateway` with the value `true`.
+    pub otel_gateway: bool,
+
     /// Default hostname of emitted payloads.
     ///
     /// If unset, payloads carry an empty hostname. See
@@ -174,16 +182,26 @@ impl DatadogTraceConfiguration {
         Ok(self)
     }
 
+    /// Returns the tags that every payload carries.
+    fn payload_tags(&self) -> Vec<(&'static str, String)> {
+        let mut tags = Vec::new();
+        if self.otel_gateway {
+            tags.push((TAG_OTEL_GATEWAY, "true".to_string()));
+        }
+        tags
+    }
+
     fn endpoint_encoder(&self) -> TraceEndpointEncoder {
         let app_details = saluki_metadata::get_app_details();
-        TraceEndpointEncoder::new(
+        let encoder = TraceEndpointEncoder::new(
             MetaString::from(self.default_hostname.clone().unwrap_or_default()),
             format!("agent-data-plane/{}", app_details.version().raw()),
             self.agent_env.as_str().to_owned(),
             self.target_traces_per_second,
             self.errors_per_second,
             self.error_tracking_standalone,
-        )
+        );
+        encoder.with_payload_tags(self.payload_tags())
     }
 }
 
@@ -646,6 +664,8 @@ struct TraceEndpointEncoder {
     string_table: StringTable,
     error_tracking_standalone: bool,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
+    /// Tags written to the `tags` map of every `AgentPayload`.
+    payload_tags: Vec<(&'static str, String)>,
 }
 
 impl TraceEndpointEncoder {
@@ -674,7 +694,16 @@ impl TraceEndpointEncoder {
             string_table: StringTable::new(),
             error_tracking_standalone,
             extra_headers,
+            payload_tags: Vec::new(),
         }
+    }
+
+    /// Sets the tags written to the `tags` map of every `AgentPayload`.
+    ///
+    /// The map is left out when there are no tags, as the core agent does.
+    fn with_payload_tags(mut self, payload_tags: Vec<(&'static str, String)>) -> Self {
+        self.payload_tags = payload_tags;
+        self
     }
 
     fn encode_tracer_payload(&mut self, trace: &Trace, output_buffer: &mut Vec<u8>) -> std::io::Result<()> {
@@ -774,6 +803,15 @@ impl TraceEndpointEncoder {
             .agent_version(&self.version)?
             .target_tps(self.target_traces_per_second)?
             .error_tps(self.errors_per_second)?;
+
+        if !self.payload_tags.is_empty() {
+            ap_builder.tags(|tags| {
+                for (key, value) in &self.payload_tags {
+                    tags.write_entry(*key, value.as_str())?;
+                }
+                Ok(())
+            })?;
+        }
 
         ap_builder.add_idx_tracer_payloads(|tp| {
             // Tracer payload metadata refs (skip default/empty values).
@@ -1157,6 +1195,7 @@ fn trace_configuration(agent_env: AgentEnv) -> DatadogTraceConfiguration {
         target_traces_per_second: 10.0,
         errors_per_second: 10.0,
         error_tracking_standalone: false,
+        otel_gateway: false,
         default_hostname: None,
         workload_provider: None,
         container_tags_buffer: None,
@@ -1475,6 +1514,38 @@ mod tests {
             }
             other => panic!("typed arrays stay arrays on the wire, got {other:?}"),
         }
+    }
+
+    /// Encodes a trace with the encoder of `config`, and returns the `tags` map of the `AgentPayload`.
+    fn encoded_payload_tags(config: &DatadogTraceConfiguration) -> HashMap<String, String> {
+        let mut encoder = config.endpoint_encoder();
+        let mut buf = Vec::new();
+        encoder
+            .encode(&make_trace(TraceIngestInfo::Datadog), &mut buf)
+            .expect("encode should succeed");
+        let payload = AgentPayload::parse_from_bytes(&buf).expect("AgentPayload should decode");
+        payload.tags
+    }
+
+    #[test]
+    fn otel_gateway_payload_tag_is_present_when_enabled() {
+        let config = DatadogTraceConfiguration {
+            otel_gateway: true,
+            ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+
+        assert_eq!(
+            encoded_payload_tags(&config),
+            HashMap::from([("_dd.otel.gateway".to_string(), "true".to_string())])
+        );
+    }
+
+    #[test]
+    fn payload_tags_are_empty_when_the_otel_gateway_is_off() {
+        let config = trace_configuration(AgentEnv::resolve(None, None, &[], &[]));
+        assert!(!config.otel_gateway);
+
+        assert!(encoded_payload_tags(&config).is_empty());
     }
 
     #[test]

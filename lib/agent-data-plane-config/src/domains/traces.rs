@@ -224,6 +224,11 @@ pub struct Domain {
     /// Whether the rare-span sampler is enabled.
     pub enable_rare_sampler: bool,
 
+    /// Whether the trace payloads carry the `_dd.otel.gateway` tag (`otelcollector.gateway.mode`).
+    ///
+    /// ADP applies the key whether or not it runs an OpenTelemetry Collector.
+    pub otel_gateway_mode: bool,
+
     /// Rare-span sampler settings.
     pub rare_sampler: RareSampler,
 
@@ -313,6 +318,7 @@ impl Default for Domain {
             features: Vec::new(),
             enable_container_tags_buffer: false,
             enable_rare_sampler: false,
+            otel_gateway_mode: false,
             probabilistic_sampler: ProbabilisticSampler::default(),
             obfuscation: Obfuscation::default(),
             // Saluki-only fields own their absent-key behavior here.
