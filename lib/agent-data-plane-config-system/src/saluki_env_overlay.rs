@@ -14,7 +14,7 @@ use serde::de::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::saluki_only::{SalukiOnly, JSON_OR_WHITESPACE_LIST_MARKER, JSON_SEQUENCE_MARKER};
+use crate::saluki_only::{SalukiOnly, JSON_ARRAY_OR_SINGLE_STRING_MARKER, JSON_SEQUENCE_MARKER};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Path discovery: the canonical leaf paths, read off `SalukiOnly` itself.
@@ -176,7 +176,7 @@ impl<'de> Deserializer<'de> for PathRecorder<'_> {
     {
         let decode = match name {
             JSON_SEQUENCE_MARKER => EnvDecode::JsonValue,
-            JSON_OR_WHITESPACE_LIST_MARKER => EnvDecode::JsonArrayOrWhitespaceList,
+            JSON_ARRAY_OR_SINGLE_STRING_MARKER => EnvDecode::JsonArrayOrSingleString,
             _ => return visitor.visit_newtype_struct(self),
         };
         self.record_leaf(decode);
@@ -412,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ottl_lists_decode_as_a_json_array_or_a_whitespace_list() {
+    fn the_ottl_lists_decode_as_a_json_array_or_a_single_string() {
         for path in [
             ["ottl_filter_config", "traces", "span"].as_slice(),
             ["ottl_transform_config", "trace_statements"].as_slice(),
@@ -421,7 +421,7 @@ mod tests {
                 .iter()
                 .find(|(p, _)| p.iter().map(String::as_str).eq(path.iter().copied()))
                 .map(|(_, decode)| *decode);
-            assert_eq!(decode, Some(EnvDecode::JsonArrayOrWhitespaceList), "{path:?}");
+            assert_eq!(decode, Some(EnvDecode::JsonArrayOrSingleString), "{path:?}");
         }
     }
 

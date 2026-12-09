@@ -47,13 +47,19 @@ The component reads the transform config from the **`ottl_transform_config`** ke
 
 ### Environment variables
 
-`DD_OTTL_TRANSFORM_CONFIG_ERROR_MODE` sets `error_mode`. `DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS` sets `trace_statements`. Write the list as a JSON array of strings, so a statement can contain spaces:
+`DD_OTTL_TRANSFORM_CONFIG_ERROR_MODE` sets `error_mode`. `DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS` sets `trace_statements`. A bare value is one statement, and it can contain spaces:
 
 ```sh
-DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS='["set(attributes[\"env\"], \"production\") where resource.attributes[\"env\"] == \"staging\""]'
+DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS='set(attributes["env"], "production") where resource.attributes["env"] == "staging"'
 ```
 
-A value that does not start with `[` splits on whitespace, so each statement must have no space. A value that starts with `[` must be valid JSON, or the configuration fails to load.
+For several statements, write a JSON array of strings:
+
+```sh
+DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS='["set(attributes[\"a\"], \"1\")", "set(attributes[\"b\"], \"2\")"]'
+```
+
+A value that starts with `[` must be valid JSON, or the configuration fails to load. A value is never split on whitespace.
 
 ### Example
 

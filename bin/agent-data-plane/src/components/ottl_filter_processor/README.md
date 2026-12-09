@@ -43,13 +43,19 @@ The component reads the filter config from the **`ottl_filter_config`** key at t
 
 ### Environment variables
 
-`DD_OTTL_FILTER_CONFIG_ERROR_MODE` sets `error_mode`. `DD_OTTL_FILTER_CONFIG_TRACES_SPAN` sets `traces.span`. Write the list as a JSON array of strings, so a condition can contain spaces:
+`DD_OTTL_FILTER_CONFIG_ERROR_MODE` sets `error_mode`. `DD_OTTL_FILTER_CONFIG_TRACES_SPAN` sets `traces.span`. A bare value is one condition, and it can contain spaces:
 
 ```sh
-DD_OTTL_FILTER_CONFIG_TRACES_SPAN='["attributes[\"http.route\"] == \"GET /x\""]'
+DD_OTTL_FILTER_CONFIG_TRACES_SPAN='attributes["http.route"] == "GET /x"'
 ```
 
-A value that does not start with `[` splits on whitespace, so each condition must have no space. A value that starts with `[` must be valid JSON, or the configuration fails to load.
+For several conditions, write a JSON array of strings:
+
+```sh
+DD_OTTL_FILTER_CONFIG_TRACES_SPAN='["attributes[\"http.route\"] == \"GET /x\"", "name == \"probe\""]'
+```
+
+A value that starts with `[` must be valid JSON, or the configuration fails to load. A value is never split on whitespace.
 
 ### Example
 

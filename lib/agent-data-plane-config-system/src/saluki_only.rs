@@ -82,14 +82,14 @@ use serde::{Deserialize, Deserializer};
 pub(crate) const JSON_SEQUENCE_MARKER: &str = "SalukiJsonSequence";
 
 // The environment path recorder recognizes this serde newtype marker and decodes the leaf as a JSON array of
-// strings or, for any other value, as a whitespace-separated list.
-pub(crate) const JSON_OR_WHITESPACE_LIST_MARKER: &str = "SalukiJsonOrWhitespaceList";
+// strings or, for any other value, as one string.
+pub(crate) const JSON_ARRAY_OR_SINGLE_STRING_MARKER: &str = "SalukiJsonArrayOrSingleString";
 
-/// Deserializes a string list that the environment writes as a JSON array or a whitespace-separated list.
+/// Deserializes a string list that the environment writes as a JSON array or as one string.
 ///
 /// Use it for a list whose items can contain spaces, such as OTTL conditions. The file and the Agent stream
 /// already give the list as a sequence, so only the environment form differs from a plain `Vec<String>`.
-fn deserialize_json_or_whitespace_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+fn deserialize_json_array_or_single_string<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -110,7 +110,7 @@ where
         }
     }
 
-    deserializer.deserialize_newtype_struct(JSON_OR_WHITESPACE_LIST_MARKER, ListVisitor)
+    deserializer.deserialize_newtype_struct(JSON_ARRAY_OR_SINGLE_STRING_MARKER, ListVisitor)
 }
 
 /// Marks a structured sequence that environment configuration encodes as JSON rather than a string list.
@@ -472,9 +472,8 @@ pub struct OttlFilterConfig {
 pub struct OttlFilterTraces {
     /// OTTL span-drop conditions (`ottl_filter_config.traces.span`).
     ///
-    /// The environment form is a JSON array of strings or a whitespace-separated list. A condition
-    /// with a space needs the JSON array.
-    #[serde(deserialize_with = "deserialize_json_or_whitespace_list")]
+    /// The environment form is one condition as a bare value, or a JSON array of strings for several.
+    #[serde(deserialize_with = "deserialize_json_array_or_single_string")]
     pub span: Vec<String>,
 }
 
@@ -487,9 +486,8 @@ pub struct OttlTransformConfig {
     pub error_mode: OttlErrorModeSource,
     /// OTTL span-mutating statements (`ottl_transform_config.trace_statements`).
     ///
-    /// The environment form is a JSON array of strings or a whitespace-separated list. A statement
-    /// with a space needs the JSON array.
-    #[serde(deserialize_with = "deserialize_json_or_whitespace_list")]
+    /// The environment form is one statement as a bare value, or a JSON array of strings for several.
+    #[serde(deserialize_with = "deserialize_json_array_or_single_string")]
     pub trace_statements: Vec<String>,
 }
 

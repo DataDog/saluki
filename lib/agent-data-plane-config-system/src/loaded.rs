@@ -1054,19 +1054,31 @@ mod tests {
     }
 
     #[test]
-    fn an_ottl_list_without_a_bracket_still_splits_on_whitespace() {
+    fn an_ottl_value_without_a_bracket_loads_as_one_item_with_its_spaces() {
         let loaded = load_with_environment(
-            "ottl_whitespace_list",
+            "ottl_bare_value",
             "{}\n",
             &[
-                ("DD_OTTL_FILTER_CONFIG_TRACES_SPAN", "a  b"),
-                ("DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS", "c\nd"),
+                (
+                    "DD_OTTL_FILTER_CONFIG_TRACES_SPAN",
+                    r#"  attributes["http.route"] == "GET /x"  "#,
+                ),
+                (
+                    "DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS",
+                    r#"set(attributes["env"], "production") where resource.attributes["env"] == "staging""#,
+                ),
             ],
         )
-        .expect("a whitespace-separated list loads");
+        .expect("a bare value with spaces loads");
         let traces = &loaded.local().domains.traces;
-        assert_eq!(traces.ottl_filter.span_conditions, ["a", "b"]);
-        assert_eq!(traces.ottl_transform.trace_statements, ["c", "d"]);
+        assert_eq!(
+            traces.ottl_filter.span_conditions,
+            [r#"attributes["http.route"] == "GET /x""#]
+        );
+        assert_eq!(
+            traces.ottl_transform.trace_statements,
+            [r#"set(attributes["env"], "production") where resource.attributes["env"] == "staging""#]
+        );
     }
 
     #[test]
@@ -1122,7 +1134,7 @@ mod tests {
 
     #[test]
     fn the_ottl_environment_variables_reach_the_model_as_one_condition_and_one_statement() {
-        // A value that is not a JSON array splits on whitespace, so a condition or a statement with no space is one item.
+        // A value that is not a JSON array is one condition or one statement.
         use agent_data_plane_config::domains::traces::OttlErrorMode;
 
         let loaded = load_with_environment(
@@ -1151,7 +1163,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ottl_condition_with_a_space_in_a_string_literal_loads_from_the_environment() {
+    fn a_json_array_of_ottl_conditions_with_spaces_loads_from_the_environment() {
         let condition = r#"attributes["http.route"] == "GET /x""#;
         let loaded = load_with_environment(
             "ottl_filter_space",
@@ -1169,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ottl_statement_with_a_space_and_a_where_clause_loads_from_the_environment() {
+    fn a_json_array_of_ottl_statements_with_spaces_loads_from_the_environment() {
         let statement = r#"set(attributes["env"], "production") where resource.attributes["env"] == "staging""#;
         let loaded = load_with_environment(
             "ottl_transform_space",
