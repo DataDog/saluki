@@ -30,24 +30,6 @@ fn record(index: u64, id: &str, mut attributes: Vec<KeyValue>) -> LogRecord {
     }
 }
 
-fn request(resource_attributes: Vec<KeyValue>, scope: InstrumentationScope, records: Vec<LogRecord>) -> Vec<u8> {
-    ExportLogsServiceRequest {
-        resource_logs: vec![ResourceLogs {
-            resource: Some(Resource {
-                attributes: resource_attributes,
-                ..Default::default()
-            }),
-            scope_logs: vec![ScopeLogs {
-                scope: Some(scope),
-                log_records: records,
-                ..Default::default()
-            }],
-            ..Default::default()
-        }],
-    }
-    .encode_to_vec()
-}
-
 /// Nests `leaf` under `depth` levels of single-key maps, alternating with single-element arrays.
 fn nested_through_arrays(depth: usize, leaf: AnyValue) -> AnyValue {
     (0..depth).fold(leaf, |inner, level| {
@@ -482,16 +464,36 @@ pub fn severity_body_fixture() -> Vec<u8> {
     for record in &mut records {
         record.attributes.push(kv("marker", string("keep")));
     }
-    records.extend(processing_rule_records(index));
+    let processing_rules = processing_rule_records(index);
+    let tag_filter_start = index + processing_rules.len() as u64;
+    records.extend(processing_rules);
 
-    request(
-        vec![
-            kv("service.name", string("fixture-severity-body")),
-            kv("host.name", string("fixture-host")),
+    // The tag filter records have their own resource, so that the resource tags that the filters match are only on
+    // them.
+    ExportLogsServiceRequest {
+        resource_logs: vec![
+            resource_logs(
+                vec![
+                    kv("service.name", string("fixture-severity-body")),
+                    kv("host.name", string("fixture-host")),
+                ],
+                vec![scope_logs(InstrumentationScope::default(), records)],
+            ),
+            resource_logs(
+                vec![
+                    kv("service.name", string("tf-service")),
+                    kv("deployment.environment", string("prod")),
+                    kv("app.kubernetes.io/name", string("app-a,app-b")),
+                    kv("host.name", string("fixture-host")),
+                ],
+                vec![scope_logs(
+                    InstrumentationScope::default(),
+                    tag_filter_records(tag_filter_start),
+                )],
+            ),
         ],
-        InstrumentationScope::default(),
-        records,
-    )
+    }
+    .encode_to_vec()
 }
 
 fn resource_logs(resource_attributes: Vec<KeyValue>, scope_logs: Vec<ScopeLogs>) -> ResourceLogs {
@@ -1083,11 +1085,12 @@ pub fn enrichment_fixture() -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Builds the fixture of the `otlp-logs-tag-filters` case.
+/// Logs for the tag filters in the `otlp-logs-severity-body` case's `datadog.yaml`.
 ///
-/// The resource attributes become the `env`, `service`, and `kube_app_name` tags of every record, and each record adds
-/// tags through its `ddtags` attribute. The tag filters in the case's `datadog.yaml` remove some of them.
-pub fn tag_filters_fixture() -> Vec<u8> {
+/// Their resource's attributes become the `env`, `service`, and `kube_app_name` tags of every record, and each record
+/// adds tags through its `ddtags` attribute. The tag filters remove some of them. Each record has the `marker` property
+/// that the case's include rule keeps.
+fn tag_filter_records(start_index: u64) -> Vec<LogRecord> {
     let cases: Vec<(&str, Option<&str>)> = vec![
         // Only the resource tags. `env:prod` is kept by an include pattern, `service:tf-service` is removed although
         // the log's service stays, and only the `app-b` part of `kube_app_name:app-a,app-b` is kept.
@@ -1113,25 +1116,13 @@ pub fn tag_filters_fixture() -> Vec<u8> {
         ("tf-glob-overlap", Some("glob:a,glob:aa,glob:aba")),
     ];
 
-    let records = cases
+    cases
         .into_iter()
         .enumerate()
         .map(|(index, (id, ddtags))| {
-            let attributes = ddtags
-                .map(|ddtags| vec![kv("ddtags", string(ddtags))])
-                .unwrap_or_default();
-            record(index as u64, id, attributes)
+            let mut attributes = vec![kv("marker", string("keep"))];
+            attributes.extend(ddtags.map(|ddtags| kv("ddtags", string(ddtags))));
+            record(start_index + index as u64, id, attributes)
         })
-        .collect();
-
-    request(
-        vec![
-            kv("service.name", string("tf-service")),
-            kv("deployment.environment", string("prod")),
-            kv("app.kubernetes.io/name", string("app-a,app-b")),
-            kv("host.name", string("tf-host")),
-        ],
-        InstrumentationScope::default(),
-        records,
-    )
+        .collect()
 }

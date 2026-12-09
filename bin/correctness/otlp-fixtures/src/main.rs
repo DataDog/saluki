@@ -119,10 +119,6 @@ fn main() -> ExitCode {
             logs::resource_host_fixture,
         ),
         (
-            "test/correctness/cases/otlp-logs-tag-filters/millstone.yaml",
-            logs::tag_filters_fixture,
-        ),
-        (
             "test/correctness/cases/otlp-metrics/millstone-control.yaml",
             metrics::control_fixture,
         ),
