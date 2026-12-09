@@ -247,6 +247,14 @@ fn main() -> ExitCode {
             metrics::labels::scope_metadata_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-sidecar-ecs-managed/millstone.yaml",
+            metrics::aws::deployment_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-sidecar-eks-fargate/millstone.yaml",
+            metrics::aws::deployment_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-summary-mode/millstone.yaml",
             metrics::summary_fixture,
         ),
