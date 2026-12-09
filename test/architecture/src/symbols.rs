@@ -423,14 +423,13 @@ impl<'ast> Visit<'ast> for ThreadFinder<'_> {
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         let module_dir = self.module_dir.join(item.ident.unraw().to_string());
         let test_only = is_test_only(&item.attrs);
-        if item.content.is_none() {
-            if !item.attrs.iter().any(|attr| attr.path().is_ident("path")) {
-                self.modules
-                    .entry(module_dir)
-                    .and_modify(|only| *only &= test_only)
-                    .or_insert(test_only);
-            }
-        } else if !test_only {
+        if !item.attrs.iter().any(|attr| attr.path().is_ident("path")) {
+            self.modules
+                .entry(module_dir.clone())
+                .and_modify(|only| *only &= test_only)
+                .or_insert(test_only);
+        }
+        if item.content.is_some() && !test_only {
             let previous_dir = std::mem::replace(&mut self.module_dir, module_dir);
             visit::visit_item_mod(self, item);
             self.module_dir = previous_dir;
