@@ -37,6 +37,7 @@ echo '[setup] Fetching Cargo and documentation dependencies'
 # The setup runner cannot fetch our Git dependencies, so this fetch can fail. The agent session
 # fetches them later, so continue.
 cargo fetch --locked || echo '[setup] cargo fetch failed; continuing'
+# The sandbox image provides Bun.
 bun install --frozen-lockfile
 vale sync
 
