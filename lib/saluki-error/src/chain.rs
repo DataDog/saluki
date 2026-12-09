@@ -2,7 +2,7 @@
 //!
 //! Many errors show only their own message in their `Display` form and keep their cause in `Error::source`. A `hyper`
 //! error, for example, shows "connection error" and hides the I/O error that reset the connection. [`ErrorChain`]
-//! shows the full chain in one line, in the style of Go error wrapping: `outer: inner: root`.
+//! shows the full chain on one line, in the style of Go error wrapping: `outer: inner: root`.
 
 use std::{
     error::Error,
@@ -21,6 +21,17 @@ use std::{
 /// link when the last link it wrote is equal to it or ends with `: ` followed by it. It does not detect other forms,
 /// such as a source message in parentheses, so these show the source message twice.
 ///
+/// # Control characters
+///
+/// `ErrorChain` writes each control character, such as a newline, as an escape sequence, such as `\n`, so the output
+/// stays on one line. It does not escape quotes. A log formatter that puts the output in quotes must escape them.
+///
+/// # Wrapped errors
+///
+/// A `std::io::Error` that wraps another error shows the `Display` form of that error, but its `source` skips that error.
+/// `ErrorChain` formats the wrapped error in place of the `std::io::Error`, so the special cases below also apply to an
+/// error that a `std::io::Error` wraps.
+///
 /// # Special cases
 ///
 /// Some error types have a `Display` form that is not safe or not useful in a log. `ErrorChain` formats these types in
@@ -30,8 +41,8 @@ use std::{
 ///   of `h2` also shows the debug data of the frame, which the peer controls.
 /// - `tonic` feature: a `tonic::Status` shows its code and message without `Debug` quotes, and does not show its
 ///   source. The source shows as the next link, in its own `Display` form. With the `h2` feature also on, a status
-///   whose source is a GOAWAY frame from the peer does not show its message, because `tonic` copies the debug data of
-///   the frame into it.
+///   whose source is a GOAWAY frame from the peer, directly or through a `std::io::Error`, does not show its message,
+///   because `tonic` copies the debug data of the frame into it.
 ///
 /// A `hyper` error needs no special case. Its `Display` form shows only the kind of the error, and its cause is its
 /// source, so the cause shows as the next link.
@@ -70,7 +81,7 @@ impl fmt::Display for ErrorChain<'_> {
                 }
                 f.write_str(": ")?;
             }
-            f.write_str(&link)?;
+            write_escaped(&link, f)?;
             previous = Some(link);
         }
         Ok(())
@@ -88,8 +99,32 @@ fn is_included_in(link: &str, previous: &str) -> bool {
     previous == link || previous.strip_suffix(link).is_some_and(|prefix| prefix.ends_with(": "))
 }
 
+/// Writes `text`, with each control character as an escape sequence.
+fn write_escaped(text: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    for c in text.chars() {
+        if c.is_control() {
+            write!(f, "{}", c.escape_default())?;
+        } else {
+            f.write_char(c)?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns the innermost error that `error` wraps through `std::io::Error`, or `error` if it is not such a wrapper.
+///
+/// A `std::io::Error` that wraps an error shows the `Display` form of that error, so the two have the same message.
+fn unwrap_io_error<'a>(mut error: &'a (dyn Error + 'static)) -> &'a (dyn Error + 'static) {
+    while let Some(inner) = error.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref) {
+        error = inner;
+    }
+    error
+}
+
 /// Writes one link of the chain, without its sources.
 fn write_link(error: &(dyn Error + 'static), out: &mut String) -> fmt::Result {
+    let error = unwrap_io_error(error);
+
     #[cfg(feature = "h2")]
     if let Some(h2_error) = error.downcast_ref::<h2::Error>() {
         return write_h2_error(h2_error, out);
@@ -125,13 +160,17 @@ fn write_tonic_status(status: &tonic::Status, out: &mut String) -> fmt::Result {
     Ok(())
 }
 
-/// Returns `true` if the source of `status` is an `h2` error for a GOAWAY frame from the peer.
+/// Returns `true` if the source of `status` is an `h2` error for a GOAWAY frame from the peer, directly or through a
+/// `std::io::Error`.
 ///
 /// `tonic` copies the `Display` form of an `h2` error, with the debug data of the frame, into the message of the status.
 #[cfg(feature = "tonic")]
 fn has_remote_go_away_source(status: &tonic::Status) -> bool {
     #[cfg(feature = "h2")]
-    if let Some(h2_error) = status.source().and_then(|source| source.downcast_ref::<h2::Error>()) {
+    if let Some(h2_error) = status
+        .source()
+        .and_then(|source| unwrap_io_error(source).downcast_ref::<h2::Error>())
+    {
         return h2_error.is_go_away() && h2_error.is_remote();
     }
 
@@ -266,6 +305,27 @@ mod tests {
     }
 
     #[test]
+    fn control_characters_are_escaped() {
+        let error = TestError::wrap("outer\nline", TestError::leaf("tab\there\r\u{1b}"));
+        assert_eq!(error.display_chain().to_string(), "outer\\nline: tab\\there\\r\\u{1b}");
+    }
+
+    #[test]
+    fn duplicate_check_uses_the_unescaped_message() {
+        let error = TestError::wrap("outer: two\nlines", TestError::leaf("two\nlines"));
+        assert_eq!(error.display_chain().to_string(), "outer: two\\nlines");
+    }
+
+    #[test]
+    fn io_error_wrapper_shows_the_wrapped_error_and_its_sources() {
+        let error = io::Error::other(TestError::wrap("inner", TestError::leaf("root")));
+        assert_eq!(error.display_chain().to_string(), "inner: root");
+
+        let error = TestError::wrap("outer", io::Error::other(io::Error::other(TestError::leaf("root"))));
+        assert_eq!(error.display_chain().to_string(), "outer: root");
+    }
+
+    #[test]
     fn boxed_trait_objects_have_display_chain() {
         let boxed: Box<dyn Error + Send + Sync> = Box::new(TestError::wrap("outer", TestError::leaf("root")));
         assert_eq!(boxed.display_chain().to_string(), "outer: root");
@@ -287,6 +347,8 @@ mod tests {
 
     #[cfg(feature = "h2")]
     mod h2_errors {
+        use std::error::Error as _;
+
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         use super::TestError;
@@ -348,6 +410,25 @@ mod tests {
             );
         }
 
+        #[tokio::test]
+        async fn remote_go_away_in_io_error_shows_reason_without_debug_data() {
+            let reason = h2::Reason::ENHANCE_YOUR_CALM;
+            let error = std::io::Error::other(remote_go_away(reason).await);
+
+            // `std::io::Error` shows the `Display` form of `h2`, and its `source` skips the `h2` error.
+            assert!(error.to_string().contains("secret"));
+            assert!(error.source().is_none());
+
+            let expected = format!("connection error received: {reason}");
+            assert_eq!(error.display_chain().to_string(), expected);
+
+            let wrapped = TestError::wrap("upgraded stream error", error);
+            assert_eq!(
+                wrapped.display_chain().to_string(),
+                format!("upgraded stream error: {expected}")
+            );
+        }
+
         #[test]
         fn other_h2_errors_show_their_display_form() {
             let error = h2::Error::from(h2::Reason::PROTOCOL_ERROR);
@@ -388,6 +469,28 @@ mod tests {
             assert_eq!(
                 status.display_chain().to_string(),
                 format!("code: '{}': connection error received: {reason}", status.code())
+            );
+        }
+
+        #[cfg(feature = "h2")]
+        #[tokio::test]
+        async fn status_from_remote_go_away_in_io_error_hides_message() {
+            let reason = h2::Reason::ENHANCE_YOUR_CALM;
+            let h2_error = super::h2_errors::remote_go_away(reason).await;
+            let status = tonic::Status::from_error(Box::new(std::io::Error::other(h2_error)));
+            assert!(status.message().contains("secret"));
+            assert_eq!(
+                status.display_chain().to_string(),
+                format!("code: '{}': connection error received: {reason}", status.code())
+            );
+        }
+
+        #[test]
+        fn status_message_newline_is_escaped() {
+            let status = tonic::Status::internal("first\nsecond");
+            assert_eq!(
+                status.display_chain().to_string(),
+                format!("code: '{}', message: first\\nsecond", tonic::Code::Internal)
             );
         }
 
