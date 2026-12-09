@@ -42,8 +42,9 @@ const HEARTBEAT_FILE_NAME: &str = "agent_data_plane_heartbeat";
 
 /// Name of the gauge that holds the offline duration, in seconds.
 ///
-/// The `datadog.agent.adp.` prefix matches the names that ADP telemetry gets when the Datadog Agent forwards it.
-const OFFLINE_DURATION_METRIC_NAME: &str = "datadog.agent.adp.dogstatsd.offline_duration_seconds";
+/// The `datadog.agent.data_plane.` prefix is the prefix of the metrics that ADP sends, such as
+/// `datadog.agent.data_plane.running`.
+const OFFLINE_DURATION_METRIC_NAME: &str = "datadog.agent.data_plane.dogstatsd.offline_duration_seconds";
 
 /// Minimum time between two logs of a failed heartbeat write.
 const WRITE_FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(60);
@@ -257,6 +258,11 @@ mod tests {
 
     use super::*;
 
+    /// Returns the time `millis` milliseconds after the Unix epoch.
+    fn unix_millis(millis: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(millis)
+    }
+
     // These tests run with paused Tokio time. Time moves only through `advance`, or when every task waits on a timer.
     // A blocking file write holds time still until it finishes.
 
@@ -326,7 +332,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write_previous_heartbeat("1700000000");
 
-        let clock = Arc::new(ManualClock::at_unix_millis(1_700_000_030_000));
+        let clock = Arc::new(ManualClock::new(unix_millis(1_700_000_030_000)));
         let (control, mut outputs) = fixture.start(fixture.run_path.path(), Arc::clone(&clock)).await;
 
         // Before DogStatsD accepts traffic, many intervals pass without a report or a heartbeat write.
@@ -335,7 +341,7 @@ mod tests {
         assert_eq!(read(&fixture.heartbeat_path()).as_deref(), Some("1700000000"));
 
         // The offline duration ends when DogStatsD accepts traffic, not when the reporter started.
-        clock.set_unix_millis(1_700_000_042_500);
+        clock.set(unix_millis(1_700_000_042_500));
         fixture.listening.mark_listening_for_test();
 
         let events = outputs
@@ -364,7 +370,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write_previous_heartbeat("1700000000");
 
-        let clock = Arc::new(ManualClock::at_unix_millis(1_700_000_030_000));
+        let clock = Arc::new(ManualClock::new(unix_millis(1_700_000_030_000)));
         let (control, outputs) = fixture.start(fixture.run_path.path(), clock).await;
         advance(INTERVAL * 10).await;
 
@@ -382,7 +388,7 @@ mod tests {
             }
             fixture.listening.mark_listening_for_test();
 
-            let clock = Arc::new(ManualClock::at_unix_millis(1_700_000_000_000));
+            let clock = Arc::new(ManualClock::new(unix_millis(1_700_000_000_000)));
             let (control, outputs) = fixture.start(fixture.run_path.path(), clock).await;
 
             wait_for_heartbeat(&fixture.heartbeat_path(), "1700000000").await;
@@ -395,12 +401,12 @@ mod tests {
         let fixture = Fixture::new();
         fixture.listening.mark_listening_for_test();
 
-        let clock = Arc::new(ManualClock::at_unix_millis(1_700_000_000_000));
+        let clock = Arc::new(ManualClock::new(unix_millis(1_700_000_000_000)));
         let (control, outputs) = fixture.start(fixture.run_path.path(), Arc::clone(&clock)).await;
         wait_for_heartbeat(&fixture.heartbeat_path(), "1700000000").await;
 
         for second in [5, 10] {
-            clock.set_unix_millis(1_700_000_000_000 + second * 1000);
+            clock.set(unix_millis(1_700_000_000_000 + second * 1000));
             advance(INTERVAL).await;
             wait_for_heartbeat(&fixture.heartbeat_path(), &format!("{}", 1_700_000_000 + second)).await;
         }
@@ -414,7 +420,7 @@ mod tests {
         fixture.listening.mark_listening_for_test();
         let missing = fixture.run_path.path().join("missing");
 
-        let clock = Arc::new(ManualClock::at_unix_millis(1_700_000_000_000));
+        let clock = Arc::new(ManualClock::new(unix_millis(1_700_000_000_000)));
         let (control, outputs) = fixture.start(&missing, Arc::clone(&clock)).await;
 
         // Failed writes don't stop the reporter, and don't create the directory.
@@ -424,7 +430,7 @@ mod tests {
 
         // The next interval write succeeds once the directory exists.
         std_fs::create_dir(&missing).expect("run path should be created");
-        clock.set_unix_millis(1_700_000_060_000);
+        clock.set(unix_millis(1_700_000_060_000));
         advance(INTERVAL).await;
         wait_for_heartbeat(&missing.join(HEARTBEAT_FILE_NAME), "1700000060").await;
 

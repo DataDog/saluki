@@ -4521,7 +4521,7 @@ inventory:
       When `telemetry.offlinereporter.enabled` is `true`, ADP reads the Unix time in
       `<run_path>/agent_data_plane_heartbeat` at startup. When its DogStatsD listeners accept traffic, ADP sends
       the time since that value, in seconds, as the gauge
-      `datadog.agent.adp.dogstatsd.offline_duration_seconds` with ADP's hostname. ADP then writes the
+      `datadog.agent.data_plane.dogstatsd.offline_duration_seconds` with ADP's hostname. ADP then writes the
       current time to the file, and again every `telemetry.offlinereporter.heartbeat_interval`. On the first run,
       when no previous value exists, ADP sends nothing.
 
