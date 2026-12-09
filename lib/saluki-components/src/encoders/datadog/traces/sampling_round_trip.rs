@@ -176,13 +176,15 @@ fn sampler() -> TraceSamplerConfiguration {
 
 /// Runs `traces` through the trace sampler and the trace encoder, and decodes every encoded chunk.
 ///
-/// The encoder shares the sampler's targets and Error Tracking Standalone setting, as both read them from the same
-/// configuration.
+/// The encoder shares the sampler's targets, rare sampler setting, remote sampling, and Error Tracking Standalone
+/// setting, as both read them from the same configuration.
 async fn sample_and_encode(sampler: TraceSamplerConfiguration, traces: Vec<Trace>) -> Vec<WireChunk> {
     let encoder = DatadogTraceConfiguration {
         flush_timeout: Duration::from_millis(10),
         target_traces_per_second: sampler.target_traces_per_second,
         errors_per_second: sampler.errors_per_second,
+        rare_sampler_enabled: sampler.rare_sampler_enabled,
+        remote_sampling: sampler.remote_sampling.clone(),
         error_tracking_standalone: sampler.error_tracking_standalone,
         ..trace_configuration(sampler.agent_env.clone())
     };

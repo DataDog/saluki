@@ -300,6 +300,11 @@ where
         &self.encoder
     }
 
+    /// Returns a mutable reference to the encoder used by the request builder.
+    pub fn encoder_mut(&mut self) -> &mut E {
+        &mut self.encoder
+    }
+
     fn validate_uncompressed_len_limit(
         encoder: &E, uncompressed_len_limit: usize,
     ) -> Result<usize, RequestBuilderError<E>> {
