@@ -165,7 +165,8 @@ impl HostProcess {
     }
 
     /// Stops the process and its group: SIGTERM, then SIGKILL after `grace`, then up to two seconds for the exit and
-    /// for the group to have no live member. A zombie left in the group does not count.
+    /// for the group to have no live member, signalling SIGKILL again to any member that is still alive. A zombie left
+    /// in the group does not count.
     ///
     /// Whatever is left in the group is killed even when the program itself exited. Dropping the future before the
     /// SIGKILL drops the process, which sends SIGKILL.
@@ -189,7 +190,13 @@ impl HostProcess {
             let gone = async {
                 let _ = self.exit.wait_for(Option::is_some).await;
                 if let Some(group) = group {
+                    // A process that was being forked when the group was signalled can miss the signal (macOS does
+                    // this), so each poll signals again what is still alive.
                     while group_has_live_member(group) {
+                        // SAFETY: `killpg` takes no pointers and touches no memory of this process.
+                        unsafe {
+                            libc::killpg(group, libc::SIGKILL);
+                        }
                         tokio::time::sleep(GROUP_POLL).await;
                     }
                 }
@@ -335,8 +342,11 @@ mod tests {
 
     #[tokio::test]
     async fn stop_signals_the_whole_group_and_kills_what_ignores_sigterm() {
-        // The subshell and its `sleep` ignore SIGTERM, so only SIGKILL ends them.
-        let script = "trap 'echo got-term' TERM; (trap '' TERM; sleep 60) & echo ready; wait";
+        // The subshell and its `sleep` ignore SIGTERM, so only SIGKILL ends them. The subshell says ready once it
+        // ignores SIGTERM, so SIGTERM cannot end it first. The program sleeps in short steps rather than in `wait`,
+        // because the shell runs a trap only once its current command returns.
+        let script =
+            "trap 'echo got-term; exit' TERM; (trap '' TERM; echo ready; sleep 60) & while :; do sleep 0.1; done";
         let command = HostCommand {
             name: "test".to_string(),
             program: PathBuf::from("/bin/sh"),
@@ -371,6 +381,6 @@ mod tests {
         })
         .await
         .expect("a process still holds the output pipes");
-        assert!(text.contains("got-term"), "{text}");
+        assert!(text.contains("got-term"), "{text} EXIT={:?}", _exit.borrow().clone());
     }
 }
