@@ -1077,7 +1077,7 @@ async fn add_apm_pipeline_to_blueprint(
         semantic_registry,
         default_hostname.clone(),
         service_rates,
-    )?;
+    );
     blueprint.add_source("dd_traces_in", dd_traces_in)?;
 
     if DataPlaneConfiguration::from_configuration(&config).native_trace_intake_enabled() {

@@ -10,6 +10,7 @@ use std::{
 use async_trait::async_trait;
 use datadog_agent_apm::semantics::SemanticRegistryProvider;
 use metrics::Counter;
+use saluki_common::time::get_coarse_unix_timestamp;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     components::{transforms::*, BuildContext},
@@ -203,7 +204,8 @@ impl ApmStats {
                 .unwrap_or(""),
         };
 
-        let now = now_nanos();
+        // `now` only moves future spans into the current bucket, so one-second precision is enough.
+        let now = get_coarse_unix_timestamp() * 1_000_000_000;
         for span in trace.spans() {
             if let Some(stat_span) = self.concentrator.new_stat_span_from_span(span, trace.ingest_info()) {
                 self.concentrator

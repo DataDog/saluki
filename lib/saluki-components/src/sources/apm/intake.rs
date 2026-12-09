@@ -204,8 +204,8 @@ impl TraceIntake {
         let format = payload_format(headers);
         if version.rejects_msgpack() && format == PayloadFormat::MessagePack {
             debug!(
-                "Rejecting a MessagePack payload sent to the {} endpoint.",
-                version.as_str()
+                version = version.as_str(),
+                "Rejecting a MessagePack payload sent to an endpoint that does not accept MessagePack."
             );
             self.telemetry.record_format_error(version.as_str());
             return http_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_MSGPACK_MESSAGE);
@@ -1353,6 +1353,11 @@ mod tests {
             assert_eq!(body, "{\"rate_by_service\":{}}\n");
             assert!(traces.try_recv().is_err(), "a refused payload is dropped");
             let counters = counters(&intake);
+            // The trace-agent writes the rates of a refused payload without reporting their size.
+            assert!(
+                !counters.iter().any(|(name, _, _)| name.contains("rate_response_bytes")),
+                "{counters:?}"
+            );
             assert_eq!(
                 counter(&counters, "datadog.trace_agent.receiver.payload_refused").1,
                 1.0
