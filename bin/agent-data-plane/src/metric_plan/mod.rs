@@ -119,16 +119,14 @@ pub fn lower_from_saluki_config(config: &SalukiConfiguration, otlp: &OtlpPlan) -
     Ok(lower_native_pipeline(&native))
 }
 
-/// Liveness metrics emitted by ADP's liveness source into the metrics topology. Checked by `explain-metric-plan`
-/// to warn if a namespace prefix or filterlist would accidentally drop or rename them.
+/// Liveness metric emitted by ADP's liveness source into the metrics topology. Checked by `explain-metric-plan`
+/// (scoped to the `liveness` stream) to warn if a downstream route filter would accidentally drop it.
 fn default_internal_telemetry() -> TelemetryContract {
     TelemetryContract::new(
         "liveness_telemetry",
-        vec![
-            "datadog.agent.data_plane.running".to_string(),
-            "datadog.agent.data_plane.up".to_string(),
-        ],
+        vec!["datadog.agent.data_plane.running".to_string()],
     )
+    .for_stream(STREAM_LIVENESS)
 }
 
 /// Renders either the human-readable `explain` report or pretty-printed JSON for the lowered metric plan.
