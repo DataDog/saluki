@@ -574,26 +574,26 @@ impl ApmAPIHandler {
         }
     }
 
-    async fn handle_info(State(ApmState { info, .. }): State<ApmState>) -> Response {
+    // Handlers count the requests they serve themselves, so a request a handler forwards to the trace-agent is only
+    // counted as relayed.
+
+    async fn handle_info(State(ApmState { info, metrics, .. }): State<ApmState>) -> Response {
+        metrics.requests_served_locally_total().increment(1);
         info.response()
     }
 
-    async fn handle_services() -> Response {
+    async fn handle_services(State(ApmState { metrics, .. }): State<ApmState>) -> Response {
+        metrics.requests_served_locally_total().increment(1);
         "OK\n".into_response()
     }
 
     async fn handle_tracer_flare(
-        State(ApmState { tracer_flare, .. }): State<ApmState>, request: AxumRequest,
-    ) -> Response {
-        tracer_flare.forward(request).await.into_response()
-    }
-
-    /// Counts a request for an endpoint the relay serves itself.
-    async fn count_served_locally(
-        State(ApmState { metrics, .. }): State<ApmState>, request: AxumRequest, next: Next,
+        State(ApmState {
+            tracer_flare, metrics, ..
+        }): State<ApmState>, request: AxumRequest,
     ) -> Response {
         metrics.requests_served_locally_total().increment(1);
-        next.run(request).await
+        tracer_flare.forward(request).await.into_response()
     }
 
     /// Sets `Datadog-Agent-State` and `Datadog-Agent-Version` on a response the relay served itself.
@@ -644,6 +644,7 @@ impl ApmAPIHandler {
         if !intake.serves(version, request.headers()) {
             return Self::proxy_request(State(state), request).await;
         }
+        state.metrics.requests_served_locally_total().increment(1);
         intake.handle(version, request, &state.container_tags).await
     }
 }
@@ -722,7 +723,6 @@ impl APIHandler for ApmAPIHandler {
                 any(Self::handle_info).layer(from_fn_with_state(state.clone(), Self::add_container_tags_hash)),
             )
             .merge(with_agent_headers)
-            .route_layer(from_fn_with_state(state.clone(), Self::count_served_locally))
             .fallback(Self::proxy_request)
     }
 }
@@ -818,6 +818,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_native_intake_serves_v0_msgpack_traces_and_forwards_the_rest() {
+        let recorder = saluki_metrics::test::TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let send = |router: Router, path: &'static str, content_type: Option<&'static str>, body: Vec<u8>| async move {
             let mut builder = Request::builder().method("PUT").uri(path);
             if let Some(content_type) = content_type {
@@ -866,6 +868,27 @@ mod tests {
                 assert_eq!(body, expected_body.as_bytes(), "{path} {content_type:?}");
             }
         }
+
+        // Each request is counted once: the three the intake handled as served locally, and the three forwarded to the
+        // unreachable trace-agent as failed, not also as served locally.
+        let metric_key = |name| {
+            metrics::Key::from_parts(
+                name,
+                vec![
+                    metrics::Label::new("component_id", "dd_traces_in"),
+                    metrics::Label::new("component_type", "sources"),
+                ],
+            )
+        };
+        assert_eq!(
+            recorder.counter(metric_key("component_requests_served_locally_total")),
+            Some(3)
+        );
+        assert_eq!(recorder.counter(metric_key("component_requests_failed_total")), Some(3));
+        assert_eq!(
+            recorder.counter(metric_key("component_requests_relayed_total")),
+            Some(0)
+        );
     }
 
     #[tokio::test]

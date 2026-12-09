@@ -212,8 +212,8 @@ impl TraceIntake {
 
         if version.rejects_msgpack() && is_msgpack(headers) {
             debug!(
-                "Rejecting a MessagePack payload sent to the {} endpoint.",
-                version.as_str()
+                version = version.as_str(),
+                "Rejecting a MessagePack payload sent to an endpoint that does not accept MessagePack."
             );
             self.telemetry.record_format_error(version.as_str());
             return http_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_MSGPACK_MESSAGE);
