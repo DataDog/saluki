@@ -322,3 +322,6 @@ glibc
 [Dd]evcontainer(s?)
 ruleset(s?)
 sysroot(s?)
+
+Foldspace
+sharding

@@ -68,7 +68,10 @@ use std::{
 use agent_data_plane_config::control::MemoryMode;
 use agent_data_plane_config::defaults::{
     DEFAULT_ENABLE_GLOBAL_LIMITER, DEFAULT_MAX_RESOURCE_LEN, DEFAULT_MEMORY_SLOP_FACTOR, DEFAULT_METRICS_LEVEL,
-    DEFAULT_STRING_INTERNER_SIZE_BYTES, MAX_STRING_INTERNER_SIZE_BYTES,
+    DEFAULT_STATEFUL_METRICS_DICTIONARY_MAX_BYTES, DEFAULT_STATEFUL_METRICS_DICTIONARY_MAX_ENTRIES,
+    DEFAULT_STATEFUL_METRICS_RETRY_MAX_AGE, DEFAULT_STATEFUL_METRICS_RETRY_MAX_ATTEMPTS,
+    DEFAULT_STATEFUL_METRICS_RETRY_MAX_BYTES, DEFAULT_STRING_INTERNER_SIZE_BYTES,
+    MAX_STATEFUL_METRICS_DICTIONARY_MAX_BYTES, MAX_STRING_INTERNER_SIZE_BYTES,
 };
 use agent_data_plane_config::domains::dogstatsd::{validate_metric_tag_value_allowlists, MetricTagValueAllowlistEntry};
 use agent_data_plane_config::domains::traces::{OttlErrorMode, OttlFilter, OttlTransform};
@@ -246,8 +249,56 @@ pub struct DataPlane {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct DataPlaneExperimental {
+    /// Stateful metrics settings, disabled until an endpoint is configured.
+    pub stateful_metrics: StatefulMetrics,
     /// Experimental APM proxy settings (`data_plane.experimental.apm.*`).
     pub apm: DataPlaneExperimentalApm,
+}
+
+/// Experimental stateful metrics settings (`data_plane.experimental.stateful_metrics.*`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct StatefulMetrics {
+    /// Plaintext gRPC intake origin for integration testing; unset by default, preserving HTTP delivery.
+    ///
+    /// Set an `http://host:port` endpoint only for integration testing. Empty values, paths, queries,
+    /// and credentials are invalid. Changing this setting requires a restart.
+    pub endpoint: Option<String>,
+    /// Further distinct plaintext gRPC origins that receive every payload; defaults to none.
+    /// Requires the primary endpoint and a restart. Use for sending to multiple experimental intakes.
+    pub additional_endpoints: Vec<String>,
+    /// Sender dictionary entry cap; defaults to 60000 and rejects zero.
+    /// Lower it for memory-constrained hosts at the cost of resending more definitions.
+    pub dictionary_max_entries: NonZeroUsize,
+    /// Sender estimated dictionary byte cap; defaults to 256 MiB and rejects zero.
+    /// Accepts a byte count or byte-size string. Lower it to reduce retained dictionary memory.
+    #[serde(deserialize_with = "deserialize_stateful_metrics_dictionary_max_bytes")]
+    pub dictionary_max_bytes: NonZeroU64,
+    /// Sender byte budget for retained compressed payloads and their dictionary definitions; defaults to 8 MiB.
+    /// Accepts a byte count or byte-size string. Zero moves every waiting payload to the retry queue.
+    /// Lower it to spill outstanding work to the retry queue sooner. Requires a restart.
+    #[serde(deserialize_with = "deserialize_byte_size_u64")]
+    pub retry_max_bytes: u64,
+    /// How long a payload may wait for an endpoint inside Foldspace; defaults to two minutes.
+    /// Zero disables the limit. Lower it to move outages to disk-backed retries sooner. Requires a restart.
+    pub retry_max_age: DurationString,
+    /// Sends per payload before moving it to the retry queue; defaults to eight, with zero treated as one.
+    /// Lower it to stop repeated internal replays sooner. Requires a restart.
+    pub retry_max_attempts: u32,
+}
+
+impl Default for StatefulMetrics {
+    fn default() -> Self {
+        Self {
+            endpoint: None,
+            additional_endpoints: Vec::new(),
+            dictionary_max_entries: DEFAULT_STATEFUL_METRICS_DICTIONARY_MAX_ENTRIES,
+            dictionary_max_bytes: DEFAULT_STATEFUL_METRICS_DICTIONARY_MAX_BYTES,
+            retry_max_bytes: DEFAULT_STATEFUL_METRICS_RETRY_MAX_BYTES,
+            retry_max_age: DurationString::new(DEFAULT_STATEFUL_METRICS_RETRY_MAX_AGE),
+            retry_max_attempts: DEFAULT_STATEFUL_METRICS_RETRY_MAX_ATTEMPTS,
+        }
+    }
 }
 
 /// `data_plane.experimental.apm.*`: the APM proxy in front of the trace-agent.
@@ -394,6 +445,27 @@ where
         .transpose()
 }
 
+fn deserialize_stateful_metrics_dictionary_max_bytes<'de, D>(deserializer: D) -> Result<NonZeroU64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let bytes = NonZeroU64::new(ByteSize::deserialize(deserializer)?.as_u64())
+        .ok_or_else(|| serde::de::Error::custom("value of bytes must be greater than zero"))?;
+    if bytes.get() > MAX_STATEFUL_METRICS_DICTIONARY_MAX_BYTES {
+        return Err(serde::de::Error::custom(format!(
+            "value of bytes must not exceed {MAX_STATEFUL_METRICS_DICTIONARY_MAX_BYTES} bytes"
+        )));
+    }
+    Ok(bytes)
+}
+
+fn deserialize_byte_size_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(ByteSize::deserialize(deserializer)?.as_u64())
+}
+
 fn deserialize_string_interner_size<'de, D>(deserializer: D) -> Result<NonZeroUsize, D::Error>
 where
     D: Deserializer<'de>,
@@ -511,6 +583,14 @@ impl SalukiOnly {
     /// Absent values leave the field at its model default. The Datadog `drive` writes a disjoint set
     /// of fields, so it does not matter whether `seed` runs before or after the drive.
     pub(crate) fn seed(&self, config: &mut SalukiConfiguration) {
+        let stateful_metrics = &self.data_plane.experimental.stateful_metrics;
+        config.domains.stateful_metrics.endpoint = stateful_metrics.endpoint.clone();
+        config.domains.stateful_metrics.additional_endpoints = stateful_metrics.additional_endpoints.clone();
+        config.domains.stateful_metrics.dictionary_max_entries = stateful_metrics.dictionary_max_entries;
+        config.domains.stateful_metrics.dictionary_max_bytes = stateful_metrics.dictionary_max_bytes;
+        config.domains.stateful_metrics.retry_max_bytes = stateful_metrics.retry_max_bytes;
+        config.domains.stateful_metrics.retry_max_age = stateful_metrics.retry_max_age.as_duration();
+        config.domains.stateful_metrics.retry_max_attempts = stateful_metrics.retry_max_attempts;
         // control
         if let Some(v) = self.data_plane.standalone_mode {
             config.control.standalone_mode = v;
@@ -740,6 +820,15 @@ mod tests {
                 "standalone_mode": true,
                 "checks": { "enabled": true, "max_message_size": 65536 },
                 "experimental": {
+                    "stateful_metrics": {
+                        "endpoint": "http://127.0.0.1:9000",
+                        "additional_endpoints": ["http://127.0.0.1:9001"],
+                        "dictionary_max_entries": 12345,
+                        "dictionary_max_bytes": "128MiB",
+                        "retry_max_bytes": "2MiB",
+                        "retry_max_age": "45s",
+                        "retry_max_attempts": 3
+                    },
                     "apm": {
                         "enabled": true,
                         "proxy_destination": "unix:///var/run/datadog/trace-agent.socket",
@@ -862,6 +951,16 @@ mod tests {
         // domains.checks
         assert_eq!(config.domains.checks.ipc_endpoint, "localhost:5006");
         assert_eq!(config.domains.checks.max_message_size.get(), 65_536);
+
+        // domains.stateful_metrics
+        let stateful = &config.domains.stateful_metrics;
+        assert_eq!(stateful.endpoint.as_deref(), Some("http://127.0.0.1:9000"));
+        assert_eq!(stateful.additional_endpoints, ["http://127.0.0.1:9001"]);
+        assert_eq!(stateful.dictionary_max_entries.get(), 12345);
+        assert_eq!(stateful.dictionary_max_bytes.get(), 128 * 1024 * 1024);
+        assert_eq!(stateful.retry_max_bytes, 2 * 1024 * 1024);
+        assert_eq!(stateful.retry_max_age, Duration::from_secs(45));
+        assert_eq!(stateful.retry_max_attempts, 3);
     }
 
     /// `memory_limit` is a byte size the source may express as a bare integer (bytes) or a suffixed

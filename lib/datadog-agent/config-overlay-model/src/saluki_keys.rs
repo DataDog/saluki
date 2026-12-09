@@ -360,4 +360,46 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
              detected from cgroups) and `enable_global_limiter` is `true`.",
         ),
     },
+    SalukiKey {
+        yaml_path: "data_plane.experimental.stateful_metrics.retry_max_bytes",
+        description: "Stateful metrics retry byte budget for the sender",
+        default: "8MiB",
+        documentation: Some("Byte budget for unacknowledged payloads Foldspace keeps, compressed, to retry itself, for the stateful metrics sender, default 8MiB (8388608). Covers the compressed payloads plus dictionary definitions kept only for them. Past it, the oldest payloads still waiting for an endpoint move to the retry queue as logical batches. Accepts a bare byte count or a byte-size string such as 4MiB; 0 moves every waiting payload to the retry queue at once. Requires a restart."),
+    },
+    SalukiKey {
+        yaml_path: "data_plane.experimental.stateful_metrics.retry_max_age",
+        description: "Longest a stateful payload waits in Foldspace",
+        default: "2m",
+        documentation: Some("Duration such as 2m, default 2m. A payload still waiting for an endpoint this long after it was encoded moves to the retry queue as a logical batch, where it can spill to disk. 0 disables the limit; a bare number is nanoseconds. Requires a restart."),
+    },
+    SalukiKey {
+        yaml_path: "data_plane.experimental.stateful_metrics.retry_max_attempts",
+        description: "Stateful payload sends before the retry queue",
+        default: "8",
+        documentation: Some("Non-negative integer, default 8. A payload sent this many times on streams that ended without acknowledging it moves to the retry queue instead of being replayed again; 0 is treated as 1. Requires a restart."),
+    },
+    SalukiKey {
+        yaml_path: "data_plane.experimental.stateful_metrics.dictionary_max_entries",
+        description: "Stateful metrics dictionary entry cap for the sender",
+        default: "60000",
+        documentation: Some("Positive entry cap for the stateful metrics sender's dictionary, default 60000. Eviction starts near the cap, but entries younger than the 30-second grace period are protected. A cap below the live series working set re-sends many definitions on every flush. Dictionary memory grows with the series the sender sees, not with the cap. Requires a restart."),
+    },
+    SalukiKey {
+        yaml_path: "data_plane.experimental.stateful_metrics.dictionary_max_bytes",
+        description: "Stateful metrics dictionary byte cap for the sender",
+        default: "256MiB",
+        documentation: Some("Positive estimated-byte cap for the stateful metrics sender's dictionary, default 256MiB (268435456). Accepts a bare byte count or a byte-size string such as 128MiB. The estimate excludes allocator slack and buffered or inflight metrics, so actual memory use is higher. Requires a restart."),
+    },
+    SalukiKey {
+        yaml_path: "data_plane.experimental.stateful_metrics.additional_endpoints",
+        description: "Further stateful series gRPC intake endpoints",
+        default: "[]",
+        documentation: Some("List of distinct http://host:port endpoints that also receive every stateful metrics payload, using the primary API key. Requires data_plane.experimental.stateful_metrics.endpoint and a restart. Retry memory and disk budgets are split between a shared queue and one retry lane per endpoint. Removing an additional endpoint discards its persisted retries at startup with a warning."),
+    },
+    SalukiKey {
+        yaml_path: "data_plane.experimental.stateful_metrics.endpoint",
+        description: "Experimental stateful series gRPC intake endpoint",
+        default: "unset (disabled)",
+        documentation: Some("Set an http://host:port endpoint for stateful metrics integration testing. Sketches continue over HTTP. Requires a restart; unset preserves existing delivery."),
+    },
 ];
