@@ -393,7 +393,9 @@ mod tests {
             .cloned()
             .collect();
         assert_no_mentions(
-            "only allowlisted lib files may name OS thread spawn APIs",
+            "only allowlisted lib files may name OS thread spawn APIs. OS thread count and lifecycle are centrally \
+             managed in Saluki. Use the existing async or dedicated runtime or background workers instead, or add the \
+             file to this allowlist if a new OS thread is explicitly justified in review",
             &root,
             &unexpected,
         );
