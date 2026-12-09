@@ -201,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn test_service_key_catalog_rates_by_service() {
+    fn rates_by_service_drops_services_without_a_rate() {
         let mut catalog = ServiceKeyCatalog::with_max_entries(0);
         let sig1 = catalog.register(ServiceSignature::new("service1", "testEnv"));
         let sig2 = catalog.register(ServiceSignature::new("service2", "testEnv"));

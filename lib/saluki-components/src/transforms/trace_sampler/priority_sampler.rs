@@ -18,7 +18,7 @@ use super::{
     signature::{ServiceSignature, Signature},
     PRIORITY_AUTO_DROP, PRIORITY_AUTO_KEEP, PRIORITY_USER_KEEP,
 };
-use crate::common::datadog::{as_double_value, get_trace_env};
+use crate::common::datadog::get_trace_env;
 use crate::common::traces::rates::{RateByService, ServiceRates};
 
 const DEPRECATED_RATE_KEY: &str = "_sampling_priority_rate_v1";
@@ -119,10 +119,13 @@ impl PrioritySampler {
             return 1.0;
         }
 
-        // A rate the tracer already applied wins, as in the trace-agent.
+        // A rate the tracer already applied wins, as in the trace-agent, which reads these keys from the span's numeric
+        // metrics only: a string or boolean attribute doesn't count.
         for key in [AGENT_RATE_KEY, RULE_RATE_KEY, DEPRECATED_RATE_KEY] {
-            if let Some(rate) = root.attributes.get(key).and_then(as_double_value) {
-                return rate;
+            match root.attributes.get(key) {
+                Some(AttributeValue::Float(rate)) => return *rate,
+                Some(AttributeValue::Int(rate)) => return *rate as f64,
+                _ => {}
             }
         }
 
@@ -270,13 +273,7 @@ mod tests {
             let (mut trace, root_idx) = get_test_trace_with_service("manual", i as u64);
             sampler.sample(start + BUCKET_DURATION * i as u32, &mut trace, root_idx, priority, 0.0);
         }
-        assert!(
-            sampler
-                .catalog
-                .rates_by_service("agent-env", &FastHashMap::default(), 0.0)
-                .len()
-                == 1
-        );
+        assert_eq!(rates.load().version, "", "manual priorities never move the window");
     }
 
     #[test]
@@ -293,6 +290,28 @@ mod tests {
             let attributes = &trace.spans()[root_idx].attributes;
             let expected_deprecated = (key == DEPRECATED_RATE_KEY).then_some(&AttributeValue::Float(0.25));
             assert_eq!(attributes.get(DEPRECATED_RATE_KEY), expected_deprecated, "{key}");
+        }
+    }
+
+    #[test]
+    fn only_numeric_tracer_rates_are_kept() {
+        for value in [
+            AttributeValue::String(MetaString::from("0.25")),
+            AttributeValue::Bool(true),
+        ] {
+            let mut sampler = get_test_priority_sampler(0.0);
+            let (mut trace, root_idx) = get_test_trace_with_service("web", 1);
+            trace.spans_mut()[root_idx]
+                .attributes
+                .insert(MetaString::from(AGENT_RATE_KEY), value);
+
+            sampler.sample(SystemTime::now(), &mut trace, root_idx, PRIORITY_AUTO_KEEP, 0.0);
+
+            let attributes = &trace.spans()[root_idx].attributes;
+            assert!(
+                matches!(attributes.get(DEPRECATED_RATE_KEY), Some(AttributeValue::Float(_))),
+                "the agent computed a rate"
+            );
         }
     }
 
