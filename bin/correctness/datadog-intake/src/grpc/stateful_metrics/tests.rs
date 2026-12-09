@@ -176,7 +176,7 @@ impl<C: BatchCompressor> Session<C> {
     }
 }
 
-/// Opens a Zstandard stream, which is the one that Agent Data Plane opens.
+/// Opens a zstd stream, which is the one that Agent Data Plane opens.
 async fn open_zstd(intake: &Intake) -> Session<ZstdBatchCompressor> {
     Session::open(intake, ZstdBatchCompressor::new(3), Some("zstd")).await
 }
@@ -235,7 +235,7 @@ fn gauge_value(value: f64) -> MetricValue {
     MetricValue::Gauge { value }
 }
 
-/// The datums of a payload, which is compressed with Zstandard.
+/// What the sequence in a payload holds, which is compressed with zstd.
 fn datums(payload: &StatefulBatch) -> Vec<Data> {
     let bytes = zstd::stream::decode_all(payload.data.as_slice()).unwrap();
     MetricDatumSequence::decode(bytes.as_slice())
@@ -572,7 +572,7 @@ async fn reads_zstd_when_the_call_names_no_encoding() {
     let intake = Intake::start().await;
     let mut session = Session::open(&intake, ZstdBatchCompressor::new(3), None).await;
 
-    // The name is long and repeats, so that Zstandard really compresses the batch. A tiny batch is stored in a raw
+    // The name is long and repeats, so that zstd really compresses the batch. A tiny batch is stored in a raw
     // block, and protobuf skips the frame header as fields that it does not know, so reading it as if it were not
     // compressed would work, and this test would not tell the default from none.
     let name = format!("by.default.{}", "x".repeat(2000));
@@ -683,7 +683,7 @@ fn plain(batch_id: u32, datums: Vec<MetricDatum>) -> StatefulBatch {
     }
 }
 
-/// A batch that is Zstandard compressed, as a stream that sends the default encoding sends it.
+/// A batch that is zstd compressed, as a stream that sends the default encoding sends it.
 fn zstd_batch(batch_id: u32, datums: Vec<MetricDatum>) -> StatefulBatch {
     StatefulBatch {
         batch_id,
@@ -1010,7 +1010,7 @@ async fn ends_the_stream_with_invalid_argument_when_a_batch_is_not_valid() {
 async fn refuses_batches_that_are_not_what_the_header_says() {
     let intake = Intake::start().await;
 
-    // Gzip data on a stream that says Zstandard.
+    // Gzip data on a stream that says zstd.
     let mut stream = Raw::zstd(&intake).await;
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gzip.write_all(&plain(1, vec![define_name(1, "x")]).data).unwrap();

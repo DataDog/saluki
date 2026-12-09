@@ -9,7 +9,7 @@
 //! id does not come after the one before it. A client has to open a new call, and send what the new call needs again.
 //!
 //! The headers of the call say how to read it: `dd-content-encoding` is how the batches are compressed, which is
-//! Zstandard when it is missing, and `dd-state-request-bytes` is how much memory the client asks the intake to use for
+//! zstd when it is missing, and `dd-state-request-bytes` is how much memory the client asks the intake to use for
 //! the definitions of the stream. The intake never gives more than the protocol allows, so a client cannot ask for
 //! more, only for less.
 

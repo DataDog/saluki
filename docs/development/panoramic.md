@@ -342,6 +342,16 @@ takes `intake`.
   know stops it at startup, with the names it does, so the case fails at once. A sender may compress its messages with
   gzip or zstd, and the intake keeps each message once decompressed. No participant type connects to the `grpc`
   endpoint yet.
+- *Protocols.* `stateful_metrics` reads the metrics of a stateful encoding stream: the `StatefulStream` method of the
+  `datadog.intake.stateful.StatefulIntake` service, which Agent Data Plane opens when it sends metrics that way. The
+  intake acknowledges each batch in order, reads it against the definitions that the same stream made earlier, and
+  keeps the metrics where it keeps the ones that arrive over HTTP, so `/metrics/dump` shows them like any others and
+  `/metrics/dump_requests` lists each batch that carried series as a request to the method path. The host of a series
+  is a `host:<value>` tag, as it is for the HTTP routes. A batch that is not valid, or whose id does not come after the
+  one before it, ends the call with `INVALID_ARGUMENT`, with a message that says why. The call's `dd-content-encoding`
+  header says how the batches are compressed (`zstd` when it is missing, `gzip` or `identity`), and its
+  `dd-state-request-bytes` header says how much the stream may define, up to 5 MiB. A batch is at most 5 MiB once
+  decompressed. Only count, rate and gauge series are read, which are the ones that the sender makes.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
@@ -375,7 +385,10 @@ payloads lives in it. Nothing outside the folder needs to know what the payloads
    its tests and its fixtures go in the same folder.
 2. The message types come from a crate that has them, or from `.proto` files in a `proto/` folder of the protocol.
    Rust does not find `.proto` files by itself: list them in the `build.rs` of the intake.
-3. Declare the folder in `grpc/protocols.rs`, and add `("<name>", register)` to its table.
+3. Declare the folder as a module of `grpc.rs`, and give it a `register` function that adds the method to the state. The
+   function is given the stores of the intake, which are the places that the HTTP routes keep what they receive in, so a
+   protocol that writes there is read by a case in the same way. Add `("<name>", <name>::register)` to the table in
+   `grpc/protocols.rs`.
 4. Name the protocol in a case: `with: {grpc: {methods: [<name>]}}` on the `datadog-intake` participant. Panoramic
    gives the names to the intake in `INTAKE_GRPC_METHODS`.
 

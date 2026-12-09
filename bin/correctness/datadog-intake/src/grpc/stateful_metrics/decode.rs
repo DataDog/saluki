@@ -60,7 +60,7 @@ const VALUE_FLOAT64: u64 = 0x30;
 /// How the `data` of a batch is compressed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Encoding {
-    /// Zstandard, which is what a call that says nothing gets.
+    /// zstd, which is what a call that says nothing gets.
     Zstd,
     /// Gzip.
     Gzip,
