@@ -215,7 +215,7 @@ enum Error {
 }
 ```
 
-Some errors don't show their source in their text. A `hyper` error, for example, shows only "connection error". To
+Some errors don't show their source in their text. A `hyper` error, for example, shows only "connection error." To
 log such an error with its full source chain, use `error = %e.display_chain()` from `saluki_error::ErrorChainExt`.
 The log field then shows `outer: inner: root`. Don't use `error = ?e` for this: the `Debug` form can contain quotes and
 data from the peer. With its `h2` and `tonic` features, `display_chain` also removes the debug data of a GOAWAY frame
