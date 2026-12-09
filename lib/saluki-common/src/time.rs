@@ -395,9 +395,7 @@ fn write_date_time(f: &mut fmt::Formatter<'_>, dt: &jiff::civil::DateTime) -> fm
     )
 }
 
-/// Source of the current wall-clock time.
-///
-/// Code that reads the time through a `Clock` can run against a clock that a test controls, such as `ManualClock`.
+/// A clock source.
 pub trait Clock: Send + Sync {
     /// Returns the current time.
     fn now(&self) -> SystemTime;
@@ -415,30 +413,30 @@ impl Clock for SystemClock {
 
 /// Clock that returns a time the caller sets, for tests.
 #[cfg(any(test, feature = "test-util"))]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ManualClock {
-    unix_millis: AtomicU64,
+    time: std::sync::Mutex<SystemTime>,
 }
 
 #[cfg(any(test, feature = "test-util"))]
 impl ManualClock {
-    /// Creates a clock that returns `unix_millis` milliseconds after the Unix epoch.
-    pub fn at_unix_millis(unix_millis: u64) -> Self {
+    /// Creates a clock that returns `time`.
+    pub fn new(time: SystemTime) -> Self {
         Self {
-            unix_millis: AtomicU64::new(unix_millis),
+            time: std::sync::Mutex::new(time),
         }
     }
 
-    /// Sets the time the clock returns, in milliseconds after the Unix epoch.
-    pub fn set_unix_millis(&self, unix_millis: u64) {
-        self.unix_millis.store(unix_millis, Relaxed);
+    /// Sets the time the clock returns.
+    pub fn set(&self, time: SystemTime) {
+        *self.time.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = time;
     }
 }
 
 #[cfg(any(test, feature = "test-util"))]
 impl Clock for ManualClock {
     fn now(&self) -> SystemTime {
-        SystemTime::UNIX_EPOCH + Duration::from_millis(self.unix_millis.load(Relaxed))
+        *self.time.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -458,14 +456,13 @@ mod tests {
 
     #[test]
     fn manual_clock_returns_the_time_it_is_set_to() {
-        let clock = ManualClock::at_unix_millis(1_700_000_000_500);
-        assert_eq!(
-            clock.now(),
-            SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_500)
-        );
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let clock = ManualClock::new(start);
+        assert_eq!(clock.now(), start);
 
-        clock.set_unix_millis(1_700_000_042_000);
-        assert_eq!(clock.now(), SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_042));
+        let later = start + Duration::from_secs(42);
+        clock.set(later);
+        assert_eq!(clock.now(), later);
     }
 
     // 2024-12-31T23:59:59Z

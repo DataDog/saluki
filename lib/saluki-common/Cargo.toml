@@ -9,7 +9,6 @@ repository = { workspace = true }
 workspace = true
 
 [features]
-# Exposes test-only helpers, such as `time::ManualClock`, so downstream crates can use them in their own tests.
 test-util = []
 
 [dependencies]
