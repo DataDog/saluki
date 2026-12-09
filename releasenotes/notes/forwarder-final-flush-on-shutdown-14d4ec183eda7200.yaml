@@ -21,3 +21,8 @@ fixes:
   - |
     The Datadog metrics and traces encoders now flush their last payloads as
     soon as their input ends, instead of after their flush timeout.
+  - |
+    A forwarder endpoint no longer stops sending while it reads the body of an
+    error response. A body that never arrives no longer stalls the endpoint, and
+    it no longer delays persisting the retry queue past
+    ``forwarder_stop_timeout`` at shutdown.

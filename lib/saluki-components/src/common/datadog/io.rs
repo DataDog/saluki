@@ -47,8 +47,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bytes::Buf;
-use futures::FutureExt as _;
+use bytes::{Buf, Bytes};
 use http::{Request, StatusCode, Uri};
 use http_body::Body;
 use http_body_util::BodyExt as _;
@@ -113,7 +112,40 @@ struct InFlightTransaction<R> {
 }
 
 type InFlightTransactionResult<B> =
-    InFlightTransaction<Result<Response<Incoming>, RetryCircuitBreakerError<BoxError, Request<TransactionBody<B>>>>>;
+    InFlightTransaction<Result<EndpointResponse, RetryCircuitBreakerError<BoxError, Request<TransactionBody<B>>>>>;
+
+/// The response to a request, read inside the request's task.
+enum EndpointResponse {
+    /// The body of a successful response is not read.
+    Success(StatusCode),
+
+    /// The body of a non-success response is read for the error log.
+    Failure(StatusCode, ErrorBody),
+}
+
+enum ErrorBody {
+    Received(Bytes),
+    Unreadable(hyper::Error),
+
+    /// The request was cancelled before the whole body arrived.
+    Abandoned,
+}
+
+/// Reads `response`, and reads the body of a non-success response until `cancel` is cancelled.
+async fn read_endpoint_response(response: Response<Incoming>, cancel: &CancellationToken) -> EndpointResponse {
+    let status = response.status();
+    if status.is_success() {
+        return EndpointResponse::Success(status);
+    }
+    let body = select! {
+        result = response.into_body().collect() => match result {
+            Ok(body) => ErrorBody::Received(body.to_bytes()),
+            Err(e) => ErrorBody::Unreadable(e),
+        },
+        () = cancel.cancelled() => ErrorBody::Abandoned,
+    };
+    EndpointResponse::Failure(status, body)
+}
 type InFlightTaskResult<B> = Result<InFlightTransactionResult<B>, JoinError>;
 
 fn prepare_transaction_for_dispatch<B>(
@@ -202,17 +234,14 @@ async fn handle_in_flight_transaction_result<B>(
         // We got a response -- maybe successful, maybe not -- so just process that. A rejected API key (HTTP 403) is
         // surfaced by the inspection layer in the service stack rather than here, since a retriable 403 becomes a
         // `Retry` result and never reaches this arm.
-        Ok(http_response) => {
-            process_http_response(
-                http_response,
-                metadata,
-                body_size,
-                telemetry,
-                endpoint_url,
-                endpoint_domain,
-            )
-            .await
-        }
+        Ok(http_response) => process_http_response(
+            http_response,
+            metadata,
+            body_size,
+            telemetry,
+            endpoint_url,
+            endpoint_domain,
+        ),
 
         // The service itself encountered an error while sending the request or receiving the response:
         // connection reset by peer, I/O error, etc.
@@ -1027,8 +1056,10 @@ async fn run_endpoint_io_loop<B>(
     tokio::pin!(grace_timer);
 
     loop {
+        // Once input closes, nothing is sent until the loop takes in the close. A transaction sent in between would
+        // capture `before_close` and miss the grace.
         let may_dispatch = match phase {
-            Phase::Running => !pending_txns.is_empty(),
+            Phase::Running => !pending_txns.is_empty() && !txns_rx.is_closed(),
             Phase::Draining => pending_txns.has_high_priority(),
             Phase::Settling => false,
         };
@@ -1082,6 +1113,11 @@ async fn run_endpoint_io_loop<B>(
             // one. After input closes, only transactions that were never sent are eligible.
             svc = service.ready(), if may_dispatch => match svc {
                 Ok(svc) => {
+                    // Input can close while the loop waits for a send slot. The service keeps the slot.
+                    if phase == Phase::Running && txns_rx.is_closed() {
+                        continue;
+                    }
+
                     // Dequeuing can read from disk, and requests can finish while it does, so dequeue first.
                     let pending_txn = if phase == Phase::Draining {
                         pending_txns.pop_high_priority().map(PendingTransaction::HighPriority)
@@ -1108,12 +1144,22 @@ async fn run_endpoint_io_loop<B>(
                             io.endpoint_name.as_ref(),
                         );
                         let body_size = request.body().remaining() as u64;
-                        in_flight.spawn(svc.call(request).map(move |result| InFlightTransaction {
-                            metadata,
-                            body_size,
-                            retry_counters,
-                            result,
-                        }));
+                        // The task also reads the response, so that a stalled body cannot block the loop. It stops
+                        // reading when the request's token is cancelled.
+                        let cancel = if phase == Phase::Draining { grace.clone() } else { before_close.clone() };
+                        let call = svc.call(request);
+                        in_flight.spawn(async move {
+                            let result = match call.await {
+                                Ok(response) => Ok(read_endpoint_response(response, &cancel).await),
+                                Err(e) => Err(e),
+                            };
+                            InFlightTransaction {
+                                metadata,
+                                body_size,
+                                retry_counters,
+                                result,
+                            }
+                        });
 
                         debug!(endpoint_url, "Request sent.");
                     }
@@ -1301,38 +1347,42 @@ fn track_queue_drops(telemetry: &ComponentTelemetry, domain: &str, push_result: 
 }
 
 /// Processes an HTTP response to a forwarded intake request, updating telemetry and logging as appropriate.
-async fn process_http_response(
-    response: Response<Incoming>, metadata: Metadata, body_size: u64, telemetry: &ComponentTelemetry,
-    endpoint_url: &str, domain: &str,
+fn process_http_response(
+    response: EndpointResponse, metadata: Metadata, body_size: u64, telemetry: &ComponentTelemetry, endpoint_url: &str,
+    domain: &str,
 ) {
-    let status = response.status();
-    if status.is_success() {
-        debug!(endpoint_url, %status, "Request completed.");
+    match response {
+        EndpointResponse::Success(status) => {
+            debug!(endpoint_url, %status, "Request completed.");
 
-        // Reaching a successful intake response means the whole pipeline
-        // ran. This is a useful signal for process health but also
-        // acts as a checkpoint anchor for Antithesis replay: at this point
-        // there is a nominally functional system.
-        //
-        // No-op outside the `antithesis` feature build.
-        saluki_antithesis::sometimes!(
-            true,
-            "ADP forwarded a payload to the intake",
-            { "domain": domain }
-        );
+            // Reaching a successful intake response means the whole pipeline
+            // ran. This is a useful signal for process health but also
+            // acts as a checkpoint anchor for Antithesis replay: at this point
+            // there is a nominally functional system.
+            //
+            // No-op outside the `antithesis` feature build.
+            saluki_antithesis::sometimes!(
+                true,
+                "ADP forwarded a payload to the intake",
+                { "domain": domain }
+            );
 
-        telemetry.track_successful_transaction(&metadata, body_size, domain);
-    } else {
-        telemetry.track_permanently_failed_transaction(&metadata, Some(status), domain);
+            telemetry.track_successful_transaction(&metadata, body_size, domain);
+        }
+        EndpointResponse::Failure(status, error_body) => {
+            telemetry.track_permanently_failed_transaction(&metadata, Some(status), domain);
 
-        match response.into_body().collect().await {
-            Ok(body) => {
-                let body = body.to_bytes();
-                let body_str = String::from_utf8_lossy(&body[..]);
-                error!(endpoint_url, %status, "Received non-success response. Body: {}", body_str);
-            }
-            Err(e) => {
-                error!(endpoint_url, %status, error = %e, "Failed to read response body of non-success response.");
+            match error_body {
+                ErrorBody::Received(body) => {
+                    let body_str = String::from_utf8_lossy(&body[..]);
+                    error!(endpoint_url, %status, "Received non-success response. Body: {}", body_str);
+                }
+                ErrorBody::Unreadable(e) => {
+                    error!(endpoint_url, %status, error = %e, "Failed to read response body of non-success response.");
+                }
+                ErrorBody::Abandoned => {
+                    error!(endpoint_url, %status, "Received non-success response. Stopped reading its body at shutdown.");
+                }
             }
         }
     }
@@ -1615,6 +1665,7 @@ mod tests {
     };
 
     use bytes::Bytes;
+    use futures::FutureExt as _;
     use http::StatusCode;
     use http_body_util::Empty;
     use rustls::{version::TLS12, RootCertStore, ServerConfig};
@@ -2165,7 +2216,10 @@ mod tests {
         let pending_txn = pending_txns.pop().await.expect("retry should be queued");
         let (metadata, request, retry_counters) =
             prepare_transaction_for_dispatch(pending_txn, &mut retry_telemetry, &test_logical_endpoint);
-        let result = service.call(request).await;
+        let result = service
+            .call(request)
+            .await
+            .map(|_| EndpointResponse::Success(StatusCode::OK));
         assert!(matches!(&result, Err(RetryCircuitBreakerError::Open(_))));
 
         handle_in_flight_transaction_result::<FrozenChunkedBytesBuffer>(
@@ -2833,38 +2887,9 @@ mod tests {
                 let response_gate = first_response_gate.take();
 
                 tokio::spawn(async move {
-                    let mut request = Vec::new();
-                    let mut buf = [0u8; 1024];
-                    loop {
-                        match stream.read(&mut buf).await {
-                            Ok(0) => return,
-                            Ok(n) => {
-                                request.extend_from_slice(&buf[..n]);
-                                if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                                    break;
-                                }
-                            }
-                            Err(_) => return,
-                        }
-                    }
-
-                    // Drain any body bytes that arrived alongside the headers, plus whatever remains based on a
-                    // simple Content-Length parse. We don't actually need to buffer it; we just need to consume it
-                    // so the client doesn't get a connection reset before reading our response.
-                    let request_str = String::from_utf8_lossy(&request).into_owned();
-                    let content_length = parse_content_length(&request_str).unwrap_or(0);
-                    let header_end = request
-                        .windows(4)
-                        .position(|w| w == b"\r\n\r\n")
-                        .map_or(request.len(), |idx| idx + 4);
-                    let mut already_read_body = request.len().saturating_sub(header_end);
-                    while already_read_body < content_length {
-                        match stream.read(&mut buf).await {
-                            Ok(0) => break,
-                            Ok(n) => already_read_body += n,
-                            Err(_) => return,
-                        }
-                    }
+                    let Some(request_str) = read_test_request(&mut stream).await else {
+                        return;
+                    };
 
                     // A test that does not read the requests drops the receiver, so never block here.
                     let _ = request_tx.try_send(request_str);
@@ -2893,6 +2918,74 @@ mod tests {
         });
 
         (format!("http://127.0.0.1:{port}/"), counter, request_rx)
+    }
+
+    /// Reads one request from `stream`, and returns its text without the body.
+    ///
+    /// The body is consumed, so that the client doesn't get a connection reset before it reads the response.
+    async fn read_test_request(stream: &mut tokio::net::TcpStream) -> Option<String> {
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => {
+                    request.extend_from_slice(&buf[..n]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let request_str = String::from_utf8_lossy(&request).into_owned();
+        let content_length = parse_content_length(&request_str).unwrap_or(0);
+        let header_end = request
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or(request.len(), |idx| idx + 4);
+        let mut already_read_body = request.len().saturating_sub(header_end);
+        while already_read_body < content_length {
+            match stream.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => already_read_body += n,
+                Err(_) => return None,
+            }
+        }
+        Some(request_str)
+    }
+
+    /// Starts a server that answers its first request with HTTP 400 and a body that never arrives, and never answers
+    /// any later request. The counter counts the first answer.
+    async fn start_stalled_error_body_server() -> (String, Arc<AtomicUsize>, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answered = Arc::new(AtomicUsize::new(0));
+        let (request_tx, request_rx) = mpsc::channel(16);
+        let answered_for_task = Arc::clone(&answered);
+        tokio::spawn(async move {
+            let mut connections = 0;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let first = connections == 0;
+                connections += 1;
+                let answered = Arc::clone(&answered_for_task);
+                let request_tx = request_tx.clone();
+                tokio::spawn(async move {
+                    let Some(request) = read_test_request(&mut stream).await else {
+                        return;
+                    };
+                    let _ = request_tx.try_send(request);
+                    if first {
+                        let head = "HTTP/1.1 400 Bad Request\r\nContent-Length: 16\r\n\r\n";
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        answered.fetch_add(1, Ordering::SeqCst);
+                    }
+                    pending::<()>().await;
+                });
+            }
+        });
+
+        (format!("http://127.0.0.1:{port}/"), answered, request_rx)
     }
 
     fn parse_content_length(request: &str) -> Option<usize> {
@@ -3571,8 +3664,16 @@ mod tests {
             statuses: Vec<StatusCode>, delay: Duration, first_response_gate: Option<oneshot::Receiver<()>>,
             persist: bool, configure: impl FnOnce(&mut ForwarderConfiguration),
         ) -> Self {
-            let (server_url, answered, requests) =
-                start_recording_http_server_with_gate(statuses, delay, first_response_gate).await;
+            let server = start_recording_http_server_with_gate(statuses, delay, first_response_gate).await;
+            Self::start_with_server(server, persist, configure).await
+        }
+
+        /// Starts an endpoint loop like [`start`][Self::start], against a server that the test started.
+        async fn start_with_server(
+            server: (String, Arc<AtomicUsize>, mpsc::Receiver<String>), persist: bool,
+            configure: impl FnOnce(&mut ForwarderConfiguration),
+        ) -> Self {
+            let (server_url, answered, requests) = server;
             let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
             let storage_path = temp_dir.path().to_path_buf();
             let live = LiveForwarderConfiguration {
@@ -3905,6 +4006,49 @@ mod tests {
         let outcome = harness.finish().await;
         assert!(outcome.elapsed < Duration::from_secs(1), "{:?}", outcome.elapsed);
         assert_eq!(outcome.answered, 1);
+    }
+
+    #[tokio::test]
+    async fn transactions_queued_with_the_close_get_the_grace() {
+        // Input closes before the loop first runs, so the loop could send the transaction before it takes in the
+        // close. A sent request would then be cancelled at close. `select!` picks between them at random, so repeat.
+        for attempt in 0..16 {
+            let mut harness = EndpointLoopHarness::start(vec![StatusCode::OK], Duration::ZERO, None, true, |config| {
+                config.stop_wait_for_inflight = false;
+                config.stop_timeout = Duration::from_secs(5);
+            })
+            .await;
+            harness.send(FINAL_SERIES_URI).await;
+            harness.close();
+            let outcome = harness.finish().await;
+            assert_eq!(outcome.answered, 1, "attempt {attempt}");
+            assert_eq!(outcome.persisted, 0, "attempt {attempt}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_error_body_does_not_hold_back_the_flush() {
+        // The first request gets HTTP 400 and a body that never arrives. The second request is never answered, so the
+        // grace expires and cancels it.
+        let grace = Duration::from_secs(1);
+        let server = start_stalled_error_body_server().await;
+        let harness = EndpointLoopHarness::start_with_server(server, true, |config| {
+            config.stop_wait_for_inflight = true;
+            config.stop_timeout = grace;
+        })
+        .await;
+        harness.send(FINAL_SERIES_URI).await;
+        harness.send(FINAL_SKETCHES_URI).await;
+        let outcome = harness.finish().await;
+
+        assert!(
+            outcome.elapsed >= grace && outcome.elapsed < grace * 3,
+            "{:?}",
+            outcome.elapsed
+        );
+        assert_eq!(outcome.answered, 1);
+        assert_eq!(outcome.later_requests, ["/final-flush/series", "/final-flush/sketches"]);
+        assert_eq!(outcome.persisted, 1);
     }
 
     #[tokio::test(flavor = "current_thread")]
