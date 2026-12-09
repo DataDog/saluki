@@ -42,8 +42,9 @@ an author or a reviewer reads it.
 
 To change the review guidance:
 
-1. Edit the text between the markers. Follow [Write a good guideline](#write-a-good-guideline). To add a region, mark it on the page that owns the topic, and add it to the
-   manifest. To add a scoped guideline file, add an entry with its path and a title.
+1. Edit the text between the markers. Follow [Write a good guideline](#write-a-good-guideline). To add a region, mark it
+   on the page that owns the topic, and add it to the manifest. To add a scoped guideline file, add an entry with its
+   path and a title.
 2. Run `make generate-review-guidelines`.
 3. Commit the docs, the manifest, and the generated files together.
 
