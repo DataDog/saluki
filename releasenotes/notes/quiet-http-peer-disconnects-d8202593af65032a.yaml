@@ -1,0 +1,4 @@
+fixes:
+  - |
+    Log routine HTTP client disconnects at debug level instead of error level.
+    Malformed HTTP requests and server failures still log at error level.
