@@ -81,7 +81,8 @@ procedure:
   # of 1 + 2. Each send is 5 seconds from the expiry of the Agent, so a late or early send does not change the totals.
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/resend-adp.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/resend-agent.yaml], timeout: 2m}
-  # Both sides flush what they aggregated. Waiting longer than an aggregation bucket lets the Agent and ADP flush.
+  # Both sides flush what they aggregated. The delivery checks take no count, so they pass on the first point of a probe.
+  # Waiting longer than an aggregation bucket lets the Agent and ADP flush the last sends of the case.
   - {step: exec, on: sender, command: [sleep, "35"], timeout: 1m}
   - parallel:
       # ADP runs with the settings that the case configures.

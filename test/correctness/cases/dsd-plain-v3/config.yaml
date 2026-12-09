@@ -42,8 +42,9 @@ procedure:
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: probe, process: comparison, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: probe, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
-  # lets the Agent and ADP resolve the senders while they flush.
+  # Both sides flush what they aggregated. The path steps wait only for the probe metrics, and `compare` reads the random
+  # load too. Waiting slightly longer than an aggregation bucket, with the load running, lets the Agent and ADP resolve
+  # the senders while they flush.
   - {step: process_stable_for, on: load, duration: 32s}
   # A side that falls back to V2 sends the same series and sketches, so `compare` passes it. Only the path steps catch
   # the fallback. Each step needs one item at least, because the load decides how many reach each intake.

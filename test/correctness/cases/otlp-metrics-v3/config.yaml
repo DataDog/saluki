@@ -37,9 +37,6 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
-  # lets the Agent and ADP flush.
-  - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent. A side that falls back to V2 sends
   # the same series and sketches, so `compare` passes it. Only the path steps catch the fallback.
   - parallel:
@@ -50,7 +47,7 @@ procedure:
         sender: adp
         path: /api/intake/metrics/v3/series
         count: 8
-        timeout: 1m
+        timeout: 2m
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -58,7 +55,7 @@ procedure:
         sender: adp
         path: /api/intake/metrics/v3/sketches
         count: 3
-        timeout: 1m
+        timeout: 2m
       - step: intake_from
         on: intake-agent
         telemetry: metrics
@@ -66,7 +63,7 @@ procedure:
         sender: agent
         path: /api/intake/metrics/v3/series
         count: 8
-        timeout: 1m
+        timeout: 2m
       - step: intake_from
         on: intake-agent
         telemetry: metrics
@@ -74,7 +71,7 @@ procedure:
         sender: agent
         path: /api/intake/metrics/v3/sketches
         count: 3
-        timeout: 1m
+        timeout: 2m
   # `compare` reads each intake once, so it runs only after both intakes hold the eight series and the three sketches.
   - step: compare
     telemetry: metrics

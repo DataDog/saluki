@@ -71,7 +71,8 @@ procedure:
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: probes, process: comparison, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: probes, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up.
+  # Both sides flush what they received while the load stays up. The delivery checks wait for some spans at ADP only. The
+  # wait gives the other spans, and the spans of the Agent, the time to arrive.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the spans itself, and does not proxy the traces to the Agent.
   - parallel:

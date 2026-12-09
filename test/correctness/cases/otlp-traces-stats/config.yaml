@@ -35,8 +35,10 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up. The span that ends in the year 2100 goes into the
-  # current bucket, which each side flushes after two more buckets.
+  # Both sides flush what they received while the load stays up. The delivery checks wait for some spans and statistics at
+  # ADP only, and `trace_stats` takes no count. The wait gives the spans of the Agent, and the statistics of both sides,
+  # the time to arrive. The span that ends in the year 2100 goes into the current bucket, which each side flushes after
+  # two more buckets.
   - {step: process_stable_for, on: load, duration: 45s}
   # ADP sends the spans and their statistics itself, and does not proxy the traces to the Agent.
   - parallel:

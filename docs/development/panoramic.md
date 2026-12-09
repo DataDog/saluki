@@ -814,9 +814,10 @@ A comparison case runs the Agent and ADP on the same load and compares what each
   Agent. Both senders send the same payloads.
 - Wait for the load to finish first. `log_contains` on `load`, with `process: comparison` and then `process: baseline`,
   waits for `Millstone finished sending`.
-- Wait for both sides to flush. A sender stays alive once it has sent everything, so the Agent and ADP can still
-  resolve its identity. A `process_stable_for` on `load` for a little longer than an aggregation bucket gives them
-  the time to flush.
+- When `compare` reads items that no `intake_from` waits for with an exact `count`, wait for both sides to flush. A
+  `process_stable_for` on `load` for a little longer than an aggregation bucket gives them the time to flush. A
+  sender stays alive once it has sent everything, so the Agent and ADP can still resolve its identity. Random load,
+  statistics of traces, and series with points in more than one flush need this wait.
 - When the fixture has items with known names, wait for each side to deliver them with `intake_from`. Give each step
   an exact `count` when the fixture fixes the number of items.
 - End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. `compare`

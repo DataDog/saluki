@@ -45,8 +45,9 @@ procedure:
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: control, process: comparison, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: control, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
-  # lets the Agent and ADP flush.
+  # Both sides flush what they aggregated. The delivery check waits only for the control gauges at ADP, and `compare`
+  # reads the random load of both sides. Waiting slightly longer than an aggregation bucket, with the load running, lets
+  # the Agent and ADP flush the load.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the control gauges itself, and does not proxy them to the Agent.
   - step: intake_from

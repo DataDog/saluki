@@ -37,8 +37,9 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
-  # lets the Agent and ADP flush.
+  # Both sides flush what they aggregated. The delivery checks take no count, and do not wait for `otlp.histogram` at the
+  # Agent. Waiting slightly longer than an aggregation bucket, with the load running, lets the Agent and ADP flush every
+  # point that `compare` reads.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
   - parallel:
