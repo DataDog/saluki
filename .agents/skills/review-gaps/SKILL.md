@@ -1,0 +1,152 @@
+---
+name: review-gaps
+description: >
+  Find gaps between human and AI code review on recent Saluki pull requests, and propose changes
+  to the review guidelines that would close them. TRIGGER when: user asks to evaluate AI review
+  against human review, find what the AI reviewers missed, mine recent reviews for guideline
+  updates, or invokes `/review-gaps`. DO NOT TRIGGER when: user asks to review a pull request, or
+  to edit one specific guideline that they already wrote.
+argument-hint: "[--since YYYY-MM-DD] [--until YYYY-MM-DD] [PR ...]   default: the last 30 days"
+disable-model-invocation: true
+allowed-tools: Bash, Read, Grep, Glob, Edit, Write, Agent, AskUserQuestion
+---
+
+# /review-gaps
+
+Read "Write a good guideline" and "Close review gaps" in `docs/development/code-review.md` first.
+The first section is the rubric that every proposed rule must pass. The second section defines
+gaps, noise, and the replay rules. This skill is the procedure.
+
+The output is a report and a set of proposed edits. Don't edit the docs until the user chooses
+edits, and don't commit unless the user asks.
+
+## Step 1: Fetch
+
+Run `python3 ci/tooling/review_gaps.py fetch` with the window from the arguments: `--since` and
+`--until`, or `--pr N ...`. Without arguments, use the last 30 days. The work directory defaults to
+`target/review-gaps/`. Check free space with `df -h` first: a replay checkout takes about 60 MiB.
+
+Read `target/review-gaps/index.json`. Keep the pull requests that have human threads, human review
+bodies, or marked comments (`marked` is above zero). Also keep the pull requests where AI reviewers
+left threads and a human approved without comment: they are candidates for noise. Tell the user how
+many pull requests are in each group before you continue.
+
+## Step 2: Pair the findings
+
+For each pull request that you kept, read `target/review-gaps/prs/<number>.json`. Read the diff when
+a thread needs context (`gh pr diff <number>`). For each human finding, find the AI findings about
+the same concern, in threads or in review bodies. Bits Code Review puts its findings in the review
+body, and `/dd-review` puts them in threads. Label each finding:
+
+- **caught**: a human and an AI reviewer raised the same concern.
+- **gap**: only a human raised it, and the author acted on it. Signs of action: the thread is
+  `outdated`, the author's reply agrees, or a later commit changes the code.
+- **noise**: only an AI reviewer raised it, and a maintainer dismissed it or the author ignored it
+  with no change.
+
+Drop questions that got a plain answer, preferences with no defect, and findings that the author
+pushed back on successfully. A comment that starts with `Review improvement note:` is a marked
+lesson. Keep every marked comment, and give it the most weight.
+
+Then classify each gap. Read the guideline files in the record's `guidelines` list at the
+`guidelines_ref` commit (`git show <ref>:<path>`). Those are the rules that the AI reviewers had.
+
+- **uncovered**: no rule covers the concern.
+- **missed**: a rule covers it, but the reviewer didn't apply it. Note the rule, and what in its
+  wording or its file placement could explain the miss.
+
+For more than about 15 pull requests, start one subagent for each batch of about 10. Give each
+subagent the record paths, the labels and classes above, and both docs sections to read. Ask for a
+table with one row per finding: pull request, URL, label, class, a one-sentence concern, and the
+rule it relates to. Check a sample of their rows yourself before you use them.
+
+## Step 3: Abstract each gap
+
+For each gap and each noise finding, write out the steps from "Example: from a comment to a rule":
+
+1. the defect
+2. the invariant that it breaks
+3. other places where it can break
+4. the rule, at the highest level where a reviewer can still point at a line of a diff
+
+Name two or three other pull requests, from the fetched data or from `git log`, or plausible
+changes, that the rule would catch. Name one change that it must not flag. If you can't name them,
+the rule is too specific or too general: go up or down one step, or drop the gap.
+
+Check the rule against every item of the rubric. Drop a gap that fails, and record the reason for
+the report. Common reasons: one pull request and not blocking, no diff can show it, a tool can catch
+it, or it is a preference.
+
+For noise, the fix is usually to tighten the rule that caused the finding, or to add an item to
+"What not to flag" in `docs/development/how-we-review.md`.
+
+## Step 4: Cluster
+
+Merge gaps that share an invariant, across pull requests. A cluster with several pull requests
+outranks a single gap. A blocking defect class outranks a nit.
+
+## Step 5: Draft the edits
+
+Find the regions with `grep -n '<!-- review:' docs/development/*.md`, and read
+`ci/tooling/review_guidelines.yaml` to see which file loads each region. For each cluster, draft one
+edit, and prefer to amend an existing region over adding a rule. Record:
+
+- the page and the region
+- the text before and after the edit
+- the rule that it overlaps, merges, or replaces
+- the text that it removes or tightens, if any
+
+Keep the total size of the guidelines flat or smaller where you can.
+
+## Step 6: Validate with a replay
+
+Run `git status` first. If `docs/development`, the manifest, or a guideline file has changes that
+you didn't make, stop and ask the user: the `worktree` variant would include them. Make the edits in
+the working tree, then run `make generate-review-guidelines`. For each edit, pick replay pull
+requests:
+
+- **positives**: pull requests with the same class of defect, other than the source pull request.
+  Use the commit of the human review (`commit` in the record's `reviews`). Use the source pull
+  request only when no other exists, and report its result as weak evidence.
+- **controls**: one or two pull requests that change the same area and don't have the defect.
+
+For each pull request, prepare two variants and run each one:
+
+```bash
+python3 ci/tooling/review_gaps.py prepare <pr> main --commit <sha>
+python3 ci/tooling/review_gaps.py prepare <pr> proposed --commit <sha> --guidelines worktree
+python3 ci/tooling/review_gaps.py run <pr> main --runs 2
+python3 ci/tooling/review_gaps.py run <pr> proposed --runs 2
+python3 ci/tooling/review_gaps.py score
+```
+
+A replay calls Claude once for each run, and a run takes several minutes. Tell the user the number
+of runs before you start, and run them in the background.
+
+`prepare` warns when the base branch changed after the commit, which happens in a stack. Then
+compare `_prepare/changed_files.txt` with `gh pr view <pr> --json files`. If the replay diff has
+more files, give `--base`, such as `--base <sha>^` when each branch of the stack has one commit.
+
+Read each `runs/<n>/review.json`. For positives, record whether each run raises the concern, in any
+wording. For controls, compare the comment counts and look for new findings that the edit caused.
+An edit passes when it catches the concern on most positive runs and adds no noise on the controls.
+
+If a replay fails, read `runs/<n>/claude-output.json` and `claude-stderr.txt`. When `prepare` warns
+that the workflow pins another action revision, tell the user: the replay can differ from CI.
+
+## Step 7: Report and stop
+
+Revert the files that you edited in Step 6, and the guideline files that the generator changed,
+unless the user asked you to keep them. Revert only those files. Then report:
+
+1. The window, and the number of pull requests in each group.
+2. A table of the clusters: defect class, source pull requests (with links), uncovered or missed,
+   proposed edit, replay result, and recommendation.
+3. The dropped gaps, each with its reason in one line.
+4. The noise findings, and the proposed fix for each.
+5. Rules that the data suggests removing, such as a rule that produced only noise.
+
+Then ask the user which edits to apply. Apply the chosen edits, run
+`make generate-review-guidelines`, `make check-review-guidelines`, and Vale on the changed pages
+(`vale --minAlertLevel=error <page>`). Describe in the pull request the evidence for each rule, as
+the rubric asks.
