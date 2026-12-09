@@ -8,19 +8,22 @@ use otlp_protos::opentelemetry::proto::resource::v1::Resource as OtlpResource;
 use otlp_protos::opentelemetry::proto::trace::v1::ResourceSpans;
 use saluki_common::collections::FastHashMap;
 use saluki_common::strings::StringBuilder;
-use saluki_core::data_model::event::trace::{AttributeValue, ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo};
+use saluki_core::data_model::event::trace::{
+    AttributeValue, AttributeValueExt, ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo,
+};
 use saluki_core::data_model::event::Event;
 use saluki_core::data_model::origin::OriginTagCardinality;
 use stringtheory::interning::GenericMapInterner;
 use stringtheory::MetaString;
 
-use crate::common::datadog::SAMPLING_PRIORITY_METRIC_KEY;
+use crate::common::datadog::{get_root_span_index, SAMPLING_PRIORITY_METRIC_KEY};
 use crate::common::otlp::infra_attributes::ContainerTagPromotion;
 use crate::common::otlp::origin::OtlpOriginTagResolver;
 use crate::common::otlp::source::resolve_source_from_attributes;
 use crate::common::otlp::traces::transform::{
-    bytes_to_hex_lowercase, get_otel_container_id, get_otel_env, get_otel_version, normalize_http_status_code_tag,
-    normalize_peer_service_tags, otel_span_to_dd_span, otel_span_to_dd_span_v1, SpanConversion, SpanNaming,
+    bytes_to_hex_lowercase, get_otel_container_id, get_otel_env, get_otel_resource_tag_value,
+    normalize_http_status_code_tag, normalize_peer_service_tags, otel_span_to_dd_span, otel_span_to_dd_span_v1,
+    SpanConversion, SpanNaming,
 };
 use crate::common::otlp::util::{
     get_string_attribute, is_datadog_container_tag_attribute, resolve_otlp_trace_container_tags,
@@ -61,14 +64,12 @@ pub fn convert_span_id(span_id: &[u8]) -> u64 {
 /// Built once per `ResourceSpans` batch and shared across all traces derived from
 /// the same resource.
 struct OtlpResourceMeta {
-    /// Resolved environment name.
+    /// Environment name of the resource. A trace whose resource has none takes the one of its spans.
     env: MetaString,
     /// Resolved hostname.
     hostname: MetaString,
     /// Resolved container ID.
     container_id: MetaString,
-    /// Resolved application version.
-    app_version: MetaString,
     /// Resolved tracer language name.
     language_name: MetaString,
     /// Resolved tracer SDK version.
@@ -81,6 +82,38 @@ struct OtlpResourceMeta {
     span_attributes: Vec<otlp_common::KeyValue>,
 }
 
+impl OtlpResourceMeta {
+    /// Returns the environment and the application version of the payload of a trace with the given spans.
+    ///
+    /// The environment of the resource wins. Without one, the payload takes the `env` of the trace's root span, or else
+    /// of its first other span that has one. The application version always comes from the spans in this way: a span's
+    /// `version` is its own, and else the resource's, so it is the most specific value.
+    fn payload_env_and_app_version(&self, spans: &[DdSpan]) -> (MetaString, MetaString) {
+        let root = get_root_span_index(spans);
+        let span_attribute = |key: &str| root.and_then(|root| root_or_first_span_attribute(spans, root, key));
+        let env = if self.env.is_empty() {
+            span_attribute("env").unwrap_or_default()
+        } else {
+            self.env.clone()
+        };
+        (env, span_attribute("version").unwrap_or_default())
+    }
+}
+
+/// Returns the string value of an attribute of the root span, or else of the first other span that has the attribute.
+///
+/// A root span that has the attribute with an empty value gives that empty value.
+fn root_or_first_span_attribute(spans: &[DdSpan], root: usize, key: &str) -> Option<MetaString> {
+    let attribute = |span: &DdSpan| span.attributes.get(key).and_then(|value| value.as_string()).cloned();
+    attribute(&spans[root]).or_else(|| {
+        spans
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != root)
+            .find_map(|(_, span)| attribute(span))
+    })
+}
+
 /// Extracts unified trace-level fields from OTLP resource attributes.
 ///
 /// Mirrors the field extraction performed by `receiveResourceSpansV2` in the Go trace agent
@@ -89,7 +122,7 @@ struct OtlpResourceMeta {
 /// All known fields are also inserted into the returned `attributes` map so that downstream code
 /// can use a single map lookup regardless of whether a field is explicitly modelled on `Trace`.
 fn extract_resource_meta(
-    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString,
+    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, receive_v1: bool,
     infra_attributes: Option<(&OtlpOriginTagResolver, ContainerTagPromotion)>, interner: &GenericMapInterner,
     string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> OtlpResourceMeta {
@@ -97,20 +130,23 @@ fn extract_resource_meta(
     let empty: &[otlp_common::KeyValue] = &[];
 
     let env = get_otel_env(attributes, empty, interner, string_builder);
-    let app_version = get_otel_version(attributes, empty, interner, string_builder);
     let container_id = get_otel_container_id(attributes, empty, interner, string_builder);
 
     let hostname = resolve_hostname(attributes, default_hostname, interner);
 
-    let language_name = get_string_attribute(attributes, TELEMETRY_SDK_LANGUAGE)
-        .filter(|s| !s.is_empty())
-        .map(|s| MetaString::from_interner(s, interner))
-        .unwrap_or_default();
-
-    let tracer_version = get_string_attribute(attributes, TELEMETRY_SDK_VERSION)
-        .filter(|s| !s.is_empty())
-        .map(|s| MetaString::from_interner(s, interner))
-        .unwrap_or_default();
+    // The SDK language and version are normalized as tag values, so `JAVA` and `1.2+build.5` become `java` and
+    // `1.2_build.5`. The V1 receive path sends them as they are.
+    let sdk_attribute = |key: &str, string_builder: &mut StringBuilder<GenericMapInterner>| {
+        if receive_v1 {
+            get_string_attribute(attributes, key)
+                .map(|s| MetaString::from_interner(s, interner))
+                .unwrap_or_default()
+        } else {
+            get_otel_resource_tag_value(attributes, key, interner, string_builder)
+        }
+    };
+    let language_name = sdk_attribute(TELEMETRY_SDK_LANGUAGE, string_builder);
+    let tracer_version = sdk_attribute(TELEMETRY_SDK_VERSION, string_builder);
     // language_version is intentionally not populated for OTLP traces: OTLP has no standardised
     // attribute for the language runtime version, so we leave it empty rather than guess.
 
@@ -165,7 +201,6 @@ fn extract_resource_meta(
         env,
         hostname,
         container_id,
-        app_version,
         language_name,
         tracer_version,
         attributes: Arc::new(attr_map),
@@ -467,6 +502,7 @@ impl OtlpTracesTranslator {
         let mut resource_meta = extract_resource_meta(
             &resource.attributes,
             &self.default_hostname,
+            receive_v1,
             infra_attributes,
             interner,
             string_builder,
@@ -628,6 +664,7 @@ impl Iterator for OtlpTraceEventsIter {
             }
 
             let mut trace = Trace::new(entry.spans, self.ingest_info);
+            let (env, app_version) = self.resource_meta.payload_env_and_app_version(trace.spans());
 
             // Populate unified Trace fields here — after grouping spans by trace ID — because
             // this is the first point where a complete (spans + resource metadata + priority)
@@ -636,10 +673,10 @@ impl Iterator for OtlpTraceEventsIter {
             trace.trace_id_low = entry.trace_id_low;
             trace.trace_id_high = entry.trace_id_high;
             trace.priority = entry.priority;
-            trace.payload.env = self.resource_meta.env.clone();
+            trace.payload.env = env;
             trace.payload.hostname = self.resource_meta.hostname.clone();
             trace.payload.container_id = self.resource_meta.container_id.clone();
-            trace.payload.app_version = self.resource_meta.app_version.clone();
+            trace.payload.app_version = app_version;
             trace.payload.language_name = self.resource_meta.language_name.clone();
             trace.payload.tracer_version = self.resource_meta.tracer_version.clone();
             trace.payload.receiver = Some(Arc::clone(&self.receiver));
@@ -721,7 +758,6 @@ mod tests {
     use otlp_protos::opentelemetry::proto::resource::v1::Resource;
     use otlp_protos::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span as OtlpSpan};
     use saluki_core::components::ComponentContext;
-    use saluki_core::data_model::event::trace::AttributeValueExt;
     use saluki_core::data_model::tags::TagSet;
     use saluki_env::workload::{providers::TestWorkloadProvider, EntityId};
     use saluki_metrics::test::TestRecorder;
@@ -1255,6 +1291,200 @@ mod tests {
         assert_eq!(payload.container_id.as_ref(), "abc123");
         assert_eq!(payload.language_name.as_ref(), "go");
         assert_eq!(payload.tracer_version.as_ref(), "1.0");
+    }
+
+    #[test]
+    fn translate_spans_normalizes_the_sdk_language_and_version_of_the_payload_as_tag_values() {
+        let long_language = "A".repeat(201);
+        for (language, version, expected_language, expected_version) in [
+            ("JAVA", "1.2+build.5", "java", "1.2_build.5"),
+            // An invalid character becomes `_`, and one at the end goes.
+            ("Go Lang!", "1.2+", "go_lang", "1.2"),
+            // A value with nothing valid is empty.
+            ("+++", "+++", "", ""),
+            // A tag value has at most 200 characters.
+            (long_language.as_str(), "1", &long_language.to_lowercase()[..200], "1"),
+        ] {
+            let rs = build_resource_spans(
+                vec![
+                    string_kv("telemetry.sdk.language", language),
+                    string_kv("telemetry.sdk.version", version),
+                ],
+                vec![span([1u8; 16], [1u8; 8], vec![])],
+            );
+
+            let traces = translate(rs);
+            assert_eq!(traces.len(), 1);
+            assert_eq!(
+                traces[0].payload.language_name.as_ref(),
+                expected_language,
+                "{language}"
+            );
+            assert_eq!(traces[0].payload.tracer_version.as_ref(), expected_version, "{version}");
+        }
+    }
+
+    #[test]
+    fn translate_spans_leaves_the_sdk_language_and_version_empty_when_the_resource_has_none() {
+        let traces = translate(build_resource_spans(vec![], vec![span([1u8; 16], [1u8; 8], vec![])]));
+
+        assert_eq!(traces[0].payload.language_name.as_ref(), "");
+        assert_eq!(traces[0].payload.tracer_version.as_ref(), "");
+    }
+
+    #[test]
+    fn translate_spans_keeps_the_sdk_language_and_version_as_sent_on_the_v1_receive_path() {
+        let rs = build_resource_spans(
+            vec![
+                string_kv("telemetry.sdk.language", "JAVA"),
+                string_kv("telemetry.sdk.version", "1.2+build.5"),
+            ],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+
+        let traces = translate_with_settings(
+            OtlpTracesSettings {
+                disable_receive_resource_spans_v2: true,
+                ..translator_config()
+            },
+            rs,
+        );
+
+        assert_eq!(traces[0].payload.language_name.as_ref(), "JAVA");
+        assert_eq!(traces[0].payload.tracer_version.as_ref(), "1.2+build.5");
+    }
+
+    #[test]
+    fn translate_spans_takes_the_payload_environment_and_version_from_the_spans_when_the_resource_has_none() {
+        let rs = build_resource_spans(
+            vec![],
+            vec![span(
+                [1u8; 16],
+                [1u8; 8],
+                vec![
+                    string_kv("deployment.environment", "conv-only-span-env"),
+                    string_kv("service.version", "8.8.8"),
+                ],
+            )],
+        );
+
+        let traces = translate(rs);
+        assert_eq!(traces[0].payload.env.as_ref(), "conv-only-span-env");
+        assert_eq!(traces[0].payload.app_version.as_ref(), "8.8.8");
+    }
+
+    #[test]
+    fn translate_spans_takes_the_payload_version_of_the_span_over_the_one_of_the_resource() {
+        let rs = build_resource_spans(
+            vec![
+                string_kv("deployment.environment.name", "resource-env"),
+                string_kv("service.version", "1.2.3"),
+            ],
+            vec![span(
+                [1u8; 16],
+                [1u8; 8],
+                vec![
+                    string_kv("deployment.environment", "span-env"),
+                    string_kv("service.version", "9.9.9"),
+                ],
+            )],
+        );
+
+        let traces = translate(rs);
+        // The environment of the resource wins, and the version of the span does.
+        assert_eq!(traces[0].payload.env.as_ref(), "resource-env");
+        assert_eq!(traces[0].payload.app_version.as_ref(), "9.9.9");
+    }
+
+    #[test]
+    fn translate_spans_takes_the_payload_version_of_the_resource_for_a_span_without_one() {
+        let rs = build_resource_spans(
+            vec![string_kv("service.version", "1.2.3")],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+
+        assert_eq!(translate(rs)[0].payload.app_version.as_ref(), "1.2.3");
+    }
+
+    #[test]
+    fn translate_spans_looks_for_the_payload_environment_and_version_in_the_root_span_first() {
+        let trace_id = [1u8; 16];
+        let root_id = [2u8; 8];
+        let with = |env: &str, version: &str| {
+            vec![
+                string_kv("deployment.environment", env),
+                string_kv("service.version", version),
+            ]
+        };
+
+        // The child comes first, and the root wins.
+        let rs = build_resource_spans(
+            vec![],
+            vec![
+                span_with_parent(trace_id, [1u8; 8], root_id, with("child-env", "child-v")),
+                span(trace_id, root_id, with("root-env", "root-v")),
+            ],
+        );
+        let traces = translate(rs);
+        assert_eq!(traces[0].payload.env.as_ref(), "root-env");
+        assert_eq!(traces[0].payload.app_version.as_ref(), "root-v");
+
+        // A root span with no environment leaves it to the first other span that has one.
+        let rs = build_resource_spans(
+            vec![],
+            vec![
+                span_with_parent(trace_id, [1u8; 8], root_id, vec![]),
+                span_with_parent(trace_id, [3u8; 8], root_id, with("second-env", "second-v")),
+                span(trace_id, root_id, vec![]),
+            ],
+        );
+        let traces = translate(rs);
+        assert_eq!(traces[0].payload.env.as_ref(), "second-env");
+        assert_eq!(traces[0].payload.app_version.as_ref(), "second-v");
+    }
+
+    #[test]
+    fn translate_spans_leaves_the_payload_environment_and_version_empty_when_nothing_has_them() {
+        let traces = translate(build_resource_spans(vec![], vec![span([1u8; 16], [1u8; 8], vec![])]));
+
+        assert_eq!(traces[0].payload.env.as_ref(), "");
+        assert_eq!(traces[0].payload.app_version.as_ref(), "");
+    }
+
+    #[test]
+    fn translate_spans_gives_each_trace_the_environment_and_version_of_its_own_spans() {
+        let rs = build_resource_spans(
+            vec![],
+            vec![
+                span(
+                    [1u8; 16],
+                    [1u8; 8],
+                    vec![
+                        string_kv("deployment.environment", "env-a"),
+                        string_kv("service.version", "1"),
+                    ],
+                ),
+                span(
+                    [2u8; 16],
+                    [2u8; 8],
+                    vec![
+                        string_kv("deployment.environment", "env-b"),
+                        string_kv("service.version", "2"),
+                    ],
+                ),
+            ],
+        );
+
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 2);
+        assert_eq!(
+            (traces[0].payload.env.as_ref(), traces[0].payload.app_version.as_ref()),
+            ("env-a", "1")
+        );
+        assert_eq!(
+            (traces[1].payload.env.as_ref(), traces[1].payload.app_version.as_ref()),
+            ("env-b", "2")
+        );
     }
 
     fn array_kv(key: &str, values: Vec<Value>) -> KeyValue {
