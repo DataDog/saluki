@@ -7,7 +7,9 @@
 //!
 //! `serve_traces_ms` is a histogram the trace-agent sends through DogStatsD, so it is reported as DogStatsD reports
 //! histograms: as the configured aggregates and percentiles (`histogram_aggregates`, `histogram_percentiles`), and as a
-//! distribution with `histogram_copy_to_distribution`.
+//! distribution with `histogram_copy_to_distribution`. A window holds each histogram as a fixed-size sketch, so a
+//! blocked output can't grow it: count, sum, min, max and average stay exact, while median and percentiles carry the
+//! sketch's relative error of about 1%, where DogStatsD computes them from every sample.
 //!
 //! Unlike the trace-agent, which keeps every tag combination it has seen and keeps publishing zeros for idle ones, a
 //! window only holds the combinations seen during it.
@@ -19,10 +21,11 @@ use ddsketch::DDSketch;
 use saluki_common::collections::FastHashMap;
 use saluki_common::time::get_unix_timestamp;
 use saluki_core::data_model::event::metric::context::Context;
-use saluki_core::data_model::event::metric::{Histogram, Metric, MetricMetadata, MetricValues, SampleRate};
+use saluki_core::data_model::event::metric::{Metric, MetricMetadata, MetricValues};
 use saluki_core::data_model::event::trace::ReceiverMetadata;
 use saluki_core::data_model::event::Event;
 use saluki_core::data_model::tags::TagSet;
+use saluki_transform_kernels::histogram::HistogramStatistic;
 use stringtheory::MetaString;
 
 use crate::common::traces::telemetry_window_interval;
@@ -38,11 +41,11 @@ pub(super) const WINDOW: Duration = Duration::from_secs(10);
 /// keys. The trace-agent caps its map at 10,000 combinations, but over its lifetime rather than per window.
 pub(super) const MAX_TAG_KEYS: usize = 1_000;
 
-/// Cap on the serve times one histogram holds in one window.
-///
-/// A blocked trace output also holds back the window's report, while rejected requests keep recording serve times, so
-/// this bounds the window's memory. Serve times past the cap are left out of the window's aggregates.
-const MAX_SERVE_SAMPLES: usize = 10_000;
+/// Number of serve time sketches a tag combination holds: one for each outcome.
+pub(super) const SERVE_SKETCHES_PER_KEY: usize = 2;
+
+/// Most bins one sketch holds, which bounds the memory of a histogram however many samples it takes.
+pub(super) const MAX_SKETCH_BINS: usize = 4_096;
 
 const METRIC_TRACES_DROPPED: &str = "datadog.trace_agent.normalizer.traces_dropped";
 const METRIC_SERVE_TRACES_MS: &str = "datadog.trace_agent.receiver.serve_traces_ms";
@@ -150,8 +153,8 @@ pub(super) struct TagStats {
     pub client_dropped_p0_traces: i64,
     pub client_dropped_p0_spans: i64,
     traces_dropped: [i64; DropReason::ALL.len()],
-    serve_ok: Histogram,
-    serve_failed: Histogram,
+    serve_ok: DDSketch,
+    serve_failed: DDSketch,
 }
 
 impl TagStats {
@@ -161,14 +164,12 @@ impl TagStats {
 
     /// Records the time a payload took to be served, under `success:true` or `success:false`.
     pub(super) fn serve_time(&mut self, elapsed: Duration, success: bool) {
-        let histogram = if success {
+        let sketch = if success {
             &mut self.serve_ok
         } else {
             &mut self.serve_failed
         };
-        if histogram.samples().len() < MAX_SERVE_SAMPLES {
-            histogram.insert(elapsed.as_secs_f64() * 1_000.0, SampleRate::unsampled());
-        }
+        sketch.insert(elapsed.as_secs_f64() * 1_000.0);
     }
 }
 
@@ -236,7 +237,7 @@ impl ReceiverTelemetry {
         let interval = telemetry_window_interval(window.started, WINDOW);
         let mut events = Vec::new();
 
-        for (tags, mut stats) in window.stats {
+        for (tags, stats) in window.stats {
             let tag_set = tags.tag_set(None);
             // Like the trace-agent without `send_all_internal_stats`, the less used counts are only reported when
             // positive.
@@ -304,17 +305,14 @@ impl ReceiverTelemetry {
                 }
             }
 
-            for (histogram, success) in [
-                (&mut stats.serve_ok, "success:true"),
-                (&mut stats.serve_failed, "success:false"),
-            ] {
-                if !histogram.samples().is_empty() {
+            for (sketch, success) in [(stats.serve_ok, "success:true"), (stats.serve_failed, "success:false")] {
+                if !sketch.is_empty() {
                     let context = Context::from_parts(
                         MetaString::from_static(METRIC_SERVE_TRACES_MS),
                         tags.tag_set(Some(success)),
                     )
                     .with_host(self.hostname.clone());
-                    self.push_histogram(&mut events, context, histogram, timestamp, interval);
+                    self.push_histogram(&mut events, context, sketch, timestamp, interval);
                 }
             }
         }
@@ -339,24 +337,19 @@ impl ReceiverTelemetry {
 
     /// Reports a histogram as DogStatsD's aggregation reports one.
     fn push_histogram(
-        &self, events: &mut Vec<Event>, context: Context, histogram: &mut Histogram, timestamp: u64, interval: Duration,
+        &self, events: &mut Vec<Event>, context: Context, sketch: DDSketch, timestamp: u64, interval: Duration,
     ) {
         if self.histogram.copy_to_distribution() {
-            let mut sketch = DDSketch::default();
-            for sample in histogram.samples() {
-                sketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
-            }
             let name = format!("{}{}", self.histogram.copy_to_distribution_prefix(), context.name());
             events.push(Event::Metric(Metric::from_parts(
                 context.with_name(name),
-                MetricValues::distribution((timestamp, sketch)),
+                MetricValues::distribution((timestamp, sketch.clone())),
                 MetricMetadata::default(),
             )));
         }
 
-        let summary = histogram.summary_view();
         for statistic in self.histogram.statistics() {
-            let value = statistic.value_from_histogram(&summary);
+            let value = statistic_value(statistic, &sketch);
             let values = if statistic.is_rate_statistic() {
                 MetricValues::rate((timestamp, value), interval)
             } else {
@@ -369,6 +362,19 @@ impl ReceiverTelemetry {
                 MetricMetadata::default(),
             )));
         }
+    }
+}
+
+/// Returns a statistic of a histogram held as a sketch.
+fn statistic_value(statistic: &HistogramStatistic, sketch: &DDSketch) -> f64 {
+    match statistic {
+        HistogramStatistic::Count => sketch.count() as f64,
+        HistogramStatistic::Sum => sketch.sum().unwrap_or(0.0),
+        HistogramStatistic::Minimum => sketch.min().unwrap_or(0.0),
+        HistogramStatistic::Maximum => sketch.max().unwrap_or(0.0),
+        HistogramStatistic::Average => sketch.avg().unwrap_or(0.0),
+        HistogramStatistic::Median => sketch.quantile(0.5).unwrap_or(0.0),
+        HistogramStatistic::Percentile { q, .. } => sketch.quantile(*q).unwrap_or(0.0),
     }
 }
 
@@ -473,13 +479,14 @@ mod tests {
     }
 
     #[test]
-    fn serve_times_are_capped_per_window() {
+    fn serve_times_keep_exact_totals_in_bounded_sketches() {
         let mut stats = TagStats::default();
-        for _ in 0..MAX_SERVE_SAMPLES + 10 {
-            stats.serve_time(Duration::from_millis(1), false);
+        for i in 0..100_000 {
+            stats.serve_time(Duration::from_micros(i), false);
         }
-        assert_eq!(stats.serve_failed.samples().len(), MAX_SERVE_SAMPLES);
-        assert!(stats.serve_ok.samples().is_empty());
+        assert_eq!(stats.serve_failed.count(), 100_000);
+        assert!(stats.serve_failed.bin_count() <= MAX_SKETCH_BINS);
+        assert!(stats.serve_ok.is_empty());
     }
 
     #[test]
