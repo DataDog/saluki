@@ -50,44 +50,6 @@ procedure:
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
   - parallel:
-      # The series and the sketch hold different tags on each side, so each is on one side only. The pins below are the
-      # only differences that the step accepts. The tag steps after it check both sides tag by tag.
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        metrics:
-          min_series: 2
-          # The gauge value is 1. The sketch value is its observation count: 6 across buckets of 1, 2, and 3.
-          known_differences:
-            - gap: gap/otlp-configured-tags-spacing
-              issue: 3689
-              names: [otlpprobe.mlabel.gap.spaced_gauge]
-              difference: {missing: {baseline: 1}}
-              reason: >-
-                The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
-                ` spaced:after-comma`. ADP trims it.
-            - gap: gap/otlp-configured-tags-spacing
-              issue: 3689
-              names: [otlpprobe.mlabel.gap.spaced_gauge]
-              difference: {extra: {comparison: 1}}
-              reason: >-
-                The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
-                ` spaced:after-comma`. ADP trims it.
-            - gap: gap/otlp-configured-tags-spacing
-              issue: 3689
-              names: [otlpprobe.mlabel.gap.spaced_sketch]
-              difference: {missing: {baseline: 6}}
-              reason: >-
-                The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
-                ` spaced:after-comma`. ADP trims it.
-            - gap: gap/otlp-configured-tags-spacing
-              issue: 3689
-              names: [otlpprobe.mlabel.gap.spaced_sketch]
-              difference: {extra: {comparison: 6}}
-              reason: >-
-                The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
-                ` spaced:after-comma`. ADP trims it.
       # Each side sends the series and the sketch itself, and only one of each. A second series on a side fails the count.
       - step: intake_from
         on: intake-adp
@@ -103,6 +65,45 @@ procedure:
         sender: agent
         count: 2
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold their two points. The series and the
+  # sketch hold different tags on each side, so each is on one side only. The pins below are the only differences that
+  # the step accepts. The tag steps after it check both sides tag by tag.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      min_series: 2
+      # The gauge value is 1. The sketch value is its observation count: 6 across buckets of 1, 2, and 3.
+      known_differences:
+        - gap: gap/otlp-configured-tags-spacing
+          issue: 3689
+          names: [otlpprobe.mlabel.gap.spaced_gauge]
+          difference: {missing: {baseline: 1}}
+          reason: >-
+            The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
+            ` spaced:after-comma`. ADP trims it.
+        - gap: gap/otlp-configured-tags-spacing
+          issue: 3689
+          names: [otlpprobe.mlabel.gap.spaced_gauge]
+          difference: {extra: {comparison: 1}}
+          reason: >-
+            The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
+            ` spaced:after-comma`. ADP trims it.
+        - gap: gap/otlp-configured-tags-spacing
+          issue: 3689
+          names: [otlpprobe.mlabel.gap.spaced_sketch]
+          difference: {missing: {baseline: 6}}
+          reason: >-
+            The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
+            ` spaced:after-comma`. ADP trims it.
+        - gap: gap/otlp-configured-tags-spacing
+          issue: 3689
+          names: [otlpprobe.mlabel.gap.spaced_sketch]
+          difference: {extra: {comparison: 6}}
+          reason: >-
+            The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
+            ` spaced:after-comma`. ADP trims it.
   # Both sides send the tag after the empty token, and neither sends a tag for the empty token. Only the tag after the
   # comma and the space differs. The Agent sends ` spaced:after-comma`, with a leading space.
   - parallel:
