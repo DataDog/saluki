@@ -13,7 +13,7 @@
 
 use saluki_common::collections::{FastHashMap, FastHashSet};
 
-/// The longest tag key that [`lookup_key`] lowercases without allocating.
+/// The longest tag key that [`lookup_key`] converts to lowercase without allocating.
 const KEY_BUFFER_LEN: usize = 128;
 
 /// A pattern that [`LogsTagFilters::compile`] rejects, with the reason.
