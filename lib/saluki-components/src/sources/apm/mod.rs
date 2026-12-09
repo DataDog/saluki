@@ -224,12 +224,18 @@ impl MemoryBounds for ApmConfiguration {
             .with_single_value::<Apm>("component struct")
             .with_single_value::<ApmState>("component struct");
         if self.trace_intake.is_some() {
-            // The receiver telemetry window starts empty and grows up to its key cap.
+            // The receiver telemetry window starts empty and grows up to its key cap, each key holding its sketches at
+            // their bin limit.
+            let keys = receiver_telemetry::MAX_TAG_KEYS + 1;
             builder
                 .firm()
                 .with_map::<receiver_telemetry::ReceiverTags, receiver_telemetry::TagStats>(
                     "receiver telemetry window",
-                    receiver_telemetry::MAX_TAG_KEYS + 1,
+                    keys,
+                )
+                .with_array::<ddsketch::Bin>(
+                    "receiver telemetry sketch bins",
+                    keys * receiver_telemetry::SKETCHES_PER_KEY * receiver_telemetry::MAX_SKETCH_BINS,
                 );
         }
     }
@@ -576,26 +582,26 @@ impl ApmAPIHandler {
         }
     }
 
-    async fn handle_info(State(ApmState { info, .. }): State<ApmState>) -> Response {
+    // Handlers count the requests they serve themselves, so a request a handler forwards to the trace-agent is only
+    // counted as relayed.
+
+    async fn handle_info(State(ApmState { info, metrics, .. }): State<ApmState>) -> Response {
+        metrics.requests_served_locally_total().increment(1);
         info.response()
     }
 
-    async fn handle_services() -> Response {
+    async fn handle_services(State(ApmState { metrics, .. }): State<ApmState>) -> Response {
+        metrics.requests_served_locally_total().increment(1);
         "OK\n".into_response()
     }
 
     async fn handle_tracer_flare(
-        State(ApmState { tracer_flare, .. }): State<ApmState>, request: AxumRequest,
-    ) -> Response {
-        tracer_flare.forward(request).await.into_response()
-    }
-
-    /// Counts a request for an endpoint the relay serves itself.
-    async fn count_served_locally(
-        State(ApmState { metrics, .. }): State<ApmState>, request: AxumRequest, next: Next,
+        State(ApmState {
+            tracer_flare, metrics, ..
+        }): State<ApmState>, request: AxumRequest,
     ) -> Response {
         metrics.requests_served_locally_total().increment(1);
-        next.run(request).await
+        tracer_flare.forward(request).await.into_response()
     }
 
     /// Sets `Datadog-Agent-State` and `Datadog-Agent-Version` on a response the relay served itself.
@@ -649,6 +655,7 @@ impl ApmAPIHandler {
             .intake
             .as_ref()
             .expect("trace routes are only registered with the native trace intake");
+        state.metrics.requests_served_locally_total().increment(1);
         intake.handle(version, request, &state.container_tags).await
     }
 }
@@ -730,7 +737,6 @@ impl APIHandler for ApmAPIHandler {
                 any(Self::handle_info).layer(from_fn_with_state(state.clone(), Self::add_container_tags_hash)),
             )
             .merge(with_agent_headers)
-            .route_layer(from_fn_with_state(state.clone(), Self::count_served_locally))
             .fallback(Self::proxy_request)
     }
 }
@@ -827,6 +833,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_native_intake_serves_v0_traces_in_every_media_type() {
+        let recorder = saluki_metrics::test::TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let send = |router: Router, path: &'static str, content_type: Option<&'static str>, body: &'static [u8]| async move {
             let mut builder = Request::builder().method("PUT").uri(path);
             if let Some(content_type) = content_type {
@@ -921,6 +929,7 @@ mod tests {
                 None,
             ),
         ];
+        let served = cases.len() as u64;
         for (path, content_type, body, expected_status, expected_body) in cases {
             let (status, body) = send(router.clone(), path, content_type, body).await;
             assert_eq!(status, expected_status, "{path} {content_type:?}");
@@ -928,6 +937,26 @@ mod tests {
                 assert_eq!(body, expected_body.as_bytes(), "{path} {content_type:?}");
             }
         }
+
+        // The intake serves every request itself, so each one is counted once, as served locally.
+        let metric_key = |name| {
+            metrics::Key::from_parts(
+                name,
+                vec![
+                    metrics::Label::new("component_id", "dd_traces_in"),
+                    metrics::Label::new("component_type", "sources"),
+                ],
+            )
+        };
+        assert_eq!(
+            recorder.counter(metric_key("component_requests_served_locally_total")),
+            Some(served)
+        );
+        assert_eq!(recorder.counter(metric_key("component_requests_failed_total")), Some(0));
+        assert_eq!(
+            recorder.counter(metric_key("component_requests_relayed_total")),
+            Some(0)
+        );
     }
 
     #[tokio::test]
