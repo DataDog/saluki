@@ -1718,22 +1718,21 @@ fn write_metric_to_v3(
     let is_sketch = metric_type == V3MetricType::Sketch;
 
     let context = metric.context();
-    let (name, hint) = context.name_with_symbol_id();
-    let mut builder = writer.write_with_symbol_id(metric_type, name, hint);
+    let mut builder = writer.write(metric_type, context.name());
 
     let mut promoted_tags = SmallVec::<[(&str, bool); 4]>::new();
     let tags = context
         .tags()
-        .tags_with_symbol_ids()
-        .map(|(tag, hint)| (tag, hint, false))
-        .chain(additional_tags.into_iter().map(|tag| (tag.as_str(), None, false)))
-        .chain(context.origin_tags().into_iter().map(|tag| (tag.as_str(), None, true)));
-    builder.set_unique_tags(tags.filter_map(|(tag, hint, is_origin)| {
+        .into_iter()
+        .map(|tag| (tag, false))
+        .chain(additional_tags.into_iter().map(|tag| (tag.as_str(), false)))
+        .chain(context.origin_tags().into_iter().map(|tag| (tag.as_str(), true)));
+    builder.set_unique_tags(tags.filter_map(|(tag, is_origin)| {
         if !is_sketch && (is_v3_series_device_tag(tag) || is_v3_series_resource_tag(tag)) {
             promoted_tags.push((tag, is_origin));
             None
         } else {
-            Some((tag, hint))
+            Some(tag)
         }
     }));
 

@@ -232,14 +232,7 @@ impl V3Writer {
     /// Returns a [`V3MetricBuilder`] that must be used to set the metric's
     /// properties and add points, then closed with [`V3MetricBuilder::close`].
     pub fn write(&mut self, metric_type: V3MetricType, name: &str) -> V3MetricBuilder<'_> {
-        self.write_with_symbol_id(metric_type, name, None)
-    }
-
-    /// Begins writing a metric with an optional packed symbol cache hint for its name.
-    pub fn write_with_symbol_id(
-        &mut self, metric_type: V3MetricType, name: &str, hint: Option<(usize, u32)>,
-    ) -> V3MetricBuilder<'_> {
-        let name_id = intern_string_with_hint(&mut self.name_interner, &mut self.data.dict_name_bytes, name, hint);
+        let name_id = intern_string(&mut self.name_interner, &mut self.data.dict_name_bytes, name);
         let metric_idx = self.data.types.len();
         let point_start_idx = self.data.vals_float64.len();
         let sint64_start_idx = self.data.vals_sint64.len();
@@ -513,15 +506,15 @@ impl V3Writer {
         self.intern_tag_ids()
     }
 
-    fn intern_unique_tagset<'a>(&mut self, tags: impl Iterator<Item = (&'a str, Option<(usize, u32)>)>) -> i64 {
+    fn intern_unique_tagset<'a>(&mut self, tags: impl Iterator<Item = &'a str>) -> i64 {
         self.tag_ids.clear();
         self.tag_epoch = self.tag_epoch.wrapping_add(1);
         if self.tag_epoch == 0 {
             self.tag_epochs.fill(0);
             self.tag_epoch = 1;
         }
-        for (tag, hint) in tags {
-            let id = intern_string_with_hint(&mut self.tag_interner, &mut self.data.dict_tags_bytes, tag, hint);
+        for tag in tags {
+            let id = intern_string(&mut self.tag_interner, &mut self.data.dict_tags_bytes, tag);
             let idx = id as usize;
             if idx >= self.tag_epochs.len() {
                 self.tag_epochs.resize(idx + 1, 0);
@@ -613,9 +606,7 @@ impl<'a> V3MetricBuilder<'a> {
     }
 
     /// Sets tags in first-seen order, deduplicating equal strings.
-    ///
-    /// Each tag can carry an optional `(table, id)` packed symbol cache hint.
-    pub fn set_unique_tags<'t>(&mut self, tags: impl Iterator<Item = (&'t str, Option<(usize, u32)>)>) {
+    pub fn set_unique_tags<'t>(&mut self, tags: impl Iterator<Item = &'t str>) {
         let tagset_id = self.writer.intern_unique_tagset(tags);
         self.writer.data.tags[self.metric_idx] = tagset_id;
     }
@@ -842,21 +833,12 @@ fn write_packed_column(
 }
 
 fn intern_string(interner: &mut Interner, arena: &mut Vec<u8>, text: &str) -> i64 {
-    intern_string_with_hint(interner, arena, text, None)
-}
-
-fn intern_string_with_hint(
-    interner: &mut Interner, arena: &mut Vec<u8>, text: &str, hint: Option<(usize, u32)>,
-) -> i64 {
     if text.is_empty() {
         return 0;
     }
-    let prefix = |arena: &mut Vec<_>| append_len(arena, text.len());
-    if let Some(hint) = hint {
-        interner.intern_symbol(hint, text.as_bytes(), arena, prefix)
-    } else {
-        interner.get_or_insert(text.as_bytes(), arena, prefix).0
-    }
+    interner
+        .get_or_insert(text.as_bytes(), arena, |arena| append_len(arena, text.len()))
+        .0
 }
 
 fn append_len(dst: &mut Vec<u8>, mut len: usize) {

@@ -20,21 +20,11 @@ struct Record {
     id: i64,
 }
 
-type SymbolHint = (usize, u32);
-const SYMBOL_CACHE_SIZE: usize = 256;
-
-#[derive(Clone, Copy, Debug)]
-struct SymbolAlias {
-    hint: SymbolHint,
-    record: Record,
-}
-
 /// An exact dictionary index for one caller-owned arena.
 #[derive(Debug, Default)]
 pub(crate) struct Interner {
     index: HashTable<Record>,
     hasher: foldhash::fast::RandomState,
-    symbols: Option<Box<[Option<SymbolAlias>; SYMBOL_CACHE_SIZE]>>,
 }
 
 impl Interner {
@@ -48,28 +38,6 @@ impl Interner {
     ) -> (i64, bool) {
         let (record, is_new) = self.intern(key, arena, prefix);
         (record.id, is_new)
-    }
-
-    /// Looks up a byte key with a symbol hint that can avoid hashing on a cache hit.
-    ///
-    /// The hint does not determine identity. The cached key must also match the bytes in the arena.
-    pub fn intern_symbol(
-        &mut self, hint: SymbolHint, key: &[u8], arena: &mut Vec<u8>, prefix: impl FnOnce(&mut Vec<u8>),
-    ) -> i64 {
-        let (table, id) = hint;
-        let slot = ((table >> 6) ^ id as usize ^ (id >> 28) as usize) % SYMBOL_CACHE_SIZE;
-        if let Some(alias) = self.symbols.as_ref().and_then(|symbols| symbols[slot]) {
-            let record = alias.record;
-            // A symbol ID may be reclaimed while the writer is still live.
-            if alias.hint == hint && arena[record.start..record.start + record.len] == *key {
-                return record.id;
-            }
-        }
-
-        let (record, _) = self.intern(key, arena, prefix);
-        self.symbols.get_or_insert_with(|| Box::new([None; SYMBOL_CACHE_SIZE]))[slot] =
-            Some(SymbolAlias { hint, record });
-        record.id
     }
 
     fn intern<T: Copy + Eq + Hash>(
@@ -99,14 +67,11 @@ impl Interner {
         }
     }
 
-    /// Clears dictionary IDs and symbol aliases without releasing their backing storage.
+    /// Clears dictionary IDs without releasing their backing storage.
     ///
     /// Clear the arena before starting the next payload.
     pub fn clear(&mut self) {
         self.index.clear();
-        if let Some(symbols) = &mut self.symbols {
-            symbols.fill(None);
-        }
     }
 }
 
@@ -134,17 +99,5 @@ mod tests {
         arena.clear();
         assert_eq!(index.get_or_insert(&[1], &mut arena, prefix), (1, true));
         assert_eq!(arena, [-1, 1]);
-    }
-
-    #[test]
-    fn recycled_symbol_id_does_not_alias_a_different_string() {
-        let mut index = Interner::default();
-        let mut arena = Vec::new();
-        let hint = (11, 123);
-        assert_eq!(index.intern_symbol(hint, b"old", &mut arena, |_| {}), 1);
-        assert_eq!(index.intern_symbol(hint, b"new", &mut arena, |_| {}), 2);
-        assert_eq!(index.get_or_insert(b"old", &mut arena, |_| {}), (1, false));
-        assert_eq!(index.intern_symbol(hint, b"new", &mut arena, |_| {}), 2);
-        assert_eq!(arena, b"oldnew");
     }
 }
