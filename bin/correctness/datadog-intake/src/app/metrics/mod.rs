@@ -7,9 +7,13 @@ mod handlers;
 use self::handlers::*;
 
 mod state;
-use self::state::MetricsState;
+pub use self::state::MetricsState;
 
-pub fn build_metrics_router() -> Router {
+/// Builds the routes of the metrics intake, which keep what they receive in `state`.
+///
+/// The state is given and not made here, so that something that does not arrive through these routes, such as a gRPC
+/// protocol, can write to the same place that `/metrics/dump` reads from.
+pub fn build_metrics_router(state: MetricsState) -> Router {
     Router::new()
         .route("/metrics/dump", get(handle_metrics_dump))
         .route("/metrics/dump_requests", get(handle_metrics_dump_requests))
@@ -19,7 +23,7 @@ pub fn build_metrics_router() -> Router {
         .route("/api/intake/metrics/v3beta/series", post(handle_metrics_v3))
         .route("/api/beta/sketches", post(handle_sketch_beta))
         .route("/api/intake/metrics/v3/sketches", post(handle_metrics_v3))
-        .with_state(MetricsState::new())
+        .with_state(state)
 }
 
 #[cfg(test)]

@@ -52,6 +52,7 @@ use tracing::{debug, info, warn};
 
 pub mod method;
 pub mod protocols;
+mod stateful_metrics;
 use self::method::{GrpcMethod, Headers, Method};
 
 /// The largest message that the listener accepts. A compressed batch of telemetry is well below this, and tonic's

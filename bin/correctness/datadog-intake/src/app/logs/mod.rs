@@ -32,7 +32,7 @@ mod tests {
     use tokio::io::AsyncWriteExt as _;
     use tower::ServiceExt as _;
 
-    use crate::app::{initialize_app_router, DogStatsDForwardingState};
+    use crate::app::{initialize_app_router, DogStatsDForwardingState, MetricsState};
 
     // Shaped like the Agent's logs agent output for an OTLP log.
     const AGENT_PAYLOAD: &[u8] = br#"[{"message":"{\"message\":\"hello\",\"status\":\"info\"}","status":"info","timestamp":1793268000123,"hostname":"host-a","service":"svc","ddsource":"otlp_log_ingestion","ddtags":"otel_source:datadog_agent"}]"#;
@@ -55,7 +55,7 @@ mod tests {
     }
 
     fn router() -> Router {
-        initialize_app_router(DogStatsDForwardingState::new())
+        initialize_app_router(DogStatsDForwardingState::new(), MetricsState::new())
     }
 
     async fn post(router: &Router, path: &str, encoding: Option<&str>, body: Vec<u8>) -> StatusCode {

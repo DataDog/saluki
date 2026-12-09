@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use datadog_protos::metrics::{v3::Payload as V3Payload, MetricPayload, SketchPayload};
 use saluki_error::GenericError;
@@ -63,6 +66,18 @@ impl MetricsState {
         self.record_request(head, metrics);
 
         Ok(())
+    }
+
+    /// Records metrics that arrived over gRPC, as a request to `path` with the given headers.
+    ///
+    /// They are kept and dumped like the metrics of an HTTP request, so a case reads them in the same way. The
+    /// headers are the ones of the call, which the listener has already stripped of credentials.
+    pub fn merge_grpc_metrics(&self, path: &str, headers: &BTreeMap<String, String>, metrics: Vec<Metric>) {
+        let headers = headers.iter().map(|(name, value)| (name.as_str(), value.as_str()));
+        self.requests
+            .lock()
+            .unwrap()
+            .push(IntakeRequest::new(path, headers, metrics));
     }
 
     fn record_request(&self, head: RequestHead, metrics: Vec<Metric>) {

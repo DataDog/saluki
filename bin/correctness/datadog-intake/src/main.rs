@@ -20,7 +20,7 @@ use tracing_subscriber::{
 };
 
 mod app;
-use crate::app::{initialize_app_router, DogStatsDForwardingState};
+use crate::app::{initialize_app_router, DogStatsDForwardingState, MetricsState};
 
 mod grpc;
 use crate::grpc::GrpcIntakeState;
@@ -89,11 +89,14 @@ async fn run() -> Result<(), GenericError> {
 
     info!("DogStatsD forwarding capture started: listening on {dogstatsd_forwarding_listen_addr}.");
 
-    let mut router = initialize_app_router(dogstatsd_forwarding_state);
+    // The metrics are kept in one place, which the HTTP routes and the gRPC protocols both write to.
+    let metrics_state = MetricsState::new();
+    let mut router = initialize_app_router(dogstatsd_forwarding_state, metrics_state.clone());
 
     if let Some(grpc_listen_addr) = optional_listen_addr(GRPC_LISTEN_ADDR_VAR)? {
         let protocols = names(&env::var(GRPC_METHODS_VAR).unwrap_or_default());
-        let grpc_state = grpc::protocols::register(GrpcIntakeState::new(), &protocols)
+        let stores = grpc::protocols::Stores { metrics: metrics_state };
+        let grpc_state = grpc::protocols::register(GrpcIntakeState::new(), &protocols, &stores)
             .with_error_context(|| format!("Failed to turn on the gRPC protocols named in {GRPC_METHODS_VAR}."))?;
         let grpc_listener = TcpListener::bind(&grpc_listen_addr).await.with_error_context(|| {
             format!("Failed to bind gRPC intake listener on {grpc_listen_addr} ({GRPC_LISTEN_ADDR_VAR}).")

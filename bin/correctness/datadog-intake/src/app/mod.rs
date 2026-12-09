@@ -22,9 +22,11 @@ mod service_checks;
 mod test_util;
 mod traces;
 
-pub use self::dogstatsd_forwarding::DogStatsDForwardingState;
+pub use self::{dogstatsd_forwarding::DogStatsDForwardingState, metrics::MetricsState};
 
-pub fn initialize_app_router(dogstatsd_forwarding_state: DogStatsDForwardingState) -> Router {
+pub fn initialize_app_router(
+    dogstatsd_forwarding_state: DogStatsDForwardingState, metrics_state: MetricsState,
+) -> Router {
     let events_state = events::EventsState::new();
     let logs_state = logs::LogsState::new();
     let service_checks_state = service_checks::ServiceChecksState::new();
@@ -36,7 +38,7 @@ pub fn initialize_app_router(dogstatsd_forwarding_state: DogStatsDForwardingStat
         ))
         .merge(events::build_events_router(events_state.clone()))
         .merge(logs::build_logs_router(logs_state))
-        .merge(metrics::build_metrics_router())
+        .merge(metrics::build_metrics_router(metrics_state))
         .merge(service_checks::build_service_checks_router(service_checks_state))
         .merge(traces::build_traces_router())
         .merge(misc::build_misc_router(events_state))

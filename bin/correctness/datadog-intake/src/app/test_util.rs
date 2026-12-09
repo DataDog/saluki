@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use tokio::io::AsyncWriteExt as _;
 use tower::ServiceExt as _;
 
-use super::{initialize_app_router, DogStatsDForwardingState};
+use super::{initialize_app_router, DogStatsDForwardingState, MetricsState};
 
 /// The `User-Agent` of every request that `post` sends.
 pub const USER_AGENT: &str = "test-sender/1.2.3";
@@ -20,7 +20,7 @@ pub const USER_AGENT: &str = "test-sender/1.2.3";
 pub const ENCODINGS: [Option<&str>; 3] = [None, Some("gzip"), Some("zstd")];
 
 pub fn router() -> Router {
-    initialize_app_router(DogStatsDForwardingState::new())
+    initialize_app_router(DogStatsDForwardingState::new(), MetricsState::new())
 }
 
 /// Compresses `data` with the given content encoding, or returns it as is when there is none.
