@@ -1,6 +1,7 @@
 //! Inputs of the DogStatsD filters and the Multi-Region Failover metric filter.
 
 use agent_data_plane_config::domains::{dogstatsd, multi_region_failover};
+use saluki_components::transforms::MetricAggregationInterval;
 
 use crate::components::{
     dogstatsd_filterlist::{MetricNameFilter, MetricPrefixRule},
@@ -65,6 +66,19 @@ pub(crate) fn metric_mirroring(mirroring: &multi_region_failover::MetricMirrorin
         enabled: mirroring.enabled,
         allowlist: mirroring.allowlist.clone(),
     }
+}
+
+/// Builds the live metric aggregation interval overrides.
+pub(crate) fn metric_aggregation_intervals(
+    rules: &[dogstatsd::MetricAggregationInterval],
+) -> Vec<MetricAggregationInterval> {
+    rules
+        .iter()
+        .map(|rule| MetricAggregationInterval {
+            metric_prefix: rule.metric_prefix.clone(),
+            interval_seconds: rule.interval_seconds,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -182,6 +196,36 @@ mod tests {
                 allowlist: vec!["mirrored.metric".to_string()],
             },
             mirroring
+        );
+    }
+
+    #[test]
+    fn metric_aggregation_intervals_come_from_resolved_configuration() {
+        use std::num::NonZeroU64;
+
+        let rules = metric_aggregation_intervals(&[
+            dogstatsd::MetricAggregationInterval {
+                metric_prefix: "fast.".to_string(),
+                interval_seconds: NonZeroU64::new(1).unwrap(),
+            },
+            dogstatsd::MetricAggregationInterval {
+                metric_prefix: "slow.".to_string(),
+                interval_seconds: NonZeroU64::new(60).unwrap(),
+            },
+        ]);
+
+        assert_eq!(
+            vec![
+                MetricAggregationInterval {
+                    metric_prefix: "fast.".to_string(),
+                    interval_seconds: NonZeroU64::new(1).unwrap(),
+                },
+                MetricAggregationInterval {
+                    metric_prefix: "slow.".to_string(),
+                    interval_seconds: NonZeroU64::new(60).unwrap(),
+                },
+            ],
+            rules
         );
     }
 }
