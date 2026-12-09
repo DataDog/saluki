@@ -44,12 +44,11 @@ participants:
       DD_OTLP_CACHED_TAGSETS_LIMIT: "234567"
       DD_OTLP_ALLOW_CONTEXT_HEAP_ALLOCS: "false"
 
-      # OTTL -- Saluki-only keys. A list in the environment splits on whitespace, so each item has none. An item with a
-      # space, such as a string literal with one, can't be set this way: see #3600.
+      # OTTL -- Saluki-only keys. A list is a JSON array, so an item can contain spaces.
       DD_OTTL_FILTER_CONFIG_ERROR_MODE: "silent"
-      DD_OTTL_FILTER_CONFIG_TRACES_SPAN: 'attributes["probe"]=="drop"'
+      DD_OTTL_FILTER_CONFIG_TRACES_SPAN: '["attributes[\"probe\"] == \"drop\""]'
       DD_OTTL_TRANSFORM_CONFIG_ERROR_MODE: "ignore"
-      DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS: 'set(attributes["probe"],"set")'
+      DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS: '["set(attributes[\"probe\"], \"set\")"]'
 
 procedure:
   - step: config_key_equals
@@ -226,7 +225,7 @@ procedure:
     on: adp
     view: runtime
     key: domains.traces.ottl_filter.span_conditions
-    value: ['attributes["probe"]=="drop"']
+    value: ['attributes["probe"] == "drop"']
     timeout: 60s
   - step: config_key_equals
     on: adp
@@ -238,7 +237,7 @@ procedure:
     on: adp
     view: runtime
     key: domains.traces.ottl_transform.trace_statements
-    value: ['set(attributes["probe"],"set")']
+    value: ['set(attributes["probe"], "set")']
     timeout: 60s
 
   - parallel:

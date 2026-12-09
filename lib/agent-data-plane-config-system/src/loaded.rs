@@ -1054,18 +1054,37 @@ mod tests {
     }
 
     #[test]
-    fn a_saluki_only_sequence_still_splits_on_whitespace() {
-        // TODO(#3600): this grammar keeps an OTTL condition or statement with a space out of the environment.
+    fn an_ottl_list_without_a_bracket_still_splits_on_whitespace() {
         let loaded = load_with_environment(
-            "saluki_sequence",
+            "ottl_whitespace_list",
             "{}\n",
-            &[("DD_OTTL_FILTER_CONFIG_TRACES_SPAN", r#"["a","b"] c"#)],
+            &[
+                ("DD_OTTL_FILTER_CONFIG_TRACES_SPAN", "a  b"),
+                ("DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS", "c\nd"),
+            ],
         )
-        .expect("a whitespace-separated sequence loads");
-        assert_eq!(
-            loaded.local().domains.traces.ottl_filter.span_conditions,
-            [r#"["a","b"]"#, "c"]
-        );
+        .expect("a whitespace-separated list loads");
+        let traces = &loaded.local().domains.traces;
+        assert_eq!(traces.ottl_filter.span_conditions, ["a", "b"]);
+        assert_eq!(traces.ottl_transform.trace_statements, ["c", "d"]);
+    }
+
+    #[test]
+    fn an_ottl_list_malformed_as_json_is_rejected_instead_of_split() {
+        for (name, value) in [
+            ("DD_OTTL_FILTER_CONFIG_TRACES_SPAN", r#"["a","b"] c"#),
+            ("DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS", "[a, b]"),
+        ] {
+            let result = load_with_environment("ottl_bad_json", "{}\n", &[(name, value)]);
+            match result {
+                Err(Error::Base { message }) => {
+                    assert!(message.contains(name), "{message}");
+                    assert!(message.contains("invalid JSON string list"), "{message}");
+                }
+                Err(error) => panic!("expected a base error, got {error}"),
+                Ok(_) => panic!("{name}={value:?} should be rejected"),
+            }
+        }
     }
 
     /// The settings of the Agent for `apm_config.features` read `DD_APM_FEATURES` with `ParseEnvSplitCommaThenSpace`,
@@ -1103,8 +1122,7 @@ mod tests {
 
     #[test]
     fn the_ottl_environment_variables_reach_the_model_as_one_condition_and_one_statement() {
-        // A list in the environment splits on whitespace, so a condition or a statement with no space is one item.
-        // TODO(#3600): a condition or a statement with a space can't be set from the environment.
+        // A value that is not a JSON array splits on whitespace, so a condition or a statement with no space is one item.
         use agent_data_plane_config::domains::traces::OttlErrorMode;
 
         let loaded = load_with_environment(
@@ -1129,6 +1147,42 @@ mod tests {
         assert_eq!(
             traces.ottl_transform.trace_statements,
             [r#"set(attributes["probe"],"set")"#]
+        );
+    }
+
+    #[test]
+    fn an_ottl_condition_with_a_space_in_a_string_literal_loads_from_the_environment() {
+        let condition = r#"attributes["http.route"] == "GET /x""#;
+        let loaded = load_with_environment(
+            "ottl_filter_space",
+            "{}\n",
+            &[(
+                "DD_OTTL_FILTER_CONFIG_TRACES_SPAN",
+                r#"["attributes[\"http.route\"] == \"GET /x\"", "name == \"a b\""]"#,
+            )],
+        )
+        .expect("a JSON array of conditions loads");
+        assert_eq!(
+            loaded.local().domains.traces.ottl_filter.span_conditions,
+            [condition, r#"name == "a b""#]
+        );
+    }
+
+    #[test]
+    fn an_ottl_statement_with_a_space_and_a_where_clause_loads_from_the_environment() {
+        let statement = r#"set(attributes["env"], "production") where resource.attributes["env"] == "staging""#;
+        let loaded = load_with_environment(
+            "ottl_transform_space",
+            "{}\n",
+            &[(
+                "DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS",
+                r#"["set(attributes[\"env\"], \"production\") where resource.attributes[\"env\"] == \"staging\""]"#,
+            )],
+        )
+        .expect("a JSON array of statements loads");
+        assert_eq!(
+            loaded.local().domains.traces.ottl_transform.trace_statements,
+            [statement]
         );
     }
 

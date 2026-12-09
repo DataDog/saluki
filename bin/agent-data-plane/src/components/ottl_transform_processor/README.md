@@ -45,6 +45,16 @@ The component reads the transform config from the **`ottl_transform_config`** ke
 - **`error_mode`** (optional): `ignore` | `silent` | `propagate`. Default: `propagate`. Controls what happens when an OTTL statement throws an error (see [How it works](#how-it-works)).
 - **`trace_statements`** (optional): list of OTTL statement strings. Each statement is an editor call (currently only `set`) with an optional `where` clause. Statements execute in order against every span.
 
+### Environment variables
+
+`DD_OTTL_TRANSFORM_CONFIG_ERROR_MODE` sets `error_mode`. `DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS` sets `trace_statements`. Write the list as a JSON array of strings, so a statement can contain spaces:
+
+```sh
+DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS='["set(attributes[\"env\"], \"production\") where resource.attributes[\"env\"] == \"staging\""]'
+```
+
+A value that does not start with `[` splits on whitespace, so each statement must have no space. A value that starts with `[` must be valid JSON, or the configuration fails to load.
+
 ### Example
 
 ```yaml

@@ -41,6 +41,16 @@ The component reads the filter config from the **`ottl_filter_config`** key at t
 - **`traces`** (optional): trace-level filter config.
   - **`traces.span`** (optional): list of OTTL condition strings. If any condition evaluates to `true` for a span, that span is dropped.
 
+### Environment variables
+
+`DD_OTTL_FILTER_CONFIG_ERROR_MODE` sets `error_mode`. `DD_OTTL_FILTER_CONFIG_TRACES_SPAN` sets `traces.span`. Write the list as a JSON array of strings, so a condition can contain spaces:
+
+```sh
+DD_OTTL_FILTER_CONFIG_TRACES_SPAN='["attributes[\"http.route\"] == \"GET /x\""]'
+```
+
+A value that does not start with `[` splits on whitespace, so each condition must have no space. A value that starts with `[` must be valid JSON, or the configuration fails to load.
+
 ### Example
 
 ```yaml

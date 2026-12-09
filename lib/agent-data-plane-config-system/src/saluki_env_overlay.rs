@@ -14,7 +14,7 @@ use serde::de::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::saluki_only::{SalukiOnly, JSON_SEQUENCE_MARKER};
+use crate::saluki_only::{SalukiOnly, JSON_OR_WHITESPACE_LIST_MARKER, JSON_SEQUENCE_MARKER};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Path discovery: the canonical leaf paths, read off `SalukiOnly` itself.
@@ -174,13 +174,14 @@ impl<'de> Deserializer<'de> for PathRecorder<'_> {
     where
         V: Visitor<'de>,
     {
-        if name == JSON_SEQUENCE_MARKER {
-            self.record_leaf(EnvDecode::JsonValue);
-            let empty = SeqDeserializer::<_, ValueError>::new(std::iter::empty::<UnitDeserializer<ValueError>>());
-            visitor.visit_newtype_struct(empty)
-        } else {
-            visitor.visit_newtype_struct(self)
-        }
+        let decode = match name {
+            JSON_SEQUENCE_MARKER => EnvDecode::JsonValue,
+            JSON_OR_WHITESPACE_LIST_MARKER => EnvDecode::JsonArrayOrWhitespaceList,
+            _ => return visitor.visit_newtype_struct(self),
+        };
+        self.record_leaf(decode);
+        let empty = SeqDeserializer::<_, ValueError>::new(std::iter::empty::<UnitDeserializer<ValueError>>());
+        visitor.visit_newtype_struct(empty)
     }
 
     fn deserialize_unit_struct<V>(mut self, _name: &'static str, visitor: V) -> Result<V::Value, Self::Error>
@@ -408,6 +409,20 @@ mod tests {
     fn tracer_descends_through_optional_struct() {
         assert!(has_path(&["ottl_filter_config", "error_mode"]));
         assert!(has_path(&["ottl_filter_config", "traces", "span"]));
+    }
+
+    #[test]
+    fn the_ottl_lists_decode_as_a_json_array_or_a_whitespace_list() {
+        for path in [
+            ["ottl_filter_config", "traces", "span"].as_slice(),
+            ["ottl_transform_config", "trace_statements"].as_slice(),
+        ] {
+            let decode = leaf_specs()
+                .iter()
+                .find(|(p, _)| p.iter().map(String::as_str).eq(path.iter().copied()))
+                .map(|(_, decode)| *decode);
+            assert_eq!(decode, Some(EnvDecode::JsonArrayOrWhitespaceList), "{path:?}");
+        }
     }
 
     fn assert_unsplit_leaf(field: &str) {
