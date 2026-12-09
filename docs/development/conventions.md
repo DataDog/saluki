@@ -66,6 +66,8 @@ most often:
 - Event batching and dispatch use `BufferedDispatcher` from `lib/saluki-core`.
 - Retries and backoff use `ExponentialBackoff` and the retry policies in `lib/saluki-io/src/net/util/retry/`.
 - Datadog sites, endpoints, and request building live in `lib/saluki-components/src/common/datadog/`.
+- Only `CgroupMemoryParser` in `lib/saluki-app/src/accounting.rs` reads cgroup memory files. Add new limit or usage
+  reads there.
 - A pooled object goes back to its pool when it drops, so it doesn't need a hand-written return path.
 - Flag logic that the standard library or a workspace crate already provides, and a constant that two crates each
   define.

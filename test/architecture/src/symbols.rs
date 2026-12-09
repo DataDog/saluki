@@ -6,12 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use proc_macro2::{Ident, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
 use snafu::{ResultExt as _, Snafu};
 use syn::{
     ext::IdentExt as _,
     visit::{self, Visit},
-    Item, UseTree, Visibility,
+    Item, Lit, LitStr, UseTree, Visibility,
 };
 
 /// An error reading or parsing sources.
@@ -70,7 +70,7 @@ fn display_paths(paths: &[PathBuf]) -> String {
     paths.join(", ")
 }
 
-/// The syntax containing a matched identifier.
+/// The syntax containing a matched identifier or string literal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Form {
     /// A path segment, with or without a leading `::`.
@@ -81,6 +81,8 @@ pub enum Form {
     ExternCrate,
     /// An identifier token in a macro body or attribute argument.
     Token,
+    /// A string literal containing a guarded name.
+    StringLiteral,
 }
 
 impl fmt::Display for Form {
@@ -90,11 +92,12 @@ impl fmt::Display for Form {
             Self::Use => "use",
             Self::ExternCrate => "extern crate",
             Self::Token => "token",
+            Self::StringLiteral => "string literal",
         })
     }
 }
 
-/// A matched identifier and its source location.
+/// A matched name and its source location.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Mention {
     /// The file.
@@ -143,6 +146,12 @@ impl SourceFile {
 
     fn mentions(&self, names: &BTreeSet<String>) -> Vec<Mention> {
         let mut finder = MentionFinder::new(&self.path, names);
+        finder.visit_file(&self.syntax);
+        finder.found
+    }
+
+    fn string_literal_mentions(&self, guarded: &BTreeSet<String>) -> Vec<Mention> {
+        let mut finder = StringLiteralFinder::new(&self.path, guarded);
         finder.visit_file(&self.syntax);
         finder.found
     }
@@ -217,6 +226,18 @@ impl SourceTree {
     /// Comments, doc text, and string literals never count.
     pub fn mentions(&self, names: &BTreeSet<String>) -> Vec<Mention> {
         self.files.iter().flat_map(|file| file.mentions(names)).collect()
+    }
+
+    /// Reports each guarded substring that occurs in a string literal.
+    ///
+    /// The scan checks decoded string contents in Rust syntax and macro tokens. It skips documentation attributes,
+    /// including doc comments. Matches include the literal's source location and guarded name. This scan doesn't
+    /// expand macros or read files.
+    pub fn string_literal_mentions(&self, guarded: &BTreeSet<String>) -> Vec<Mention> {
+        self.files
+            .iter()
+            .flat_map(|file| file.string_literal_mentions(guarded))
+            .collect()
     }
 
     /// Returns every path in these files that names a top-level module in `modules` of the crate whose sources are
@@ -356,6 +377,84 @@ impl<'ast> Visit<'ast> for MentionFinder<'_> {
     fn visit_use_rename(&mut self, i: &'ast syn::UseRename) {
         self.check(&i.ident, Form::Use);
         self.check(&i.rename, Form::Use);
+    }
+}
+
+struct StringLiteralFinder<'a> {
+    path: &'a Path,
+    guarded: &'a BTreeSet<String>,
+    found: Vec<Mention>,
+}
+
+impl<'a> StringLiteralFinder<'a> {
+    fn new(path: &'a Path, guarded: &'a BTreeSet<String>) -> Self {
+        Self {
+            path,
+            guarded,
+            found: Vec::new(),
+        }
+    }
+
+    fn check(&mut self, literal: &LitStr) {
+        let value = literal.value();
+        let start = literal.span().start();
+        for name in self.guarded {
+            if !value.contains(name) {
+                continue;
+            }
+            self.found.push(Mention {
+                path: self.path.to_path_buf(),
+                line: start.line,
+                column: start.column + 1,
+                name: name.to_owned(),
+                form: Form::StringLiteral,
+            });
+        }
+    }
+
+    fn tokens(&mut self, tokens: &TokenStream) {
+        let mut attribute = false;
+        for token in tokens.clone() {
+            match token {
+                TokenTree::Group(group) => {
+                    let stream = group.stream();
+                    let is_doc = attribute
+                        && group.delimiter() == Delimiter::Bracket
+                        && matches!(stream.clone().into_iter().next(), Some(TokenTree::Ident(ident)) if ident == "doc");
+                    if !is_doc {
+                        self.tokens(&stream);
+                    }
+                }
+                TokenTree::Literal(literal) => {
+                    if let Lit::Str(literal) = Lit::new(literal) {
+                        self.check(&literal);
+                    }
+                }
+                TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                    attribute = true;
+                    continue;
+                }
+                TokenTree::Punct(punct) if punct.as_char() == '!' && attribute => continue,
+                TokenTree::Ident(_) | TokenTree::Punct(_) => {}
+            }
+            attribute = false;
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for StringLiteralFinder<'_> {
+    fn visit_attribute(&mut self, i: &'ast syn::Attribute) {
+        if !i.path().is_ident("doc") {
+            visit::visit_attribute(self, i);
+        }
+    }
+
+    fn visit_lit_str(&mut self, i: &'ast LitStr) {
+        self.check(i);
+    }
+
+    fn visit_token_stream(&mut self, i: &'ast TokenStream) {
+        self.tokens(i);
     }
 }
 
@@ -756,6 +855,45 @@ mod tests {
         SourceTree {
             files: files.iter().map(|(path, text)| file(path, text)).collect(),
         }
+    }
+
+    #[test]
+    fn string_literal_mentions_match_decoded_literals_and_skip_documentation() {
+        let source = r##"fn f() {
+let normal = "memory.max";
+format!("read memory.current now");
+let raw = r#"memory.limit_in_bytes"#;
+nested!({ ["memory.max"] });
+let escaped = "memory\x2emax";
+}
+/// memory.current
+fn documented() {}
+// memory.max
+fn comment_only() { let other = "memory.stat"; }
+#[doc = "memory.current"]
+fn explicit_doc() {}
+macro_rules! m {
+    () => {
+        //! memory.max
+        /// memory.max
+        fn documented() {}
+    };
+}
+"##;
+        let guarded = names(&["memory.current", "memory.limit_in_bytes", "memory.max"]);
+        let mentions = tree(&[("lib.rs", source)]).string_literal_mentions(&guarded);
+        let locations: Vec<_> = mentions.iter().map(Mention::to_string).collect();
+
+        assert_eq!(
+            locations,
+            [
+                "lib.rs:2:14: string literal `memory.max`",
+                "lib.rs:3:9: string literal `memory.current`",
+                "lib.rs:4:11: string literal `memory.limit_in_bytes`",
+                "lib.rs:5:12: string literal `memory.max`",
+                "lib.rs:6:15: string literal `memory.max`",
+            ]
+        );
     }
 
     fn aliases(files: &[(&str, &str)]) -> Result<BTreeSet<String>, Error> {
