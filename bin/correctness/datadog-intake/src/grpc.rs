@@ -1,14 +1,22 @@
 //! An opt-in gRPC listener for the mock intake.
 //!
-//! The listener knows no service. It accepts a call to any method path, and treats every message of the call as raw
-//! bytes: it never decodes one. For each call it keeps the method path, the headers, and the messages, and the HTTP
-//! side of the intake serves that record at `/grpc/dump_requests`, next to the other dump routes. The messages are
-//! there as the sender wrote them, so any pipeline that sends protobuf over gRPC can be read back from the record.
+//! The listener knows no service. It accepts a call to any method path, and treats every message of a call as raw
+//! bytes: only a decoder, if the method has one, reads them. For each call it keeps the method path, the headers, and
+//! the messages, and the HTTP side of the intake serves that record at `/grpc/dump_requests`, next to the other dump
+//! routes. The messages are there as the sender wrote them.
 //!
-//! A call to a method that nothing handles ends with `UNIMPLEMENTED`, after the listener has read and kept every
-//! message of it. A decoder for a method implements [`method::Method`], with the protobuf messages of the method as its
-//! types, and is registered with [`GrpcIntakeState::with_method`]: the listener starts a new call of it for each call it
-//! gets, so a call keeps its own state, and answers the messages with what the call returns.
+//! A sender may compress the messages of a call, with gzip or zstd, which is what the `grpc-encoding` header says. The
+//! listener accepts them, and keeps each message as it is once decompressed, which is what a decoder needs. The header
+//! is kept with the others.
+//!
+//! A decoder for a method implements [`method::Method`], with the protobuf messages of the method as its types, and is
+//! registered with [`GrpcIntakeState::with_method`]: the listener starts a new call of it for each call it gets, so a
+//! call keeps its own state, and answers the messages with what the call returns.
+//!
+//! A call to a method that nothing handles is answered at once with `UNIMPLEMENTED`, which names the way to fix it, and
+//! the intake logs a warning. The call is kept, with its path and headers, but its messages are not read, so a sender
+//! that never closes its stream, as a stream that waits for acknowledgements does not, is not left waiting for an answer
+//! that only a half-close would bring.
 //!
 //! The protocols that a case can turn on are listed in [`protocols`], by name.
 //!
@@ -34,13 +42,13 @@ use serde::{Serialize, Serializer};
 use tokio::net::TcpListener;
 use tokio_stream::{wrappers::TcpListenerStream, Stream};
 use tonic::{
-    codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder},
+    codec::{Codec, CompressionEncoding, DecodeBuf, Decoder, EncodeBuf, Encoder},
     server::{Grpc, StreamingService},
     service::Routes,
     transport::Server,
     Request as GrpcRequest, Response as GrpcResponse, Status, Streaming,
 };
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 pub mod method;
 pub mod protocols;
@@ -63,7 +71,7 @@ pub struct CallRecord {
     headers: Headers,
 
     /// The messages of the call, as the sender wrote them, in the order that they arrived. The dump shows each as
-    /// base64.
+    /// base64. A call to a method that nothing handles is not read, so it has none.
     #[serde(serialize_with = "as_base64")]
     messages: Vec<Bytes>,
 }
@@ -176,9 +184,19 @@ impl StreamingService<Bytes> for CallService {
         let state = self.state.clone();
         let path = self.path.clone();
         // The call is the method's own: nothing of it is shared with another call, and it ends with this one.
-        let mut handler = state.methods.get(&path).map(|method| method.start_call(&self.headers));
+        let handler = state.methods.get(&path).map(|method| method.start_call(&self.headers));
         let call = state.open_call(&path, std::mem::take(&mut self.headers));
-        info!(call, path, handled = handler.is_some(), "Accepted a gRPC call.");
+
+        let Some(mut handler) = handler else {
+            // Nothing reads this call, so there is nothing to wait for: answer now. A sender that keeps its stream open
+            // would otherwise get no status until its own deadline, and look slow when what it lacks is a decoder.
+            warn!(call, path, "A gRPC call named a method that no protocol handles.");
+            let status = Status::unimplemented(format!(
+                "The mock intake has no protocol for {path}. Name one with `with: {{grpc: {{methods: [...]}}}}`."
+            ));
+            return Box::pin(async move { Err(status) });
+        };
+        info!(call, path, "Accepted a gRPC call.");
 
         Box::pin(async move {
             let mut inbound = request.into_inner();
@@ -186,21 +204,12 @@ impl StreamingService<Bytes> for CallService {
                 while let Some(message) = inbound.message().await? {
                     debug!(call, len = message.len(), "Received a message.");
                     state.record_message(call, message.clone());
-                    if let Some(handler) = handler.as_mut() {
-                        for reply in handler.on_message(message)? {
-                            yield reply;
-                        }
+                    for reply in handler.on_message(message)? {
+                        yield reply;
                     }
                 }
-                match handler.as_mut() {
-                    Some(handler) => {
-                        for reply in handler.on_close()? {
-                            yield reply;
-                        }
-                    }
-                    None => {
-                        Err::<(), _>(Status::unimplemented(format!("The mock intake has no handler for {path}.")))?;
-                    }
+                for reply in handler.on_close()? {
+                    yield reply;
                 }
             };
             Ok(GrpcResponse::new(Box::pin(outbound) as Self::ResponseStream))
@@ -214,7 +223,11 @@ async fn handle_call(State(state): State<GrpcIntakeState>, request: Request) -> 
     let headers = capture_headers(request.headers());
     let call = CallService { state, path, headers };
 
+    // Without these, tonic turns a compressed call away before the call is recorded, and a case would see nothing
+    // arrive and not a payload that arrived compressed.
     Grpc::new(RawCodec)
+        .accept_compressed(CompressionEncoding::Gzip)
+        .accept_compressed(CompressionEncoding::Zstd)
         .max_decoding_message_size(MAX_MESSAGE_BYTES)
         .streaming(call, request)
         .await
@@ -222,17 +235,25 @@ async fn handle_call(State(state): State<GrpcIntakeState>, request: Request) -> 
 }
 
 /// Copies the headers of a call, without the values of credentials.
+///
+/// A header that the call sets more than once is kept as one value, with the values in the order that they were sent,
+/// joined by commas, which is how gRPC reads repeated metadata.
 fn capture_headers(headers: &HeaderMap) -> Headers {
     headers
-        .iter()
-        .map(|(name, value)| {
+        .keys()
+        .map(|name| {
             let name = name.as_str();
             let value = if REDACTED_HEADERS.contains(&name) {
-                "<redacted>"
+                "<redacted>".to_string()
             } else {
-                value.to_str().unwrap_or("<not text>")
+                headers
+                    .get_all(name)
+                    .iter()
+                    .map(|value| value.to_str().unwrap_or("<not text>"))
+                    .collect::<Vec<_>>()
+                    .join(",")
             };
-            (name.to_string(), value.to_string())
+            (name.to_string(), value)
         })
         .collect()
 }
@@ -389,11 +410,14 @@ mod tests {
         request: GrpcRequest<impl Stream<Item = Bytes> + Send + 'static>,
     ) -> (Vec<Bytes>, Option<Status>) {
         client.ready().await.unwrap();
-        let mut replies = client
+        // A call that is refused ends before it opens, so the status is what the call returns.
+        let mut replies = match client
             .streaming(request, http::uri::PathAndQuery::from_static(path), RawCodec)
             .await
-            .unwrap()
-            .into_inner();
+        {
+            Ok(response) => response.into_inner(),
+            Err(status) => return (Vec::new(), Some(status)),
+        };
 
         let mut received = Vec::new();
         loop {
@@ -428,18 +452,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keeps_every_message_of_a_call_to_a_method_it_knows_nothing_about() {
+    async fn answers_a_call_to_a_method_nobody_handles_at_once_even_if_the_stream_stays_open() {
         let (mut client, state) = start(GrpcIntakeState::new()).await;
 
-        let (replies, status) = call(&mut client, ANY_METHOD, messages(&[b"first", b"\x00\x01\xff", b""])).await;
+        // The caller sends a message and keeps its side of the stream open, as a sender that waits for acknowledgements
+        // does. `tx` is not dropped until the end, so the call never half-closes.
+        let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(4);
+        tx.send(Bytes::from_static(b"first")).await.unwrap();
+        client.ready().await.unwrap();
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.streaming(
+                GrpcRequest::new(tokio_stream::wrappers::ReceiverStream::new(rx)),
+                http::uri::PathAndQuery::from_static(ANY_METHOD),
+                RawCodec,
+            ),
+        )
+        .await
+        .expect("no answer while the caller kept its stream open");
 
-        assert!(replies.is_empty());
-        assert_eq!(status.unwrap().code(), tonic::Code::Unimplemented);
+        let status = answer.expect_err("a call to a method nobody handles should be refused");
+        assert_eq!(status.code(), tonic::Code::Unimplemented);
+        // The message says what to do about it.
+        assert!(
+            status.message().contains(ANY_METHOD) && status.message().contains("methods"),
+            "{status}"
+        );
+        // The call is still seen, with its path and headers, so the log and the dump say what was called.
         let calls = state.dump_requests();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].path, ANY_METHOD);
-        let kept: Vec<&[u8]> = calls[0].messages.iter().map(AsRef::as_ref).collect();
-        assert_eq!(kept, [&b"first"[..], &b"\x00\x01\xff"[..], &b""[..]]);
+        assert!(calls[0].messages.is_empty());
+        drop(tx);
     }
 
     #[tokio::test]
@@ -575,33 +619,35 @@ mod tests {
 
     #[tokio::test]
     async fn records_each_call_separately() {
-        let (mut client, state) = start(GrpcIntakeState::new()).await;
+        let state = GrpcIntakeState::new().with_method(Welcomer).with_method(Refuser);
+        let (mut client, state) = start(state).await;
 
-        call(&mut client, ANY_METHOD, messages(&[b"one"])).await;
-        call(&mut client, OTHER_METHOD, messages(&[b"two", b"three"])).await;
+        call(&mut client, Welcomer::PATH, greetings(&["one"])).await;
+        call(&mut client, Refuser::PATH, greetings(&["two", "three"])).await;
 
         let calls = state.dump_requests();
         assert_eq!(calls.len(), 2);
-        assert_eq!((calls[0].path.as_str(), calls[0].messages.len()), (ANY_METHOD, 1));
-        assert_eq!((calls[1].path.as_str(), calls[1].messages.len()), (OTHER_METHOD, 2));
+        assert_eq!((calls[0].path.as_str(), calls[0].messages.len()), (Welcomer::PATH, 1));
+        assert_eq!((calls[1].path.as_str(), calls[1].messages.len()), (Refuser::PATH, 2));
     }
 
     #[tokio::test]
     async fn accepts_a_message_larger_than_the_default_limit() {
-        let (mut client, state) = start(GrpcIntakeState::new()).await;
+        let (mut client, state) = start(GrpcIntakeState::new().with_method(Welcomer)).await;
 
-        // The default limit of tonic is 4 MiB, and a compressed batch of telemetry can be bigger than that.
+        // The default limit of tonic is 4 MiB, and a compressed batch of telemetry can be bigger than that. These bytes
+        // are not a valid request, so the call ends with an error, but only after the message was read and kept.
         let big = vec![7_u8; 6 * 1024 * 1024];
-        let (_, status) = call(&mut client, ANY_METHOD, messages(&[&big])).await;
+        let (_, status) = call(&mut client, Welcomer::PATH, messages(&[&big])).await;
 
-        assert_eq!(status.unwrap().code(), tonic::Code::Unimplemented);
+        assert_eq!(status.unwrap().code(), tonic::Code::InvalidArgument);
         assert_eq!(state.dump_requests()[0].messages[0].len(), big.len());
     }
 
     #[tokio::test]
     async fn serves_what_it_saw_over_http() {
-        let (mut client, state) = start(GrpcIntakeState::new()).await;
-        call(&mut client, ANY_METHOD, messages(&[b"hello"])).await;
+        let (mut client, state) = start(GrpcIntakeState::new().with_method(Welcomer)).await;
+        call(&mut client, Welcomer::PATH, greetings(&["hello"])).await;
 
         let response = build_dump_router(state)
             .oneshot(http::Request::get("/grpc/dump_requests").body(Body::empty()).unwrap())
@@ -611,8 +657,72 @@ mod tests {
 
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let calls: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(calls[0]["path"], ANY_METHOD);
+        assert_eq!(calls[0]["path"], Welcomer::PATH);
         let message = calls[0]["messages"][0].as_str().unwrap();
-        assert_eq!(STANDARD.decode(message).unwrap(), b"hello");
+        let greeting = Greeting::decode(Bytes::from(STANDARD.decode(message).unwrap())).unwrap();
+        assert_eq!(greeting.name, "hello");
+    }
+
+    #[tokio::test]
+    async fn keeps_the_messages_of_a_compressed_call_as_they_are_once_decompressed() {
+        for (encoding, name) in [(CompressionEncoding::Gzip, "gzip"), (CompressionEncoding::Zstd, "zstd")] {
+            let (client, state) = start(GrpcIntakeState::new().with_method(Welcomer)).await;
+            let mut client = client.send_compressed(encoding);
+
+            // A long name, so that there is something to compress.
+            let long = "x".repeat(8192);
+            let (replies, status) = call(&mut client, Welcomer::PATH, greetings(&["first", &long])).await;
+
+            // A refused call leaves no record at all, so the record is what shows that the call got in.
+            assert!(status.is_none(), "{name}: {status:?}");
+            assert_eq!(welcomes(&replies).len(), 3, "{name}");
+            let calls = state.dump_requests();
+            assert_eq!(calls.len(), 1, "{name}: the compressed call was not recorded");
+            assert_eq!(calls[0].headers["grpc-encoding"], name);
+            let kept: Vec<Greeting> = calls[0]
+                .messages
+                .iter()
+                .map(|message| Greeting::decode(message.clone()).unwrap())
+                .collect();
+            let kept: Vec<_> = kept.iter().map(|greeting| greeting.name.as_str()).collect();
+            assert_eq!(kept, ["first", long.as_str()], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn decodes_the_messages_of_a_compressed_call() {
+        let state = GrpcIntakeState::new().with_method(Welcomer);
+        let (client, _state) = start(state).await;
+        let mut client = client.send_compressed(CompressionEncoding::Gzip);
+
+        let (replies, status) = call(&mut client, Welcomer::PATH, greetings(&["ada", "grace"])).await;
+
+        assert!(status.is_none());
+        let seen: Vec<_> = welcomes(&replies).iter().map(|w| w.seen).collect();
+        assert_eq!(seen, [1, 2, 2]);
+    }
+
+    #[tokio::test]
+    async fn keeps_every_value_of_a_header_that_a_call_sets_more_than_once() {
+        let (mut client, state) = start(GrpcIntakeState::new()).await;
+
+        let mut request = messages(&[b"x"]);
+        let metadata = request.metadata_mut();
+        for value in ["a", "b", "c"] {
+            metadata.append("x-many", value.parse().unwrap());
+        }
+        metadata.insert("x-once", "only".parse().unwrap());
+        metadata.append("dd-api-key", "first-secret".parse().unwrap());
+        metadata.append("dd-api-key", "second-secret".parse().unwrap());
+        call(&mut client, ANY_METHOD, request).await;
+
+        let calls = state.dump_requests();
+        // The values are in the order they were sent, joined by commas.
+        assert_eq!(calls[0].headers["x-many"], "a,b,c");
+        assert_eq!(calls[0].headers["x-once"], "only");
+        // A credential that is repeated is still not kept, whichever of its values it is.
+        assert_eq!(calls[0].headers["dd-api-key"], "<redacted>");
+        let dump = serde_json::to_string(&calls).unwrap();
+        assert!(!dump.contains("first-secret") && !dump.contains("second-secret"));
     }
 }

@@ -32,7 +32,7 @@ tokio = { workspace = true, features = [
   "signal",
 ] }
 tokio-stream = { workspace = true, features = ["net"] }
-tonic = { workspace = true, features = ["codegen", "router", "transport"] }
+tonic = { workspace = true, features = ["codegen", "gzip", "router", "transport", "zstd"] }
 tower-http = { workspace = true, features = [
   "compression-zstd",
   "decompression-deflate",
