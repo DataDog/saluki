@@ -572,12 +572,13 @@ async fn reads_zstd_when_the_call_names_no_encoding() {
     let intake = Intake::start().await;
     let mut session = Session::open(&intake, ZstdBatchCompressor::new(3), None).await;
 
-    session.send(vec![gauge("by.default", &[], &[(1, 1.0)])]).await;
+    // The name is long and repeats, so that Zstandard really compresses the batch. A tiny batch is stored in a raw
+    // block, and protobuf skips the frame header as fields that it does not know, so reading it as if it were not
+    // compressed would work, and this test would not tell the default from none.
+    let name = format!("by.default.{}", "x".repeat(2000));
+    session.send(vec![gauge(&name, &[], &[(1, 1.0)])]).await;
 
-    assert_eq!(
-        intake.dump(),
-        vec![metric("by.default", &[], vec![(1, gauge_value(1.0))])]
-    );
+    assert_eq!(intake.dump(), vec![metric(&name, &[], vec![(1, gauge_value(1.0))])]);
 }
 
 #[test]
