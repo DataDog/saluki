@@ -16,6 +16,8 @@
 //!   reads as `u32::MAX`. The chunk's own origin and `_dd.p.dm` tag are only fallbacks.
 //! - `metrics["_sampling_priority_v1"]` sets the chunk's priority, and once a root span (parent ID 0) has one, it wins
 //!   over the spans after it. The chunk's own priority is a fallback.
+//!   The result is always `Some`, even when it is `PRIORITY_NONE` (-128): the trace sampler reads that as no priority
+//!   and mustn't recover one from the spans, as the trace-agent's `GetSamplingPriority` only reads the chunk.
 //! - The *last* chunk with a non-empty `env`, app version, hostname, git commit SHA or APM mode sets it for the payload,
 //!   and the payload's own env, hostname and app version win over the promoted ones.
 //!
@@ -121,7 +123,8 @@ fn convert_chunk(chunk: TraceChunk, payload: &mut PayloadPromoted, converted_fro
     if chunk.priority != PRIORITY_NONE && priority == PRIORITY_NONE {
         priority = chunk.priority;
     }
-    trace.priority = (priority != PRIORITY_NONE).then_some(priority);
+    // PRIORITY_NONE stays `Some`: the sampler reads it as "no priority" and must not recover one from the spans.
+    trace.priority = Some(priority);
     trace.sampling_mechanism = promoted.sampling_mechanism;
     if trace.sampling_mechanism == 0 {
         if let Some(AttributeValue::String(dm)) = attributes.get("_dd.p.dm") {
