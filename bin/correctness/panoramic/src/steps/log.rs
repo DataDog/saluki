@@ -208,7 +208,7 @@ fn check_regex(pattern: &Template, regex: bool) -> Result<(), String> {
 }
 
 /// What a line must match.
-enum Pattern {
+pub(super) enum Pattern {
     Text(String),
     Regex(Regex),
 }
@@ -232,7 +232,7 @@ impl Pattern {
 }
 
 /// The output of processes of one participant, with how many lines of each have been read.
-struct Output<'a> {
+pub(super) struct Output<'a> {
     processes: Vec<(&'a str, watch::Receiver<Vec<String>>, usize)>,
 }
 
@@ -248,9 +248,18 @@ impl<'a> Output<'a> {
         Ok(Self { processes })
     }
 
+    /// As [`Self::new`], but the lines written so far count as read.
+    pub(super) fn from_now(handle: &Handle<'a>, process: Option<&'a str>) -> Result<Self, HandleError> {
+        let mut output = Self::new(handle, process)?;
+        for (_, lines, read) in &mut output.processes {
+            *read = lines.borrow().len();
+        }
+        Ok(output)
+    }
+
     /// The first line not read yet that matches `pattern`, and its process. A process's unterminated output counts as
     /// a line, so output that is never ended with a newline is matched too.
-    fn find(&mut self, handle: &Handle<'_>, pattern: &Pattern) -> Option<(&'a str, String)> {
+    pub(super) fn find(&mut self, handle: &Handle<'_>, pattern: &Pattern) -> Option<(&'a str, String)> {
         for (process, output, read) in &mut self.processes {
             let lines = output.borrow();
             let found = lines[*read..].iter().find(|line| pattern.matches(line)).cloned();
@@ -269,7 +278,7 @@ impl<'a> Output<'a> {
 
     /// Checks that the output read is all the processes wrote while the participant ran, so a line not found was not
     /// written.
-    fn whole(&self, handle: &Handle<'_>) -> Result<(), HandleError> {
+    pub(super) fn whole(&self, handle: &Handle<'_>) -> Result<(), HandleError> {
         self.processes
             .iter()
             .try_for_each(|(process, _, _)| handle.output_whole(process))

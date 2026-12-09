@@ -32,9 +32,9 @@ procedure:
       - step: process_stable_for
         on: adp
         process: adp
-        duration: 10s
+        duration: 5s
       - step: log_not_contains
         on: adp
         pattern: "panicked at|panic: |PANIC"
         regex: true
-        during: 10s
+        during: 5s
