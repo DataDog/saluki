@@ -232,8 +232,9 @@ In tests and harness code, flag only an ignored error that lets a test pass when
 ### Internal telemetry
 
 - `agent-data-plane` adds the `data_plane.` prefix to internal metric names at bootstrap, through
-  `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Remap rules
-  match the prefixed name, which is correct.
+  `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Code that
+  finds a metric in the registry, such as a remap rule or a status section, uses the prefixed name, which is correct.
+  It makes the name with the `internal_metric_name!` macro. Flag a hand-written `data_plane.` name.
 - Metrics and service checks that `agent-data-plane` puts directly into its data pipelines, such as the liveness
   signals, don't get a prefix. Their names start with `datadog.agent.data_plane.`, and code makes them with the
   `data_plane_telemetry_name!` macro. Flag a hand-written full name, and flag the retired `adp.` and
