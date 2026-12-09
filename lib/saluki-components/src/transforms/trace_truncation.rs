@@ -178,17 +178,30 @@ fn truncate_span(span: &mut Span, max_resource_len: usize, legacy: bool, memo: &
             MAX_METRICS_KEY_LEN
         };
         if needs_truncation(key, max_key_len, legacy) {
-            rekeyed.push((rule == Rule::Meta, key.clone(), max_key_len));
+            rekeyed.push((key.clone(), max_key_len));
         }
     }
-    // Rekey after iterating so that new keys are never revisited. String attributes go first, as Go maps them before
-    // the other attributes' keys, so a non-string attribute wins a collision.
-    rekeyed.sort_by_key(|(is_string, _, _)| !is_string);
-    for (_, key, max_key_len) in rekeyed {
-        if let Some(value) = span.attributes.remove(&key) {
-            let new_key: MetaString = truncate_with_ellipses(&key, max_key_len).into_owned().into();
-            span.attributes.insert(new_key, value);
+    // Rekey after iterating so that new keys are never revisited. Every rekeyed entry leaves the map before the first
+    // insertion, so that no truncated key overwrites an entry that waits to be rekeyed.
+    let mut rekeyed: Vec<_> = rekeyed
+        .into_iter()
+        .filter_map(|(key, max_key_len)| {
+            let value = span.attributes.remove(&key)?;
+            Some((key, max_key_len, value))
+        })
+        .collect();
+    // String attributes go first, as Go maps them before the other attributes' keys, so a non-string attribute wins a
+    // collision.
+    rekeyed.sort_by_key(|(_, _, value)| !matches!(value, AttributeValue::String(_)));
+    for (mut key, max_key_len, value) in rekeyed {
+        // Spans that share an oversized key, such as a v0.5 dictionary entry, also share its truncation.
+        memo.replace(&mut key, max_key_len, true);
+        let is_string = matches!(value, AttributeValue::String(_));
+        let keeps_non_string = matches!(span.attributes.get(&key), Some(v) if !matches!(v, AttributeValue::String(_)));
+        if is_string && keeps_non_string {
+            continue;
         }
+        span.attributes.insert(key, value);
     }
 
     for field in [&mut span.env, &mut span.component, &mut span.version] {
@@ -310,6 +323,42 @@ mod tests {
             assert_eq!(s.attributes.len(), 1);
             assert_eq!(get(&s, &format!("{prefix}...")), Some(&AttributeValue::Int(7)));
         }
+    }
+
+    // The truncated string key equals the integer's own key, so the integer must leave the map before the string
+    // takes that key.
+    #[test]
+    fn a_non_string_attribute_keeps_its_key_when_a_string_truncates_onto_it() {
+        let prefix = "k".repeat(MAX_META_KEY_LEN);
+        let cut = format!("{prefix}...");
+        let mut s = span();
+        s.attributes.insert(format!("{prefix}a").into(), string("str"));
+        s.attributes.insert(cut.as_str().into(), AttributeValue::Int(7));
+        truncate_span(&mut s, 5000, false, &mut Memo::default());
+        assert_eq!(s.attributes.len(), 1);
+        assert_eq!(get(&s, &cut), Some(&AttributeValue::Int(7)));
+    }
+
+    #[test]
+    fn spans_sharing_a_long_key_share_the_truncated_key() {
+        let key = MetaString::from(std::sync::Arc::<str>::from("k".repeat(MAX_META_KEY_LEN + 10)));
+        let mut spans: Vec<Span> = (0..3)
+            .map(|_| {
+                let mut s = span();
+                s.attributes.insert(key.clone(), string("v"));
+                s
+            })
+            .collect();
+        truncate_spans(&mut spans, 5000, false, &mut Memo::default());
+        let ptrs: Vec<_> = spans
+            .iter()
+            .map(|s| s.attributes.keys().next().unwrap().as_ptr())
+            .collect();
+        assert_eq!(
+            spans[0].attributes.keys().next().unwrap().len(),
+            MAX_META_KEY_LEN + ELLIPSIS.len()
+        );
+        assert!(ptrs.iter().all(|p| *p == ptrs[0]));
     }
 
     // The OTLP translator truncates attributes first; the final pass must not append a second ellipsis.
