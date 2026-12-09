@@ -14,8 +14,8 @@ notifications:
 ---
 Check that this repository builds, lints and tests cleanly in this sandbox. Don't change any files.
 
-Run each command from the repository root. Run every command, even if an earlier one failed, and don't
-join them with `&&`:
+Run these commands from the repository root, one at a time, in this order. They share Cargo's build lock,
+so running them together is slower. Run every command, even if an earlier one failed:
 
 1. `make build-adp`
 2. `make -k check-all`
@@ -23,13 +23,16 @@ join them with `&&`:
 
 `-k` keeps `make` going after a failed prerequisite, so one failure doesn't hide others.
 
-These commands are slow: `make -k check-all` and `make -k test-all` can each take more than 30 minutes. If a
-command can outlast your tool's time limit, run it in the background. Write its output and its exit status from
-the same background job, for example:
+These commands are slow: `make -k check-all` and `make -k test-all` can each take more than 30 minutes. Run
+each one in the background, and write its output and its exit status from the same background job:
 
     (make -k check-all; echo "exit=$?") < /dev/null > /tmp/check-all.log 2>&1 &
 
-Check the log until the `exit=` line appears. Don't finish until all three commands have exited.
+Then wait in long steps, not frequent checks. For example, this waits up to 9 minutes:
+
+    timeout 540 sh -c 'until grep -q "^exit=" /tmp/check-all.log; do sleep 30; done'
+
+Repeat the wait until the `exit=` line appears. Don't finish until all three commands have exited.
 
 Capture the real exit status of each command. For each failure, find the failed `make` target and its
 first error. Say whether the cause is the sandbox (a missing tool, network access, permissions) or
