@@ -25,14 +25,17 @@ Rules that copy specific comments make the guidelines long and niche, and that m
 ## Status
 
 - [x] 1. Rubric
-- [ ] 2. Tooling and skill
+- [x] 2. Tooling and skill
 - [ ] 3. Audit
 
 ## Decisions
 
 - The rubric lives in `code-review.md`, next to the mechanics of editing the guidelines.
 - A script fetches review data, so that each run of the skill classifies authors the same way.
+- A maintainer marks a lesson with a comment that starts with `Review improvement note:`. The tooling flags these
+  comments, and the skill weighs them most.
 - The replay harness is in the repository. It mirrors the prompt of the pinned `DataDog/code-review-action` revision,
-  and warns when the workflow pins another revision.
+  and warns when the workflow pins another revision. It runs Claude without CLAUDE.md files, memory, skills, hooks,
+  or user settings. It doesn't use `--bare`, which can't use a managed `apiKeyHelper` login.
 - A proposed rule counts as validated when it catches the defect class on a pull request other than the one that
   prompted it, and doesn't add noise on control pull requests from the same area.
