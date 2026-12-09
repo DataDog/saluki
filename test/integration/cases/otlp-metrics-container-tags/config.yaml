@@ -128,8 +128,7 @@ procedure:
     timeout: 30s
   # The container gauge of each side has the exact tags that arrive at the intake, with the ID of the container of the
   # sender. The steps above show that each tagger holds the container, so the tags of the image and of the environment
-  # in the sets come from the lookup. The control gauge has no tag of the container. Each intake has the two points from
-  # the expected sender only.
+  # in the sets come from the lookup. The control gauge has no tag of the container.
   #
   # The values in the exact sets come from the fake Docker API in `../liveness-container-tags/run_liveness_test.py`: the
   # container name, the image name, the image tag, the image ID and the `env` label. A change to the values there fails
@@ -161,7 +160,6 @@ procedure:
           - "short_image:adp-liveness"
         timeout: 2m
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.ctrtags.control, metric_type: gauge, value: 1, tags: ["host:integration-test-otlp-metrics-container-tags-adp", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"], tags_match: exact, timeout: 2m}
-      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.ctrtags."}, sender: adp, count: 2, settle: 10s, timeout: 2m}
       - step: intake_has_metric
         on: intake-agent
         name: otlpprobe.ctrtags.container
@@ -181,6 +179,10 @@ procedure:
           - "short_image:adp-liveness"
         timeout: 2m
       - {step: intake_has_metric, on: intake-agent, name: otlpprobe.ctrtags.control, metric_type: gauge, value: 1, tags: ["host:integration-test-otlp-metrics-container-tags-agent", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"], tags_match: exact, timeout: 2m}
+  # Each intake has the two points from the expected sender only. The counts run after the exact sets, so they include
+  # the points that met them, and a third point fails the count.
+  - parallel:
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.ctrtags."}, sender: adp, count: 2, settle: 10s, timeout: 2m}
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.ctrtags."}, sender: agent, count: 2, settle: 10s, timeout: 2m}
   - parallel:
       - {step: process_stable_for, on: adp, duration: 10s}
