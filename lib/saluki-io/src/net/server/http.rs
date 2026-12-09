@@ -2,6 +2,8 @@
 
 use std::{
     convert::Infallible,
+    error::Error as StdError,
+    fmt,
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -745,8 +747,7 @@ async fn drive_connection<I>(
                         %listen_addr,
                         %remote_addr,
                         connection_duration_secs = started_at.elapsed().as_secs_f64(),
-                        error = %e,
-                        error_details = ?e,
+                        error = %ErrorChain(&*e),
                         "Failed to serve HTTP connection."
                     );
                 }
@@ -778,8 +779,7 @@ async fn drive_connection<I>(
                         %listen_addr,
                         %remote_addr,
                         connection_duration_secs = started_at.elapsed().as_secs_f64(),
-                        error = %e,
-                        error_details = ?e,
+                        error = %ErrorChain(&*e),
                         "Failed to drain HTTP connection."
                     ),
                     Err(_) => warn!(%listen_addr, "Failed to gracefully drain HTTP connection after {:?}.", drain_deadline)
@@ -788,6 +788,33 @@ async fn drive_connection<I>(
                 return;
             },
         }
+    }
+}
+
+/// Formats an error and each of its sources, separated by `: `.
+///
+/// The `Display` form of a `hyper` error omits its source, such as the I/O error that reset the connection, so this
+/// walks the source chain. A GOAWAY frame from the peer shows only its reason code, because `h2` would also print the
+/// frame's debug data, which the peer controls.
+struct ErrorChain<'a>(&'a (dyn StdError + 'static));
+
+impl fmt::Display for ErrorChain<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut current = Some(self.0);
+        let mut separator = "";
+        while let Some(error) = current {
+            f.write_str(separator)?;
+            separator = ": ";
+            match error.downcast_ref::<h2::Error>() {
+                Some(h2_error) if h2_error.is_go_away() && h2_error.is_remote() => match h2_error.reason() {
+                    Some(reason) => write!(f, "connection error received: {reason}")?,
+                    None => f.write_str("connection error received")?,
+                },
+                _ => write!(f, "{error}")?,
+            }
+            current = error.source();
+        }
+        Ok(())
     }
 }
 
@@ -2054,5 +2081,29 @@ mod tests {
         );
 
         server.shutdown().await;
+    }
+
+    #[test]
+    fn error_chain_shows_every_source_without_debug_quotes() {
+        #[derive(Debug)]
+        struct Outer(std::io::Error);
+
+        impl fmt::Display for Outer {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("connection error")
+            }
+        }
+
+        impl StdError for Outer {
+            fn source(&self) -> Option<&(dyn StdError + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        let error = Outer(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "reset by peer",
+        ));
+        assert_eq!(ErrorChain(&error).to_string(), "connection error: reset by peer");
     }
 }
