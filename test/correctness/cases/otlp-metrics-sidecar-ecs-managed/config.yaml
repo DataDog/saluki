@@ -44,44 +44,47 @@ procedure:
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent. The Agent sends the metrics that it
   # receives to its own intake.
   - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        # The fallback gauge must arrive without a host. The minimum series count rules out an empty intake,
-        # and the exact tags show that both gauges carry the deployment tags.
-        metrics:
-          min_series: 2
-          series:
-            - name: otlpaws.fallback
-              metric_type: gauge
-              value: 1
-              tags_match: exact
-              tags:
-                - instrumentation_scope:n/a
-                - instrumentation_scope_version:n/a
-                - otlpaws_stage:managed
-                - otlpaws_team:ecs
-            # The resource that names a host keeps it in a sidecar.
-            - name: otlpaws.explicit
-              metric_type: gauge
-              value: 1
-              tags_match: exact
-              tags:
-                - host:otlpaws-explicit-host
-                - instrumentation_scope:n/a
-                - instrumentation_scope_version:n/a
-                - otlpaws_stage:managed
-                - otlpaws_team:ecs
       - step: intake_from
         on: intake-adp
         telemetry: metrics
         select: {name_prefix: "otlpaws."}
         sender: adp
+        count: 2
         timeout: 1m
       - step: intake_from
         on: intake-agent
         telemetry: metrics
         select: {name_prefix: "otlpaws."}
         sender: agent
+        count: 2
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the two gauges.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # The fallback gauge must arrive without a host. The minimum series count rules out an empty intake,
+    # and the exact tags show that both gauges carry the deployment tags.
+    metrics:
+      min_series: 2
+      series:
+        - name: otlpaws.fallback
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - instrumentation_scope:n/a
+            - instrumentation_scope_version:n/a
+            - otlpaws_stage:managed
+            - otlpaws_team:ecs
+        # The resource that names a host keeps it in a sidecar.
+        - name: otlpaws.explicit
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - host:otlpaws-explicit-host
+            - instrumentation_scope:n/a
+            - instrumentation_scope_version:n/a
+            - otlpaws_stage:managed
+            - otlpaws_team:ecs

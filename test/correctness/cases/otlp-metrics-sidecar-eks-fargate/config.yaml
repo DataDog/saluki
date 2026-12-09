@@ -41,44 +41,48 @@ procedure:
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent. The Agent sends the metrics that it
   # receives to its own intake.
-  #
-  # The Agent sends `kube_cluster_name:otlpaws-prod`, the RFC 1123 form of `cluster_name`. ADP sends that tag and also
-  # the name as written, so the series of the two sides have different tags. `compare` pins that gap for each series,
-  # and the exact tags of each side are checked below. The tags name no host, so an empty intake cannot pass.
   - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        metrics:
-          min_series: 2
-          known_differences:
-            - gap: gap/otlp-eks-raw-cluster-name
-              issue: 3692
-              names: [otlpaws.fallback, otlpaws.explicit]
-              difference: {missing: {baseline: 1}}
-              reason: >-
-                The Agent sends `kube_cluster_name:otlpaws-prod`. ADP sends that tag and the name as written, so
-                the series of the Agent has no counterpart at ADP.
-            - gap: gap/otlp-eks-raw-cluster-name
-              issue: 3692
-              names: [otlpaws.fallback, otlpaws.explicit]
-              difference: {extra: {comparison: 1}}
-              reason: >-
-                ADP sends `kube_cluster_name:otlpaws-prod` and `kube_cluster_name:otlpaws_prod`. The Agent sends
-                only the first, so the series of ADP has no counterpart at the Agent.
       - step: intake_from
         on: intake-adp
         telemetry: metrics
         select: {name_prefix: "otlpaws."}
         sender: adp
+        count: 2
         timeout: 1m
       - step: intake_from
         on: intake-agent
         telemetry: metrics
         select: {name_prefix: "otlpaws."}
         sender: agent
+        count: 2
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the two gauges.
+  #
+  # The Agent sends `kube_cluster_name:otlpaws-prod`, the RFC 1123 form of `cluster_name`. ADP sends that tag and also
+  # the name as written, so the series of the two sides have different tags. `compare` pins that gap for each series,
+  # and the exact tags of each side are checked below. The tags name no host, so an empty intake cannot pass.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      min_series: 2
+      known_differences:
+        - gap: gap/otlp-eks-raw-cluster-name
+          issue: 3692
+          names: [otlpaws.fallback, otlpaws.explicit]
+          difference: {missing: {baseline: 1}}
+          reason: >-
+            The Agent sends `kube_cluster_name:otlpaws-prod`. ADP sends that tag and the name as written, so
+            the series of the Agent has no counterpart at ADP.
+        - gap: gap/otlp-eks-raw-cluster-name
+          issue: 3692
+          names: [otlpaws.fallback, otlpaws.explicit]
+          difference: {extra: {comparison: 1}}
+          reason: >-
+            ADP sends `kube_cluster_name:otlpaws-prod` and `kube_cluster_name:otlpaws_prod`. The Agent sends
+            only the first, so the series of ADP has no counterpart at the Agent.
+  - parallel:
       - step: intake_has_metric
         on: intake-agent
         name: otlpaws.fallback
