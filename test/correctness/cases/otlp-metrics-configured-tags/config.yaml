@@ -49,22 +49,6 @@ procedure:
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
   - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        # The gauges are 3 series, because the points of the default host share one, and the histogram is a sketch: 4
-        # series. Both sides add the configured tag to a sketch too.
-        metrics:
-          min_series: 4
-          series:
-            - {name: otlphost.metric, tags: ["correctness:configured", "host:correctness-testing"]}
-            - {name: otlphost.metric, tags: ["correctness:configured", "host:custom"]}
-            - name: otlpprobe.mlabel.configured.histogram
-              metric_type: sketch
-              tags_match: exact
-              tags: ["correctness:configured", "host:correctness-testing", "instrumentation_scope:n/a",
-                     "instrumentation_scope_version:n/a"]
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -90,3 +74,20 @@ procedure:
         select: {name_prefix: "otlpprobe.mlabel.configured."}
         sender: agent
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the gauges and the sketch.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # The gauges are 3 series, because the points of the default host share one, and the histogram is a sketch: 4
+    # series. Both sides add the configured tag to a sketch too.
+    metrics:
+      min_series: 4
+      series:
+        - {name: otlphost.metric, tags: ["correctness:configured", "host:correctness-testing"]}
+        - {name: otlphost.metric, tags: ["correctness:configured", "host:custom"]}
+        - name: otlpprobe.mlabel.configured.histogram
+          metric_type: sketch
+          tags_match: exact
+          tags: ["correctness:configured", "host:correctness-testing", "instrumentation_scope:n/a",
+                 "instrumentation_scope_version:n/a"]

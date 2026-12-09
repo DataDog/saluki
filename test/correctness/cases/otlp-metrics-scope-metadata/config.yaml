@@ -47,60 +47,66 @@ procedure:
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
+  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent. Each of the 5 gauges of the fixture is
+  # one point, so a second point of a gauge fails the count.
   - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        # One series for each of the 5 gauges of the fixture. Each series has the tags of its own scope and no tag of
-        # another scope, although two scopes are in one resource. A tag cannot end with a colon, so an empty value, and a
-        # scope that is not there, are `n/a`.
-        metrics:
-          min_series: 5
-          series:
-            - name: otlp.scope.metric
-              tags_match: exact
-              tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:my-instrument",
-                     "instrumentation_scope_version:1.0.0", "scope.attr:scope-value"]
-            - name: otlpprobe.mlabel.scope.empty
-              tags_match: exact
-              tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:n/a",
-                     "instrumentation_scope_version:n/a", "scope.attr:n/a"]
-            - name: otlpprobe.mlabel.scope.absent
-              tags_match: exact
-              tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:n/a",
-                     "instrumentation_scope_version:n/a"]
-            - name: otlpprobe.mlabel.scope.first
-              tags_match: exact
-              tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:scope-one",
-                     "instrumentation_scope_version:1", "scope.first.attr:one"]
-            - name: otlpprobe.mlabel.scope.second
-              tags_match: exact
-              tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:scope-two",
-                     "instrumentation_scope_version:2", "scope.second.attr:two"]
       - step: intake_from
         on: intake-adp
         telemetry: metrics
         select: {name_prefix: "otlp.scope.metric"}
         sender: adp
+        count: 1
         timeout: 1m
       - step: intake_from
         on: intake-agent
         telemetry: metrics
         select: {name_prefix: "otlp.scope.metric"}
         sender: agent
+        count: 1
         timeout: 1m
-      # Each side sends the probes itself.
+      # Each side sends the 4 probes itself.
       - step: intake_from
         on: intake-adp
         telemetry: metrics
         select: {name_prefix: "otlpprobe.mlabel.scope."}
         sender: adp
+        count: 4
         timeout: 1m
       - step: intake_from
         on: intake-agent
         telemetry: metrics
         select: {name_prefix: "otlpprobe.mlabel.scope."}
         sender: agent
+        count: 4
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the 5 gauges.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # One series for each of the 5 gauges of the fixture. Each series has the tags of its own scope and no tag of
+    # another scope, although two scopes are in one resource. A tag cannot end with a colon, so an empty value, and a
+    # scope that is not there, are `n/a`.
+    metrics:
+      min_series: 5
+      series:
+        - name: otlp.scope.metric
+          tags_match: exact
+          tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:my-instrument",
+                 "instrumentation_scope_version:1.0.0", "scope.attr:scope-value"]
+        - name: otlpprobe.mlabel.scope.empty
+          tags_match: exact
+          tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:n/a",
+                 "instrumentation_scope_version:n/a", "scope.attr:n/a"]
+        - name: otlpprobe.mlabel.scope.absent
+          tags_match: exact
+          tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:n/a",
+                 "instrumentation_scope_version:n/a"]
+        - name: otlpprobe.mlabel.scope.first
+          tags_match: exact
+          tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:scope-one",
+                 "instrumentation_scope_version:1", "scope.first.attr:one"]
+        - name: otlpprobe.mlabel.scope.second
+          tags_match: exact
+          tags: ["host:correctness-testing", "service:otlp-test", "instrumentation_scope:scope-two",
+                 "instrumentation_scope_version:2", "scope.second.attr:two"]

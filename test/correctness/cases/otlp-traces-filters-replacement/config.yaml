@@ -98,137 +98,6 @@ procedure:
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the spans and their statistics itself, and does not proxy the traces to the Agent.
   - parallel:
-      - step: compare
-        telemetry: traces
-        comparison: intake-adp
-        baseline: intake-agent
-        # The fixture holds 23 traces and 30 spans. The Agent drops the traces of five roots, with their five children, so
-        # it holds 18 traces and 20 spans, and ADP holds all of them. Each top-level or measured span has a group: the
-        # Agent computes 19 groups, and ADP computes the same groups and the five groups of the roots that the Agent
-        # drops.
-        traces:
-          min_traces: 18
-          max_traces: 23
-          min_spans: 20
-          max_spans: 30
-          min_stats_groups: 19
-          max_stats_groups: 24
-          # What each side holds in the fields that a setting changes. An entry with a `side` holds one side to a value
-          # that the other side does not send yet, and a known difference covers the gap.
-          spans:
-            # The traces that the filters keep. The child of `flt.survivor` has the tags that a `reject` rule names and none of
-            # the tags that a `require` rule names, and the child of `flt.ignore.survivor` has the resource that the
-            # `ignore_resources` rule names. Both are kept because the filters check the root only.
-            - {service: checkout-flt, name: flt.survivor, meta: {provider_kind: gke-autopilot}}
-            - {service: checkout-flt, name: flt.survivor.child_targets, meta: {probe.block: "yes", probe.user: bot-1, probe.region: us-east}}
-            - {service: checkout-flt, name: flt.ignore.survivor}
-            - {service: checkout-flt, name: flt.ignore.survivor_child, resource: GET /health}
-            # The Agent adds the tags of Azure App Service to every span. ADP does not know them yet.
-            - side: baseline
-              service: checkout-flt
-              name: flt.survivor
-              meta:
-                aas.environment.instance_id: probe-instance
-                aas.environment.os: linux
-                aas.environment.runtime: Node.js
-                aas.resource.group: probe-rg
-                aas.resource.id: /subscriptions/11111111-2222-3333-4444-555555555555/resourcegroups/probe-rg/providers/microsoft.web/sites/probe-site
-                aas.site.kind: app
-                aas.site.name: probe-site
-                aas.site.type: app
-                aas.subscription.id: 11111111-2222-3333-4444-555555555555
-            # The replacement rules. Each probe holds one value, and both sides hold the rewritten value.
-            - {service: checkout-rpl, name: rpl.resource, resource: "GET /rpl/?/profile"}
-            - {service: checkout-rpl, name: rpl.tag, meta: {probe.secret: "?-xyz"}}
-            - {service: checkout-rpl, name: rpl.url, meta: {http.url: "https://example.com/rpl?token=?&x=1"}}
-            - {service: checkout-rpl, name: rpl.groups, meta: {probe.order: beta-alpha}}
-            - {service: checkout-rpl, name: rpl.star, meta: {probe.note: "card ? here"}}
-            # The `*` rule skips a key that starts with `_`.
-            - {service: checkout-rpl, name: rpl.hidden, meta: {_probe.hidden: star-7f3a}}
-            # The custom peer tag stays on the span of a client root.
-            - {service: checkout-peer, name: peer.custom, meta: {custom.peer: peer-z}}
-            # The obfuscators that are off. Both sides keep the raw command or body that the probe holds, with its secret.
-            # The Redis and Valkey resources are quantized whatever the switch says, so they hold the command only.
-            - {service: probe-obf-redis-raw-command, name: redis.query, resource: SET, meta: {redis.raw_command: "SET obf_key canary-7f3a"}}
-            - {service: probe-obf-valkey-raw-command, name: valkey.query, resource: SET, meta: {valkey.raw_command: "SET obf_key canary-7f3a"}}
-            - {service: probe-obf-memcached-command, name: memcached.query, meta: {memcached.command: "set obf_key 0 0 canary-7f3a"}}
-            - {service: probe-obf-mongodb-query, name: mongodb.query, meta: {mongodb.query: '{"find": "obf_mongo", "filter": {"token": "canary-7f3a", "n": 5}}'}}
-            - {service: probe-obf-elasticsearch-body, name: elasticsearch.query, meta: {elasticsearch.body: '{"query": {"match": {"token": "canary-7f3a", "n": 5}}}'}}
-            - {service: probe-obf-opensearch-body, name: opensearch.query, meta: {opensearch.body: '{"query": {"match": {"token": "canary-7f3a", "n": 5}}}'}}
-            - {service: probe-obf-card-sixteen, name: Internal, meta: {payment.card: "4111111111111111"}}
-            # The normalize-only mode rewrites the query and keeps its literals. The Agent writes the normalized query to
-            # `db.statement` too, and ADP leaves `db.statement` as it was sent and adds `sql.query`.
-            - {service: checkout-sql, name: sql.normalize, resource: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}
-            - {side: baseline, service: checkout-sql, name: sql.normalize, meta: {db.statement: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}}
-            - {side: comparison, service: checkout-sql, name: sql.normalize, meta: {sql.query: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}}
-          # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference, so that each side's
-          # part of a difference goes stale on its own.
-          known_differences:
-            # The Agent drops these five traces, and ADP keeps them: the filters have no effect in ADP.
-            - gap: gap/otlp-trace-filters
-              issue: 2330
-              paths: [spans]
-              kinds: [extra]
-              when:
-                name:
-                  - flt.require.target
-                  - flt.require.target_child
-                  - flt.reject.target
-                  - flt.reject.target_child
-                  - flt.regex_require.target
-                  - flt.regex_require.target_child
-                  - flt.regex_reject.target
-                  - flt.regex_reject.target_child
-                  - flt.ignore.target
-                  - flt.ignore.target_child
-              reason: The Agent drops a trace when its root fails a tag filter or has an ignored resource. ADP reads the settings and does not apply them.
-            - gap: gap/otlp-trace-filters
-              issue: 2330
-              paths: [stats.groups]
-              kinds: [extra]
-              when:
-                name: [flt.require.target, flt.reject.target, flt.regex_require.target, flt.regex_reject.target, flt.ignore.target]
-              reason: The Agent computes no stats for a trace that it drops. ADP computes the stats of the root.
-            # The tags of Azure App Service, which the Agent adds from its environment to every span.
-            - gap: gap/otlp-azure-app-service-tags
-              issue: 2399
-              paths: [span.meta.aas.**]
-              kinds: [missing]
-              when:
-                service:
-                  - checkout-flt
-                  - checkout-rpl
-                  - checkout-peer
-                  - checkout-sql
-                  - probe-ssi
-                  - probe-obf-redis-raw-command
-                  - probe-obf-valkey-raw-command
-                  - probe-obf-memcached-command
-                  - probe-obf-mongodb-query
-                  - probe-obf-elasticsearch-body
-                  - probe-obf-opensearch-body
-                  - probe-obf-card-sixteen
-              reason: The Agent adds the tags of Azure App Service to each span when `WEBSITE_STACK` is set. ADP does not read the variables.
-            # The `*` rule on the attributes of a span event.
-            - gap: gap/otlp-replace-tags-span-events
-              issue: 3571
-              paths: ["span.span_events[0].attributes.**"]
-              kinds: [value]
-              when: {name: [rpl.star]}
-              reason: The Agent applies a replacement rule to the attributes of a span event too. ADP applies it to the attributes of the span only.
-            # The SQL query attributes. ADP adds `sql.query`, and leaves `db.statement` as the tracer sent it.
-            - gap: gap/otlp-sql-query-tag
-              issue: 3388
-              paths: [span.meta.sql.query]
-              kinds: [extra]
-              when: {service: [checkout-sql]}
-              reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
-            - gap: gap/otlp-sql-query-attributes
-              issue: 3388
-              paths: [span.meta.db.statement]
-              kinds: [value]
-              when: {service: [checkout-sql]}
-              reason: ADP keeps `db.statement` as the tracer sent it. The Agent writes the normalized query.
       - step: intake_from
         on: intake-adp
         telemetry: spans
@@ -242,3 +111,136 @@ procedure:
         select: {service: checkout-rpl}
         sender: adp
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after the intake of ADP holds the spans and the statistics of
+  # `checkout-rpl`.
+  - step: compare
+    telemetry: traces
+    comparison: intake-adp
+    baseline: intake-agent
+    # The fixture holds 23 traces and 30 spans. The Agent drops the traces of five roots, with their five children, so
+    # it holds 18 traces and 20 spans, and ADP holds all of them. Each top-level or measured span has a group: the
+    # Agent computes 19 groups, and ADP computes the same groups and the five groups of the roots that the Agent
+    # drops.
+    traces:
+      min_traces: 18
+      max_traces: 23
+      min_spans: 20
+      max_spans: 30
+      min_stats_groups: 19
+      max_stats_groups: 24
+      # What each side holds in the fields that a setting changes. An entry with a `side` holds one side to a value
+      # that the other side does not send yet, and a known difference covers the gap.
+      spans:
+        # The traces that the filters keep. The child of `flt.survivor` has the tags that a `reject` rule names and none of
+        # the tags that a `require` rule names, and the child of `flt.ignore.survivor` has the resource that the
+        # `ignore_resources` rule names. Both are kept because the filters check the root only.
+        - {service: checkout-flt, name: flt.survivor, meta: {provider_kind: gke-autopilot}}
+        - {service: checkout-flt, name: flt.survivor.child_targets, meta: {probe.block: "yes", probe.user: bot-1, probe.region: us-east}}
+        - {service: checkout-flt, name: flt.ignore.survivor}
+        - {service: checkout-flt, name: flt.ignore.survivor_child, resource: GET /health}
+        # The Agent adds the tags of Azure App Service to every span. ADP does not know them yet.
+        - side: baseline
+          service: checkout-flt
+          name: flt.survivor
+          meta:
+            aas.environment.instance_id: probe-instance
+            aas.environment.os: linux
+            aas.environment.runtime: Node.js
+            aas.resource.group: probe-rg
+            aas.resource.id: /subscriptions/11111111-2222-3333-4444-555555555555/resourcegroups/probe-rg/providers/microsoft.web/sites/probe-site
+            aas.site.kind: app
+            aas.site.name: probe-site
+            aas.site.type: app
+            aas.subscription.id: 11111111-2222-3333-4444-555555555555
+        # The replacement rules. Each probe holds one value, and both sides hold the rewritten value.
+        - {service: checkout-rpl, name: rpl.resource, resource: "GET /rpl/?/profile"}
+        - {service: checkout-rpl, name: rpl.tag, meta: {probe.secret: "?-xyz"}}
+        - {service: checkout-rpl, name: rpl.url, meta: {http.url: "https://example.com/rpl?token=?&x=1"}}
+        - {service: checkout-rpl, name: rpl.groups, meta: {probe.order: beta-alpha}}
+        - {service: checkout-rpl, name: rpl.star, meta: {probe.note: "card ? here"}}
+        # The `*` rule skips a key that starts with `_`.
+        - {service: checkout-rpl, name: rpl.hidden, meta: {_probe.hidden: star-7f3a}}
+        # The custom peer tag stays on the span of a client root.
+        - {service: checkout-peer, name: peer.custom, meta: {custom.peer: peer-z}}
+        # The obfuscators that are off. Both sides keep the raw command or body that the probe holds, with its secret.
+        # The Redis and Valkey resources are quantized whatever the switch says, so they hold the command only.
+        - {service: probe-obf-redis-raw-command, name: redis.query, resource: SET, meta: {redis.raw_command: "SET obf_key canary-7f3a"}}
+        - {service: probe-obf-valkey-raw-command, name: valkey.query, resource: SET, meta: {valkey.raw_command: "SET obf_key canary-7f3a"}}
+        - {service: probe-obf-memcached-command, name: memcached.query, meta: {memcached.command: "set obf_key 0 0 canary-7f3a"}}
+        - {service: probe-obf-mongodb-query, name: mongodb.query, meta: {mongodb.query: '{"find": "obf_mongo", "filter": {"token": "canary-7f3a", "n": 5}}'}}
+        - {service: probe-obf-elasticsearch-body, name: elasticsearch.query, meta: {elasticsearch.body: '{"query": {"match": {"token": "canary-7f3a", "n": 5}}}'}}
+        - {service: probe-obf-opensearch-body, name: opensearch.query, meta: {opensearch.body: '{"query": {"match": {"token": "canary-7f3a", "n": 5}}}'}}
+        - {service: probe-obf-card-sixteen, name: Internal, meta: {payment.card: "4111111111111111"}}
+        # The normalize-only mode rewrites the query and keeps its literals. The Agent writes the normalized query to
+        # `db.statement` too, and ADP leaves `db.statement` as it was sent and adds `sql.query`.
+        - {service: checkout-sql, name: sql.normalize, resource: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}
+        - {side: baseline, service: checkout-sql, name: sql.normalize, meta: {db.statement: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}}
+        - {side: comparison, service: checkout-sql, name: sql.normalize, meta: {sql.query: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}}
+      # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference, so that each side's
+      # part of a difference goes stale on its own.
+      known_differences:
+        # The Agent drops these five traces, and ADP keeps them: the filters have no effect in ADP.
+        - gap: gap/otlp-trace-filters
+          issue: 2330
+          paths: [spans]
+          kinds: [extra]
+          when:
+            name:
+              - flt.require.target
+              - flt.require.target_child
+              - flt.reject.target
+              - flt.reject.target_child
+              - flt.regex_require.target
+              - flt.regex_require.target_child
+              - flt.regex_reject.target
+              - flt.regex_reject.target_child
+              - flt.ignore.target
+              - flt.ignore.target_child
+          reason: The Agent drops a trace when its root fails a tag filter or has an ignored resource. ADP reads the settings and does not apply them.
+        - gap: gap/otlp-trace-filters
+          issue: 2330
+          paths: [stats.groups]
+          kinds: [extra]
+          when:
+            name: [flt.require.target, flt.reject.target, flt.regex_require.target, flt.regex_reject.target, flt.ignore.target]
+          reason: The Agent computes no stats for a trace that it drops. ADP computes the stats of the root.
+        # The tags of Azure App Service, which the Agent adds from its environment to every span.
+        - gap: gap/otlp-azure-app-service-tags
+          issue: 2399
+          paths: [span.meta.aas.**]
+          kinds: [missing]
+          when:
+            service:
+              - checkout-flt
+              - checkout-rpl
+              - checkout-peer
+              - checkout-sql
+              - probe-ssi
+              - probe-obf-redis-raw-command
+              - probe-obf-valkey-raw-command
+              - probe-obf-memcached-command
+              - probe-obf-mongodb-query
+              - probe-obf-elasticsearch-body
+              - probe-obf-opensearch-body
+              - probe-obf-card-sixteen
+          reason: The Agent adds the tags of Azure App Service to each span when `WEBSITE_STACK` is set. ADP does not read the variables.
+        # The `*` rule on the attributes of a span event.
+        - gap: gap/otlp-replace-tags-span-events
+          issue: 3571
+          paths: ["span.span_events[0].attributes.**"]
+          kinds: [value]
+          when: {name: [rpl.star]}
+          reason: The Agent applies a replacement rule to the attributes of a span event too. ADP applies it to the attributes of the span only.
+        # The SQL query attributes. ADP adds `sql.query`, and leaves `db.statement` as the tracer sent it.
+        - gap: gap/otlp-sql-query-tag
+          issue: 3388
+          paths: [span.meta.sql.query]
+          kinds: [extra]
+          when: {service: [checkout-sql]}
+          reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
+        - gap: gap/otlp-sql-query-attributes
+          issue: 3388
+          paths: [span.meta.db.statement]
+          kinds: [value]
+          when: {service: [checkout-sql]}
+          reason: ADP keeps `db.statement` as the tracer sent it. The Agent writes the normalized query.

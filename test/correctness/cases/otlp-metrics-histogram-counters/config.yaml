@@ -42,76 +42,6 @@ procedure:
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
   - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        # The series are the 3 buckets of each of `otlp.histogram` and the probes `delta_minmax`, `cumulative.rise`,
-        # `cumulative.fall`, `no_recorded` and `no_sum`, the 7 buckets of `bounds_format`, and the sketch of the
-        # exponential histogram: 6 * 3 + 7 + 1 = 26. The probe `bucketless` has no bucket, so it has no series, and
-        # `compare` fails if only one side sends one.
-        metrics:
-          min_series: 26
-          series:
-            # A delta histogram counts the observations of each bucket, and a cumulative histogram counts the
-            # differences of its points. The first point of a cumulative histogram reports nothing.
-            - {name: otlp.histogram.bucket, metric_type: count, value: 1, tags: ["lower_bound:-inf", "upper_bound:1.0"]}
-            - {name: otlp.histogram.bucket, metric_type: count, value: 2, tags: ["lower_bound:1.0", "upper_bound:10.0"]}
-            - {name: otlp.histogram.bucket, metric_type: count, value: 3, tags: ["lower_bound:10.0", "upper_bound:inf"]}
-            - {name: otlpprobe.mdist.delta_minmax.bucket, metric_type: count, value: 1,
-               tags: ["lower_bound:-inf", "upper_bound:1.0"]}
-            - {name: otlpprobe.mdist.delta_minmax.bucket, metric_type: count, value: 2,
-               tags: ["lower_bound:1.0", "upper_bound:10.0"]}
-            - {name: otlpprobe.mdist.delta_minmax.bucket, metric_type: count, value: 4,
-               tags: ["lower_bound:10.0", "upper_bound:inf"]}
-            # The differences of the three points are 2 and 1, 4 and 4, and 8 and 8.
-            - {name: otlpprobe.mdist.cumulative.rise.bucket, metric_type: count, value: 3,
-               tags: ["lower_bound:-inf", "upper_bound:1.0"]}
-            - {name: otlpprobe.mdist.cumulative.rise.bucket, metric_type: count, value: 8,
-               tags: ["lower_bound:1.0", "upper_bound:10.0"]}
-            - {name: otlpprobe.mdist.cumulative.rise.bucket, metric_type: count, value: 16,
-               tags: ["lower_bound:10.0", "upper_bound:inf"]}
-            # The count falls at point 2, but the receivers do not treat the buckets as reset. Each bucket holds the sum
-            # of its differences: -3 and 8, -6 and 8, and -12 and 24.
-            - {name: otlpprobe.mdist.cumulative.fall.bucket, metric_type: count, value: 5,
-               tags: ["lower_bound:-inf", "upper_bound:1.0"]}
-            - {name: otlpprobe.mdist.cumulative.fall.bucket, metric_type: count, value: 2,
-               tags: ["lower_bound:1.0", "upper_bound:10.0"]}
-            - {name: otlpprobe.mdist.cumulative.fall.bucket, metric_type: count, value: 12,
-               tags: ["lower_bound:10.0", "upper_bound:inf"]}
-            # A receiver writes a bound like Go: `0` for zero, `.0` after a whole number, and scientific notation below
-            # 1e-4 and from 1e6.
-            - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 1,
-               tags: ["lower_bound:-inf", "upper_bound:-2.0"]}
-            - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 2,
-               tags: ["lower_bound:-2.0", "upper_bound:0"]}
-            - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 4,
-               tags: ["lower_bound:0", "upper_bound:1e-05"]}
-            - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 8,
-               tags: ["lower_bound:1e-05", "upper_bound:0.001"]}
-            - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 16,
-               tags: ["lower_bound:0.001", "upper_bound:1e+06.0"]}
-            - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 32,
-               tags: ["lower_bound:1e+06.0", "upper_bound:1.2e+06.0"]}
-            - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 64,
-               tags: ["lower_bound:1.2e+06.0", "upper_bound:inf"]}
-            # A receiver skips the flagged point of `no_recorded`, which has 8 observations in the second bucket. A
-            # bucket with no observation still has a series.
-            - {name: otlpprobe.mdist.no_recorded.bucket, metric_type: count, value: 1,
-               tags: ["lower_bound:-inf", "upper_bound:1.0"]}
-            - {name: otlpprobe.mdist.no_recorded.bucket, metric_type: count, value: 0,
-               tags: ["lower_bound:1.0", "upper_bound:10.0"]}
-            - {name: otlpprobe.mdist.no_recorded.bucket, metric_type: count, value: 0,
-               tags: ["lower_bound:10.0", "upper_bound:inf"]}
-            - {name: otlpprobe.mdist.no_sum.bucket, metric_type: count, value: 2,
-               tags: ["lower_bound:-inf", "upper_bound:1.0"]}
-            - {name: otlpprobe.mdist.no_sum.bucket, metric_type: count, value: 0,
-               tags: ["lower_bound:1.0", "upper_bound:10.0"]}
-            - {name: otlpprobe.mdist.no_sum.bucket, metric_type: count, value: 1,
-               tags: ["lower_bound:10.0", "upper_bound:inf"]}
-            # The default of a receiver is to send no `.count` and no `.sum`, so the sketch of the exponential histogram
-            # is the only series that is not a bucket.
-            - {name: otlpprobe.mdist.exp, metric_type: sketch}
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -132,3 +62,74 @@ procedure:
         select: {name_prefix: "otlpprobe.mdist."}
         sender: agent
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the probes.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # The series are the 3 buckets of each of `otlp.histogram` and the probes `delta_minmax`, `cumulative.rise`,
+    # `cumulative.fall`, `no_recorded` and `no_sum`, the 7 buckets of `bounds_format`, and the sketch of the
+    # exponential histogram: 6 * 3 + 7 + 1 = 26. The probe `bucketless` has no bucket, so it has no series, and
+    # `compare` fails if only one side sends one.
+    metrics:
+      min_series: 26
+      series:
+        # A delta histogram counts the observations of each bucket, and a cumulative histogram counts the
+        # differences of its points. The first point of a cumulative histogram reports nothing.
+        - {name: otlp.histogram.bucket, metric_type: count, value: 1, tags: ["lower_bound:-inf", "upper_bound:1.0"]}
+        - {name: otlp.histogram.bucket, metric_type: count, value: 2, tags: ["lower_bound:1.0", "upper_bound:10.0"]}
+        - {name: otlp.histogram.bucket, metric_type: count, value: 3, tags: ["lower_bound:10.0", "upper_bound:inf"]}
+        - {name: otlpprobe.mdist.delta_minmax.bucket, metric_type: count, value: 1,
+           tags: ["lower_bound:-inf", "upper_bound:1.0"]}
+        - {name: otlpprobe.mdist.delta_minmax.bucket, metric_type: count, value: 2,
+           tags: ["lower_bound:1.0", "upper_bound:10.0"]}
+        - {name: otlpprobe.mdist.delta_minmax.bucket, metric_type: count, value: 4,
+           tags: ["lower_bound:10.0", "upper_bound:inf"]}
+        # The differences of the three points are 2 and 1, 4 and 4, and 8 and 8.
+        - {name: otlpprobe.mdist.cumulative.rise.bucket, metric_type: count, value: 3,
+           tags: ["lower_bound:-inf", "upper_bound:1.0"]}
+        - {name: otlpprobe.mdist.cumulative.rise.bucket, metric_type: count, value: 8,
+           tags: ["lower_bound:1.0", "upper_bound:10.0"]}
+        - {name: otlpprobe.mdist.cumulative.rise.bucket, metric_type: count, value: 16,
+           tags: ["lower_bound:10.0", "upper_bound:inf"]}
+        # The count falls at point 2, but the receivers do not treat the buckets as reset. Each bucket holds the sum
+        # of its differences: -3 and 8, -6 and 8, and -12 and 24.
+        - {name: otlpprobe.mdist.cumulative.fall.bucket, metric_type: count, value: 5,
+           tags: ["lower_bound:-inf", "upper_bound:1.0"]}
+        - {name: otlpprobe.mdist.cumulative.fall.bucket, metric_type: count, value: 2,
+           tags: ["lower_bound:1.0", "upper_bound:10.0"]}
+        - {name: otlpprobe.mdist.cumulative.fall.bucket, metric_type: count, value: 12,
+           tags: ["lower_bound:10.0", "upper_bound:inf"]}
+        # A receiver writes a bound like Go: `0` for zero, `.0` after a whole number, and scientific notation below
+        # 1e-4 and from 1e6.
+        - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 1,
+           tags: ["lower_bound:-inf", "upper_bound:-2.0"]}
+        - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 2,
+           tags: ["lower_bound:-2.0", "upper_bound:0"]}
+        - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 4,
+           tags: ["lower_bound:0", "upper_bound:1e-05"]}
+        - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 8,
+           tags: ["lower_bound:1e-05", "upper_bound:0.001"]}
+        - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 16,
+           tags: ["lower_bound:0.001", "upper_bound:1e+06.0"]}
+        - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 32,
+           tags: ["lower_bound:1e+06.0", "upper_bound:1.2e+06.0"]}
+        - {name: otlpprobe.mdist.bounds_format.bucket, metric_type: count, value: 64,
+           tags: ["lower_bound:1.2e+06.0", "upper_bound:inf"]}
+        # A receiver skips the flagged point of `no_recorded`, which has 8 observations in the second bucket. A
+        # bucket with no observation still has a series.
+        - {name: otlpprobe.mdist.no_recorded.bucket, metric_type: count, value: 1,
+           tags: ["lower_bound:-inf", "upper_bound:1.0"]}
+        - {name: otlpprobe.mdist.no_recorded.bucket, metric_type: count, value: 0,
+           tags: ["lower_bound:1.0", "upper_bound:10.0"]}
+        - {name: otlpprobe.mdist.no_recorded.bucket, metric_type: count, value: 0,
+           tags: ["lower_bound:10.0", "upper_bound:inf"]}
+        - {name: otlpprobe.mdist.no_sum.bucket, metric_type: count, value: 2,
+           tags: ["lower_bound:-inf", "upper_bound:1.0"]}
+        - {name: otlpprobe.mdist.no_sum.bucket, metric_type: count, value: 0,
+           tags: ["lower_bound:1.0", "upper_bound:10.0"]}
+        - {name: otlpprobe.mdist.no_sum.bucket, metric_type: count, value: 1,
+           tags: ["lower_bound:10.0", "upper_bound:inf"]}
+        # The default of a receiver is to send no `.count` and no `.sum`, so the sketch of the exponential histogram
+        # is the only series that is not a bucket.
+        - {name: otlpprobe.mdist.exp, metric_type: sketch}

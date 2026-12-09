@@ -48,7 +48,6 @@ procedure:
   # A side that falls back to V2 sends the same series and sketches, so `compare` passes it. Only the path steps catch
   # the fallback. Each step needs one item at least, because the load decides how many reach each intake.
   - parallel:
-      - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -77,3 +76,5 @@ procedure:
         sender: agent
         path: /api/intake/metrics/v3/sketches
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the probe metrics on the V3 paths.
+  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}

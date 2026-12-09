@@ -40,26 +40,29 @@ procedure:
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent. The Agent sends the metrics that it
-  # receives to its own intake.
+  # receives to its own intake. The fixture holds one point of the gauge, so a second point on a side fails the count.
   - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        metrics:
-          min_series: 1
-          series:
-            # The AWS rule takes `host.id`, not `host.name`.
-            - {name: otlp.ec2.metric, metric_type: gauge, value: 1, tags: ["host:i-1234567890abcdef0"]}
       - step: intake_from
         on: intake-adp
         telemetry: metrics
         select: {name_prefix: "otlp.ec2.metric"}
         sender: adp
+        count: 1
         timeout: 1m
       - step: intake_from
         on: intake-agent
         telemetry: metrics
         select: {name_prefix: "otlp.ec2.metric"}
         sender: agent
+        count: 1
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the gauge.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      min_series: 1
+      series:
+        # The AWS rule takes `host.id`, not `host.name`.
+        - {name: otlp.ec2.metric, metric_type: gauge, value: 1, tags: ["host:i-1234567890abcdef0"]}

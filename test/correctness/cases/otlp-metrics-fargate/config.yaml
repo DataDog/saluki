@@ -40,35 +40,38 @@ procedure:
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent. The Agent sends the metrics that it
-  # receives to its own intake.
+  # receives to its own intake. The fixture holds one point of the gauge, so a second point on a side fails the count.
   - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        metrics:
-          min_series: 1
-          series:
-            # The task is the source of the metric, so it has no host. An exact match shows that no `host` tag is
-            # present.
-            - name: otlp.fargate.metric
-              metric_type: gauge
-              value: 1
-              tags_match: exact
-              tags:
-                - instrumentation_scope:n/a
-                - instrumentation_scope_version:n/a
-                - service:otlp-test
-                - "task_arn:arn:aws:ecs:us-east-1:123456789012:task/test-cluster/test-task-id"
       - step: intake_from
         on: intake-adp
         telemetry: metrics
         select: {name_prefix: "otlp.fargate.metric"}
         sender: adp
+        count: 1
         timeout: 1m
       - step: intake_from
         on: intake-agent
         telemetry: metrics
         select: {name_prefix: "otlp.fargate.metric"}
         sender: agent
+        count: 1
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the gauge.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      min_series: 1
+      series:
+        # The task is the source of the metric, so it has no host. An exact match shows that no `host` tag is
+        # present.
+        - name: otlp.fargate.metric
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - instrumentation_scope:n/a
+            - instrumentation_scope_version:n/a
+            - service:otlp-test
+            - "task_arn:arn:aws:ecs:us-east-1:123456789012:task/test-cluster/test-task-id"

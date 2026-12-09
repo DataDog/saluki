@@ -91,108 +91,6 @@ procedure:
       - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.metrics.send_histogram_aggregations, value: true, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.metrics.instrumentation_scope_metadata_as_tags, value: false, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: shared.static_tags.provider_kind, value: otlpprobe-kind, timeout: 60s}
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        # The series are the 18 probes of the sums and gauges, the 14 sums that become a gauge of their rate, the 5
-        # series of the summary, the 3 series of each of the histogram, `cumulative.rise` and `exp`, the 5 series of
-        # `delta_minmax`, the gauge `scope`, and the sums `ttl.idle` and `ttl.resend`: 18 + 14 + 5 + 3 * 3 + 5 + 1 + 2 =
-        # 54. Every series has the tag of the provider. It replaces the tags of `otlp_config.metrics.tags` on both
-        # sides, so the absence of `otlpprobe_user:replaced` shows that both sides discard that setting. It does not
-        # show that either side reads it.
-        metrics:
-          min_series: 54
-          series:
-            # The setting `keep` reports the first value of a cumulative monotonic sum as a count. So a total is the
-            # total of the default setting, plus the first value of each new sequence. The first value is the first
-            # point of a request. The tags of `cum.basic` are exact, so a scope tag or the tag of
-            # `otlp_config.metrics.tags` fails it.
-            # The first value 100, and the differences 1, 2 and 4.
-            - {name: otlpprobe.msum.cum.basic, metric_type: count, value: 107, tags: ["host:correctness-testing", "provider_kind:otlpprobe-kind"], tags_match: exact}
-            # The first value 100, and the differences 8 and 16. The reset reports nothing.
-            - {name: otlpprobe.msum.cum.reset_value, metric_type: count, value: 124, tags: ["provider_kind:otlpprobe-kind"]}
-            # The first value 100, and the differences 32 and 64. The new start time is a reset.
-            - {name: otlpprobe.msum.cum.reset_start, metric_type: count, value: 196, tags: ["provider_kind:otlpprobe-kind"]}
-            # The first value 100, and the difference 32. The point that starts at its own time is a reset.
-            - {name: otlpprobe.msum.cum.start_eq_time, metric_type: count, value: 132, tags: ["provider_kind:otlpprobe-kind"]}
-            # The first value 100, and the differences 1, 2 and 8.
-            - {name: otlpprobe.msum.cum.zero_start, metric_type: count, value: 111, tags: ["provider_kind:otlpprobe-kind"]}
-            # The first value 100, and the differences 2 and 4.
-            - {name: otlpprobe.msum.cum.out_of_order, metric_type: count, value: 106, tags: ["provider_kind:otlpprobe-kind"]}
-            # The first value 100, and the differences 16 and 32.
-            - {name: otlpprobe.msum.cum.dup_ts, metric_type: count, value: 148, tags: ["provider_kind:otlpprobe-kind"]}
-            # The first value 100, and the difference 64.
-            - {name: otlpprobe.msum.cum.int, metric_type: count, value: 164, tags: ["provider_kind:otlpprobe-kind"]}
-            # Each resource holds a metric of one point, so the first point of each pod is the first of the data points
-            # of its metric, and both first values count: 100 and 200. The differences are 4 and 8.
-            - {name: otlpprobe.msum.cum.pods, metric_type: count, value: 312, tags: ["provider_kind:otlpprobe-kind"]}
-            # The first value 1000, and the difference 3. The setting `auto` reports 3 only.
-            - {name: otlpprobe.msum.first.past, metric_type: count, value: 1003, tags: ["provider_kind:otlpprobe-kind"]}
-            # The first value 2000, and the difference 5. The setting `auto` reports the same total.
-            - {name: otlpprobe.msum.first.future, metric_type: count, value: 2005, tags: ["provider_kind:otlpprobe-kind"]}
-            # The setting changes no other sum. A non-monotonic sum is a gauge, and a delta sum is a count.
-            - {name: otlpprobe.msum.cum.nonmono, metric_type: gauge, value: 3, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.msum.delta.mono, metric_type: count, value: 7, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.msum.delta.nonmono, metric_type: count, value: 6, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.msum.delta.no_recorded, metric_type: count, value: 3, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.msum.delta.exemplar, metric_type: count, value: 16, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.msum.gauge.no_value, metric_type: gauge, value: 0, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.msum.gauge.last, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            # The first point of a sum that a receiver reports as a gauge of its rate is never reported, even with
-            # `keep`.
-            - {name: kafka.net.bytes_out.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: kafka.net.bytes_in.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: kafka.replication.isr_shrinks.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: kafka.replication.isr_expands.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: kafka.replication.leader_elections.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: jvm.gc.minor_collection_count, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: jvm.gc.major_collection_count, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: jvm.gc.minor_collection_time, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: jvm.gc.major_collection_time, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: kafka.messages_in.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: kafka.request.produce.failed.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: kafka.request.fetch.failed.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: kafka.replication.unclean_leader_elections.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: kafka.log.flush_rate.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
-            # A summary count is a cumulative monotonic sum, so it holds the first value 10 and the difference 15. A
-            # summary sum is not, so it holds the difference 160.
-            - {name: otlpprobe.msum.summary.count, metric_type: count, value: 25, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.msum.summary.sum, metric_type: count, value: 160, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 14, tags: ["provider_kind:otlpprobe-kind", "quantile:0.5"]}
-            - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 30, tags: ["provider_kind:otlpprobe-kind", "quantile:0.99"]}
-            - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 31, tags: ["provider_kind:otlpprobe-kind", "quantile:1.0"]}
-            # The aggregations add `.count` and `.sum` to each sketch, and `.min` and `.max` to a delta histogram that
-            # has them. A cumulative histogram has no first value, so `cumulative.rise` holds the differences of its
-            # points: 14 + 13 and 40 + 30.
-            - {name: otlpprobe.msum.histogram, metric_type: sketch, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.msum.histogram.count, metric_type: count, value: 6, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.msum.histogram.sum, metric_type: count, value: 23.5, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.mdist.delta_minmax, metric_type: sketch, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.mdist.delta_minmax.count, metric_type: count, value: 7, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.mdist.delta_minmax.sum, metric_type: count, value: 30, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.mdist.delta_minmax.min, metric_type: gauge, value: 0.5, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.mdist.delta_minmax.max, metric_type: gauge, value: 12, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.mdist.cumulative.rise, metric_type: sketch, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.mdist.cumulative.rise.count, metric_type: count, value: 27, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.mdist.cumulative.rise.sum, metric_type: count, value: 70, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.mdist.exp, metric_type: sketch, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.mdist.exp.count, metric_type: count, value: 4, tags: ["provider_kind:otlpprobe-kind"]}
-            - {name: otlpprobe.mdist.exp.sum, metric_type: count, value: 7.5, tags: ["provider_kind:otlpprobe-kind"]}
-            # The scope of this gauge has a name, a version and an attribute. With
-            # `instrumentation_scope_metadata_as_tags: false` the series holds none of their tags.
-            - {name: otlpprobe.msum.scope, metric_type: gauge, value: 1, tags: ["host:correctness-testing", "provider_kind:otlpprobe-kind"], tags_match: exact}
-            # The series of `ttl.idle` has a first point in each request, and the receiver forgot the series between
-            # them: 4 + 12. A receiver that kept the series for the default hour would hold 4 + 8.
-            - {name: otlpprobe.msum.ttl.idle, metric_type: count, value: 16, tags: ["provider_kind:otlpprobe-kind"]}
-            # The two sides differ in the total of `ttl.resend`, which the known difference below covers.
-            - {name: otlpprobe.msum.ttl.resend, metric_type: count, tags: ["provider_kind:otlpprobe-kind"]}
-          known_differences:
-            - gap: gap/otlp-delta-ttl-resend-refresh
-              issue: 3565
-              names: [otlpprobe.msum.ttl.resend]
-              difference: {value: {baseline: 6, comparison: 3}}
-              reason: ADP reads a series for each dropped point, and that keeps it alive. The Agent forgets a series 15 seconds after its last accepted point, so each resend after that starts a new sequence.
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -205,3 +103,106 @@ procedure:
         select: {name_prefix: "otlpprobe."}
         sender: agent
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the probes.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # The series are the 18 probes of the sums and gauges, the 14 sums that become a gauge of their rate, the 5
+    # series of the summary, the 3 series of each of the histogram, `cumulative.rise` and `exp`, the 5 series of
+    # `delta_minmax`, the gauge `scope`, and the sums `ttl.idle` and `ttl.resend`: 18 + 14 + 5 + 3 * 3 + 5 + 1 + 2 =
+    # 54. Every series has the tag of the provider. It replaces the tags of `otlp_config.metrics.tags` on both
+    # sides, so the absence of `otlpprobe_user:replaced` shows that both sides discard that setting. It does not
+    # show that either side reads it.
+    metrics:
+      min_series: 54
+      series:
+        # The setting `keep` reports the first value of a cumulative monotonic sum as a count. So a total is the
+        # total of the default setting, plus the first value of each new sequence. The first value is the first
+        # point of a request. The tags of `cum.basic` are exact, so a scope tag or the tag of
+        # `otlp_config.metrics.tags` fails it.
+        # The first value 100, and the differences 1, 2 and 4.
+        - {name: otlpprobe.msum.cum.basic, metric_type: count, value: 107, tags: ["host:correctness-testing", "provider_kind:otlpprobe-kind"], tags_match: exact}
+        # The first value 100, and the differences 8 and 16. The reset reports nothing.
+        - {name: otlpprobe.msum.cum.reset_value, metric_type: count, value: 124, tags: ["provider_kind:otlpprobe-kind"]}
+        # The first value 100, and the differences 32 and 64. The new start time is a reset.
+        - {name: otlpprobe.msum.cum.reset_start, metric_type: count, value: 196, tags: ["provider_kind:otlpprobe-kind"]}
+        # The first value 100, and the difference 32. The point that starts at its own time is a reset.
+        - {name: otlpprobe.msum.cum.start_eq_time, metric_type: count, value: 132, tags: ["provider_kind:otlpprobe-kind"]}
+        # The first value 100, and the differences 1, 2 and 8.
+        - {name: otlpprobe.msum.cum.zero_start, metric_type: count, value: 111, tags: ["provider_kind:otlpprobe-kind"]}
+        # The first value 100, and the differences 2 and 4.
+        - {name: otlpprobe.msum.cum.out_of_order, metric_type: count, value: 106, tags: ["provider_kind:otlpprobe-kind"]}
+        # The first value 100, and the differences 16 and 32.
+        - {name: otlpprobe.msum.cum.dup_ts, metric_type: count, value: 148, tags: ["provider_kind:otlpprobe-kind"]}
+        # The first value 100, and the difference 64.
+        - {name: otlpprobe.msum.cum.int, metric_type: count, value: 164, tags: ["provider_kind:otlpprobe-kind"]}
+        # Each resource holds a metric of one point, so the first point of each pod is the first of the data points
+        # of its metric, and both first values count: 100 and 200. The differences are 4 and 8.
+        - {name: otlpprobe.msum.cum.pods, metric_type: count, value: 312, tags: ["provider_kind:otlpprobe-kind"]}
+        # The first value 1000, and the difference 3. The setting `auto` reports 3 only.
+        - {name: otlpprobe.msum.first.past, metric_type: count, value: 1003, tags: ["provider_kind:otlpprobe-kind"]}
+        # The first value 2000, and the difference 5. The setting `auto` reports the same total.
+        - {name: otlpprobe.msum.first.future, metric_type: count, value: 2005, tags: ["provider_kind:otlpprobe-kind"]}
+        # The setting changes no other sum. A non-monotonic sum is a gauge, and a delta sum is a count.
+        - {name: otlpprobe.msum.cum.nonmono, metric_type: gauge, value: 3, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.msum.delta.mono, metric_type: count, value: 7, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.msum.delta.nonmono, metric_type: count, value: 6, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.msum.delta.no_recorded, metric_type: count, value: 3, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.msum.delta.exemplar, metric_type: count, value: 16, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.msum.gauge.no_value, metric_type: gauge, value: 0, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.msum.gauge.last, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        # The first point of a sum that a receiver reports as a gauge of its rate is never reported, even with
+        # `keep`.
+        - {name: kafka.net.bytes_out.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: kafka.net.bytes_in.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: kafka.replication.isr_shrinks.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: kafka.replication.isr_expands.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: kafka.replication.leader_elections.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: jvm.gc.minor_collection_count, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: jvm.gc.major_collection_count, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: jvm.gc.minor_collection_time, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: jvm.gc.major_collection_time, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: kafka.messages_in.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: kafka.request.produce.failed.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: kafka.request.fetch.failed.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: kafka.replication.unclean_leader_elections.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: kafka.log.flush_rate.rate, metric_type: gauge, value: 2, tags: ["provider_kind:otlpprobe-kind"]}
+        # A summary count is a cumulative monotonic sum, so it holds the first value 10 and the difference 15. A
+        # summary sum is not, so it holds the difference 160.
+        - {name: otlpprobe.msum.summary.count, metric_type: count, value: 25, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.msum.summary.sum, metric_type: count, value: 160, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 14, tags: ["provider_kind:otlpprobe-kind", "quantile:0.5"]}
+        - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 30, tags: ["provider_kind:otlpprobe-kind", "quantile:0.99"]}
+        - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 31, tags: ["provider_kind:otlpprobe-kind", "quantile:1.0"]}
+        # The aggregations add `.count` and `.sum` to each sketch, and `.min` and `.max` to a delta histogram that
+        # has them. A cumulative histogram has no first value, so `cumulative.rise` holds the differences of its
+        # points: 14 + 13 and 40 + 30.
+        - {name: otlpprobe.msum.histogram, metric_type: sketch, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.msum.histogram.count, metric_type: count, value: 6, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.msum.histogram.sum, metric_type: count, value: 23.5, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.mdist.delta_minmax, metric_type: sketch, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.mdist.delta_minmax.count, metric_type: count, value: 7, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.mdist.delta_minmax.sum, metric_type: count, value: 30, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.mdist.delta_minmax.min, metric_type: gauge, value: 0.5, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.mdist.delta_minmax.max, metric_type: gauge, value: 12, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.mdist.cumulative.rise, metric_type: sketch, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.mdist.cumulative.rise.count, metric_type: count, value: 27, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.mdist.cumulative.rise.sum, metric_type: count, value: 70, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.mdist.exp, metric_type: sketch, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.mdist.exp.count, metric_type: count, value: 4, tags: ["provider_kind:otlpprobe-kind"]}
+        - {name: otlpprobe.mdist.exp.sum, metric_type: count, value: 7.5, tags: ["provider_kind:otlpprobe-kind"]}
+        # The scope of this gauge has a name, a version and an attribute. With
+        # `instrumentation_scope_metadata_as_tags: false` the series holds none of their tags.
+        - {name: otlpprobe.msum.scope, metric_type: gauge, value: 1, tags: ["host:correctness-testing", "provider_kind:otlpprobe-kind"], tags_match: exact}
+        # The series of `ttl.idle` has a first point in each request, and the receiver forgot the series between
+        # them: 4 + 12. A receiver that kept the series for the default hour would hold 4 + 8.
+        - {name: otlpprobe.msum.ttl.idle, metric_type: count, value: 16, tags: ["provider_kind:otlpprobe-kind"]}
+        # The two sides differ in the total of `ttl.resend`, which the known difference below covers.
+        - {name: otlpprobe.msum.ttl.resend, metric_type: count, tags: ["provider_kind:otlpprobe-kind"]}
+      known_differences:
+        - gap: gap/otlp-delta-ttl-resend-refresh
+          issue: 3565
+          names: [otlpprobe.msum.ttl.resend]
+          difference: {value: {baseline: 6, comparison: 3}}
+          reason: ADP reads a series for each dropped point, and that keeps it alive. The Agent forgets a series 15 seconds after its last accepted point, so each resend after that starts a new sequence.

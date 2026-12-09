@@ -42,45 +42,6 @@ procedure:
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the spans and their statistics itself, and does not proxy the traces to the Agent.
   - parallel:
-      - step: compare
-        telemetry: traces
-        comparison: intake-adp
-        baseline: intake-agent
-        # Error tracking standalone mode forwards every trace, so each side holds the 2000 traces, the 4096 spans and
-        # the 119 groups of stats of the load. The receiver keeps every trace at its default rate, so every chunk has
-        # the priority 1, the decision maker -9 and the receiver rate 1.00. 393 traces have an error, 289 of them on a
-        # child only, and the comparison holds both sides to the same error chunks.
-        traces:
-          min_traces: 2000
-          max_traces: 2000
-          min_spans: 4096
-          max_spans: 4096
-          spans:
-            - service: api-gateway
-              resource: "GET /api/v1/products/{id}"
-              priority: 1
-              chunk_tags: {_dd.otlp_sr: "1.00", _dd.p.dm: "-9"}
-            - service: api-gateway
-              resource: "GET /api/v1/products"
-              priority: 1
-              chunk_tags: {_dd.otlp_sr: "1.00", _dd.p.dm: "-9"}
-            - service: product-service
-              resource: ProductService/GetProduct
-              priority: 1
-              chunk_tags: {_dd.otlp_sr: "1.00", _dd.p.dm: "-9"}
-            - service: product-service
-              resource: ProductService/ListProducts
-              priority: 1
-              chunk_tags: {_dd.otlp_sr: "1.00", _dd.p.dm: "-9"}
-          min_stats_groups: 119
-          known_differences:
-            # Only `api-gateway` sends HTTP spans, and the load gives their status code as a string.
-            - gap: gap/otlp-http-status-code-string
-              issue: 3433
-              paths: [span.meta.http.status_code]
-              kinds: [missing]
-              when: {service: [api-gateway]}
-              reason: The Agent sends a string HTTP status code in `meta` next to the number. ADP sends the number only.
       - step: intake_from
         on: intake-adp
         telemetry: spans
@@ -93,3 +54,44 @@ procedure:
         select: {service: api-gateway}
         sender: adp
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after the intake of ADP holds the spans and the statistics of
+  # `api-gateway`.
+  - step: compare
+    telemetry: traces
+    comparison: intake-adp
+    baseline: intake-agent
+    # Error tracking standalone mode forwards every trace, so each side holds the 2000 traces, the 4096 spans and
+    # the 119 groups of stats of the load. The receiver keeps every trace at its default rate, so every chunk has
+    # the priority 1, the decision maker -9 and the receiver rate 1.00. 393 traces have an error, 289 of them on a
+    # child only, and the comparison holds both sides to the same error chunks.
+    traces:
+      min_traces: 2000
+      max_traces: 2000
+      min_spans: 4096
+      max_spans: 4096
+      spans:
+        - service: api-gateway
+          resource: "GET /api/v1/products/{id}"
+          priority: 1
+          chunk_tags: {_dd.otlp_sr: "1.00", _dd.p.dm: "-9"}
+        - service: api-gateway
+          resource: "GET /api/v1/products"
+          priority: 1
+          chunk_tags: {_dd.otlp_sr: "1.00", _dd.p.dm: "-9"}
+        - service: product-service
+          resource: ProductService/GetProduct
+          priority: 1
+          chunk_tags: {_dd.otlp_sr: "1.00", _dd.p.dm: "-9"}
+        - service: product-service
+          resource: ProductService/ListProducts
+          priority: 1
+          chunk_tags: {_dd.otlp_sr: "1.00", _dd.p.dm: "-9"}
+      min_stats_groups: 119
+      known_differences:
+        # Only `api-gateway` sends HTTP spans, and the load gives their status code as a string.
+        - gap: gap/otlp-http-status-code-string
+          issue: 3433
+          paths: [span.meta.http.status_code]
+          kinds: [missing]
+          when: {service: [api-gateway]}
+          reason: The Agent sends a string HTTP status code in `meta` next to the number. ADP sends the number only.

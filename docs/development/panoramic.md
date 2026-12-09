@@ -817,8 +817,11 @@ A comparison case runs the Agent and ADP on the same load and compares what each
 - Wait for both sides to flush. A sender stays alive once it has sent everything, so the Agent and ADP can still
   resolve its identity. A `process_stable_for` on `load` for a little longer than an aggregation bucket gives them
   the time to flush.
-- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. A case
-  that pins a non-finite value that only the Agent sends has no `compare` step. See
+- When the fixture has items with known names, wait for each side to deliver them with `intake_from`. Give each step
+  an exact `count` when the fixture fixes the number of items.
+- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. `compare`
+  reads each intake once and does not retry, so run it after the delivery steps, not in the same `parallel` block. A
+  case that pins a non-finite value that only the Agent sends has no `compare` step. See
   [Checking metrics with a value that is not a number](#checking-metrics-with-a-value-that-is-not-a-number).
 
 The correctness cases have 8 or 12 minutes to run. A case with pods runs on kind: panoramic creates a missing
