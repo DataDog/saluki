@@ -222,12 +222,18 @@ impl MemoryBounds for ApmConfiguration {
             .with_single_value::<Apm>("component struct")
             .with_single_value::<ApmState>("component struct");
         if self.trace_intake.is_some() {
-            // The receiver telemetry window starts empty and grows up to its key cap.
+            // The receiver telemetry window starts empty and grows up to its key cap, each key holding its sketches at
+            // their bin limit.
+            let keys = receiver_telemetry::MAX_TAG_KEYS + 1;
             builder
                 .firm()
                 .with_map::<receiver_telemetry::ReceiverTags, receiver_telemetry::TagStats>(
                     "receiver telemetry window",
-                    receiver_telemetry::MAX_TAG_KEYS + 1,
+                    keys,
+                )
+                .with_array::<ddsketch::Bin>(
+                    "receiver telemetry sketch bins",
+                    keys * receiver_telemetry::SKETCHES_PER_KEY * receiver_telemetry::MAX_SKETCH_BINS,
                 );
         }
     }

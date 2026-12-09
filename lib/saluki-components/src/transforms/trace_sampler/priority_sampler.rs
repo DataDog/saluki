@@ -119,7 +119,9 @@ impl PrioritySampler {
             return 1.0;
         }
 
-        // A rate the tracer already applied wins, as in the trace-agent.
+        // A rate the tracer already applied wins, as in the trace-agent. By default it converts every payload to its
+        // internal v1.0 format and reads these keys with `AsDoubleValue` (`applyRateV1`), which also parses string and
+        // boolean attributes.
         for key in [AGENT_RATE_KEY, RULE_RATE_KEY, DEPRECATED_RATE_KEY] {
             if let Some(rate) = root.attributes.get(key).and_then(as_double_value) {
                 return rate;
@@ -270,13 +272,7 @@ mod tests {
             let (mut trace, root_idx) = get_test_trace_with_service("manual", i as u64);
             sampler.sample(start + BUCKET_DURATION * i as u32, &mut trace, root_idx, priority, 0.0);
         }
-        assert!(
-            sampler
-                .catalog
-                .rates_by_service("agent-env", &FastHashMap::default(), 0.0)
-                .len()
-                == 1
-        );
+        assert_eq!(rates.load().version, "", "manual priorities never move the window");
     }
 
     #[test]
@@ -293,6 +289,27 @@ mod tests {
             let attributes = &trace.spans()[root_idx].attributes;
             let expected_deprecated = (key == DEPRECATED_RATE_KEY).then_some(&AttributeValue::Float(0.25));
             assert_eq!(attributes.get(DEPRECATED_RATE_KEY), expected_deprecated, "{key}");
+        }
+    }
+
+    #[test]
+    fn tracer_rates_are_read_like_the_converted_trace_agent_path() {
+        // `applyRateV1` reads the rate with `AsDoubleValue`, which parses strings and maps booleans to 1 or 0.
+        for (value, expected) in [
+            (AttributeValue::String(MetaString::from("0.25")), 0.25),
+            (AttributeValue::Bool(true), 1.0),
+            (AttributeValue::Int(1), 1.0),
+        ] {
+            let sampler = get_test_priority_sampler(0.0);
+            let (mut trace, root_idx) = get_test_trace_with_service("web", 1);
+            trace.spans_mut()[root_idx]
+                .attributes
+                .insert(MetaString::from(AGENT_RATE_KEY), value);
+            assert_eq!(sampler.apply_rate(&mut trace, root_idx, &Signature(0)), expected);
+            assert!(
+                !trace.spans()[root_idx].attributes.contains_key(DEPRECATED_RATE_KEY),
+                "a tracer-applied rate isn't overwritten"
+            );
         }
     }
 
