@@ -212,17 +212,6 @@ pub(crate) fn ottl_error_mode(mode: traces::OttlErrorMode) -> ErrorMode {
 mod tests {
     use std::collections::HashMap;
 
-    #[test]
-    fn big_resource_raises_the_resource_limit() {
-        let mut traces = traces::Domain {
-            max_resource_len: 1234,
-            ..Default::default()
-        };
-        assert_eq!(effective_max_resource_len(&traces), 1234);
-        traces.features.push(traces::ApmFeature::BigResource);
-        assert_eq!(effective_max_resource_len(&traces), 15_000);
-    }
-
     use agent_data_plane_config::{
         shared::{Compression, Endpoints, MetricsEncoding},
         ConfigValue,
@@ -522,5 +511,16 @@ mod tests {
         ] {
             assert_eq!(expected, ottl_error_mode(configured), "{configured:?}");
         }
+    }
+
+    #[test]
+    fn big_resource_raises_the_resource_limit() {
+        let mut traces = traces::Domain {
+            max_resource_len: 1234,
+            ..Default::default()
+        };
+        assert_eq!(effective_max_resource_len(&traces), 1234);
+        traces.features.push(traces::ApmFeature::BigResource);
+        assert_eq!(effective_max_resource_len(&traces), 15_000);
     }
 }

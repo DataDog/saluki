@@ -18,9 +18,12 @@ use saluki_error::GenericError;
 use stringtheory::MetaString;
 
 use crate::common::traces::normalize::{
-    is_structured_meta_key, truncate_utf8_str, truncate_with_ellipses, MAX_META_KEY_LEN, MAX_META_VAL_LEN,
+    is_structured_meta_key, truncate_utf8_str, truncate_with_ellipses, ELLIPSIS, MAX_META_KEY_LEN, MAX_META_VAL_LEN,
     MAX_METRICS_KEY_LEN,
 };
+
+/// Strings this short may be stored inline, at an address that isn't theirs alone, so their results are never shared.
+const MIN_MEMO_LEN: usize = 64;
 
 /// Trace truncation configuration.
 pub struct TraceTruncationConfiguration {
@@ -69,7 +72,7 @@ pub(crate) fn truncate_spans(spans: &mut [Span], max_resource_len: usize, legacy
 
 /// Shares truncated strings across the spans of one buffer.
 ///
-/// Spans often share one allocation for a long value, such as an obfuscated SQL query from the obfuscation cache.
+/// Spans often share one allocation for a long value, such as a v0.5 or v1.0 string table entry.
 /// Truncating each copy separately would turn that one allocation into one per span, so each distinct source string
 /// is truncated once and every span gets the same shared result.
 #[derive(Default)]
@@ -79,9 +82,6 @@ pub(crate) struct Memo {
     /// One source string per entry, kept alive until the buffer is done so that no address is reused.
     sources: Vec<MetaString>,
 }
-
-/// Strings this short may be stored inline, at an address that isn't theirs alone, so their results are never shared.
-const MIN_MEMO_LEN: usize = 64;
 
 impl Memo {
     /// Replaces `s` by its truncation to `limit` bytes, with an ellipsis when `ellipsis` is set, sharing the result
@@ -147,13 +147,13 @@ fn rule(key: &str, value: &AttributeValue, legacy: bool) -> Rule {
 ///
 /// OTLP attributes were already truncated, with an ellipsis, when they were translated. Cutting them again would
 /// append a second ellipsis, so on OTLP spans a string within `limit + 3` bytes that ends in `...` is taken as already
-/// truncated. ponytail: this misreads a value of that exact shape that was never cut; drop it once translation stops
-/// truncating attributes itself.
-fn over(s: &str, limit: usize, legacy: bool) -> bool {
+/// truncated.
+///
+/// TODO: this misreads an untruncated value of exactly this shape. Remove the check once OTLP translation stops
+/// truncating attributes.
+fn needs_truncation(s: &str, limit: usize, legacy: bool) -> bool {
     s.len() > limit && !(legacy && s.len() <= limit + ELLIPSIS.len() && s.ends_with(ELLIPSIS))
 }
-
-const ELLIPSIS: &str = "...";
 
 fn truncate_span(span: &mut Span, max_resource_len: usize, legacy: bool, memo: &mut Memo) {
     // The resource gets no ellipsis.
@@ -168,7 +168,7 @@ fn truncate_span(span: &mut Span, max_resource_len: usize, legacy: bool, memo: &
             continue;
         }
         if let AttributeValue::String(s) = value {
-            if over(s, MAX_META_VAL_LEN, legacy) {
+            if needs_truncation(s, MAX_META_VAL_LEN, legacy) {
                 memo.replace(s, MAX_META_VAL_LEN, true);
             }
         }
@@ -177,7 +177,7 @@ fn truncate_span(span: &mut Span, max_resource_len: usize, legacy: bool, memo: &
         } else {
             MAX_METRICS_KEY_LEN
         };
-        if over(key, max_key_len, legacy) {
+        if needs_truncation(key, max_key_len, legacy) {
             rekeyed.push((rule == Rule::Meta, key.clone(), max_key_len));
         }
     }
@@ -192,7 +192,7 @@ fn truncate_span(span: &mut Span, max_resource_len: usize, legacy: bool, memo: &
     }
 
     for field in [&mut span.env, &mut span.component, &mut span.version] {
-        if over(field, MAX_META_VAL_LEN, legacy) {
+        if needs_truncation(field, MAX_META_VAL_LEN, legacy) {
             memo.replace(field, MAX_META_VAL_LEN, true);
         }
     }

@@ -33,7 +33,7 @@ use tokio::{
     pin,
     runtime::Handle,
     select,
-    time::{sleep, timeout, Instant, Sleep},
+    time::{sleep, timeout, Sleep},
 };
 use tokio_rustls::TlsAcceptor;
 use tonic::{body::Body as GrpcBody, server::NamedService, service::Routes};
@@ -722,14 +722,9 @@ async fn drive_connection<I>(
 ) where
     I: Read + Write + Unpin + Send + 'static,
 {
-    let started_at = Instant::now();
-    let request_remote_addr = remote_addr.clone();
-
     // Every request carries the address of the peer that sent it, which handlers read with the `ConnectInfo` extractor.
     let service = service.map_request(move |mut request: Request<hyper::body::Incoming>| {
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(request_remote_addr.clone()));
+        request.extensions_mut().insert(ConnectInfo(remote_addr.clone()));
         request
     });
     let service = TowerToHyperService::new(service);
@@ -741,14 +736,7 @@ async fn drive_connection<I>(
         select! {
             result = conn.as_mut() => {
                 if let Err(e) = result {
-                    error!(
-                        %listen_addr,
-                        %remote_addr,
-                        connection_duration_secs = started_at.elapsed().as_secs_f64(),
-                        error = %e,
-                        error_details = ?e,
-                        "Failed to serve HTTP connection."
-                    );
+                    error!(%listen_addr, error = %e, "Failed to serve HTTP connection.");
                 }
 
                 return;

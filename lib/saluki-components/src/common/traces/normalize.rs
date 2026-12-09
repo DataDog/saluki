@@ -29,7 +29,7 @@ pub const YEAR_2000_NANOSEC_TS: u64 = 946_684_800_000_000_000;
 pub const MAX_META_KEY_LEN: usize = 200;
 pub const MAX_META_VAL_LEN: usize = 25_000;
 pub const MAX_METRICS_KEY_LEN: usize = 200;
-const ELLIPSIS: &str = "...";
+pub(crate) const ELLIPSIS: &str = "...";
 
 // Structured meta tag suffixes, which also name the serialization format in use.
 const STRUCTURED_SUFFIXES: [&str; 3] = [".json", ".msgpack", ".protobuf"];
