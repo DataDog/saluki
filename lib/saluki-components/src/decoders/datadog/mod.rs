@@ -18,14 +18,13 @@
 //! - **Attribute maps are flat arrays** with three slots per entry (`key`, `type`, `value`).
 //! - **`AnyValue`** is a `uint32` type discriminant followed by the value.
 //!
-//! A reference takes a few bytes but can stand for a string of any length. Each resolved string is hashed into an
-//! attribute map, here and again downstream. The caller sets how many bytes the references of a payload may resolve
-//! to, per byte of the payload, so that the work for a payload follows its size. The bound is at least 1 MiB
-//! ([`DecodeError::ResolvedStringsTooLarge`](datadog::DecodeError::ResolvedStringsTooLarge)). The reference decoder
-//! keeps references as indexes and has no such bound. This bound is a deliberate deviation, and only payloads built
-//! to amplify reach it. The v0.5 decoder applies the same bound.
+//! A string reference takes a few bytes but can stand for a string of any length. The caller bounds the bytes that the
+//! references of a payload resolve to, per byte of the payload, with a floor of 1 MiB. A payload past the bound fails
+//! with [`DecodeError::ResolvedStringsTooLarge`](datadog::DecodeError::ResolvedStringsTooLarge). The trace-agent has no
+//! such bound, so this is a deliberate deviation. The v0.5 decoder applies the same bound.
+//!
 //! Every trace gets a copy of the payload's own fields and attributes, and downstream work is per trace. So the
-//! decoder charges them once per trace too.
+//! decoder charges those strings once per trace.
 //!
 //! [`decode_v1_payload`](datadog::decode_v1_payload) decodes one tracer payload into the unified
 //! `Trace` model, producing one `Trace` per trace chunk. String references are resolved to owned
