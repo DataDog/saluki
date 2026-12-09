@@ -236,7 +236,7 @@ impl Dictionary {
 /// one shared allocation.
 fn meta_string(bytes: &[u8]) -> MetaString {
     match simdutf8::basic::from_utf8(bytes) {
-        Ok(s) => MetaString::try_inline(s).unwrap_or_else(|| MetaString::from(Arc::<str>::from(s))),
+        Ok(s) => read::shared(s),
         Err(_) => MetaString::from(Arc::<str>::from(read::repair_utf8(bytes))),
     }
 }

@@ -1,11 +1,9 @@
 //! Decode-time string table for the v1.0 APM trace wire format.
 
-use std::sync::Arc;
-
 use stringtheory::MetaString;
 
 use super::error::DecodeError;
-use super::read::ResolvedBytes;
+use super::read::{shared, ResolvedBytes};
 
 /// A growing table of strings referenced by index within a single tracer payload.
 ///
@@ -41,8 +39,7 @@ impl StringTable {
     /// A string too long to inline gets one shared allocation, so that every reference to it shares it: cloning an
     /// owned [`MetaString`] copies it.
     pub fn add(&mut self, s: &str) -> u32 {
-        self.strings
-            .push(MetaString::try_inline(s).unwrap_or_else(|| MetaString::from(Arc::<str>::from(s))));
+        self.strings.push(shared(s));
         (self.strings.len() - 1) as u32
     }
 

@@ -85,8 +85,8 @@ can produce false positives.
 Some trace decoder tests compare Saluki's output with what the trace-agent itself produces from the same input, rather
 than with our reading of its code. The `*_cases.json` fixtures in `lib/saluki-components/src/decoders/datadog/testdata/`
 hold, for each body, the tracer payload that the trace-agent's receiver (`decodeConvertedTracerPayload`) decoded from
-it, or the error it reported. They were generated once, by running `decodeConvertedTracerPayload` from a checkout of
-`datadog-agent` on each body. To add a case, take its expected value from the trace-agent's receiver for the same
+it, or the error it reported. We generated them with an oracle, a Go program outside this repository that runs
+`decodeConvertedTracerPayload` on each body. Running it needs Go and a checkout of `datadog-agent`. To add a case, take its expected value from the trace-agent's receiver for the same
 body, then run the decoder tests:
 
 ```shell

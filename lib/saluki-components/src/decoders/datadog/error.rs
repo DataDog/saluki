@@ -91,6 +91,16 @@ pub enum DecodeError {
         limit: usize,
     },
 
+    /// The strings that every trace of the payload carries exceed the payload's bound, counted once per trace.
+    ///
+    /// The intake checks this for every payload format, including those with no string references. The trace-agent
+    /// has no such limit, and only payloads built to amplify reach it.
+    #[snafu(display("the strings every trace carries exceed {limit} bytes"))]
+    TraceStringsTooLarge {
+        /// The payload's bound, in bytes.
+        limit: usize,
+    },
+
     /// An attribute map's flat array length was not a multiple of three (`key`, `type`, `value`).
     #[snafu(display("invalid attribute array length {len} - must be a multiple of 3"))]
     InvalidAttributeArrayLen {

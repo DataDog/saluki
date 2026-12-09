@@ -28,8 +28,6 @@
 //! Chunks without spans are dropped. Span event attributes of an unknown type are dropped, as are unknown array
 //! elements, and an array attribute without an array is an empty array.
 
-use std::sync::Arc;
-
 use datadog_protos::traces::{
     AttributeAnyValue, AttributeArrayValue, Span as ClassicSpan, SpanEvent as ClassicSpanEvent,
     SpanLink as ClassicSpanLink, TraceChunk, TracerPayload,
@@ -40,6 +38,7 @@ use saluki_core::data_model::event::trace::{
 };
 use stringtheory::MetaString;
 
+use super::read::shared;
 use super::v04::{
     span_kind, ChunkPromoted, PayloadPromoted, RootPriority, PRIORITY_NONE, TAG_APM_MODE, TAG_CONVERTED_V1,
     TAG_GIT_COMMIT_SHA,
@@ -321,12 +320,6 @@ fn parse_uint(s: &[u8], base: u64, bit_size: u32) -> Result<u64, u64> {
         }
     }
     Ok(n)
-}
-
-/// Converts a string, inlining it when it is short enough and sharing one allocation otherwise: cloning an owned
-/// [`MetaString`] copies it.
-fn shared(value: &str) -> MetaString {
-    MetaString::try_inline(value).unwrap_or_else(|| MetaString::from(Arc::<str>::from(value)))
 }
 
 /// Converts an owned string, inlining it when it is short enough rather than keeping its allocation.

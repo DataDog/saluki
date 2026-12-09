@@ -13,8 +13,10 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::hash::{BuildHasher, Hash};
+use std::sync::Arc;
 
 use rmp::decode::{bytes::BytesReadError, DecodeStringError, NumValueReadError, ValueReadError};
+use stringtheory::MetaString;
 
 use super::error::DecodeError;
 
@@ -63,8 +65,8 @@ pub struct ResolvedBytes {
 }
 
 /// Returns the bound on the strings a payload of `payload_len` bytes may resolve to: `per_payload_byte` times its
-/// length, and at least [`MIN_RESOLVED_BYTES`].
-pub fn resolved_limit(payload_len: usize, per_payload_byte: usize) -> usize {
+/// length, and at least 1 MiB.
+pub(crate) fn resolved_limit(payload_len: usize, per_payload_byte: usize) -> usize {
     payload_len.saturating_mul(per_payload_byte).max(MIN_RESOLVED_BYTES)
 }
 
@@ -92,6 +94,13 @@ impl ResolvedBytes {
             None => Err(DecodeError::ResolvedStringsTooLarge { limit: self.limit }),
         }
     }
+}
+
+/// Converts a string, inlining it when it is short enough and sharing one allocation otherwise.
+///
+/// Cloning an owned [`MetaString`] copies it, so a string that many values reference needs the shared form.
+pub(crate) fn shared(value: &str) -> MetaString {
+    MetaString::try_inline(value).unwrap_or_else(|| MetaString::from(Arc::<str>::from(value)))
 }
 
 /// Releases the capacity a map reserved with [`preallocation`] when far fewer entries decoded.
