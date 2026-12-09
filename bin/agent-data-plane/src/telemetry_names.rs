@@ -82,11 +82,11 @@ mod tests {
     /// Add a name here only when ADP must send it under a name that the Datadog Agent owns.
     const ALLOWED_AGENT_NAMES: &[&str] = &[];
 
-    /// Files that hold `data_plane.*` configuration keys.
+    /// Prefixes of the `data_plane.*` configuration keys that the crate source holds.
     ///
-    /// Configuration keys have the same form as prefixed internal metric names, so the scan doesn't look for
-    /// hand-written internal metric names in these files.
-    const CONFIG_KEY_FILES: &[&str] = &["src/config.rs", "src/component_inputs/otlp.rs"];
+    /// Configuration keys have the same form as prefixed internal metric names. The scan accepts a string literal that
+    /// starts with one of these prefixes as a configuration key. Add a prefix here only for configuration keys.
+    const CONFIG_KEY_PREFIXES: &[&str] = &["data_plane.experimental."];
 
     #[test]
     fn internal_metric_name_has_bootstrap_prefix() {
@@ -113,14 +113,6 @@ mod tests {
             format!("{INTERNAL_METRICS_PREFIX}."),
             format!("{INTERNAL_METRICS_PREFIX}__"),
         ];
-        let config_key_files: Vec<PathBuf> = CONFIG_KEY_FILES.iter().map(|file| manifest_dir.join(file)).collect();
-        for file in &config_key_files {
-            assert!(
-                file.is_file(),
-                "`CONFIG_KEY_FILES` lists a missing file: {}",
-                file.display()
-            );
-        }
 
         let mut files = Vec::new();
         collect_rust_files(&manifest_dir.join("src"), &mut files);
@@ -130,15 +122,15 @@ mod tests {
         let mut violations = Vec::new();
         for path in files.iter().filter(|path| **path != this_file) {
             let source = std::fs::read_to_string(path).expect("source file must be readable");
-            let has_config_keys = config_key_files.contains(path);
             for (line_idx, line) in source.lines().enumerate() {
                 for literal in string_literal_starts(line) {
                     let retired = RETIRED_PREFIXES.iter().any(|prefix| literal.starts_with(prefix));
                     let foreign_agent_name = literal.starts_with(AGENT_FORWARDED_PREFIX)
                         && !literal.starts_with(&data_plane_prefix)
                         && !ALLOWED_AGENT_NAMES.contains(&literal);
+                    let config_key = CONFIG_KEY_PREFIXES.iter().any(|prefix| literal.starts_with(prefix));
                     let hand_written_internal_name =
-                        !has_config_keys && internal_prefixes.iter().any(|prefix| literal.starts_with(prefix));
+                        !config_key && internal_prefixes.iter().any(|prefix| literal.starts_with(prefix));
                     if retired || foreign_agent_name || hand_written_internal_name {
                         let relative = path.strip_prefix(manifest_dir).unwrap_or(path);
                         violations.push(format!("{}:{}: \"{}\"", relative.display(), line_idx + 1, literal));
@@ -152,7 +144,8 @@ mod tests {
             "Found hand-written telemetry names, or names with a retired prefix. Use `data_plane_telemetry_name!` for \
              names that ADP puts directly into its pipelines, and `internal_metric_name!` to find internal metrics in \
              the registry. Register internal metrics without a prefix. If a `datadog.agent.` name is correct, add it \
-             to `ALLOWED_AGENT_NAMES` in src/telemetry_names.rs.\n{}",
+             to `ALLOWED_AGENT_NAMES` in src/telemetry_names.rs. If a `data_plane.` literal is a configuration key, \
+             add its prefix to `CONFIG_KEY_PREFIXES`.\n{}",
             violations.join("\n")
         );
     }
