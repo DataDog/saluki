@@ -155,6 +155,7 @@ pub(crate) struct Values {
 #[derive(Clone)]
 struct Known {
     realization: Realization,
+    dir: Option<String>,
     endpoints: BTreeMap<String, (Protocol, PlannedAddress)>,
     connections: BTreeMap<String, (String, Reached)>,
     container_id: Option<String>,
@@ -177,6 +178,7 @@ impl Values {
             .map(|(name, participant)| {
                 let known = Known {
                     realization: participant.realization,
+                    dir: participant.dir.clone(),
                     endpoints: participant
                         .endpoints
                         .iter()
@@ -302,9 +304,9 @@ impl Values {
                     })
                 };
                 match (part, enclosure) {
-                    (IdentityPart::Dir, enclosure) => enclosure
-                        .facts()
-                        .dir(owner)
+                    (IdentityPart::Dir, enclosure) => known
+                        .dir
+                        .clone()
                         .map(Lookup::Known)
                         .ok_or_else(|| format!("has no value: a {} has no directory at plan yet", enclosure)),
                     (IdentityPart::Ip, Enclosure::HostProcessGroup) => Ok(Lookup::Known("127.0.0.1".to_string())),

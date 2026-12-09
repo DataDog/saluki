@@ -4,8 +4,10 @@
 //!
 //! Both sides of a comparison run the Agent, so they take one default environment from here and cannot drift apart.
 //! The default environment moves every listener of the software off its own default port, as the harness has always
-//! done for integration cases. Entries that refer to an endpoint wire it; the rest are literals for listeners no case
-//! talks to. Every other endpoint is opt-in: a case that wants the listener writes the reference under the key the
+//! done for integration cases. Each entry that moves a listener refers to an endpoint and wires it, so the harness owns
+//! the port. `DD_GUI_PORT` is the one port entry with a literal: its `-1` turns the GUI off. Among host programs, which
+//! share the host's ports, the environment also takes the address of the Agent's relocated OTLP receiver from an
+//! endpoint. Every other endpoint is opt-in: a case that wants the listener writes the reference under the key the
 //! software reads.
 //!
 //! The Agent and ADP let environment mask `datadog.yaml`, so a default entry would override a key the case sets in its
@@ -39,6 +41,10 @@ pub(super) const IMAGE: &str = "saluki-images/datadog-agent:testing-devel";
 /// The name a case writes for the file ADP and the Agent read their configuration from, and its destination.
 pub(super) const DATADOG_YAML: &str = "datadog.yaml";
 pub(super) const DATADOG_YAML_PATH: &str = "/etc/datadog-agent/datadog.yaml";
+
+/// The destination of `datadog.yaml` among host programs. There, `agent-adp` declares no file names, so a case writes
+/// the destination.
+pub(super) const HOST_DATADOG_YAML: &str = "./datadog.yaml";
 
 /// The prefix of the default environment entries that only ADP reads.
 pub(super) const DATA_PLANE_PREFIX: &str = "DD_DATA_PLANE_";
@@ -80,20 +86,28 @@ const DEFAULT_ENV: &[DefaultEnv] = &[
         "otlp_config.receiver.protocols.http.endpoint",
         "0.0.0.0:{{ self.endpoints.agent_otlp_http.port }}",
     ),
-    env("DD_CMD_PORT", "cmd_port", "45001"),
+    env("DD_CMD_PORT", "cmd_port", "{{ self.endpoints.cmd.port }}"),
     env("DD_GUI_PORT", "GUI_port", "-1"),
-    env("DD_EXPVAR_PORT", "expvar_port", "45000"),
-    env("DD_PROCESS_CONFIG_CMD_PORT", "process_config.cmd_port", "46062"),
-    env("DD_AGENT_IPC_PORT", "agent_ipc.port", "45004"),
+    env("DD_EXPVAR_PORT", "expvar_port", "{{ self.endpoints.expvar.port }}"),
+    env(
+        "DD_PROCESS_CONFIG_CMD_PORT",
+        "process_config.cmd_port",
+        "{{ self.endpoints.process_cmd.port }}",
+    ),
+    env(
+        "DD_AGENT_IPC_PORT",
+        "agent_ipc.port",
+        "{{ self.endpoints.agent_ipc.port }}",
+    ),
     env(
         "DD_DATA_PLANE_SECURE_API_LISTEN_ADDRESS",
         "data_plane.secure_api_listen_address",
-        "tcp://0.0.0.0:45101",
+        "tcp://0.0.0.0:{{ self.endpoints.secure_api.port }}",
     ),
     env(
         "DD_DATA_PLANE_TELEMETRY_LISTEN_ADDR",
         "data_plane.telemetry_listen_addr",
-        "tcp://0.0.0.0:45102",
+        "tcp://0.0.0.0:{{ self.endpoints.telemetry.port }}",
     ),
 ];
 
@@ -114,6 +128,22 @@ const HOST_VIEW_ENV: &[DefaultEnv] = &[
         "DD_CONTAINER_CGROUP_ROOT",
         "container_cgroup_root",
         "/host/sys/fs/cgroup",
+    ),
+];
+
+/// The address of the Agent's relocated OTLP receiver among host programs, which share the host's ports. The Agent
+/// moves its OTLP receiver there when ADP's OTLP is on, and ADP proxies to it. A container or pod has ports of its own,
+/// so there the Agent keeps its default.
+const HOST_PROCESS_ENV: &[DefaultEnv] = &[
+    env(
+        "DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_AGENT_RECEIVER_GRPC_ENDPOINT",
+        "data_plane.experimental.otlp.proxy.agent_receiver_grpc_endpoint",
+        "127.0.0.1:{{ self.endpoints.agent_otlp_relocated_grpc.port }}",
+    ),
+    env(
+        "DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_AGENT_RECEIVER_HTTP_ENDPOINT",
+        "data_plane.experimental.otlp.proxy.agent_receiver_http_endpoint",
+        "127.0.0.1:{{ self.endpoints.agent_otlp_relocated_http.port }}",
     ),
 ];
 
@@ -327,14 +357,18 @@ pub(super) fn add_endpoints(
     Ok(())
 }
 
-/// Sets the default environment, with or without the entries only ADP reads, the host view when `with` asks for it, and
-/// kubelet access in a pod unless the case turns it off, withdrawing each entry the case sets itself.
+/// Sets the default environment, withdrawing each entry the case sets itself. With `data_plane`, it holds the entries
+/// only ADP reads, and among host programs the relocated OTLP receiver. It holds the host view when `with` asks for it,
+/// and kubelet access in a pod unless the case turns it off.
 pub(super) fn set_defaults(cx: &SpecContext<'_>, data_plane: bool, spec: &mut ParticipantSpec) -> Result<(), String> {
     let with: With = cx.with()?;
     let mut defaults: Vec<&DefaultEnv> = DEFAULT_ENV
         .iter()
         .filter(|entry| data_plane || !entry.key.starts_with(DATA_PLANE_PREFIX))
         .collect();
+    if data_plane && cx.realization.enclosure == Enclosure::HostProcessGroup {
+        defaults.extend(HOST_PROCESS_ENV);
+    }
     if with.host_view {
         defaults.extend(HOST_VIEW_ENV);
         let docker_socket = (cx.realization.enclosure != Enclosure::KubernetesPod).then_some(DOCKER_SOCKET_MOUNT);
@@ -407,7 +441,11 @@ fn withdraw_defaults(cx: &SpecContext<'_>, defaults: &[&DefaultEnv], spec: &mut 
 /// The case's `datadog.yaml`, or null if it supplies none. The file is parsed as the case wrote it, so a reference in
 /// it sits inside a quoted scalar.
 fn case_datadog_yaml(cx: &SpecContext<'_>) -> Result<Value, String> {
-    match cx.file_text(DATADOG_YAML)? {
+    let key = match cx.realization.enclosure {
+        Enclosure::HostProcessGroup => HOST_DATADOG_YAML,
+        Enclosure::LinuxContainer | Enclosure::KubernetesPod | Enclosure::WindowsContainer => DATADOG_YAML,
+    };
+    match cx.file_text(key)? {
         Some(text) => {
             saluki_config::yaml::from_str(text).map_err(|e| format!("{} does not parse as YAML: {}", DATADOG_YAML, e))
         }
@@ -458,13 +496,62 @@ mod tests {
     use crate::core::case::CASE_FILE;
     use crate::core::plan::PlannedParticipant;
 
+    /// The listeners of the Agent that the default environment moves: the endpoint, the entry, and its value.
+    const AGENT_PORTS: [(&str, &str, &str); 4] = [
+        ("cmd", "DD_CMD_PORT", "45001"),
+        ("expvar", "DD_EXPVAR_PORT", "45000"),
+        ("process_cmd", "DD_PROCESS_CONFIG_CMD_PORT", "46062"),
+        ("agent_ipc", "DD_AGENT_IPC_PORT", "45004"),
+    ];
+    /// The listeners of ADP that the default environment moves.
+    const DATA_PLANE_PORTS: [(&str, &str, &str); 2] = [
+        (
+            "secure_api",
+            "DD_DATA_PLANE_SECURE_API_LISTEN_ADDRESS",
+            "tcp://0.0.0.0:45101",
+        ),
+        (
+            "telemetry",
+            "DD_DATA_PLANE_TELEMETRY_LISTEN_ADDR",
+            "tcp://0.0.0.0:45102",
+        ),
+    ];
+    /// The Agent's relocated OTLP receiver, whose address the default environment sets among host programs only.
+    const RELOCATED_OTLP: [(&str, &str, &str); 2] = [
+        (
+            "agent_otlp_relocated_grpc",
+            "DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_AGENT_RECEIVER_GRPC_ENDPOINT",
+            "127.0.0.1:4319",
+        ),
+        (
+            "agent_otlp_relocated_http",
+            "DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_AGENT_RECEIVER_HTTP_ENDPOINT",
+            "127.0.0.1:4320",
+        ),
+    ];
+    /// Every realization of `agent-adp`.
+    const AGENT_ADP_REALIZATIONS: [(Os, &str); 4] = [
+        (Os::Linux, "{enclosure: linux-container}"),
+        (Os::Linux, "{enclosure: kubernetes-pod}"),
+        (Os::Macos, "{enclosure: host-process-group}"),
+        (Os::Windows, "{enclosure: windows-container}"),
+    ];
+
     /// Plans for Linux a case of one `agent` participant, realized as `realization`, with `extra` as more of its
     /// fields, and calls `check` with the plan of the participant.
     fn plan_agent(realization: &str, extra: &str, check: impl FnOnce(&PlannedParticipant)) {
+        plan_one("agent", Os::Linux, realization, extra, check);
+    }
+
+    /// Plans for `os` a case of one participant of `participant_type`, realized as `realization`, with `extra` as more
+    /// of its fields, and calls `check` with the plan of the participant.
+    fn plan_one(
+        participant_type: &str, os: Os, realization: &str, extra: &str, check: impl FnOnce(&PlannedParticipant),
+    ) {
         let config = format!(
-            "timeout: 1m\nsubject_os: [linux]\nparticipants:\n  agent:\n    type: agent\n    subject: true\n    \
+            "timeout: 1m\nsubject_os: [{}]\nparticipants:\n  agent:\n    type: {}\n    subject: true\n    \
              realization: {}\n{}procedure: []\n",
-            realization, extra
+            os, participant_type, realization, extra
         );
         let suite = tempfile::tempdir().unwrap();
         let dir = suite.path().join("case");
@@ -476,8 +563,100 @@ mod tests {
                 errors.iter().map(ToString::to_string).collect::<Vec<_>>()
             )
         });
-        let plan = plans.remove(&Os::Linux).unwrap();
+        let plan = plans.remove(&os).unwrap();
         check(&plan.participants["agent"]);
+    }
+
+    fn env_text(participant: &PlannedParticipant, key: &str) -> Option<String> {
+        participant.env.get(key).map(ToString::to_string)
+    }
+
+    /// Checks that `participant` has a wired endpoint for each of `ports`, and the entry that moves its listener.
+    fn assert_wired(participant: &PlannedParticipant, ports: &[(&str, &str, &str)]) {
+        for (endpoint, key, value) in ports {
+            assert_eq!(env_text(participant, key).as_deref(), Some(*value), "{}", key);
+            assert!(
+                participant.endpoints[*endpoint].unwired.is_none(),
+                "{} is not wired",
+                endpoint
+            );
+        }
+    }
+
+    /// Checks that `participant` has neither an endpoint nor an entry for any of `ports`.
+    fn assert_absent(participant: &PlannedParticipant, ports: &[(&str, &str, &str)]) {
+        for (endpoint, key, _) in ports {
+            assert!(!participant.env.contains_key(*key), "{}", key);
+            assert!(!participant.endpoints.contains_key(*endpoint), "{}", endpoint);
+        }
+    }
+
+    #[test]
+    fn every_port_the_default_environment_moves_is_a_wired_endpoint() {
+        for (os, realization) in AGENT_ADP_REALIZATIONS {
+            plan_one("agent-adp", os, realization, "", |adp| {
+                assert_wired(adp, &AGENT_PORTS);
+                assert_wired(adp, &DATA_PLANE_PORTS);
+                for (endpoint, _, _) in AGENT_PORTS.iter().chain(&DATA_PLANE_PORTS) {
+                    assert_eq!(adp.endpoints[*endpoint].protocol, Protocol::Tcp, "{}", endpoint);
+                }
+                if os == Os::Macos {
+                    assert_wired(adp, &RELOCATED_OTLP);
+                } else {
+                    assert_absent(adp, &RELOCATED_OTLP);
+                }
+            });
+        }
+
+        // The Agent alone moves its own listeners, and has none of ADP's.
+        for realization in ["{enclosure: linux-container}", "{enclosure: kubernetes-pod}"] {
+            plan_agent(realization, "", |agent| {
+                assert_wired(agent, &AGENT_PORTS);
+                assert_absent(agent, &DATA_PLANE_PORTS);
+                assert_absent(agent, &RELOCATED_OTLP);
+            });
+        }
+    }
+
+    #[test]
+    fn a_case_that_sets_a_moved_port_unwires_its_endpoint() {
+        for (os, realization) in AGENT_ADP_REALIZATIONS {
+            plan_one(
+                "agent-adp",
+                os,
+                realization,
+                "    env: {DD_CMD_PORT: \"7777\"}\n",
+                |adp| {
+                    assert_eq!(env_text(adp, "DD_CMD_PORT").as_deref(), Some("7777"));
+                    let unwired = adp.endpoints["cmd"].unwired.as_ref().expect("cmd should not be wired");
+                    assert_eq!(
+                        unwired.write.as_deref(),
+                        Some("DD_CMD_PORT: \"{{ self.endpoints.cmd.port }}\"")
+                    );
+                    assert_wired(adp, &AGENT_PORTS[1..]);
+                },
+            );
+        }
+
+        // Another name the software reads for the setting withdraws the entry.
+        plan_agent(
+            "{enclosure: linux-container}",
+            "    env: {DD_PROCESS_AGENT_CMD_PORT: \"7000\"}\n",
+            |agent| {
+                assert!(!agent.env.contains_key("DD_PROCESS_CONFIG_CMD_PORT"));
+                let unwired = agent.endpoints["process_cmd"]
+                    .unwired
+                    .as_ref()
+                    .expect("process_cmd should not be wired");
+                assert!(
+                    unwired.why.starts_with(
+                        "env sets DD_PROCESS_AGENT_CMD_PORT, so the default DD_PROCESS_CONFIG_CMD_PORT was withdrawn"
+                    ),
+                    "{}",
+                    unwired.why
+                );
+            },
+        );
     }
 
     #[test]

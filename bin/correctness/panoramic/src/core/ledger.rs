@@ -235,6 +235,29 @@ fn kept(kept_by: &str) -> Option<String> {
     Some(format!("kept because {} was not reclaimed", kept_by))
 }
 
+/// Removes `resource` during the reclaim walk. A directory is kept when `kept_by`, an earlier removal of the walk,
+/// failed or is unconfirmed, and a node directory waits for every namespace.
+async fn walk_step(resource: Resource, unsettled: bool, kept_by: Option<&str>, deadline: Instant) -> Removal {
+    match (&resource, kept_by) {
+        (Resource::Directory(_) | Resource::NodeDirectory { .. }, Some(kept_by)) => {
+            Removal::Settled((ReclaimResult::Leaked, kept(kept_by)))
+        }
+        (Resource::NodeDirectory { .. }, None) => Removal::AfterNamespaces(resource),
+        _ => match timeout_at(deadline, resource.remove(deadline)).await {
+            Ok(Ok(Some(terminating))) => Removal::Terminating(Box::new(terminating)),
+            Ok(Ok(None)) => Removal::Settled(removed(unsettled)),
+            Ok(Err(e)) => Removal::Settled((ReclaimResult::Leaked, Some(format!("{:#}", e)))),
+            Err(_) => Removal::Settled((
+                ReclaimResult::Unsettled,
+                Some(format!(
+                    "still being removed when the {:?} reclaim budget expired",
+                    RECLAIM_TIME
+                )),
+            )),
+        },
+    }
+}
+
 /// Keeps a completed removal unsettled when creation may still finish afterward.
 fn removed(unsettled: bool) -> Settled {
     if unsettled {
@@ -348,6 +371,7 @@ impl ResourceLedger {
 
     /// Attempts cleanup in reverse registration order under one deadline.
     ///
+    /// Host processes that are next to each other in the walk stop at the same time, so their grace periods overlap.
     /// Namespace deletions start during the walk; confirmation polls run concurrently afterward, and a node directory
     /// is removed once every namespace is confirmed gone. Returns results in reverse registration order and an issue
     /// for each failed or unconfirmed removal. Expiry drops pending removal
@@ -359,31 +383,27 @@ impl ResourceLedger {
         // kind-node paths and can finish independently of these host directories.
         let mut kept_by: Option<String> = None;
 
-        for Entry { resource, unsettled } in entries.into_iter().rev() {
-            let label = resource.to_string();
-            let namespace = matches!(resource, Resource::Namespace { .. });
-            let removal = match (&resource, &kept_by) {
-                (Resource::Directory(_) | Resource::NodeDirectory { .. }, Some(kept_by)) => {
-                    Removal::Settled((ReclaimResult::Leaked, kept(kept_by)))
-                }
-                (Resource::NodeDirectory { .. }, None) => Removal::AfterNamespaces(resource),
-                _ => match timeout_at(deadline, resource.remove(deadline)).await {
-                    Ok(Ok(Some(terminating))) => Removal::Terminating(Box::new(terminating)),
-                    Ok(Ok(None)) => Removal::Settled(removed(unsettled)),
-                    Ok(Err(e)) => Removal::Settled((ReclaimResult::Leaked, Some(format!("{:#}", e)))),
-                    Err(_) => Removal::Settled((
-                        ReclaimResult::Unsettled,
-                        Some(format!(
-                            "still being removed when the {:?} reclaim budget expired",
-                            RECLAIM_TIME
-                        )),
-                    )),
-                },
-            };
-            if let Removal::Settled((_, Some(_))) = removal {
-                kept_by.get_or_insert_with(|| label.clone());
+        let host_process = |entry: &Entry| matches!(entry.resource, Resource::HostProcess(_));
+        let mut walk = entries.into_iter().rev().peekable();
+        while let Some(entry) = walk.next() {
+            let mut step = vec![entry];
+            if host_process(&step[0]) {
+                step.extend(std::iter::from_fn(|| walk.next_if(host_process)));
             }
-            removals.push((label, unsettled, namespace, removal));
+            let kept_by_now = kept_by.as_deref();
+            let removed = join_all(step.into_iter().map(|Entry { resource, unsettled }| async move {
+                let label = resource.to_string();
+                let namespace = matches!(resource, Resource::Namespace { .. });
+                let removal = walk_step(resource, unsettled, kept_by_now, deadline).await;
+                (label, unsettled, namespace, removal)
+            }))
+            .await;
+            for (label, unsettled, namespace, removal) in removed {
+                if let Removal::Settled((_, Some(_))) = removal {
+                    kept_by.get_or_insert_with(|| label.clone());
+                }
+                removals.push((label, unsettled, namespace, removal));
+            }
         }
 
         let confirmed = join_all(
@@ -722,6 +742,72 @@ mod tests {
             )]
         );
         assert_eq!(issues, []);
+    }
+
+    /// Starts `name` in `dir` as a host process that ignores SIGTERM, and returns once it does.
+    #[cfg(unix)]
+    async fn ignoring_sigterm(name: &str, dir: &std::path::Path) -> HostProcess {
+        use airlock::container::Output;
+        use airlock::host::HostCommand;
+        use futures::StreamExt as _;
+
+        let command = HostCommand {
+            name: name.to_string(),
+            program: PathBuf::from("/bin/sh"),
+            args: ["-c", "trap '' TERM; echo ready; exec sleep 60"]
+                .map(str::to_string)
+                .to_vec(),
+            env: Default::default(),
+            dir: dir.to_path_buf(),
+            stdin: None,
+        };
+        let (process, mut output, _) = HostProcess::spawn(command).expect("sh should start");
+        loop {
+            let chunk = tokio::time::timeout(BOUND, output.next())
+                .await
+                .expect("sh should write within the bound");
+            match chunk {
+                Some(Ok(Output::Stdout(bytes))) if bytes.starts_with(b"ready") => return process,
+                Some(Ok(_)) => {}
+                Some(Err(e)) => panic!("the output of {} should be readable: {:#}", name, e),
+                None => panic!("{} should write `ready` before it closes its output", name),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_processes_next_to_each_other_stop_at_the_same_time() {
+        let parent = tempfile::tempdir().expect("temp dir should be creatable");
+        let directory = parent.path().join("state");
+        std::fs::create_dir(&directory).expect("the state directory should be creatable");
+        let ledger = ResourceLedger::default();
+        ledger.directory(directory.clone());
+        for name in ["first", "second"] {
+            ledger.host_process(ignoring_sigterm(name, &directory).await);
+        }
+
+        let started = Instant::now();
+        let (reclaim, issues) = reclaim(&ledger, BUDGET).await;
+        let took = started.elapsed();
+
+        assert_eq!(
+            reclaim,
+            [
+                entry("host_process:second", ReclaimResult::Reclaimed),
+                entry("host_process:first", ReclaimResult::Reclaimed),
+                entry(&format!("directory:{}", directory.display()), ReclaimResult::Reclaimed),
+            ]
+        );
+        assert_eq!(issues, []);
+        assert!(!directory.exists());
+        // Each process waits out the whole grace, and the two graces overlap.
+        assert!(
+            took >= STOP_GRACE && took < 2 * STOP_GRACE,
+            "reclaim took {:?}, and one grace is {:?}",
+            took,
+            STOP_GRACE
+        );
     }
 
     #[tokio::test]

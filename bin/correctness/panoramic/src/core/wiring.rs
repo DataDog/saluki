@@ -9,15 +9,19 @@
 //! `connect` is written on the consumer. A connection checks that the server's endpoint exists, is usable and has a
 //! route from the consumer. It orders the server's start before the consumer's, gates the consumer's start on the
 //! endpoint's readiness evidence, and delivers the address as the consumer reaches it through `self.connections`.
+//!
+//! Cases in different host slots run at the same time on one runner host. Before the first case, the run checks that
+//! no address of a host participant is held in two host slots.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::Serialize;
 
+use super::backend::HostSlot;
 use super::case::LoadedCase;
 use super::participant::{ConnectionTarget, Enclosure, Os, Realization};
-use super::plan::{PlannedParticipant, Problems};
+use super::plan::{CasePlan, PlannedParticipant, Problems};
 use super::spec::{Address, Consumed, EndpointSpec, Evidence, ParticipantSpec, Protocol, Wiring};
 use super::step::EndpointOperation;
 use super::template::{IdentityPart, Reference, Template};
@@ -157,9 +161,11 @@ impl fmt::Display for PlannedAddress {
 }
 
 impl PlannedEndpoint {
-    /// Plans one endpoint of `participant`: its address, its readiness evidence and how the runner reaches it.
+    /// Plans one endpoint of `participant`, whose own directory is `dir`: its address, its readiness evidence and how
+    /// the runner reaches it. A host participant's `slot` moves its port.
     pub(super) fn plan(
-        spec: EndpointSpec, ready: Option<Evidence>, participant: &str, realization: Realization,
+        spec: EndpointSpec, ready: Option<Evidence>, participant: &str, realization: Realization, dir: Option<&str>,
+        slot: Option<&HostSlot>,
     ) -> Result<Self, String> {
         let facts = realization.enclosure.facts();
         if !facts.listens.contains(&spec.protocol) {
@@ -170,9 +176,12 @@ impl PlannedEndpoint {
             ));
         }
         let address = match spec.address {
-            Address::Port(port) => PlannedAddress::Port(port),
+            Address::Port(port) => PlannedAddress::Port(match slot {
+                Some(slot) => slot.port(port)?,
+                None => port,
+            }),
             Address::Pipe(name) => PlannedAddress::Pipe(name),
-            Address::Path(path) => PlannedAddress::Path(socket_path(&path, participant, realization)?),
+            Address::Path(path) => PlannedAddress::Path(socket_path(&path, participant, dir, realization)?),
         };
         let evidence = ready.unwrap_or_else(|| spec.protocol.default_evidence());
         let probe = |operation| reach(operation, spec.protocol, spec.tls, realization.enclosure).map(Some);
@@ -227,9 +236,80 @@ impl PlannedEndpoint {
     }
 }
 
-/// Fills in a socket path, which may refer only to the participant's own directory, and checks its parts and that it
-/// is short enough for a Unix socket address.
-fn socket_path(path: &Template, participant: &str, realization: Realization) -> Result<String, String> {
+/// Checks that no two host slots hold one address. `plans` holds the plan of each case for each host slot it can run in.
+///
+/// A slot adds `10 * k` to each port of a host participant, and keeps a socket path that is not under the participant's
+/// own directory. So two ports that differ by a multiple of 10 can meet in two slots, and so can one socket path.
+///
+/// Returns one problem for each address that two or more host slots hold. It names the address, the endpoint and case
+/// that hold it in the first two of those slots, and how to fix it.
+pub(crate) fn check_host_slots<'a>(plans: impl IntoIterator<Item = &'a CasePlan>) -> Vec<String> {
+    // The first holder in each slot, by address and then by slot.
+    let mut holders: BTreeMap<(&str, String), BTreeMap<usize, Holder<'_>>> = BTreeMap::new();
+    for plan in plans {
+        let Some(slot) = &plan.host_slot else {
+            continue;
+        };
+        for (participant, planned) in &plan.participants {
+            if planned.realization.enclosure != Enclosure::HostProcessGroup {
+                continue;
+            }
+            for (endpoint, planned_endpoint) in &planned.endpoints {
+                let holder = Holder {
+                    case: &plan.case.name,
+                    participant,
+                    endpoint,
+                };
+                holders
+                    .entry(planned_endpoint.held())
+                    .or_default()
+                    .entry(slot.index)
+                    .or_insert(holder);
+            }
+        }
+    }
+    holders
+        .into_iter()
+        .filter_map(|((space, address), slots)| {
+            let mut slots = slots.into_iter();
+            let (first, holder) = slots.next()?;
+            let (second, other) = slots.next()?;
+            let fix = match space {
+                "socket path" => {
+                    "Cases in two host slots run at the same time, and a socket path outside the participant's own \
+                     directory is the same in every slot. Put the socket path under `{{ self.dir }}`."
+                }
+                _ => {
+                    "Cases in two host slots run at the same time, and slot k adds 10 * k to each port of a host \
+                     participant. Give one of the endpoints another port, or run fewer host slots."
+                }
+            };
+            Some(format!(
+                "Endpoint {} holds {} {} in host slot {}, and endpoint {} holds it in host slot {}.\n  {}",
+                holder, space, address, first, other, second, fix
+            ))
+        })
+        .collect()
+}
+
+/// An endpoint of a host participant, which holds an address in one host slot.
+struct Holder<'a> {
+    case: &'a str,
+    participant: &'a str,
+    endpoint: &'a str,
+}
+
+impl fmt::Display for Holder<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "'{}.{}' of case '{}'", self.participant, self.endpoint, self.case)
+    }
+}
+
+/// Fills in a socket path, which may refer only to the participant's own directory `dir`, and checks its parts and that
+/// it is short enough for a Unix socket address.
+fn socket_path(
+    path: &Template, participant: &str, dir: Option<&str>, realization: Realization,
+) -> Result<String, String> {
     let enclosure = realization.enclosure;
     let facts = enclosure.facts();
     let own_dir = |reference: &Reference| match reference {
@@ -240,7 +320,7 @@ fn socket_path(path: &Template, participant: &str, realization: Realization) -> 
         _ => false,
     };
     let filled = path.resolve(false, |reference| {
-        own_dir(reference).then(|| facts.dir(participant)).flatten()
+        own_dir(reference).then(|| dir.map(str::to_string)).flatten()
     });
     if let Some(reference) = filled.references().next() {
         let why = if own_dir(reference) {
@@ -604,7 +684,7 @@ impl PlannedConnection {
                 )
             }
             (Route::SharedDirectory, PlannedAddress::Path(path)) => {
-                check_shared_socket(path, &target.participant, server.realization)?;
+                check_shared_socket(path, server)?;
                 (format!("{}://{}", scheme, path), Reached::Path(path.clone()))
             }
             (_, address) => {
@@ -628,12 +708,12 @@ impl PlannedConnection {
 }
 
 /// Checks that a connected socket is under its server's own directory.
-fn check_shared_socket(path: &str, server: &str, realization: Realization) -> Result<(), String> {
-    let facts = realization.enclosure.facts();
-    let Some(dir) = facts.dir(server) else {
-        return Err(format!("a {} has no shared directory at plan", realization.enclosure));
+fn check_shared_socket(path: &str, server: &PlannedParticipant) -> Result<(), String> {
+    let enclosure = server.realization.enclosure;
+    let Some(dir) = &server.dir else {
+        return Err(format!("a {} has no shared directory at plan", enclosure));
     };
-    if !path.starts_with(&format!("{}{}", dir, facts.separator)) {
+    if !path.starts_with(&format!("{}{}", dir, enclosure.facts().separator)) {
         return Err(format!(
             "socket '{}' is not under {}, the server's own directory, which is the one every participant of the case \
              sees",

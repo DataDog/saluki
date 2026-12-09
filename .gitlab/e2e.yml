@@ -206,12 +206,12 @@ test-integration-linux-amd64:
   variables:
     TEST_ARCH: amd64
 
-# Runs the integration cases that declare macOS directly on a bare-metal macOS runner. No
-# Docker, no virtualization: panoramic spawns ADP (and the Core Agent for converged cases) as
-# real macOS processes under /tmp/panoramic, one case at a time. The Datadog Agent is
-# installed into a sandbox under /tmp/saluki-dda by the Makefile target (idempotent: re-uses
-# the install across runs if the pinned version is already present). The sandbox install never
-# touches /opt/datadog-agent, so any system install on the runner is left alone.
+# Runs the integration cases that declare macOS on a macOS runner: a Tart VM on arm64, a bare-metal host on amd64. No
+# Docker: panoramic spawns ADP and the Core Agent as real macOS processes. Up to PANORAMIC_HOST_SLOTS cases run at once,
+# each in its own host slot: slot 0 uses /tmp/panoramic and the declared ports, and slot k uses /tmp/panoramic-k and the
+# ports +10·k. The Datadog Agent is installed into a sandbox under /tmp/saluki-dda by the Makefile target (idempotent:
+# re-uses the install across runs if the pinned version is already present). The sandbox install never touches
+# /opt/datadog-agent, so any system install on the runner is left alone.
 .test-integration-macos-base:
   stage: e2e
   needs: []
@@ -245,19 +245,23 @@ test-integration-linux-amd64:
     #   - our own Core Agent sandbox under /tmp/saluki-dda (trace-agent / process-agent
     #     children that survived a non-graceful job termination still hold our shifted ports)
     #   - any stranded agent-data-plane process from a prior pipeline (built into
-    #     $CI_PROJECT_DIR/target/<profile>/, holds UDP 48125 / TCP 45100–45102 etc. across runs).
+    #     $CI_PROJECT_DIR/target/<profile>/, holds UDP 48125 / TCP 45100–45102 etc., +10·k in host slot k, across runs).
     #     Both profiles are swept because BUILD_PROFILE flows from .gitlab-ci.yml workflow
     #     rules: `release` on dev pipelines, `optimized-release` on tagged release pipelines.
     #   - a stranded datadog-intake process (built into $CI_PROJECT_DIR/target/release/), which holds TCP 2049 and
     #     UDP 9125 across runs.
     #   - stale Datadog Agent DMG mounts from interrupted installs; these runners persist across jobs.
-    #   - the state directory of participant cases, which panoramic refuses to start with while it exists.
+    #   - the state directories of participant cases, one per host slot, which panoramic refuses to start with while
+    #     they exist.
+    #   - a listener sampler that a cancelled job left running.
     - sudo pkill -9 -f /tmp/saluki-dda/ || true
     - bash ci/tooling/cleanup-macos-dda-mounts.sh || true
     - sudo pkill -9 -f /target/release/agent-data-plane || true
     - sudo pkill -9 -f /target/optimized-release/agent-data-plane || true
     - sudo pkill -9 -f /target/release/datadog-intake || true
-    - sudo rm -rf /tmp/panoramic
+    # The shell of the macOS runners is zsh, which fails a command when a glob matches nothing. sh doesn't.
+    - sudo sh -c 'rm -rf /tmp/panoramic /tmp/panoramic-*'
+    - bash ci/tooling/macos-listener-sampler.sh stop
   # These are the prerequisites of `make test-integration-macos-ci`, one per line so that the log timestamps show the
   # duration of each.
   # Provisioning is network-bound, so it runs in the background while the CPU-bound builds run.
@@ -268,8 +272,11 @@ test-integration-linux-amd64:
     - make build-integration-harness-host
     - make build-adp-host
     - if wait "$PROVISION_PID"; then cat "$PANORAMIC_LOG_DIR/provision.log"; else cat "$PANORAMIC_LOG_DIR/provision.log"; exit 1; fi
+    # Temporary: record the listeners while the cases run, to check the first runs with several host slots.
+    - bash ci/tooling/macos-listener-sampler.sh start "$PANORAMIC_LOG_DIR/host-diag/listeners.txt"
     - make test-integration-macos-run
   after_script:
+    - bash ci/tooling/macos-listener-sampler.sh stop
     # Write the JUnit report first. It needs no network, and a stale mount can stall the diagnostics below.
     - bash ci/tooling/report-panoramic-results.sh convert integration
     # Collect host-level diagnostics into the artifact so we have something to debug from
@@ -288,7 +295,17 @@ test-integration-linux-amd64:
     - bash ci/tooling/report-panoramic-results.sh upload
 
 test-integration-macos-arm64:
-  extends: [.macos-arm64-test-job, .test-integration-macos-base]
+  extends:
+    - .macos-arm64-test-job
+    - .test-integration-macos-base
+  variables:
+    PANORAMIC_HOST_SLOTS: "4"
 
 test-integration-macos-amd64:
-  extends: [.macos-amd64-test-job, .test-integration-macos-base, .skip-on-development-push]
+  extends:
+    - .macos-amd64-test-job
+    - .test-integration-macos-base
+    - .skip-on-development-push
+  variables:
+    # One case at a time until dogstatsd-replay-unix is checked with several host slots on Intel.
+    PANORAMIC_HOST_SLOTS: "1"

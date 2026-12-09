@@ -83,6 +83,9 @@ pub struct RunReport {
     pub(crate) set: BTreeMap<String, String>,
     /// How many tests ran concurrently.
     pub parallelism: usize,
+    /// How many tests that run host processes ran concurrently, each in its own host slot. It is never more than
+    /// `parallelism`.
+    pub host_slots: usize,
     /// When the run started, as an RFC 3339 timestamp, or `null` if the system clock was out of range.
     pub started_at: Option<String>,
     /// Elapsed milliseconds at the last report update.
@@ -189,6 +192,9 @@ pub struct TestReport {
     /// The subject OS a participant case ran for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) subject_os: Option<Os>,
+    /// The host slot a test that runs host processes ran in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) host_slot: Option<usize>,
     /// Each participant of a participant case: its realization and, once it started, each process's exit and output.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) participants: BTreeMap<String, ParticipantRun>,
@@ -322,7 +328,8 @@ pub struct AssertionReport {
 impl RunReport {
     /// Creates a report in the `running` state that lists every selected test as not run.
     pub fn new(
-        suite_dirs: Vec<PathBuf>, runtime: String, parallelism: usize, log_dir: PathBuf, selected: Vec<String>,
+        suite_dirs: Vec<PathBuf>, runtime: String, parallelism: usize, host_slots: usize, log_dir: PathBuf,
+        selected: Vec<String>,
     ) -> Self {
         Self {
             schema_version: REPORT_SCHEMA_VERSION,
@@ -333,6 +340,7 @@ impl RunReport {
             runtime,
             set: BTreeMap::new(),
             parallelism,
+            host_slots,
             started_at: Timestamp::now()
                 .ok()
                 .map(|now| now.format(TimestampFormat::Rfc3339(TimeZone::system())).to_string()),
@@ -420,6 +428,7 @@ impl TestReport {
             issues: result.issues.clone(),
             skip_reason: result.skip_reason.clone(),
             subject_os: result.subject_os,
+            host_slot: result.host_slot,
             participants: result.participants.clone(),
             collected: result.collected.clone(),
             diagnostic_lines,
@@ -970,6 +979,7 @@ mod tests {
             vec![PathBuf::from("/cases")],
             "linux".to_string(),
             1,
+            1,
             PathBuf::from("/logs"),
             Vec::new(),
         );
@@ -982,6 +992,14 @@ mod tests {
             report.build_revision
         );
         assert!(!revision.is_empty());
+    }
+
+    #[test]
+    fn run_report_records_its_parallelism_and_host_slots() {
+        let report = RunReport::new(Vec::new(), "mac".to_string(), 4, 2, PathBuf::from("/logs"), Vec::new());
+        let json = serde_json::to_value(&report).expect("the run report should serialize");
+        assert_eq!(json["parallelism"], 4);
+        assert_eq!(json["host_slots"], 2);
     }
 
     #[test]
@@ -1029,6 +1047,7 @@ mod tests {
         let report = RunReport::new(
             Vec::new(),
             "linux".to_string(),
+            1,
             1,
             log_dir.path().to_path_buf(),
             selected,
@@ -1079,6 +1098,7 @@ mod tests {
         let mut report = RunReport::new(
             Vec::new(),
             "linux".to_string(),
+            1,
             1,
             log_dir.path().to_path_buf(),
             Vec::new(),

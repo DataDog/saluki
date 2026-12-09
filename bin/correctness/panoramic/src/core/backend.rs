@@ -6,18 +6,23 @@
 //!
 //! Planning happens before any backend runs, so the fixed answers of every backend are kept here as data, one
 //! [`Facts`] row per enclosure, such as where a participant's own directory is and which protocols it can listen on.
+//! Host processes share the runner host, so planning puts a case with host processes in a [`HostSlot`]: a state
+//! directory, and an offset that the slot adds to each port of a host participant.
+//!
 //! At run time, a backend prepares the scope of a case, creates each participant in it from its plan, and starts it.
 //! A started participant is [`Running`]: it reports its exit and output to the lifecycle, and, as [`Realized`], runs
 //! commands in the participant and reads its files for steps.
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use saluki_error::{generic_error, GenericError};
+use serde::Serialize;
 use tokio::io::AsyncWrite;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -36,6 +41,16 @@ pub(crate) const EXIT_DIR_ENV: &str = "PANORAMIC_EXIT_DIR";
 /// The environment variable that names the participant's [`Facts::log_dir`].
 pub(crate) const LOG_DIR_ENV: &str = "PANORAMIC_LOG_DIR";
 
+/// The state directory of host slot 0. It is one path on every runner host, and it is short enough for a macOS socket
+/// address, which the system's temporary directory is not.
+const HOST_ROOT: &str = "/tmp/panoramic";
+/// The number of host slots that a run can have.
+pub(crate) const MAX_HOST_SLOTS: usize = 8;
+/// What each host slot adds to a port, over the slot before it.
+const HOST_PORT_STRIDE: u16 = 10;
+/// The first port that macOS hands out as a source port. A host participant listens below it.
+const EPHEMERAL_PORT_FLOOR: u16 = 49152;
+
 /// The realization option that puts a Linux container or a pod in the host's PID namespace.
 pub(crate) const HOST_PID: &str = "host_pid";
 /// The realization option that puts a Linux container in the host's cgroup namespace.
@@ -50,7 +65,8 @@ pub(crate) const KUBELET: &str = "kubelet";
 pub(crate) struct Facts {
     /// What the backend makes for each case.
     pub(crate) per_case: &'static str,
-    /// The directory under which each participant gets its own directories, or `None` where it is not fixed at plan.
+    /// The directory under which each participant gets its own directories, or `None` for host processes, which get
+    /// theirs from the case's [`HostSlot`].
     pub(crate) root: Option<&'static str>,
     /// Whether the backend gives each participant a supervisor's exit and log directories. Without them, processes are
     /// observed through the realization alone.
@@ -176,11 +192,9 @@ const KUBERNETES_POD: Facts = Facts {
     options: &[HOST_PID, CRI_SOCKET, KUBELET],
 };
 
-// One path for every case and runner host, so it is short enough for a macOS socket address, which the system's
-// temporary directory is not. Host process cases run one at a time, and their ports are fixed anyway.
 const HOST_PROCESS_GROUP: Facts = Facts {
-    per_case: "the state directory /tmp/panoramic",
-    root: Some("/tmp/panoramic"),
+    per_case: "the state directory of its host slot",
+    root: None,
     supervised: false,
     separator: '/',
     courier: None,
@@ -191,6 +205,89 @@ const HOST_PROCESS_GROUP: Facts = Facts {
     exec_input_ends: true,
     options: &[],
 };
+
+/// The state directory and the ports of the host participants of one case.
+///
+/// Slot 0 is `/tmp/panoramic`, with the ports as declared. Slot k is `/tmp/panoramic-k`, and adds `10 * k` to each
+/// port.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct HostSlot {
+    pub(crate) index: usize,
+    /// The state directory, which holds the own directory of each host participant.
+    pub(crate) root: String,
+    /// What the slot adds to each port that a host participant declares.
+    pub(crate) port_offset: u16,
+}
+
+impl HostSlot {
+    /// Host slot `index`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `index` is [`MAX_HOST_SLOTS`] or more.
+    pub(crate) fn numbered(index: usize) -> Result<Self, String> {
+        if index >= MAX_HOST_SLOTS {
+            return Err(format!(
+                "host slot {} does not exist: a run has host slots 0 to {}",
+                index,
+                MAX_HOST_SLOTS - 1
+            ));
+        }
+        let root = match index {
+            0 => HOST_ROOT.to_string(),
+            _ => format!("{}-{}", HOST_ROOT, index),
+        };
+        Ok(Self {
+            index,
+            root,
+            // `index` is below `MAX_HOST_SLOTS`, so the product fits.
+            port_offset: HOST_PORT_STRIDE * index as u16,
+        })
+    }
+
+    /// The own directory of host participant `participant`, which `{{ <participant>.dir }}` names.
+    pub(crate) fn dir(&self, participant: &str) -> String {
+        HOST_PROCESS_GROUP.under(&self.root, participant, "shared")
+    }
+
+    /// The port in this slot of a port that a host participant declares.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the port is not below 49152, where macOS starts to hand out source ports.
+    pub(crate) fn port(&self, declared: u16) -> Result<u16, String> {
+        match declared.checked_add(self.port_offset) {
+            Some(port) if port < EPHEMERAL_PORT_FLOOR => Ok(port),
+            _ if self.port_offset == 0 => Err(format!(
+                "port {} is not below {}, where macOS starts to hand out source ports",
+                declared, EPHEMERAL_PORT_FLOOR
+            )),
+            _ => Err(format!(
+                "port {} is {} in host slot {}, which is not below {}, where macOS starts to hand out source ports",
+                declared,
+                u32::from(declared) + u32::from(self.port_offset),
+                self.index,
+                EPHEMERAL_PORT_FLOOR
+            )),
+        }
+    }
+}
+
+impl FromStr for HostSlot {
+    type Err = String;
+
+    /// Parses the number of a host slot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `s` is not a number, or not the number of a host slot.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let index = s
+            .parse()
+            .map_err(|e| format!("'{}' is not a host slot number: {}", s, e))?;
+        Self::numbered(index)
+    }
+}
 
 impl Enclosure {
     /// What planning knows of this enclosure's backend.
@@ -265,6 +362,8 @@ pub(crate) struct Identities {
 
 /// What a backend gets to prepare the scope of one case.
 pub(crate) struct Preparing<'a> {
+    /// The state directory of the case's host slot, when the case has host processes.
+    pub(crate) root: Option<&'a str>,
     /// Takes every resource of the scope before it is made.
     pub(crate) ledger: &'a ResourceLedger,
     /// Where background work of the case runs. The runner stops it before reclaim.

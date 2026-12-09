@@ -1,12 +1,12 @@
 //! The run-time half of the host process backend: the state directory of the runner host, and the programs of each
 //! participant.
 //!
-//! For each case, the backend prepares the state directory, which is the same path for every case and every runner
-//! host. Preparing refuses a directory that exists, so it never removes the directory of a run that is still using it.
-//! Per participant, it makes the participant's own directory under it, places the participant's files there, and fills
-//! in the environment and arguments of each program. At start it runs each program in the participant's directory as a
-//! process group, with a cleared environment and only a few variables of the runner's. Every process is entered in the
-//! ledger as soon as it starts, and the ledger stops it, then removes the directory.
+//! For each case, the backend prepares the state directory of the case's host slot, which the plan holds. Preparing
+//! refuses a directory that exists, so it never removes the directory of a run that is still using it. Per
+//! participant, it makes the participant's own directory that the plan holds, places the participant's files there,
+//! and fills in the environment and arguments of each program. At start it runs each program in the participant's
+//! directory as a process group, with a cleared environment and only a few variables of the runner's. Every process is
+//! entered in the ledger as soon as it starts, and the ledger stops it, then removes the directory.
 //!
 //! A program is observed through what it is: its exit is the wait result of its process, and its output is its pipes.
 //! The participant as a whole has exited once every program has.
@@ -94,42 +94,32 @@ fn executable(path: &Path) -> Result<(), String> {
 
 /// Creates the programs of cases as host processes.
 #[derive(Debug)]
-pub(crate) struct HostBackend {
-    root: PathBuf,
-}
-
-impl HostBackend {
-    /// A backend whose state directory is `root`. A run uses the planned root, because `{{ self.dir }}` is a path
-    /// under it. The test passes a temporary directory instead, which only works because its case uses no `{{ self.dir
-    /// }}`.
-    pub(crate) fn new(root: PathBuf) -> Self {
-        Self { root }
-    }
-}
+pub(crate) struct HostBackend;
 
 #[async_trait]
 impl Backend for HostBackend {
     async fn prepare(&self, cx: &Preparing<'_>) -> Result<Box<dyn Scope>, GenericError> {
+        let root = PathBuf::from(
+            cx.root
+                .ok_or_else(|| generic_error!("The plan of the case holds no state directory for host processes."))?,
+        );
         // Creating the directory is the only step that can tell whether another run owns it.
-        match tokio::fs::create_dir(&self.root).await {
+        match tokio::fs::create_dir(&root).await {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(generic_error!(
                     "The state directory '{}' exists. Remove it if no other panoramic run is using it.",
-                    self.root.display()
+                    root.display()
                 ));
             }
             Err(e) => {
-                return Err(GenericError::from(e).context(format!(
-                    "Failed to create the state directory '{}'.",
-                    self.root.display()
-                )));
+                return Err(GenericError::from(e)
+                    .context(format!("Failed to create the state directory '{}'.", root.display())));
             }
         }
         // Only a directory this run created is this run's to remove.
-        cx.ledger.directory(self.root.clone());
+        cx.ledger.directory(root);
         Ok(Box::new(HostScope {
-            root: self.root.clone(),
             ledger: cx.ledger.clone(),
         }))
     }
@@ -137,7 +127,6 @@ impl Backend for HostBackend {
 
 /// The participants of one run.
 struct HostScope {
-    root: PathBuf,
     ledger: ResourceLedger,
 }
 
@@ -168,7 +157,12 @@ impl HostScope {
                 name
             ));
         };
-        let dir = self.root.join(name).join("shared");
+        let Some(dir) = planned.dir.as_deref().map(PathBuf::from) else {
+            return Err(generic_error!(
+                "The plan holds no directory for participant '{}'.",
+                name
+            ));
+        };
         tokio::fs::create_dir_all(&dir)
             .await
             .with_error_context(|| format!("Failed to create '{}'.", dir.display()))?;
@@ -572,18 +566,20 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::core::backend::HostSlot;
     use crate::core::case::{self, CASE_FILE};
     use crate::core::participant::Os;
-    use crate::core::plan::{plan, CasePlan};
+    use crate::core::plan::{plan_in, CasePlan};
     use crate::core::registry::Registry;
     use crate::core::tasks::CaseTasks;
 
     const CASE_TIME: Duration = Duration::from_secs(30);
 
-    /// A case with one participant, `app`, that runs `main`, which writes its PID to `pid_file` and sleeps, and, with
-    /// `broken`, `gone`, a script whose interpreter does not exist, so its start fails after `main` runs. A file with no
-    /// `#!` line is no good here: macOS starts it with `sh`, where Linux refuses to.
-    fn planned(suite: &Path, pid_file: &Path, broken: bool) -> CasePlan {
+    /// A case with one participant, `app`, planned for a host slot whose state directory is `root`. `app` runs `main`,
+    /// which writes its PID to `pid_file` and sleeps, and, with `broken`, `gone`, a script whose interpreter does not
+    /// exist, so its start fails after `main` runs. A file with no `#!` line is no good here: macOS starts it with
+    /// `sh`, where Linux refuses to.
+    fn planned(suite: &Path, root: &Path, pid_file: &Path, broken: bool) -> CasePlan {
         let dir = suite.join("case");
         fs::create_dir_all(&dir).unwrap();
         let mut config = format!(
@@ -614,7 +610,12 @@ participants:
         fs::write(dir.join(CASE_FILE), config).unwrap();
         let registry = Registry::default();
         let case = case::load(&dir, &registry).unwrap();
-        plan(&case, Os::Linux, &registry, &BTreeMap::new()).unwrap()
+        let slot = HostSlot {
+            index: 0,
+            root: root.display().to_string(),
+            port_offset: 0,
+        };
+        plan_in(&case, Os::Linux, &registry, &BTreeMap::new(), &slot).unwrap()
     }
 
     /// Waits until `pid_file` holds the PID of `main`, and returns it.
@@ -659,20 +660,21 @@ participants:
             let temporary = tempfile::tempdir().unwrap();
             let pids = tempfile::tempdir().unwrap();
             let pid_file = pids.path().join("main.pid");
-            let plan = planned(temporary.path(), &pid_file, broken);
             let root = temporary.path().join("root");
+            let plan = planned(temporary.path(), &root, &pid_file, broken);
 
             let token = CancellationToken::new();
             let tasks = CaseTasks::new(&token);
             let ledger = ResourceLedger::default();
             let deadline = Instant::now() + CASE_TIME;
             let cx = Preparing {
+                root: plan.host_slot.as_ref().map(|slot| slot.root.as_str()),
                 ledger: &ledger,
                 tasks: &tasks,
                 cancel: &token,
                 deadline,
             };
-            let scope = HostBackend::new(root.clone()).prepare(&cx).await.unwrap();
+            let scope = HostBackend.prepare(&cx).await.unwrap();
             let values = Values::of_plan(&plan.participants);
             let created = scope
                 .create("app", &plan.participants["app"], &values, &token, deadline)
