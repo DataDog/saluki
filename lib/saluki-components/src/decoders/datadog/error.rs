@@ -79,13 +79,24 @@ pub enum DecodeError {
         index: u32,
     },
 
-    /// The payload's string references resolve to more string bytes than its size allows: 512 times its length, and at
-    /// least 1 MiB. The reference receiver has no such limit, which only payloads built to amplify meet.
+    /// The payload's string references resolve to more string bytes than its size allows: the caller's number of bytes
+    /// per payload byte times its length, and at least 1 MiB. The trace-agent has no such limit, which only payloads
+    /// built to amplify meet.
     ///
     /// The strings every trace of a payload carries (its own fields and attributes, and what the receiver adds to them)
     /// are held to the same bound, counted once per trace.
     #[snafu(display("string references resolve to more than {limit} bytes"))]
     ResolvedStringsTooLarge {
+        /// The payload's bound, in bytes.
+        limit: usize,
+    },
+
+    /// The strings that every trace of the payload carries exceed the payload's bound, counted once per trace.
+    ///
+    /// The intake checks this for every payload format, including those with no string references. The trace-agent
+    /// has no such limit, and only payloads built to amplify reach it.
+    #[snafu(display("the strings every trace carries exceed {limit} bytes"))]
+    TraceStringsTooLarge {
         /// The payload's bound, in bytes.
         limit: usize,
     },

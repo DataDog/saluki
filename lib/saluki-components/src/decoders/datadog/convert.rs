@@ -16,6 +16,8 @@
 //!   reads as `u32::MAX`. The chunk's own origin and `_dd.p.dm` tag are only fallbacks.
 //! - `metrics["_sampling_priority_v1"]` sets the chunk's priority, and once a root span (parent ID 0) has one, it wins
 //!   over the spans after it. The chunk's own priority is a fallback.
+//!   The result is always `Some`, even when it is `PRIORITY_NONE` (-128): the trace sampler reads that as no priority
+//!   and mustn't recover one from the spans, as the trace-agent's `GetSamplingPriority` only reads the chunk.
 //! - The *last* chunk with a non-empty `env`, app version, hostname, git commit SHA or APM mode sets it for the payload,
 //!   and the payload's own env, hostname and app version win over the promoted ones.
 //!
@@ -28,8 +30,6 @@
 //! Chunks without spans are dropped. Span event attributes of an unknown type are dropped, as are unknown array
 //! elements, and an array attribute without an array is an empty array.
 
-use std::sync::Arc;
-
 use datadog_protos::traces::{
     AttributeAnyValue, AttributeArrayValue, Span as ClassicSpan, SpanEvent as ClassicSpanEvent,
     SpanLink as ClassicSpanLink, TraceChunk, TracerPayload,
@@ -40,6 +40,7 @@ use saluki_core::data_model::event::trace::{
 };
 use stringtheory::MetaString;
 
+use super::read::shared;
 use super::v04::{
     span_kind, ChunkPromoted, PayloadPromoted, RootPriority, PRIORITY_NONE, TAG_APM_MODE, TAG_CONVERTED_V1,
     TAG_GIT_COMMIT_SHA,
@@ -122,7 +123,8 @@ fn convert_chunk(chunk: TraceChunk, payload: &mut PayloadPromoted, converted_fro
     if chunk.priority != PRIORITY_NONE && priority == PRIORITY_NONE {
         priority = chunk.priority;
     }
-    trace.priority = (priority != PRIORITY_NONE).then_some(priority);
+    // PRIORITY_NONE stays `Some`: the sampler reads it as "no priority" and must not recover one from the spans.
+    trace.priority = Some(priority);
     trace.sampling_mechanism = promoted.sampling_mechanism;
     if trace.sampling_mechanism == 0 {
         if let Some(AttributeValue::String(dm)) = attributes.get("_dd.p.dm") {
@@ -321,12 +323,6 @@ fn parse_uint(s: &[u8], base: u64, bit_size: u32) -> Result<u64, u64> {
         }
     }
     Ok(n)
-}
-
-/// Converts a string, inlining it when it is short enough and sharing one allocation otherwise: cloning an owned
-/// [`MetaString`] copies it.
-fn shared(value: &str) -> MetaString {
-    MetaString::try_inline(value).unwrap_or_else(|| MetaString::from(Arc::<str>::from(value)))
 }
 
 /// Converts an owned string, inlining it when it is short enough rather than keeping its allocation.

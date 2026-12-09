@@ -73,7 +73,7 @@ use crate::common::traces::normalize::{truncate_utf8_str, MAX_SERVICE_LEN};
 use crate::decoders::datadog::{
     attribute_string_bytes, decode_v01_json, decode_v04_any, decode_v04_json, decode_v04_payload, decode_v05_payload,
     decode_v07_payload, decode_v1_payload, first_span, resolve_process_tags, resolve_sdk_otlp_export, resolved_limit,
-    DecodeError,
+    shared, DecodeError,
 };
 use crate::transforms::{HistogramConfiguration, ServiceRates};
 
@@ -226,8 +226,8 @@ impl TraceIntake {
         let format = payload_format(headers);
         if version.rejects_msgpack() && format == PayloadFormat::MessagePack {
             debug!(
-                "Rejecting a MessagePack payload sent to the {} endpoint.",
-                version.as_str()
+                version = version.as_str(),
+                "Rejecting a MessagePack payload sent to an endpoint that does not accept MessagePack."
             );
             self.telemetry.record_format_error(version.as_str());
             return http_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_MSGPACK_MESSAGE);
@@ -308,7 +308,7 @@ impl TraceIntake {
         // A v0.x payload other than v0.7 has no tracer fields of its own: as in the trace-agent, they come from the
         // request headers, as sent. The receiver telemetry takes them from the headers for every version.
         if !matches!(version, EndpointVersion::V07 | EndpointVersion::V10) {
-            let header = |name: &HeaderName| shared_meta(header_str(headers, name).unwrap_or_default());
+            let header = |name: &HeaderName| shared(header_str(headers, name).unwrap_or_default());
             let (lang, lang_version, tracer_version) = (
                 header(&LANG_HEADER),
                 header(&LANG_VERSION_HEADER),
@@ -356,7 +356,7 @@ impl TraceIntake {
             let per_trace = per_trace_string_bytes(&first.payload, container_id.as_ref(), &receiver);
             let limit = resolved_limit(body_len, self.config.resolved_bytes_per_payload_byte);
             if per_trace.saturating_mul(traces.len()) > limit {
-                let error = DecodeError::ResolvedStringsTooLarge { limit };
+                let error = DecodeError::TraceStringsTooLarge { limit };
                 debug!(%error, "Cannot decode {version:?} traces payload.");
                 self.record_rejection(version, headers, connection, start, DropReason::DecodingError);
                 return http_error(StatusCode::BAD_REQUEST, &error.to_string());
@@ -457,7 +457,7 @@ impl TraceIntake {
 fn header_tags(
     version: EndpointVersion, headers: &HeaderMap, connection: Option<&ConnectInfo<ConnectionAddress>>,
 ) -> ReceiverTags {
-    let meta = |name: &HeaderName| shared_meta(truncate_utf8(header_str(headers, name).unwrap_or_default()));
+    let meta = |name: &HeaderName| shared(truncate_utf8(header_str(headers, name).unwrap_or_default()));
     ReceiverTags {
         lang: meta(&LANG_HEADER),
         lang_version: meta(&LANG_VERSION_HEADER),
@@ -473,15 +473,7 @@ fn header_tags(
 /// Returns the service of the payload's first span, truncated as the trace-agent truncates it.
 fn first_service(traces: &[Trace]) -> MetaString {
     let service = first_span(traces).map(|span| span.service()).unwrap_or_default();
-    shared_meta(truncate_utf8_str(service, MAX_SERVICE_LEN))
-}
-
-/// Returns a string that is cheap to clone, so that the telemetry can key on it without copying it again.
-fn shared_meta(value: &str) -> MetaString {
-    if value.is_empty() {
-        return MetaString::empty();
-    }
-    MetaString::try_inline(value).unwrap_or_else(|| MetaString::from(Arc::<str>::from(value)))
+    shared(truncate_utf8_str(service, MAX_SERVICE_LEN))
 }
 
 /// Returns the bytes of the strings every trace of a payload carries: its payload fields, with the container ID it
@@ -1348,7 +1340,7 @@ mod tests {
             let (status, _, body) = send_to(&intake, version, sized_request(&headers, payload)).await;
 
             assert_eq!(status, StatusCode::BAD_REQUEST, "{version:?}");
-            assert!(body.starts_with("string references resolve to more than"), "{body}");
+            assert!(body.starts_with("the strings every trace carries exceed"), "{body}");
             assert!(traces.try_recv().is_err(), "{version:?}");
             let counters = counters(&intake);
             let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
@@ -1447,7 +1439,7 @@ mod tests {
                 let (status, _, body) = send_to(&intake, version, sized_request(&headers, payload)).await;
 
                 assert_eq!(status, StatusCode::BAD_REQUEST, "{version:?} {name}");
-                assert!(body.starts_with("string references resolve to more than"), "{body}");
+                assert!(body.starts_with("the strings every trace carries exceed"), "{body}");
                 assert!(traces.try_recv().is_err(), "{version:?} {name}");
                 let counters = counters(&intake);
                 let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
@@ -1851,6 +1843,11 @@ mod tests {
             assert_eq!(body, "{\"rate_by_service\":{}}\n");
             assert!(traces.try_recv().is_err(), "a refused payload is dropped");
             let counters = counters(&intake);
+            // The trace-agent writes the rates of a refused payload without reporting their size.
+            assert!(
+                !counters.iter().any(|(name, _, _)| name.contains("rate_response_bytes")),
+                "{counters:?}"
+            );
             assert_eq!(
                 counter(&counters, "datadog.trace_agent.receiver.payload_refused").1,
                 1.0

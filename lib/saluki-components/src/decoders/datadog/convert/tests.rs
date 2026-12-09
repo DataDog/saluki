@@ -57,7 +57,7 @@ fn the_chunk_priority_is_a_fallback_for_the_spans() {
     let decoded = convert_tracer_payload(payload(vec![fallback, overridden, none, chunk(vec![span(&[])])]), "");
     let priorities: Vec<_> = decoded.traces.iter().map(|trace| trace.priority).collect();
     // A chunk built without a priority has priority 0, which isn't "none".
-    assert_eq!(priorities, [Some(2), Some(1), None, Some(0)]);
+    assert_eq!(priorities, [Some(2), Some(1), Some(-128), Some(0)]);
 }
 
 // `TestConvertToIdx_DecisionMakerFromChunkTags` and `TestConvertToIdx_SpanDecisionMakerTakesPrecedence`.

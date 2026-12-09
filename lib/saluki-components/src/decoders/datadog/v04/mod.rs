@@ -15,7 +15,8 @@
 //! - `meta["_dd.p.dm"]` (with or without a leading `-`) sets the chunk's sampling mechanism.
 //! - `meta["_dd.origin"]` sets the chunk's origin.
 //! - `metrics["_sampling_priority_v1"]` sets the chunk's priority. Once a root span (parent ID 0) has a priority, it
-//!   wins over the spans after it.
+//!   wins over the spans after it. A chunk with no priority has `-128` (`PriorityNone`), as the trace-agent stores it,
+//!   and not `None`: the trace sampler reads `-128` as no priority and does not fall back to the spans' metric.
 //! - `meta["env"]`, `meta["version"]` and `meta["_dd.hostname"]` set the payload's env, app version and hostname,
 //!   and `meta["_dd.git.commit.sha"]` and `meta["_dd.apm_mode"]` set payload attributes.
 //!
@@ -108,6 +109,11 @@ pub fn decode_v04_payload(bytes: &[u8]) -> Result<DecodedV1, DecodeError> {
     let mut strings = Strings::default();
 
     let num_chunks = read::v0_read_array_len(&mut r, "trace list")?;
+    // TODO: an empty chunk is one wire byte (`0x90`) but a whole `Trace`, about 500 bytes with its attribute map, so a
+    // payload of empty chunks decodes to about 500 times its size. The trace-agent keeps empty chunks here too (at
+    // about 100 bytes each) and counts them in its receiver telemetry before dropping them, so dropping them here
+    // would diverge. Making them cheap needs a smaller `Trace` or a shared empty attribute map in `saluki-core`;
+    // until then the request size limit is the bound. See `many_empty_chunks_cost_far_more_than_their_wire_size`.
     let mut traces = Vec::with_capacity(read::preallocation(num_chunks));
     let mut promoted = PayloadPromoted::default();
     for _ in 0..num_chunks {
@@ -275,7 +281,10 @@ fn decode_chunk<'a>(
     trace.trace_id_low = promoted.trace_id_low;
     trace.trace_id_high = promoted.trace_id_high;
     trace.sampling_mechanism = promoted.sampling_mechanism;
-    trace.priority = (promoted.sampling_priority != PRIORITY_NONE).then_some(promoted.sampling_priority);
+    // The trace-agent stores the chunk priority as it is, `PRIORITY_NONE` included, and its samplers read that as no
+    // priority. The priority is always set so that the sampler does not fall back to the `_sampling_priority_v1`
+    // metric of the spans, as the v1.0 decoder does.
+    trace.priority = Some(promoted.sampling_priority);
     trace.origin = std::mem::take(&mut promoted.origin);
     payload.apply(&mut promoted);
     Ok(trace)

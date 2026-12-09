@@ -13,8 +13,10 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::hash::{BuildHasher, Hash};
+use std::sync::Arc;
 
 use rmp::decode::{bytes::BytesReadError, DecodeStringError, NumValueReadError, ValueReadError};
+use stringtheory::MetaString;
 
 use super::error::DecodeError;
 
@@ -43,7 +45,7 @@ pub fn preallocation(count: u32) -> usize {
 }
 
 /// The fewest bytes of strings a payload's string references may resolve to, however small the payload.
-pub const MIN_RESOLVED_BYTES: usize = 1 << 20;
+pub(super) const MIN_RESOLVED_BYTES: usize = 1 << 20;
 
 /// Bounds the total length of the strings a payload's string references resolve to.
 ///
@@ -53,20 +55,21 @@ pub const MIN_RESOLVED_BYTES: usize = 1 << 20;
 /// bytes that its references resolve to, not its own size. The trace-agent keeps references as indexes and has no
 /// such limit. This limit is a deliberate deviation, and only payloads built to amplify reach it.
 ///
-/// The bound is a number of resolved bytes per payload byte, times the payload's length, and at least
-/// [`MIN_RESOLVED_BYTES`]. The caller sets the ratio. A typical span takes about 130 bytes on the wire and resolves to
-/// about 500, a ratio near 4. Shared long strings raise the ratio. A batch of database spans that each reference a
-/// 5 KB query as the resource takes about 50 bytes per span and has a ratio near 100. The ratio is near 200 if each
-/// span also repeats the query as a tag. With a ratio of 512 and the 25 MiB maximum request size, the limit bounds a
-/// hostile payload to about 13 GB of resolved strings.
+/// The bound is the payload's length times a ratio of resolved bytes per payload byte, and at least 1 MiB. The caller
+/// sets the ratio, which defaults to 512.
+///
+/// A typical span takes about 130 bytes on the wire and resolves to about 500, a ratio near 4. Shared long strings
+/// raise the ratio. A batch of database spans that each reference a 5 KB query as the resource takes about 50 bytes
+/// per span and has a ratio near 100. The ratio is near 200 if each span also repeats the query as a tag. At the 25 MiB
+/// default maximum request size, the default ratio bounds a hostile payload to about 13 GB of resolved strings.
 pub struct ResolvedBytes {
     remaining: Cell<usize>,
     limit: usize,
 }
 
 /// Returns the bound on the strings a payload of `payload_len` bytes may resolve to: `per_payload_byte` times its
-/// length, and at least [`MIN_RESOLVED_BYTES`].
-pub fn resolved_limit(payload_len: usize, per_payload_byte: usize) -> usize {
+/// length, and at least 1 MiB.
+pub(crate) fn resolved_limit(payload_len: usize, per_payload_byte: usize) -> usize {
     payload_len.saturating_mul(per_payload_byte).max(MIN_RESOLVED_BYTES)
 }
 
@@ -94,6 +97,13 @@ impl ResolvedBytes {
             None => Err(DecodeError::ResolvedStringsTooLarge { limit: self.limit }),
         }
     }
+}
+
+/// Converts a string, inlining it when it is short enough and sharing one allocation otherwise.
+///
+/// Cloning an owned [`MetaString`] copies it, so a string that many values reference needs the shared form.
+pub(crate) fn shared(value: &str) -> MetaString {
+    MetaString::try_inline(value).unwrap_or_else(|| MetaString::from(Arc::<str>::from(value)))
 }
 
 /// Releases the capacity a map reserved with [`preallocation`] when far fewer entries decoded.

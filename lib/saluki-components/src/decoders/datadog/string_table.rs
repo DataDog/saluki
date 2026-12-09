@@ -1,13 +1,11 @@
 //! Decode-time string table for the v1.0 APM trace wire format.
 
-use std::sync::Arc;
-
 use hashbrown::{hash_table::Entry, HashTable};
 use saluki_common::{collections::FastHashMap, hash::hash_single_fast};
 use stringtheory::MetaString;
 
 use super::error::DecodeError;
-use super::read::{repair_utf8, ResolvedBytes};
+use super::read::{repair_utf8, shared, ResolvedBytes};
 
 /// A growing table of strings referenced by index within a single tracer payload.
 ///
@@ -137,7 +135,3 @@ fn hash_text(text: &str) -> u64 {
     hash_single_fast(text)
 }
 
-/// Returns `s` inlined, or else in one shared allocation.
-fn shared(s: &str) -> MetaString {
-    MetaString::try_inline(s).unwrap_or_else(|| MetaString::from(Arc::<str>::from(s)))
-}

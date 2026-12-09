@@ -68,7 +68,7 @@ fn dump(decoded: &DecodedV1) -> Value {
         .iter()
         .map(|trace| {
             json!({
-                "priority": trace.priority.unwrap_or(i32::from(i8::MIN)),
+                "priority": trace.priority.expect("a decoded trace has a priority"),
                 "origin": trace.origin.as_ref(),
                 "sampling_mechanism": trace.sampling_mechanism,
                 "dropped_trace": trace.dropped_trace,

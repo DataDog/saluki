@@ -1,12 +1,13 @@
 //! Decoders for the Datadog APM trace wire formats.
 //!
-//! [`decode_v04_payload`](datadog::decode_v04_payload) decodes the v0.4 MessagePack `[][]Span` format,
-//! [`decode_v05_payload`](datadog::decode_v05_payload) the v0.5 MessagePack dictionary format,
-//! [`decode_v07_payload`](datadog::decode_v07_payload) the v0.7 MessagePack `TracerPayload` format,
-//! [`decode_v04_json`](datadog::decode_v04_json) the v0.4 format in JSON, and
-//! [`decode_v01_json`](datadog::decode_v01_json) the v0.1 JSON `[]Span` format, into the same output as the v1.0
-//! decoder; see their modules for how they match the trace-agent. The JSON and v0.7 decoders convert the classic tracer
-//! payload model to the same output. The rest of this page covers the v1.0 format (also called the `idx`/`etp`
+//! [`decode_v04_payload`](crate::decoders::datadog::decode_v04_payload) decodes the v0.4 MessagePack `[][]Span` format,
+//! [`decode_v05_payload`](crate::decoders::datadog::decode_v05_payload) the v0.5 MessagePack dictionary format,
+//! [`decode_v07_payload`](crate::decoders::datadog::decode_v07_payload) the v0.7 MessagePack `TracerPayload` format,
+//! [`decode_v04_json`](crate::decoders::datadog::decode_v04_json) the v0.4 format in JSON, and
+//! [`decode_v01_json`](crate::decoders::datadog::decode_v01_json) the v0.1 JSON `[]Span` format, into the same output
+//! as the v1.0 decoder; see their modules for how they match the trace-agent. The JSON and v0.7 decoders convert the
+//! classic tracer payload model to the same output. The rest of this page covers the v1.0 format (also called the
+//! `idx`/`etp`
 //! format).
 //!
 //! The v1.0 trace API (`Content-Type: application/msgpack`, endpoint `v1.0`) sends a tracer payload
@@ -18,14 +19,13 @@
 //! - **Attribute maps are flat arrays** with three slots per entry (`key`, `type`, `value`).
 //! - **`AnyValue`** is a `uint32` type discriminant followed by the value.
 //!
-//! A reference takes a few bytes but can stand for a string of any length. Each resolved string is hashed into an
-//! attribute map, here and again downstream. The caller sets how many bytes the references of a payload may resolve
-//! to, per byte of the payload, so that the work for a payload follows its size. The bound is at least 1 MiB
-//! ([`DecodeError::ResolvedStringsTooLarge`](datadog::DecodeError::ResolvedStringsTooLarge)). The reference decoder
-//! keeps references as indexes and has no such bound. This bound is a deliberate deviation, and only payloads built
-//! to amplify reach it. The v0.5 decoder applies the same bound.
+//! A string reference takes a few bytes but can stand for a string of any length. The caller bounds the bytes that the
+//! references of a payload resolve to, per byte of the payload, with a floor of 1 MiB. A payload past the bound fails
+//! with [`DecodeError::ResolvedStringsTooLarge`](datadog::DecodeError::ResolvedStringsTooLarge). The trace-agent has no
+//! such bound, so this is a deliberate deviation. The v0.5 decoder applies the same bound.
+//!
 //! Every trace gets a copy of the payload's own fields and attributes, and downstream work is per trace. So the
-//! decoder charges them once per trace too.
+//! decoder charges those strings once per trace.
 //!
 //! [`decode_v1_payload`](datadog::decode_v1_payload) decodes one tracer payload into the unified
 //! `Trace` model, producing one `Trace` per trace chunk. String references are resolved to owned
@@ -55,8 +55,8 @@ mod tests;
 pub use self::error::DecodeError;
 pub(crate) use self::json::decode_v04_any;
 pub use self::json::{decode_v01_json, decode_v04_json};
-pub use self::read::resolved_limit;
 use self::read::ResolvedBytes;
+pub(crate) use self::read::{resolved_limit, shared};
 use self::string_table::StringTable;
 pub use self::v04::decode_v04_payload;
 pub use self::v05::decode_v05_payload;
@@ -292,7 +292,7 @@ fn charge_per_trace(
 }
 
 /// Returns the bytes of the strings and byte strings an attribute value holds.
-pub fn attribute_string_bytes(value: &AttributeValue) -> usize {
+pub(crate) fn attribute_string_bytes(value: &AttributeValue) -> usize {
     match value {
         AttributeValue::String(s) => s.len(),
         AttributeValue::Bytes(bytes) => bytes.len(),

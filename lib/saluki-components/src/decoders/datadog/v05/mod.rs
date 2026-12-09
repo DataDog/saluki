@@ -41,12 +41,11 @@
 //!
 //! # Resolved string bytes
 //!
-//! Each reference adds the length of its string to a total. The caller sets a bound on that total, as a number of bytes
-//! per byte of the payload, with a floor of 1 MiB. A payload past the bound fails to decode
-//! ([`DecodeError::ResolvedStringsTooLarge`]), as a v1.0 payload does. Each resolved string is hashed into an attribute
-//! map here and again downstream. Without the bound, a small payload that references one large string from many spans
-//! causes work far out of proportion to its size. The trace-agent keeps references as indexes and has no such bound.
-//! This bound is a deliberate deviation, and only payloads built to amplify reach it.
+//! Each reference adds the length of its string to a total, and a payload past the bound fails to decode
+//! ([`DecodeError::ResolvedStringsTooLarge`]), as a v1.0 payload does. The bound is a number of bytes per payload byte,
+//! set by the caller, with a floor of 1 MiB. Without it, a small payload that references one large string from many
+//! spans causes work far out of proportion to its size. The trace-agent has no such bound, so this is a deliberate
+//! deviation.
 //! Every trace carries the payload's env, hostname, app version and attributes, so the decoder charges them once per
 //! trace.
 //!
@@ -237,7 +236,7 @@ impl Dictionary {
 /// one shared allocation.
 fn meta_string(bytes: &[u8]) -> MetaString {
     match simdutf8::basic::from_utf8(bytes) {
-        Ok(s) => MetaString::try_inline(s).unwrap_or_else(|| MetaString::from(Arc::<str>::from(s))),
+        Ok(s) => read::shared(s),
         Err(_) => MetaString::from(Arc::<str>::from(read::repair_utf8(bytes))),
     }
 }
