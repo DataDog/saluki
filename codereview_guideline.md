@@ -237,8 +237,8 @@ In tests and harness code, flag only an ignored error that lets a test pass when
   It makes the name with the `internal_metric_name!` macro. Flag a hand-written `data_plane.` name.
 - Metrics and service checks that `agent-data-plane` puts directly into its data pipelines, such as the liveness
   signals, don't get a prefix. Their names start with `datadog.agent.data_plane.`, and code makes them with the
-  `data_plane_telemetry_name!` macro. Flag a hand-written full name, and flag the retired `adp.` and
-  `datadog.agent_data_plane.` prefixes.
+  `data_plane_telemetry_name!` macro. Flag a hand-written full name outside tests, and flag the retired `adp.` and
+  `datadog.agent_data_plane.` prefixes. Tests can write out the full name to pin it.
 - A metric measures what its name says, in that unit, and its type fits. A counter of events doesn't count payloads.
 - Components emit the standard `component_*_total` metrics with a tag for the cause, such as
   `component_events_dropped_total` with `drop_reason`. Flag a component-specific name for the same thing.
