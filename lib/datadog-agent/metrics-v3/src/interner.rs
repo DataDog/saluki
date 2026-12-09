@@ -25,7 +25,38 @@ struct Record {
 }
 
 type SymbolHint = (usize, u32);
+
+/// Number of direct-mapped slots in the per-writer symbol-to-record cache.
+///
+/// Chosen heuristically as a power of two (not benchmark-swept): 256 slots keep the boxed table around
+/// 12–14 KiB so it fits comfortably inside a typical 32–48 KiB L1d cache while covering a payload's
+/// hot repeated symbols. Size affects hit rate only, never correctness, because every hit re-verifies
+/// both the hint and the arena bytes.
 const SYMBOL_CACHE_SIZE: usize = 256;
+
+/// 64-bit Fibonacci hashing multiplier (`floor(2^64 / phi)`), used to mix opaque symbol hints into
+/// cache slots without depending on `stringtheory`'s internal bit layout.
+const FIBONACCI_HASH_MULT_64: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// 32-bit Fibonacci hashing multiplier (`floor(2^32 / phi)`) for [`PinnedSymbols`] slot selection.
+const FIBONACCI_HASH_MULT_32: u32 = 0x9e37_79b9;
+
+const _: () = {
+    assert!(SYMBOL_CACHE_SIZE.is_power_of_two());
+    assert!(PINNED_SYMBOL_SLOTS.is_power_of_two());
+};
+
+/// Maps an opaque `(table, id)` hint to a direct-mapped slot in `[0, SYMBOL_CACHE_SIZE)`.
+///
+/// This is a pure hash over both components and makes no assumptions about `stringtheory`'s symbol-ID
+/// bit layout or table alignment. Collisions affect hit rate only because [`Interner::intern_symbol`]
+/// verifies both `hint` and the arena bytes on every hit.
+#[inline]
+fn symbol_cache_slot((table, id): SymbolHint) -> usize {
+    let mixed = (table as u64).wrapping_mul(FIBONACCI_HASH_MULT_64) ^ (id as u64).wrapping_mul(FIBONACCI_HASH_MULT_64);
+    let mixed = (mixed ^ (mixed >> 32)).wrapping_mul(FIBONACCI_HASH_MULT_64);
+    (mixed >> (u64::BITS - SYMBOL_CACHE_SIZE.ilog2())) as usize
+}
 
 #[derive(Clone, Copy, Debug)]
 struct SymbolAlias {
@@ -60,8 +91,7 @@ impl Interner {
     pub fn intern_symbol(
         &mut self, hint: SymbolHint, key: &[u8], arena: &mut Vec<u8>, prefix: impl FnOnce(&mut Vec<u8>),
     ) -> i64 {
-        let (table, id) = hint;
-        let slot = ((table >> 6) ^ id as usize ^ (id >> 28) as usize) % SYMBOL_CACHE_SIZE;
+        let slot = symbol_cache_slot(hint);
         if let Some(alias) = self.symbols.as_ref().and_then(|symbols| symbols[slot]) {
             let record = alias.record;
             // A symbol ID may be reclaimed while the writer is still live.
@@ -122,9 +152,11 @@ pub type SymbolOwner = Arc<dyn Any + Send + Sync>;
 
 #[derive(Debug)]
 struct PinnedSymbol {
+    /// `(table address, symbol ID)` identifying the `stringtheory` symbol.
     hint: SymbolHint,
     address: usize,
     len: usize,
+    /// This tag's 1-based ID in the current encoder payload's tag dictionary.
     id: i64,
     _owner: SymbolOwner,
 }
@@ -149,10 +181,13 @@ impl PinnedSymbols {
             self.slots.resize_with(PINNED_SYMBOL_SLOTS, || None);
         }
         let (_, symbol) = hint;
-        let mixed = (symbol ^ symbol.rotate_right(15)).wrapping_mul(0x9e37_79b9);
+        // Fold upper and lower bits of the 32-bit symbol ID, then Fibonacci multiply-shift to select
+        // the starting probe slot from the high bits. Collisions affect probe count only, never correctness.
+        let mixed = (symbol ^ symbol.rotate_right(15)).wrapping_mul(FIBONACCI_HASH_MULT_32);
         let start = (mixed >> (u32::BITS - PINNED_SYMBOL_SLOTS.ilog2())) as usize;
         let address = text.as_ptr().addr();
         let mut destination = start;
+        // Check up to PINNED_SYMBOL_PROBES slots in case of hash collisions.
         for probe in 0..PINNED_SYMBOL_PROBES {
             let idx = (start + probe) & (PINNED_SYMBOL_SLOTS - 1);
             match &self.slots[idx] {
