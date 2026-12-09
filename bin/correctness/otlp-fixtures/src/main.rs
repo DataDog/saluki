@@ -131,6 +131,10 @@ fn main() -> ExitCode {
             metrics::labels::configured_tags_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-configured-tags-spacing/millstone.yaml",
+            metrics::labels::configured_tags_spacing_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-core-resource-attributes/millstone.yaml",
             metrics::labels::core_resource_attributes_fixture,
         ),
@@ -243,6 +247,14 @@ fn main() -> ExitCode {
             metrics::labels::scope_metadata_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-sidecar-ecs-managed/millstone.yaml",
+            metrics::aws::deployment_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-sidecar-eks-fargate/millstone.yaml",
+            metrics::aws::deployment_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-summary-mode/millstone.yaml",
             metrics::summary_fixture,
         ),
@@ -293,6 +305,10 @@ fn main() -> ExitCode {
         (
             "test/correctness/cases/otlp-traces-toplevel-off/millstone.yaml",
             traces::toplevel_off_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-traces-v1/millstone.yaml",
+            traces::v1_fixture,
         ),
         (
             "test/integration/cases/otlp-metrics-edge-cases/millstone-collision-adp.yaml",
