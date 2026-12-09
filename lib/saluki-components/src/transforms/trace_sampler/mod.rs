@@ -800,7 +800,7 @@ impl TraceSampler {
     }
 
     fn process_trace(&mut self, trace: &mut Trace) -> bool {
-        // Mark the top-level spans first, as the Agent does before it samples. The rare sampler reads the marks.
+        // The rare sampler reads the top-level marks.
         self.mark_top_level_spans(trace);
 
         // keep is a boolean that indicates if the trace should be kept or dropped
