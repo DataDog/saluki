@@ -6,7 +6,7 @@
 //! [OpenTelemetry filterprocessor]: https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/release/v0.144.x/processor/filterprocessor
 
 use async_trait::async_trait;
-use ottl::{CallbackMap, EnumMap, OttlParser, Value};
+use ottl::{CallbackMap, EnumMap, ExpressionKind, OttlParser, Value};
 use saluki_core::accounting::{MemoryBounds, MemoryBoundsBuilder};
 use saluki_core::{
     components::{transforms::*, BuildContext},
@@ -46,7 +46,8 @@ impl SynchronousTransformBuilder for OttlFilterConfiguration {
     ///
     /// # Errors
     ///
-    /// Returns an error if any OTTL span condition string fails to parse.
+    /// Returns an error if any OTTL span condition string fails to parse, or parses as something other than a boolean
+    /// expression, such as a list literal.
     async fn build(&self, _context: BuildContext) -> Result<Box<dyn SynchronousTransform + Send>, GenericError> {
         let path_resolvers = span_context::span_filter_path_resolvers();
         let editors = CallbackMap::new();
@@ -66,6 +67,12 @@ impl SynchronousTransformBuilder for OttlFilterConfiguration {
             parser
                 .is_error()
                 .map_err(|e| generic_error!("OTTL filter span condition parse error: {}: {}", condition, e))?;
+            if parser.expression_kind() != Some(ExpressionKind::BooleanExpression) {
+                return Err(generic_error!(
+                    "OTTL filter span condition is not a boolean expression: {}",
+                    condition
+                ));
+            }
             span_parsers.push(parser);
         }
 
@@ -142,6 +149,7 @@ impl SynchronousTransform for OttlFilter {
 mod tests {
     use std::collections::HashMap;
 
+    use datadog_agent_config::env_decode::{decode, EnvDecode};
     use saluki_common::collections::FastHashMap;
     use saluki_core::{
         components::{transforms::*, BuildContext},
@@ -220,6 +228,92 @@ mod tests {
             }));
             let result = ottl_config.build(test_component_context()).await;
             assert!(result.is_ok(), "condition `{condition}` must parse: {:?}", result.err());
+        }
+    }
+
+    /// A condition that is not a boolean expression makes `build` fail and names the condition. Such a value is a typo,
+    /// for example a JSON array with a trailing comma. If it built, the filter would ignore the non-boolean result and
+    /// keep every span.
+    #[tokio::test]
+    async fn build_rejects_a_condition_that_is_not_a_boolean_expression() {
+        for condition in [
+            r#"["true", ]"#,
+            r#"["a","b"]"#,
+            "[true]",
+            "[]",
+            r#""probe""#,
+            "5",
+            "nil",
+            r#"attributes["a"] + 1"#,
+            r#"set(attributes["a"], "b")"#,
+        ] {
+            let ottl_config = test_config(serde_json::json!({
+                "ottl_filter_config": { "traces": { "span": [condition] } }
+            }));
+            let error = match ottl_config.build(test_component_context()).await {
+                Ok(_) => panic!("`{condition}` must make build fail"),
+                Err(error) => format!("{error:#}"),
+            };
+            let expected = format!("is not a boolean expression: {condition}");
+            assert!(
+                error.contains(&expected),
+                "`{condition}` must fail with `{expected}`, got: {error}"
+            );
+        }
+    }
+
+    /// A malformed list that does not parse at all makes `build` fail too.
+    #[tokio::test]
+    async fn build_rejects_a_malformed_list() {
+        let ottl_config = test_config(serde_json::json!({
+            "ottl_filter_config": { "traces": { "span": [r#"["a" "b"]"#] } }
+        }));
+        assert!(ottl_config.build(test_component_context()).await.is_err());
+    }
+
+    /// Every form of boolean expression builds: a literal, a comparison, `and`, `or`, `not` and parentheses.
+    #[tokio::test]
+    async fn build_accepts_boolean_expressions() {
+        for condition in [
+            "true",
+            r#"attributes["a"] == "x""#,
+            r#"attributes["a"] == "x" or attributes["b"] == "y""#,
+            r#"attributes["a"] == "x" and attributes["b"] != "y""#,
+            r#"not (attributes["a"] == "x")"#,
+            r#"(attributes["a"] == "x" or attributes["b"] == "y") and resource.attributes["c"] == "z""#,
+        ] {
+            let ottl_config = test_config(serde_json::json!({
+                "ottl_filter_config": { "traces": { "span": [condition] } }
+            }));
+            let result = ottl_config.build(test_component_context()).await;
+            assert!(result.is_ok(), "condition `{condition}` must build: {:?}", result.err());
+        }
+    }
+
+    /// The environment examples of the README build. The JSON array has two conditions, and the bare value has one with
+    /// spaces.
+    #[tokio::test]
+    async fn the_environment_examples_of_the_readme_build() {
+        let json_array = r#"["attributes[\"http.route\"] == \"GET /x\"", "attributes[\"probe\"] == \"drop\""]"#;
+        let bare = r#"attributes["http.route"] == "GET /x""#;
+        for (raw, expected) in [
+            (
+                json_array,
+                vec![
+                    r#"attributes["http.route"] == "GET /x""#,
+                    r#"attributes["probe"] == "drop""#,
+                ],
+            ),
+            (bare, vec![bare]),
+        ] {
+            let decoded = decode(raw, EnvDecode::JsonArrayOrSingleString).unwrap();
+            let conditions: Vec<String> = serde_json::from_value(decoded).unwrap();
+            assert_eq!(conditions, expected);
+
+            let result = OttlFilterConfiguration::new(ErrorMode::Propagate, conditions)
+                .build(test_component_context())
+                .await;
+            assert!(result.is_ok(), "`{raw}` must build: {:?}", result.err());
         }
     }
 

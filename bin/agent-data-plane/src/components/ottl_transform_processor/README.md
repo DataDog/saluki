@@ -59,7 +59,7 @@ For several statements, write a JSON array of strings:
 DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS='["set(attributes[\"a\"], \"1\")", "set(attributes[\"b\"], \"2\")"]'
 ```
 
-A value that is a JSON array of strings is that list. Any other value is one statement, including a value that starts with `[` but is not a JSON array of strings, such as a condition that starts with a list literal. A mistyped JSON array is therefore read as one statement, and the OTTL parser reports it at startup. A value is never split on whitespace.
+A value that is a JSON array of strings is that list. Any other value is one statement. A mistyped JSON array is therefore read as one statement. It is not an editor call, so startup fails with an error that names it. Each statement must be an editor call, with an optional `where` clause. A list literal alone, such as `["a", "b"]`, is not a statement. A value is never split on whitespace.
 
 ### Example
 
