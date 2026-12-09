@@ -55,7 +55,7 @@ For several conditions, write a JSON array of strings:
 DD_OTTL_FILTER_CONFIG_TRACES_SPAN='["attributes[\"http.route\"] == \"GET /x\"", "name == \"probe\""]'
 ```
 
-A value that starts with `[` must be valid JSON, or the configuration fails to load. A value is never split on whitespace.
+A value that is a JSON array of strings is that list. Any other value is one condition, including a value that starts with `[` but is not a JSON array of strings, such as a condition that starts with a list literal. A mistyped JSON array is therefore read as one condition, and the OTTL parser reports it at startup. A value is never split on whitespace.
 
 ### Example
 

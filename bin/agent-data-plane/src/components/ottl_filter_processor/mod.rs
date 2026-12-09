@@ -207,6 +207,22 @@ mod tests {
         assert!(result.is_err(), "invalid OTTL condition must make build fail");
     }
 
+    /// A condition that starts with a list literal is valid OTTL, so `build` accepts it.
+    #[tokio::test]
+    async fn build_accepts_condition_that_starts_with_a_list_literal() {
+        for condition in [
+            r#"["prod"]==[attributes["env"]]"#,
+            r#"["a"] != attributes["x"]"#,
+            r#"[1,2] == attributes["y"]"#,
+        ] {
+            let ottl_config = test_config(serde_json::json!({
+                "ottl_filter_config": { "traces": { "span": [condition] } }
+            }));
+            let result = ottl_config.build(test_component_context()).await;
+            assert!(result.is_ok(), "condition `{condition}` must parse: {:?}", result.err());
+        }
+    }
+
     /// Multiple valid conditions in `traces.span` are all parsed; filter uses OR semantics (any match drops the span).
     #[tokio::test]
     async fn build_multiple_conditions_all_parsed() {

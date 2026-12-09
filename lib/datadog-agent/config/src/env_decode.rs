@@ -80,9 +80,10 @@ pub enum EnvDecode {
     WhitespaceList,
     /// Saluki-only: a string list that is either a JSON array of strings or one string.
     ///
-    /// A value that starts with `[`, after leading whitespace, must be a JSON array of strings. Any
-    /// other value is one item, trimmed, with its inner spaces kept, so an OTTL condition with spaces
-    /// works as written. A blank value is an empty list.
+    /// A value that is a JSON array of strings is that list. Any other value is one item, trimmed,
+    /// with its inner spaces kept, so an OTTL condition with spaces works as written. This includes a
+    /// value that starts with `[` but is not a JSON array of strings, such as an OTTL condition that
+    /// starts with a list literal. A blank value is an empty list.
     JsonArrayOrSingleString,
 }
 
@@ -128,17 +129,20 @@ fn parse_json(raw: &str) -> Result<Value, String> {
     serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))
 }
 
-/// The Saluki-only `JsonArrayOrSingleString`.
+/// Decodes a JSON array of strings, or reads any other value as one item.
 ///
-/// A value that starts with `[`, after leading whitespace, is a JSON array of strings, and a parse
-/// error propagates instead of falling back to one item. Any other value is one item, trimmed of
-/// leading and trailing whitespace, and a blank value is an empty list.
+/// A value that is a JSON array of strings is that list. Any other value is one item, trimmed of
+/// leading and trailing whitespace. This includes a value that starts with `[` but is not a JSON
+/// array of strings, such as the OTTL condition `["a"] == attributes["x"]`. A blank value is an
+/// empty list. The decode never fails.
 fn json_array_or_single_string(raw: &str) -> Result<Value, String> {
-    if raw.trim_start().starts_with('[') {
-        let list: Vec<String> = serde_json::from_str(raw).map_err(|e| format!("invalid JSON string list: {e}"))?;
-        return Ok(string_array(list));
+    let trimmed = raw.trim();
+    if trimmed.starts_with('[') {
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(trimmed) {
+            return Ok(string_array(list));
+        }
     }
-    Ok(string_array(Some(raw.trim()).filter(|item| !item.is_empty())))
+    Ok(string_array(Some(trimmed).filter(|item| !item.is_empty())))
 }
 
 /// `env_parser: comma_separated` (`ParseEnvSplitComma`, `config.go:704`).
@@ -573,7 +577,7 @@ mod tests {
     }
 
     #[test]
-    fn json_array_or_single_string_rejects_malformed_json_that_starts_with_a_bracket() {
+    fn json_array_or_single_string_reads_a_bracket_prefixed_non_array_value_as_one_item() {
         for raw in [
             r#"["a","b"] c"#,
             r#"["unterminated"#,
@@ -582,10 +586,21 @@ mod tests {
             r#"[["nested"]]"#,
             r#"["a",]"#,
             "[",
+            r#"["prod"]==[attributes["env"]]"#,
+            r#"["a"] != attributes["x"]"#,
+            r#"[1,2] == attributes["y"]"#,
         ] {
-            let error = decode(raw, EnvDecode::JsonArrayOrSingleString).unwrap_err();
-            assert!(error.starts_with("invalid JSON string list: "), "{raw:?}: {error}");
+            assert_eq!(
+                decode(raw, EnvDecode::JsonArrayOrSingleString).unwrap(),
+                arr(&[raw]),
+                "{raw:?}"
+            );
         }
+        // The item is trimmed.
+        assert_eq!(
+            decode("  [a, b]\n", EnvDecode::JsonArrayOrSingleString).unwrap(),
+            arr(&["[a, b]"])
+        );
     }
 
     #[test]

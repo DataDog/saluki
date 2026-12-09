@@ -472,7 +472,7 @@ pub struct OttlFilterConfig {
 pub struct OttlFilterTraces {
     /// OTTL span-drop conditions (`ottl_filter_config.traces.span`).
     ///
-    /// The environment form is one condition as a bare value, or a JSON array of strings for several.
+    /// The environment form is a JSON array of strings, or any other value as one condition.
     #[serde(deserialize_with = "deserialize_json_array_or_single_string")]
     pub span: Vec<String>,
 }
@@ -486,7 +486,7 @@ pub struct OttlTransformConfig {
     pub error_mode: OttlErrorModeSource,
     /// OTTL span-mutating statements (`ottl_transform_config.trace_statements`).
     ///
-    /// The environment form is one statement as a bare value, or a JSON array of strings for several.
+    /// The environment form is a JSON array of strings, or any other value as one statement.
     #[serde(deserialize_with = "deserialize_json_array_or_single_string")]
     pub trace_statements: Vec<String>,
 }

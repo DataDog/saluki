@@ -1082,21 +1082,19 @@ mod tests {
     }
 
     #[test]
-    fn an_ottl_list_malformed_as_json_is_rejected_instead_of_split() {
-        for (name, value) in [
-            ("DD_OTTL_FILTER_CONFIG_TRACES_SPAN", r#"["a","b"] c"#),
-            ("DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS", "[a, b]"),
-        ] {
-            let result = load_with_environment("ottl_bad_json", "{}\n", &[(name, value)]);
-            match result {
-                Err(Error::Base { message }) => {
-                    assert!(message.contains(name), "{message}");
-                    assert!(message.contains("invalid JSON string list"), "{message}");
-                }
-                Err(error) => panic!("expected a base error, got {error}"),
-                Ok(_) => panic!("{name}={value:?} should be rejected"),
-            }
-        }
+    fn an_ottl_value_that_starts_with_a_bracket_but_is_not_a_json_array_loads_as_one_item() {
+        let loaded = load_with_environment(
+            "ottl_bracket_value",
+            "{}\n",
+            &[
+                ("DD_OTTL_FILTER_CONFIG_TRACES_SPAN", r#"["prod"]==[attributes["env"]]"#),
+                ("DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS", "[a, b]"),
+            ],
+        )
+        .expect("a bracket-prefixed value that is not a JSON array loads");
+        let traces = &loaded.local().domains.traces;
+        assert_eq!(traces.ottl_filter.span_conditions, [r#"["prod"]==[attributes["env"]]"#]);
+        assert_eq!(traces.ottl_transform.trace_statements, ["[a, b]"]);
     }
 
     /// The settings of the Agent for `apm_config.features` read `DD_APM_FEATURES` with `ParseEnvSplitCommaThenSpace`,
