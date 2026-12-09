@@ -6057,6 +6057,9 @@ name = "saluki-error"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "h2",
+ "tokio",
+ "tonic",
 ]
 
 [[package]]
