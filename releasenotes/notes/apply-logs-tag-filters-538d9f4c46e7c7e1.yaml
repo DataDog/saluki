@@ -1,0 +1,8 @@
+---
+features:
+  - |
+    Apply the global log tag filters in ``logs_config.tag_filters`` to check logs and to OTLP logs that Agent Data
+    Plane handles natively, as the Agent does: ``exclude`` patterns remove matching tags from the ``ddtags`` of each
+    log, and ``include`` patterns keep tags that an ``exclude`` pattern matches. Like the Agent, Agent Data Plane only
+    reads the filters when ``logs_enabled`` (or its deprecated spelling ``log_enabled``) is ``true``, and logs a
+    warning instead of failing to start when they're invalid.

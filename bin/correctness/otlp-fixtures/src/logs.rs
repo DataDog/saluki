@@ -1082,3 +1082,56 @@ pub fn enrichment_fixture() -> Vec<u8> {
     }
     .encode_to_vec()
 }
+
+/// Builds the fixture of the `otlp-logs-tag-filters` case.
+///
+/// The resource attributes become the `env`, `service`, and `kube_app_name` tags of every record, and each record adds
+/// tags through its `ddtags` attribute. The tag filters in the case's `datadog.yaml` remove some of them.
+pub fn tag_filters_fixture() -> Vec<u8> {
+    let cases: Vec<(&str, Option<&str>)> = vec![
+        // Only the resource tags. `env:prod` is kept by an include pattern, `service:tf-service` is removed although
+        // the log's service stays, and only the `app-b` part of `kube_app_name:app-a,app-b` is kept.
+        ("tf-resource-tags", None),
+        // A key that an exclude pattern matches with a wildcard value, and a key that no pattern matches.
+        ("tf-exclude-key", Some("team:core,owner:alice")),
+        // An include pattern keeps a tag that an exclude pattern matches.
+        ("tf-include-exception", Some("env:dev,team:keep-me")),
+        // Matching ignores the case of ASCII letters in keys and values.
+        ("tf-key-case", Some("TEAM:Infra,Team:core,team:KEEP-ME")),
+        // The Agent doesn't trim the parts of `ddtags`: a leading space is part of the key, so `team:*` doesn't match
+        // ` team:spaced`, and a trailing space is part of the value, so the exact `pad:trailing` doesn't match
+        // `pad:trailing `.
+        ("tf-whitespace", Some("owner:bob, team:spaced,pad:trailing ")),
+        // A tag without a colon matches no pattern.
+        ("tf-valueless", Some("team,url")),
+        // The value is everything after the first colon.
+        (
+            "tf-colon-in-value",
+            Some("url:http://example.com/a,url:ftp://example.com/b"),
+        ),
+        // In `glob:a*a`, the head and the tail can't share a character.
+        ("tf-glob-overlap", Some("glob:a,glob:aa,glob:aba")),
+    ];
+
+    let records = cases
+        .into_iter()
+        .enumerate()
+        .map(|(index, (id, ddtags))| {
+            let attributes = ddtags
+                .map(|ddtags| vec![kv("ddtags", string(ddtags))])
+                .unwrap_or_default();
+            record(index as u64, id, attributes)
+        })
+        .collect();
+
+    request(
+        vec![
+            kv("service.name", string("tf-service")),
+            kv("deployment.environment", string("prod")),
+            kv("app.kubernetes.io/name", string("app-a,app-b")),
+            kv("host.name", string("tf-host")),
+        ],
+        InstrumentationScope::default(),
+        records,
+    )
+}
