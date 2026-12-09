@@ -1343,11 +1343,11 @@ fn build_v3_batch(
     }
 }
 
-/// Turns an encoded batch into a payload request, returning `None` if it does not fit the payload limits.
 /// Trace filter for compressed column sizes. Set `RUST_LOG` or `set-log-level` to
 /// `saluki_components::encoders::datadog::metrics::v3_columns=trace` to enable this profiling.
 const V3_COLUMNS_TARGET: &str = "saluki_components::encoders::datadog::metrics::v3_columns";
 
+/// Turns an encoded batch into a payload request, returning `None` if it does not fit the payload limits.
 async fn create_v3_batch_request(
     endpoint_uri: &str, batch: V3Batch, context: V3FlushContext<'_>, payload_kind: &'static str,
     workspace: &mut V3EncodingWorkspace, compressor: &mut V3FlushCompressor,

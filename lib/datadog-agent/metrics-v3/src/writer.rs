@@ -134,7 +134,8 @@ pub struct V3ColumnBytes {
     pub field_number: u32,
     /// Raw column contents within the payload, excluding the protobuf field header.
     pub range: Range<usize>,
-    /// Compressed length of the column, if measured.
+    /// Compressed length of the column, if measured (`None` when unmeasured; `Some(0)` is valid for an empty
+    /// uncompressed column).
     pub compressed_len: Option<usize>,
 }
 
