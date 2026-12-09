@@ -774,7 +774,14 @@ async fn drive_connection<I>(
 
                 match timeout(drain_deadline, conn.as_mut()).await {
                     Ok(Ok(())) => {},
-                    Ok(Err(e)) => warn!(%listen_addr, error = %e, "Failed to drain HTTP connection."),
+                    Ok(Err(e)) => warn!(
+                        %listen_addr,
+                        %remote_addr,
+                        connection_duration_secs = started_at.elapsed().as_secs_f64(),
+                        error = %e,
+                        error_details = ?e,
+                        "Failed to drain HTTP connection."
+                    ),
                     Err(_) => warn!(%listen_addr, "Failed to gracefully drain HTTP connection after {:?}.", drain_deadline)
                 }
 
