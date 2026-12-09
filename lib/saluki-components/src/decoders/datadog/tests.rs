@@ -24,10 +24,10 @@ use super::{
     value,
 };
 
-/// Fixture cases, each pairing a base64-encoded payload with the value it must decode to.
 /// Resolved string bytes allowed per payload byte, the native trace intake's default.
 pub(super) const RESOLVED_BYTES_PER_PAYLOAD_BYTE: usize = 512;
 
+/// Fixture cases, each pairing a base64-encoded payload with the value it must decode to.
 const FIXTURE_CASES_JSON: &str = include_str!("testdata/v1_decoder_cases.json");
 
 fn ms(s: &str) -> MetaString {

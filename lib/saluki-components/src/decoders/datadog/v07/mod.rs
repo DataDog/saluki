@@ -65,7 +65,7 @@ const META_STRUCT_MAX_SIZE: u32 = 10 << 20;
 /// Decodes a v0.7 MessagePack tracer payload into unified trace events.
 ///
 /// Each chunk with spans becomes one [`Trace`](saluki_core::data_model::event::trace::Trace), with the payload's own
-/// fields, as [`convert_tracer_payload`] converts it.
+/// fields, as the trace-agent converts a tracer payload.
 ///
 /// # Errors
 ///

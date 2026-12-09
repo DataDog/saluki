@@ -16,7 +16,6 @@ use saluki_components::sources::{
 };
 use saluki_components::transforms::{HistogramConfiguration, ServiceRates};
 use saluki_env::WorkloadProvider;
-use saluki_error::GenericError;
 use stringtheory::MetaString;
 
 use super::{forwarder_configuration, trace_tag_replacer_configuration};
@@ -32,18 +31,12 @@ pub(crate) fn apm_source_configuration(
     workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>, api_key: Live<String>,
     agent_client: Option<RemoteAgentClientConfiguration>, semantic_registry: SemanticRegistryProvider,
     default_hostname: MetaString, service_rates: ServiceRates,
-) -> Result<ApmConfiguration, GenericError> {
+) -> ApmConfiguration {
     let apm = &config.domains.apm;
     let shared = &config.shared;
     let (bind_host, non_local_traffic) = apm.listen_host(&shared.bind_host, containerized);
 
-    let trace_intake = if apm.native_trace_intake {
-        Some(trace_intake_configuration(config, default_hostname, service_rates)?)
-    } else {
-        None
-    };
-
-    Ok(ApmConfiguration {
+    ApmConfiguration {
         receiver_socket: apm.receiver_socket.clone().unwrap_or_default(),
         proxy_destination: apm.proxy_destination.clone(),
         workload_provider,
@@ -59,14 +52,16 @@ pub(crate) fn apm_source_configuration(
         agent_client,
         semantic_registry,
         validate_endpoint: validate_endpoint(&shared.endpoints),
-        trace_intake,
-    })
+        trace_intake: apm
+            .native_trace_intake
+            .then(|| trace_intake_configuration(config, default_hostname, service_rates)),
+    }
 }
 
 /// Builds the native trace intake settings, with the receiver limits resolved as the trace-agent resolves them.
 fn trace_intake_configuration(
     config: &SalukiConfiguration, default_hostname: MetaString, service_rates: ServiceRates,
-) -> Result<TraceIntakeConfiguration, GenericError> {
+) -> TraceIntakeConfiguration {
     let apm = &config.domains.apm;
     let parallelism = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
     // The trace-agent sends its receiver histograms through DogStatsD, which summarizes them with these settings.
@@ -77,7 +72,7 @@ fn trace_intake_configuration(
         histogram.copy_to_distribution,
         histogram.copy_to_distribution_prefix.clone(),
     );
-    Ok(TraceIntakeConfiguration {
+    TraceIntakeConfiguration {
         max_request_bytes: apm.max_payload_size,
         decoders: apm.effective_decoders(parallelism),
         decoder_timeout: apm.effective_decoder_timeout(),
@@ -91,7 +86,7 @@ fn trace_intake_configuration(
         histogram,
         default_hostname,
         service_rates,
-    })
+    }
 }
 
 /// Returns the URL of `/api/v2/validate`, as the trace-agent resolves it: under an explicit `dd_url`, or under the
@@ -253,7 +248,6 @@ mod tests {
             MetaString::from_static("test-host"),
             ServiceRates::default(),
         )
-        .unwrap()
     }
 
     #[test]
@@ -275,8 +269,7 @@ mod tests {
             SemanticRegistryProvider::default(),
             MetaString::from_static("test-host"),
             ServiceRates::default(),
-        )
-        .unwrap();
+        );
 
         assert_eq!(source.receiver_port, 9126);
         assert_eq!(source.receiver_socket, "/tmp/receiver.sock");
