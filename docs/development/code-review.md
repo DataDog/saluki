@@ -57,19 +57,19 @@ when a guideline names a repository path that doesn't exist. It also warns about
 
 ## Write a good guideline
 
-A guideline helps when it finds a problem in a change that nobody has written yet. Human reviewers apply general
-knowledge to one change, so their comments are specific: they name a function, a metric, or a setting. A rule that
-copies such a comment applies only to that code. Each rule also costs attention, because a reviewer that reads many
-rules gives less weight to each one. So a niche rule makes every other rule less effective, and AI review gets worse as
-the guidelines grow.
+A review guideline is useful when it helps surface a problem in a change that would otherwise go unnoticed. Human
+reviewers apply general knowledge when reviewing changes: feedback that is specific to the change is often derived from
+more general principles. In order to effectively catch problems in automated review, guidelines must emulate the general
+principles that human reviewers rely on and avoid landing as overly specific or niche recommendations. This is further
+compounded by the problem of "context bloat": too much context provided to an agent can lead to subpar outcomes.
 
-To prevent this, write each rule for the class of defect, not for the case that showed it. These rules apply to human
-and AI authors, and reviewers check them when a pull request changes the guidelines:
+To prevent this, write each guideline for the class of defect, not for the case that showed it. These rules apply to
+human and AI authors, and reviewers check them when a pull request changes the guidelines:
 
 <!-- review:guideline-writing -->
-Apply these rules when a pull request changes the review guidelines: the text between `<!-- review:NAME -->` and `<!--
-/review -->` markers in `docs/development`. Each rule costs reviewer attention, so it must help find problems in changes
-that nobody has written yet. Flag a guideline change that breaks these rules:
+Apply these rules when a pull request changes the review guidelines themselves: the text between `<!-- review:NAME -->`
+and `<!-- /review -->` markers in `docs/development`. Each rule costs reviewer attention, so it must help find problems
+in changes that nobody has written yet. Flag a guideline change that breaks these rules:
 
 - **A class, not an incident.** A rule names a property that many changes can break, not the one case that showed the
   problem. Test: the rule applies to a change with other files and names, but the same flaw. Flag a rule that matches

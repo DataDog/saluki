@@ -2,10 +2,9 @@
 
 ## Review guideline checklist
 
-Apply these rules when a pull request changes the review guidelines: the text between `<!-- review:NAME -->` and
-`<!-- /review -->` markers in `docs/development`, or `ci/tooling/review_guidelines.yaml`. Each rule costs reviewer
-attention, so it must help find problems in changes that nobody has written yet. Flag a guideline change that breaks
-these rules:
+Apply these rules when a pull request changes the review guidelines themselves: the text between `<!-- review:NAME -->`
+and `<!-- /review -->` markers in `docs/development`. Each rule costs reviewer attention, so it must help find problems
+in changes that nobody has written yet. Flag a guideline change that breaks these rules:
 
 - **A class, not an incident.** A rule names a property that many changes can break, not the one case that showed the
   problem. Test: the rule applies to a change with other files and names, but the same flaw. Flag a rule that matches
