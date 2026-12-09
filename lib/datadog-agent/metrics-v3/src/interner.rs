@@ -8,7 +8,11 @@
 //! This avoids a second copy of each key but requires the caller to keep indexed ranges intact until reset.
 //! Reset both the index and arena between payloads to reuse their allocations and start IDs again at 1.
 
-use std::hash::{BuildHasher, Hash};
+use std::{
+    any::Any,
+    hash::{BuildHasher, Hash},
+    sync::Arc,
+};
 
 use hashbrown::{hash_table::Entry, HashTable};
 
@@ -20,11 +24,21 @@ struct Record {
     id: i64,
 }
 
+type SymbolHint = (usize, u32);
+const SYMBOL_CACHE_SIZE: usize = 256;
+
+#[derive(Clone, Copy, Debug)]
+struct SymbolAlias {
+    hint: SymbolHint,
+    record: Record,
+}
+
 /// An exact dictionary index for one caller-owned arena.
 #[derive(Debug, Default)]
 pub(crate) struct Interner {
     index: HashTable<Record>,
     hasher: foldhash::fast::RandomState,
+    symbols: Option<Box<[Option<SymbolAlias>; SYMBOL_CACHE_SIZE]>>,
 }
 
 impl Interner {
@@ -38,6 +52,28 @@ impl Interner {
     ) -> (i64, bool) {
         let (record, is_new) = self.intern(key, arena, prefix);
         (record.id, is_new)
+    }
+
+    /// Looks up a byte key with a symbol hint that can avoid hashing on a cache hit.
+    ///
+    /// The hint does not determine identity. The cached key must also match the bytes in the arena.
+    pub fn intern_symbol(
+        &mut self, hint: SymbolHint, key: &[u8], arena: &mut Vec<u8>, prefix: impl FnOnce(&mut Vec<u8>),
+    ) -> i64 {
+        let (table, id) = hint;
+        let slot = ((table >> 6) ^ id as usize ^ (id >> 28) as usize) % SYMBOL_CACHE_SIZE;
+        if let Some(alias) = self.symbols.as_ref().and_then(|symbols| symbols[slot]) {
+            let record = alias.record;
+            // A symbol ID may be reclaimed while the writer is still live.
+            if alias.hint == hint && arena[record.start..record.start + record.len] == *key {
+                return record.id;
+            }
+        }
+
+        let (record, _) = self.intern(key, arena, prefix);
+        self.symbols.get_or_insert_with(|| Box::new([None; SYMBOL_CACHE_SIZE]))[slot] =
+            Some(SymbolAlias { hint, record });
+        record.id
     }
 
     fn intern<T: Copy + Eq + Hash>(
@@ -67,11 +103,72 @@ impl Interner {
         }
     }
 
-    /// Clears dictionary IDs without releasing their backing storage.
+    /// Clears dictionary IDs and symbol aliases without releasing their backing storage.
     ///
     /// Clear the arena before starting the next payload.
     pub fn clear(&mut self) {
         self.index.clear();
+        if let Some(symbols) = &mut self.symbols {
+            symbols.fill(None);
+        }
+    }
+}
+
+const PINNED_SYMBOL_SLOTS: usize = 512;
+const PINNED_SYMBOL_PROBES: usize = 4;
+
+pub(crate) type SymbolOwner = Arc<dyn Any + Send + Sync>;
+
+#[derive(Debug)]
+struct PinnedSymbol {
+    hint: SymbolHint,
+    address: usize,
+    len: usize,
+    id: i64,
+    _owner: SymbolOwner,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct PinnedSymbols {
+    slots: Vec<Option<PinnedSymbol>>,
+}
+
+impl PinnedSymbols {
+    pub fn intern(
+        &mut self, hint: SymbolHint, text: &str, intern: impl FnOnce() -> i64, retain: impl FnOnce() -> SymbolOwner,
+    ) -> i64 {
+        if self.slots.is_empty() {
+            self.slots.resize_with(PINNED_SYMBOL_SLOTS, || None);
+        }
+        let (_, symbol) = hint;
+        let mixed = (symbol ^ symbol.rotate_right(15)).wrapping_mul(0x9e37_79b9);
+        let start = (mixed >> (u32::BITS - PINNED_SYMBOL_SLOTS.ilog2())) as usize;
+        let address = text.as_ptr().addr();
+        let mut destination = start;
+        for probe in 0..PINNED_SYMBOL_PROBES {
+            let idx = (start + probe) & (PINNED_SYMBOL_SLOTS - 1);
+            match &self.slots[idx] {
+                Some(slot) if slot.hint == hint && slot.address == address && slot.len == text.len() => return slot.id,
+                Some(_) => {}
+                None => {
+                    destination = idx;
+                    break;
+                }
+            }
+        }
+        let id = intern();
+        self.slots[destination] = Some(PinnedSymbol {
+            hint,
+            address,
+            len: text.len(),
+            id,
+            _owner: retain(),
+        });
+        id
+    }
+
+    pub fn clear(&mut self) {
+        self.slots.iter_mut().for_each(|slot| *slot = None);
     }
 }
 
@@ -99,5 +196,17 @@ mod tests {
         arena.clear();
         assert_eq!(index.get_or_insert(&[1], &mut arena, prefix), (1, true));
         assert_eq!(arena, [-1, 1]);
+    }
+
+    #[test]
+    fn recycled_symbol_id_does_not_alias_a_different_string() {
+        let mut index = Interner::default();
+        let mut arena = Vec::new();
+        let hint = (11, 123);
+        assert_eq!(index.intern_symbol(hint, b"old", &mut arena, |_| {}), 1);
+        assert_eq!(index.intern_symbol(hint, b"new", &mut arena, |_| {}), 2);
+        assert_eq!(index.get_or_insert(b"old", &mut arena, |_| {}), (1, false));
+        assert_eq!(index.intern_symbol(hint, b"new", &mut arena, |_| {}), 2);
+        assert_eq!(arena, b"oldnew");
     }
 }
