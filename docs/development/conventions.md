@@ -178,7 +178,8 @@ Examples are the `Makefile`, `ci/`, `docker/`, `.gitlab-ci.yml`, and `Cargo.lock
 
 <!-- review:build-plumbing -->
 - A renamed or new build variable has the same name in every producer and consumer. This covers Make variables,
-  Docker build `ARG` values, CI variables, and the `APP_*` variables that `lib/saluki-metadata/build.rs` reads.
+  Docker build `ARG` values, CI variables, and the `APP_*` variables that `declare_app_details!` in
+  `lib/saluki-metadata/src/lib.rs` reads.
 - Developers build on macOS. Flag `Makefile` defaults from the host, such as `rustc -vV` or `uname`, that reach
   Linux container builds. Flag scripts that fail on an unknown architecture.
 - In `Cargo.lock`, flag a downgrade of a crate that the pull request doesn't target.

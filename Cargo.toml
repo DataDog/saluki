@@ -286,7 +286,6 @@ opentelemetry-semantic-conventions = { version = "0.33.0", default-features = fa
 comfy-table = { version = "8", default-features = false }
 dtoa = { version = "1", default-features = false }
 itoa = { version = "1", default-features = false }
-vergen-gix = { version = "10", default-features = false }
 ryu = { version = "1", default-features = false }
 ryu-js = { version = "1.0.4", default-features = false }
 colored = { version = "3", default-features = false }

@@ -16,20 +16,6 @@ ignore = [
   # chrono is unmaintained. No known vulnerability. Our own code uses `jiff`, but chrono still arrives through
   # `lading-payload`, which only millstone uses, until lading drops it.
   { id = "RUSTSEC-2026-0543", reason = "unmaintained only; only lading-payload (millstone) still depends on chrono" },
-
-  # heapless 0.8 has several unsoundness advisories. It arrives only through `faster-hex` 0.10, which `gix` uses in the
-  # `panoramic` build script through `vergen-gix`. `faster-hex` uses heapless only when its `alloc` feature is off, but
-  # Cargo cannot evaluate a feature in a target-specific dependency, so the crate is always in the graph. `gix` enables
-  # `alloc`, so no heapless code is used. The latest `gix` still uses `faster-hex` 0.10.
-  { id = "RUSTSEC-2026-0574", reason = "faster-hex 0.10 never uses heapless with alloc on; panoramic build only" },
-  { id = "RUSTSEC-2026-0575", reason = "faster-hex 0.10 never uses heapless with alloc on; panoramic build only" },
-  { id = "RUSTSEC-2026-0576", reason = "faster-hex 0.10 never uses heapless with alloc on; panoramic build only" },
-  { id = "RUSTSEC-2026-0577", reason = "faster-hex 0.10 never uses heapless with alloc on; panoramic build only" },
-  { id = "RUSTSEC-2026-0578", reason = "faster-hex 0.10 never uses heapless with alloc on; panoramic build only" },
-  { id = "RUSTSEC-2026-0579", reason = "faster-hex 0.10 never uses heapless with alloc on; panoramic build only" },
-  { id = "RUSTSEC-2026-0580", reason = "faster-hex 0.10 never uses heapless with alloc on; panoramic build only" },
-  { id = "RUSTSEC-2026-0581", reason = "faster-hex 0.10 never uses heapless with alloc on; panoramic build only" },
-  { id = "RUSTSEC-2026-0582", reason = "faster-hex 0.10 never uses heapless with alloc on; panoramic build only" },
 ]
 
 [graph]

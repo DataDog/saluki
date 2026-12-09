@@ -48,6 +48,7 @@ use self::machine_output::RunReport;
 mod reporter;
 use self::reporter::{OutputFormat, Reporter};
 
+mod revision;
 mod runner;
 mod steps;
 mod test;
@@ -229,6 +230,10 @@ async fn run_tests(cmd: cli::RunCommand, use_tui: bool) -> ExitCode {
         None => test_cases,
     };
 
+    // Read the revision before the run writes files, which can be inside the checkout.
+    let checkout = cmd.test_dirs.first().map_or(Path::new("."), |dir| dir.as_path());
+    let revision = revision::resolve(cmd.revision.as_deref(), cmd.ci_commit_sha.as_deref(), checkout).await;
+
     // Create log directory.
     let log_dir = match cmd
         .log_dir()
@@ -302,6 +307,7 @@ async fn run_tests(cmd: cli::RunCommand, use_tui: bool) -> ExitCode {
     };
 
     let mut report = RunReport::new(
+        revision,
         cmd.test_dirs.clone(),
         participant_case::runtime_of(cmd.subject_os).to_string(),
         cmd.parallelism.get(),
