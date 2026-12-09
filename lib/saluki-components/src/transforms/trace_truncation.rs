@@ -94,7 +94,8 @@ impl Memo {
                 truncate_utf8_str(s, limit).to_owned()
             }
         };
-        if s.len() < MIN_MEMO_LEN {
+        // An owned string is unique, so its address never repeats and the memo could only hold on to it.
+        if s.len() < MIN_MEMO_LEN || !s.is_cheaply_cloneable() {
             *s = cut(s).into();
             return;
         }
@@ -398,6 +399,21 @@ mod tests {
             assert_eq!(s.resource().as_ptr(), spans[0].resource().as_ptr());
             assert_eq!(value_ptr(s), value_ptr(&spans[0]));
         }
+    }
+
+    #[test]
+    fn owned_strings_are_truncated_without_being_memoized() {
+        let mut memo = Memo::default();
+        let mut s = span().with_resource("r".repeat(6_000));
+        truncate_span(&mut s, 5000, false, &mut memo);
+        assert_eq!(s.resource().len(), 5000);
+        assert!(memo.results.is_empty());
+        assert!(memo.sources.is_empty());
+
+        let shared = MetaString::from(std::sync::Arc::<str>::from("r".repeat(6_000)));
+        let mut s = span().with_resource(shared);
+        truncate_span(&mut s, 5000, false, &mut memo);
+        assert_eq!(memo.results.len(), 1);
     }
 
     #[test]
