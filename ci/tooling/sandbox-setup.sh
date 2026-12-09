@@ -39,6 +39,5 @@ echo '[setup] Fetching Cargo and documentation dependencies'
 cargo fetch --locked || echo '[setup] cargo fetch failed; continuing'
 # The sandbox image provides Bun.
 bun install --frozen-lockfile
-vale sync
 
 echo '[setup] Ready'

@@ -24,9 +24,12 @@ join them with `&&`:
 `-k` keeps `make` going after a failed prerequisite, so one failure doesn't hide others.
 
 These commands are slow: `make -k check-all` and `make -k test-all` can each take more than 30 minutes. If a
-command can outlast your tool's time limit, run it in the background with its output in a log file, for example
-`make -k check-all > check-all.log 2>&1; echo "exit=$?" >> check-all.log`. Check the log until the `exit=` line
-appears. Don't finish until all three commands have exited.
+command can outlast your tool's time limit, run it in the background. Write its output and its exit status from
+the same background job, for example:
+
+    (make -k check-all; echo "exit=$?") < /dev/null > /tmp/check-all.log 2>&1 &
+
+Check the log until the `exit=` line appears. Don't finish until all three commands have exited.
 
 Capture the real exit status of each command. For each failure, find the failed `make` target and its
 first error. Say whether the cause is the sandbox (a missing tool, network access, permissions) or
