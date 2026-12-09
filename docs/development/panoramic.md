@@ -326,9 +326,22 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   Panoramic replaces the base image's entrypoint with one that starts the Agent and then ADP, writes their logs and
   exit records, and restarts nothing. It keeps the container up after both exit, so panoramic can read what they left.
 
-**`datadog-intake`.** It takes no `with`. It has the endpoints `api` (HTTP) and `dogstatsd_forward` (UDP), and the
-operation `dump`. Connect an `agent-adp` or `agent` participant to its `api` endpoint as `intake`. On macOS and Windows,
-only `agent-adp` takes `intake`.
+**`datadog-intake`.** It has the endpoints `api` (HTTP) and `dogstatsd_forward` (UDP), and the operation `dump`.
+Connect an `agent-adp` or `agent` participant to its `api` endpoint as `intake`. On macOS and Windows, only `agent-adp`
+takes `intake`.
+
+- *`with`.* `grpc: true` makes the intake also accept gRPC, on a `grpc` endpoint. Without it the intake has no such
+  endpoint, and plans as it always has. The listener knows no service: it accepts a call to any method path, and only
+  a protocol that the case names reads the messages of a call. For each call the intake records the method path, the
+  headers, with the values of credentials replaced, and, for a method that a protocol handles, the messages, as base64.
+  The record is at `/grpc/dump_requests` on the `api` endpoint, and the `dump` operation does not include it. A call to
+  a method that no protocol handles is answered at once with `UNIMPLEMENTED`, which says how to name a protocol, and
+  the intake logs a warning. Its messages are not read, so it is not left waiting for an answer that only the end of the
+  stream would bring. `grpc: {methods: [<name>, ...]}` names the protocols that the intake decodes, which it knows by
+  name: see [Adding a gRPC protocol to the intake](#adding-a-grpc-protocol-to-the-intake). A name the intake does not
+  know stops it at startup, with the names it does, so the case fails at once. A sender may compress its messages with
+  gzip or zstd, and the intake keeps each message once decompressed. No participant type connects to the `grpc`
+  endpoint yet.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
@@ -350,6 +363,24 @@ them. Each participant type picks them for the realization:
 | Linux container, pod | `/usr/local/bin/datadog-intake` and `/usr/local/bin/millstone` in `saluki-images/correctness-tools:latest`, which `make build-correctness-tools-image` builds. |
 | macOS host process | `target/release/datadog-intake` and `target/release/millstone`, which `make build-correctness-tools-host` builds. Each runs as its own participant. `--set` replaces each path. |
 | Windows container | `C:\tools\datadog-intake.exe` and `C:\tools\millstone.exe` in `saluki-images/correctness-tools:testing-windows`, which `ci/tooling/windows-integration-tests.ps1` builds. One image holds both, and each participant runs in its own container. |
+
+### Adding a gRPC protocol to the intake
+
+A protocol is a folder of the intake, `bin/correctness/datadog-intake/src/grpc/<name>/`, and everything that reads its
+payloads lives in it. Nothing outside the folder needs to know what the payloads mean.
+
+1. `mod.rs` implements the `Method` trait of the `grpc` module. A method names the protobuf messages that it receives
+   and answers with, and returns a call each time it is called. The call gets each request decoded, returns the
+   responses to send back, and keeps whatever it must remember of its stream. The decoder that interprets the messages,
+   its tests and its fixtures go in the same folder.
+2. The message types come from a crate that has them, or from `.proto` files in a `proto/` folder of the protocol.
+   Rust does not find `.proto` files by itself: list them in the `build.rs` of the intake.
+3. Declare the folder in `grpc/protocols.rs`, and add `("<name>", register)` to its table.
+4. Name the protocol in a case: `with: {grpc: {methods: [<name>]}}` on the `datadog-intake` participant. Panoramic
+   gives the names to the intake in `INTAKE_GRPC_METHODS`.
+
+The intake starts a new call of the method for each gRPC call it gets, so a call keeps its own state. Its tests start a
+real gRPC client against the listener: follow the ones in `grpc.rs`.
 
 ## Steps
 
