@@ -10,6 +10,7 @@ use stringtheory::MetaString;
 
 use super::{
     decode_span_events, decode_span_links, decode_span_list, decode_v04_payload, ChunkPromoted, DecodeError, Strings,
+    PRIORITY_NONE,
 };
 use crate::decoders::datadog::{read, DecodedV1};
 
@@ -295,7 +296,7 @@ fn root_span_priority_wins_over_later_spans() {
             vec![priority_span(1, Some(1.0)), priority_span(2, Some(-1.0))],
             Some(-1),
         ),
-        ("no priority", vec![priority_span(0, None)], None),
+        ("no priority", vec![priority_span(0, None)], Some(PRIORITY_NONE)),
     ];
     for (name, spans, expected) in cases {
         let trace = &decode(vec![spans.clone()]).traces[0];
@@ -402,7 +403,7 @@ fn difference_3_empty_chunks_are_kept_and_nil_spans_dropped() {
     let decoded = decode(vec![vec![], vec![V::Nil, obj(vec![]), V::Nil], vec![V::Nil]]);
     let span_counts: Vec<_> = decoded.traces.iter().map(|trace| trace.spans().len()).collect();
     assert_eq!(span_counts, [0, 1, 0]);
-    assert_eq!(decoded.traces[0].priority, None);
+    assert_eq!(decoded.traces[0].priority, Some(PRIORITY_NONE));
 
     // A `nil` chunk is not a list of spans.
     let error = decode_v04_payload(&encode_value(&V::Arr(vec![V::Nil]))).unwrap_err();
@@ -1073,6 +1074,22 @@ fn nil_heavy_payloads_allocate_in_proportion_to_their_size() {
     assert!(result.is_err());
     let bound = 2 * read::MAX_PREALLOCATED_ELEMENTS * std::mem::size_of::<Span>();
     assert!(peak <= bound, "peak {peak} bytes (bound {bound})");
+}
+
+#[test]
+fn many_empty_chunks_cost_far_more_than_their_wire_size() {
+    // An empty chunk is one wire byte (`0x90`) but a whole `Trace`. The trace-agent keeps empty chunks too, so this
+    // decoder does as well, and the receiver counts them. This test records the current cost per chunk so that a
+    // regression, or an improvement, is visible. It is not a goal: see the `TODO` in `decode_v04_payload`.
+    let chunks = 100_000;
+    let mut bytes = vec![0xdd];
+    bytes.extend_from_slice(&(chunks as u32).to_be_bytes());
+    bytes.resize(bytes.len() + chunks, 0x90);
+    let (decoded, peak) = alloc_tracking::peak_during(|| decode_v04_payload(&bytes).unwrap());
+    assert_eq!(decoded.traces.len(), chunks);
+    let per_chunk = peak / chunks;
+    let bound = 2 * (std::mem::size_of::<Trace>() + 64);
+    assert!(per_chunk <= bound, "{per_chunk} bytes per empty chunk (bound {bound})");
 }
 
 #[test]
