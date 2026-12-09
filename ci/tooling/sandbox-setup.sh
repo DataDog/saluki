@@ -5,10 +5,6 @@
 # Bits Code runs a setup script for each repository before its agent starts, and caches the result.
 # That script is a text field in the Bits Code settings, under Settings > Repositories >
 # Environments, for `github.com/datadog/saluki`. It runs from the repository root.
-#
-# This file is the source of truth for that field. The field either runs `make sandbox-setup` or
-# holds a copy of this file. If it holds a copy, update the copy when you change this file. Use
-# "Test Environment" in the settings to try a change before you save it.
 
 set -euo pipefail
 
