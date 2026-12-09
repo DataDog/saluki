@@ -234,6 +234,10 @@ In tests and harness code, flag only an ignored error that lets a test pass when
 - `agent-data-plane` adds the `data_plane.` prefix to internal metric names at bootstrap, through
   `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Remap rules
   match the prefixed name, which is correct.
+- Metrics and service checks that `agent-data-plane` puts directly into its data pipelines, such as the liveness
+  signals, don't get a prefix. Their names start with `datadog.agent.data_plane.`, and code makes them with the
+  `data_plane_telemetry_name!` macro. Flag a hand-written full name, and flag the retired `adp.` and
+  `datadog.agent_data_plane.` prefixes.
 - A metric measures what its name says, in that unit, and its type fits. A counter of events doesn't count payloads.
 - Components emit the standard `component_*_total` metrics with a tag for the cause, such as
   `component_events_dropped_total` with `drop_reason`. Flag a component-specific name for the same thing.

@@ -28,9 +28,11 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
+use crate::telemetry_names::data_plane_telemetry_name;
+
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(15);
-const RUNNING_METRIC_NAME: &str = "datadog.agent.data_plane.running";
-const UP_SERVICE_CHECK_NAME: &str = "datadog.agent.data_plane.up";
+const RUNNING_METRIC_NAME: &str = data_plane_telemetry_name!("running");
+const UP_SERVICE_CHECK_NAME: &str = data_plane_telemetry_name!("up");
 
 /// Periodically emits Agent Data Plane liveness signals.
 pub struct LivenessConfiguration {
