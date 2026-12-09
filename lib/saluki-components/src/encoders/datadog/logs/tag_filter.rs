@@ -447,10 +447,12 @@ mod tests {
 
     #[test]
     fn include_wins_over_exclude() {
-        let (filters, _) = LogsTagFilters::compile(["foo:keep*"], ["foo:*"]);
-        assert!(filters.retains("foo:keep1"));
-        assert!(!filters.retains("foo:bar"));
-        assert!(filters.retains("other:bar"));
+        for (include, retains_bar) in [("foo:keep*", false), ("foo:*", true)] {
+            let (filters, _) = LogsTagFilters::compile([include], ["foo:*"]);
+            assert!(filters.retains("foo:keep1"));
+            assert_eq!(filters.retains("foo:bar"), retains_bar, "include {include:?}");
+            assert!(filters.retains("other:bar"));
+        }
     }
 
     #[test]
