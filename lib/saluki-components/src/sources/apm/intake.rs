@@ -1325,11 +1325,14 @@ mod tests {
     async fn a_payload_whose_strings_resolve_to_too_many_bytes_is_a_decoding_error() {
         // One 64 KiB string sent once and carried by 2,000 traces resolves to more than 512 times the payload's size.
         let large = "x".repeat(64 << 10);
-        for (version, payload) in [
-            (EndpointVersion::V05, v05_payload_in_env(&large, 2000)),
-            // v0.7 has no string references, but its payload's own fields are carried by every trace.
-            (EndpointVersion::V07, v07_payload(Some(&large), 2000)),
-            (EndpointVersion::V10, v1_payload(Some(&large), 2000)),
+        // The v0.5 and v1.0 decoders refuse their string references themselves. v0.7 has no string references, but its
+        // payload's own fields are carried by every trace, so the intake refuses it.
+        const REFERENCES: &str = "string references resolve to more than";
+        const CARRIED: &str = "the strings every trace carries exceed";
+        for (version, payload, expected) in [
+            (EndpointVersion::V05, v05_payload_in_env(&large, 2000), REFERENCES),
+            (EndpointVersion::V07, v07_payload(Some(&large), 2000), CARRIED),
+            (EndpointVersion::V10, v1_payload(Some(&large), 2000), REFERENCES),
         ] {
             let (intake, mut traces) = intake(TraceIntakeConfiguration {
                 max_request_bytes: 1 << 20,
@@ -1340,7 +1343,7 @@ mod tests {
             let (status, _, body) = send_to(&intake, version, sized_request(&headers, payload)).await;
 
             assert_eq!(status, StatusCode::BAD_REQUEST, "{version:?}");
-            assert!(body.starts_with("the strings every trace carries exceed"), "{body}");
+            assert!(body.starts_with(expected), "{version:?} {body}");
             assert!(traces.try_recv().is_err(), "{version:?}");
             let counters = counters(&intake);
             let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");

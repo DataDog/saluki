@@ -88,7 +88,7 @@ use stringtheory::MetaString;
 use super::error::DecodeError;
 use super::read::{self, ResolvedBytes};
 use super::v04::{
-    parse_unsigned, span_kind, ChunkPromoted, PayloadPromoted, RootPriority, PRIORITY_NONE, TAG_APM_MODE,
+    parse_unsigned, span_kind, ChunkPromoted, PayloadPromoted, RootPriority, TAG_APM_MODE,
     TAG_CONVERTED_V1, TAG_GIT_COMMIT_SHA,
 };
 use super::{charge_per_trace, DecodedV1};
@@ -265,7 +265,8 @@ fn decode_chunk(
     trace.trace_id_low = promoted.trace_id_low;
     trace.trace_id_high = promoted.trace_id_high;
     trace.sampling_mechanism = promoted.sampling_mechanism;
-    trace.priority = (promoted.sampling_priority != PRIORITY_NONE).then_some(promoted.sampling_priority);
+    // As in the v0.4 decoder, `PRIORITY_NONE` stays `Some`, so the sampler does not fall back to the spans' metric.
+    trace.priority = Some(promoted.sampling_priority);
     trace.origin = dictionary.get(promoted.origin)?;
     payload.apply(&mut promoted);
     Ok(trace)
