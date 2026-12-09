@@ -92,7 +92,7 @@ procedure:
   # Each tagger holds the container before the request goes out, because a gauge that arrives without the tags of the
   # container cannot be told from a lookup that failed. ADP gets its tags from the tagger of its Agent, and its beacon
   # carries them. The Agent lists the entities of its own tagger.
-  - {step: intake_has_metric, on: intake-adp, name: datadog.agent_data_plane.running, tags: ["docker_image:example/adp-liveness:1.0", "env:liveness-fake"], timeout: 2m}
+  - {step: intake_has_metric, on: intake-adp, name: datadog.agent.data_plane.running, tags: ["docker_image:example/adp-liveness:1.0", "env:liveness-fake"], timeout: 2m}
   - step: exec
     on: agent
     command:
