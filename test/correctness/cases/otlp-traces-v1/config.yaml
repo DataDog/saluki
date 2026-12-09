@@ -47,34 +47,6 @@ procedure:
   # ADP sends the spans itself, and does not proxy the traces to the Agent. The intake of each side holds the spans
   # from its own sender only.
   - parallel:
-      - step: compare
-        telemetry: traces
-        comparison: intake-adp
-        baseline: intake-agent
-        otlp_direct_analysis_mode: true
-        # The fixture holds 3 traces of one span each. The receiver keeps all of them.
-        traces:
-          min_traces: 3
-          max_traces: 3
-          min_spans: 3
-          max_spans: 3
-          spans:
-            # The remapping renames `io.opentelemetry.javaagent.http.server`, the scope of the span and its kind, to
-            # `http.request`. The span sets no `operation.name`, so the remapping decides its name. Without the
-            # remapping, the span has the name `http.server.request`.
-            - {service: probe-v1-remap, name: http.request, resource: GET /v1/remap}
-            # The span sets `operation.name` to the name that the remapping replaces. The older receive path keeps
-            # that name, and the other receive path remaps it to `http.request`.
-            - {service: probe-v1-remap, name: io.opentelemetry.javaagent.http.server, resource: GET /v1/explicit}
-            # The older receive path writes `otel.library.*` as the tags of the instrumentation scope, and no
-            # `otel.scope.*`. The other receive path writes both. The remapping does not change these tags.
-            - service: probe-v1-scope
-              name: v1.scope
-              meta:
-                otel.library.name: probe.v1.scope
-                otel.library.version: "1.2.3"
-                otel.scope.name: {absent: true}
-                otel.scope.version: {absent: true}
       - step: intake_from
         on: intake-adp
         telemetry: spans
@@ -103,3 +75,32 @@ procedure:
         sender: trace-agent
         count: 1
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the three spans.
+  - step: compare
+    telemetry: traces
+    comparison: intake-adp
+    baseline: intake-agent
+    otlp_direct_analysis_mode: true
+    # The fixture holds 3 traces of one span each. The receiver keeps all of them.
+    traces:
+      min_traces: 3
+      max_traces: 3
+      min_spans: 3
+      max_spans: 3
+      spans:
+        # The remapping renames `io.opentelemetry.javaagent.http.server`, the scope of the span and its kind, to
+        # `http.request`. The span sets no `operation.name`, so the remapping decides its name. Without the
+        # remapping, the span has the name `http.server.request`.
+        - {service: probe-v1-remap, name: http.request, resource: GET /v1/remap}
+        # The span sets `operation.name` to the name that the remapping replaces. The older receive path keeps
+        # that name, and the other receive path remaps it to `http.request`.
+        - {service: probe-v1-remap, name: io.opentelemetry.javaagent.http.server, resource: GET /v1/explicit}
+        # The older receive path writes `otel.library.*` as the tags of the instrumentation scope, and no
+        # `otel.scope.*`. The other receive path writes both. The remapping does not change these tags.
+        - service: probe-v1-scope
+          name: v1.scope
+          meta:
+            otel.library.name: probe.v1.scope
+            otel.library.version: "1.2.3"
+            otel.scope.name: {absent: true}
+            otel.scope.version: {absent: true}
