@@ -2,6 +2,17 @@
 
 This is an executable specification for Go **1.26.11** (`go1.26.11 linux/amd64`), using Lean **4.35.0** (`eb6cafb7290e8bd5f2937522d8d804f58f02bafc`). The Go references below are paths in that toolchain. The comparison covers `regexp.Compile` admission, `NumSubexp`, `SubexpNames`, `FindAllStringSubmatchIndex`, and the text produced by `ReplaceAllString` and `ExpandString`, over valid UTF-8 pattern, input, and template strings. It compares ordered match rows and byte offsets, not slice identity or `nil` vs. empty slices. It compares the suffix appended by `ExpandString`, using valid match rows, not the caller's destination prefix or allocation. The parser-limit boundary below qualifies compile admission. This is not a Go implementation proof, an equivalence proof for the Rust engine, or a CPU/memory bound.
 
+Go-backed extraction selects its toolchain with `GO_REGEX_GO_VERSION` (default `1.26.11`); the checked-in artifacts
+use Unicode **15.0.0**. The Go extractor enumerates the nonidentity `unicode.SimpleFold` pairs. Lean compares their
+complete sparse table against the `UnicodeData.lean` cycles by kernel decision, including the identity default
+for every unlisted code point. The Rust MIR refinement checks both the ASCII shortcut and the sparse table search.
+
+The MIR extractor has 34 roots. It checks the DFA's context classifier, not determinization or the prefilter.
+Charon lowered all three larger kernels, but the pinned Aeneas backend rejected `prefilter::extract_kernel`
+(nested-loop return; unexpected array type in `fold_orbit`), `dfa::determinize_step` (continue to an outer loop),
+and `dfa::is_match_state` (the same determinization error, plus “Can't copy a mutable borrow” at `&mut []`).
+These kernels and prefilter soundness are not covered by the MIR refinements.
+
 ## Internal representation and execution
 
 | Go reference | Lean definition | Internal difference |

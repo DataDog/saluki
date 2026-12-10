@@ -41,6 +41,7 @@ charon cargo --preset aeneas --error-on-warnings \
     --start-from crate::replace::after_dollar \
     --start-from crate::replace::reference_bounds \
     --start-from crate::replace::lookup_capture \
+    --start-from crate::dfa::context \
     --dest-file "$work/go_regex.llbc" -- -p go-regex --lib
 aeneas -backend lean -namespace GoRegexMIR -warnings-as-errors -no-progress-bar \
     -dest "$work" "$work/go_regex.llbc"
