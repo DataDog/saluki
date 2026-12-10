@@ -209,6 +209,9 @@ impl<'a> DatadogTranslator<'a> {
     }
 }
 
+/// Largest `apm_config.bucket_size_seconds` whose duration fits the trace-agent's `int64` of nanoseconds.
+const MAX_STATS_BUCKET_SECS: u64 = (i64::MAX / 1_000_000_000) as u64;
+
 /// Narrows a trace-agent count or duration for which `0` and negative values mean the same thing, such as no limit.
 ///
 /// A negative value reads as `0`, with a warning, and a value above `u32::MAX` saturates.
@@ -218,6 +221,25 @@ fn non_positive_as_zero(key: &'static str, value: i64) -> u32 {
         return 0;
     }
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// Reads `apm_config.bucket_size_seconds` as the duration of an APM stats bucket.
+///
+/// The trace-agent multiplies the value by a second in an `int64` of nanoseconds, and doesn't check it. A value of `0`
+/// or less stops it, and a value above [`MAX_STATS_BUCKET_SECS`] overflows. A translation error would stop every
+/// pipeline, not only the traces one, so ADP warns and uses the schema default for these values instead.
+fn stats_bucket_duration(value: i64) -> Duration {
+    match u64::try_from(value) {
+        Ok(secs @ 1..=MAX_STATS_BUCKET_SECS) => Duration::from_secs(secs),
+        _ => {
+            let default = DatadogConfiguration::default().apm_config.bucket_size_seconds;
+            warn!(
+                config_key = "apm_config.bucket_size_seconds",
+                "Value {value} is not between 1 and {MAX_STATS_BUCKET_SECS} seconds. Using the default of {default} seconds."
+            );
+            Duration::from_secs(u64::try_from(default).unwrap_or_default())
+        }
+    }
 }
 
 /// Splits a `filter_tags` rule as the trace-agent does: at the first `:`, trimming both sides, and reading an empty
@@ -571,6 +593,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.shared.endpoints.traces.connection_reset_interval = Duration::from_secs(u64::from(
             non_positive_as_zero("apm_config.connection_reset_interval", value),
         ));
+    }
+
+    fn consume_apm_config_bucket_size_seconds(&mut self, value: i64) {
+        self.config.domains.traces.stats_bucket_duration = stats_bucket_duration(value);
     }
 
     fn consume_apm_config_compute_stats_by_span_kind(&mut self, value: bool) {
@@ -2619,6 +2645,71 @@ mod tests {
         }));
         assert!(errors.is_none());
         assert_eq!(config.domains.traces.extra_sample_rate, 2.5);
+    }
+
+    #[test]
+    fn apm_config_bucket_size_seconds_sets_the_stats_bucket_duration_and_defaults_to_ten_seconds() {
+        let bucket_duration = |sources: Value| {
+            let (config, errors) = translate_explicit(sources);
+            assert!(errors.is_none(), "translation should succeed: {errors:?}");
+            config.domains.traces.stats_bucket_duration
+        };
+
+        // Unset, the bucket lasts 10 seconds.
+        assert_eq!(bucket_duration(json!({})), Duration::from_secs(10));
+
+        // An explicit value equal to the default gives the same bucket.
+        assert_eq!(
+            bucket_duration(json!({ "apm_config": { "bucket_size_seconds": 10 } })),
+            Duration::from_secs(10)
+        );
+
+        // Any other explicit value sets the bucket, including the coerced spellings of an integer.
+        assert_eq!(
+            bucket_duration(json!({ "apm_config": { "bucket_size_seconds": 5 } })),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            bucket_duration(json!({ "apm_config": { "bucket_size_seconds": "30" } })),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            bucket_duration(json!({ "apm_config": { "bucket_size_seconds": 1 } })),
+            Duration::from_secs(1)
+        );
+
+        // The Agent's own default, streamed as a default, is the same as unset.
+        let (config, errors) =
+            translate_stream(&[("apm_config.bucket_size_seconds", json!(10), StreamProvenance::Default)]);
+        assert!(errors.is_none());
+        assert_eq!(config.domains.traces.stats_bucket_duration, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn apm_config_bucket_size_seconds_outside_the_agent_range_falls_back_to_the_default_without_an_error() {
+        // The trace-agent stops on a value of 0 or less, and overflows its `int64` of nanoseconds above
+        // 9223372036 seconds. ADP warns and keeps the default, so that the other pipelines keep running.
+        const MAX_SECS: i64 = i64::MAX / 1_000_000_000;
+
+        for (value, expected_secs) in [
+            (0, 10),
+            (-1, 10),
+            (i64::MIN, 10),
+            (MAX_SECS, MAX_SECS as u64),
+            (MAX_SECS + 1, 10),
+            (i64::MAX, 10),
+        ] {
+            let (config, errors) = translate_explicit(json!({ "apm_config": { "bucket_size_seconds": value } }));
+            assert!(
+                errors.is_none(),
+                "{value} should not be a translation error: {errors:?}"
+            );
+            assert_eq!(
+                config.domains.traces.stats_bucket_duration,
+                Duration::from_secs(expected_secs),
+                "bucket size {value}"
+            );
+        }
     }
 
     #[test]

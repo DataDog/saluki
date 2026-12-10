@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -139,6 +140,14 @@ pub struct Domain {
 
     /// Whether trace stats are computed separately per span kind.
     pub compute_stats_by_span_kind: bool,
+
+    /// Duration of an APM stats bucket, which is also the period between stats flushes
+    /// (`apm_config.bucket_size_seconds`).
+    ///
+    /// Defaults to 10 seconds, the schema default. A value of `0` seconds or less, or one that
+    /// overflows the trace-agent's duration, is replaced by the default with a warning at
+    /// translation.
+    pub stats_bucket_duration: Duration,
 
     /// Span tags promoted to peer tags for peer-service aggregation.
     pub peer_tags: Vec<String>,
@@ -300,6 +309,7 @@ impl Default for Domain {
             apm_env: None,
             env: None,
             compute_stats_by_span_kind: false,
+            stats_bucket_duration: Duration::ZERO,
             peer_tags: Vec::new(),
             peer_tags_aggregation: false,
             error_tracking_standalone_enabled: false,

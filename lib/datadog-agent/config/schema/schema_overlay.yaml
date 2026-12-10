@@ -182,16 +182,16 @@ inventory:
     description: "Accept non-local traffic on the APM receiver"
 
   apm_config.bucket_size_seconds:
-    support: none
-    severity: low
-    planned: false
-    presence_matters: true
+    support: full
     pipelines: [traces]
     description: "APM stats bucket size in seconds"
     documentation: |-
-      ADP always uses 10-second stats buckets and flushes every 10 seconds. It has no equivalent setting,
-      so `apm_config.bucket_size_seconds` has no effect.
-    issue: "#2425"
+      ADP sets the duration of an APM stats bucket, and the period between stats flushes, from this key.
+      The default is 10 seconds. The trace-agent reads the key as a deprecated setting from Agent 5.
+
+      The trace-agent doesn't validate the value: it stops on a value of `0` or less, and a value above
+      9223372036 overflows its duration. ADP logs a warning for these values and uses the default of
+      10 seconds instead.
 
   apm_config.compute_stats_by_span_kind:
     support: full

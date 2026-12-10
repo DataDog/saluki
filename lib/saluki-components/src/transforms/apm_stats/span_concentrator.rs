@@ -14,8 +14,7 @@ use stringtheory::MetaString;
 
 use super::aggregation::AggregationRegistry;
 use super::aggregation::{
-    get_grpc_status_code, get_status_code, process_tags_hash, PayloadAggregationKey, BUCKET_DURATION_NS,
-    TAG_BASE_SERVICE, TAG_SPAN_KIND,
+    get_grpc_status_code, get_status_code, process_tags_hash, PayloadAggregationKey, TAG_BASE_SERVICE, TAG_SPAN_KIND,
 };
 use super::peer_ip_quantize::quantize_peer_ip_addresses;
 use super::peer_tags::PeerTagKeys;
@@ -87,7 +86,7 @@ pub struct SpanConcentrator {
     /// Supplies embedded or remotely updated mappings from peer concepts to attribute names.
     registry: SemanticRegistryProvider,
 
-    /// Bucket duration in nanoseconds (10 s)
+    /// Bucket duration in nanoseconds
     bsize: u64,
 
     /// Timestamp of oldest allowed bucket (prevents stats for already-flushed buckets)
@@ -108,16 +107,37 @@ pub struct SpanConcentrator {
 }
 
 impl SpanConcentrator {
+    /// Creates a concentrator with the default bucket duration.
+    ///
+    /// See [`Self::new_with_bucket_duration`].
+    #[cfg(test)]
+    pub fn new(
+        compute_stats_by_span_kind: bool, peer_tags_aggregation: bool, custom_peer_tags: &[MetaString],
+        registry: SemanticRegistryProvider, now: u64,
+    ) -> Self {
+        Self::new_with_bucket_duration(
+            compute_stats_by_span_kind,
+            peer_tags_aggregation,
+            custom_peer_tags,
+            registry,
+            super::aggregation::BUCKET_DURATION_NS,
+            now,
+        )
+    }
+
     /// Creates a concentrator that groups spans into time-bucketed APM stats.
     ///
     /// Peer tag names come from the provider's current semantic registry, combined with `custom_peer_tags`. Their
     /// values distinguish stats for different remote services or resources when `peer_tags_aggregation` is enabled.
     /// Call [`Self::refresh_registry`] before each input event buffer to pick up mapping changes.
     ///
+    /// `bucket_duration_ns` is the duration of a bucket in nanoseconds. It **MUST** be greater than zero: the
+    /// concentrator aligns timestamps to it.
+    ///
     /// `now` is the current Unix timestamp in nanoseconds, used to establish the oldest accepted bucket.
-    pub fn new(
+    pub fn new_with_bucket_duration(
         compute_stats_by_span_kind: bool, peer_tags_aggregation: bool, custom_peer_tags: &[MetaString],
-        registry: SemanticRegistryProvider, now: u64,
+        registry: SemanticRegistryProvider, bucket_duration_ns: u64, now: u64,
     ) -> Self {
         let peer_tag_keys = PeerTagKeys::build(&registry.snapshot(), custom_peer_tags);
 
@@ -127,8 +147,8 @@ impl SpanConcentrator {
             peer_tag_keys,
             custom_peer_tags: custom_peer_tags.to_vec(),
             registry,
-            bsize: BUCKET_DURATION_NS,
-            oldest_ts: align_ts(now, BUCKET_DURATION_NS),
+            bsize: bucket_duration_ns,
+            oldest_ts: align_ts(now, bucket_duration_ns),
             buffer_len: DEFAULT_BUFFER_LEN,
             buckets: FastHashMap::default(),
             key_registry: AggregationRegistry::new(),
@@ -416,6 +436,7 @@ mod tests {
     use datadog_agent_apm::semantics::test_util::TestRegistryPublisher;
     use datadog_agent_apm::semantics::{test_util::registry_json, Registry};
 
+    use super::super::aggregation::BUCKET_DURATION_NS;
     use super::*;
 
     #[test]
@@ -701,5 +722,182 @@ mod tests {
 
         assert_eq!(flushed, vec![(oldest, vec!["overflow".to_string()])]);
         assert_eq!(concentrator.drain_future_clamps(), 0);
+    }
+
+    /// A bucket duration other than the default, which is also not a divisor of it.
+    const THREE_SECONDS_NS: u64 = 3_000_000_000;
+
+    /// A concentrator with buckets of `bucket_duration_ns`.
+    fn concentrator_with_bucket_duration(bucket_duration_ns: u64, now: u64) -> SpanConcentrator {
+        SpanConcentrator::new_with_bucket_duration(true, true, &[], Default::default(), bucket_duration_ns, now)
+    }
+
+    /// Adds `spans` at `now`.
+    fn add_spans(concentrator: &mut SpanConcentrator, spans: &[Span], now: u64) {
+        let payload_key = PayloadAggregationKey {
+            env: MetaString::from("test"),
+            ..Default::default()
+        };
+        for span in spans {
+            let stat_span = concentrator
+                .new_stat_span_from_span(span, TraceIngestInfo::Datadog)
+                .expect("a measured span should produce stats");
+            concentrator.add_span(&stat_span, 1.0, &payload_key, &InfraTags::default(), "", now);
+        }
+    }
+
+    /// The `(start, duration, resources)` of every bucket in `payloads`, by start.
+    fn bucket_bounds(payloads: &[ClientStatsPayload]) -> Vec<(u64, u64, Vec<String>)> {
+        let mut buckets = payloads
+            .iter()
+            .flat_map(|payload| payload.stats())
+            .map(|bucket| {
+                let mut resources: Vec<String> = bucket
+                    .stats()
+                    .iter()
+                    .map(|group| group.resource().to_string())
+                    .collect();
+                resources.sort();
+                (bucket.start(), bucket.duration(), resources)
+            })
+            .collect::<Vec<_>>();
+        buckets.sort();
+        buckets
+    }
+
+    #[test]
+    fn the_default_bucket_duration_is_ten_seconds() {
+        let now = 1_000 * BUCKET_DURATION_NS + 3_000_000_000;
+        let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
+        assert_eq!(BUCKET_DURATION_NS, 10_000_000_000);
+        assert_eq!(concentrator.bsize, 10_000_000_000);
+        assert_eq!(concentrator.oldest_ts, 1_000 * 10_000_000_000);
+
+        add_spans(&mut concentrator, &[measured_span("res", now - 1_000_000_000)], now);
+        let payloads = concentrator.flush(now, true);
+
+        assert_eq!(
+            bucket_bounds(&payloads),
+            vec![(1_000 * 10_000_000_000, 10_000_000_000, vec!["res".to_string()])]
+        );
+    }
+
+    #[test]
+    fn spans_go_into_buckets_aligned_to_a_configured_bucket_duration() {
+        // 1_001 buckets of 3 seconds after the epoch is not a multiple of 10 seconds.
+        let aligned_now = 1_001 * THREE_SECONDS_NS;
+        let now = aligned_now + 2_000_000_000;
+        // Start earlier, so that the two previous buckets are still open.
+        let mut concentrator = concentrator_with_bucket_duration(THREE_SECONDS_NS, aligned_now - 2 * THREE_SECONDS_NS);
+
+        // `measured_span` lasts one second, so each span ends one second after its start.
+        let spans = [
+            measured_span("current", aligned_now),
+            measured_span("previous", aligned_now - THREE_SECONDS_NS),
+            measured_span("two-back", aligned_now - 2 * THREE_SECONDS_NS),
+        ];
+        add_spans(&mut concentrator, &spans, now);
+        let payloads = concentrator.flush(now, true);
+
+        assert_eq!(
+            bucket_bounds(&payloads),
+            vec![
+                (
+                    aligned_now - 2 * THREE_SECONDS_NS,
+                    THREE_SECONDS_NS,
+                    vec!["two-back".to_string()]
+                ),
+                (
+                    aligned_now - THREE_SECONDS_NS,
+                    THREE_SECONDS_NS,
+                    vec!["previous".to_string()]
+                ),
+                (aligned_now, THREE_SECONDS_NS, vec!["current".to_string()]),
+            ]
+        );
+        assert_eq!(concentrator.drain_future_clamps(), 0);
+    }
+
+    #[test]
+    fn the_future_clamp_follows_a_configured_bucket_duration() {
+        let aligned_now = 1_001 * THREE_SECONDS_NS;
+        for now in [aligned_now, aligned_now + 1_500_000_000] {
+            let mut concentrator = concentrator_with_bucket_duration(THREE_SECONDS_NS, now);
+
+            // The last nanosecond of the current bucket stays in it. The next nanosecond is in the future.
+            let last = aligned_now + THREE_SECONDS_NS - 1;
+            add_spans(&mut concentrator, &[measured_span("last", last - 1_000_000_000)], now);
+            assert_eq!(concentrator.drain_future_clamps(), 0, "now = {now}");
+
+            add_spans(
+                &mut concentrator,
+                &[measured_span("next", last + 1 - 1_000_000_000)],
+                now,
+            );
+            assert_eq!(concentrator.drain_future_clamps(), 1, "now = {now}");
+
+            let payloads = concentrator.flush(now, true);
+            assert_eq!(
+                bucket_bounds(&payloads),
+                vec![(
+                    aligned_now,
+                    THREE_SECONDS_NS,
+                    vec!["last".to_string(), "next".to_string()]
+                )],
+                "now = {now}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bucket_flushes_once_the_clock_is_two_configured_bucket_durations_past_its_start() {
+        let aligned_now = 1_001 * THREE_SECONDS_NS;
+        let now = aligned_now + 1_000_000_000;
+        let mut concentrator = concentrator_with_bucket_duration(THREE_SECONDS_NS, now);
+        add_spans(&mut concentrator, &[measured_span("res", aligned_now)], now);
+
+        // The bucket stays open for the buffer of two buckets, which lasts 6 seconds here, not 20.
+        assert!(concentrator
+            .flush(aligned_now + DEFAULT_BUFFER_LEN * THREE_SECONDS_NS - 1, false)
+            .is_empty());
+        let payloads = concentrator.flush(aligned_now + DEFAULT_BUFFER_LEN * THREE_SECONDS_NS, false);
+
+        assert_eq!(
+            bucket_bounds(&payloads),
+            vec![(aligned_now, THREE_SECONDS_NS, vec!["res".to_string()])]
+        );
+    }
+
+    #[test]
+    fn the_oldest_open_bucket_follows_the_configured_bucket_duration() {
+        let start = 1_000 * THREE_SECONDS_NS + 1_000_000_000;
+        let later = 1_010 * THREE_SECONDS_NS + 2_000_000_000;
+        let mut concentrator = concentrator_with_bucket_duration(THREE_SECONDS_NS, start);
+        assert_eq!(concentrator.oldest_ts, 1_000 * THREE_SECONDS_NS);
+
+        // A flush leaves the current bucket and the one before it open.
+        assert!(concentrator.flush(later, false).is_empty());
+        let oldest = 1_010 * THREE_SECONDS_NS - THREE_SECONDS_NS;
+        assert_eq!(concentrator.oldest_ts, oldest);
+
+        // A span from before the oldest open bucket goes into it.
+        add_spans(&mut concentrator, &[measured_span("late", start)], later);
+        let payloads = concentrator.flush(later, true);
+        assert_eq!(
+            bucket_bounds(&payloads),
+            vec![(oldest, THREE_SECONDS_NS, vec!["late".to_string()])]
+        );
+    }
+
+    #[test]
+    fn the_largest_accepted_bucket_duration_keeps_a_bucket_open_until_forced() {
+        // The bucket duration of the largest value that the configuration accepts, 9223372036 seconds.
+        let bucket_duration_ns = 9_223_372_036_000_000_000;
+        let now = 1_700_000_000_000_000_000;
+        let mut concentrator = concentrator_with_bucket_duration(bucket_duration_ns, now);
+        add_spans(&mut concentrator, &[measured_span("res", now)], now);
+
+        assert!(concentrator.flush(now, false).is_empty());
+        assert_eq!(concentrator.flush(now, true).len(), 1);
     }
 }
