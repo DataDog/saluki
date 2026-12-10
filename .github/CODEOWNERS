@@ -19,7 +19,7 @@
 /bin/agent-data-plane/src/components/dogstatsd_prefix_filter/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /bin/agent-data-plane/src/components/metric_filter/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /bin/agent-data-plane/src/components/tag_filterlist/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
-/bin/agent-data-plane/src/components/dogstatsd_contexts/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/dogstatsd_contexts/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/datadog-agent/metrics-v3/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/ddsketch/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/saluki-components/src/destinations/dsd_debug_log/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
