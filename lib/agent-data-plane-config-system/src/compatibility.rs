@@ -18,6 +18,11 @@ use crate::ConfigurationSystem;
 ///
 /// The check names the replacement when it reports one of these keys. Each key here **MUST** have a
 /// medium-severity entry in the schema overlay, so the check logs it at `warn` level.
+///
+/// The warning is advisory for the Datadog Agent's ADP pre-flight check. The pre-flight only counts a
+/// `WARN` record as a `warnings_in_log` finding and reports it as telemetry and in the Agent log. It
+/// does not stop or disable ADP. See
+/// <https://github.com/DataDog/datadog-agent/blob/f5d9c9d8366523235e0bbdae240078afba9b4e5b/comp/dataplane/preflightmode/impl/preflightmode.go#L425-L430>.
 const REPLACEMENTS: &[(&str, &str)] = &[("apm_config.disable_rare_sampler", "apm_config.enable_rare_sampler")];
 
 /// Returns the key that replaces the deprecated `key`, if the check knows it.
@@ -57,7 +62,7 @@ impl ConfigurationSystem {
                     Some(replacement) => warn!(
                         key = %key,
                         replacement,
-                        "Deprecated configuration key. ADP ignores it. Use `{replacement}` instead. Proceeding."
+                        "Deprecated configuration key is ignored. Use the replacement key instead. Proceeding."
                     ),
                     None => warn!(key = %key, "Unsupported configuration key. Proceeding."),
                 },
@@ -369,6 +374,8 @@ mod tests {
     #[test]
     fn a_deprecated_key_is_reported_with_its_replacement() {
         // The trace-agent warns when `apm_config.disable_rare_sampler` is configured, whatever its value.
+        // `IsConfigured` is true for `false` too. See
+        // https://github.com/DataDog/datadog-agent/blob/f5d9c9d8366523235e0bbdae240078afba9b4e5b/comp/trace/config/impl/setup.go#L835-L837
         for value in [true, false] {
             let system = system_with(json!({ "apm_config": { "disable_rare_sampler": value } }));
             let (result, events) =
@@ -381,11 +388,6 @@ mod tests {
             assert_eq!(warning.level, tracing::Level::WARN);
             assert_eq!(warning.fields["key"], "apm_config.disable_rare_sampler");
             assert_eq!(warning.fields["replacement"], "apm_config.enable_rare_sampler");
-            assert!(
-                warning.fields["message"].contains("`apm_config.enable_rare_sampler`"),
-                "{}",
-                warning.fields["message"]
-            );
         }
 
         // The warning applies to the traces pipeline only.
@@ -398,9 +400,13 @@ mod tests {
     #[test]
     fn every_replacement_names_a_classified_key() {
         for (deprecated, replacement) in super::REPLACEMENTS {
-            assert!(
-                classifier().contains(deprecated),
-                "{deprecated} has no classifier entry"
+            let classification = classifier()
+                .classify(deprecated, &Value::Bool(true))
+                .unwrap_or_else(|| panic!("{deprecated} has no classifier entry"));
+            assert_eq!(
+                classification.support_level,
+                SupportLevel::Incompatible(Severity::Medium),
+                "{deprecated} must be medium severity so the check logs it at `warn` level"
             );
             assert!(
                 !classifier().contains(replacement),
