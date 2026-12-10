@@ -11,10 +11,6 @@
 //! every [`Method`] is one, through the implementation at the bottom of this file. They are not for implementing: a
 //! method is written at the level of its messages.
 
-// No method is registered in the intake yet: the first one is the decoder of the pipeline this is for. The tests
-// register some, and they are what keeps these traits working until then.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::{collections::BTreeMap, marker::PhantomData};
 
 use bytes::Bytes;

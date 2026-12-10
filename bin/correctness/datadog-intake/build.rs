@@ -15,7 +15,8 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
 
-    // Only the messages: the server is written by hand, because it has to see calls to methods that no protocol handles.
+    // Generate only the messages. The listener has a hand-written server, because it must see calls to methods that no
+    // protocol handles.
     tonic_prost_build::configure()
         .build_server(false)
         .build_client(false)
