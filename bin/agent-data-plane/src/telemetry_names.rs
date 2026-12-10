@@ -60,6 +60,12 @@ pub(crate) use data_plane_telemetry_name;
 mod tests {
     use std::path::{Component, Path, PathBuf};
 
+    use proc_macro2::{TokenStream, TokenTree};
+    use syn::{
+        visit::{self, Visit},
+        Attribute, ImplItem, Item, Lit, LitStr, Macro,
+    };
+
     use super::*;
 
     /// Every prefix that the bootstrapper has added to ADP's internal metric names, oldest first.
@@ -110,25 +116,41 @@ mod tests {
     }
 
     #[test]
-    fn test_code_lines_finds_cfg_test_modules() {
-        let source = "\
-const A: &str = \"a\";
+    fn collect_literals_marks_cfg_test_items() {
+        let source = r#"
+const A: &str = "a";
 #[cfg(test)]
-fn helper() {}
+fn helper() {
+    let _ = "b {";
+}
+// A brace in a comment: }
+const C: &str = concat!("c", "d");
 #[cfg(test)]
 #[allow(dead_code)]
 mod tests {
-    fn f() {
-        let _ = \"b\";
-    }
+    // A brace in a comment: {
+    const E: &str = "e";
 }
-const C: &str = \"c\";
-";
-        let expected = [false, false, false, false, false, true, true, true, true, true, false];
-        assert_eq!(test_code_lines(Path::new("src/lib.rs"), source), expected);
-        assert!(test_code_lines(Path::new("src/api_tests.rs"), source)
+const F: &str = "f";
+"#;
+        let found: Vec<(String, bool)> = collect_literals(Path::new("src/lib.rs"), source)
+            .into_iter()
+            .map(|literal| (literal.value, literal.in_test))
+            .collect();
+        let expected = [
+            ("a", false),
+            ("b {", true),
+            ("c", false),
+            ("d", false),
+            ("e", true),
+            ("f", false),
+        ]
+        .map(|(value, in_test)| (value.to_string(), in_test));
+        assert_eq!(found, expected);
+
+        assert!(collect_literals(Path::new("src/api_tests.rs"), source)
             .iter()
-            .all(|in_test| *in_test));
+            .all(|literal| literal.in_test));
     }
 
     #[test]
@@ -145,18 +167,15 @@ const C: &str = \"c\";
         for path in files.iter().filter(|path| **path != this_file) {
             let relative = path.strip_prefix(manifest_dir).unwrap_or(path);
             let source = std::fs::read_to_string(path).expect("source file must be readable");
-            let in_test = test_code_lines(relative, &source);
-            for (line_idx, line) in source.lines().enumerate() {
-                for literal in string_literal_starts(line) {
-                    if let Some(reason) = check_literal(literal, in_test[line_idx]) {
-                        violations.push(format!(
-                            "{}:{}: \"{}\": {}",
-                            relative.display(),
-                            line_idx + 1,
-                            literal,
-                            reason
-                        ));
-                    }
+            for literal in collect_literals(relative, &source) {
+                if let Some(reason) = check_literal(&literal.value, literal.in_test) {
+                    violations.push(format!(
+                        "{}:{}: \"{}\": {}",
+                        relative.display(),
+                        literal.line,
+                        literal.value,
+                        reason
+                    ));
                 }
             }
         }
@@ -226,68 +245,128 @@ const C: &str = \"c\";
         }
     }
 
-    /// Returns, for each line of the file, whether the line is test code.
+    /// A string literal in a source file.
+    struct SourceLiteral {
+        line: usize,
+        value: String,
+        in_test: bool,
+    }
+
+    /// Parses the source file, and returns its string literals in source order, with the literals in macro calls.
     ///
-    /// A file in a `tests` directory, or a file named `tests.rs` or `*_tests.rs`, is all test code. In other files,
-    /// test code is a `mod` item marked `#[cfg(test)]`, up to its closing brace. This counts braces and doesn't parse
-    /// Rust, so an unmatched brace in a string or character literal in a test module moves the end of the module.
-    fn test_code_lines(path: &Path, source: &str) -> Vec<bool> {
-        let line_count = source.lines().count();
+    /// An item marked `#[cfg(test)]`, and everything in it, is test code. A file in a `tests` directory, or a file
+    /// named `tests.rs` or `*_tests.rs`, is all test code.
+    fn collect_literals(path: &Path, source: &str) -> Vec<SourceLiteral> {
+        let file =
+            syn::parse_file(source).unwrap_or_else(|error| panic!("failed to parse {}: {error}", path.display()));
+        let mut collector = LiteralCollector {
+            test_depth: usize::from(is_test_file(path)),
+            literals: Vec::new(),
+        };
+        collector.visit_file(&file);
+        collector.literals
+    }
+
+    fn is_test_file(path: &Path) -> bool {
         let in_tests_dir = path
             .components()
             .any(|part| part == Component::Normal("tests".as_ref()));
         let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        if in_tests_dir || file_name == "tests.rs" || file_name.ends_with("_tests.rs") {
-            return vec![true; line_count];
-        }
-
-        let mut in_test = vec![false; line_count];
-        let mut cfg_test_pending = false;
-        let mut module_depth: Option<isize> = None;
-        for (idx, line) in source.lines().enumerate() {
-            let trimmed = line.trim();
-            let brace_delta = line.matches('{').count() as isize - line.matches('}').count() as isize;
-
-            if let Some(depth) = module_depth.as_mut() {
-                in_test[idx] = true;
-                *depth += brace_delta;
-                if *depth <= 0 {
-                    module_depth = None;
-                }
-                continue;
-            }
-
-            if trimmed == "#[cfg(test)]" {
-                cfg_test_pending = true;
-                continue;
-            }
-            if !cfg_test_pending || trimmed.starts_with("#[") {
-                continue;
-            }
-            cfg_test_pending = false;
-
-            let item = trimmed
-                .trim_start_matches("pub(crate) ")
-                .trim_start_matches("pub(super) ")
-                .trim_start_matches("pub ");
-            if item.starts_with("mod ") && trimmed.contains('{') {
-                in_test[idx] = true;
-                if brace_delta > 0 {
-                    module_depth = Some(brace_delta);
-                }
-            }
-        }
-        in_test
+        in_tests_dir || file_name == "tests.rs" || file_name.ends_with("_tests.rs")
     }
 
-    /// Returns the text after each `"` on the line, up to the next `"` or the end of the line.
-    ///
-    /// This doesn't parse Rust. It also returns the text between two string literals, but that text can't start with
-    /// a telemetry name prefix in formatted code, so the scan doesn't give false errors for it.
-    fn string_literal_starts(line: &str) -> impl Iterator<Item = &str> {
-        line.match_indices('"').map(move |(idx, _)| {
-            let rest = &line[idx + 1..];
-            rest.split('"').next().unwrap_or(rest)
-        })
+    fn is_cfg_test(attr: &Attribute) -> bool {
+        attr.path().is_ident("cfg")
+            && attr
+                .meta
+                .require_list()
+                .is_ok_and(|list| list.tokens.to_string() == "test")
+    }
+
+    fn item_attrs(item: &Item) -> &[Attribute] {
+        match item {
+            Item::Const(item) => &item.attrs,
+            Item::Enum(item) => &item.attrs,
+            Item::ExternCrate(item) => &item.attrs,
+            Item::Fn(item) => &item.attrs,
+            Item::ForeignMod(item) => &item.attrs,
+            Item::Impl(item) => &item.attrs,
+            Item::Macro(item) => &item.attrs,
+            Item::Mod(item) => &item.attrs,
+            Item::Static(item) => &item.attrs,
+            Item::Struct(item) => &item.attrs,
+            Item::Trait(item) => &item.attrs,
+            Item::TraitAlias(item) => &item.attrs,
+            Item::Type(item) => &item.attrs,
+            Item::Union(item) => &item.attrs,
+            Item::Use(item) => &item.attrs,
+            _ => &[],
+        }
+    }
+
+    fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
+        match item {
+            ImplItem::Const(item) => &item.attrs,
+            ImplItem::Fn(item) => &item.attrs,
+            ImplItem::Macro(item) => &item.attrs,
+            ImplItem::Type(item) => &item.attrs,
+            _ => &[],
+        }
+    }
+
+    struct LiteralCollector {
+        /// Number of `#[cfg(test)]` items that hold the current position, plus one for a test file.
+        test_depth: usize,
+        literals: Vec<SourceLiteral>,
+    }
+
+    impl LiteralCollector {
+        fn push(&mut self, literal: &LitStr) {
+            self.literals.push(SourceLiteral {
+                line: literal.span().start().line,
+                value: literal.value(),
+                in_test: self.test_depth > 0,
+            });
+        }
+
+        /// Collects the string literals in the tokens of a macro call, which syn doesn't parse.
+        fn visit_tokens(&mut self, tokens: TokenStream) {
+            for tree in tokens {
+                match tree {
+                    TokenTree::Group(group) => self.visit_tokens(group.stream()),
+                    TokenTree::Literal(literal) => {
+                        if let Lit::Str(literal) = Lit::new(literal) {
+                            self.push(&literal);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn visit_with_attrs(&mut self, attrs: &[Attribute], visit: impl FnOnce(&mut Self)) {
+            let is_test = attrs.iter().any(is_cfg_test);
+            self.test_depth += usize::from(is_test);
+            visit(self);
+            self.test_depth -= usize::from(is_test);
+        }
+    }
+
+    impl<'ast> Visit<'ast> for LiteralCollector {
+        fn visit_item(&mut self, item: &'ast Item) {
+            self.visit_with_attrs(item_attrs(item), |this| visit::visit_item(this, item));
+        }
+
+        fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+            self.visit_with_attrs(impl_item_attrs(item), |this| visit::visit_impl_item(this, item));
+        }
+
+        fn visit_lit_str(&mut self, literal: &'ast LitStr) {
+            self.push(literal);
+        }
+
+        fn visit_macro(&mut self, mac: &'ast Macro) {
+            self.visit_tokens(mac.tokens.clone());
+        }
     }
 }
