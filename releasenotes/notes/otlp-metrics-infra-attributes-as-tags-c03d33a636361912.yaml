@@ -3,8 +3,8 @@ fixes:
   - |
     OTLP metrics handled natively now honor ``otlp_config.metrics.infra_attributes.as_tags``, as in the Datadog Agent.
     With the default ``false``, ADP doesn't add custom entity and global tags, such as Kubernetes labels that the tagger
-    adds, to OTLP metrics. When it's ``true``, ADP adds them. Unified service tags, convention keys, Kubernetes Datadog
-    tag keys, and keys with the ``datadog.container.tag.`` prefix become tags in both cases. When
+    adds, to OTLP metrics. When it's ``true``, ADP adds them. Unified service tags, Kubernetes Datadog tag keys, and
+    keys with the ``datadog.container.tag.`` prefix become tags in both cases. When
     ``otlp_config.metrics.resource_attributes_as_tags`` is also ``true``, ADP logs a warning and turns
     ``otlp_config.metrics.infra_attributes.as_tags`` off, as the Agent does.
   - |
@@ -19,6 +19,9 @@ upgrade:
   - |
     OTLP metrics handled natively no longer carry custom entity and global tags by default. To keep them, set
     ``otlp_config.metrics.infra_attributes.as_tags`` to ``true``.
+  - |
+    Some tagger tags, such as ``kube_node`` and ``eks_cluster_arn``, no longer appear on OTLP metrics handled natively,
+    even when ``otlp_config.metrics.infra_attributes.as_tags`` is ``true``, as in the Datadog Agent.
   - |
     An OTLP metric from a container that ADP detects now has the ``container_id`` tag, so it starts a new series. A
     cumulative monotonic sum of that series starts from a new first point.
