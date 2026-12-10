@@ -385,14 +385,27 @@ impl ReceiverTelemetry {
 /// Returns a statistic of a histogram held as a sketch.
 fn statistic_value(statistic: &HistogramStatistic, sketch: &DDSketch) -> f64 {
     match statistic {
+        HistogramStatistic::Median => quantile(sketch, 0.5),
+        HistogramStatistic::Percentile { q, .. } => quantile(sketch, *q),
         HistogramStatistic::Count => sketch.count() as f64,
         HistogramStatistic::Sum => sketch.sum().unwrap_or(0.0),
         HistogramStatistic::Minimum => sketch.min().unwrap_or(0.0),
         HistogramStatistic::Maximum => sketch.max().unwrap_or(0.0),
         HistogramStatistic::Average => sketch.avg().unwrap_or(0.0),
-        HistogramStatistic::Median => sketch.quantile(0.5).unwrap_or(0.0),
-        HistogramStatistic::Percentile { q, .. } => sketch.quantile(*q).unwrap_or(0.0),
     }
+}
+
+/// Returns the sketch's estimate of the sample that a raw histogram would pick for quantile `q`.
+///
+/// A raw histogram picks the sample at index `floor(q * count - 0.01)` (see `Histogram::quantile`), while the sketch
+/// picks index `round(q * (count - 1))`. For small windows these differ by a whole sample: the median of
+/// `[1, 1, 1000, 1000]` is 1 for the histogram and about 1000 for the sketch. Asking the sketch for the histogram's
+/// index keeps the same sample, so only the sketch's relative error remains.
+fn quantile(sketch: &DDSketch, q: f64) -> f64 {
+    let count = sketch.count();
+    let index = (q * count as f64 - 0.01).floor().max(0.0);
+    let q = if count > 1 { index / (count - 1) as f64 } else { 0.0 };
+    sketch.quantile(q).unwrap_or(0.0)
 }
 
 fn counter(
@@ -504,6 +517,29 @@ mod tests {
         assert_eq!(stats.serve_failed.count(), 100_000);
         assert!(stats.serve_failed.bin_count() <= MAX_SKETCH_BINS);
         assert!(stats.serve_ok.is_empty());
+    }
+
+    #[test]
+    fn sketch_quantiles_pick_the_sample_a_raw_histogram_picks() {
+        let sketch = |values: &[f64]| {
+            let mut sketch = DDSketch::default();
+            for &value in values {
+                sketch.insert(value);
+            }
+            sketch
+        };
+        let close = |actual: f64, expected: f64| (actual - expected).abs() <= expected * 0.02;
+
+        let window = sketch(&[1.0, 1.0, 1000.0, 1000.0]);
+        assert!(close(quantile(&window, 0.5), 1.0), "{}", quantile(&window, 0.5));
+        assert!(close(quantile(&window, 0.25), 1.0), "{}", quantile(&window, 0.25));
+        assert!(close(quantile(&window, 0.95), 1000.0), "{}", quantile(&window, 0.95));
+        assert!(close(quantile(&window, 0.0), 1.0));
+        assert!(close(quantile(&window, 1.0), 1000.0));
+
+        let single = sketch(&[42.0]);
+        assert!(close(quantile(&single, 0.5), 42.0));
+        assert_eq!(quantile(&DDSketch::default(), 0.5), 0.0);
     }
 
     #[test]
