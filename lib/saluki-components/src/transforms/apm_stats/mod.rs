@@ -10,7 +10,6 @@ use std::{
 use async_trait::async_trait;
 use datadog_agent_apm::semantics::SemanticRegistryProvider;
 use metrics::Counter;
-use saluki_common::time::get_coarse_unix_timestamp;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     components::{transforms::*, BuildContext},
@@ -172,7 +171,7 @@ impl ApmStats {
         events
     }
 
-    fn process_trace(&mut self, trace: &Trace) {
+    fn process_trace(&mut self, trace: &Trace, now: u64) {
         // The client already sent stats for this payload.
         if trace.payload.receiver().client_computed_stats {
             return;
@@ -204,8 +203,6 @@ impl ApmStats {
                 .unwrap_or(""),
         };
 
-        // `now` only moves future spans into the current bucket, so one-second precision is enough.
-        let now = get_coarse_unix_timestamp() * 1_000_000_000;
         for span in trace.spans() {
             if let Some(stat_span) = self.concentrator.new_stat_span_from_span(span, trace.ingest_info()) {
                 self.concentrator
@@ -546,10 +543,11 @@ impl Transform for ApmStats {
                 maybe_events = context.events().next(), if !final_flush => {
                     match maybe_events {
                         Some(events) => {
-                            // Use one peer tag key set for the whole buffer.
+                            // Use one peer tag key set and one clock reading for the whole buffer.
                             self.concentrator.refresh_registry();
+                            let now = now_nanos();
                             for trace in events.into_events::<Trace>() {
-                                self.process_trace(&trace);
+                                self.process_trace(&trace, now);
                             }
                         },
                         None => {
@@ -811,7 +809,7 @@ mod tests {
         let span = make_test_span("test-service", "test-operation", "test-resource");
         let trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
 
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         // Flush and verify we got stats
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
@@ -842,7 +840,7 @@ mod tests {
             ..ReceiverMetadata::default()
         }));
 
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
         assert!(stats.is_empty(), "client-computed stats must not be recomputed");
@@ -858,7 +856,7 @@ mod tests {
         let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
         trace.origin = MetaString::from("synthetics-browser");
 
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         let payloads = transform.concentrator.flush(now + BUCKET_DURATION_NS * 3, true);
         let synthetics: Vec<bool> = payloads
@@ -934,7 +932,7 @@ mod tests {
         .with_attributes(attrs);
 
         let trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
         assert!(!stats.is_empty());
@@ -2173,7 +2171,7 @@ mod tests {
         let span = Span::new("svc", "op", "res", "web", 1, 0, now, 100_000_000, 0).with_attributes(attrs);
         let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from("cid-1");
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
         assert_eq!(stats.len(), 1);
