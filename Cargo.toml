@@ -305,9 +305,6 @@ antithesis-instrumentation = { version = "0.1" }
 antithesis_sdk = { version = "0.4.0", default-features = false }
 mime = "0.3"
 tokio-stream = "0.1"
-airlock = { path = "bin/correctness/airlock" }
-harness = { path = "test/antithesis/harness" }
-panoramic-courier = { path = "bin/correctness/courier" }
 
 [profile.devel]
 inherits = "dev"

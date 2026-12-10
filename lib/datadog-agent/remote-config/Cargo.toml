@@ -29,7 +29,7 @@ tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
-datadog-agent-remote-config = { workspace = true, features = ["test-util"] }
+datadog-agent-remote-config = { path = ".", features = ["test-util"] }
 metrics = { workspace = true }
 metrics-util = { workspace = true, features = ["debugging"] }
 snafu = { workspace = true }
