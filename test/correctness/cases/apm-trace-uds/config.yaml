@@ -65,6 +65,10 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up.
-  - {step: process_stable_for, on: load, duration: 32s}
+  # Both intakes hold everything: the spans once their side has sent none for a while, and the statistics once the last
+  # bucket has had time to flush. The trace-agent sends the spans and the statistics to both intakes, and ADP proxies
+  # its traces to the trace-agent.
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: traces, sender: trace-agent, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: traces, sender: trace-agent, timeout: 2m}
   - {step: compare, telemetry: traces, comparison: intake-adp, baseline: intake-agent}
