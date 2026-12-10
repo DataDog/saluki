@@ -116,12 +116,12 @@
 //! rejects the step unless an earlier procedure entry has a step that expects some of the same items from a sender.
 //! That step can be at any intake. Both steps need the same `telemetry`, and the earlier step selects the same items or
 //! a part of them: a delivery of metrics with the prefix `fx.a` satisfies an absence of metrics with the prefix `fx.`.
-//! The earlier step must not use `count: 0`. A step in the same `parallel` entry does not count, because those steps run together. So a typo in
-//! `select`, or an absence in the first entry, fails the plan. With `points`, the earlier step needs the same class or a
-//! class that it holds, because an absence of non-finite points follows only a delivery of them. A delivery of NaN
-//! points satisfies an absence of `non_finite` points, and a delivery of zero-count sketches satisfies an absence of
-//! sketches. A delivery of `non_finite` points does not satisfy an absence of `nan` points. An absence without `points`
-//! counts every point, so a delivery of any class shows that the payload went somewhere:
+//! The earlier step must not use `count: 0`. A step in the same `parallel` entry does not count, because those steps
+//! run together. So a typo in `select`, or an absence in the first entry, fails the plan. With `points`, the earlier
+//! step needs the same class or a class that it holds, because an absence of non-finite points follows only a delivery
+//! of them. A delivery of NaN points satisfies an absence of `non_finite` points, and a delivery of zero-count sketches
+//! satisfies an absence of sketches. A delivery of `non_finite` points does not satisfy an absence of `nan` points. An
+//! absence without `points` counts every point, so a delivery of any class shows that the payload went somewhere:
 //!
 //! ```yaml
 //! - step: intake_from
@@ -488,9 +488,9 @@ impl Target {
     fn items(&self) -> Items {
         match self.telemetry {
             Telemetry::Metrics => claims::metrics(&self.selector, self.points),
-            Telemetry::Spans => claims::of_service(claims::SPANS, &self.selector),
-            Telemetry::TraceStats => claims::of_service(claims::TRACE_STATS, &self.selector),
-            Telemetry::Logs => claims::of_service(claims::LOGS, &self.selector),
+            Telemetry::Spans => claims::spans(&self.selector),
+            Telemetry::TraceStats => claims::trace_stats(&self.selector),
+            Telemetry::Logs => claims::logs(&self.selector),
         }
     }
 
@@ -1250,8 +1250,8 @@ impl Step for IntakeFrom {
         claims
     }
 
-    /// That the selected items reached some intake, if the step expects them at none. Without it, the absence holds when
-    /// the items went nowhere.
+    /// That the selected items reached some intake, if the step expects them at none. Without it, the absence holds
+    /// when the items went nowhere.
     fn presumes(&self) -> Vec<Claim> {
         match self.expect {
             Expect::Nothing => vec![Claim::Reached {
@@ -2969,7 +2969,7 @@ procedure:
             (
                 format!("  - {}\n  - {}\n", spans, typo),
                 "step 2",
-                "spans 'fx-typo' reached some participant",
+                "spans of service 'fx-typo' reached some participant",
             ),
             (
                 format!("  - {}\n  - {}\n", delivery("here", Telemetry::Metrics), prefix),
@@ -2980,18 +2980,18 @@ procedure:
             (
                 format!("  - {}\n  - {}\n", spans, absence("there", Telemetry::Logs)),
                 "step 2",
-                "logs 'fx' reached some participant",
+                "logs of service 'fx' reached some participant",
             ),
             (
                 format!("  - {}\n  - {}\n", spans, absence("there", Telemetry::TraceStats)),
                 "step 2",
-                "trace_stats 'fx' reached some participant",
+                "trace_stats of service 'fx' reached some participant",
             ),
             // No step comes before it.
             (
                 format!("  - {}\n  - {}\n", absence("there", Telemetry::Spans), spans),
                 "step 1",
-                "spans 'fx' reached some participant",
+                "spans of service 'fx' reached some participant",
             ),
             // The steps of one entry run together, so the delivery does not come before the absence.
             (
@@ -3001,7 +3001,7 @@ procedure:
                     absence("there", Telemetry::Spans)
                 ),
                 "step 1.2",
-                "spans 'fx' reached some participant",
+                "spans of service 'fx' reached some participant",
             ),
             (
                 format!(
@@ -3010,7 +3010,7 @@ procedure:
                     spans
                 ),
                 "step 1.1",
-                "spans 'fx' reached some participant",
+                "spans of service 'fx' reached some participant",
             ),
             // An absence shows no delivery.
             (
@@ -3020,7 +3020,7 @@ procedure:
                     absence("there", Telemetry::Spans)
                 ),
                 "step 1",
-                "spans 'fx' reached some participant",
+                "spans of service 'fx' reached some participant",
             ),
         ];
         for (procedure, at, claim) in cases {

@@ -6,26 +6,64 @@
 use super::points::Points;
 use crate::core::claim::{Items, Names};
 
-pub(crate) const SPANS: &str = "spans";
-pub(crate) const TRACE_STATS: &str = "trace_stats";
-pub(crate) const LOGS: &str = "logs";
+/// A kind of item that an intake holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kind {
+    Metrics,
+    Spans,
+    TraceStats,
+    Logs,
+}
 
-const METRICS: &str = "metrics";
+impl Kind {
+    /// The name of the kind, as a claim shows it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Metrics => "metrics",
+            Self::Spans => "spans",
+            Self::TraceStats => "trace_stats",
+            Self::Logs => "logs",
+        }
+    }
 
-/// The metrics whose name starts with `prefix`. With `points`, only their points of that class.
-pub(crate) fn metrics(prefix: &str, points: Option<Points>) -> Items {
-    Items {
-        kind: METRICS,
-        name: Names::Prefix(prefix.to_string()),
-        class: points.map(Points::class_path).unwrap_or_default().to_vec(),
+    /// What the names of items of this kind name, or `None` if they are the names of the items.
+    fn named_by(self) -> Option<&'static str> {
+        match self {
+            Self::Metrics => None,
+            Self::Spans | Self::TraceStats | Self::Logs => Some("service"),
+        }
+    }
+
+    /// The items of this kind with the names `name` and the class `class`.
+    fn items(self, name: Names, class: &'static [&'static str]) -> Items {
+        Items {
+            kind: self.name(),
+            named_by: self.named_by(),
+            name,
+            class,
+        }
     }
 }
 
-/// The items of `kind`, one of [`SPANS`], [`TRACE_STATS`] and [`LOGS`], of the service `service`.
-pub(crate) fn of_service(kind: &'static str, service: &str) -> Items {
-    Items {
-        kind,
-        name: Names::Exact(service.to_string()),
-        class: Vec::new(),
-    }
+/// The metrics whose name starts with `prefix`. With `points`, only their points of that class.
+pub(crate) fn metrics(prefix: &str, points: Option<Points>) -> Items {
+    Kind::Metrics.items(
+        Names::Prefix(prefix.to_string()),
+        points.map(Points::class_path).unwrap_or_default(),
+    )
+}
+
+/// The spans of the service `service`.
+pub(crate) fn spans(service: &str) -> Items {
+    Kind::Spans.items(Names::Exact(service.to_string()), &[])
+}
+
+/// The groups of trace statistics of the service `service`.
+pub(crate) fn trace_stats(service: &str) -> Items {
+    Kind::TraceStats.items(Names::Exact(service.to_string()), &[])
+}
+
+/// The logs of the service `service`.
+pub(crate) fn logs(service: &str) -> Items {
+    Kind::Logs.items(Names::Exact(service.to_string()), &[])
 }

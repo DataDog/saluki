@@ -33,17 +33,20 @@ pub(crate) enum Where {
 pub(crate) struct Items {
     /// The kind, such as `metrics` or `spans`. The steps that share a kind name it, and a case never does.
     pub(crate) kind: &'static str,
+    /// What the names of the items name, such as `service` when spans are named by their service. `None` if the names
+    /// are the names of the items.
+    #[serde(skip)]
+    pub(crate) named_by: Option<&'static str>,
     pub(crate) name: Names,
     /// A narrowing of the items by class, from wide to narrow, such as `["non_finite", "nan"]`. Empty is every class.
-    pub(crate) class: Vec<&'static str>,
+    pub(crate) class: &'static [&'static str],
 }
 
 /// The names of the items of a set.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Names {
-    // TODO: remove the `dead_code` guard when a step claims every item of a kind.
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "no step claims every item of a kind yet"))]
     All,
     Prefix(String),
     Exact(String),
@@ -64,12 +67,15 @@ impl Names {
 impl Items {
     /// Returns `true` if every item of `other` is an item of `self`.
     pub(crate) fn contains(&self, other: &Items) -> bool {
-        self.kind == other.kind && self.name.contains(&other.name) && other.class.starts_with(&self.class)
+        self.kind == other.kind && self.name.contains(&other.name) && other.class.starts_with(self.class)
     }
 
-    /// The items in words, such as `metrics 'app.*' of class 'nan'`.
+    /// The items in words, such as `metrics 'app.*' of class 'nan'` or `spans of service 'app'`.
     fn describe(&self) -> String {
         let mut text = self.kind.to_string();
+        if let (Some(named_by), Names::Prefix(_) | Names::Exact(_)) = (self.named_by, &self.name) {
+            let _ = write!(text, " of {}", named_by);
+        }
         match &self.name {
             Names::All => {}
             Names::Prefix(prefix) => {
@@ -129,19 +135,49 @@ impl Claim {
     }
 }
 
+/// The claims that hold when a procedure entry starts, each with the label of the step that established it, such as
+/// `3.1`.
+///
+/// The claims of an entry hold for the entries after it. An entry that holds an action ends every settled claim of the
+/// entries before it.
+#[derive(Debug, Default)]
+pub(crate) struct Established {
+    claims: Vec<(String, Claim)>,
+}
+
+impl Established {
+    /// The label of the first step that established a claim that shows `presumed`, or `None` if no claim shows it.
+    pub(crate) fn shown_by(&self, presumed: &Claim) -> Option<&str> {
+        self.claims
+            .iter()
+            .find(|(_, claim)| claim.shows(presumed))
+            .map(|(at, _)| at.as_str())
+    }
+
+    /// Adds the claims that an entry establishes, each with the label of its step. If the entry holds an action, it
+    /// first ends every settled claim of the earlier entries.
+    pub(crate) fn add_entry(&mut self, holds_action: bool, claims: impl IntoIterator<Item = (String, Claim)>) {
+        if holds_action {
+            self.claims.retain(|(_, claim)| !matches!(claim, Claim::Settled { .. }));
+        }
+        self.claims.extend(claims);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn items(kind: &'static str, name: Names, class: &[&'static str]) -> Items {
+    fn items(kind: &'static str, name: Names, class: &'static [&'static str]) -> Items {
         Items {
             kind,
+            named_by: None,
             name,
-            class: class.to_vec(),
+            class,
         }
     }
 
-    fn metrics(name: Names, class: &[&'static str]) -> Items {
+    fn metrics(name: Names, class: &'static [&'static str]) -> Items {
         items("metrics", name, class)
     }
 
@@ -248,5 +284,42 @@ mod tests {
         ] {
             assert_eq!(counted.shows(&presumed), shown, "{}", presumed.describe());
         }
+    }
+
+    #[test]
+    fn an_action_ends_the_settled_claims_of_earlier_entries_and_keeps_its_own() {
+        let mut established = Established::default();
+        let (was_reached, was_settled) = (
+            reached("here", metrics(Names::All, &[])),
+            settled("here", metrics(Names::All, &[])),
+        );
+        established.add_entry(
+            false,
+            [
+                ("1".to_string(), was_reached.clone()),
+                ("1".to_string(), was_settled.clone()),
+            ],
+        );
+        assert_eq!(established.shown_by(&was_settled), Some("1"));
+        let now_settled = settled("there", metrics(Names::All, &[]));
+        established.add_entry(true, [("2".to_string(), now_settled.clone())]);
+        assert_eq!(established.shown_by(&was_reached), Some("1"));
+        assert_eq!(established.shown_by(&was_settled), None);
+        assert_eq!(established.shown_by(&now_settled), Some("2"));
+    }
+
+    #[test]
+    fn a_set_names_what_its_names_name() {
+        let spans = Items {
+            kind: "spans",
+            named_by: Some("service"),
+            name: exact("fx"),
+            class: &[],
+        };
+        assert_eq!(spans.describe(), "spans of service 'fx'");
+        assert_eq!(
+            metrics(prefix("fx."), &["non_finite", "nan"]).describe(),
+            "metrics 'fx.*' of class 'nan'"
+        );
     }
 }

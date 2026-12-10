@@ -29,7 +29,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::case::{is_name, CaseError, CaseInfo, LoadedCase, LoadedParticipant, Source, NAME_RULE};
-use super::claim::Claim;
+use super::claim::{Claim, Established};
 use super::participant::{Enclosure, Os, Realization, SpecContext};
 use super::reference::Later;
 use super::registry::Registry;
@@ -482,21 +482,14 @@ pub(super) fn label(index: usize, member: usize, parallel: bool) -> String {
 }
 
 /// Checks that an earlier procedure entry establishes what each step presumes, and records the step that shows each
-/// presumption.
-///
-/// The claims of an entry hold for the entries after it. An entry that holds an action ends every settled claim of the
-/// entries before it.
+/// presumption. [`Established`] decides which claims of the earlier entries hold.
 fn check_presumptions(procedure: &mut [ProcedureNode<PlannedStep>], problems: &mut Problems<'_>) {
-    // Each established claim, with the label of the step that established it.
-    let mut established: Vec<(String, Claim)> = Vec::new();
+    let mut established = Established::default();
     for (index, node) in procedure.iter_mut().enumerate() {
         let parallel = matches!(node, ProcedureNode::Parallel(_));
         for (member, planned) in node.steps_mut().iter_mut().enumerate() {
             for presumption in &mut planned.presumes {
-                presumption.shown_by = established
-                    .iter()
-                    .find(|(_, claim)| claim.shows(&presumption.claim))
-                    .map(|(at, _)| at.clone());
+                presumption.shown_by = established.shown_by(&presumption.claim).map(str::to_string);
                 if presumption.shown_by.is_none() {
                     problems.push(
                         Some(location(index, member, parallel)),
@@ -509,17 +502,15 @@ fn check_presumptions(procedure: &mut [ProcedureNode<PlannedStep>], problems: &m
                 }
             }
         }
-        if node
+        let holds_action = node
             .steps()
             .iter()
-            .any(|planned| planned.purpose == StepPurpose::Action)
-        {
-            established.retain(|(_, claim)| !matches!(claim, Claim::Settled { .. }));
-        }
-        for (member, planned) in node.steps().iter().enumerate() {
+            .any(|planned| planned.purpose == StepPurpose::Action);
+        let claims = node.steps().iter().enumerate().flat_map(|(member, planned)| {
             let at = label(index, member, parallel);
-            established.extend(planned.establishes.iter().map(|claim| (at.clone(), claim.clone())));
-        }
+            planned.establishes.iter().map(move |claim| (at.clone(), claim.clone()))
+        });
+        established.add_entry(holds_action, claims);
     }
 }
 
@@ -1507,8 +1498,9 @@ mod tests {
     fn claims(written: &[String]) -> Vec<Claim> {
         let items = || Items {
             kind: "metrics",
+            named_by: None,
             name: Names::All,
-            class: Vec::new(),
+            class: &[],
         };
         written
             .iter()
