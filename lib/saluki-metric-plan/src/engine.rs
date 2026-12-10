@@ -66,6 +66,7 @@ enum CompiledOp {
         sort_flushed_output: bool,
         next: Option<StepIdx>,
         events_received: u64,
+        events_dropped: u64,
         flushes: u64,
         flushed_series: u64,
         flushed_sketches: u64,
@@ -220,6 +221,7 @@ impl FusedMetricEngine {
                         sort_flushed_output: false,
                         next: default_next,
                         events_received: 0,
+                        events_dropped: 0,
                         flushes: 0,
                         flushed_series: 0,
                         flushed_sketches: 0,
@@ -589,6 +591,7 @@ impl FusedMetricEngine {
                 CompiledOp::Aggregate {
                     core,
                     events_received,
+                    events_dropped,
                     flushes,
                     flushed_series,
                     flushed_sketches,
@@ -599,6 +602,7 @@ impl FusedMetricEngine {
                     ..
                 } => {
                     let received = std::mem::take(events_received);
+                    let dropped = std::mem::take(events_dropped);
                     let flush_count = std::mem::take(flushes);
                     let series = std::mem::take(flushed_series);
                     let sketches = std::mem::take(flushed_sketches);
@@ -608,11 +612,12 @@ impl FusedMetricEngine {
                     let stats = context_stats
                         .take()
                         .or_else(|| include_gauges.then(|| core.context_stats()));
-                    if received > 0 || flush_count > 0 || stats.is_some() {
+                    if received > 0 || dropped > 0 || flush_count > 0 || stats.is_some() {
                         out.push((
                             node_id.clone(),
                             OperatorTelemetry::Aggregate {
                                 events_received: received,
+                                events_dropped: dropped,
                                 flushes: flush_count,
                                 flushed_series: series,
                                 flushed_sketches: sketches,
@@ -866,11 +871,14 @@ fn execute_step(
             core,
             rebucket_timestamped,
             events_received,
+            events_dropped,
             ..
         } => {
             *events_received += batch.len() as u64;
             for metric in batch.drain(..) {
-                let _ = crate::interpreter::insert_into_aggregate(core, timestamp_secs, *rebucket_timestamped, metric);
+                if !crate::interpreter::insert_into_aggregate(core, timestamp_secs, *rebucket_timestamped, metric) {
+                    *events_dropped += 1;
+                }
             }
         }
         CompiledOp::HistogramSuffixFilter {

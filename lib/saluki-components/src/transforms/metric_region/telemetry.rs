@@ -1,3 +1,9 @@
+//! Per-operator telemetry publisher for `MetricRegion`.
+//!
+//! Each operator in a compiled `MetricPlan` publishes its telemetry using its logical plan node ID as `component_id`
+//! (with `component_type=transform`), preserving exact metric-name and tag compatibility with ADP's RAR remapping
+//! rules when a single fused `MetricRegion` replaces multiple standalone transforms.
+
 use std::collections::BTreeMap;
 
 use metrics::{Counter, Gauge};
@@ -69,6 +75,7 @@ impl TagFilterHandles {
 
 struct AggregateHandles {
     events_received: Counter,
+    events_dropped: Counter,
     flushes: Counter,
     series_flushed: Counter,
     sketches_flushed: Counter,
@@ -91,6 +98,7 @@ impl AggregateHandles {
         });
         Self {
             events_received: builder.register_counter("component_events_received_total"),
+            events_dropped: builder.register_counter("component_events_dropped_total"),
             flushes: builder.register_counter("aggregate_flushes_total"),
             series_flushed: builder.register_counter_with_tags("aggregate_flushed_total", ["data_type:series"]),
             sketches_flushed: builder.register_counter_with_tags("aggregate_flushed_total", ["data_type:sketches"]),
@@ -211,6 +219,7 @@ impl RegionTelemetryEmitter {
                 }
                 OperatorTelemetry::Aggregate {
                     events_received,
+                    events_dropped,
                     flushes,
                     flushed_series,
                     flushed_sketches,
@@ -225,6 +234,9 @@ impl RegionTelemetryEmitter {
                         .or_insert_with(|| AggregateHandles::new(&node_id));
                     if events_received > 0 {
                         handles.events_received.increment(events_received);
+                    }
+                    if events_dropped > 0 {
+                        handles.events_dropped.increment(events_dropped);
                     }
                     if flushes > 0 {
                         handles.flushes.increment(flushes);
