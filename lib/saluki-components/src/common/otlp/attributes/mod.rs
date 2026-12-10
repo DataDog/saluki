@@ -59,6 +59,10 @@ static KUBERNETES_MAPPING: LazyLock<FastHashMap<&'static str, &'static str>> = L
 // Kubernetes out of the box Datadog tags
 // https://docs.datadoghq.com/containers/kubernetes/tag/?tab=containerizedagent#out-of-the-box-tags
 // https://github.com/DataDog/datadog-agent/blob/d33d042d6786e8b85f72bb627fbf06ad8a658031/comp/core/tagger/taggerimpl/collectors/workloadmeta_extract.go
+// A resource attribute with one of these keys becomes a tag of the same name. The translator doesn't check the
+// value: an empty, non-string, or missing value gives a tag with an empty value, such as `env:`. The Agent does the
+// same:
+// https://github.com/DataDog/datadog-agent/blob/7006cd5c966917ff45cc8278ea0d7d4a80e82e5b/pkg/opentelemetry-mapping-go/otlp/attributes/attributes.go#L259-L262
 // Note: if any OTel semantics happen to overlap with these tag names, they will also be added as Datadog tags.
 static KUBERNETES_DD_TAGS: LazyLock<FastHashSet<&'static str>> = LazyLock::new(|| {
     let tags = vec![
@@ -166,9 +170,20 @@ pub fn tags_from_attributes(attributes: &[otlp_common::KeyValue], mode: Resource
     }
 
     for kv in attributes {
-        match (kv.key.as_str(), kv.value.as_ref().and_then(|v| v.value.as_ref())) {
+        let value = kv.value.as_ref().and_then(|v| v.value.as_ref());
+
+        // Kubernetes DD tags
+        if KUBERNETES_DD_TAGS.contains(kv.key.as_str()) {
+            let s_val = match value {
+                Some(Value::StringValue(s_val)) => s_val.as_str(),
+                _ => "",
+            };
+            tags.insert_tag(format!("{}:{}", kv.key, s_val));
+        }
+
+        match (kv.key.as_str(), value) {
             // System attributes
-            (OS_TYPE, Some(Value::StringValue(s_val))) => {
+            (OS_TYPE, Some(Value::StringValue(s_val))) if !s_val.is_empty() => {
                 tags.insert_tag(format!("{}:{}", OS_TYPE, s_val));
             }
 
@@ -183,17 +198,12 @@ pub fn tags_from_attributes(attributes: &[otlp_common::KeyValue], mode: Resource
                 if let Some(datadog_key) = KUBERNETES_MAPPING.get(key) {
                     tags.insert_tag(format!("{}:{}", datadog_key, s_val));
                 }
-
-                // Kubernetes DD tags
-                if KUBERNETES_DD_TAGS.contains(key) {
-                    tags.insert_tag(format!("{}:{}", key, s_val));
-                }
             }
             _ => {}
         }
 
         if mode == ResourceAttributeTagMode::All {
-            if let Some(value) = kv.value.as_ref().and_then(|v| v.value.as_ref()) {
+            if let Some(value) = value {
                 if let Some(value) = raw_tag_value(value) {
                     // Empty values render as `n/a`, matching the Agent's `FormatKeyValueTag`.
                     let value = if value.is_empty() { "n/a" } else { value.as_str() };
@@ -452,6 +462,85 @@ mod tests {
         let tags = tags_from_attributes(&attributes, ResourceAttributeTagMode::Mapped);
 
         assert!(tags.is_empty());
+    }
+
+    fn tag_strings(tags: &TagSet) -> FastHashSet<&str> {
+        tags.into_iter().map(|tag| tag.as_str()).collect()
+    }
+
+    #[test]
+    fn mapped_mode_emits_an_empty_datadog_tag_for_an_empty_or_non_string_value() {
+        // The Agent formats a Datadog-named key as `key + ":" + value.Str()` with no value check, and `Str()` is `""`
+        // for every non-string value:
+        // https://github.com/DataDog/datadog-agent/blob/7006cd5c966917ff45cc8278ea0d7d4a80e82e5b/pkg/opentelemetry-mapping-go/otlp/attributes/attributes.go#L259-L262
+        let cases = [
+            attr("env", Value::StringValue(String::new())),
+            attr("kube_namespace", Value::IntValue(5)),
+            attr("pod_name", Value::BoolValue(true)),
+            attr("region", Value::DoubleValue(1.5)),
+            attr("version", Value::BytesValue(vec![1, 2, 3])),
+            attr("service", Value::ArrayValue(otlp_common::ArrayValue { values: vec![] })),
+            attr(
+                "os_name",
+                Value::KvlistValue(otlp_common::KeyValueList { values: vec![] }),
+            ),
+            KeyValue {
+                key: "cluster_name".to_string(),
+                value: None,
+            },
+            KeyValue {
+                key: "container_name".to_string(),
+                value: Some(AnyValue { value: None }),
+            },
+        ];
+
+        for attribute in cases {
+            let expected = format!("{}:", attribute.key);
+            let tags = tags_from_attributes(&[attribute], ResourceAttributeTagMode::Mapped);
+
+            assert_eq!(tag_strings(&tags), FastHashSet::from_iter([expected.as_str()]));
+        }
+    }
+
+    #[test]
+    fn mapped_mode_emits_os_type_only_when_value_is_a_non_empty_string() {
+        for (value, expected) in [
+            (Value::StringValue(String::new()), None),
+            (Value::IntValue(1), None),
+            (Value::StringValue("linux".into()), Some("os.type:linux")),
+        ] {
+            let tags = tags_from_attributes(&[attr(OS_TYPE, value)], ResourceAttributeTagMode::Mapped);
+
+            assert_eq!(tag_strings(&tags), FastHashSet::from_iter(expected));
+        }
+    }
+
+    #[test]
+    fn all_mode_emits_both_the_mapped_tag_and_the_raw_tag_for_valueless_attributes() {
+        for (attribute, expected) in [
+            (attr("env", Value::StringValue(String::new())), vec!["env:", "env:n/a"]),
+            (
+                attr("kube_namespace", Value::IntValue(5)),
+                vec!["kube_namespace:", "kube_namespace:5"],
+            ),
+            (attr(OS_TYPE, Value::StringValue(String::new())), vec!["os.type:n/a"]),
+        ] {
+            let tags = tags_from_attributes(&[attribute], ResourceAttributeTagMode::All);
+
+            assert_eq!(tag_strings(&tags), FastHashSet::from_iter(expected));
+        }
+    }
+
+    #[test]
+    fn mapped_mode_emits_empty_env_alongside_env_from_deployment_environment() {
+        let attributes = vec![
+            attr("env", Value::StringValue(String::new())),
+            attr("deployment.environment", Value::StringValue("prod".into())),
+        ];
+
+        let tags = tags_from_attributes(&attributes, ResourceAttributeTagMode::Mapped);
+
+        assert_eq!(tag_strings(&tags), FastHashSet::from_iter(["env:", "env:prod"]));
     }
 
     fn process_attributes(
