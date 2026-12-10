@@ -1,7 +1,7 @@
 //! Go-compatible regular expressions for valid UTF-8 strings.
 //!
-//! This crate implements the Perl-mode dialect of Go 1.27.3 `regexp` natively in Rust. It uses leftmost-first
-//! matching, Go replacement expansion, and Unicode 17.0.0 tables. The only runtime dependency is `memchr`.
+//! This crate implements the Perl-mode dialect of Go 1.26.11 `regexp` natively in Rust. It uses leftmost-first
+//! matching, Go replacement expansion, and Unicode 15.0.0 tables. Runtime dependencies are `memchr` and `aho-corasick`.
 //!
 //! # Scope
 //!
@@ -61,20 +61,53 @@ use std::{borrow::Cow, fmt, iter::FusedIterator, ops::Range, sync::Arc};
 
 /// Compiler from the simplified AST to rune bytecode, literal prefix, and one-pass tables.
 mod compile;
-/// Execution tiers: literal scan, straight-line runner, one-pass runner, BitState, and PikeVM.
+mod dfa;
+/// Execution tiers and capture reconstruction.
 mod exec;
+mod prefilter;
 /// The packed 16-byte instruction, the compiled program, and rune-matching kernels.
 mod prog;
 /// Go `$`-template expansion and `ReplaceAll` loops.
 mod replace;
 /// Iterative Go Perl-mode parser, resource limit checks, and counted-repeat lowering.
 mod syntax;
-/// Generated Unicode 17.0.0 property and simple case-folding tables in static memory.
+/// Generated Unicode property and simple case-folding tables in static memory.
 mod unicode_tables;
 
 use self::exec::{FindAll, UNMATCHED};
 use self::prog::Prog;
 pub use self::replace::GoReplacement;
+
+/// Execution controls for differential verification. Unavailable tiers fall back to the rune VM.
+#[doc(hidden)]
+pub mod verify_tiers {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Tier {
+        Auto,
+        PrefilterLazyDfa,
+        LazyDfaOnly,
+        TinyCacheLazyDfa,
+        BitState,
+        OnePass,
+        PikeOnly,
+    }
+
+    /// Backend that decided the result, and forward cache resets during this search.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct TierOutcome {
+        pub executed_tier: Tier,
+        pub cache_evictions: usize,
+    }
+
+    impl TierOutcome {
+        pub(crate) const INITIAL: Self = Self {
+            executed_tier: Tier::Auto,
+            cache_evictions: 0,
+        };
+    }
+}
+
+use self::verify_tiers::{Tier, TierOutcome};
 
 const INLINE_SLOT_COUNT: usize = 32;
 
@@ -270,6 +303,71 @@ impl Regex {
             regex: self,
             haystack,
             inner: exec::find_all(&self.inner.prog, haystack),
+            done: false,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn is_match_with_tier(&self, haystack: &str, tier: Tier) -> bool {
+        exec::is_match_with_tier(&self.inner.prog, haystack, tier)
+    }
+
+    #[doc(hidden)]
+    pub fn find_with_tier<'h>(&self, haystack: &'h str, tier: Tier) -> Option<Match<'h>> {
+        let (start, end) = exec::find_with_tier(&self.inner.prog, haystack, 0, tier)?;
+        Some(Match { haystack, start, end })
+    }
+
+    /// On return, unused or nonparticipating groups have both slots set to `usize::MAX`.
+    #[doc(hidden)]
+    pub fn captures_read_with_tier(&self, haystack: &str, slots: &mut [usize], tier: Tier) -> bool {
+        exec::captures_read_with_tier(&self.inner.prog, haystack, 0, slots, tier)
+    }
+
+    #[doc(hidden)]
+    pub fn is_match_with_tier_report(&self, haystack: &str, tier: Tier) -> (bool, TierOutcome) {
+        let mut report = TierOutcome::INITIAL;
+        let matched = exec::search_with_report(&self.inner.prog, None, haystack, 0, &mut [], tier, Some(&mut report));
+        (matched, report)
+    }
+
+    #[doc(hidden)]
+    pub fn find_with_tier_report<'h>(&self, haystack: &'h str, tier: Tier) -> (Option<Match<'h>>, TierOutcome) {
+        let mut slots = [UNMATCHED; 2];
+        let (matched, report) = self.captures_read_with_tier_report(haystack, &mut slots, tier);
+        (
+            matched.then_some(Match {
+                haystack,
+                start: slots[0],
+                end: slots[1],
+            }),
+            report,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn captures_read_with_tier_report(
+        &self, haystack: &str, slots: &mut [usize], tier: Tier,
+    ) -> (bool, TierOutcome) {
+        let mut report = TierOutcome::INITIAL;
+        let matched = exec::read_captures(&self.inner.prog, None, haystack, 0, slots, tier, Some(&mut report));
+        (matched, report)
+    }
+
+    #[doc(hidden)]
+    pub fn find_iter_with_tier<'r, 'h>(&'r self, haystack: &'h str, tier: Tier) -> Matches<'r, 'h> {
+        Matches {
+            haystack,
+            inner: exec::find_all_with_tier(&self.inner.prog, haystack, tier),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn captures_iter_with_tier<'r, 'h>(&'r self, haystack: &'h str, tier: Tier) -> CaptureMatches<'r, 'h> {
+        CaptureMatches {
+            regex: self,
+            haystack,
+            inner: exec::find_all_with_tier(&self.inner.prog, haystack, tier),
             done: false,
         }
     }
@@ -574,9 +672,7 @@ impl<'a> RegexBuilder<'a> {
                 Box::default(),
             )
         } else {
-            let mut parsed = syntax::parse_perl(self.pattern, self.limits)?;
-            syntax::simplify(&mut parsed.regexp);
-            compile::compile(parsed, self.limits)?
+            compile::compile(syntax::parse_perl(self.pattern, self.limits)?, self.limits)?
         };
         Ok(Regex {
             inner: Arc::new(SharedRegex { prog, subexp_names }),
@@ -642,5 +738,73 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ResourceLimit);
         assert_eq!(err.span(), Some(2..4));
+    }
+
+    #[test]
+    fn surrogate_in_go_one_pass_prefix() {
+        type Case = (&'static str, &'static str, &'static [(usize, usize)], &'static str);
+        // Go 1.26.11 FindAllStringSubmatchIndex and ReplaceAllString.
+        let cases: &[Case] = &[
+            (r"^\x{D800}", "�", &[(0, 3)], "X"),
+            (r"\x{D800}", "�", &[], "�"),
+            (r"^\x{DFFF}$", "�", &[(0, 3)], "X"),
+            (r"^[\x{D800}]", "�", &[(0, 3)], "X"),
+            (r"^[\x{D800}-\x{DFFF}]", "�", &[], "�"),
+            (r"^\x{D800}(a)", "�a", &[(0, 4), (3, 4)], "Xa"),
+            (r"^(\x{D800})", "�", &[], "�"),
+            (r"(^\x{D800})", "�", &[], "�"),
+            (r"^\b\x{D800}", "�", &[], "�"),
+            (r"^^\x{D800}", "�", &[], "�"),
+            (r"(?m)^\x{D800}", "�", &[], "�"),
+            (r"^�\x{D800}", "��", &[], "��"),
+            (r"^\x{D800}�", "��", &[(0, 6)], "X"),
+            (r"^a(?:)\x{D800}", "a�", &[], "a�"),
+            (r"^(?:)\x{D800}", "�", &[(0, 3)], "X"),
+            (r"^\x{D800}+$", "�", &[(0, 3)], "X"),
+            (r"^\x{D800}+$", "��", &[], "��"),
+            (r"^\x{D800}*", "�", &[(0, 0)], "X�"),
+            (r"^\x{D800}(?:a|bb)$", "�bb", &[(0, 5)], "X"),
+            (r"^\x{D800}(?:a|bb)", "�bb", &[], "�bb"),
+            (r"^\x{D800}(?:a|ab)$", "�ab", &[(0, 5)], "X"),
+        ];
+        for &(pattern, input, groups, replacement) in cases {
+            let re = Regex::new(pattern).unwrap();
+            let range = |m: Match<'_>| (m.start(), m.end());
+            assert_eq!(re.is_match(input), !groups.is_empty(), "{pattern}");
+            assert_eq!(re.find(input).map(range), groups.first().copied(), "{pattern}");
+            let rows: Vec<_> = re.captures_iter(input).collect();
+            assert_eq!(rows.len(), usize::from(!groups.is_empty()), "{pattern}");
+            if let Some(captures) = rows.first() {
+                for (i, expected) in groups.iter().enumerate() {
+                    assert_eq!(captures.get(i).map(range), Some(*expected), "{pattern}, group {i}");
+                }
+            }
+            assert_eq!(re.replace_all(input, "X$1"), replacement, "{pattern}");
+        }
+
+        for (n, expected) in [(995, true), (996, false)] {
+            let re = Regex::new(&format!(r"^\x{{D800}}{}", "a".repeat(n))).unwrap();
+            assert_eq!(re.is_match(&format!("�{}", "a".repeat(n))), expected, "{n}");
+        }
+    }
+
+    #[test]
+    fn adjacent_assertions_coalesce_after_go_size_check() {
+        for (assertion, matching, failing) in [("^", "", ""), (r"\b", "a", "!")] {
+            for n in [3354, 3355] {
+                let re = Regex::new(&format!("(?:{}){{1000}}", assertion.repeat(n))).unwrap();
+                assert_eq!(re.find(matching).unwrap().range(), 0..0);
+                if matching != failing {
+                    assert!(!re.is_match(failing));
+                }
+            }
+            let err = Regex::new(&format!("(?:{}){{1000}}", assertion.repeat(3356))).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ResourceLimit);
+        }
+        let re = Regex::new(r"^(\b)\b(\b)a\b").unwrap();
+        let caps = re.captures("a").unwrap();
+        assert_eq!(caps.get(1).unwrap().range(), 0..0);
+        assert_eq!(caps.get(2).unwrap().range(), 0..0);
+        assert!(!Regex::new(r"\ba\b").unwrap().is_match("ab"));
     }
 }

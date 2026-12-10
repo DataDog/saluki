@@ -67,7 +67,7 @@ private def respond (req : Request) : Json :=
   match parsePerl req.pattern with
   | .error e => errorResponse e.message
   | .ok r =>
-    let p := compile r
+    let p := compileGoString r
     match req.op with
     | .prog => dumpProgram p
     | .eval inputs repl =>

@@ -1,0 +1,587 @@
+use std::cell::RefCell;
+
+use crate::{
+    exec::match_empty_width,
+    prog::{END_OF_INPUT, Inst, InstOp, Prog},
+};
+
+const MAX_INSTS: usize = 4096;
+const MAX_SEEDS: usize = 32;
+const MAX_STATES: usize = 1200;
+const EDGE_SLOTS: usize = 32;
+const HASH_SIZE: usize = 4096;
+const UNICODE_EDGES: usize = 128;
+const ACCEPTED: u16 = 1 << 15;
+const DEAD: u16 = ACCEPTED - 1;
+
+// Low 16 bits store the target plus the accept flag. The high bits key the
+// ASCII byte, so a collision only causes recomputation, never a wrong edge.
+#[derive(Clone, Copy)]
+struct State {
+    seeds: [u16; MAX_SEEDS],
+    ascii: [u32; EDGE_SLOTS],
+    len: u8,
+    previous: Option<u8>,
+    // Starting new threads is disabled after accepting; only the surviving
+    // higher-priority threads can replace the reported end.
+    restart: bool,
+}
+
+impl State {
+    const EMPTY: Self = Self {
+        seeds: [0; MAX_SEEDS],
+        ascii: [0; EDGE_SLOTS],
+        len: 0,
+        previous: None,
+        restart: false,
+    };
+
+    fn seeds(&self) -> &[u16] {
+        &self.seeds[..usize::from(self.len)]
+    }
+}
+
+struct Cache {
+    program: u64,
+    limit: usize,
+    len: usize,
+    cooldown: u8,
+    evictions: usize,
+    states: Vec<State>,
+    hash: [u16; HASH_SIZE],
+    unicode: [u64; UNICODE_EDGES],
+}
+
+const _: () = assert!(size_of::<Cache>() + MAX_STATES * size_of::<State>() + 10 * 1024 <= 256 * 1024);
+
+thread_local! {
+    static CACHE: RefCell<Cache> = const { RefCell::new(Cache {
+        program: 0, limit: 0, len: 0, cooldown: 0, evictions: 0, states: Vec::new(), hash: [0; HASH_SIZE],
+        unicode: [0; UNICODE_EDGES],
+    }) };
+}
+
+impl Cache {
+    fn clear(&mut self) {
+        self.hash.fill(0);
+        self.unicode.fill(0);
+        self.len = 0;
+    }
+
+    fn intern(&mut self, seeds: &[u16], previous: Option<u8>, restart: bool) -> Option<u16> {
+        let mut hash = u32::from(previous.unwrap_or(0)) | (u32::from(restart) << 8);
+        for &seed in seeds {
+            hash = (hash ^ u32::from(seed)).wrapping_mul(0x0100_0193);
+        }
+        hash ^= hash >> 16;
+        let mut slot = hash as usize & (HASH_SIZE - 1);
+        loop {
+            let id = self.hash[slot];
+            if id == 0 {
+                if self.len == self.limit {
+                    return None;
+                }
+                let state = &mut self.states[self.len];
+                *state = State {
+                    len: seeds.len() as u8,
+                    previous,
+                    restart,
+                    ..State::EMPTY
+                };
+                state.seeds[..seeds.len()].copy_from_slice(seeds);
+                self.len += 1;
+                self.hash[slot] = self.len as u16;
+                return Some(self.len as u16);
+            }
+            let state = &self.states[usize::from(id - 1)];
+            if state.previous == previous && state.restart == restart && state.seeds() == seeds {
+                return Some(id);
+            }
+            slot = (slot + 1) & (HASH_SIZE - 1);
+        }
+    }
+
+    fn intern_after_eviction(&mut self, seeds: &[u16], previous: Option<u8>, restart: bool) -> Option<u16> {
+        if let Some(id) = self.intern(seeds, previous, restart) {
+            return Some(id);
+        }
+        if self.evictions != 0 {
+            return None;
+        }
+        self.clear();
+        self.evictions = 1;
+        self.intern(seeds, previous, restart)
+    }
+
+    #[cold]
+    fn transition(&mut self, prog: &Prog, id: u16, rune: u32) -> Option<(u16, bool)> {
+        let index = usize::from(id - 1);
+        let state = &self.states[index];
+        let mut next = [0; MAX_SEEDS];
+        let previous = context(rune);
+        let (len, accept) = determinize_step(
+            &prog.insts,
+            &prog.runes,
+            prog.start as u16,
+            state.seeds(),
+            state.restart,
+            state.previous,
+            previous,
+            rune,
+            &mut next,
+        )?;
+        let restart = state.restart && !accept;
+        let evictions = self.evictions;
+        let target = if !restart && len == 0 {
+            DEAD
+        } else {
+            self.intern_after_eviction(&next[..len], previous, restart)?
+        };
+        // The source ID may now name a different subset after an eviction.
+        Some((target | if accept { ACCEPTED } else { 0 }, evictions == self.evictions))
+    }
+
+    fn run(
+        &mut self, prog: &Prog, haystack: &str, mut pos: usize, anchored: bool, boolean: bool,
+    ) -> Option<(Option<Span>, usize)> {
+        let bytes = haystack.as_bytes();
+        let previous = context(bytes.get(pos.wrapping_sub(1)).copied().map_or(END_OF_INPUT, u32::from));
+        let root = [prog.start as u16];
+        let mut id = self.intern_after_eviction(if anchored { &root } else { &[] }, previous, !anchored)?;
+        let mut earliest = pos;
+        let mut matched = None;
+        loop {
+            let state = &self.states[usize::from(id - 1)];
+            if state.restart && state.len == 0 {
+                // No older candidate can survive to this boundary.
+                earliest = pos;
+            }
+            let Some(&byte) = bytes.get(pos) else {
+                if is_match_state(
+                    &prog.insts,
+                    prog.start as u16,
+                    state.seeds(),
+                    state.restart,
+                    state.previous,
+                )? {
+                    matched = Some(Span { earliest, end: pos });
+                }
+                return Some((matched, pos));
+            };
+            let (edge, width) = if byte.is_ascii() {
+                let rune = u32::from(byte);
+                let slot = (rune ^ (rune >> 5)) as usize & (EDGE_SLOTS - 1);
+                let key = (rune + 1) << 16;
+                let entry = state.ascii[slot];
+                let edge = if entry & 0xffff_0000 == key {
+                    entry as u16
+                } else {
+                    let (edge, store) = self.transition(prog, id, rune)?;
+                    if store {
+                        self.states[usize::from(id - 1)].ascii[slot] = key | u32::from(edge);
+                    }
+                    edge
+                };
+                (edge, 1)
+            } else {
+                let rune = haystack[pos..].chars().next().expect("a UTF-8 rune boundary");
+                (self.unicode_edge(prog, id, rune as u32)?, rune.len_utf8())
+            };
+            if edge & ACCEPTED != 0 {
+                matched = Some(Span { earliest, end: pos });
+                if boolean {
+                    return Some((matched, pos));
+                }
+            }
+            id = edge & !ACCEPTED;
+            if id == DEAD {
+                return Some((matched, pos));
+            }
+            pos += width;
+        }
+    }
+
+    fn unicode_edge(&mut self, prog: &Prog, id: u16, rune: u32) -> Option<u16> {
+        let key = ((u64::from(id) << 21) | u64::from(rune)) << 16;
+        let slot = (rune as usize ^ (rune as usize >> 7) ^ usize::from(id)) & (UNICODE_EDGES - 1);
+        let entry = self.unicode[slot];
+        if entry & !u64::from(u16::MAX) == key {
+            return Some(entry as u16);
+        }
+        let (edge, store) = self.transition(prog, id, rune)?;
+        if store {
+            self.unicode[slot] = key | u64::from(edge);
+        }
+        Some(edge)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Span {
+    pub(super) earliest: usize,
+    pub(super) end: usize,
+}
+
+pub(super) fn cache_evictions() -> usize {
+    CACHE.with_borrow(|cache| cache.evictions)
+}
+
+/// `None` means the DFA cannot decide within its resource bounds. A single
+/// cache is shared by all regexes on a thread, keyed by non-reused program IDs.
+pub(super) fn search(
+    prog: &Prog, haystack: &str, start: usize, anchored: bool, boolean: bool, tiny: bool,
+) -> Option<Option<Span>> {
+    search_inner(prog, haystack, start, anchored, boolean, tiny).map(|(span, _)| span)
+}
+
+/// Probe one candidate and return the last byte offset inspected so the
+/// caller can bound the cumulative cost of retrying false positives.
+pub(super) fn probe(prog: &Prog, haystack: &str, start: usize, boolean: bool) -> Option<(Option<Span>, usize)> {
+    search_inner(prog, haystack, start, true, boolean, false)
+}
+
+fn search_inner(
+    prog: &Prog, haystack: &str, start: usize, anchored: bool, boolean: bool, tiny: bool,
+) -> Option<(Option<Span>, usize)> {
+    CACHE.with_borrow_mut(|cache| {
+        cache.evictions = 0;
+        if prog.dfa_id == 0 || prog.insts.len() > MAX_INSTS {
+            return None;
+        }
+        let limit = if tiny { 4 } else { MAX_STATES };
+        if cache.program != prog.dfa_id || cache.limit != limit {
+            cache.program = prog.dfa_id;
+            cache.limit = limit;
+            cache.cooldown = 0;
+            cache.clear();
+        }
+        if cache.cooldown != 0 {
+            cache.cooldown -= 1;
+            return None;
+        }
+        if cache.states.len() < limit {
+            cache.states = vec![State::EMPTY; limit];
+        }
+        let result = cache.run(prog, haystack, start, anchored, boolean);
+        if result.is_none() && cache.len == limit {
+            cache.clear();
+            cache.evictions += 1;
+            if !tiny {
+                // Don't repeatedly pay to reconstruct an input's whole DFA
+                // when its working set is larger than the cache.
+                cache.cooldown = 8;
+            }
+        }
+        result
+    })
+}
+
+// These representatives retain only what Go's empty-width predicates read.
+fn context(rune: u32) -> Option<u8> {
+    match rune {
+        END_OF_INPUT => None,
+        10 => Some(b'\n'),
+        48..=57 | 65..=90 | 95 | 97..=122 => Some(b'a'),
+        _ => Some(b' '),
+    }
+}
+
+/// Traverse an ordered epsilon closure and emit only the rune transitions
+/// before the first accept. Out is higher priority than Arg; deduplicate PCs
+/// at first visit, exactly as for capture-free Pike threads. Only a distinct
+/// bound failure (`None`) can leave an incomplete subset.
+pub(super) fn determinize_step(
+    insts: &[Inst], runes: &[u32], root: u16, seeds: &[u16], restart: bool, previous: Option<u8>, next: Option<u8>,
+    rune: u32, output: &mut [u16],
+) -> Option<(usize, bool)> {
+    let mut seen = [0_u64; MAX_INSTS / 64];
+    let mut emitted = [0_u64; MAX_INSTS / 64];
+    let mut stack = [0_u16; 256];
+    let mut stack_len = 0;
+    let mut len = 0;
+    let mut index = 0;
+    while index < seeds.len() + usize::from(restart) {
+        let mut pc = if index < seeds.len() { seeds[index] } else { root };
+        index += 1;
+        loop {
+            while pc != 0 {
+                let at = usize::from(pc);
+                let bit = 1_u64 << (at % 64);
+                let word = &mut seen[at / 64];
+                if *word & bit != 0 {
+                    break;
+                }
+                *word |= bit;
+                let inst = insts[at];
+                let op = inst.op();
+                match op {
+                    InstOp::Fail => break,
+                    InstOp::Match => return Some((len, true)),
+                    InstOp::Nop | InstOp::Capture => {}
+                    InstOp::Alt => {
+                        if stack_len == stack.len() {
+                            return None;
+                        }
+                        stack[stack_len] = inst.arg() as u16;
+                        stack_len += 1;
+                    }
+                    InstOp::EmptyWidth => {
+                        if !match_empty_width(previous, next, inst.arg() as u8) {
+                            break;
+                        }
+                    }
+                    _ => {
+                        if rune != END_OF_INPUT && inst.matches(op, rune, runes) {
+                            let target = inst.out() as usize;
+                            let bit = 1_u64 << (target % 64);
+                            let word = &mut emitted[target / 64];
+                            if target != 0 && *word & bit == 0 {
+                                if len == output.len() {
+                                    return None;
+                                }
+                                *word |= bit;
+                                output[len] = target as u16;
+                                len += 1;
+                            }
+                        }
+                        break;
+                    }
+                }
+                pc = inst.out() as u16;
+            }
+            if stack_len == 0 {
+                break;
+            }
+            stack_len -= 1;
+            pc = stack[stack_len];
+        }
+    }
+    Some((len, false))
+}
+
+pub(super) fn is_match_state(
+    insts: &[Inst], root: u16, seeds: &[u16], restart: bool, previous: Option<u8>,
+) -> Option<bool> {
+    let Some((_, matched)) = determinize_step(insts, &[], root, seeds, restart, previous, None, END_OF_INPUT, &mut [])
+    else {
+        return None;
+    };
+    Some(matched)
+}
+
+/// Recover the earliest start that accepts at the *already selected* forward
+/// end. Reversing the language ignores priority, deliberately: if any earlier
+/// start could accept at this end, the forward search could not have selected
+/// a later start. The subsequent anchored Pike replay determines captures.
+pub(super) fn reverse_search(prog: &Prog, haystack: &str, lower: usize, end: usize, tiny: bool) -> Option<usize> {
+    if prog.insts.len() > reverse::MAX_INSTS || prog.dfa_id == 0 {
+        return None;
+    }
+    reverse::CACHE.with_borrow_mut(|cache| cache.search(prog, haystack, lower, end, tiny))
+}
+
+mod reverse {
+    use std::cell::RefCell;
+
+    use crate::{
+        exec::match_empty_width,
+        prog::{END_OF_INPUT, Inst, InstOp, Prog},
+    };
+
+    pub(super) const MAX_INSTS: usize = 128;
+    const MAX_STATES: usize = 48;
+    const UNKNOWN: u8 = u8::MAX;
+    const ACCEPTED: u8 = 1 << 7;
+
+    #[derive(Clone, Copy)]
+    struct State {
+        seeds: u128,
+        next: Option<u8>,
+        ascii: [u8; 128],
+    }
+
+    impl State {
+        const EMPTY: Self = Self {
+            seeds: 0,
+            next: None,
+            ascii: [UNKNOWN; 128],
+        };
+    }
+
+    pub(super) struct Cache {
+        id: u64,
+        limit: usize,
+        len: usize,
+        incoming: [u128; MAX_INSTS],
+        matches: u128,
+        states: [State; MAX_STATES],
+    }
+
+    const _: () = assert!(size_of::<Cache>() <= 10 * 1024);
+
+    thread_local! {
+        pub(super) static CACHE: RefCell<Cache> = const { RefCell::new(Cache {
+            id: 0, limit: 0, len: 0, incoming: [0; MAX_INSTS], matches: 0, states: [State::EMPTY; MAX_STATES],
+        }) };
+    }
+
+    impl Cache {
+        fn reset(&mut self, prog: &Prog, limit: usize) {
+            self.id = prog.dfa_id;
+            self.limit = limit;
+            self.len = 0;
+            self.incoming.fill(0);
+            self.matches = 0;
+            for (pc, inst) in prog.insts.iter().copied().enumerate() {
+                let bit = 1 << pc;
+                match inst.op() {
+                    InstOp::Fail => {}
+                    InstOp::Match => self.matches |= bit,
+                    op => {
+                        self.incoming[inst.out() as usize] |= bit;
+                        if op == InstOp::Alt {
+                            self.incoming[inst.arg() as usize] |= bit;
+                        }
+                    }
+                }
+            }
+        }
+
+        fn intern(&mut self, seeds: u128, next: Option<u8>) -> Option<usize> {
+            for i in 0..self.len {
+                let state = &self.states[i];
+                if state.seeds == seeds && state.next == next {
+                    return Some(i);
+                }
+            }
+            if self.len == self.limit {
+                // A different input can repopulate the cache. This search
+                // finishes using the caller's already-bounded Pike replay.
+                self.len = 0;
+                return None;
+            }
+            let i = self.len;
+            self.states[i] = State {
+                seeds,
+                next,
+                ..State::EMPTY
+            };
+            self.len += 1;
+            Some(i)
+        }
+
+        pub(super) fn search(
+            &mut self, prog: &Prog, haystack: &str, lower: usize, end: usize, tiny: bool,
+        ) -> Option<usize> {
+            if lower == end {
+                return Some(end);
+            }
+            let limit = if tiny { 4 } else { MAX_STATES };
+            if self.id != prog.dfa_id || self.limit != limit {
+                self.reset(prog, limit);
+            }
+            let bytes = haystack.as_bytes();
+            let mut at = end;
+            let mut id = self.intern(self.matches, context(bytes.get(at).copied()))?;
+            let mut first = None;
+            loop {
+                let previous = bytes.get(at.wrapping_sub(1)).copied();
+                let (rune, width) = match previous {
+                    None => (END_OF_INPUT, 0),
+                    Some(b) if b < 128 => (u32::from(b), 1),
+                    Some(_) => {
+                        let rune = haystack[..at].chars().next_back().expect("a preceding UTF-8 rune");
+                        (rune as u32, rune.len_utf8())
+                    }
+                };
+                let known = if rune < 128 {
+                    self.states[id].ascii[rune as usize]
+                } else {
+                    UNKNOWN
+                };
+                let transition = if known == UNKNOWN {
+                    let (seeds, accept) = step(
+                        &prog.insts,
+                        &prog.runes,
+                        &self.incoming,
+                        prog.start,
+                        self.states[id].seeds,
+                        rune,
+                        context(previous),
+                        self.states[id].next,
+                    );
+                    // Encode the empty subset as a sentinel distinct from all interned states.
+                    let next = if seeds == 0 {
+                        MAX_STATES
+                    } else {
+                        self.intern(seeds, context(previous))?
+                    };
+                    let transition = next as u8 | if accept { ACCEPTED } else { 0 };
+                    if rune < 128 {
+                        self.states[id].ascii[rune as usize] = transition;
+                    }
+                    transition
+                } else {
+                    known
+                };
+                if transition & ACCEPTED != 0 {
+                    first = Some(at);
+                }
+                id = usize::from(transition & !ACCEPTED);
+                if at == lower || id == MAX_STATES {
+                    return first;
+                }
+                at -= width;
+            }
+        }
+    }
+
+    fn context(byte: Option<u8>) -> Option<u8> {
+        match byte {
+            None => None,
+            Some(b'\n') => Some(b'\n'),
+            Some(b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_') => Some(b'a'),
+            Some(_) => Some(b' '),
+        }
+    }
+
+    // State is a set of PCs just after the input prefix ending at this boundary.
+    // Close reversed epsilon arcs at this same boundary, then consume one rune
+    // backward on reversed rune arcs. Captures impose no language constraint.
+    fn step(
+        insts: &[Inst], runes: &[u32], incoming: &[u128], start: u32, seeds: u128, rune: u32, left: Option<u8>,
+        right: Option<u8>,
+    ) -> (u128, bool) {
+        let mut seen = seeds;
+        let mut work = seeds;
+        let mut out = 0;
+        while work != 0 {
+            let target = work.trailing_zeros() as usize;
+            work &= work - 1;
+            let mut predecessors = incoming[target];
+            while predecessors != 0 {
+                let pc = predecessors.trailing_zeros() as usize;
+                let bit = 1 << pc;
+                predecessors &= predecessors - 1;
+                let inst = insts[pc];
+                let op = inst.op();
+                let epsilon = match op {
+                    InstOp::Alt | InstOp::Nop | InstOp::Capture => true,
+                    InstOp::EmptyWidth => match_empty_width(left, right, inst.arg() as u8),
+                    InstOp::Match | InstOp::Fail => false,
+                    _ => {
+                        if rune != END_OF_INPUT && inst.matches(op, rune, runes) {
+                            out |= bit;
+                        }
+                        false
+                    }
+                };
+                if epsilon && seen & bit == 0 {
+                    seen |= bit;
+                    work |= bit;
+                }
+            }
+        }
+        (out, seen & (1 << start) != 0)
+    }
+}

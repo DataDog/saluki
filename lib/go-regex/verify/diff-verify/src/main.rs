@@ -17,6 +17,7 @@ mod perf_fuzzer;
 mod smallcheck;
 mod tuple_gen;
 mod tuple_space;
+mod tier_check;
 
 // ---------- Exact Heap Allocation Tracker ----------
 struct TrackingAlloc;
@@ -106,13 +107,19 @@ struct CharClassResp {
     ranges: Vec<[i32; 2]>,
 }
 
-#[derive(Deserialize, Debug, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Debug, PartialEq, Eq)]
 struct EvalMatch {
+    /// Go provides MatchString independently; Lean omits it and uses the group-0 row projection below.
+    #[serde(default)]
+    is_match: Option<bool>,
+    /// Go provides FindAllStringIndex independently; Lean's wire format carries submatch rows only.
+    #[serde(default)]
+    find_all: Option<Vec<Vec<i32>>>,
     matches: Vec<Vec<i32>>,
     replaced: String,
 }
 
-#[derive(Default, Deserialize, Debug)]
+#[derive(Clone, Default, Deserialize, Debug)]
 struct EvalResp {
     ok: bool,
     err: Option<String>,
@@ -425,6 +432,8 @@ fn eval_rust(re: Result<&Regex, &go_regex::Error>, inputs: &[&str], repl: &str) 
     let num_subexp = re.num_subexp();
     let mut results = Vec::with_capacity(inputs.len());
     for &inp in inputs {
+        let is_match = re.is_match(inp);
+        let find_all = re.find_iter(inp).map(|matched| vec![matched.start() as i32, matched.end() as i32]).collect();
         let mut matches = Vec::new();
         for caps in re.captures_iter(inp) {
             let mut row = Vec::with_capacity((num_subexp + 1) * 2);
@@ -440,7 +449,7 @@ fn eval_rust(re: Result<&Regex, &go_regex::Error>, inputs: &[&str], repl: &str) 
             matches.push(row);
         }
         let replaced = re.replace_all(inp, repl).into_owned();
-        results.push(EvalMatch { matches, replaced });
+        results.push(EvalMatch { is_match: Some(is_match), find_all: Some(find_all), matches, replaced });
     }
     EvalResp {
         ok: true,
@@ -455,6 +464,7 @@ fn eval_rust(re: Result<&Regex, &go_regex::Error>, inputs: &[&str], repl: &str) 
 enum EvalDiff {
     Compile,
     Captures,
+    Results,
     Input(usize),
 }
 
@@ -469,11 +479,37 @@ impl EvalDiff {
                 "  [SUBEXP DIFF] {label}: Go=({}, {:?}), Rust=({}, {:?})",
                 go.num_subexp, go.subexp_names, rust.num_subexp, rust.subexp_names,
             ),
+            Self::Results => println!(
+                "  [RESULT COUNT DIFF] {label}: Go={}, Rust={}",
+                go.results.len(), rust.results.len(),
+            ),
             Self::Input(idx) => println!(
                 "  [SEMANTIC DIFF] {label} on {:?}:\n    Go   {:?}\n    Rust {:?}",
                 inputs[idx], go.results[idx], rust.results[idx],
             ),
         }
+    }
+}
+
+impl EvalMatch {
+    fn effective_is_match(&self) -> bool {
+        self.is_match.unwrap_or_else(|| !self.matches.is_empty())
+    }
+
+    fn effective_find_all(&self) -> Vec<Vec<i32>> {
+        self.find_all.clone().unwrap_or_else(|| {
+            self.matches
+                .iter()
+                .filter_map(|row| row.get(..2).map(|span| span.to_vec()))
+                .collect()
+        })
+    }
+
+    fn observable_eq(&self, other: &Self) -> bool {
+        self.effective_is_match() == other.effective_is_match()
+            && self.effective_find_all() == other.effective_find_all()
+            && self.matches == other.matches
+            && self.replaced == other.replaced
     }
 }
 
@@ -489,7 +525,14 @@ impl EvalResp {
         if self.num_subexp != other.num_subexp || self.subexp_names != other.subexp_names {
             return Some(EvalDiff::Captures);
         }
-        self.results.iter().zip(&other.results).position(|(left, right)| left != right).map(EvalDiff::Input)
+        if self.results.len() != other.results.len() {
+            return Some(EvalDiff::Results);
+        }
+        self.results
+            .iter()
+            .zip(&other.results)
+            .position(|(left, right)| !left.observable_eq(right))
+            .map(EvalDiff::Input)
     }
 }
 
@@ -520,6 +563,13 @@ fn call_eval(oracle: &mut Oracle, req: &Req<'_>, name: &str) -> EvalResp {
             Some(resp.num_subexp),
             "{name} oracle returned the wrong capture count",
         );
+        let row_width = 2 * (resp.num_subexp + 1);
+        for result in &resp.results {
+            assert!(result.matches.iter().all(|row| row.len() == row_width), "{name} oracle returned a malformed capture row");
+            if let Some(find_all) = &result.find_all {
+                assert!(find_all.iter().all(|span| span.len() == 2), "{name} oracle returned a malformed FindAll span");
+            }
+        }
     }
     resp
 }
@@ -539,6 +589,12 @@ struct LeanOutcome {
     rust: Option<EvalDiff>,
 }
 
+#[derive(Clone, Copy)]
+enum ShrinkProbe {
+    OraclePairs,
+    Tier(tier_check::Tier),
+    PlantedMutation,
+}
 struct Differential<'a> {
     go: &'a mut Oracle,
     lean: Option<&'a mut Oracle>,
@@ -771,20 +827,26 @@ impl Feedback {
 }
 
 impl Differential<'_> {
-    /// Whether any oracle pair disagrees on one case. Unlike [`Self::eval_outcome`] it records and reports nothing.
-    fn disagrees(&mut self, pattern: &str, input: &str, replacement: &str) -> bool {
-        let inputs = [input];
-        let re = RegexBuilder::new(pattern).limits(Limits { nesting: GO_NESTING, ..Limits::default() }).build();
-        let rust = eval_rust(re.as_ref(), &inputs, replacement);
-        let req = Req::eval(pattern, &inputs, replacement);
-        let go = call_eval(self.go, &req, "Go");
-        if go.difference(&rust).is_some() {
-            return true;
+    /// Whether the selected disagreement predicate holds for one case. It records and reports nothing.
+    fn disagrees_with(&mut self, probe: ShrinkProbe, pattern: &str, input: &str, replacement: &str) -> bool {
+        match probe {
+            ShrinkProbe::OraclePairs => {
+                let inputs = [input];
+                let re = RegexBuilder::new(pattern).limits(Limits { nesting: GO_NESTING, ..Limits::default() }).build();
+                let rust = eval_rust(re.as_ref(), &inputs, replacement);
+                let req = Req::eval(pattern, &inputs, replacement);
+                let go = call_eval(self.go, &req, "Go");
+                if go.difference(&rust).is_some() {
+                    return true;
+                }
+                self.lean.as_mut().is_some_and(|lean| {
+                    let lean = call_eval(lean, &req, "Lean");
+                    lean.difference(&go).is_some() || lean.difference(&rust).is_some()
+                })
+            }
+            ShrinkProbe::Tier(tier) => tier_check::reproduces_tier_mismatch(tier, pattern, input, replacement),
+            ShrinkProbe::PlantedMutation => tier_check::planted_mutation_disagrees(pattern, input, replacement),
         }
-        self.lean.as_mut().is_some_and(|lean| {
-            let lean = call_eval(lean, &req, "Lean");
-            lean.difference(&go).is_some() || lean.difference(&rust).is_some()
-        })
     }
 }
 
@@ -794,11 +856,12 @@ const PATTERN: usize = 0;
 const INPUT: usize = 1;
 const REPLACEMENT: usize = 2;
 
-/// Delta-debugging shrinker preserving "some oracle pair disagrees."
+/// Delta-debugging shrinker preserving the selected semantic disagreement predicate.
 struct SemanticShrink<'d, 'o> {
     diff: &'d mut Differential<'o>,
     budget: usize,
     tried: HashSet<Case>,
+    probe: ShrinkProbe,
 }
 
 impl SemanticShrink<'_, '_> {
@@ -807,7 +870,7 @@ impl SemanticShrink<'_, '_> {
             return false;
         }
         self.budget -= 1;
-        self.diff.disagrees(&case[PATTERN], &case[INPUT], &case[REPLACEMENT])
+        self.diff.disagrees_with(self.probe, &case[PATTERN], &case[INPUT], &case[REPLACEMENT])
     }
 
     fn shrink_field(&mut self, case: &mut Case, field: usize) {
@@ -840,10 +903,14 @@ impl SemanticShrink<'_, '_> {
     }
 }
 
-/// Shrinks a disagreeing case (replacement, haystack, then pattern) while some oracle pair still disagrees.
+/// Shrinks a case while preserving the selected disagreement predicate.
 fn minimize_semantic(diff: &mut Differential<'_>, found: &FeedbackEntry) -> FeedbackEntry {
+    minimize_semantic_with(diff, found, ShrinkProbe::OraclePairs)
+}
+
+fn minimize_semantic_with(diff: &mut Differential<'_>, found: &FeedbackEntry, probe: ShrinkProbe) -> FeedbackEntry {
     let size = |case: &Case| case.iter().map(String::len).sum::<usize>();
-    let mut shrink = SemanticShrink { diff, budget: SEMANTIC_SHRINK_BUDGET, tried: HashSet::new() };
+    let mut shrink = SemanticShrink { diff, budget: SEMANTIC_SHRINK_BUDGET, tried: HashSet::new(), probe };
     let original: Case = [found.pattern.clone(), found.input.clone(), found.replacement.clone()];
     let mut case = original.clone();
     let reproduced = shrink.keeps(&case);
@@ -1518,6 +1585,7 @@ fn run_perf_memory_assertion(oracle: &mut Oracle) -> usize {
 const USAGE: &str = "Usage: diff-verify [go-oracle] [--lean-oracle <path>] [--feedback-file <path>] \
                      [--tuple-space <N> [--seed <S>] [--perf-samples <M>] [--perf-iters <I>] [--perf-reps <R>]] \
                      [--smallcheck] \
+                     [--check-tiers --lean-oracle <path>] \
                      [--perf-fuzz <N> [--fuzz-seed <S>] [--perf-reps <R>] [--perf-export <path>]]";
 
 struct Cli {
@@ -1528,6 +1596,8 @@ struct Cli {
     tuple_space: Option<tuple_space::Config>,
     /// Exhaustive small-AST and small-template enumeration; combines with `--tuple-space`.
     smallcheck: bool,
+    /// Verify forced execution tiers against Auto; requires an independent Lean oracle process.
+    check_tiers: bool,
     perf_fuzz: Option<perf_fuzzer::Config>,
 }
 
@@ -1558,6 +1628,7 @@ fn parse_cli(mut args: impl Iterator<Item = OsString>) -> Result<Cli, String> {
     let mut perf_export = None::<OsString>;
     let mut smallcheck = false;
     let mut feedback_file = None::<OsString>;
+    let mut check_tiers = false;
     while let Some(arg) = args.next() {
         let flag = arg.to_str().map(str::to_owned);
         match flag.as_deref() {
@@ -1584,6 +1655,12 @@ fn parse_cli(mut args: impl Iterator<Item = OsString>) -> Result<Cli, String> {
                 }
                 smallcheck = true;
             }
+            Some("--check-tiers") => {
+                if check_tiers {
+                    return Err("--check-tiers can only be passed once".into());
+                }
+                check_tiers = true;
+            }
             Some("--perf-fuzz") => flag_value("--perf-fuzz", &mut perf_fuzz, &mut args)?,
             Some("--fuzz-seed") => flag_value("--fuzz-seed", &mut fuzz_seed, &mut args)?,
             Some("--perf-export") => {
@@ -1596,6 +1673,14 @@ fn parse_cli(mut args: impl Iterator<Item = OsString>) -> Result<Cli, String> {
                 return Err(format!("unexpected argument {arg:?}"));
             }
             _ => go = Some(arg),
+        }
+    }
+    if check_tiers {
+        if lean.is_none() {
+            return Err("--check-tiers requires an explicit --lean-oracle path".into());
+        }
+        if tuples.is_some() || smallcheck || perf_fuzz.is_some() {
+            return Err("--check-tiers is a standalone mode and cannot be combined with --tuple-space, --smallcheck, or --perf-fuzz".into());
         }
     }
     if (tuples.is_some() || smallcheck) && perf_fuzz.is_some() {
@@ -1649,15 +1734,28 @@ fn parse_cli(mut args: impl Iterator<Item = OsString>) -> Result<Cli, String> {
         feedback_file: feedback_file.map_or_else(|| DEFAULT_FEEDBACK_FILE.into(), PathBuf::from),
         tuple_space,
         smallcheck,
+        check_tiers,
         perf_fuzz,
     })
 }
 
 /// Loads go-oracle's complete Unicode tables into the tuple generator.
-fn install_unicode_tables(oracle: &mut Oracle) {
+fn install_unicode_tables(oracle: &mut Oracle) -> Result<(), String> {
     let resp: tuple_gen::UnicodeTablesResp =
         oracle.call(&Req { op: "unicode_tables", pattern: None, inputs: None, repl: None, iters: None });
-    let tables = tuple_gen::install(resp).unwrap_or_else(|err| panic!("go-oracle unicode_tables: {err}"));
+    let tables = tuple_gen::install(resp)?;
+    let header = include_str!("../../../src/unicode_tables.rs").lines().next().expect("Unicode table header");
+    let (go, unicode) = header
+        .split_once(" using ")
+        .and_then(|(_, versions)| versions.split_once(", Unicode "))
+        .expect("Unicode table versions");
+    let unicode = unicode.strip_suffix(". DO NOT EDIT.").expect("Unicode table version suffix");
+    if tables.go_version != go || tables.unicode_version != unicode {
+        return Err(format!(
+            "Go/Unicode version skew: go-oracle reports {} (Unicode {}); Rust tables target {go} (Unicode {unicode})",
+            tables.go_version, tables.unicode_version,
+        ));
+    }
     println!(
         "Unicode tables from go-oracle ({}, Unicode {}): {} categories, {} scripts, {} category aliases, {} case-fold orbits",
         tables.go_version,
@@ -1667,6 +1765,7 @@ fn install_unicode_tables(oracle: &mut Oracle) {
         tables.category_aliases.len(),
         tables.fold_orbits.len(),
     );
+    Ok(())
 }
 
 /// Runs the arbitrary-tuple correctness and dominance check and/or the SmallCheck enumeration on a deep-stack thread
@@ -1761,6 +1860,23 @@ fn run_perf_fuzz(
     }
 }
 
+fn run_tier_check(oracle: &mut Oracle, lean: &mut Oracle, feedback: &mut Feedback, floor: &tuple_space::FloorSummary) -> ExitCode {
+    let summary = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let mut diff = Differential::new(oracle, Some(lean));
+                tier_check::run(&mut diff, feedback)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    });
+    println!("=== OVERALL SUMMARY (--check-tiers) ===");
+    report_feedback(floor, feedback, summary.feedback_appended);
+    if summary.passed() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
 fn main() -> ExitCode {
     let cli = match parse_cli(std::env::args_os().skip(1)) {
         Ok(cli) => cli,
@@ -1777,6 +1893,10 @@ fn main() -> ExitCode {
         }
     };
     let mut oracle = Oracle::spawn(&cli.go_oracle);
+    if let Err(err) = install_unicode_tables(&mut oracle) {
+        eprintln!("{err}");
+        return ExitCode::FAILURE;
+    }
     let mut lean = cli.lean_oracle.as_deref().map(Oracle::spawn);
     // The feedback corpus is a mandatory regression floor: every earlier counterexample must agree before new search.
     let floor = run_feedback_floor(&mut oracle, lean.as_mut(), &feedback);
@@ -1786,10 +1906,15 @@ fn main() -> ExitCode {
         println!("Feedback floor regressed: fix the disagreements above before searching for new ones");
         return ExitCode::FAILURE;
     }
+    if cli.check_tiers {
+        return run_tier_check(
+            &mut oracle,
+            lean.as_mut().expect("--check-tiers requires a Lean oracle"),
+            &mut feedback,
+            &floor,
+        );
+    }
     if cli.tuple_space.is_some() || cli.smallcheck {
-        if cli.tuple_space.is_some() {
-            install_unicode_tables(&mut oracle);
-        }
         return run_tuple_space(
             &mut oracle,
             lean.as_mut(),
@@ -1800,7 +1925,6 @@ fn main() -> ExitCode {
         );
     }
     if let Some(config) = &cli.perf_fuzz {
-        install_unicode_tables(&mut oracle);
         return run_perf_fuzz(&mut oracle, lean.as_mut(), config, &floor, &mut feedback);
     }
 

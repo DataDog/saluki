@@ -1,3 +1,3 @@
 module go-regex-extract
 
-go 1.27.3
+go 1.26.11

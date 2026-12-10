@@ -6,14 +6,25 @@ use memchr::{
 };
 
 use crate::{
-    prog::{InstOp, Prog, END_OF_INPUT},
+    dfa,
+    prog::{END_OF_INPUT, InstOp, Prog},
     syntax::EmptyOp,
+    verify_tiers::{Tier, TierOutcome},
 };
 
 pub(crate) const UNMATCHED: usize = usize::MAX;
 
 #[inline]
+fn select_literal_match(latest: usize, whole: impl Fn() -> bool, substring: impl Fn() -> Option<usize>) -> bool {
+    if latest == 0 { whole() } else { substring().is_some() }
+}
+
+#[inline]
 pub(crate) fn is_match(prog: &Prog, haystack: &str) -> bool {
+    is_match_with_tier(prog, haystack, Tier::Auto)
+}
+
+pub(crate) fn is_match_with_tier(prog: &Prog, haystack: &str, tier: Tier) -> bool {
     let Some(latest) = haystack.len().checked_sub(prog.min_input_len) else {
         return false;
     };
@@ -22,27 +33,41 @@ pub(crate) fn is_match(prog: &Prog, haystack: &str) -> bool {
         if literal.is_empty() {
             return true;
         }
-        return if latest == 0 {
-            haystack.as_bytes() == literal
-        } else {
-            next_prefix(literal, None, haystack, 0, latest).is_some()
-        };
+        return select_literal_match(
+            latest,
+            || haystack.as_bytes() == literal,
+            || next_prefix(literal, None, haystack, 0, latest),
+        );
     }
-    if prog.cond.0 & EmptyOp::BEGIN_TEXT != 0 && prog.linear {
+    if legacy_anchor(prog, tier) {
         return anchored_linear_end(prog, haystack).is_some();
     }
-    search(prog, None, haystack, 0, &mut [])
+    search(prog, None, haystack, 0, &mut [], tier)
 }
 
 pub(crate) fn find(prog: &Prog, haystack: &str, start: usize) -> Option<(usize, usize)> {
-    if prog.cond.0 & EmptyOp::BEGIN_TEXT != 0 && prog.linear {
+    find_with_tier(prog, haystack, start, Tier::Auto)
+}
+
+pub(crate) fn find_with_tier(prog: &Prog, haystack: &str, start: usize, tier: Tier) -> Option<(usize, usize)> {
+    if legacy_anchor(prog, tier) {
         if start != 0 || haystack.len() < prog.min_input_len {
             return None;
         }
         return anchored_linear_end(prog, haystack).map(|end| (0, end));
     }
     let mut slots = [UNMATCHED; 2];
-    search(prog, None, haystack, start, &mut slots).then_some((slots[0], slots[1]))
+    search(prog, None, haystack, start, &mut slots, tier).then_some((slots[0], slots[1]))
+}
+
+// Preserve Go's anchored prefix executor, including the surrogate-to-U+FFFD
+// encoding case. A rune DFA must not reinterpret that prefix as raw instructions.
+fn legacy_anchor(prog: &Prog, tier: Tier) -> bool {
+    prog.cond.0 & EmptyOp::BEGIN_TEXT != 0 && prog.linear && (tier == Tier::Auto || has_replacement_prefix(prog))
+}
+
+fn has_replacement_prefix(prog: &Prog) -> bool {
+    prog.cond.0 & EmptyOp::BEGIN_TEXT != 0 && prog.prefix.literal.contains('\u{fffd}')
 }
 
 #[inline]
@@ -58,14 +83,23 @@ fn anchored_linear_end(prog: &Prog, haystack: &str) -> Option<usize> {
 }
 
 pub(crate) fn captures_read(prog: &Prog, haystack: &str, start: usize, slots: &mut [usize]) -> bool {
-    read_captures(prog, None, haystack, start, slots)
+    captures_read_with_tier(prog, haystack, start, slots, Tier::Auto)
 }
 
-fn read_captures(prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize, slots: &mut [usize]) -> bool {
+pub(crate) fn captures_read_with_tier(
+    prog: &Prog, haystack: &str, start: usize, slots: &mut [usize], tier: Tier,
+) -> bool {
+    read_captures(prog, None, haystack, start, slots, tier, None)
+}
+
+pub(super) fn read_captures(
+    prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize, slots: &mut [usize], tier: Tier,
+    report: Option<&mut TierOutcome>,
+) -> bool {
     debug_assert!(slots.len().is_multiple_of(2));
     slots.fill(UNMATCHED);
     let len = slots.len().min(prog.slots);
-    search(prog, finder, haystack, start, &mut slots[..len])
+    search_with_report(prog, finder, haystack, start, &mut slots[..len], tier, report)
 }
 
 pub(crate) struct FindAll<'p, 'h> {
@@ -74,9 +108,14 @@ pub(crate) struct FindAll<'p, 'h> {
     haystack: &'h str,
     start: usize,
     previous_end: usize,
+    tier: Tier,
 }
 
 pub(crate) fn find_all<'p, 'h>(prog: &'p Prog, haystack: &'h str) -> FindAll<'p, 'h> {
+    find_all_with_tier(prog, haystack, Tier::Auto)
+}
+
+pub(crate) fn find_all_with_tier<'p, 'h>(prog: &'p Prog, haystack: &'h str, tier: Tier) -> FindAll<'p, 'h> {
     let literal = prog.prefix.literal.as_bytes();
     let finder = (haystack.len() >= prog.min_input_len
         && haystack.len() > SHORT_HAYSTACK
@@ -89,6 +128,7 @@ pub(crate) fn find_all<'p, 'h>(prog: &'p Prog, haystack: &'h str) -> FindAll<'p,
         haystack,
         start: 0,
         previous_end: UNMATCHED,
+        tier,
     }
 }
 
@@ -109,9 +149,17 @@ impl FindAll<'_, '_> {
         let haystack = self.haystack;
         while self.start <= haystack.len() {
             let found = if CAPTURES {
-                read_captures(self.prog, self.finder.as_ref(), haystack, self.start, slots)
+                read_captures(
+                    self.prog,
+                    self.finder.as_ref(),
+                    haystack,
+                    self.start,
+                    slots,
+                    self.tier,
+                    None,
+                )
             } else {
-                search(self.prog, self.finder.as_ref(), haystack, self.start, slots)
+                search(self.prog, self.finder.as_ref(), haystack, self.start, slots, self.tier)
             };
             if !found {
                 break;
@@ -198,7 +246,16 @@ fn next_prefix(
 const MAX_BITSTATE_INSTS: usize = 500;
 const MAX_BITSTATE_BITS: usize = 256 * 1024;
 
-fn search(prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize, slots: &mut [usize]) -> bool {
+fn search(
+    prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize, slots: &mut [usize], tier: Tier,
+) -> bool {
+    search_with_report(prog, finder, haystack, start, slots, tier, None)
+}
+
+pub(super) fn search_with_report(
+    prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize, slots: &mut [usize], tier: Tier,
+    mut report: Option<&mut TierOutcome>,
+) -> bool {
     let Some(latest) = haystack.len().checked_sub(prog.min_input_len) else {
         return false;
     };
@@ -206,6 +263,182 @@ fn search(prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize
         return false;
     }
     debug_assert!(haystack.is_char_boundary(start));
+    let replacement_prefix = has_replacement_prefix(prog);
+    let tier = if replacement_prefix { Tier::Auto } else { tier };
+    let prefilter = match tier {
+        Tier::Auto | Tier::PrefilterLazyDfa => prog.prefilter.as_deref(),
+        _ => None,
+    };
+    if let Some(prefilter) = prefilter {
+        if prefilter.is_complete() {
+            mark_tier(report, Tier::PrefilterLazyDfa);
+            if let Some((first, end)) = prefilter.find(haystack, start) {
+                record_match(slots, first, end);
+                return true;
+            }
+            return false;
+        }
+    }
+    let use_dfa = match tier {
+        Tier::Auto => {
+            haystack.len() - start > SHORT_HAYSTACK
+                && (!prog.linear || prog.prefix.literal.is_empty() || prefilter.is_some())
+                && !replacement_prefix
+        }
+        Tier::PrefilterLazyDfa | Tier::LazyDfaOnly | Tier::TinyCacheLazyDfa => true,
+        _ => false,
+    };
+    if use_dfa && !prog.prefix.complete {
+        if let Some(matched) = search_dfa(
+            prog,
+            finder,
+            haystack,
+            start,
+            latest,
+            slots,
+            tier,
+            report.as_deref_mut(),
+        ) {
+            return matched;
+        }
+    }
+    legacy_search(prog, finder, haystack, start, latest, slots, tier, report)
+}
+
+fn mark_tier(report: Option<&mut TierOutcome>, tier: Tier) {
+    if let Some(report) = report {
+        report.executed_tier = tier;
+    }
+}
+
+fn report_dfa(report: Option<&mut TierOutcome>, tier: Tier) {
+    if let Some(report) = report {
+        report.executed_tier = tier;
+        report.cache_evictions += dfa::cache_evictions();
+    }
+}
+
+fn search_dfa(
+    prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, mut start: usize, latest: usize, slots: &mut [usize],
+    tier: Tier, mut report: Option<&mut TierOutcome>,
+) -> Option<bool> {
+    let anchored = prog.cond.0 & EmptyOp::BEGIN_TEXT != 0;
+    if anchored && start != 0 {
+        return Some(false);
+    }
+    let boolean = slots.is_empty();
+    let prefilter = match tier {
+        Tier::Auto | Tier::PrefilterLazyDfa if !anchored => prog.prefilter.as_deref(),
+        _ => None,
+    };
+    let executed_tier = if prefilter.is_some() {
+        Tier::PrefilterLazyDfa
+    } else if tier == Tier::TinyCacheLazyDfa {
+        tier
+    } else {
+        Tier::LazyDfaOnly
+    };
+    let literal = prog.prefix.literal.as_bytes();
+    // Cheap false positives (for example, a common log key with an unrelated
+    // value) should not disable skipping. Charge each failed probe for the
+    // bytes inspected. The final probe can overshoot by at most one scan.
+    let mut retry_bytes = haystack.len() - start + 1;
+    while retry_bytes != 0 {
+        let candidate = if let Some(prefilter) = prefilter {
+            prefilter
+                .find(haystack, start)
+                .map(|(first, _)| first)
+                .filter(|&first| first <= latest)
+        } else if matches!(tier, Tier::Auto | Tier::PrefilterLazyDfa) && !literal.is_empty() && !anchored {
+            next_prefix(literal, finder, haystack, start, latest)
+        } else {
+            break;
+        };
+        let Some(first) = candidate else {
+            if prefilter.is_some() {
+                mark_tier(report, executed_tier);
+            }
+            return Some(false);
+        };
+        let result = dfa::probe(prog, haystack, first, boolean);
+        report_dfa(
+            report.as_deref_mut(),
+            if result.is_some() {
+                executed_tier
+            } else {
+                Tier::PikeOnly
+            },
+        );
+        match result {
+            Some((Some(span), _)) => return Some(replay_span(prog, haystack, first, span.end, true, slots)),
+            Some((None, last)) => retry_bytes = retry_bytes.saturating_sub(last - first + 1),
+            None => {
+                start = first;
+                break;
+            }
+        }
+        start = first + step(haystack, first).1;
+        if start > latest {
+            return Some(false);
+        }
+    }
+
+    let tiny = tier == Tier::TinyCacheLazyDfa;
+    let result = dfa::search(prog, haystack, start, anchored, boolean, tiny);
+    report_dfa(
+        report,
+        if result.is_some() {
+            executed_tier
+        } else {
+            Tier::PikeOnly
+        },
+    );
+    let span = result?;
+    let Some(span) = span else {
+        return Some(false);
+    };
+    if boolean {
+        return Some(true);
+    }
+    let first = if anchored {
+        Some(start)
+    } else {
+        dfa::reverse_search(prog, haystack, span.earliest, span.end, tiny)
+    };
+    Some(replay_span(
+        prog,
+        haystack,
+        first.unwrap_or(span.earliest),
+        span.end,
+        first.is_some(),
+        slots,
+    ))
+}
+
+fn replay_span(prog: &Prog, haystack: &str, first: usize, end: usize, exact_start: bool, slots: &mut [usize]) -> bool {
+    if slots.is_empty() {
+        return true;
+    }
+    if exact_start && slots.len() == 2 {
+        record_match(slots, first, end);
+        return true;
+    }
+    // Keep right context at `end` from the original input. Slicing there would
+    // turn a word/line boundary into an end-of-text assertion.
+    let latest = if exact_start {
+        first
+    } else {
+        end.min(haystack.len() - prog.min_input_len)
+    };
+    let matched = SCRATCH.with_borrow_mut(|scratch| scratch.pike(prog, None, haystack, first, latest, end, slots));
+    debug_assert!(matched && slots[1] == end);
+    matched
+}
+
+fn legacy_search(
+    prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize, latest: usize, slots: &mut [usize],
+    tier: Tier, report: Option<&mut TierOutcome>,
+) -> bool {
     let anchored = prog.cond.0 & EmptyOp::BEGIN_TEXT != 0;
     let literal = prog.prefix.literal.as_bytes();
     let first = if anchored {
@@ -223,12 +456,17 @@ fn search(prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize
         return true;
     }
     let next_inst = prog.insts[prog.prefix_end as usize];
-    if slots.len() <= 2 && next_inst.op() == InstOp::Match && (anchored || prog.cond.0 == 0) {
+    if matches!(tier, Tier::Auto | Tier::OnePass)
+        && slots.len() <= 2
+        && next_inst.op() == InstOp::Match
+        && (anchored || prog.cond.0 == 0)
+    {
         record_match(slots, first, first + literal.len());
         return true;
     }
     let latest = if anchored { 0 } else { latest };
-    if prog.linear || prog.one_pass.is_some() {
+    if matches!(tier, Tier::Auto | Tier::OnePass) && (prog.linear || prog.one_pass.is_some()) {
+        mark_tier(report, Tier::OnePass);
         let mut candidate = first;
         loop {
             if run_linear(prog, haystack, candidate, slots) {
@@ -260,10 +498,15 @@ fn search(prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize
     let inst_count = prog.insts.len();
     SCRATCH.with(|scratch| {
         let mut scratch = scratch.borrow_mut();
-        if inst_count <= MAX_BITSTATE_INSTS && stride <= MAX_BITSTATE_BITS / inst_count {
+        if matches!(tier, Tier::Auto | Tier::BitState)
+            && inst_count <= MAX_BITSTATE_INSTS
+            && stride <= MAX_BITSTATE_BITS / inst_count
+        {
+            mark_tier(report, Tier::BitState);
             scratch.bitstate(prog, finder, haystack, first, latest, slots)
         } else {
-            scratch.pike(prog, finder, haystack, first, latest, slots)
+            mark_tier(report, Tier::PikeOnly);
+            scratch.pike(prog, finder, haystack, first, latest, haystack.len(), slots)
         }
     })
 }
@@ -315,7 +558,7 @@ fn context_matches(haystack: &str, pos: usize, mask: u8) -> bool {
 }
 
 #[inline]
-fn match_empty_width(prev: Option<u8>, next: Option<u8>, mask: u8) -> bool {
+pub(super) fn match_empty_width(prev: Option<u8>, next: Option<u8>, mask: u8) -> bool {
     if mask & EmptyOp::BEGIN_TEXT != 0 && prev.is_some()
         || mask & EmptyOp::END_TEXT != 0 && next.is_some()
         || mask & EmptyOp::BEGIN_LINE != 0 && prev.is_some_and(|b| b != b'\n')
@@ -521,7 +764,7 @@ impl Scratch {
     }
 
     fn pike(
-        &mut self, prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, mut pos: usize, latest: usize,
+        &mut self, prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, mut pos: usize, latest: usize, end: usize,
         slots: &mut [usize],
     ) -> bool {
         let [a, b] = &mut self.queues;
@@ -567,6 +810,9 @@ impl Scratch {
                         break;
                     };
                     pos = candidate;
+                    if pos > end {
+                        break;
+                    }
                 }
             }
             if !matched && pos <= latest && first_byte.is_none_or(|b| haystack.as_bytes().get(pos) == Some(&b)) {
@@ -575,7 +821,11 @@ impl Scratch {
                 }
                 add(prog, current, &mut seen, jobs, prog.start, haystack, pos, initial);
             }
-            let (rune, bytes) = step(haystack, pos);
+            let (rune, bytes) = if pos == end {
+                (END_OF_INPUT, 0)
+            } else {
+                step(haystack, pos)
+            };
             for (i, &pc) in current.ready.as_slice().iter().enumerate() {
                 let inst = prog.insts[pc as usize];
                 let op = inst.op();
@@ -815,12 +1065,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{compile::compile, syntax, Limits};
+    use crate::{Limits, compile::compile, syntax};
 
     fn program(pattern: &str, limits: Limits) -> Prog {
-        let mut parsed = syntax::parse_perl(pattern, limits).unwrap();
-        syntax::simplify(&mut parsed.regexp);
-        compile(parsed, limits).unwrap().0
+        compile(syntax::parse_perl(pattern, limits).unwrap(), limits).unwrap().0
     }
 
     #[test]
@@ -907,8 +1155,7 @@ mod tests {
         assert_eq!(&*prog.runes, &[u32::from(b'a'), u32::from(b'b')]);
 
         let compiled_bytes = prog.memory_usage() - 1;
-        let mut parsed = syntax::parse_perl(pattern, Limits::default()).unwrap();
-        syntax::simplify(&mut parsed.regexp);
+        let parsed = syntax::parse_perl(pattern, Limits::default()).unwrap();
         let err = compile(
             parsed,
             Limits {
@@ -929,5 +1176,125 @@ mod tests {
         assert!(captures_read(&prog, "háazγp", 0, &mut slots));
         assert_eq!(slots, [3, 8, 7, 8]);
         assert!(!is_match(&prog, "gzβm"));
+    }
+
+    #[test]
+    fn forced_tiers_agree_on_ordered_matches_and_capture_offsets() {
+        use crate::Regex;
+
+        let tiers = [
+            Tier::Auto,
+            Tier::PrefilterLazyDfa,
+            Tier::LazyDfaOnly,
+            Tier::TinyCacheLazyDfa,
+            Tier::BitState,
+            Tier::OnePass,
+            Tier::PikeOnly,
+        ];
+        let cases = [
+            (r"(a|ab)(b??)", "éababa\nab"),
+            (r"(ab|a)(b?)", "éababa\nab"),
+            (r"(a*?)(a+)", "é aaaa a\n"),
+            (r"a.*z|b", "---aa---b---za"),
+            (r"a.*z|b", "---aa---b---éa"),
+            (r"(a?)*", "aΒa"),
+            (r"(?m)^(a?|β)+$", "!\naaa\nβ\né\n"),
+            (r"\b(é|[A-Z])\B", "!aé🙂XYzéβ"),
+            (r"(\p{Greek}+?)\B|(\p{Lu}+)", "xyΖΩβ🙂ČéP"),
+            (
+                r"(?i)(api[_-]?key|session[_-]?secret)[ =]+([^ ]+)",
+                "🙂 API_KEY = first ſession-secret=second aK",
+            ),
+            (r"\A(?:(a)|(β))+\z", "aβa"),
+            (r"\A(?:(a)|(β))+\z", "aβa\n"),
+            (r"(x)??\z|(?:aa|)", "aaéaa"),
+        ];
+        for (pattern, text) in cases {
+            let re = Regex::new(pattern).unwrap();
+            for text in [text.to_string(), format!("{}{}", "🙂 ".repeat(50), text)] {
+                let rows = |tier| {
+                    re.captures_iter_with_tier(&text, tier)
+                        .map(|caps| {
+                            (0..caps.len())
+                                .map(|i| caps.get(i).map(|m| m.range()))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let want = rows(Tier::PikeOnly);
+                for tier in tiers {
+                    assert_eq!(rows(tier), want, "{pattern:?} {text:?} {tier:?}");
+                    assert_eq!(
+                        re.is_match_with_tier(&text, tier),
+                        !want.is_empty(),
+                        "{pattern:?} {text:?} {tier:?}"
+                    );
+                    assert_eq!(
+                        re.find_iter_with_tier(&text, tier)
+                            .map(|m| m.range())
+                            .collect::<Vec<_>>(),
+                        want.iter().map(|row| row[0].clone().unwrap()).collect::<Vec<_>>(),
+                        "{pattern:?} {text:?} {tier:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prefilter_rejects_dense_false_starts_and_preserves_folded_unicode() {
+        use crate::Regex;
+
+        let re = Regex::new(r"\b(?:status|level)\s*[:=]\s*(?:ALERT|ERROR)\b").unwrap();
+        let mut text = "status=ok; ".repeat(70);
+        let first = text.len();
+        text.push_str("level=ERROR!");
+        assert_eq!(re.find(&text).unwrap().range(), first..text.len() - 1);
+        assert_eq!(re.find(&text), re.find_with_tier(&text, Tier::PikeOnly));
+
+        let re = Regex::new(r"aa.*z|bee").unwrap();
+        let text = format!("{}bee", "aa".repeat(100));
+        assert_eq!(re.find(&text).unwrap().range(), 200..203);
+
+        let re = Regex::new(r"(?i)\b(?:session[_-]?secret|api[_-]?key)=[a-z]+").unwrap();
+        let text = format!("{}aſession-secret=xyz API_KEY=end", "ignored ".repeat(50));
+        let actual = re
+            .find_iter_with_tier(&text, Tier::PrefilterLazyDfa)
+            .map(|m| m.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, ["ſession-secret=xyz", "API_KEY=end"]);
+    }
+
+    #[test]
+    fn reports_live_backends_and_tiny_cache_eviction() {
+        use crate::Regex;
+
+        let cases = [
+            (Tier::PrefilterLazyDfa, r"(quartz|ruby)[0-9]+", "xxquartz42!", 2..10),
+            (Tier::LazyDfaOnly, r"([A-Z]+)(?:fn|fg)", "xxABfg!", 2..6),
+            (Tier::TinyCacheLazyDfa, r"a+?", "aa", 0..1),
+            (Tier::BitState, r"(?:foo|bar)+", "!barfoo", 1..7),
+            (Tier::OnePass, r"\A(?:(a)|(β))+\z", "aβa", 0..4),
+            (Tier::PikeOnly, r"(ab)*?b", "ababb", 0..5),
+        ];
+        for (tier, pattern, text, want) in cases {
+            let re = Regex::new(pattern).unwrap();
+            let (found, report) = re.find_with_tier_report(text, tier);
+            assert_eq!(found.map(|m| m.range()), Some(want), "{pattern}: {report:?}");
+            assert_eq!(report.executed_tier, tier, "{pattern}: {report:?}");
+        }
+
+        let re = Regex::new(r"(abcde)").unwrap();
+        let (found, report) = re.find_with_tier_report("abcde", Tier::TinyCacheLazyDfa);
+        assert_eq!(found.map(|m| m.range()), Some(0..5));
+        assert_eq!(report.executed_tier, Tier::TinyCacheLazyDfa);
+        assert_eq!(report.cache_evictions, 1);
+
+        let re = Regex::new(r"(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)(m)").unwrap();
+        let text = "abcdefghijklm";
+        let (found, report) = re.find_with_tier_report(text, Tier::TinyCacheLazyDfa);
+        assert_eq!(found.map(|m| m.range()), Some(0..text.len()));
+        assert!(report.cache_evictions > 0, "{report:?}");
+        assert_eq!(report.executed_tier, Tier::PikeOnly);
     }
 }

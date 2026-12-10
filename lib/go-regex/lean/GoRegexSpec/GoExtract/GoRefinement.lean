@@ -503,21 +503,21 @@ theorem makePatchList_refines (link : UInt32) :
     (Syntax.makePatchList link).head = link ∧ (Syntax.makePatchList link).tail = link := by
   exact ⟨rfl, rfl⟩
 
-theorem matchRunePos_literal_refines (fold : Int → Int) (literal r : UInt32) :
-    (Syntax.Inst.MatchRunePos fold ⟨7, 0, 0, [runeValue literal]⟩ (runeValue r)) =
+theorem matchRunePos_literal_refines (literal r : UInt32) :
+    (Syntax.Inst.MatchRunePos id ⟨7, 0, 0, [runeValue literal]⟩ (runeValue r)) =
       (if CharClass.contains r (CharClass.singleton literal) then 0 else -1) := by
   rw [← astLiteral_refines]
   have flip : (runeValue r == runeValue literal) = (runeValue literal == runeValue r) := BEq.comm
   simp [Syntax.Inst.MatchRunePos, Syntax.matchRune, Id.run, pure, flip]
 
-theorem matchRune_literal_refines (fold : Int → Int) (literal r : UInt32) :
-    Syntax.Inst.MatchRune fold ⟨7, 0, 0, [runeValue literal]⟩ (runeValue r) =
+theorem matchRune_literal_refines (literal r : UInt32) :
+    Syntax.Inst.MatchRune id ⟨7, 0, 0, [runeValue literal]⟩ (runeValue r) =
       CharClass.contains r (CharClass.singleton literal) := by
   simp only [Syntax.Inst.MatchRune, Id.run, pure, matchRunePos_literal_refines]
   cases CharClass.contains r (CharClass.singleton literal) <;> rfl
 
-theorem matchRunePos_interval_refines (fold : Int → Int) (arg lo hi r : UInt32) :
-    Syntax.Inst.MatchRunePos fold ⟨7, 0, arg, [runeValue lo, runeValue hi]⟩ (runeValue r) =
+theorem matchRunePos_interval_refines (arg lo hi r : UInt32) :
+    Syntax.Inst.MatchRunePos id ⟨7, 0, arg, [runeValue lo, runeValue hi]⟩ (runeValue r) =
       (if CharClass.contains r [(lo, hi)] then 0 else -1) := by
   unfold runeValue
   simp [Syntax.Inst.MatchRunePos, Id.run, pure, CharClass.contains,
@@ -525,11 +525,77 @@ theorem matchRunePos_interval_refines (fold : Int → Int) (arg lo hi r : UInt32
   repeat' split
   all_goals (simp_all <;> omega)
 
-theorem matchRune_interval_refines (fold : Int → Int) (arg lo hi r : UInt32) :
-    Syntax.Inst.MatchRune fold ⟨7, 0, arg, [runeValue lo, runeValue hi]⟩ (runeValue r) =
+theorem matchRune_interval_refines (arg lo hi r : UInt32) :
+    Syntax.Inst.MatchRune id ⟨7, 0, arg, [runeValue lo, runeValue hi]⟩ (runeValue r) =
       CharClass.contains r [(lo, hi)] := by
   simp only [Syntax.Inst.MatchRune, Id.run, pure, matchRunePos_interval_refines]
   cases CharClass.contains r [(lo, hi)] <;> rfl
+
+/-- `tail` enumerates precisely the rest of the cycle of `first`, in successor order. -/
+def FoldChain (fold : Int → Int) (first : Int) : Int → List Int → Prop
+  | cur, [] => cur = first
+  | cur, x :: xs => cur = x ∧ x ≠ first ∧ FoldChain fold first (fold x) xs
+
+private def foldStep (fold : Int → Int) (first r cur : Int) : LoopStep Int Int :=
+  if cur = first then .stop cur else if r = cur then .ret 0 else .next (fold cur)
+
+private def foldResult : Option (Int ⊕ Int) → Int
+  | some (.inr value) => value
+  | _ => -1
+
+private theorem foldLoop_refines (fold : Int → Int) (first r : Int) (tail : List Int)
+    (current : Int) (fuel : Nat) (enough : tail.length < fuel)
+    (chain : FoldChain fold first current tail) :
+    foldResult (runLoop fuel current (foldStep fold first r)) = (if r ∈ tail then 0 else -1) := by
+  induction tail generalizing current fuel with
+  | nil =>
+    cases fuel with
+    | zero => simp at enough
+    | succ n =>
+      change current = first at chain
+      subst current
+      simp [runLoop.eq_2, foldStep, foldResult]
+  | cons x xs ih =>
+    obtain ⟨hc, ne, next⟩ := chain
+    subst current
+    cases fuel with
+    | zero => simp at enough
+    | succ n =>
+      by_cases h : r = x
+      · simp [runLoop, foldStep, foldResult, ne, h]
+      · simpa [runLoop.eq_2, foldStep, ne, h] using
+          ih (fold x) n (by simpa using enough) next
+
+/-- The FoldCase flag is set. The extracted Go loop must visit the entire
+    supplied orbit, rather than degenerating to singleton comparison. -/
+theorem matchRune_fold_refines (fold : Int → Int) (first r : Int) (tail : List Int)
+    (small : tail.length < 0x110001) (chain : FoldChain fold first (fold first) tail) :
+    Syntax.Inst.MatchRune fold ⟨7, 0, 1, [first]⟩ r = (r == first || tail.contains r) := by
+  by_cases he : r = first
+  · simp [he, Syntax.Inst.MatchRune, Syntax.Inst.MatchRunePos, Id.run, pure]
+  · have loop := foldLoop_refines fold first r tail (fold first) 0x110001 small chain
+    have hb : (r == first) = false := beq_eq_false_iff_ne.mpr he
+    rw [hb, Bool.false_or]
+    unfold Syntax.Inst.MatchRune Syntax.Inst.MatchRunePos
+    simp only [Id.run, pure, List.length_singleton, List.getElem!_cons_zero, hb,
+      show ((1 : Nat) == 0) = false by decide,
+      show ((1 : Nat) == 1) = true by decide,
+      show ((UInt16.ofNat (UInt32.toNat 1) &&& 1) != 0) = true by decide,
+      Bool.false_eq_true, ↓reduceIte]
+    have same : (fun cur : Int => if !(cur != first) then LoopStep.stop cur
+      else if r == cur then LoopStep.ret (0 : Int) else .next (fold cur)) = foldStep fold first r := by
+      funext cur
+      by_cases h : cur = first <;> simp [foldStep, h]
+    rw [same]
+    generalize runLoop 0x110001 (fold first) (foldStep fold first r) = outcome at loop ⊢
+    cases outcome with
+    | none =>
+      by_cases h : r ∈ tail <;> simp_all [foldResult]
+    | some x =>
+      cases x <;> by_cases h : r ∈ tail <;> simp_all [foldResult]
+
+#print axioms foldLoop_refines
+#print axioms matchRune_fold_refines
 
 #print axioms isWordChar_refines
 #print axioms isalnum_refines

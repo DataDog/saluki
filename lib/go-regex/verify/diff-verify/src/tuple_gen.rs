@@ -159,9 +159,6 @@ pub(crate) fn install(resp: UnicodeTablesResp) -> Result<&'static Tables, String
 fn tables_ref() -> &'static Tables {
     TABLES.get().expect("tuple_gen::install must run before generating tuples")
 }
-pub(crate) fn go_unicode_version() -> &'static str {
-    &tables_ref().unicode_version
-}
 
 /// The nearest scalar to `value` that a UTF-8 haystack can hold: surrogates move to the adjacent scalar outside
 /// `D800..=DFFF` and values above `10FFFF` clamp.

@@ -53,7 +53,7 @@ impl DiffCounts {
             None => {}
             Some(EvalDiff::Compile) => self.compile += 1,
             Some(EvalDiff::Captures) => self.captures += 1,
-            Some(EvalDiff::Input(_)) => self.semantic += 1,
+            Some(EvalDiff::Input(_) | EvalDiff::Results) => self.semantic += 1,
         }
     }
 
@@ -336,8 +336,6 @@ pub(crate) fn run(diff: &mut Differential<'_>, round_trip: &mut RoundTrip, confi
         if three_way { "Lean <-> Go <-> Rust" } else { "Rust <-> Go" },
     );
     let limits = Limits { nesting: GO_NESTING, ..Limits::default() };
-    let unicode_version_matches = tuple_gen::go_unicode_version() == "17.0.0";
-    let mut unicode_version_deltas = 0usize;
     let mut correctness = Correctness::default();
     let mut perf = PerfStats::default();
     let mut compiled_valid = 0;
@@ -349,28 +347,15 @@ pub(crate) fn run(diff: &mut Differential<'_>, round_trip: &mut RoundTrip, confi
         let inputs = [tuple.input.as_str()];
         let rust = eval_rust(re.as_ref(), &inputs, &tuple.replacement);
         let req = Req::eval(&tuple.pattern, &inputs, &tuple.replacement);
-        let is_unicode_sensitive =
-            !tuple.pattern.is_ascii() || !tuple.input.is_ascii() || tuple.pattern.contains("\\p") || tuple.pattern.contains("\\P");
-        let outcome = diff.eval_outcome(&label, &req, &rust, unicode_version_matches && printed < REPORT_LIMIT);
-        if !unicode_version_matches && outcome.go_rust.is_some() && is_unicode_sensitive {
-            unicode_version_deltas += 1;
-        } else {
-            printed += usize::from(outcome.go_rust.is_some());
-            correctness.record(tuple.kind, &outcome, rust.ok);
-        }
+        let outcome = diff.eval_outcome(&label, &req, &rust, printed < REPORT_LIMIT);
+        printed += usize::from(outcome.go_rust.is_some());
+        correctness.record(tuple.kind, &outcome, rust.ok);
         if outcome.go_ok && rust.ok {
             compiled_valid += 1;
             if perf.sampled + perf.bench_failures < config.perf_samples {
                 sample_perf(diff, config, limits, index, &tuple, &mut perf);
             }
         }
-    }
-    if !unicode_version_matches {
-        println!(
-            "  Note: Go reports Unicode {} (lib/go-regex targets 17.0.0); {} Unicode-sensitive tuples excluded from failure count",
-            tuple_gen::go_unicode_version(),
-            unicode_version_deltas
-        );
     }
     report_correctness(&correctness, three_way);
     if three_way {
@@ -379,15 +364,7 @@ pub(crate) fn run(diff: &mut Differential<'_>, round_trip: &mut RoundTrip, confi
         }
     }
     report_perf(&perf, config, compiled_valid);
-    let sweep = if unicode_version_matches {
-        run_unicode_sweep(diff, round_trip, config.seed, limits, three_way)
-    } else {
-        println!(
-            "\n=== Full-Unicode sweep skipped: Go reports Unicode {} (lib/go-regex targets 17.0.0) ===",
-            tuple_gen::go_unicode_version()
-        );
-        Correctness::default()
-    };
+    let sweep = run_unicode_sweep(diff, round_trip, config.seed, limits, three_way);
     Summary {
         tuples: correctness.total,
         correctness_failures: correctness.failed,

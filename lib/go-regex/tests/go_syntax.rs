@@ -93,7 +93,7 @@ const PARSE_TEST_PATTERNS: &[&str] = &[
     r"\p{Uppercase_Letter}",
     r"\p{upper case-let ter}",
     r"\p{__upper case-let ter}",
-    r"\p{Canadian_Aboriginal}",
+    r"\p{Greek}",
     r"[\p{Lu}]",
     r"(?i)[\p{Lu}]",
     r"\p{Any}",
@@ -412,6 +412,11 @@ fn go_parse_and_simplify_patterns_compile_and_match() {
     let re = Regex::new(r"\p{__upper case-let ter}").unwrap();
     assert!(re.is_match("A"));
     assert!(!re.is_match("a"));
+
+    // Go 1.26.11 normalizes the query but not names in its Unicode Scripts map.
+    for pat in [r"\p{Canadian_Aboriginal}", r"\P{CanadianAboriginal}"] {
+        assert!(matches!(Regex::new(pat), Err(err) if err.kind() == ErrorKind::InvalidSyntax));
+    }
 
     let re = Regex::new(r"\p{Assigned}").unwrap();
     assert!(re.is_match("A"));

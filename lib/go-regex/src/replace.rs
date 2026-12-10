@@ -5,10 +5,10 @@ use std::{borrow::Cow, cell::RefCell};
 use memchr::memchr;
 
 use crate::{
+    CaptureView, Captures, INLINE_SLOT_COUNT,
     exec::{self, UNMATCHED},
     prog::Prog,
     unicode_tables::is_unicode_letter_or_digit,
-    CaptureView, Captures, INLINE_SLOT_COUNT,
 };
 
 /// Maximum numeric group index prefix before Go treats the reference as a group name.
@@ -128,19 +128,26 @@ fn lookup_capture(
     None
 }
 
+#[inline]
+fn should_expand_template(dollar: Option<usize>) -> bool {
+    match dollar {
+        Some(_) => true,
+        None => false,
+    }
+}
+
 pub(crate) fn replace_all<'h>(
     prog: &Prog, names: &[String], haystack: &'h str, replacement: GoReplacement<'_>,
 ) -> Cow<'h, str> {
     if haystack.len() < prog.min_input_len {
         return Cow::Borrowed(haystack);
     }
-    let template = replacement.template;
-    let literal = memchr(b'$', template.as_bytes()).is_none();
+    let expand = should_expand_template(memchr(b'$', replacement.template.as_bytes()));
     if prog.is_unconditionally_empty() {
-        return Cow::Owned(replace_empty(haystack, replacement, literal));
+        return Cow::Owned(replace_empty(haystack, replacement, !expand));
     }
 
-    if literal {
+    if !expand {
         return replace_matches::<true>(prog, haystack, replacement);
     }
     if prog.slots == 2 {
@@ -355,11 +362,7 @@ fn parse_group_index(name: &[u8]) -> Option<usize> {
         i += 1;
     }
 
-    if valid {
-        Some(num)
-    } else {
-        None
-    }
+    if valid { Some(num) } else { None }
 }
 
 #[cfg(test)]

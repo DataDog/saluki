@@ -3,7 +3,7 @@
 use crate::unicode_tables::{
     fold_range, lookup_unicode_property, lookup_unicode_property_tables, min_fold_rune, simple_fold,
 };
-use crate::{error, Error, ErrorKind, Limits};
+use crate::{Error, ErrorKind, Limits, error};
 
 pub(crate) type NodeId = u32;
 
@@ -101,13 +101,41 @@ pub(crate) enum Op {
     Alternate(PoolSpan),
 }
 
-#[derive(Debug)]
+impl Op {
+    pub(super) fn empty_width(self) -> Option<u8> {
+        Some(match self {
+            Self::BeginLine => EmptyOp::BEGIN_LINE,
+            Self::EndLine => EmptyOp::END_LINE,
+            Self::BeginText => EmptyOp::BEGIN_TEXT,
+            Self::EndText => EmptyOp::END_TEXT,
+            Self::WordBoundary => EmptyOp::WORD_BOUNDARY,
+            Self::NoWordBoundary => EmptyOp::NO_WORD_BOUNDARY,
+            _ => return None,
+        })
+    }
+}
+
+#[inline]
+fn escape_simple(c: u32) -> Option<u32> {
+    Some(match c {
+        97 => 7,   // a
+        102 => 12, // f
+        110 => 10, // n
+        114 => 13, // r
+        116 => 9,  // t
+        118 => 11, // v
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Regexp {
     nodes: Vec<Node>,
     child_pool: Vec<NodeId>,
     rune_pool: Vec<u32>,
     root: NodeId,
     needs_simplify: bool,
+    pub(super) has_surrogate_literal: bool,
 }
 
 impl Regexp {
@@ -257,6 +285,7 @@ pub(crate) fn parse_perl(pattern: &str, limits: Limits) -> Result<ParsedRegexp, 
             rune_pool: Vec::new(),
             root: 0,
             needs_simplify: false,
+            has_surrogate_literal: false,
         },
         costs: Vec::new(),
         names: Vec::new(),
@@ -559,6 +588,7 @@ impl Parser<'_> {
     fn literal(&mut self, rune: u32, flags: Flags, charged_runes: usize) -> Result<(), Error> {
         self.check_wrapper_height(1)?;
         self.charge_runes(charged_runes)?;
+        self.regexp.has_surrogate_literal |= (0xD800..=0xDFFF).contains(&rune);
         let rune = if flags.has(Flags::FOLD_CASE) {
             min_fold_rune(rune)
         } else {
@@ -1122,13 +1152,10 @@ impl Parser<'_> {
         let c = self
             .take_rune()
             .ok_or_else(|| self.invalid("trailing backslash", at, self.pos))?;
+        if let Some(rune) = escape_simple(c) {
+            return Ok(rune);
+        }
         let result = match c {
-            97 => 7,   // a
-            102 => 12, // f
-            110 => 10, // n
-            114 => 13, // r
-            116 => 9,  // t
-            118 => 11, // v
             48..=55 => {
                 let mut n = c - 48;
                 let mut digits = 1;
@@ -2074,11 +2101,7 @@ fn class_key(op: Op, factored: bool) -> (u8, u32) {
     (
         char_rank(op),
         if factored {
-            if let Op::CharClass(s) = op {
-                s.len
-            } else {
-                0
-            }
+            if let Op::CharClass(s) = op { s.len } else { 0 }
         } else {
             0
         },
@@ -2118,7 +2141,7 @@ impl Unary {
     }
 }
 
-pub(crate) fn simplify(regexp: &mut Regexp) {
+pub(crate) fn simplify(regexp: &mut Regexp, coalesce: bool) {
     if !regexp.needs_simplify {
         return;
     }
@@ -2162,9 +2185,38 @@ pub(crate) fn simplify(regexp: &mut Regexp) {
             }
         } else if let Op::Repeat { child, min, max } = node.op {
             regexp.nodes[id as usize] = lower_repeat(regexp, child, min, max, node.flags);
+        } else if let Op::Concat(span) = node.op {
+            if coalesce {
+                let span = coalesce_concat(regexp, span);
+                regexp.nodes[id as usize].op = Op::Concat(span);
+            }
         }
     }
     regexp.needs_simplify = false;
+}
+
+fn coalesce_concat(regexp: &mut Regexp, span: PoolSpan) -> PoolSpan {
+    let start = regexp.child_pool.len();
+    let mut previous = None;
+    let mut copied = false;
+    for i in span.range() {
+        let child = regexp.child_pool[i];
+        let current = regexp.node(child).op.empty_width();
+        if crate::compile::coalesce_empty_width(previous, current) {
+            if !copied {
+                regexp.child_pool.extend_from_within(span.start as usize..i);
+                copied = true;
+            }
+        } else if copied {
+            regexp.child_pool.push(child);
+        }
+        previous = current;
+    }
+    if copied {
+        PoolSpan::new(start, regexp.child_pool.len() - start)
+    } else {
+        span
+    }
 }
 
 fn lower_repeat(regexp: &mut Regexp, child: NodeId, min: u16, max: Option<u16>, flags: Flags) -> Node {

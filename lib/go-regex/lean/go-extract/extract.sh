@@ -7,7 +7,13 @@ case ${1-}:$# in
 esac
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-export GOTOOLCHAIN=local GOWORK=off
+export GO_REGEX_GO_VERSION="${GO_REGEX_GO_VERSION:-1.26.11}"
+export GOTOOLCHAIN="go${GO_REGEX_GO_VERSION}" GOWORK=off
+read -r prefix command actual platform < <(go version)
+if [[ $prefix != go || $command != version || $actual != "$GOTOOLCHAIN" ]]; then
+    printf 'Expected go version %s, got %s.\n' "$GOTOOLCHAIN" "$actual" >&2
+    exit 1
+fi
 output=../GoRegexSpec/GoExtract/GoRegexp.lean
 scratch=$(mktemp)
 trap 'rm -f -- "$scratch"' EXIT

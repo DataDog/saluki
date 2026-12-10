@@ -81,6 +81,7 @@ pub struct WireProgram {
     num_cap: usize,
     num_subexp: usize,
     inst: Vec<WireInst>,
+    pub surrogate_prefix: Option<String>,
 }
 
 impl From<WireProgram> for Program<Ranges> {

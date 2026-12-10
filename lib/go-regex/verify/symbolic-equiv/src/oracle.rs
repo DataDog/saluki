@@ -5,25 +5,28 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 pub type Spans = Vec<Vec<i32>>;
 
-#[derive(Deserialize)]
-pub struct NativeMatch {
-    pub is_match: bool,
-    pub captures: Option<Spans>,
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Eval {
+    pub ok: bool,
+    #[serde(default)]
+    pub num_subexp: usize,
+    #[serde(default)]
+    pub subexp_names: Vec<String>,
+    #[serde(default)]
+    pub results: Vec<EvalMatch>,
 }
 
-#[derive(Deserialize)]
-pub struct LeanMatch {
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+pub struct EvalMatch {
+    pub is_match: Option<bool>,
+    pub find_all: Option<Vec<[i32; 2]>>,
     pub matches: Spans,
-}
-
-#[derive(Deserialize)]
-struct LeanMatches {
-    results: Vec<LeanMatch>,
+    pub replaced: String,
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum LeanResponse<T> {
+enum ProgramResponse<T> {
     Error { err: String },
     Success(T),
 }
@@ -41,6 +44,8 @@ struct Request<'a> {
     pattern: Option<&'a str>,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     inputs: &'a [String],
+    #[serde(skip_serializing_if = "str::is_empty")]
+    repl: &'a str,
 }
 
 pub struct Oracle {
@@ -52,11 +57,15 @@ pub struct Oracle {
 }
 
 impl Oracle {
-    pub fn go() -> io::Result<Self> {
+    pub fn go_dump() -> io::Result<Self> {
         Self::start(
-            "Go",
+            "Go prog dump",
             Command::new(concat!(env!("OUT_DIR"), "/go-prog-dump")).arg("--serve"),
         )
+    }
+
+    pub fn go_live() -> io::Result<Self> {
+        Self::start("Go live", &mut Command::new(concat!(env!("OUT_DIR"), "/go-oracle")))
     }
 
     pub fn lean() -> io::Result<Self> {
@@ -83,10 +92,14 @@ impl Oracle {
         })
     }
 
-    pub fn request<T: DeserializeOwned>(
-        &mut self, op: &str, pattern: Option<&str>, inputs: &[String],
+    pub fn query<T: DeserializeOwned>(&mut self, op: &str) -> io::Result<T> {
+        self.request(op, None, &[], "")
+    }
+
+    fn request<T: DeserializeOwned>(
+        &mut self, op: &str, pattern: Option<&str>, inputs: &[String], repl: &str,
     ) -> io::Result<T> {
-        serde_json::to_writer(&mut self.input, &Request { op, pattern, inputs })?;
+        serde_json::to_writer(&mut self.input, &Request { op, pattern, inputs, repl })?;
         self.input.write_all(b"\n")?;
         self.input.flush()?;
         self.reply.clear();
@@ -104,16 +117,30 @@ impl Oracle {
         })
     }
 
-    pub fn lean_request<T: DeserializeOwned>(&mut self, op: &str, pattern: &str, inputs: &[String]) -> io::Result<T> {
-        match self.request(op, Some(pattern), inputs)? {
-            LeanResponse::Error { err } => Err(io::Error::other(format!("Lean oracle {op} {pattern:?}: {err}"))),
-            LeanResponse::Success(response) => Ok(response),
-        }
+    pub fn program<T: DeserializeOwned>(&mut self, pattern: &str) -> io::Result<Result<T, String>> {
+        Ok(match self.request("prog", Some(pattern), &[], "")? {
+            ProgramResponse::Error { err } => Err(err),
+            ProgramResponse::Success(response) => Ok(response),
+        })
     }
 
-    pub fn lean_matches(&mut self, pattern: &str, inputs: &[String]) -> io::Result<Vec<LeanMatch>> {
-        let response: LeanMatches = self.lean_request("eval", pattern, inputs)?;
-        Ok(response.results)
+    pub fn eval(&mut self, pattern: &str, inputs: &[String], repl: &str) -> io::Result<Eval> {
+        let mut eval: Eval = self.request("eval", Some(pattern), inputs, repl)?;
+        if eval.ok {
+            if eval.results.len() != inputs.len() {
+                return Err(io::Error::other(format!("{} returned {} rows for {} inputs", self.name, eval.results.len(), inputs.len())));
+            }
+            for result in &mut eval.results {
+                if self.name == "Lean" {
+                    // OracleMain exposes capture rows, from which these Go operations are defined.
+                    result.is_match = Some(!result.matches.is_empty());
+                    result.find_all = Some(result.matches.iter().map(|row| [row[0], row[1]]).collect());
+                } else if result.is_match.is_none() || result.find_all.is_none() {
+                    return Err(io::Error::other("Go oracle omitted is_match or find_all"));
+                }
+            }
+        }
+        Ok(eval)
     }
 }
 

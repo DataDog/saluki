@@ -9,62 +9,39 @@ local elab "open_frozen" mod:ident ns:ident : command => do
   let hidden := Name.num (`_private.GoRegexSpec ++ mod.getId) 0 ++ ns.getId
   modifyScope fun scope => { scope with openDecls := .simple hidden [] :: scope.openDecls }
 
-def rustInstBytes : Nat := 16
-
-def goInstBytes : Nat := 40
-
-/-- Count the `UInt32` endpoints in the flattened class payload. Literal runes
-    also lower to `.charClass`. -/
-def runePoolCount (p : Program) : Nat :=
-  p.code.foldl (fun count inst =>
-    match inst with
-    | .charClass ranges _ => count + 2 * ranges.length
-    | _ => count) 0
-
--- Both layouts store the same model program and rune payload. This comparison
--- excludes compiler-specific optimizations and metadata.
-def rustProgBytes (p : Program) : Nat := rustInstBytes * p.size + 4 * runePoolCount p
-
-def goProgBytes (p : Program) : Nat := goInstBytes * p.size + 4 * runePoolCount p
-
-/-- Payload of the boolean/find work buffers in the cost model: two queues of
-    PCs (`u32`) and start offsets (`u64`) in separate arrays, plus one `u64`
-    generation per PC. This is not the allocation size of the Rust `Scratch`
-    struct; it excludes capture snapshots, epsilon worklists, and buffer overhead. -/
-def matchScratchBytes (p : Program) : Nat :=
-  2 * ((4 + 8) * p.size) + 8 * p.size
-
 section Pike
 
 open_frozen PikeVM GoRegexSpec
 open_frozen Proofs.PikeVMProofs GoRegexSpec.Proofs
 
-private theorem compile_size_ge_two (r : Regexp) : 2 ≤ (compile r).size := by
-  let base : Array Inst := #[.fail, .accept]
-  let frames : Frames := fun _ => []
-  have hc : CodeFits base frames := by
-    refine CodeFits.mk rfl ?_
-    intro pc inst h
-    have hp := (Array.getElem?_eq_some_iff.mp h).choose
-    change pc < 2 at hp
-    have hpc : pc = 0 ∨ pc = 1 := by omega
-    rcases hpc with rfl | rfl <;> cases h <;> trivial
-  obtain ⟨_, he, _, _⟩ := compileCore_fits (lower r) 1 base frames [] hc ⟨by decide, Or.inr rfl⟩
-  exact Extends.size_le he
+/-- The actual PikeVM search succeeds within the byte-length-indexed step bound. -/
+theorem pikeSearch_steps_input_bounded (r : Regexp) (input : String) (start : Nat) :
+    (∃ answer, (pikeSearch (compile r) input start).result = .ok answer) ∧
+      (pikeSearch (compile r) input start).steps ≤ 4 * (compile r).size * (input.utf8ByteSize + 1) :=
+  pikevm_bounded_steps r input start
 
-example : (compile .empty).size = 2 := rfl
+/-- Live entries in the two actual decoded-input scratch arrays (runes and byte offsets).
+    This counts logical entries, not allocator capacity or native Rust scratch bytes. -/
+def decodedScratchEntries (text : String) : Nat :=
+  (Input.runes (decodeInput text)).size + (Input.offsets (decodeInput text)).size
 
-theorem rust_prog_bytes_strictly_lt_go (r : Regexp) : rustProgBytes (compile r) < goProgBytes (compile r) := by
-  have hsize := compile_size_ge_two r
-  simp only [rustProgBytes, goProgBytes, rustInstBytes, goInstBytes]
+theorem decodedScratch_input_bounded (text : String) :
+    decodedScratchEntries text ≤ 2 * text.utf8ByteSize + 1 := by
+  have h := (decodeFold text.toList [] #[] rfl (by simp)).2.1
+  simp only [List.nil_append] at h
+  have offsets : (Input.offsets (decodeInput text)).size = text.length + 1 := by
+    change ((text.toList.foldl decodeStep (#[], #[], 0)).2.1.push
+      (text.toList.foldl decodeStep (#[], #[], 0)).2.2).size = text.length + 1
+    change (text.toList.foldl decodeStep (#[], #[], 0)).2.1.size = text.toList.length at h
+    rw [Array.size_push, h, String.length_toList]
+  have runes : (Input.runes (decodeInput text)).size = text.length := by
+    rw [(decode_correct text).1, List.size_toArray, String.length_toList]
+  unfold decodedScratchEntries
+  rw [offsets, runes]
+  have := length_le_bytes text
   omega
 
-theorem rust_prog_bytes_le_go (r : Regexp) : rustProgBytes (compile r) ≤ goProgBytes (compile r) :=
-  Nat.le_of_lt (rust_prog_bytes_strictly_lt_go r)
-
-theorem match_scratch_independent_of_input (r : Regexp) :
-    matchScratchBytes (compile r) ≤ 32 * (compile r).size := by
-  exact Nat.le_of_eq (by rw [matchScratchBytes, ← Nat.mul_assoc, ← Nat.add_mul])
+#guard decodedScratchEntries "é" == 3
 
 private theorem offset_strict (text : String) {lo hi : Nat} (hlt : lo < hi) (hhi : hi ≤ text.length) :
     offset text lo < offset text hi := by
@@ -218,9 +195,8 @@ example : extractChars "{1}!".toList = some (.index 1, ['!']) ∧
 
 end Expansion
 
-#print axioms rust_prog_bytes_le_go
-#print axioms rust_prog_bytes_strictly_lt_go
-#print axioms match_scratch_independent_of_input
+#print axioms pikeSearch_steps_input_bounded
+#print axioms decodedScratch_input_bounded
 #print axioms findAllSubmatchIndex_bounded
 #print axioms findAll_match_count_bounded
 #print axioms expandPieces_length_le

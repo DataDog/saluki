@@ -11,3 +11,7 @@ regex = "1.13.2"
 regex-syntax = "0.8.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[features]
+# Enables the forced-tier adapter for go_regex::verify_tiers (Lane C).
+verify-tiers = []

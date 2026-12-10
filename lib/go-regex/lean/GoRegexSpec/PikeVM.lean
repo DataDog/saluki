@@ -175,6 +175,109 @@ def compile (r : Regexp) : Program :=
   let (entry, code) := (compileCore 1 (lower r)).run #[.fail, .accept]
   ⟨code, entry, r.subexpNames⟩
 
+-- The frozen Pike model consumes Unicode scalars. Go's string API can first
+-- skip the UTF-8 encoding of a one-pass prefix, where WriteRune substitutes
+-- RuneError for a surrogate. A private marker records the Go compiler's Nop.
+private def goNop : UInt32 := 0x110000
+
+mutual
+private def preserveGoNops : Core → Core
+  | .empty => .literal false [goNop]
+  | .capture i r => .capture i (preserveGoNops r)
+  | .concat rs => .concat (preserveGoNopsIn rs)
+  | .alternate rs => .alternate (preserveGoNopsIn rs)
+  | .star r l => .star (preserveGoNops r) l
+  | .plus r l => .plus (preserveGoNops r) l
+  | .quest r l => .quest (preserveGoNops r) l
+  | r => r
+termination_by structural r => r
+
+private def preserveGoNopsIn : List Core → List Core
+  | [] => []
+  | r :: rs => preserveGoNops r :: preserveGoNopsIn rs
+termination_by structural rs => rs
+end
+
+private def skipGoNops (code : Array Inst) (pc : Nat) : Nat → Nat
+  | 0 => pc
+  | fuel + 1 => match code[pc]? with
+    | some (.charClass [(lo, hi)] next) =>
+      if lo == goNop && hi == goNop then skipGoNops code next fuel else pc
+    | _ => pc
+
+private def goLiteralPrefix (code : Array Inst) (pc : Nat) : Nat → List (Nat × UInt32)
+  | 0 => []
+  | fuel + 1 => match code[pc]? with
+    | some (.charClass [(a, b)] next) =>
+      if a == b && a != 0xfffd && a != goNop then (pc, a) :: goLiteralPrefix code next fuel else []
+    | _ => []
+
+private def entryRunes (code : Array Inst) (pc : Nat) (seen : List Nat) :
+    Nat → Option (Bool × CharClass)
+  | 0 => none
+  | n + 1 => do
+    if seen.contains pc then return (false, [])
+    let seen := pc :: seen
+    match code[pc]? with
+    | none => none
+    | some .accept => some (true, [])
+    | some .fail => some (false, [])
+    | some (.save _ next) | some (.emptyWidth _ next) => entryRunes code next seen n
+    | some (.charClass rs next) =>
+      if rs == [(goNop, goNop)] then entryRunes code next seen n else some (false, rs)
+    | some (.split out arg) => do
+      let (a, ra) ← entryRunes code out seen n
+      let (b, rb) ← entryRunes code arg seen n
+      if (a && b) || ra.any (fun (lo, hi) => rb.any (fun (l, h) => lo ≤ h && l ≤ hi)) then none
+      else some (a || b, CharClass.union ra rb)
+
+private def isSplit : Inst → Bool
+  | .split .. => true
+  | _ => false
+
+private def surrogate (r : UInt32) : Bool := 0xd800 ≤ r && r ≤ 0xdfff
+
+private def repairGoPrefix (p : Program) : Option Program := do
+  guard (p.size < 1000)
+  let .emptyWidth .beginText next ← p.code[p.entry]? | none
+  let path := goLiteralPrefix p.code (skipGoNops p.code next p.size) p.size
+  guard (path.any (surrogate ∘ Prod.snd))
+  let alt := p.code.any isSplit
+  guard (p.code.all fun i => match i with
+    | .emptyWidth .endText _ => true
+    | .emptyWidth _ n => n != 1
+    | _ => i.targets.all (· != 1) || (!alt && !isSplit i))
+  guard ((List.range p.size).all (fun pc => match p.code[pc]? with
+    | some (.split ..) => (entryRunes p.code pc [] p.size).isSome
+    | _ => true))
+  let resolve := fun pc => skipGoNops p.code pc p.size
+  let code : Array Inst := p.code.map fun i => match i with
+    | .charClass rs k => .charClass rs (resolve k)
+    | .emptyWidth w k => .emptyWidth w (resolve k)
+    | .save slot k => .save slot (resolve k)
+    | .split a b => .split (resolve a) (resolve b)
+    | _ => i
+  let last ← path.getLast?
+  let .charClass _ stop ← code[last.1]? | none
+  -- Duplicate the encoded prefix only at the entry; the loop can jump back
+  -- into the original path and must still see the unmatchable surrogate there.
+  let (start, out) := path.foldr (fun (_, r) (acc : Nat × Array Inst) =>
+    let (k, out) := acc
+    (out.size, out.push (.charClass [(if surrogate r then 0xfffd else r,
+      if surrogate r then 0xfffd else r)] k))) (stop, code)
+  return { p with entry := out.size, code := out.push (.emptyWidth .beginText start) }
+
+/-- Compile with Go's string-only prefix behavior, leaving the frozen scalar
+    Thompson compiler available for its existing theorems. -/
+def compileGoString (r : Regexp) : Program :=
+  let p := compile r
+  if !(p.code.any fun i => match i with
+    | .charClass [(lo, hi)] _ => lo == hi && surrogate lo
+    | _ => false) then p
+  else
+    let (entry, code) := (compileCore 1 (preserveGoNops (lower r))).run #[.fail, .accept]
+    (repairGoPrefix ⟨code, entry, p.subexpNames⟩).getD p
+
 structure Match where
   startByte : Nat
   endByte : Nat

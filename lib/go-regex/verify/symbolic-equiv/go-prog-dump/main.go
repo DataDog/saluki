@@ -8,7 +8,9 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"runtime"
+	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type instruction struct {
@@ -20,10 +22,11 @@ type instruction struct {
 }
 
 type program struct {
-	Start     int           `json:"start"`
-	NumCap    int           `json:"num_cap"`
-	NumSubexp int           `json:"num_subexp"`
-	Inst      []instruction `json:"inst"`
+	Start           int           `json:"start"`
+	NumCap          int           `json:"num_cap"`
+	NumSubexp       int           `json:"num_subexp"`
+	Inst            []instruction `json:"inst"`
+	SurrogatePrefix string        `json:"surrogate_prefix,omitempty"`
 }
 
 func dump(pattern string) (program, error) {
@@ -36,9 +39,13 @@ func dump(pattern string) (program, error) {
 	if err != nil {
 		return program{}, err
 	}
-	result := program{compiled.Start, compiled.NumCap, subexp, make([]instruction, len(compiled.Inst))}
+	result := program{Start: compiled.Start, NumCap: compiled.NumCap, NumSubexp: subexp, Inst: make([]instruction, len(compiled.Inst))}
+	var surrogate bool
 	for i, inst := range compiled.Inst {
 		exported := instruction{Op: inst.Op.String(), Out: inst.Out, Arg: inst.Arg, Rune: inst.Rune}
+		if len(inst.Rune) == 1 && 0xd800 <= inst.Rune[0] && inst.Rune[0] <= 0xdfff {
+			surrogate = true
+		}
 		// Supplement the unmodified instruction with its Go-version-specific SimpleFold cycle.
 		if inst.Op == syntax.InstRune && len(inst.Rune) == 1 && inst.Arg&uint32(syntax.FoldCase) != 0 {
 			first := inst.Rune[0]
@@ -47,6 +54,31 @@ func dump(pattern string) (program, error) {
 			}
 		}
 		result.Inst[i] = exported
+	}
+	// The exposed OnePass prefix consumes encoded surrogates as RuneError.
+	// Apply that substitution only to the instructions the runtime bypasses.
+	first := compiled.Inst[compiled.Start]
+	if surrogate && first.Op == syntax.InstEmptyWidth && syntax.EmptyOp(first.Arg)&syntax.EmptyBeginText != 0 {
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return program{}, err
+		}
+		prefix, _ := re.LiteralPrefix()
+		if strings.ContainsRune(prefix, utf8.RuneError) {
+			result.SurrogatePrefix = prefix
+			pc := first.Out
+			for compiled.Inst[pc].Op == syntax.InstNop {
+				pc = compiled.Inst[pc].Out
+			}
+			for _, r := range prefix {
+				inst := compiled.Inst[pc]
+				if len(inst.Rune) != 1 || inst.Rune[0] != r && !(r == utf8.RuneError && 0xd800 <= inst.Rune[0] && inst.Rune[0] <= 0xdfff) {
+					return program{}, fmt.Errorf("Go OnePass prefix %q does not match bytecode PC %d", prefix, pc)
+				}
+				result.Inst[pc].Rune = []rune{r}
+				pc = inst.Out
+			}
+		}
 	}
 	return result, nil
 }
@@ -57,20 +89,13 @@ type unicodeInfo struct {
 }
 
 type request struct {
-	Op      string   `json:"op"`
-	Pattern string   `json:"pattern"`
-	Inputs  []string `json:"inputs"`
-}
-
-type matchResult struct {
-	IsMatch  bool    `json:"is_match"`
-	Captures [][]int `json:"captures"`
+	Op      string `json:"op"`
+	Pattern string `json:"pattern"`
 }
 
 func serve() error {
 	decoder := json.NewDecoder(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
-	var re *regexp.Regexp
 	for {
 		var req request
 		if err := decoder.Decode(&req); err != nil {
@@ -84,25 +109,13 @@ func serve() error {
 		switch req.Op {
 		case "prog":
 			response, err = dump(req.Pattern)
-			if err == nil {
-				re, err = regexp.Compile(req.Pattern)
+			if err != nil {
+				response = map[string]string{"err": err.Error()}
 			}
 		case "unicode":
 			response = unicodeInfo{Go: runtime.Version(), Unicode: unicode.Version}
-		case "matches":
-			if re == nil {
-				return fmt.Errorf("matches requires a preceding prog request")
-			}
-			matches := make([]matchResult, len(req.Inputs))
-			for i, s := range req.Inputs {
-				matches[i] = matchResult{re.MatchString(s), re.FindAllStringSubmatchIndex(s, -1)}
-			}
-			response = matches
 		default:
 			return fmt.Errorf("unknown operation %q", req.Op)
-		}
-		if err != nil {
-			return err
 		}
 		if err := encoder.Encode(response); err != nil {
 			return err

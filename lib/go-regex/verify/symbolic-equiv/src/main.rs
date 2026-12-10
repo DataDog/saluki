@@ -2,6 +2,7 @@
 
 mod alphabet;
 mod corpus;
+mod fuzz;
 mod generate;
 mod oracle;
 mod program;
@@ -11,6 +12,9 @@ mod search;
 #[allow(dead_code)]
 #[path = "../../../src/compile.rs"]
 mod compile;
+#[allow(dead_code)]
+#[path = "../../../src/prefilter.rs"]
+mod prefilter;
 #[allow(dead_code)]
 mod prog {
     include!("../../../src/prog.rs");
@@ -36,10 +40,12 @@ mod unicode_tables;
 
 use std::collections::HashSet;
 use std::error::Error as StdError;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use alphabet::{minterms, Symbol};
 use go_regex::{ErrorKind, Limits, Regex};
-use oracle::{NativeMatch, Oracle, Spans, UnicodeInfo};
+use oracle::{Eval, EvalMatch, Oracle, Spans, UnicodeInfo};
 use program::{Program, WireProgram};
 use search::{bounded_pike, symmetric_difference, LanguageSearch, PikeCase, PikeSearch};
 
@@ -63,46 +69,62 @@ fn error(kind: ErrorKind, message: impl Into<String>, start: usize, end: usize) 
 fn compile_bytecode(pattern: &str) -> Result<prog::Prog, Error> {
     // The production literal fast path stores only a prefix, not rune instructions.
     let limits = Limits::default();
-    let mut parsed = syntax::parse_perl(pattern, limits)?;
-    syntax::simplify(&mut parsed.regexp);
+    let parsed = syntax::parse_perl(pattern, limits)?;
     let (prog, _) = compile::compile(parsed, limits)?;
     Ok(prog)
 }
 
 struct Oracles {
-    go: Oracle,
-    lean: Option<Oracle>,
+    go_dump: Oracle,
+    go_live: Oracle,
+    lean: Oracle,
+}
+
+impl Oracles {
+    fn start() -> Result<Self> {
+        let mut go_dump = Oracle::go_dump()?;
+        let mut go_live = Oracle::go_live()?;
+        let compiled_unicode = env!("GO_REGEX_RUST_UNICODE");
+        let requested_go = env!("GO_REGEX_VERIFIER_GO");
+        for (name, oracle) in [("go-prog-dump", &mut go_dump), ("go-oracle", &mut go_live)] {
+            let reported: UnicodeInfo = oracle.query("unicode")?;
+            if reported.go != requested_go || reported.unicode != compiled_unicode {
+                return Err(format!(
+                    "Go/Unicode version skew: {name} reports {} (Unicode {}); selected {requested_go}, Rust compiled with Unicode {compiled_unicode}",
+                    reported.go, reported.unicode,
+                ).into());
+            }
+        }
+        println!("{requested_go} (Unicode {compiled_unicode}); comparing Go, Rust and Lean bytecode and live execution");
+        Ok(Self { go_dump, go_live, lean: Oracle::lean()? })
+    }
 }
 
 struct Compiled<'a> {
     alphabet: Vec<Symbol>,
     programs: ByEngine<Program>,
     regex: Regex,
-    lean_pattern: &'a str,
+    patterns: ByEngine<&'a str>,
+    go_surrogate_prefix: Option<String>,
 }
 
 impl<'a> Compiled<'a> {
-    fn new(oracles: &mut Oracles, [go_pattern, rust_pattern, lean_pattern]: ByEngine<&'a str>) -> Result<Self> {
-        let go = Program::from(oracles.go.request::<WireProgram>("prog", Some(go_pattern), &[])?);
-        let regex = Regex::new(rust_pattern).map_err(|e| format!("go-regex {rust_pattern:?}: {e}"))?;
-        let rust = Program::from(
-            compile_bytecode(rust_pattern).map_err(|e| format!("go-regex bytecode {rust_pattern:?}: {e}"))?,
-        );
-        let lean = match oracles.lean.as_mut() {
-            Some(oracle) => Program::from(oracle.lean_request::<WireProgram>("prog", lean_pattern, &[])?),
-            None => Program::from(
-                compile_bytecode(rust_pattern).map_err(|e| format!("go-regex bytecode {rust_pattern:?}: {e}"))?,
-            ),
+    fn build(oracles: &mut Oracles, patterns: ByEngine<&'a str>) -> Result<(ByEngine<bool>, Option<Self>)> {
+        let [go_pattern, rust_pattern, lean_pattern] = patterns;
+        let go = oracles.go_dump.program::<WireProgram>(go_pattern)?;
+        let rust = Regex::new(rust_pattern);
+        let lean = oracles.lean.program::<WireProgram>(lean_pattern)?;
+        let admitted = [go.is_ok(), rust.is_ok(), lean.is_ok()];
+        let (Ok(go), Ok(regex), Ok(lean)) = (go, rust, lean) else {
+            return Ok((admitted, None));
         };
-        let programs = [go, rust, lean];
+        let rust = compile_bytecode(rust_pattern)
+            .map_err(|err| format!("go-regex admitted {rust_pattern:?} but its bytecode compiler rejected it: {err}"))?;
+        let go_surrogate_prefix = go.surrogate_prefix.clone();
+        let programs = [Program::from(go), Program::from(rust), Program::from(lean)];
         let alphabet = minterms(programs.iter().flat_map(Program::rune_sets).cloned().collect());
         let programs = programs.map(|p| p.lower(&alphabet));
-        Ok(Self {
-            alphabet,
-            programs,
-            regex,
-            lean_pattern,
-        })
+        Ok((admitted, Some(Self { alphabet, programs, regex, patterns, go_surrogate_prefix })))
     }
 
     fn language(&self) -> LanguageSearch {
@@ -120,23 +142,21 @@ impl<'a> Compiled<'a> {
             .collect()
     }
 
-    fn verify_language(&self, oracles: &mut Oracles, witness: &(String, ByEngine<bool>)) -> Result<()> {
-        let (input, modeled) = witness;
-        let inputs = std::slice::from_ref(input);
-        let go: Vec<NativeMatch> = oracles.go.request("matches", None, inputs)?;
-        let rust_match = self.regex.is_match(input);
-        let lean_match = match oracles.lean.as_mut() {
-            Some(oracle) => !oracle.lean_matches(self.lean_pattern, inputs)?[0].matches.is_empty(),
-            None => rust_match,
+    fn live(&self, oracles: &mut Oracles, inputs: &[String], replacement: &str) -> Result<ByEngine<Eval>> {
+        let go = oracles.go_live.eval(self.patterns[0], inputs, replacement)?;
+        let lean = oracles.lean.eval(self.patterns[2], inputs, replacement)?;
+        let rust = Eval {
+            ok: true,
+            num_subexp: self.regex.num_subexp(),
+            subexp_names: self.regex.subexp_names().to_vec(),
+            results: inputs.iter().map(|input| EvalMatch {
+                is_match: Some(self.regex.is_match(input)),
+                find_all: Some(self.regex.find_iter(input).map(|m| [m.start() as i32, m.end() as i32]).collect()),
+                matches: self.capture_spans(input),
+                replaced: self.regex.replace_all(input, replacement).into_owned(),
+            }).collect(),
         };
-        let actual = [go[0].is_match, rust_match, lean_match];
-        if actual != *modeled {
-            return Err(format!(
-                "DFA model disagrees with native is_match on {input:?}: modeled {modeled:?}, actual {actual:?}"
-            )
-            .into());
-        }
-        Ok(())
+        Ok([go, rust, lean])
     }
 
     fn captures(&self, oracles: &mut Oracles, k: usize) -> Result<(PikeSearch, CaptureEvidence)> {
@@ -147,27 +167,20 @@ impl<'a> Compiled<'a> {
         Ok((search, evidence))
     }
 
-    fn verify_captures(
-        &self, oracles: &mut Oracles, cases: Vec<PikeCase>, evidence: &mut CaptureEvidence,
-    ) -> Result<()> {
+    fn verify_captures(&self, oracles: &mut Oracles, cases: Vec<PikeCase>, evidence: &mut CaptureEvidence) -> Result<()> {
         let (inputs, modeled): (Vec<_>, Vec<_>) = cases.into_iter().map(|c| (c.input, c.modeled)).unzip();
-        let go: Vec<NativeMatch> = oracles.go.request("matches", None, &inputs)?;
-        let lean = match oracles.lean.as_mut() {
-            Some(oracle) => Some(oracle.lean_matches(self.lean_pattern, &inputs)?),
-            None => None,
-        };
-        assert_eq!(inputs.len(), go.len());
-        if let Some(lean) = &lean {
-            assert_eq!(inputs.len(), lean.len());
+        let go = oracles.go_live.eval(self.patterns[0], &inputs, "")?;
+        let lean = oracles.lean.eval(self.patterns[2], &inputs, "")?;
+        if !go.ok || !lean.ok {
+            return Err(format!("live oracle rejected bytecode-admitted patterns {:?}: Go {}, Lean {}", self.patterns, go.ok, lean.ok).into());
         }
-        for (idx, ((input, modeled), go)) in inputs.into_iter().zip(modeled).zip(go).enumerate() {
-            let rust_spans = self.capture_spans(&input);
-            let lean_spans = match &lean {
-                Some(rows) => rows[idx].matches.clone(),
-                None => rust_spans.clone(),
-            };
-            let actual = [go.captures.unwrap_or_default(), rust_spans, lean_spans];
-            if actual != modeled {
+        for (((input, modeled), go), lean) in inputs.into_iter().zip(modeled).zip(go.results).zip(lean.results) {
+            let actual = [go.matches, self.capture_spans(&input), lean.matches];
+            if actual == modeled && agree(&actual) && !actual[0].is_empty()
+                && self.go_surrogate_prefix.as_ref().is_some_and(|prefix| input.starts_with(prefix))
+            {
+                evidence.d1_agreements += 1;
+            } else if actual != modeled {
                 evidence.model_drift += 1;
                 if evidence.first_drift.is_none() {
                     evidence.first_drift = Some((input.clone(), modeled.clone(), actual));
@@ -176,10 +189,7 @@ impl<'a> Compiled<'a> {
             if !agree(&modeled) {
                 evidence.diffs += 1;
                 let first = &mut evidence.first_diff;
-                if first
-                    .as_ref()
-                    .is_none_or(|(old, _)| witness_order(&input) < witness_order(old))
-                {
+                if first.as_ref().is_none_or(|(old, _)| witness_order(&input) < witness_order(old)) {
                     *first = Some((input, modeled));
                 }
             }
@@ -197,102 +207,73 @@ struct CaptureEvidence {
     diffs: usize,
     first_diff: Option<(String, ByEngine<Spans>)>,
     model_drift: usize,
+    d1_agreements: usize,
     first_drift: Option<(String, ByEngine<Spans>, ByEngine<Spans>)>,
 }
 
 fn self_tests(oracles: &mut Oracles) -> Result<()> {
     let correct = r"\A(?:[ab]|界|aa)\z";
-    let has_lean = oracles.lean.is_some();
-    let dfa_patterns = if has_lean {
-        [correct, correct, r"\A[ab]\z"]
-    } else {
-        [correct, r"\A[ab]\z", r"\A[ab]\z"]
-    };
-    let planted = Compiled::new(oracles, dfa_patterns)?;
-    let wit = planted.language().witness.expect("planted DFA difference");
-    let expected_dfa = if has_lean { [true, true, false] } else { [true, false, false] };
-    assert_eq!(wit, ("aa".into(), expected_dfa));
-    planted.verify_language(oracles, &wit)?;
-    let (input, [go, rust, lean]) = wit;
-    if has_lean {
-        println!("DFA planted bug: {input:?} -> Go {go}, Rust {rust}, Lean {lean} (shortest UTF-8 bytes)");
-    } else {
-        println!("DFA planted bug: {input:?} -> Go {go}, Rust {rust} (shortest UTF-8 bytes)");
-    }
+    let (_, planted) = Compiled::build(oracles, [correct, correct, r"\A[ab]\z"])?;
+    let planted = planted.expect("planted DFA patterns must compile");
+    let (input, modeled) = planted.language().witness.expect("planted DFA difference");
+    assert_eq!((&*input, modeled), ("aa", [true, true, false]));
+    let actual = planted.live(oracles, std::slice::from_ref(&input), "")?;
+    assert_eq!(actual.map(|eval| eval.results[0].is_match.unwrap()), modeled);
+    println!("DFA planted bug: {input:?} -> {modeled:?} (Go, Rust, Lean; shortest UTF-8 bytes)");
 
-    let pike_patterns = if has_lean {
-        [r"(a+)", r"(a+)", r"(a+?)"]
-    } else {
-        [r"(a+)", r"(a+?)", r"(a+?)"]
-    };
-    let planted = Compiled::new(oracles, pike_patterns)?;
+    let (_, planted) = Compiled::build(oracles, [r"(a+)", r"(a+)", r"(a+?)"])?;
+    let planted = planted.expect("planted PikeVM patterns must compile");
     assert!(planted.language().witness.is_none());
     let (_, evidence) = planted.captures(oracles, CURATED_K)?;
     assert_eq!(evidence.model_drift, 0, "{:?}", evidence.first_drift);
-    let (input, [go, rust, lean]) = evidence.first_diff.expect("planted PikeVM difference");
+    let (input, modeled) = evidence.first_diff.expect("planted PikeVM greediness difference");
     assert_eq!(input, "aa");
     let greedy = vec![vec![0, 2, 0, 2]];
     let lazy = vec![vec![0, 1, 0, 1], vec![1, 2, 1, 2]];
-    assert_eq!(go, greedy);
-    if has_lean {
-        assert_eq!(rust, greedy);
-        assert_eq!(lean, lazy);
-        println!("PikeVM planted bug: {input:?} -> Go {go:?}, Rust {rust:?}, Lean {lean:?} (shortest scalar depth)");
-    } else {
-        assert_eq!(rust, lazy);
-        println!("PikeVM planted bug: {input:?} -> Go {go:?}, Rust {rust:?} (shortest scalar depth)");
-    }
+    assert_eq!(modeled, [greedy.clone(), greedy, lazy]);
+    let actual = planted.live(oracles, std::slice::from_ref(&input), "<$1>")?;
+    assert_eq!(actual.map(|eval| eval.results.into_iter().next().unwrap().replaced), ["<aa>", "<aa>", "<a><a>"]);
+    println!("PikeVM planted greediness inversion: {input:?} -> {modeled:?} (Go, Rust, Lean; shortest scalar depth)");
     Ok(())
 }
 
-fn options() -> Result<(Vec<String>, usize, std::path::PathBuf)> {
-    let env = std::env::var_os("GO_REGEX_SYMBOLIC_ARGS").unwrap_or_default();
-    let env = env.to_str().ok_or("GO_REGEX_SYMBOLIC_ARGS must be UTF-8")?;
-    let mut args = env
-        .split_whitespace()
-        .map(str::to_owned)
-        .chain(std::env::args().skip(1));
-    let mut patterns = Vec::new();
-    let mut random = None;
-    let mut feedback = None;
+struct Options {
+    patterns: Vec<String>,
+    random: usize,
+    feedback: PathBuf,
+    fuzz_patterns: Option<usize>,
+    fuzz_seconds: Option<Duration>,
+}
+
+fn options() -> Result<Options> {
+    let env = std::env::var("GO_REGEX_SYMBOLIC_ARGS").unwrap_or_default();
+    let mut args = env.split_whitespace().map(str::to_owned).chain(std::env::args().skip(1));
+    let (mut patterns, mut random, mut feedback, mut fuzz_patterns, mut fuzz_seconds) = (Vec::new(), None, None, None, None);
     while let Some(arg) = args.next() {
-        if arg == "--feedback-file" {
-            feedback = Some(args.next().ok_or("--feedback-file requires a path")?.into());
-        } else if let Some(path) = arg.strip_prefix("--feedback-file=") {
-            feedback = Some(path.into());
-        } else if arg == "--random" {
-            random = Some(args.next().ok_or("--random requires a count")?.parse()?);
-        } else if let Some(n) = arg.strip_prefix("--random=") {
-            random = Some(n.parse()?);
-        } else if arg == "--" {
+        if arg == "--" {
             patterns.extend(args);
             break;
-        } else {
-            patterns.push(arg);
+        }
+        let (flag, inline) = arg.split_once('=').map_or((arg.as_str(), None), |(f, v)| (f, Some(v)));
+        let mut value = || inline.map(str::to_owned).or_else(|| args.next()).ok_or_else(|| format!("{flag} requires a value"));
+        match flag {
+            "--feedback-file" => feedback = Some(PathBuf::from(value()?)),
+            "--random" => random = Some(value()?.parse()?),
+            "--fuzz-patterns" => fuzz_patterns = Some(value()?.parse()?),
+            "--fuzz-seconds" => fuzz_seconds = Some(Duration::from_secs(value()?.parse()?)),
+            _ if arg.starts_with("--") => return Err(format!("unknown option {arg:?}; use -- before literal patterns starting with --").into()),
+            _ => patterns.push(arg),
         }
     }
-    let random = random.unwrap_or(if patterns.is_empty() { DEFAULT_RANDOM } else { 0 });
-    Ok((patterns, random, feedback.unwrap_or_else(|| corpus::DEFAULT_FEEDBACK_FILE.into())))
+    let random = random.unwrap_or(if patterns.is_empty() && fuzz_patterns.is_none() && fuzz_seconds.is_none() { DEFAULT_RANDOM } else { 0 });
+    Ok(Options { patterns, random, feedback: feedback.unwrap_or_else(|| corpus::DEFAULT_FEEDBACK_FILE.into()), fuzz_patterns, fuzz_seconds })
 }
 
-/// Whether Go accepts `pattern`, probed on a disposable go-prog-dump server (it exits on a rejected pattern).
-fn go_accepts(probe: &mut Option<Oracle>, pattern: &str) -> Result<bool> {
-    let oracle = match probe {
-        Some(oracle) => oracle,
-        None => probe.insert(Oracle::go()?),
-    };
-    if oracle.request::<WireProgram>("prog", Some(pattern), &[]).is_ok() {
-        return Ok(true);
-    }
-    *probe = None;
-    Ok(false)
-}
-
-fn witness(pattern: &str, input: &str, note: String) -> corpus::FeedbackEntry {
+fn witness(pattern: &str, input: &str, replacement: &str, note: String) -> corpus::FeedbackEntry {
     corpus::FeedbackEntry {
         pattern: pattern.to_owned(),
         input: input.to_owned(),
-        replacement: String::new(),
+        replacement: replacement.to_owned(),
         kind: "semantic".into(),
         origin: "symbolic-equiv".into(),
         note,
@@ -302,6 +283,8 @@ fn witness(pattern: &str, input: &str, note: String) -> corpus::FeedbackEntry {
 #[derive(Default)]
 struct Stats {
     patterns: usize,
+    rejected: usize,
+    admission_diffs: usize,
     minterms: usize,
     product_states: usize,
     language_diffs: usize,
@@ -310,59 +293,105 @@ struct Stats {
     capture_diff_patterns: usize,
     capture_diff_cases: usize,
     model_drift: usize,
+    d1_agreements: usize,
+    live_cases: usize,
+    live_diffs: usize,
+    d1_probes: usize,
     /// Synthesized disagreement witnesses, appended to the feedback corpus.
     witnesses: Vec<corpus::FeedbackEntry>,
 }
 
 impl Stats {
-    fn check_pattern(&mut self, oracles: &mut Oracles, pattern: &str, k: usize) -> Result<()> {
-        let compiled = Compiled::new(oracles, [pattern; 3])?;
-        self.check_compiled(oracles, pattern, &compiled, k)
-    }
-
-    fn check_compiled(&mut self, oracles: &mut Oracles, pattern: &str, compiled: &Compiled<'_>, k: usize) -> Result<()> {
+    fn check_pattern(
+        &mut self, oracles: &mut Oracles, pattern: &str, mut inputs: Vec<String>, replacement: &str, k: usize,
+    ) -> Result<()> {
+        let (admitted, compiled) = Compiled::build(oracles, [pattern; 3])?;
+        let Some(compiled) = compiled else {
+            self.rejected += 1;
+            let actual = [oracles.go_live.eval(pattern, &[], replacement)?.ok, admitted[1], oracles.lean.eval(pattern, &[], replacement)?.ok];
+            if !agree(&admitted) || admitted != actual {
+                self.admission_diffs += 1;
+                self.record(pattern, "", replacement, format!("admission: bytecode {admitted:?}, live {actual:?}"));
+            }
+            return Ok(());
+        };
         self.patterns += 1;
         self.minterms += compiled.alphabet.len();
+        if let Some(prefix) = &compiled.go_surrogate_prefix {
+            // The raw product has no valid UTF-8 transition for the surrogate.
+            // Replay the runtime's encoded prefix independently nevertheless.
+            inputs.push(prefix.clone());
+            self.d1_probes += 1;
+        }
         let run = compiled.language();
         self.product_states += run.states;
-        if let Some(wit) = run.witness {
-            compiled.verify_language(oracles, &wit)?;
+        if let Some((input, modeled)) = &run.witness {
             self.language_diffs += 1;
-            let (input, [go, rust, lean]) = wit;
-            println!("DFA witness: {pattern:?}, {input:?} -> Go {go}, Rust {rust}, Lean {lean}");
-            let note = format!("product-DFA witness: is_match Go {go}, Rust {rust}, Lean {lean}");
-            self.witnesses.push(witness(pattern, &input, note));
+            self.record(pattern, input, replacement, format!("product-DFA shortest witness: is_match {modeled:?}"));
+            inputs.push(input.clone());
         }
         let (search, evidence) = compiled.captures(oracles, k)?;
         self.pike_cases += search.checked;
         self.pike_pruned += search.pruned;
         self.capture_diff_cases += evidence.diffs;
-        if let Some((input, [go, rust, lean])) = evidence.first_diff {
+        if let Some((input, modeled)) = evidence.first_diff {
             self.capture_diff_patterns += 1;
-            println!(
-                "PikeVM witness ({} probes): {pattern:?}, {input:?} -> Go {go:?}, Rust {rust:?}, Lean {lean:?}",
-                evidence.diffs
-            );
-            let note = format!("bounded PikeVM k={k} witness: captures Go {go:?}, Rust {rust:?}, Lean {lean:?}");
-            self.witnesses.push(witness(pattern, &input, note));
+            self.record(pattern, &input, replacement, format!("PikeVM k={k} shortest witness: captures {modeled:?}"));
+            inputs.push(input);
         }
         self.model_drift += evidence.model_drift;
+        self.d1_agreements += evidence.d1_agreements;
         if let Some((input, modeled, actual)) = evidence.first_drift {
-            println!(
-                "PikeVM model drift ({} probes): {pattern:?}, {input:?} -> modeled {modeled:?}, native {actual:?}",
-                evidence.model_drift
-            );
+            self.record(pattern, &input, replacement, format!("PikeVM model drift ({} probes): modeled {modeled:?}, live {actual:?}", evidence.model_drift));
+            inputs.push(input);
+        }
+
+        inputs.sort_unstable_by(|a, b| witness_order(a).cmp(&witness_order(b)));
+        inputs.dedup();
+        let eval = compiled.live(oracles, &inputs, replacement)?;
+        let metadata = eval.each_ref().map(|e| (e.ok, e.num_subexp, e.subexp_names.as_slice()));
+        if !agree(&metadata) {
+            self.live_diffs += 1;
+            self.record(pattern, "", replacement, format!("live admission/capture metadata: {metadata:?}"));
+        }
+        if !metadata.iter().all(|m| m.0) {
+            return Ok(());
+        }
+        let mut first = true;
+        for (i, input) in inputs.iter().enumerate() {
+            self.live_cases += 1;
+            let actual = eval.each_ref().map(|e| &e.results[i]);
+            let mut drift = false;
+            if let Some((_, modeled)) = run.witness.as_ref().filter(|(s, _)| s == input) {
+                let matched = actual.map(|e| e.is_match.unwrap());
+                if matched != *modeled {
+                    self.model_drift += 1;
+                    drift = true;
+                }
+            }
+            if !agree(&actual) || drift {
+                self.live_diffs += 1;
+                if first {
+                    self.record(pattern, input, replacement, format!("live observable mismatch: {actual:?}"));
+                    first = false;
+                }
+            }
         }
         Ok(())
     }
 
+    fn record(&mut self, pattern: &str, input: &str, replacement: &str, note: String) {
+        println!("{pattern:?}, {input:?}, replacement {replacement:?} -> {note} (Go, Rust, Lean)");
+        self.witnesses.push(witness(pattern, input, replacement, note));
+    }
+
+    fn flush(&mut self, feedback: &mut corpus::Feedback) -> Result<usize> {
+        self.witnesses.drain(..).try_fold(0, |n, entry| Ok(n + usize::from(feedback.record(entry)?)))
+    }
+
     fn report(&self, corpus: &str, k: usize) {
-        println!("{corpus} patterns checked: {}", self.patterns);
-        println!(
-            "{corpus} minterms: {} total, {:.4} average",
-            self.minterms,
-            self.minterms as f64 / self.patterns as f64
-        );
+        println!("{corpus} patterns checked: {} bytecode; {} rejected ({} admission differences)", self.patterns, self.rejected, self.admission_diffs);
+        println!("{corpus} minterms: {} total", self.minterms);
         println!(
             "{corpus} DFA: {} product states; {} equivalent; {} patterns with a witness",
             self.product_states,
@@ -377,119 +406,85 @@ impl Stats {
             "{corpus} PikeVM: {} patterns / {} probes with differences; {} model disagreements",
             self.capture_diff_patterns, self.capture_diff_cases, self.model_drift
         );
+        if self.d1_probes != 0 || self.d1_agreements != 0 {
+            println!("{corpus} D1: {} explicit prefix probes; {} PikeVM probes with live agreement on the runtime adaptation", self.d1_probes, self.d1_agreements);
+        }
+        println!("{corpus} live differential: {} witness/mutated inputs; {} disagreements", self.live_cases, self.live_diffs);
     }
 
     fn has_diffs(&self) -> bool {
-        self.language_diffs != 0 || self.capture_diff_patterns != 0 || self.model_drift != 0
+        self.language_diffs != 0 || self.capture_diff_patterns != 0 || self.model_drift != 0 || self.admission_diffs != 0 || self.live_diffs != 0
     }
 }
 
 fn main() -> Result<()> {
-    let (explicit, random, feedback_path) = options()?;
-    let mut feedback = corpus::Feedback::load(feedback_path)?;
-    let patterns: Vec<_> = if explicit.is_empty() {
+    let options = options()?;
+    let mut oracles = Oracles::start()?;
+    self_tests(&mut oracles)?;
+    let mut feedback = corpus::Feedback::load(options.feedback)?;
+    let patterns: Vec<_> = if options.patterns.is_empty() {
         corpus::PATTERNS.to_vec()
     } else {
-        explicit.iter().map(String::as_str).collect()
+        options.patterns.iter().map(String::as_str).collect()
     };
-    let mut oracles = Oracles {
-        go: Oracle::go()?,
-        lean: Oracle::lean().ok(),
-    };
-    let unicode: UnicodeInfo = oracles.go.request("unicode", None, &[])?;
-    if oracles.lean.is_some() {
-        println!(
-            "Go {} (Unicode {}); comparing Go, Rust and Lean bytecode",
-            unicode.go, unicode.unicode
-        );
-    } else {
-        println!(
-            "Go {} (Unicode {}); comparing Go and Rust bytecode (Lean oracle not built)",
-            unicode.go, unicode.unicode
-        );
-    }
-    self_tests(&mut oracles)?;
-
-    let unicode_version_matches = unicode.unicode == "17.0.0";
-    let unicode_sensitive = |pat: &str| !pat.is_ascii() || pat.contains("\\p") || pat.contains("\\P") || pat.contains("\\x{");
-    let mut curated = Stats::default();
-    let mut curated_unicode_skipped = 0usize;
-    for pattern in &patterns {
-        if !unicode_version_matches && unicode_sensitive(pattern) {
-            curated_unicode_skipped += 1;
-            continue;
-        }
-        curated.check_pattern(&mut oracles, pattern, CURATED_K)?;
-    }
-    if curated_unicode_skipped != 0 {
-        println!(
-            "Note: Go reports Unicode {} (lib/go-regex targets 17.0.0); skipped {curated_unicode_skipped} Unicode-sensitive curated patterns",
-            unicode.unicode
-        );
-    }
-    curated.report(if explicit.is_empty() { "Curated" } else { "Explicit" }, CURATED_K);
-
-    // Every pattern any verifier fed back that Go, Rust and Lean all accept joins the product-DFA and PikeVM check.
-    let mut ingested = Stats::default();
     let feedback_patterns = feedback.patterns();
-    let mut already_checked = 0;
-    let mut skipped = Vec::new();
-    let mut probe = None;
-    for pattern in &feedback_patterns {
-        if patterns.contains(&pattern.as_str()) {
-            already_checked += 1;
-        } else if !unicode_version_matches && unicode_sensitive(pattern) {
-            skipped.push((pattern, format!("Unicode {} != 17.0.0", unicode.unicode)));
-        } else if Regex::new(pattern).is_err() || compile_bytecode(pattern).is_err() || !go_accepts(&mut probe, pattern)? {
-            skipped.push((pattern, "rejected by Go or go-regex".to_owned()));
-        } else {
-            match Compiled::new(&mut oracles, [pattern.as_str(); 3]) {
-                Ok(compiled) => ingested.check_compiled(&mut oracles, pattern, &compiled, FEEDBACK_K)?,
-                Err(err) => skipped.push((pattern, err.to_string())),
-            }
+    let feedback_seeds = feedback.entries.clone();
+    let mut appended = 0;
+    let mut curated = Stats::default();
+    for pattern in &patterns {
+        curated.check_pattern(&mut oracles, pattern, Vec::new(), "", CURATED_K)?;
+        appended += curated.flush(&mut feedback)?;
+    }
+    println!("curated_unicode_skipped=0");
+    curated.report(if options.patterns.is_empty() { "Curated" } else { "Explicit" }, CURATED_K);
+
+    let mut ingested = Stats::default();
+    let mut seen: HashSet<_> = patterns.into_iter().map(str::to_owned).collect();
+    for pattern in feedback_patterns {
+        if !seen.contains(&pattern) {
+            ingested.check_pattern(&mut oracles, &pattern, Vec::new(), "", FEEDBACK_K)?;
+            seen.insert(pattern);
+            appended += ingested.flush(&mut feedback)?;
         }
     }
-    println!(
-        "Feedback corpus {}: {} entries, {} distinct patterns; {} ingested, {already_checked} already checked above, {} \
-         skipped (not valid in Go, Rust and Lean)",
-        feedback.path.display(),
-        feedback.entries.len(),
-        feedback_patterns.len(),
-        ingested.patterns,
-        skipped.len(),
-    );
-    for (pattern, reason) in &skipped {
-        println!("  skipped {pattern:?}: {reason}");
-    }
-    if ingested.patterns != 0 {
-        ingested.report("Feedback", FEEDBACK_K);
-    }
+    ingested.report("Feedback", FEEDBACK_K);
 
     let mut generated = Stats::default();
-    if random != 0 {
+    if options.random != 0 {
         println!("Generated pattern seed: {:#018x}", generate::SEED);
         let mut generator = generate::Generator::new();
-        let mut seen: HashSet<_> = patterns.into_iter().map(str::to_owned).collect();
-        while generated.patterns < random {
+        while generated.patterns + generated.rejected < options.random {
             let pattern = generator.pattern();
-            if !seen.contains(&pattern) && (unicode_version_matches || !unicode_sensitive(&pattern)) {
-                generated.check_pattern(&mut oracles, &pattern, GENERATED_K)?;
+            if !seen.contains(&pattern) {
+                generated.check_pattern(&mut oracles, &pattern, Vec::new(), "", GENERATED_K)?;
                 seen.insert(pattern);
+                appended += generated.flush(&mut feedback)?;
             }
         }
         generated.report("Generated", GENERATED_K);
     }
-    println!("Patterns checked: {}", curated.patterns + ingested.patterns + generated.patterns);
-    let mut appended = 0;
-    for entry in [&mut curated, &mut ingested, &mut generated].into_iter().flat_map(|stats| std::mem::take(&mut stats.witnesses)) {
-        appended += usize::from(feedback.record(entry)?);
+
+    let mut fuzzed = Stats::default();
+    if options.fuzz_patterns.is_some() || options.fuzz_seconds.is_some() {
+        let unicode = oracles.go_live.query::<fuzz::UnicodeTables>("unicode_tables")?;
+        let mut fuzzer = fuzz::Fuzzer::new(&feedback_seeds, unicode);
+        let start = Instant::now();
+        println!("Fuzz pattern seed: {:#018x}", fuzz::SEED);
+        while options.fuzz_patterns.is_none_or(|n| fuzzed.patterns + fuzzed.rejected < n)
+            && options.fuzz_seconds.is_none_or(|seconds| start.elapsed() < seconds)
+        {
+            let fuzz::Case { pattern, inputs, replacement } = fuzzer.next();
+            fuzzed.check_pattern(&mut oracles, &pattern, inputs, &replacement, GENERATED_K)?;
+            appended += fuzzed.flush(&mut feedback)?;
+        }
+        fuzzed.report("Fuzz", GENERATED_K);
+        println!("Fuzz elapsed: {:.3}s", start.elapsed().as_secs_f64());
     }
     println!(
         "Feedback corpus: {appended} new symbolic witnesses appended ({} entries in {})",
-        feedback.entries.len(),
-        feedback.path.display(),
+        feedback.entries.len(), feedback.path.display(),
     );
-    if curated.has_diffs() || ingested.has_diffs() || generated.has_diffs() {
+    if [&curated, &ingested, &generated, &fuzzed].into_iter().any(Stats::has_diffs) {
         return Err("Go, Rust and Lean symbolic equivalence failed".into());
     }
     Ok(())

@@ -29,6 +29,8 @@ type CharClassResp struct {
 }
 
 type EvalMatch struct {
+	IsMatch  bool    `json:"is_match"`
+	FindAll  [][]int `json:"find_all"`
 	Matches  [][]int `json:"matches"`
 	Replaced string  `json:"replaced"`
 }
@@ -60,16 +62,16 @@ type UnicodeTablesResp struct {
 }
 
 type BenchResp struct {
-	Ok              bool    `json:"ok"`
-	Err             string  `json:"err,omitempty"`
-	CompileNsPerOp  float64 `json:"compile_ns_per_op"`
-	CompileAllocB   uint64  `json:"compile_alloc_bytes"`
-	CompileLiveB    int64   `json:"compile_live_bytes"`
-	MatchNsPerOp    float64 `json:"match_ns_per_op"`
-	MatchAllocB     uint64  `json:"match_alloc_bytes"`
-	ReplaceNsPerOp  float64 `json:"replace_ns_per_op"`
-	ReplaceAllocB   uint64  `json:"replace_alloc_bytes"`
-	MatchCount      int     `json:"match_count"`
+	Ok             bool    `json:"ok"`
+	Err            string  `json:"err,omitempty"`
+	CompileNsPerOp float64 `json:"compile_ns_per_op"`
+	CompileAllocB  uint64  `json:"compile_alloc_bytes"`
+	CompileLiveB   int64   `json:"compile_live_bytes"`
+	MatchNsPerOp   float64 `json:"match_ns_per_op"`
+	MatchAllocB    uint64  `json:"match_alloc_bytes"`
+	ReplaceNsPerOp float64 `json:"replace_ns_per_op"`
+	ReplaceAllocB  uint64  `json:"replace_alloc_bytes"`
+	MatchCount     int     `json:"match_count"`
 }
 
 func handleCharClass(pat string) CharClassResp {
@@ -186,8 +188,13 @@ func handleEval(pat string, inputs []string, repl string) EvalResp {
 		if m == nil {
 			m = [][]int{}
 		}
-		rep := re.ReplaceAllString(inp, repl)
-		res[i] = EvalMatch{Matches: m, Replaced: rep}
+		spans := re.FindAllStringIndex(inp, -1)
+		if spans == nil {
+			spans = [][]int{}
+		}
+		res[i] = EvalMatch{
+			IsMatch: re.MatchString(inp), FindAll: spans, Matches: m, Replaced: re.ReplaceAllString(inp, repl),
+		}
 	}
 	return EvalResp{
 		Ok:          true,
@@ -396,6 +403,11 @@ func main() {
 			_ = enc.Encode(handleCharClass(req.Pattern))
 		case "eval":
 			_ = enc.Encode(handleEval(req.Pattern, req.Inputs, req.Repl))
+		case "unicode":
+			_ = enc.Encode(struct {
+				Go      string `json:"go"`
+				Unicode string `json:"unicode"`
+			}{runtime.Version(), unicode.Version})
 		case "unicode_assigned":
 			_ = enc.Encode(handleUnicodeAssigned())
 		case "unicode_tables":

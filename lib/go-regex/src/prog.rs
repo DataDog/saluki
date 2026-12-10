@@ -1,6 +1,6 @@
 use std::mem::size_of_val;
 
-use crate::{syntax::EmptyOp, unicode_tables::simple_fold};
+use crate::{prefilter::Prefilter, syntax::EmptyOp, unicode_tables::simple_fold};
 
 pub(super) const END_OF_INPUT: u32 = u32::MAX;
 pub(super) const LONG_FOLD: u32 = 1 << 21;
@@ -36,7 +36,11 @@ const _: () = assert!(size_of::<Inst>() == 16);
 impl Inst {
     pub(super) fn new(op: InstOp, arg: u32, rune_start: u32, rune_len: u32) -> Self {
         debug_assert!(rune_len < 1 << 24);
-        let [a, b, c, _] = rune_len.to_le_bytes();
+        // Explicit Index calls preserve array indexing in the Aeneas MIR.
+        let bytes = rune_len.to_le_bytes();
+        let a = *core::ops::Index::index(&bytes, 0);
+        let b = *core::ops::Index::index(&bytes, 1);
+        let c = *core::ops::Index::index(&bytes, 2);
         Self {
             out: 0,
             arg,
@@ -62,11 +66,7 @@ impl Inst {
     }
 
     pub(super) fn link(&mut self, arg: bool) -> &mut u32 {
-        if arg {
-            &mut self.arg
-        } else {
-            &mut self.out
-        }
+        if arg { &mut self.arg } else { &mut self.out }
     }
 
     pub(super) fn set_branches(&mut self, out: u32, arg: u32) {
@@ -90,7 +90,9 @@ impl Inst {
 
     #[inline]
     fn inline(self) -> u32 {
-        let [a, b, c] = self.inline;
+        let a = *core::ops::Index::index(&self.inline, 0);
+        let b = *core::ops::Index::index(&self.inline, 1);
+        let c = *core::ops::Index::index(&self.inline, 2);
         u32::from_le_bytes([a, b, c, 0])
     }
 
@@ -98,27 +100,20 @@ impl Inst {
     pub(super) fn matches(self, op: InstOp, rune: u32, pool: &[u32]) -> bool {
         match op {
             InstOp::Rune1 | InstOp::RuneAny | InstOp::RuneAnyNotNL => matches_basic(op, self.arg, rune),
-            InstOp::RuneFold => {
-                let third = self.inline();
-                if rune == self.arg || rune == self.rune_start || rune == third & !LONG_FOLD {
-                    return true;
-                }
-                if third & LONG_FOLD == 0 || rune == END_OF_INPUT {
-                    return false;
-                }
-                let mut folded = simple_fold(third & !LONG_FOLD);
-                while folded != self.arg {
-                    if folded == rune {
-                        return true;
-                    }
-                    folded = simple_fold(folded);
-                }
-                false
-            }
+            InstOp::RuneFold => matches_fold(self.arg, self.rune_start, self.inline(), rune, simple_fold),
             InstOp::Rune => matches_class(rune, self.runes(pool)),
             _ => unreachable!("not a rune instruction"),
         }
     }
+}
+
+#[inline]
+fn matches_fold(first: u32, second: u32, encoded_third: u32, rune: u32, fold: impl Fn(u32) -> u32) -> bool {
+    let third = encoded_third & !LONG_FOLD;
+    rune == first
+        || rune == second
+        || rune == third
+        || (encoded_third & LONG_FOLD != 0 && rune != END_OF_INPUT && fold(third) == rune)
 }
 
 #[inline]
@@ -184,6 +179,9 @@ pub(crate) struct Prog {
     pub(super) min_input_len: usize,
     pub(super) linear: bool,
     pub(super) cond: EmptyOp,
+    pub(super) prefilter: Option<Box<Prefilter>>,
+    // Unlike an allocation address, this cannot be reused after a program is dropped.
+    pub(super) dfa_id: u64,
 }
 
 impl Prog {
@@ -196,6 +194,10 @@ impl Prog {
             + size_of_val(&*self.runes)
             + self.prefix.literal.len()
             + self.one_pass.as_ref().map_or(0, OnePassProg::memory_usage)
+            + self
+                .prefilter
+                .as_deref()
+                .map_or(0, |p| size_of_val(p) + p.memory_usage())
     }
 }
 

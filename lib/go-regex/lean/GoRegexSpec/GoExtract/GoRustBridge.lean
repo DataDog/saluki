@@ -1,10 +1,11 @@
 import GoRegexSpec.GoExtract.GoRefinement
 import GoRegexSpec.Aeneas.RustMirRefinement
 import GoRegexSpec.Aeneas.ScannerRefinement
+import GoRegexSpec.Aeneas.DecisionRefinement
 
 open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP
 open private assertion from GoRegexSpec.PikeVM
-open private byteChar is_word_refines emptyWidthSpec from GoRegexSpec.Aeneas.RustMirRefinement
+open private byteChar is_word_refines emptyWidthSpec basicMatch rune from GoRegexSpec.Aeneas.RustMirRefinement
 
 namespace GoRegexSpec.GoExtract
 
@@ -12,9 +13,9 @@ theorem go_rust_isWordChar (b : U8) :
     GoRegexMIR.exec.is_word b = .ok (Syntax.IsWordChar (runeValue (byteChar b).val)) := by
   rw [is_word_refines, isWordChar_refines]
 
-theorem go_rust_matchRune1 (fold : Int → Int) (literal r : U32) :
+theorem go_rust_matchRune1 (literal r : U32) :
     GoRegexMIR.prog.matches_basic .Rune1 literal r = .ok
-      (Syntax.Inst.MatchRune fold ⟨7, 0, 0, [runeValue (UInt32.ofBitVec literal.bv)]⟩
+      (Syntax.Inst.MatchRune id ⟨7, 0, 0, [runeValue (UInt32.ofBitVec literal.bv)]⟩
         (runeValue (UInt32.ofBitVec r.bv))) := by
   rw [GoRegexSpec.Aeneas.matches_basic_refines, matchRune_literal_refines]
   rfl
@@ -61,6 +62,64 @@ theorem go_rust_extract {σ : Type _} {it : core.iter.traits.iterator.Iterator �
                 | none => GroupRef.name nameText), suffix)) = go ⦄ ⦄ := by
   simpa only [extract_refines] using!
     GoRegexSpec.Aeneas.extract_kernels_refine state bytes braced cs text body encoded input
+
+theorem go_rust_dot_opcode (dotNL : Bool) (r : U32)
+    (notEof : r ≠ GoRegexMIR.prog.END_OF_INPUT) :
+    (do
+      let op ← GoRegexMIR.compile.dot_opcode dotNL
+      GoRegexMIR.prog.matches_basic op 0#u32 r) =
+      .ok (Syntax.matchRune ⟨if dotNL then 6 else 5, []⟩ (runeValue (UInt32.ofBitVec r.bv))) := by
+  simp only [GoRegexSpec.Aeneas.dot_opcode_refines, GoRegexSpec.Aeneas.matches_basic_refines]
+  obtain ⟨any, notNL⟩ := astAny_refines (UInt32.ofBitVec r.bv)
+  cases dotNL <;> simp_all [basicMatch, rune]
+
+private abbrev runeInt (r : U32) : Int := Int.ofNat r.val
+
+/-- A four-member orbit exercises the packed three comparisons and the
+    production dynamic lookup on the fourth rune. `foldCall` must agree with
+    Go's successor at that rune; this is a separate table-lookup obligation. -/
+theorem go_rust_matchRuneFold {F : Type} (foldCall : core.ops.function.Fn F U32 U32) (f : F)
+    (goFold : Int → Int) (first second third fourth arg input : U32)
+    (chain : FoldChain goFold (runeInt first) (goFold (runeInt first))
+      [runeInt second, runeInt third, runeInt fourth])
+    (decoded : arg &&& ~~~(2097152#u32) = third)
+    (long : arg &&& 2097152#u32 ≠ 0#u32)
+    (notEof : input ≠ GoRegexMIR.prog.END_OF_INPUT)
+    (fourthLookup : foldCall.call f third = .ok fourth) :
+    GoRegexMIR.prog.matches_fold foldCall first second arg input f =
+      .ok (Syntax.Inst.MatchRune goFold ⟨7, 0, 1, [runeInt first]⟩ (runeInt input)) := by
+  rw [matchRune_fold_refines goFold _ _ _ (by change 3 < 0x110001; decide) chain]
+  have eq (a b : U32) : runeInt a = runeInt b ↔ a = b :=
+    ⟨fun h => UScalar.eq_of_val_eq (Int.ofNat_inj.mp h), fun h => h ▸ rfl⟩
+  have packed : GoRegexMIR.prog.LONG_FOLD = .ok 2097152#u32 := by
+    unfold GoRegexMIR.prog.LONG_FOLD
+    rfl
+  have members : (runeInt input == runeInt first ||
+      [runeInt second, runeInt third, runeInt fourth].contains (runeInt input)) =
+      (input == first || input == second || input == third || input == fourth) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem, List.mem_cons,
+      List.not_mem_nil, or_false, eq, or_assoc]
+  rw [members]
+  simp only [GoRegexMIR.prog.matches_fold, packed, lift, bind_ok, decoded]
+  by_cases h₁ : input = first
+  · simp [h₁]
+  by_cases h₂ : input = second
+  · simp [h₂]
+  by_cases h₃ : input = third
+  · simp [h₃]
+  by_cases h₄ : input = fourth
+  · subst input
+    simp [h₁, h₂, h₃, long, notEof, fourthLookup]
+  · have h₄' : fourth ≠ input := Ne.symm h₄
+    simp [h₁, h₂, h₃, h₄, h₄', long, notEof, fourthLookup]
+
+#print axioms go_rust_matchRuneFold
+
+export GoRegexSpec.Aeneas (simple_escape_refines repeat_branch_order_refines capture_slot_index_refines
+  should_expand_template_refines select_literal_match_refines)
+
+#print axioms go_rust_dot_opcode
 
 #print axioms go_rust_isWordChar
 #print axioms go_rust_matchRune1

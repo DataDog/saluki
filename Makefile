@@ -657,7 +657,7 @@ GO_REGEX_PERF_FUZZ_ARGS ?= --perf-fuzz 300 --perf-reps 3
 verify-go-regex-diff: check-rust-build-tools
 verify-go-regex-diff: ## Runs the go-regex vs. Go regexp differential (3-way with Lean when built) and tuple-space check
 	@echo "[*] Building go-oracle..."
-	@cd $(GO_REGEX_VERIFY_DIR)/go-oracle && go build -o go-oracle .
+	@sh $(GO_REGEX_VERIFY_DIR)/go-oracle/build.sh
 	@echo "[*] Running go-regex differential verification..."
 	@cd $(GO_REGEX_VERIFY_DIR)/diff-verify && cargo run --release --quiet -- ../go-oracle/go-oracle \
 		$(if $(wildcard $(GO_REGEX_LEAN_ORACLE)),--lean-oracle $(abspath $(GO_REGEX_LEAN_ORACLE))) \
@@ -667,7 +667,7 @@ verify-go-regex-diff: ## Runs the go-regex vs. Go regexp differential (3-way wit
 verify-go-regex-perf-fuzz: check-rust-build-tools
 verify-go-regex-perf-fuzz: ## Fuzzes go-regex vs. Go for CPU/memory regressions (evolutionary search, shrinking, regression export)
 	@echo "[*] Building go-oracle..."
-	@cd $(GO_REGEX_VERIFY_DIR)/go-oracle && go build -o go-oracle .
+	@sh $(GO_REGEX_VERIFY_DIR)/go-oracle/build.sh
 	@echo "[*] Running go-regex adversarial perf & memory fuzzer..."
 	@cd $(GO_REGEX_VERIFY_DIR)/diff-verify && cargo run --release --quiet -- ../go-oracle/go-oracle \
 		$(if $(wildcard $(GO_REGEX_LEAN_ORACLE)),--lean-oracle $(abspath $(GO_REGEX_LEAN_ORACLE))) \
@@ -676,6 +676,7 @@ verify-go-regex-perf-fuzz: ## Fuzzes go-regex vs. Go for CPU/memory regressions 
 .PHONY: verify-go-regex-symbolic
 verify-go-regex-symbolic: check-rust-build-tools
 verify-go-regex-symbolic: ## Runs the go-regex minterm product-DFA and bounded symbolic PikeVM equivalence checks
+	@cd $(GO_REGEX_LEAN_DIR) && lake build go_regex_oracle
 	@echo "[*] Building go-prog-dump and running go-regex symbolic equivalence checks..."
 	@cd $(GO_REGEX_VERIFY_DIR)/symbolic-equiv && cargo run --release --quiet
 
@@ -701,9 +702,9 @@ verify-go-regex-perf: ## Measures go-regex vs. Go: stage breakdown and 1/8-worke
 	done; done
 
 .PHONY: verify-go-regex-lean
-verify-go-regex-lean: ## Builds the go-regex Lean model, universal proofs, and Go 1.27.3 stdlib extraction proofs (needs lake)
+verify-go-regex-lean: ## Builds the go-regex Lean model, universal proofs, and Go 1.26.11 stdlib extraction proofs (needs lake)
 	@command -v lake >/dev/null || { echo "lake not found; install elan (https://github.com/leanprover/elan)"; exit 1; }
-	@echo "[*] Checking Go 1.27.3 stdlib extraction..."
+	@echo "[*] Checking Go 1.26.11 stdlib extraction..."
 	@bash $(GO_REGEX_LEAN_DIR)/go-extract/extract.sh --check
 	@echo "[*] Building go-regex Lean model and universal proofs..."
 	@cd $(GO_REGEX_LEAN_DIR) && lake build
@@ -711,11 +712,8 @@ verify-go-regex-lean: ## Builds the go-regex Lean model, universal proofs, and G
 .PHONY: verify-go-regex-aeneas
 verify-go-regex-aeneas: ## Checks extracted go-regex Rust MIR and builds its Lean refinement proofs (needs lake)
 	@command -v lake >/dev/null || { echo "lake not found; install elan (https://github.com/leanprover/elan)"; exit 1; }
-	@if command -v charon >/dev/null && command -v aeneas >/dev/null; then \
-		bash $(GO_REGEX_LEAN_DIR)/aeneas-proofs/extract.sh --check; \
-	else \
-		echo "[*] Skipping MIR extraction check: charon and aeneas are not both on PATH"; \
-	fi
+	@command -v charon >/dev/null && command -v aeneas >/dev/null || { echo "charon and aeneas are required on PATH" >&2; exit 1; }
+	@bash $(GO_REGEX_LEAN_DIR)/aeneas-proofs/extract.sh --check
 	@cd $(GO_REGEX_LEAN_DIR)/aeneas-proofs && CI=1 lake build
 
 .PHONY: test-all
