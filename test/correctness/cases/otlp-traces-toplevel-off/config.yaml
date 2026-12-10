@@ -118,9 +118,3 @@ procedure:
           reason: >-
             With the marking by span kind off, ADP marks the top-level spans after its samplers run. Its rare
             sampler sees no top-level span, and does not mark a trace as rare. The Agent marks them first.
-        - gap: gap/otlp-rare-sampler-enabled-payload-flag
-          issue: 3570
-          paths: [span.agent_metadata.rare_sampler_enabled]
-          kinds: [value]
-          when: {service: [probe-tlo-a, probe-tlo-b, probe-tlo-peer, probe-tlo-scope, probe-ssi]}
-          reason: The Agent says in each payload that its rare sampler is on. ADP never sets that flag.

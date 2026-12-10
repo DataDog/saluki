@@ -646,9 +646,16 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     // The trace encoder and the stats transform look up container tags to fill in missing version data. Stats also
     // carry those tags as infra tags.
     let workload_provider = Arc::new(env_provider.workload().clone());
-    let mut dd_traces_config = trace_configuration(&config.domains.traces, &config.shared, agent_env.clone())
-        .with_environment_provider(env_provider.clone())
-        .await?;
+    // The trace sampler and the trace encoder follow the same remote sampling configuration.
+    let trace_sampling = trace_sampling.unwrap_or_default();
+    let mut dd_traces_config = trace_configuration(
+        &config.domains.traces,
+        &config.shared,
+        agent_env.clone(),
+        trace_sampling.clone(),
+    )
+    .with_environment_provider(env_provider.clone())
+    .await?;
     dd_traces_config.workload_provider = Some(workload_provider.clone());
     // The trace encoder and the stats transform share one buffer, so they share its cap and its deny list.
     let container_tags_buffer = container_tags_buffer(
@@ -659,11 +666,7 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         config.shared.static_tags.eks_fargate,
     );
     dd_traces_config.container_tags_buffer = container_tags_buffer.clone();
-    let trace_sampler_config = trace_sampler_configuration(
-        &config.domains.traces,
-        agent_env.clone(),
-        trace_sampling.unwrap_or_default(),
-    );
+    let trace_sampler_config = trace_sampler_configuration(&config.domains.traces, agent_env.clone(), trace_sampling);
 
     let trace_obfuscation_config = TraceObfuscationConfiguration::new(
         obfuscation_configuration(&config.domains.traces),

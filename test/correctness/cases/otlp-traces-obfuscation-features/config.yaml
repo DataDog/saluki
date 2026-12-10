@@ -210,13 +210,6 @@ procedure:
           kinds: [missing]
           when: {name: [feat.rare.status]}
           reason: For an OTLP span with an HTTP status code, the Agent writes the code as a number and as the string tag `http.status_code`. ADP holds the number only, so the tag is missing.
-        # The rare sampler.
-        - gap: gap/otlp-rare-sampler-enabled-payload-flag
-          issue: 3570
-          paths: [span.agent_metadata.rare_sampler_enabled]
-          kinds: [value]
-          when: {service: [probe-feat-sql, probe-feat-http, probe-feat-cache, probe-feat-json, probe-feat-card, probe-feat-stack, probe-feat-component, probe-feat-big, probe-feat-rare]}
-          reason: The Agent says in each payload that its rare sampler is on. ADP never sets that flag.
         # The tags of the payload and the chunk.
         - gap: gap/otlp-apm-mode-payload-tag
           issue: 2428
