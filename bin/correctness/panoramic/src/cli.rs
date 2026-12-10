@@ -7,6 +7,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use saluki_common::time::{TimeZone, Timestamp, TimestampFormat};
 
+use crate::core::backend::{HostSlot, MAX_HOST_SLOTS};
 use crate::core::case::Timeout;
 use crate::core::participant::Os;
 use crate::participant_case::Replacement;
@@ -172,6 +173,19 @@ pub struct RunCommand {
     #[arg(short = 'p', long, default_value = "4")]
     pub parallelism: NonZeroUsize,
 
+    /// Number of host slots, from 1 to 8: how many cases with host processes run at
+    /// once, up to -p. Slot 0 is /tmp/panoramic, with the ports as declared. Slot k
+    /// is /tmp/panoramic-k, and adds 10 * k to each port of a host participant
+    #[arg(
+        long,
+        value_name = "N",
+        env = "PANORAMIC_HOST_SLOTS",
+        default_value = "1",
+        value_parser = parse_host_slots,
+        verbatim_doc_comment
+    )]
+    host_slots: NonZeroUsize,
+
     /// Output format.
     #[arg(short = 'o', long, value_enum, ignore_case = true, default_value = "text")]
     pub output: OutputFormat,
@@ -214,7 +228,22 @@ fn parse_kind_setup_timeout(text: &str) -> Result<Duration, String> {
     text.parse::<Timeout>().map(|timeout| timeout.duration)
 }
 
+/// Parses `--host-slots`.
+fn parse_host_slots(text: &str) -> Result<NonZeroUsize, String> {
+    let count: usize = text
+        .parse()
+        .map_err(|e| format!("'{}' is not a number of host slots: {}", text, e))?;
+    NonZeroUsize::new(count)
+        .filter(|count| count.get() <= MAX_HOST_SLOTS)
+        .ok_or_else(|| format!("a run has from 1 to {} host slots, not {}", MAX_HOST_SLOTS, count))
+}
+
 impl RunCommand {
+    /// The number of host slots the run uses: `--host-slots`, but no more than `-p`.
+    pub fn host_slots(&self) -> NonZeroUsize {
+        self.host_slots.min(self.parallelism)
+    }
+
     /// Gets the log directory for this run.
     ///
     /// The base comes from `--log-dir`/`PANORAMIC_LOG_DIR`, falling back to a temporary directory.
@@ -255,7 +284,7 @@ pub struct ListCommand {
 /// Print what a participant case does on one subject OS, without running anything.
 ///
 /// Loads the case and plans it for every OS it declares, so a mistake for any OS is an error on any host, then prints
-/// the plan for the selected one as JSON. Needs no Docker daemon.
+/// the plan for the selected OS and host slot as JSON. Needs no Docker daemon.
 #[derive(Args)]
 #[command(args_override_self = true)]
 pub struct PlanCommand {
@@ -266,6 +295,19 @@ pub struct PlanCommand {
     /// Defaults to the host's OS
     #[arg(long, value_parser = str::parse::<Os>, default_value_t = Os::host(), verbatim_doc_comment)]
     pub subject_os: Os,
+
+    /// The host slot to print the plan for, from 0 to 7. Slot 0 is /tmp/panoramic,
+    /// with the ports as declared. Slot k is /tmp/panoramic-k, and adds 10 * k to each
+    /// port of a host participant. A case without host processes has the same plan in
+    /// every slot. Defaults to 0
+    #[arg(
+        long,
+        value_name = "SLOT",
+        value_parser = str::parse::<HostSlot>,
+        default_value = "0",
+        verbatim_doc_comment
+    )]
+    pub host_slot: HostSlot,
 
     /// Print the plan in a format for people instead of JSON.
     #[arg(long)]
@@ -299,7 +341,11 @@ mod tests {
 
     /// Panoramic's own settings, each an argument on `run` with a `PANORAMIC_*` fallback that clap
     /// renders next to the flag.
-    const PANORAMIC_ENV_FALLBACKS: &[(&str, &str)] = &[("log_dir", "PANORAMIC_LOG_DIR"), ("set", "PANORAMIC_SET")];
+    const PANORAMIC_ENV_FALLBACKS: &[(&str, &str)] = &[
+        ("log_dir", "PANORAMIC_LOG_DIR"),
+        ("set", "PANORAMIC_SET"),
+        ("host_slots", "PANORAMIC_HOST_SLOTS"),
+    ];
 
     fn run_command_of(cli: &Cli) -> &RunCommand {
         match &cli.command {
@@ -451,6 +497,7 @@ mod tests {
         let cmd = run_command_of(&cli);
 
         assert_eq!(cmd.parallelism.get(), 4);
+        assert_eq!(cmd.host_slots().get(), 1);
         assert!(matches!(cmd.output, OutputFormat::Text));
         assert_eq!(cmd.kind_cluster_name, crate::kind::DEFAULT_CLUSTER_NAME);
         assert_eq!(cmd.subject_os, Os::host());
@@ -631,6 +678,76 @@ mod tests {
             }
             Command::Run(_) | Command::Plan(_) => panic!("expected a `list` invocation"),
         }
+    }
+
+    #[test]
+    fn a_run_has_from_one_to_max_host_slots_and_no_more_than_its_parallelism() {
+        let host_slots = |args: &[&str]| {
+            let args = ["panoramic", "run", "-d", "cases"]
+                .into_iter()
+                .chain(args.iter().copied());
+            Cli::try_parse_from(args).map(|cli| run_command_of(&cli).host_slots().get())
+        };
+        let most = MAX_HOST_SLOTS.to_string();
+        assert_eq!(host_slots(&[]).expect("no host slots should parse"), 1);
+        assert_eq!(
+            host_slots(&["--host-slots", "2"]).expect("2 host slots should parse"),
+            2
+        );
+        assert_eq!(
+            host_slots(&["-p", "12", "--host-slots", &most]).expect("the most host slots should parse"),
+            MAX_HOST_SLOTS
+        );
+        assert_eq!(
+            host_slots(&["-p", "2", "--host-slots", &most]).expect("more host slots than -p should parse"),
+            2
+        );
+        for rejected in ["0".to_string(), (MAX_HOST_SLOTS + 1).to_string(), "all".to_string()] {
+            assert!(
+                host_slots(&["--host-slots", &rejected]).is_err(),
+                "--host-slots {} should be rejected",
+                rejected
+            );
+        }
+
+        let help = Cli::command()
+            .find_subcommand_mut("run")
+            .expect("run subcommand should exist")
+            .render_long_help()
+            .to_string();
+        assert!(
+            help.contains(&format!("from 1 to {}", MAX_HOST_SLOTS)),
+            "help was:\n{}",
+            help
+        );
+    }
+
+    #[test]
+    fn plan_takes_a_host_slot_of_a_run() {
+        let host_slot = |args: &[&str]| {
+            let args = ["panoramic", "plan", "case"].into_iter().chain(args.iter().copied());
+            Cli::try_parse_from(args).map(|cli| match cli.command {
+                Command::Plan(cmd) => cmd.host_slot,
+                Command::Run(_) | Command::List(_) => panic!("expected a `plan` invocation"),
+            })
+        };
+        assert_eq!(host_slot(&[]).expect("no host slot should parse").index, 0);
+        let last = (MAX_HOST_SLOTS - 1).to_string();
+        assert_eq!(
+            host_slot(&["--host-slot", &last])
+                .expect("the last host slot should parse")
+                .root,
+            format!("/tmp/panoramic-{}", last)
+        );
+        assert!(host_slot(&["--host-slot", &MAX_HOST_SLOTS.to_string()]).is_err());
+        assert!(host_slot(&["--host-slot", "first"]).is_err());
+
+        let help = Cli::command()
+            .find_subcommand_mut("plan")
+            .expect("plan subcommand should exist")
+            .render_long_help()
+            .to_string();
+        assert!(help.contains(&format!("from 0 to {}", last)), "help was:\n{}", help);
     }
 
     #[test]

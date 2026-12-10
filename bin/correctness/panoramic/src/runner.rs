@@ -2,7 +2,9 @@
 //!
 //! The runner sends progress and results to the run collector as events.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
+use std::sync::{Mutex, PoisonError};
 use std::{
     io::Write as _,
     path::{Path, PathBuf},
@@ -17,6 +19,7 @@ use tokio::sync::{mpsc, Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
+use crate::core::backend::HostSlot;
 use crate::core::deadline::{Budget, Deadline};
 use crate::core::ledger::RECLAIM_TIME;
 use crate::core::plan::CasePlan;
@@ -42,6 +45,9 @@ pub(crate) struct RunArgs {
     /// The number of tests to run in parallel.
     parallelism: NonZeroUsize,
 
+    /// The number of host slots: how many tests that run host processes run in parallel, up to `parallelism`.
+    host_slots: NonZeroUsize,
+
     /// Whether to stop execution at the first failure.
     fail_fast: bool,
 
@@ -58,6 +64,7 @@ impl RunArgs {
     pub(crate) fn new(cancel_all: CancellationToken, event_sender: EventSender) -> Self {
         Self {
             parallelism: NonZeroUsize::MIN,
+            host_slots: NonZeroUsize::MIN,
             fail_fast: false,
             event_sender,
             cancel_all,
@@ -66,6 +73,12 @@ impl RunArgs {
 
     pub(crate) fn with_parallelism(mut self, parallelism: NonZeroUsize) -> Self {
         self.parallelism = parallelism;
+        self
+    }
+
+    /// Sets the number of host slots. The discovered cases must be planned for each of them.
+    pub(crate) fn with_host_slots(mut self, host_slots: NonZeroUsize) -> Self {
+        self.host_slots = host_slots;
         self
     }
 
@@ -90,35 +103,75 @@ pub(crate) struct Runner {
 struct Permits {
     /// One for each test that runs.
     general: Semaphore,
-    /// One for the test that runs host processes, whose fixed ports another such test would collide with.
+    /// One for each host slot. A test that runs host processes holds one, with a slot from `free_slots`.
     host: Semaphore,
+    /// The host slots that no test holds. A test returns its slot before it releases its host permit, so a test that
+    /// gets a host permit always finds a slot here.
+    free_slots: Mutex<BTreeSet<usize>>,
 }
 
 /// A test's hold on the runner's permits, released when it is dropped.
 struct Held<'a> {
     _general: SemaphorePermit<'a>,
-    _host: Option<SemaphorePermit<'a>>,
+    host: Option<SlotLease<'a>>,
+}
+
+impl Held<'_> {
+    /// The host slot the test runs in, if it runs host processes.
+    fn host_slot(&self) -> Option<usize> {
+        self.host.as_ref().map(|lease| lease.slot)
+    }
+}
+
+/// A test's hold on one host slot and its host permit.
+struct SlotLease<'a> {
+    slot: usize,
+    free_slots: &'a Mutex<BTreeSet<usize>>,
+    _permit: SemaphorePermit<'a>,
+}
+
+impl Drop for SlotLease<'_> {
+    // The fields drop after this, so the slot is free before the permit is released.
+    fn drop(&mut self) {
+        self.free_slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(self.slot);
+    }
 }
 
 impl Permits {
-    fn new(parallelism: usize) -> Self {
+    fn new(parallelism: usize, host_slots: usize) -> Self {
         Self {
             general: Semaphore::new(parallelism),
-            host: Semaphore::new(1),
+            host: Semaphore::new(host_slots),
+            free_slots: Mutex::new((0..host_slots).collect()),
         }
     }
 
-    /// Waits for what `test` needs. A test that runs host processes takes the host permit first, so it does not hold a
-    /// general permit while it waits for the host. The permits are held until the test has run and reclaimed.
+    /// Waits for what `test` needs. A test that runs host processes takes a host permit and the lowest free host slot
+    /// first, so it does not hold a general permit while it waits for a slot. The permits are held until the test has
+    /// run and reclaimed.
     async fn acquire(&self, test: &dyn Test) -> Held<'_> {
         let host = if test.runs_host_processes() {
-            Some(self.host.acquire().await.unwrap())
+            let permit = self.host.acquire().await.unwrap();
+            let slot = self
+                .free_slots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_first()
+                .expect("a host permit should come with a free host slot");
+            Some(SlotLease {
+                slot,
+                free_slots: &self.free_slots,
+                _permit: permit,
+            })
         } else {
             None
         };
         Held {
             _general: self.general.acquire().await.unwrap(),
-            _host: host,
+            host,
         }
     }
 }
@@ -149,6 +202,7 @@ impl Runner {
     pub(crate) async fn run_tests(&self, args: RunArgs) {
         let RunArgs {
             parallelism,
+            host_slots,
             fail_fast,
             event_sender,
             cancel_all,
@@ -160,14 +214,12 @@ impl Runner {
             total_tests: tests.len(),
         });
 
-        let parallelism = parallelism.get();
-        let permits = Arc::new(Permits::new(parallelism));
+        let permits = Arc::new(Permits::new(parallelism.get(), host_slots.get()));
 
         if fail_fast {
             self.run_fail_fast(&tests, &permits, &event_sender, &cancel_all).await;
         } else {
-            self.run_parallel(&tests, parallelism, &permits, &event_sender, &cancel_all)
-                .await;
+            self.run_parallel(&tests, &permits, &event_sender, &cancel_all).await;
         }
     }
 
@@ -179,9 +231,12 @@ impl Runner {
                 break;
             }
 
-            let _permits = permits.acquire(*test).await;
+            // Each test releases its slot before the next one starts, so every test that runs host processes gets
+            // slot 0.
+            let held = permits.acquire(*test).await;
             let result = Self::run_one(
                 *test,
+                held.host_slot(),
                 event_sender,
                 cancel_all,
                 self.log_base_dir.clone(),
@@ -195,9 +250,10 @@ impl Runner {
         }
     }
 
+    /// Runs every test as soon as it gets its permits. Only the permits bound how many run at once, so a test that waits
+    /// for a host slot does not keep a test without host processes from starting.
     async fn run_parallel(
-        &self, tests: &[&dyn Test], parallelism: usize, permits: &Arc<Permits>, event_sender: &EventSender,
-        cancel_all: &CancellationToken,
+        &self, tests: &[&dyn Test], permits: &Arc<Permits>, event_sender: &EventSender, cancel_all: &CancellationToken,
     ) {
         let mut futures = stream::FuturesUnordered::new();
 
@@ -211,26 +267,23 @@ impl Runner {
                     return;
                 }
 
-                let _permits = permits.acquire(*test).await;
+                let held = permits.acquire(*test).await;
 
                 if cancel.is_cancelled() {
                     return;
                 }
 
-                Self::run_one(*test, event_sender, &cancel, log_base_dir, settings).await;
+                Self::run_one(*test, held.host_slot(), event_sender, &cancel, log_base_dir, settings).await;
             });
-
-            while futures.len() >= parallelism {
-                futures.next().await;
-            }
         }
 
         while futures.next().await.is_some() {}
     }
 
+    /// Runs `test`, in host slot `host_slot` if it runs host processes.
     async fn run_one(
-        test: &dyn Test, event_sender: &EventSender, cancel_all: &CancellationToken, log_base_dir: PathBuf,
-        settings: RunnerSettings,
+        test: &dyn Test, host_slot: Option<usize>, event_sender: &EventSender, cancel_all: &CancellationToken,
+        log_base_dir: PathBuf, settings: RunnerSettings,
     ) -> TestResult {
         let name = test.name();
         let suite = test.suite();
@@ -249,6 +302,7 @@ impl Runner {
                 format!("Error creating log directory at {}: {e}", log_dir.display()),
             );
             result.case_path = Some(test.case_path());
+            result.host_slot = host_slot;
 
             // Report setup failures through events so the collector accounts for the selected test.
             let _ = event_sender.send(TestEvent::TestStarted { name });
@@ -261,7 +315,7 @@ impl Runner {
         }
 
         let case = Deadline::after(Budget::Case, timeout);
-        let tctx = TestContext::new(test_cancel.clone(), case, log_dir.clone(), settings);
+        let tctx = TestContext::new(test_cancel.clone(), case, log_dir.clone(), settings, host_slot);
 
         let _ = event_sender.send(TestEvent::TestStarted { name: name.clone() });
 
@@ -299,7 +353,7 @@ impl Runner {
 
         // Cleanup does not change the outcome, and a second signal can end the run during it, so the plan of a case that
         // did not pass is written first.
-        if let Some(plan) = test.participant_case().and_then(|case| case.plan.as_ref().ok()) {
+        if let Some(plan) = test.participant_case().and_then(|case| case.plan(host_slot).ok()) {
             if !result.outcome.is_passed() {
                 write_plan(plan, &log_dir);
             }
@@ -333,6 +387,7 @@ impl Runner {
         // it stamps that provenance onto the result before anything reports on it.
         result.case_path = Some(test.case_path());
         result.log_dir = Some(log_dir.clone());
+        result.host_slot = host_slot;
 
         write_result_log(&result, &log_dir);
         crate::machine_output::write_test_report(&result, &log_dir);
@@ -456,6 +511,12 @@ fn write_result_log(result: &TestResult, dir: impl AsRef<Path>) {
     for line in result.cause_lines() {
         let _ = writeln!(f, "{}", line);
     }
+    if let Some(index) = result.host_slot {
+        let _ = match HostSlot::numbered(index) {
+            Ok(slot) => writeln!(f, "Host slot {} ({}, ports +{})", index, slot.root, slot.port_offset),
+            Err(e) => writeln!(f, "Host slot {}: {}", index, e),
+        };
+    }
 
     let ran: Vec<_> = result
         .assertion_results
@@ -511,8 +572,10 @@ impl TestResult {
 /// Scripted tests and settings for exercising [`Runner`].
 #[cfg(test)]
 pub(crate) mod test_support {
+    use std::collections::BTreeMap;
+
     use futures::future::join_all;
-    use tokio::sync::Notify;
+    use tokio::sync::{watch, Notify};
 
     use super::*;
     use crate::core::record::{RunningStep, StepResult, Verdict};
@@ -580,6 +643,79 @@ pub(crate) mod test_support {
         pub(crate) spawns: Option<TaskProbe>,
         /// The participant case the test stands for, which the runner reads the plan of.
         pub(crate) case: Option<ParticipantCase>,
+        /// Whether the test runs host processes, so it needs a host slot.
+        pub(crate) host: bool,
+        /// Holds the test once it has entered its phase, until the lot lets it go.
+        pub(crate) lot: Option<Lot>,
+    }
+
+    /// Holds scripted tests while they run, and records the host slot of each.
+    #[derive(Clone)]
+    pub(crate) struct Lot(Arc<watch::Sender<LotState>>);
+
+    /// What a [`Lot`] has seen.
+    #[derive(Clone, Debug, Default)]
+    pub(crate) struct LotState {
+        /// The host slot of each test the lot holds, by name.
+        pub(crate) held: BTreeMap<String, Option<usize>>,
+        /// The name and host slot of each test, in the order the tests entered.
+        pub(crate) entered: Vec<(String, Option<usize>)>,
+        /// The tests that entered while the lot held another test in the same host slot.
+        pub(crate) shared: Vec<String>,
+        /// The most tests with a host slot that the lot held at once.
+        pub(crate) most_in_slots: usize,
+        /// The tests the lot lets go.
+        released: BTreeSet<String>,
+        /// Whether the lot lets every test go.
+        all_released: bool,
+    }
+
+    impl Default for Lot {
+        fn default() -> Self {
+            Self(Arc::new(watch::channel(LotState::default()).0))
+        }
+    }
+
+    impl Lot {
+        /// Records that test `name` entered in host slot `slot`, and holds it until the lot lets it go.
+        async fn hold(&self, name: &str, slot: Option<usize>) {
+            self.0.send_modify(|state| {
+                if slot.is_some() && state.held.values().any(|held| *held == slot) {
+                    state.shared.push(name.to_string());
+                }
+                state.held.insert(name.to_string(), slot);
+                state.entered.push((name.to_string(), slot));
+                let in_slots = state.held.values().filter(|held| held.is_some()).count();
+                state.most_in_slots = state.most_in_slots.max(in_slots);
+            });
+            self.wait_for(|state| state.all_released || state.released.contains(name))
+                .await;
+            self.0.send_modify(|state| {
+                state.held.remove(name);
+            });
+        }
+
+        /// Lets test `name` go.
+        pub(crate) fn release(&self, name: &str) {
+            self.0.send_modify(|state| {
+                state.released.insert(name.to_string());
+            });
+        }
+
+        /// Lets every test go, now and when it enters.
+        pub(crate) fn release_all(&self) {
+            self.0.send_modify(|state| state.all_released = true);
+        }
+
+        /// Waits until `ready` holds for what the lot has seen, and returns it.
+        pub(crate) async fn wait_for(&self, ready: impl FnMut(&LotState) -> bool) -> LotState {
+            self.0
+                .subscribe()
+                .wait_for(ready)
+                .await
+                .expect("the lot should keep its sender")
+                .clone()
+        }
     }
 
     /// Observes task shutdown for a [`ScriptedTest`].
@@ -628,6 +764,8 @@ pub(crate) mod test_support {
                 registers: None,
                 spawns: None,
                 case: None,
+                host: false,
+                lot: None,
             }
         }
     }
@@ -658,6 +796,10 @@ pub(crate) mod test_support {
             "linux".to_string()
         }
 
+        fn runs_host_processes(&self) -> bool {
+            self.host
+        }
+
         fn participant_case(&self) -> Option<&ParticipantCase> {
             self.case.as_ref()
         }
@@ -683,6 +825,9 @@ pub(crate) mod test_support {
             let phase = tctx.phases.enter(self.phase);
             if let Some(entered) = &self.entered {
                 entered.notify_one();
+            }
+            if let Some(lot) = &self.lot {
+                lot.hold(&self.name, tctx.host_slot).await;
             }
 
             let scripted = |status| vec![step(0, "scripted", status)];
@@ -848,7 +993,7 @@ pub(crate) mod test_support {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::test_support::{test_runner_settings, Behavior, ScriptedStep, ScriptedTest, TaskProbe};
+    use super::test_support::{test_runner_settings, Behavior, Lot, LotState, ScriptedStep, ScriptedTest, TaskProbe};
     use super::*;
     use crate::core::participant::Os;
     use crate::core::record::StepStatus;
@@ -877,7 +1022,7 @@ mod tests {
 
         tokio::time::timeout(
             bound,
-            Runner::run_one(test, &tx, cancel_all, log_base_dir.to_path_buf(), settings),
+            Runner::run_one(test, None, &tx, cancel_all, log_base_dir.to_path_buf(), settings),
         )
         .await
         .expect("the runner should finish the test within the bound")
@@ -952,6 +1097,7 @@ mod tests {
 
         let result = Runner::run_one(
             &ScriptedTest::new("stuck", Behavior::WaitForCancel { finish_on_cancel: true }),
+            None,
             &tx,
             &CancellationToken::new(),
             occupied_base_dir.path().to_path_buf(),
@@ -1213,16 +1359,55 @@ mod tests {
 
     /// Loads a participant case that plans for Linux, which needs no Linux host, from a directory under `cases`.
     fn participant_case(cases: &Path) -> ParticipantCase {
+        load_case(
+            cases,
+            "timeout: 1m\nsubject_os: [linux]\nparticipants:\n  app:\n    subject: true\n    image: alpine:3.20\nprocedure: []\n",
+            &[],
+        )
+    }
+
+    /// Loads the case `config` from a directory under `cases`, for Linux and for the host slots `slots` after slot 0.
+    fn load_case(cases: &Path, config: &str, slots: &[HostSlot]) -> ParticipantCase {
         let dir = cases.join("planned");
         std::fs::create_dir_all(&dir).expect("the case directory should be creatable");
-        std::fs::write(
-            dir.join("config.yaml"),
-            "timeout: 1m\nsubject_os: [linux]\nparticipants:\n  app:\n    subject: true\n    image: alpine:3.20\nprocedure: []\n",
-        )
-        .expect("the case file should be writable");
-        ParticipantCase::load(&dir, Os::Linux, &BTreeMap::new(), &crate::registry())
+        std::fs::write(dir.join("config.yaml"), config).expect("the case file should be writable");
+        ParticipantCase::load(&dir, Os::Linux, &BTreeMap::new(), &crate::registry(), slots)
             .unwrap_or_else(|errors| panic!("{errors:?}"))
             .0
+    }
+
+    #[tokio::test]
+    async fn a_host_case_that_does_not_pass_writes_the_plan_of_its_host_slot() {
+        let log_base_dir = tempfile::tempdir().expect("temp dir should be creatable");
+        let cases = tempfile::tempdir().expect("temp dir should be creatable");
+        let slots = [1, 2].map(|index| HostSlot::numbered(index).expect("the host slot should exist"));
+        let config = "timeout: 1m\nsubject_os: [linux]\nparticipants:\n  app:\n    subject: true\n    realization: \
+                      {enclosure: host-process-group}\n    programs:\n      - {name: main, path: sh}\nprocedure: []\n";
+        let test = ScriptedTest {
+            host: true,
+            case: Some(load_case(cases.path(), config, &slots)),
+            ..ScriptedTest::new("planned", Behavior::Fail)
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+
+        let result = Runner::run_one(
+            &test,
+            Some(2),
+            &tx,
+            &CancellationToken::new(),
+            log_base_dir.path().to_path_buf(),
+            test_runner_settings(),
+        )
+        .await;
+
+        assert_eq!(result.outcome, TestOutcome::Failed);
+        let log_dir = result
+            .log_dir
+            .as_ref()
+            .expect("the runner should record the log directory");
+        let written = std::fs::read_to_string(log_dir.join(PLAN_FILE)).expect("plan.json should exist");
+        let plan: serde_json::Value = serde_json::from_str(&written).expect("plan.json should parse");
+        assert_eq!(plan["host_slot"]["root"], "/tmp/panoramic-2", "{plan:#}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1483,5 +1668,168 @@ mod tests {
             statuses(&result),
             [("process_stable_for", None, StepStatus::Interrupted)]
         );
+    }
+
+    /// Spawns a run of `tests` with `parallelism` and `host_slots`. Discards events.
+    fn spawn_run(
+        tests: Vec<ScriptedTest>, parallelism: usize, host_slots: usize, fail_fast: bool, log_base_dir: &Path,
+    ) -> tokio::task::JoinHandle<()> {
+        let mut runner = Runner::new(log_base_dir, test_runner_settings());
+        for test in tests {
+            runner.register(Box::new(test)).expect("scripted test names are unique");
+        }
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let count = |count| NonZeroUsize::new(count).expect("a count of tests should not be zero");
+        let args = RunArgs::new(CancellationToken::new(), tx)
+            .with_parallelism(count(parallelism))
+            .with_host_slots(count(host_slots))
+            .with_fail_fast(fail_fast);
+        tokio::spawn(async move { runner.run_tests(args).await })
+    }
+
+    /// Creates a test that `lot` holds, which runs host processes if `host` is set.
+    fn held(lot: &Lot, name: &str, host: bool) -> ScriptedTest {
+        ScriptedTest {
+            host,
+            lot: Some(lot.clone()),
+            ..ScriptedTest::new(name, Behavior::Pass)
+        }
+    }
+
+    /// Waits within [`BOUND`] until `ready` holds for what `lot` has seen.
+    async fn lot_reaches(lot: &Lot, ready: impl FnMut(&LotState) -> bool) -> LotState {
+        tokio::time::timeout(BOUND, lot.wait_for(ready))
+            .await
+            .expect("the run should reach the state within the bound")
+    }
+
+    #[tokio::test]
+    async fn host_tests_run_at_once_up_to_the_host_slots_and_never_share_one() {
+        let log_base_dir = tempfile::tempdir().expect("temp dir should be creatable");
+        let lot = Lot::default();
+        let mut tests: Vec<ScriptedTest> = (0..5).map(|i| held(&lot, &format!("host-{}", i), true)).collect();
+        tests.extend((0..2).map(|i| held(&lot, &format!("container-{}", i), false)));
+        let run = spawn_run(tests, 4, 2, false, log_base_dir.path());
+
+        // Two host tests fill the host slots, and the two other tests fill the rest of the parallelism.
+        let state = lot_reaches(&lot, |state| state.held.len() == 4).await;
+        let mut slots: Vec<Option<usize>> = state.held.values().copied().collect();
+        slots.sort();
+        assert_eq!(slots, [None, None, Some(0), Some(1)], "{:?}", state.held);
+
+        // The next host test gets the slot that a host test leaves.
+        let leaving = state
+            .held
+            .iter()
+            .find(|(_, slot)| **slot == Some(0))
+            .map(|(name, _)| name.clone())
+            .expect("a test should hold slot 0");
+        lot.release(&leaving);
+        let state = lot_reaches(&lot, |state| state.entered.len() == 5).await;
+        assert_eq!(state.entered[4].1, Some(0), "{:?}", state.entered);
+
+        lot.release_all();
+        tokio::time::timeout(BOUND, run)
+            .await
+            .expect("the run should finish within the bound")
+            .expect("the run should not panic");
+        let state = lot_reaches(&lot, |_| true).await;
+        assert_eq!(state.entered.len(), 7, "{:?}", state.entered);
+        assert_eq!(state.shared, Vec::<String>::new());
+        assert_eq!(state.most_in_slots, 2);
+    }
+
+    #[tokio::test]
+    async fn a_test_without_host_processes_runs_while_a_host_test_waits_for_a_slot() {
+        let log_base_dir = tempfile::tempdir().expect("temp dir should be creatable");
+        let lot = Lot::default();
+        let tests = vec![
+            held(&lot, "host-0", true),
+            held(&lot, "host-1", true),
+            held(&lot, "container", false),
+        ];
+        let run = spawn_run(tests, 2, 1, false, log_base_dir.path());
+
+        let state = lot_reaches(&lot, |state| state.held.len() == 2).await;
+        let mut slots: Vec<Option<usize>> = state.held.values().copied().collect();
+        slots.sort();
+        assert_eq!(slots, [None, Some(0)], "{:?}", state.held);
+        assert_eq!(state.held.get("container"), Some(&None));
+
+        lot.release_all();
+        tokio::time::timeout(BOUND, run)
+            .await
+            .expect("the run should finish within the bound")
+            .expect("the run should not panic");
+        let state = lot_reaches(&lot, |_| true).await;
+        let mut entered = state.entered.clone();
+        entered.sort();
+        let expected = [("container", None), ("host-0", Some(0)), ("host-1", Some(0))];
+        assert_eq!(entered, expected.map(|(name, slot)| (name.to_string(), slot)));
+    }
+
+    #[tokio::test]
+    async fn fail_fast_runs_every_host_test_in_slot_0() {
+        let log_base_dir = tempfile::tempdir().expect("temp dir should be creatable");
+        let lot = Lot::default();
+        lot.release_all();
+        let tests = vec![
+            held(&lot, "host-0", true),
+            held(&lot, "container", false),
+            held(&lot, "host-1", true),
+        ];
+        let run = spawn_run(tests, 4, 2, true, log_base_dir.path());
+
+        tokio::time::timeout(BOUND, run)
+            .await
+            .expect("the run should finish within the bound")
+            .expect("the run should not panic");
+        let state = lot_reaches(&lot, |_| true).await;
+        let expected = [("host-0", Some(0)), ("container", None), ("host-1", Some(0))];
+        assert_eq!(state.entered, expected.map(|(name, slot)| (name.to_string(), slot)));
+    }
+
+    #[tokio::test]
+    async fn the_result_files_of_a_test_name_its_host_slot() {
+        let log_base_dir = tempfile::tempdir().expect("temp dir should be creatable");
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let run = |name: &str, slot: Option<usize>| {
+            let test = ScriptedTest {
+                host: slot.is_some(),
+                ..ScriptedTest::new(name, Behavior::Pass)
+            };
+            let tx = tx.clone();
+            let log_base_dir = log_base_dir.path().to_path_buf();
+            async move {
+                Runner::run_one(
+                    &test,
+                    slot,
+                    &tx,
+                    &CancellationToken::new(),
+                    log_base_dir,
+                    test_runner_settings(),
+                )
+                .await
+            }
+        };
+
+        let in_slot = run("host", Some(2)).await;
+        assert_eq!(in_slot.host_slot, Some(2));
+        assert_eq!(written_report(&in_slot)["host_slot"], 2);
+        let log_dir = in_slot
+            .log_dir
+            .as_ref()
+            .expect("the runner should record the log directory");
+        let result_log = std::fs::read_to_string(log_dir.join("result.log")).expect("result.log should exist");
+        assert_eq!(
+            result_log.lines().nth(1),
+            Some("Host slot 2 (/tmp/panoramic-2, ports +20)"),
+            "{result_log}"
+        );
+
+        let without = run("container", None).await;
+        assert_eq!(without.host_slot, None);
+        let report = written_report(&without);
+        assert!(report.get("host_slot").is_none(), "{report:#}");
     }
 }

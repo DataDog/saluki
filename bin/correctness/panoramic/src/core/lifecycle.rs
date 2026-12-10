@@ -176,6 +176,7 @@ impl Case<'_> {
     async fn prepare(&mut self) -> Result<(), String> {
         let run = self.run;
         let cx = Preparing {
+            root: self.plan.host_slot.as_ref().map(|slot| slot.root.as_str()),
             ledger: run.ledger,
             tasks: run.tasks,
             cancel: run.cancel,

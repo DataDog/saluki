@@ -28,6 +28,16 @@ impl fmt::Display for CasePlan {
         for (enclosure, resources) in &self.scope {
             writeln!(f, "{:<9} {:<20} {}", "scope", enclosure.to_string(), resources)?;
         }
+        if let Some(slot) = &self.host_slot {
+            writeln!(
+                f,
+                "{:<9} {:<20} {}, ports +{}",
+                "host slot",
+                slot.index.to_string(),
+                slot.root,
+                slot.port_offset
+            )?;
+        }
         for (name, participant) in &self.participants {
             writeln!(f)?;
             participant.print(name, f)?;
@@ -110,6 +120,7 @@ impl PlannedParticipant {
             .map(|(option, value)| format!("{}={}", option, value))
             .collect();
         field(f, "options", options)?;
+        field(f, "dir", &self.dir)?;
 
         match &self.launch {
             Launch::Image { image, command, args } => {
@@ -242,7 +253,7 @@ fn endpoint_line(name: &str, endpoint: &PlannedEndpoint) -> String {
     if endpoint.tls {
         protocol.push_str(" tls");
     }
-    let mut line = format!("{:<22}{:<16}{:<42}", name, protocol, endpoint.address.to_string());
+    let mut line = format!("{:<21} {:<15} {:<42}", name, protocol, endpoint.address.to_string());
     if endpoint.published {
         line.push_str("  published; host port chosen at start");
     }

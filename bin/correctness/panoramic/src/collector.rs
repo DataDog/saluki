@@ -358,6 +358,7 @@ mod tests {
                 Vec::new(),
                 "linux".to_string(),
                 1,
+                1,
                 log_dir.path().to_path_buf(),
                 selected,
             );
@@ -670,6 +671,7 @@ mod tests {
             Vec::new(),
             "linux".to_string(),
             1,
+            1,
             log_dir.path().to_path_buf(),
             selected,
         );
@@ -737,6 +739,7 @@ mod tests {
                 Vec::new(),
                 "linux".to_string(),
                 1,
+                1,
                 log_dir.path().to_path_buf(),
                 Vec::new(),
             );
@@ -761,6 +764,7 @@ mod tests {
         let report = RunReport::new(
             Vec::new(),
             "linux".to_string(),
+            1,
             1,
             log_dir.path().to_path_buf(),
             vec!["a".to_string()],
