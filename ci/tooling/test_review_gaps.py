@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import textwrap
 import unittest.mock
+from datetime import date
 from pathlib import Path
 
 
@@ -141,6 +142,7 @@ class NormalizePrTest(unittest.TestCase):
             "isCrossRepository": False,
             "authorAssociation": "MEMBER",
             "author": user("alice"),
+            "authorAssociation": "MEMBER",
             "files": page([{"path": "lib/saluki-io/src/lib.rs"}], more=True),
             "reviews": page(
                 [
@@ -627,7 +629,7 @@ class RunTest(unittest.TestCase):
             out = Path(directory)
             target = out / "7" / "main"
             (target / "_prepare").mkdir(parents=True)
-            (target / "_prepare" / "guidelines.md").write_text("rules\n")
+            (target / "_prepare" / "prompt.md").write_text("prompt\n")
             (target / "_prepare" / "meta.json").write_text(json.dumps({"pr": 7}))
             runs = out / "7" / "runs" / "main"
             (runs / "3").mkdir(parents=True)
@@ -672,6 +674,194 @@ class ActionPinTest(unittest.TestCase):
         other = "uses: DataDog/code-review-action/.github/workflows/code-review.yml@" + "a" * 40 + "\n"
         self.assertIn("pins code-review-action aaaaaaaaaaaa", self.check(other))
         self.assertIn("can't find the code-review-action pin", self.check(None))
+
+
+class IngestTest(unittest.TestCase):
+    def arguments(self, out: Path, file: Path, run: int | None = None) -> argparse.Namespace:
+        return argparse.Namespace(out=out, pr=7, variant="proposed", file=file, run=run, reviewer="ingested")
+
+    def test_stores_each_review_as_the_next_run_and_scores_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            prepare = out / "7" / "proposed" / "_prepare"
+            prepare.mkdir(parents=True)
+            (prepare / "prompt.md").write_text("prompt")
+            (prepare / "diff.patch").write_text("+++ b/a.rs\n@@ -1,0 +1,2 @@\n+x\n+y\n")
+            review_path = out / "review.txt"
+            review = {"body": "b", "event": "COMMENT", "comments": [{"path": "a.rs", "line": 2, "body": "c"}]}
+            review_path.write_text("Done.\n" + json.dumps(review))
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                subject.ingest_command(self.arguments(out, review_path))
+                subject.ingest_command(self.arguments(out, review_path))
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    subject.score_command(argparse.Namespace(out=out, variants=[], json=True))
+
+            runs = out / "7" / "runs" / "proposed"
+            self.assertEqual(sorted(path.name for path in runs.iterdir()), ["1", "2"])
+            self.assertEqual(json.loads((runs / "2" / "source.json").read_text()), {"reviewer": "ingested"})
+            rows = json.loads(stdout.getvalue())
+            rows = [(row["run"], row["reviewer"], row["valid"]) for row in rows]
+            self.assertEqual(rows, [("1", "ingested", 1), ("2", "ingested", 1)])
+
+    def test_rejects_an_unprepared_variant_or_a_file_without_a_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            bad = out / "bad.txt"
+            bad.write_text("no review here")
+            with self.assertRaisesRegex(subject.ToolError, "isn't prepared"):
+                subject.ingest_command(self.arguments(out, bad))
+            (out / "7" / "proposed" / "_prepare").mkdir(parents=True)
+            (out / "7" / "proposed" / "_prepare" / "prompt.md").write_text("prompt")
+            with self.assertRaisesRegex(subject.ToolError, "can't read a review"):
+                subject.ingest_command(self.arguments(out, bad))
+
+
+def record(number: int, human: list[str], ai: list[str] = ()) -> dict:
+    def item(kind: str, body: str) -> dict:
+        return {"author": {"login": "x", "kind": kind, "reviewer": "x"}, "body": body}
+
+    return {
+        "number": number,
+        "reviews": [item("ai", body) for body in ai],
+        "comments": [],
+        "threads": [{"comments": [item("human", body) for body in human]}],
+    }
+
+
+class CheckStateTest(unittest.TestCase):
+    REGIONS = {"conventions.md#numbers", "how-we-review.md#do-not-flag"}
+
+    def records(self) -> dict:
+        return {
+            1: record(1, ["This rate limit   defaults to zero, which\ndisables it."], ai=["Consider a constant."]),
+            2: record(2, ["A zero default turns the limit off silently.", "> Consider a constant.\nAgreed."],
+                      ai=["Consider a constant."]),
+        }
+
+    def rule(self, **changes) -> dict:
+        rule = {
+            "id": "zero-disables-a-limit",
+            "summary": "A setting where zero disables a limit needs a check or a comment.",
+            "class": "uncovered",
+            "region": "conventions.md#numbers",
+            "commit": "chore(dev): flag limits that zero disables",
+            "sources": [
+                {"pr": 1, "quote": "This rate limit defaults to zero, which disables it."},
+                {"pr": 2, "quote": "A zero default turns the limit off silently."},
+            ],
+        }
+        return {**rule, **changes}
+
+    def check(self, *rules: dict) -> list[str]:
+        return subject.check_state({"run": "2026-12-14", "rules": list(rules)}, self.records(), self.REGIONS)
+
+    def test_accepts_quotes_from_people_on_two_pull_requests(self):
+        self.assertEqual(self.check(self.rule()), [])
+
+    def test_needs_two_pull_requests_unless_blocking_or_an_audit(self):
+        one = self.rule(sources=self.rule()["sources"][:1])
+        self.assertIn("at least 2 pull requests", self.check(one)[0])
+        self.assertEqual(self.check({**one, "blocking": True}), [])
+        self.assertEqual(self.check(self.rule(**{"class": "audit", "sources": []})), [])
+
+    def test_rejects_quotes_that_aren_t_by_a_person_word_for_word(self):
+        changed = self.rule(sources=[{"pr": 1, "quote": "This rate limit defaults to 0, which disables it."},
+                                     self.rule()["sources"][1]])
+        self.assertIn("isn't in any comment by a person", self.check(changed)[0])
+        short = self.rule(sources=[self.rule()["sources"][0], {"pr": 2, "quote": "Agreed."}])
+        self.assertIn("is shorter than", self.check(short)[0])
+
+    def test_rejects_quotes_of_ai_text_that_a_person_pasted(self):
+        records = self.records()
+        finding = "Holding the lock across the await can deadlock the runtime."
+        records[2] = record(2, [f"> {finding}\nGood catch, fixed."], ai=[finding])
+        rule = self.rule(sources=[self.rule()["sources"][0], {"pr": 2, "quote": finding}])
+        problems = subject.check_state({"run": "2026-12-14", "rules": [rule]}, records, self.REGIONS)
+        self.assertIn("text from an AI reviewer", problems[0])
+
+        wider = self.rule(sources=[self.rule()["sources"][0], {"pr": 2, "quote": f"{finding} Good catch, fixed."}])
+        problems = subject.check_state({"run": "2026-12-14", "rules": [wider]}, records, self.REGIONS)
+        self.assertIn("text from an AI reviewer", problems[0])
+
+    def test_reports_bad_fields(self):
+        problems = self.check(
+            self.rule(id="Not Kebab", region="nowhere.md#x", commit=""),
+            self.rule(**{"class": "taste"}),
+            self.rule(),
+            self.rule(),
+        )
+        self.assertTrue(any("kebab-case" in problem for problem in problems))
+        self.assertTrue(any("`region`" in problem for problem in problems))
+        self.assertTrue(any("`commit` is missing" in problem for problem in problems))
+        self.assertTrue(any("`class` must be" in problem for problem in problems))
+        self.assertTrue(any("appears twice" in problem for problem in problems))
+        self.assertIn("`run` must be", subject.check_state({"rules": []}, {}, set())[0])
+
+
+class LabelRulesTest(unittest.TestCase):
+    def pr(self, number: int, state: str, rules: list[dict], titles: list[str]) -> dict:
+        body = "Summary.\n\n" + subject.render_state({"run": "2026-12-14", "rules": rules})
+        return {
+            "number": number,
+            "state": state,
+            "url": f"https://example.test/{number}",
+            "body": body,
+            "mergedAt": "2026-12-20T00:00:00Z" if state == "MERGED" else None,
+            "closedAt": None if state == "OPEN" else "2026-12-20T00:00:00Z",
+            "commits": [{"messageHeadline": title} for title in titles],
+        }
+
+    def test_labels_each_rule_from_its_pull_request(self):
+        kept, dropped = {"id": "kept", "commit": "chore(dev): kept"}, {"id": "dropped", "commit": "chore(dev): dropped"}
+        prs = [
+            self.pr(30, "OPEN", [{"id": "pending", "commit": "chore(dev): pending"}], ["chore(dev): pending"]),
+            self.pr(10, "MERGED", [kept, dropped], ["chore(dev): kept"]),
+            self.pr(20, "CLOSED", [{"id": "closed", "commit": "chore(dev): closed"}], ["chore(dev): closed"]),
+            {"number": 40, "state": "MERGED", "body": "No state here.", "commits": []},
+        ]
+        history = subject.label_rules(prs)
+        self.assertEqual(history["open"], [30])
+        self.assertEqual(
+            [(rule["id"], rule["pr"], rule["status"]) for rule in history["rules"]],
+            [
+                ("kept", 10, "accepted"),
+                ("dropped", 10, "rejected"),
+                ("closed", 20, "rejected"),
+                ("pending", 30, "open"),
+            ],
+        )
+
+    def test_round_trips_the_state_block(self):
+        state = {"run": "2026-12-14", "window": {"since": "2026-11-14"}, "rules": [{"id": "a"}]}
+        body = "Text before.\n\n" + subject.render_state(state) + "\nText after.\n"
+        self.assertEqual(subject.parse_state(body), state)
+        self.assertIsNone(subject.parse_state("```review-gaps-state\nnot json\n```\n"))
+
+
+class AuditRegionTest(unittest.TestCase):
+    def test_goes_through_each_manifest_region_once_by_week(self):
+        manifest = textwrap.dedent(
+            """\
+            files:
+              - path: codereview_guideline.md
+                sections:
+                  - region: a.md#one
+                  - region: a.md#two
+                    level: 2
+              - path: lib/codereview_guideline.md
+                sections:
+                  - region: a.md#one
+                  - region: b.md#three
+            """
+        )
+        regions = subject.manifest_regions(manifest)
+        self.assertEqual(regions, ["a.md#one", "a.md#two", "b.md#three"])
+        weeks = [subject.audit_region(regions, date(2026, 12, 7 + 7 * offset)) for offset in range(3)]
+        self.assertEqual(sorted(weeks), sorted(regions))
+        with self.assertRaises(subject.ToolError):
+            subject.audit_region([], date(2026, 12, 7))
 
 
 if __name__ == "__main__":

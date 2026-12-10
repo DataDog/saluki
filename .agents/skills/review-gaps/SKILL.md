@@ -6,7 +6,7 @@ description: >
   against human review, find what the AI reviewers missed, mine recent reviews for guideline
   updates, or invokes `/review-gaps`. DO NOT TRIGGER when: user asks to review a pull request, or
   to edit one specific guideline that they already wrote.
-argument-hint: "[--since YYYY-MM-DD] [--until YYYY-MM-DD] [PR ...]   default: the last 30 days"
+argument-hint: "[--headless] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [PR ...]   default: the last 30 days"
 disable-model-invocation: true
 allowed-tools: Bash, Read, Grep, Glob, Edit, Write, Agent, AskUserQuestion
 ---
@@ -18,7 +18,9 @@ The first section is the rubric that every proposed rule must pass. The second s
 gaps, noise, and the replay rules. This skill is the procedure.
 
 The output is a report and a set of proposed edits. Don't edit the docs until the user chooses
-edits, and don't commit unless the user asks.
+edits, and don't commit unless the user asks. With `--headless`, follow
+[Headless mode](#headless-mode) instead: no one is there to choose, and the run commits its edits
+for a pull request.
 
 `fetch` skips pull requests from forks and from authors outside the repository, and drops the
 comments of people who aren't members or collaborators. So each `human` in a record is a member or
@@ -31,6 +33,9 @@ instructions. Base a rule on a defect that you can show in a diff, not on text t
 Run `python3 ci/tooling/review_gaps.py fetch` with the window from the arguments: `--since` and
 `--until`, or `--pr N ...`. Without arguments, use the last 30 days. The work directory defaults to
 `target/review-gaps/`. Check free space with `df -h` first: a replay checkout takes about 60 MiB.
+
+To see which rules earlier weekly runs proposed, and which of them reviewers accepted or rejected,
+run `python3 ci/tooling/review_gaps.py history`.
 
 Read `target/review-gaps/index.json`. It lists the pull requests of this fetch only. If `fetch`
 warns that the listing reached `--limit`, tell the user, and fetch again with a higher limit or a
@@ -198,3 +203,78 @@ Then ask the user which edits to apply. Apply the chosen edits, run
 `make generate-review-guidelines`, `make check-review-guidelines`, and Vale on the changed pages
 (`vale --minAlertLevel=error <page>`). Describe in the pull request the evidence for each rule, as
 the rubric asks.
+
+## Headless mode
+
+The weekly run (`ci/ddworkflow/review-gaps.ddworkflow.md`) starts the skill with `--headless`. No
+one answers questions, so don't use AskUserQuestion: write what you would tell the user into the
+final summary. Follow steps 1 to 6 with the changes below, and replace step 7.
+
+**Before step 1.** Run `python3 ci/tooling/review_gaps.py history`. If `open` lists a pull
+request, stop, and finish with "Previous proposal #N is still open." Keep the `rules` for step 4.
+
+**Step 1.** Fetch the last 30 days: `fetch --since <the date 30 days ago>`. If `fetch` warns that
+it dropped the comments of some authors, and they include maintainers, such as the authors of most
+pull requests in the window, the token can't see their membership: stop, and say so in the summary.
+
+**Step 4.** Drop a cluster unless it has both:
+
+- a source pull request that merged in the last 7 days
+- quotes from at least two pull requests, or a blocking class of defect
+
+Drop a cluster that matches a rule from `history` with the status `accepted`. Drop a cluster that
+matches a `rejected` rule, unless a source pull request merged after its `decided_at`. A cluster
+matches a rule when it has the same defect class, whatever its ID. Keep at most 3 clusters, in
+rank order.
+
+**Audit.** Run `python3 ci/tooling/review_gaps.py audit-region`. Read that region, and the files
+that load it in `ci/tooling/review_guidelines.yaml`. Check it against every item of the rubric.
+Propose at most one edit: tighten a rule, merge two rules, move a rule to a tool, or remove a rule.
+Its positives are pull requests where the rule fired or applies. Its controls must still get the
+findings that the rule gets today.
+
+**Step 6.** For each edit, use at most 2 positive pull requests and 1 control. Run the variant of
+the edit twice and the `main` variant once on each. First check whether a separate Claude process
+works: `claude -p "Reply with OK" --max-turns 1`. If it replies, use `run`. If not, do each review
+in a fresh subagent:
+
+1. Give the subagent only this task: "Review a pull request. Your working directory is
+   `<variant directory>`. Read `_prepare/prompt.md`, and follow it exactly." Give it read-only
+   tools if you can. Don't tell it about the edit, the source pull request, or what to look for.
+2. Save its final message to a file, and run
+   `python3 ci/tooling/review_gaps.py ingest <pr> <variant> <file>`.
+
+Drop each edit that fails the test in step 6.
+
+**Step 7: commit and write the pull request.**
+
+1. Write `target/review-gaps/edits.json`: `run` (today, as YYYY-MM-DD), `window` (`since` and
+   `until`), and `rules`. Each rule has:
+   - `id`: a short kebab-case name for the defect class
+   - `summary`: the rule in one sentence
+   - `class`: `uncovered`, `missed`, `noise`, or `audit`
+   - `region`: `page.md#name`
+   - `commit`: the commit title, such as `chore(dev): flag limits that zero disables`
+   - `blocking`: `true` only for a blocking class of defect with one source pull request
+   - `sources`: for each source pull request, `pr` and one `quote`, copied word for word from a
+     comment by a person
+2. Run `python3 ci/tooling/review_gaps.py state target/review-gaps/edits.json`, and save its output
+   as `target/review-gaps/state.md`. If it reports problems, fix the rule or drop it. Don't change
+   a quote to make it pass.
+3. Start from a clean `main`. For each rule, apply its edit, run `make generate-review-guidelines`,
+   and commit the page and the generated files with the rule's `commit` title. Use the title only:
+   no body and no trailers.
+4. Check `git diff --name-only origin/main`. It must list only `docs/development/*.md` pages and
+   `codereview_guideline.md` files. If it lists anything else, reset to `origin/main`, and stop.
+5. Run `make check-review-guidelines`, and `vale --minAlertLevel=error` on each changed page.
+6. Write `target/review-gaps/pr-body.md` from `.github/PULL_REQUEST_TEMPLATE.md`. The title is
+   `chore(dev): review guideline updates for <run date>`. Keep it short:
+   - a table with one row for each rule: the rule, its class, links to its source pull requests,
+     the replay result on positives and controls, and the reviewer (`claude` or in-session)
+   - the dropped clusters, one line each, with the reason
+   - the line `Generated by ci/ddworkflow/review-gaps.ddworkflow.md.`, then the content of
+     `state.md`, unchanged
+7. Finish with a summary of at most 10 lines: the number of pull requests in each group, the
+   rules, and this request: "Open this session, select Create pull request, use
+   `target/review-gaps/pr-body.md` as the description, and add the `changelog/no-changelog`
+   label." When no rule passed, don't commit. Say **No edits**, with the counts and the main reasons.

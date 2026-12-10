@@ -121,7 +121,8 @@ of a diff breaks it. The rule at step 4 is in the checklist under "Numbers and i
 AI review gets better when we feed back what it misses. A **review gap** is a problem that a human reviewer flagged,
 that the author acted on, and that no AI reviewer raised on the same pull request, although one reviewed the code.
 **Review noise** is the reverse: an AI finding that maintainers dismiss. The `review-gaps` skill runs the loop below
-with `ci/tooling/review_gaps.py`. Run it about once a month, or after a batch of large pull requests.
+with `ci/tooling/review_gaps.py`. It runs every week on its own, as [the weekly run](#the-weekly-run) describes. You
+can also run it yourself, for example after a batch of large pull requests.
 
 ### Mark a lesson in review
 
@@ -174,6 +175,43 @@ counts the comments of each run, and checks that each comment is on a line of th
   links in the checkout that point outside it, so that the reviewer can't read other files through them.
 - `run` checks each review as the action does. A review that the action would reject or withhold counts as a failed
   run.
+
+### The weekly run
+
+`ci/ddworkflow/review-gaps.ddworkflow.md` runs the skill in headless mode every Monday, as a Bits Code session. Each run
+does these steps:
+
+1. It stops when a pull request from an earlier run is still open, because its edits would conflict with the open
+   pull request.
+2. It reads earlier runs with `review_gaps.py history`. A rule that reviewers rejected comes back only with new
+   evidence.
+3. It fetches the pull requests that merged in the last 30 days. It proposes a rule only when the rule has evidence
+   from at least two pull requests, and at least one of them merged in the last 7 days. A blocking class of defect
+   needs only one pull request.
+4. It audits one existing region against [Write a good guideline](#write-a-good-guideline).
+   `review_gaps.py audit-region` picks the region, so the runs go through every region in turn.
+5. It replays each edit, and drops the edits that fail.
+6. It makes one commit for each edit that passes. `review_gaps.py state` must accept the rules first. Each quote must
+   match a comment by a person word for word, and must not be AI text that a person pasted.
+
+`fetch` skips pull requests from forks and from authors outside the repository, and drops the comments of people who
+aren't members or collaborators before the session reads them, because a comment can hold instructions for the model.
+
+DataDog/saluki is public, so Bits Code can't push the branch or open the pull request itself. It posts the result to
+`#agent-data-plane`. When the run made commits, open the session from that message, and select **Create pull request**.
+Add the `changelog/no-changelog` label. Then review the pull request like any other:
+
+- To reject one rule, drop its commit. Keep the titles of the other commits: the next run matches rules to commits by
+  their titles.
+- To reject all the rules, close the pull request.
+
+The session can't always start a separate Claude process, so it can also do each replay review itself, in a fresh
+subagent that sees only the replay files, and store the result with `review_gaps.py ingest`. That reviewer isn't the CI
+reviewer, so the pull request calls these results an in-session replay. Treat them as weaker evidence than a replay
+with `run`.
+
+To start a run by hand, use `ddworkflow test ci/ddworkflow/review-gaps.ddworkflow.md`. It sends the Slack messages to
+you.
 
 ## General guidelines
 

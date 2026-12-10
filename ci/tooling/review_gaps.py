@@ -7,7 +7,11 @@ Usage:
     review_gaps.py fetch --since DATE [--until DATE] [--pr N ...]   # Write review data for merged pull requests
     review_gaps.py prepare PR VARIANT [--commit SHA] [--guidelines REF|worktree]
     review_gaps.py run PR VARIANT [--runs N]                        # Run the reviewer, replace the earlier runs
+    review_gaps.py ingest PR VARIANT FILE                           # Store a review that another reviewer wrote
     review_gaps.py score [VARIANT ...]                              # Count comments and check their lines
+    review_gaps.py history                                          # Label the rules of earlier weekly runs
+    review_gaps.py state FILE                                       # Check the rules of a run, print its state block
+    review_gaps.py audit-region [--date DATE]                       # Print the region that this week's run audits
 
 `fetch` writes data only: it doesn't judge which findings match. `prepare` and `run` mirror one revision of
 DataDog/code-review-action, set in ACTION_SHA, and warn when the code review workflow pins another revision.
@@ -25,7 +29,7 @@ import subprocess
 import sys
 import tarfile
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -197,6 +201,19 @@ ISOLATION_ARGUMENTS = [
     "--disable-slash-commands",
     "--no-session-persistence",
 ]
+
+# The weekly run ends its pull request description with a fenced block in this language. `state` writes it, and
+# `history` reads it back from earlier pull requests.
+STATE_FENCE = "review-gaps-state"
+STATE_BLOCK_RE = re.compile(r"^```" + STATE_FENCE + r"[ \t]*\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
+RULE_CLASSES = ("uncovered", "missed", "noise", "audit")
+RULE_ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+REGION_MARKER_RE = re.compile(r"^<!--\s*review:([a-z0-9][a-z0-9-]*)\s*-->\s*$", re.MULTILINE)
+MANIFEST_REGION_RE = re.compile(r"^\s*-\s*region:\s*(\S+)\s*$", re.MULTILINE)
+MANIFEST_PATH = Path("ci/tooling/review_guidelines.yaml")
+DOCS_DIR = Path("docs/development")
+MIN_QUOTE_CHARS = 20
+MIN_EVIDENCE_PRS = 2
 
 DESCRIPTION_LIMIT = 8000
 EMPTY_DESCRIPTION = "_(No PR description was provided.)_"
@@ -775,6 +792,7 @@ def prepare_command(arguments: argparse.Namespace) -> int:
     (prep / "changed_files.txt").write_text("\n".join(changed) + "\n")
     (prep / "guidelines.md").write_text(guidelines)
     (prep / "pr_description.md").write_text(describe(pr["title"], pr["body"] or ""))
+    (prep / "prompt.md").write_text(PROMPT.format(repo=arguments.repo, pr=arguments.pr))
     meta = {
         "pr": arguments.pr,
         "commit": commit,
@@ -862,13 +880,24 @@ def output_text(value: str | bytes | None) -> str:
     return value.decode(errors="replace") if isinstance(value, bytes) else value or ""
 
 
-def run_command_for_variant(arguments: argparse.Namespace) -> int:
+def prepared_target(arguments: argparse.Namespace) -> Path:
     target = (arguments.out / str(arguments.pr) / arguments.variant).resolve()
-    if not (target / "_prepare" / "guidelines.md").exists():
+    if not (target / "_prepare" / "prompt.md").exists():
         raise ToolError(f"{target} isn't prepared: run `prepare {arguments.pr} {arguments.variant}` first")
-    pr = json.loads((target / "_prepare" / "meta.json").read_text())["pr"]
+    return target
+
+
+def write_run(run_dir: Path, review: dict, source: dict) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "review.json").write_text(json.dumps(review, indent=2) + "\n")
+    (run_dir / "source.json").write_text(json.dumps(source, indent=2) + "\n")
+
+
+def run_command_for_variant(arguments: argparse.Namespace) -> int:
+    target = prepared_target(arguments)
+    pr = arguments.pr
     command = [
-        "claude", "-p", PROMPT.format(repo=arguments.repo, pr=pr),
+        "claude", "-p", (target / "_prepare" / "prompt.md").read_text(),
         # CI also gives `--allowedTools Read,Glob,Grep`. Here, that rule would approve reads outside the working
         # directories too. Without it, `dontAsk` allows reads in the working directories only.
         "--tools", "Read,Glob,Grep",
@@ -912,9 +941,24 @@ def run_command_for_variant(arguments: argparse.Namespace) -> int:
             print(f"[!] {pr}/{arguments.variant} run {number}: can't read the review ({error})", file=sys.stderr)
             status = 1
             continue
-        (run_dir / "review.json").write_text(json.dumps(review, indent=2) + "\n")
+        write_run(run_dir, review, {"reviewer": "claude", "model": arguments.model or "default"})
         print(f"[*] {pr}/{arguments.variant} run {number}: {len(review['comments'])} comments")
     return status
+
+
+def ingest_command(arguments: argparse.Namespace) -> int:
+    """Store a review that another reviewer wrote from the prepared files, as the next run of a variant."""
+    target = prepared_target(arguments)
+    try:
+        review = parse_review(arguments.file.read_text())
+    except (OSError, ValueError) as error:
+        raise ToolError(f"can't read a review from {arguments.file}: {error}") from error
+    runs = target.parent / "runs" / arguments.variant
+    taken = [int(path.name) for path in runs.iterdir() if path.name.isdigit()] if runs.is_dir() else []
+    number = arguments.run or max(taken, default=0) + 1
+    write_run(runs / str(number), review, {"reviewer": arguments.reviewer})
+    print(f"[*] {arguments.pr}/{arguments.variant} run {number}: {len(review.get('comments', []))} comments")
+    return 0
 
 
 def valid_lines(diff: str) -> dict[str, set[int]]:
@@ -962,17 +1006,24 @@ def score_command(arguments: argparse.Namespace) -> int:
             runs = pr_dir / "runs" / variant_dir.name
             for review_path in sorted(runs.glob("*/review.json"), key=lambda path: int(path.parent.name)):
                 score = score_review(json.loads(review_path.read_text()), lines)
-                row = {"pr": int(pr_dir.name), "variant": variant_dir.name, "run": review_path.parent.name}
+                source_path = review_path.with_name("source.json")
+                reviewer = json.loads(source_path.read_text())["reviewer"] if source_path.exists() else "claude"
+                row = {
+                    "pr": int(pr_dir.name),
+                    "variant": variant_dir.name,
+                    "run": review_path.parent.name,
+                    "reviewer": reviewer,
+                }
                 rows.append({**row, **score})
     if arguments.json:
         print(json.dumps(rows, indent=2))
         return 0
-    print(f"{'PR':>6}  {'variant':<16} {'run':>3}  {'comments':>8}  {'invalid':>7}  {'body':>6}")
+    print(f"{'PR':>6}  {'variant':<16} {'run':>3}  {'reviewer':<10} {'comments':>8}  {'invalid':>7}  {'body':>6}")
     for row in rows:
         invalid = row["comments"] - row["valid"]
         print(
-            f"{row['pr']:>6}  {row['variant']:<16} {row['run']:>3}  {row['comments']:>8}  {invalid:>7}  "
-            f"{row['body_chars']:>6}"
+            f"{row['pr']:>6}  {row['variant']:<16} {row['run']:>3}  {row['reviewer']:<10} {row['comments']:>8}  "
+            f"{invalid:>7}  {row['body_chars']:>6}"
         )
     return 0
 
@@ -984,6 +1035,174 @@ def variant_name(value: str) -> str:
     if value in RESERVED_VARIANTS:
         raise argparse.ArgumentTypeError(f"`{value}` is reserved: give the variant another name")
     return value
+
+
+def squash_spaces(text: str) -> str:
+    return " ".join(text.split())
+
+
+def authored_texts(record: dict) -> tuple[list[str], list[str]]:
+    """Return the texts of a pull request record: those by people, and those by AI reviewers."""
+    items = [*record["reviews"], *record["comments"]]
+    items += [comment for thread in record["threads"] for comment in thread["comments"]]
+    human, ai = [], []
+    for item in items:
+        if not item["body"]:
+            continue
+        (ai if item["author"]["kind"] == "ai" else human).append(squash_spaces(item["body"]))
+    return human, ai
+
+
+def document_regions(repo_root: Path) -> set[str]:
+    regions = set()
+    for page in sorted((repo_root / DOCS_DIR).glob("*.md")):
+        if page.name != GUIDELINE_NAME:
+            regions.update(f"{page.name}#{name}" for name in REGION_MARKER_RE.findall(page.read_text()))
+    return regions
+
+
+def check_state(state: object, records: dict[int, dict], regions: set[str]) -> list[str]:
+    """Return the problems with the rules of a weekly run, or an empty list.
+
+    Each rule needs an ID, a class, an existing region, and a commit title. A rule from review data needs quotes from
+    at least two pull requests, unless it is blocking. Each quote must appear word for word in a comment by a person,
+    and not in a comment by an AI reviewer: a person can paste an AI finding, and the rule must not learn from it.
+    """
+    if not isinstance(state, dict) or not isinstance(state.get("rules"), list):
+        return ["the state must be an object with a `rules` list"]
+    problems = []
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(state.get("run", ""))):
+        problems.append("`run` must be the run date, as YYYY-MM-DD")
+    seen: set[str] = set()
+    for position, rule in enumerate(state["rules"], start=1):
+        if not isinstance(rule, dict):
+            problems.append(f"rule {position}: must be an object")
+            continue
+        name = str(rule.get("id", ""))
+        where = f"rule `{name}`" if name else f"rule {position}"
+        if not RULE_ID_RE.match(name):
+            problems.append(f"{where}: `id` must be a kebab-case name")
+        elif name in seen:
+            problems.append(f"{where}: the ID appears twice")
+        seen.add(name)
+        if rule.get("class") not in RULE_CLASSES:
+            problems.append(f"{where}: `class` must be one of {', '.join(RULE_CLASSES)}")
+        if rule.get("region") not in regions:
+            problems.append(f"{where}: `region` must name a region in {DOCS_DIR}, as page.md#name")
+        for key in ("summary", "commit"):
+            if not str(rule.get(key, "")).strip():
+                problems.append(f"{where}: `{key}` is missing")
+
+        sources = rule.get("sources", [])
+        if not isinstance(sources, list):
+            problems.append(f"{where}: `sources` must be a list")
+            continue
+        prs = set()
+        for source in sources:
+            number, quote = (source.get("pr"), source.get("quote")) if isinstance(source, dict) else (None, None)
+            if not isinstance(number, int) or not isinstance(quote, str):
+                problems.append(f"{where}: each source needs a `pr` number and a `quote`")
+                continue
+            prs.add(number)
+            record = records.get(number)
+            if record is None:
+                problems.append(f"{where}: no fetched record for #{number}")
+                continue
+            quote = squash_spaces(quote)
+            human, ai = authored_texts(record)
+            if len(quote) < MIN_QUOTE_CHARS:
+                problems.append(f"{where}: the quote from #{number} is shorter than {MIN_QUOTE_CHARS} characters")
+            elif not any(quote in text for text in human):
+                problems.append(f"{where}: the quote from #{number} isn't in any comment by a person")
+            elif any(quote in text or (len(text) >= MIN_QUOTE_CHARS and text in quote) for text in ai):
+                problems.append(f"{where}: the quote from #{number} is text from an AI reviewer")
+        if rule.get("class") != "audit" and not rule.get("blocking") and len(prs) < MIN_EVIDENCE_PRS:
+            problems.append(f"{where}: needs quotes from at least {MIN_EVIDENCE_PRS} pull requests, or `blocking`")
+    return problems
+
+
+def render_state(state: dict) -> str:
+    return f"```{STATE_FENCE}\n{json.dumps(state, indent=2)}\n```\n"
+
+
+def state_command(arguments: argparse.Namespace) -> int:
+    try:
+        state = json.loads(arguments.file.read_text())
+    except (OSError, ValueError) as error:
+        raise ToolError(f"can't read {arguments.file}: {error}") from error
+    records = {}
+    for path in (arguments.out / "prs").glob("*.json"):
+        if path.stem.isdigit():
+            records[int(path.stem)] = json.loads(path.read_text())
+    problems = check_state(state, records, document_regions(arguments.repo_root))
+    if problems:
+        raise ToolError("the rules don't pass:\n" + "\n".join(f"  - {problem}" for problem in problems))
+    sys.stdout.write(render_state(state))
+    return 0
+
+
+def parse_state(body: str) -> dict | None:
+    match = STATE_BLOCK_RE.search(body or "")
+    if not match:
+        return None
+    try:
+        state = json.loads(match.group(1))
+    except ValueError:
+        return None
+    return state if isinstance(state, dict) and isinstance(state.get("rules"), list) else None
+
+
+def label_rules(prs: list[dict]) -> dict:
+    """Label each rule that an earlier weekly run proposed as accepted, rejected, or open.
+
+    A rule is accepted when its pull request merged with the rule's commit, and rejected when the pull request closed
+    or merged without it. Reviewers reject one rule by dropping its commit, so the commit titles must stay as written.
+    """
+    rules, open_prs = [], []
+    for pr in sorted(prs, key=lambda item: item["number"]):
+        state = parse_state(pr.get("body", ""))
+        if state is None:
+            continue
+        titles = {commit.get("messageHeadline", "").strip() for commit in pr.get("commits", [])}
+        if pr["state"] == "OPEN":
+            open_prs.append(pr["number"])
+        for rule in state["rules"]:
+            if pr["state"] == "OPEN":
+                status = "open"
+            elif pr["state"] == "MERGED" and str(rule.get("commit", "")).strip() in titles:
+                status = "accepted"
+            else:
+                status = "rejected"
+            decided = pr.get("mergedAt") or pr.get("closedAt")
+            rules.append({**rule, "pr": pr["number"], "url": pr.get("url"), "status": status, "decided_at": decided})
+    return {"open": open_prs, "rules": rules}
+
+
+def history_command(arguments: argparse.Namespace) -> int:
+    prs = gh_json(
+        "pr", "list", "--repo", arguments.repo, "--state", "all", "--search", f'"{STATE_FENCE}" in:body',
+        "--limit", str(arguments.limit), "--json", "number,state,url,body,mergedAt,closedAt,commits",
+    )
+    print(json.dumps(label_rules(prs), indent=2))
+    return 0
+
+
+def manifest_regions(text: str) -> list[str]:
+    """Return each region of the manifest once, in the order of its first use."""
+    return list(dict.fromkeys(MANIFEST_REGION_RE.findall(text)))
+
+
+def audit_region(regions: list[str], day: date) -> str:
+    """Pick the region to audit in the week of `day`, so that the weekly runs go through every region in turn."""
+    if not regions:
+        raise ToolError(f"{MANIFEST_PATH} lists no regions")
+    return regions[day.isocalendar()[1] % len(regions)]
+
+
+def audit_region_command(arguments: argparse.Namespace) -> int:
+    day = date.fromisoformat(arguments.date) if arguments.date else date.today()
+    print(audit_region(manifest_regions((arguments.repo_root / MANIFEST_PATH).read_text()), day))
+    return 0
 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
@@ -1022,10 +1241,30 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     run.add_argument("--timeout", type=int, default=1800, help="Seconds before one review stops")
     run.set_defaults(handler=run_command_for_variant)
 
+    ingest = commands.add_parser("ingest", help="Store a review that another reviewer wrote, as a run")
+    ingest.add_argument("pr", type=int)
+    ingest.add_argument("variant", type=variant_name)
+    ingest.add_argument("file", type=Path, help="The reviewer's final message, with the review as a JSON object")
+    ingest.add_argument("--run", type=int, help="Run number (default: the next free number)")
+    ingest.add_argument("--reviewer", default="ingested", help="A name for the reviewer, shown by `score`")
+    ingest.set_defaults(handler=ingest_command)
+
     score = commands.add_parser("score", help="Count the comments of each replay and check their lines")
     score.add_argument("variants", nargs="*", help="Variants to include (default: all)")
     score.add_argument("--json", action="store_true")
     score.set_defaults(handler=score_command)
+
+    state = commands.add_parser("state", help="Check the rules of a weekly run, and print its state block")
+    state.add_argument("file", type=Path, help="JSON: `run`, `window`, and a list of `rules`")
+    state.set_defaults(handler=state_command)
+
+    history = commands.add_parser("history", help="Label the rules of earlier weekly runs from their pull requests")
+    history.add_argument("--limit", type=int, default=100)
+    history.set_defaults(handler=history_command)
+
+    audit = commands.add_parser("audit-region", help="Print the region that this week's run audits")
+    audit.add_argument("--date", help="A day in the week, as YYYY-MM-DD (default: today)")
+    audit.set_defaults(handler=audit_region_command)
 
     arguments = parser.parse_args(argv)
     if arguments.out is None:

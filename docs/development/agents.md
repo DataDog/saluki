@@ -106,7 +106,7 @@ in this guide.
 | `create-release-note` | Write a release note fragment | [Release notes](./contributing.md#release-notes) |
 | `external-pr-ci-trigger` | Run CI for an external contributor's pull request (maintainers only) | |
 | `panoramic` | Run correctness and integration tests and read their results | [Panoramic cases](./panoramic.md) |
-| `review-gaps` | Find what AI review missed on recent pull requests, and propose guideline changes | [Close review gaps](./code-review.md#close-review-gaps) |
+| `review-gaps` | Find what AI review missed on recent pull requests, and propose guideline changes; also runs weekly on its own | [Close review gaps](./code-review.md#close-review-gaps) |
 
 ## Plans
 
