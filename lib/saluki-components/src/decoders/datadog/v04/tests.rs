@@ -594,6 +594,10 @@ fn numbers_are_as_tolerant_as_the_reference() {
     assert_eq!(span.duration(), 256);
     assert_eq!(span.error(), 1, "any non-zero error code is an error");
 
+    // The JSON path converts `error` with `> 0` instead (`converter.go:202`), so `-1` is an error only here.
+    let trace = decode_one(obj(vec![("error", V::Int(-1))]));
+    assert_eq!(trace.spans()[0].error(), 1, "a negative error code is an error");
+
     let trace = decode_one(obj(vec![
         ("service", V::Nil),
         ("span_id", V::Nil),
@@ -973,7 +977,7 @@ fn meta_struct_maps_to_bytes_attributes() {
 }
 
 /// Tracks the live heap bytes allocated by the current thread, so a test can bound what a decode allocates.
-mod alloc_tracking {
+pub(crate) mod alloc_tracking {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
 
