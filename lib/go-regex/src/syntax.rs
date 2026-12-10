@@ -2308,7 +2308,7 @@ pub(crate) fn simplify(regexp: &mut Regexp, coalesce: bool) {
             regexp.nodes[id as usize] = lower_repeat(regexp, child, min, max, node.flags);
         } else if let Op::Concat(span) = node.op {
             if coalesce {
-                let span = coalesce_concat(regexp, span);
+                let span = coalesce_concat(&regexp.nodes, &mut regexp.child_pool, span);
                 regexp.nodes[id as usize].op = Op::Concat(span);
             }
         }
@@ -2316,25 +2316,38 @@ pub(crate) fn simplify(regexp: &mut Regexp, coalesce: bool) {
     regexp.needs_simplify = false;
 }
 
-fn coalesce_concat(regexp: &mut Regexp, span: PoolSpan) -> PoolSpan {
-    let start = regexp.child_pool.len();
+fn coalesce_concat(nodes: &[Node], children: &mut Vec<NodeId>, span: PoolSpan) -> PoolSpan {
+    let start = children.len();
+    let source = span.start as usize;
+    let end = (span.start + span.len) as usize;
+    let mut i = source;
     let mut previous = None;
     let mut copied = false;
-    for i in span.range() {
-        let child = regexp.child_pool[i];
-        let current = regexp.node(child).op.empty_width();
+    while i < end {
+        let child = children[i];
+        let current = nodes[child as usize].op.empty_width();
         if crate::compile::coalesce_empty_width(previous, current) {
             if !copied {
-                regexp.child_pool.extend_from_within(span.start as usize..i);
+                let mut j = source;
+                while j < i {
+                    let retained = children[j];
+                    children.push(retained);
+                    j += 1;
+                }
                 copied = true;
             }
         } else if copied {
-            regexp.child_pool.push(child);
+            children.push(child);
         }
         previous = current;
+        i += 1;
     }
     if copied {
-        PoolSpan::new(start, regexp.child_pool.len() - start)
+        assert!(children.len() <= u32::MAX as usize, "regexp pool exceeds u32");
+        PoolSpan {
+            start: start as u32,
+            len: (children.len() - start) as u32,
+        }
     } else {
         span
     }
