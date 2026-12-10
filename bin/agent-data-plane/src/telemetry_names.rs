@@ -6,9 +6,9 @@
 //!   the Datadog Agent adds `datadog.agent.` when it forwards them. Thus, `component_errors_total` arrives as
 //!   `datadog.agent.data_plane.component_errors_total`. Code that finds these metrics in the registry, such as the
 //!   remap rules and the status sections, uses [`internal_metric_name!`] to make the prefixed name.
-//! - Some sources, such as the liveness source, put metrics and service checks directly into the data pipelines. No
-//!   prefix gets added to these names, so they must hold the full name. Use [`data_plane_telemetry_name!`] to make
-//!   these names.
+//! - Some sources, such as the liveness source, put metrics and service checks directly into the data pipelines.
+//!   Nothing adds a prefix to these names, so each name holds the full name. Use [`data_plane_telemetry_name!`] to
+//!   make these names.
 //!
 //! All of these names get the prefix from [`internal_metrics_prefix!`], the only place that holds it. The tests in this
 //! module fail on names in the crate source that are written by hand or use a retired prefix.
@@ -58,24 +58,20 @@ pub(crate) use data_plane_telemetry_name;
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path, PathBuf};
 
     use super::*;
 
-    /// Prefix that the Datadog Agent adds to the internal metrics that it forwards.
-    const AGENT_FORWARDED_PREFIX: &str = "datadog.agent.";
-
-    /// Prefixes that ADP used before, in dotted and OpenMetrics exposition forms.
+    /// Every prefix that the bootstrapper has added to ADP's internal metric names, oldest first.
     ///
-    /// A string literal that starts with one of these prefixes is an error.
-    const RETIRED_PREFIXES: &[&str] = &[
-        "adp.",
-        "adp__",
-        "datadog.agent.adp.",
-        "datadog__agent__adp__",
-        "datadog.agent_data_plane.",
-        "datadog__agent_data_plane__",
-    ];
+    /// The last entry is the current prefix. When the prefix changes, add the new prefix at the end and keep the old
+    /// ones, so that the scan keeps flagging names that still use an old prefix.
+    const INTERNAL_PREFIX_HISTORY: &[&str] = &["adp", "data_plane"];
+
+    /// Prefixes that names ADP put directly into its pipelines had before, in dotted and OpenMetrics exposition forms.
+    ///
+    /// `INTERNAL_PREFIX_HISTORY` gives the other retired prefixes.
+    const RETIRED_PIPELINE_PREFIXES: &[&str] = &["datadog.agent_data_plane.", "datadog__agent_data_plane__"];
 
     /// String literals that start with `datadog.agent.`, but not with `datadog.agent.data_plane.`, and that are correct.
     ///
@@ -89,30 +85,56 @@ mod tests {
     const CONFIG_KEY_PREFIXES: &[&str] = &["data_plane.experimental."];
 
     #[test]
-    fn internal_metric_name_has_bootstrap_prefix() {
+    fn current_prefix_is_last_in_history() {
         assert_eq!(
-            internal_metric_name!("component_errors_total"),
-            format!("{INTERNAL_METRICS_PREFIX}.component_errors_total")
+            INTERNAL_PREFIX_HISTORY.last(),
+            Some(&INTERNAL_METRICS_PREFIX),
+            "Add the new prefix to the end of `INTERNAL_PREFIX_HISTORY`, and keep the old prefixes."
         );
     }
 
     #[test]
-    fn pipeline_prefix_matches_forwarded_internal_prefix() {
+    fn internal_metric_name_expands_to_pinned_name() {
+        assert_eq!(
+            internal_metric_name!("component_errors_total"),
+            "data_plane.component_errors_total"
+        );
+    }
+
+    #[test]
+    fn data_plane_telemetry_name_expands_to_pinned_name() {
         assert_eq!(
             data_plane_telemetry_name!("running"),
-            format!("{AGENT_FORWARDED_PREFIX}{INTERNAL_METRICS_PREFIX}.running")
+            "datadog.agent.data_plane.running"
         );
+    }
+
+    #[test]
+    fn test_code_lines_finds_cfg_test_modules() {
+        let source = "\
+const A: &str = \"a\";
+#[cfg(test)]
+fn helper() {}
+#[cfg(test)]
+#[allow(dead_code)]
+mod tests {
+    fn f() {
+        let _ = \"b\";
+    }
+}
+const C: &str = \"c\";
+";
+        let expected = [false, false, false, false, false, true, true, true, true, true, false];
+        assert_eq!(test_code_lines(Path::new("src/lib.rs"), source), expected);
+        assert!(test_code_lines(Path::new("src/api_tests.rs"), source)
+            .iter()
+            .all(|in_test| *in_test));
     }
 
     #[test]
     fn source_uses_data_plane_telemetry_prefix() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let this_file = manifest_dir.join("src").join("telemetry_names.rs");
-        let data_plane_prefix = format!("{AGENT_FORWARDED_PREFIX}{INTERNAL_METRICS_PREFIX}.");
-        let internal_prefixes = [
-            format!("{INTERNAL_METRICS_PREFIX}."),
-            format!("{INTERNAL_METRICS_PREFIX}__"),
-        ];
 
         let mut files = Vec::new();
         collect_rust_files(&manifest_dir.join("src"), &mut files);
@@ -121,19 +143,19 @@ mod tests {
 
         let mut violations = Vec::new();
         for path in files.iter().filter(|path| **path != this_file) {
+            let relative = path.strip_prefix(manifest_dir).unwrap_or(path);
             let source = std::fs::read_to_string(path).expect("source file must be readable");
+            let in_test = test_code_lines(relative, &source);
             for (line_idx, line) in source.lines().enumerate() {
                 for literal in string_literal_starts(line) {
-                    let retired = RETIRED_PREFIXES.iter().any(|prefix| literal.starts_with(prefix));
-                    let foreign_agent_name = literal.starts_with(AGENT_FORWARDED_PREFIX)
-                        && !literal.starts_with(&data_plane_prefix)
-                        && !ALLOWED_AGENT_NAMES.contains(&literal);
-                    let config_key = CONFIG_KEY_PREFIXES.iter().any(|prefix| literal.starts_with(prefix));
-                    let hand_written_internal_name =
-                        !config_key && internal_prefixes.iter().any(|prefix| literal.starts_with(prefix));
-                    if retired || foreign_agent_name || hand_written_internal_name {
-                        let relative = path.strip_prefix(manifest_dir).unwrap_or(path);
-                        violations.push(format!("{}:{}: \"{}\"", relative.display(), line_idx + 1, literal));
+                    if let Some(reason) = check_literal(literal, in_test[line_idx]) {
+                        violations.push(format!(
+                            "{}:{}: \"{}\": {}",
+                            relative.display(),
+                            line_idx + 1,
+                            literal,
+                            reason
+                        ));
                     }
                 }
             }
@@ -141,13 +163,53 @@ mod tests {
 
         assert!(
             violations.is_empty(),
-            "Found hand-written telemetry names, or names with a retired prefix. Use `data_plane_telemetry_name!` for \
-             names that ADP puts directly into its pipelines, and `internal_metric_name!` to find internal metrics in \
-             the registry. Register internal metrics without a prefix. If a `datadog.agent.` name is correct, add it \
-             to `ALLOWED_AGENT_NAMES` in src/telemetry_names.rs. If a `data_plane.` literal is a configuration key, \
-             add its prefix to `CONFIG_KEY_PREFIXES`.\n{}",
+            "Found telemetry names that are written by hand or use a retired prefix. Use `data_plane_telemetry_name!` \
+             for names that ADP puts directly into its pipelines, and `internal_metric_name!` to find internal metrics \
+             in the registry. Register internal metrics without a prefix. Tests can write out a full \
+             `datadog.agent.data_plane.` name to pin it. If a `datadog.agent.` name is correct, add it to \
+             `ALLOWED_AGENT_NAMES` in src/telemetry_names.rs. If a `data_plane.` literal is a configuration key, add \
+             its prefix to `CONFIG_KEY_PREFIXES`.\n{}",
             violations.join("\n")
         );
+    }
+
+    /// Returns why the string literal is not a correct telemetry name, or `None` if the scan accepts it.
+    fn check_literal(literal: &str, in_test: bool) -> Option<&'static str> {
+        if CONFIG_KEY_PREFIXES.iter().any(|prefix| literal.starts_with(prefix)) {
+            return None;
+        }
+
+        for prefix in INTERNAL_PREFIX_HISTORY {
+            let current = *prefix == INTERNAL_METRICS_PREFIX;
+            if literal.starts_with(&format!("{prefix}.")) || literal.starts_with(&format!("{prefix}__")) {
+                return Some(if current {
+                    "hand-written internal metric name"
+                } else {
+                    "retired internal metric prefix"
+                });
+            }
+            if !current && literal.starts_with(&format!("datadog__agent__{prefix}__")) {
+                return Some("retired pipeline prefix");
+            }
+        }
+
+        if RETIRED_PIPELINE_PREFIXES
+            .iter()
+            .any(|prefix| literal.starts_with(prefix))
+        {
+            return Some("retired pipeline prefix");
+        }
+
+        if literal.starts_with("datadog.agent.") && !ALLOWED_AGENT_NAMES.contains(&literal) {
+            if !literal.starts_with(&format!("datadog.agent.{INTERNAL_METRICS_PREFIX}.")) {
+                return Some("pipeline name without the current prefix");
+            }
+            if !in_test {
+                return Some("hand-written pipeline name outside tests");
+            }
+        }
+
+        None
     }
 
     fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -162,6 +224,60 @@ mod tests {
                 files.push(path);
             }
         }
+    }
+
+    /// Returns, for each line of the file, whether the line is test code.
+    ///
+    /// A file in a `tests` directory, or a file named `tests.rs` or `*_tests.rs`, is all test code. In other files,
+    /// test code is a `mod` item marked `#[cfg(test)]`, up to its closing brace. This counts braces and doesn't parse
+    /// Rust, so an unmatched brace in a string or character literal in a test module moves the end of the module.
+    fn test_code_lines(path: &Path, source: &str) -> Vec<bool> {
+        let line_count = source.lines().count();
+        let in_tests_dir = path
+            .components()
+            .any(|part| part == Component::Normal("tests".as_ref()));
+        let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        if in_tests_dir || file_name == "tests.rs" || file_name.ends_with("_tests.rs") {
+            return vec![true; line_count];
+        }
+
+        let mut in_test = vec![false; line_count];
+        let mut cfg_test_pending = false;
+        let mut module_depth: Option<isize> = None;
+        for (idx, line) in source.lines().enumerate() {
+            let trimmed = line.trim();
+            let brace_delta = line.matches('{').count() as isize - line.matches('}').count() as isize;
+
+            if let Some(depth) = module_depth.as_mut() {
+                in_test[idx] = true;
+                *depth += brace_delta;
+                if *depth <= 0 {
+                    module_depth = None;
+                }
+                continue;
+            }
+
+            if trimmed == "#[cfg(test)]" {
+                cfg_test_pending = true;
+                continue;
+            }
+            if !cfg_test_pending || trimmed.starts_with("#[") {
+                continue;
+            }
+            cfg_test_pending = false;
+
+            let item = trimmed
+                .trim_start_matches("pub(crate) ")
+                .trim_start_matches("pub(super) ")
+                .trim_start_matches("pub ");
+            if item.starts_with("mod ") && trimmed.contains('{') {
+                in_test[idx] = true;
+                if brace_delta > 0 {
+                    module_depth = Some(brace_delta);
+                }
+            }
+        }
+        in_test
     }
 
     /// Returns the text after each `"` on the line, up to the next `"` or the end of the line.
