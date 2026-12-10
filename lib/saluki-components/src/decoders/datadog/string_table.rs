@@ -134,4 +134,3 @@ impl StringTable {
 fn hash_text(text: &str) -> u64 {
     hash_single_fast(text)
 }
-
