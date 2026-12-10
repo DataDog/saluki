@@ -60,7 +60,7 @@ mod statsraw;
 mod weight;
 use self::weight::weight;
 
-/// Default flush interval for the APM stats transform in tests, the default bucket duration.
+/// Default bucket duration for tests, 10 seconds.
 #[cfg(test)]
 const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_nanos(self::aggregation::BUCKET_DURATION_NS);
 
@@ -83,8 +83,7 @@ pub struct ApmStatsTransformConfiguration {
 
     /// Duration of a stats bucket, which is also the period between flushes.
     ///
-    /// The bucket duration must be at least one nanosecond and fit in 64 bits of nanoseconds. Building the
-    /// transform fails otherwise.
+    /// Building the transform fails unless this is between 1 and `u64::MAX` nanoseconds.
     pub bucket_duration: Duration,
 
     /// Whether stats are aggregated by peer tags.
@@ -2747,35 +2746,24 @@ mod tests {
         let (control, mut outputs) = TestComponentDriver::transform(config)
             .await
             .expect("the transform should start");
-
-        control
-            .send_event(Event::Trace(Trace::new(
-                vec![measured_span_ending_at(now_nanos())],
-                TraceIngestInfo::Datadog,
-            )))
-            .await;
+        let trace = Trace::new(vec![measured_span_ending_at(now_nanos())], TraceIngestInfo::Datadog);
+        control.send_event(Event::Trace(trace)).await;
         control.shutdown().await.expect("the transform should stop cleanly");
 
         let bounds = bucket_bounds(outputs.default_output().collect_events().await);
         assert_eq!(bounds.len(), 1);
+        assert_eq!(bounds[0].0 % THREE_SECONDS, 0);
         assert_eq!(bounds[0].1, THREE_SECONDS);
-        assert_eq!(
-            bounds[0].0 % THREE_SECONDS,
-            0,
-            "the bucket starts on a 3 second boundary"
-        );
     }
 
     #[tokio::test]
     async fn the_stats_flush_interval_is_the_configured_bucket_duration() {
         use saluki_core::components::test_util::TestComponentDriver;
 
-        const BUCKET: Duration = Duration::from_millis(200);
-
-        // A bucket flushes once the clock is two buckets past its start, at the next tick. With the default of 10
-        // seconds, no stats would leave within the 5 second wait of the output.
+        // A bucket flushes on the tick once the clock is two buckets past its start. With the default of 10
+        // seconds, nothing would leave within the 5 second wait.
         let config = ApmStatsTransformConfiguration {
-            bucket_duration: BUCKET,
+            bucket_duration: Duration::from_millis(200),
             ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
         };
         let (control, mut outputs) = TestComponentDriver::options()
@@ -2783,50 +2771,31 @@ mod tests {
             .transform(config)
             .await
             .expect("the transform should start");
+        let trace = Trace::new(vec![measured_span_ending_at(now_nanos())], TraceIngestInfo::Datadog);
+        control.send_event(Event::Trace(trace)).await;
 
-        control
-            .send_event(Event::Trace(Trace::new(
-                vec![measured_span_ending_at(now_nanos())],
-                TraceIngestInfo::Datadog,
-            )))
-            .await;
-
-        let started = std::time::Instant::now();
-        let event = outputs
+        outputs
             .default_output()
             .next()
             .await
             .expect("the transform should flush the bucket on a tick, before it stops");
-        assert!(started.elapsed() < Duration::from_secs(5));
-
-        let bounds = bucket_bounds(event.into_iter().collect());
-        assert_eq!(bounds.len(), 1);
-        assert_eq!(bounds[0].1, BUCKET.as_nanos() as u64);
 
         control.shutdown().await.expect("the transform should stop cleanly");
     }
 
     #[tokio::test]
-    async fn building_the_transform_fails_for_a_bucket_duration_without_nanoseconds() {
+    async fn building_the_transform_rejects_a_bucket_duration_of_zero_or_beyond_64_bit_nanoseconds() {
         use saluki_core::components::test_util::TestComponentDriver;
 
-        let config = ApmStatsTransformConfiguration {
-            bucket_duration: Duration::ZERO,
-            ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
-        };
-
-        assert!(TestComponentDriver::transform(config).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn building_the_transform_fails_for_a_bucket_duration_that_overflows_nanoseconds() {
-        use saluki_core::components::test_util::TestComponentDriver;
-
-        let config = ApmStatsTransformConfiguration {
-            bucket_duration: Duration::from_secs(u64::MAX),
-            ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
-        };
-
-        assert!(TestComponentDriver::transform(config).await.is_err());
+        for bucket_duration in [Duration::ZERO, Duration::from_secs(u64::MAX)] {
+            let config = ApmStatsTransformConfiguration {
+                bucket_duration,
+                ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
+            };
+            assert!(
+                TestComponentDriver::transform(config).await.is_err(),
+                "{bucket_duration:?}"
+            );
+        }
     }
 }

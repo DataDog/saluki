@@ -98,7 +98,7 @@ pub fn generate(
     root.insert("properties".into(), Value::Object(pruned_properties));
     let pruned_schema = Value::Object(root);
 
-    // `saturating` holds the full dotted path of each leaf the overlay marks `saturate_integer`.
+    // The dotted path of each key with `saturate_integer`.
     let saturating: BTreeSet<String> = overlay
         .inventory
         .iter()
@@ -867,9 +867,8 @@ fn option_section_inner(ty: &syn::Type) -> Option<syn::Type> {
 /// leaf that rejects input the Agent accepts. Runs after `durationize` and `listize`, whose
 /// leaves carry their own shape-tolerant readers.
 ///
-/// The one per-key exception is `saturate_integer` in the overlay: a leaf named in `saturating` reads
-/// an integer outside the `i64` range as the nearest bound, with `cast_de::deserialize_i64_saturating`,
-/// instead of failing the load. Every other integer leaf keeps the Agent's cast.
+/// A leaf in `saturating` (the keys with `saturate_integer` in the overlay) uses
+/// `cast_de::deserialize_i64_saturating` instead of `deserialize_i64`.
 // TODO: a leaf the Agent reads through an accessor of a different type than the schema declares
 // cannot be resolved from the schema type alone, and would need per-key overlay metadata. Add it back
 // if such a leaf turns up.
@@ -883,7 +882,7 @@ fn permissivize(file: &mut syn::File, saturating: &BTreeSet<String>) {
         })
         .collect();
 
-    // The (owner struct, leaf field) of each saturating key, located by full path like `durationize`.
+    // The (owner struct, leaf field) of each saturating key.
     let mut saturating_fields: HashSet<(String, String)> = saturating
         .iter()
         .map(|path| resolve_owner_and_leaf(file, &struct_names, path))

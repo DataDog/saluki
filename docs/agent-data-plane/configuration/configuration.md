@@ -1730,15 +1730,11 @@ The following settings work in ADP with the same behavior as the core agent.
 ### `apm_config.bucket_size_seconds`
 
 ADP sets the duration of an APM stats bucket, and the period between stats flushes, from this key.
-The default is 10 seconds. The trace-agent reads the key as a deprecated setting from Agent 5.
+The default is 10 seconds.
 
-The trace-agent doesn't validate the value: it stops on a value of `0` or less, and a value above
-9223372036 overflows its duration. ADP logs a warning for these values and uses the default of
-10 seconds instead.
-
-ADP treats a value that doesn't fit in a signed 64-bit integer like any other out-of-range value: it
-logs a warning and uses the default of 10 seconds. Every other integer setting rejects such a value
-when ADP loads the configuration.
+The trace-agent stops on a value of `0` or less, and on a value above 9223372036, which overflows
+its duration. ADP logs a warning for these values and uses the default of 10 seconds instead. A
+value that doesn't fit in a signed 64-bit integer is clamped first, so it gets the same treatment.
 
 ### `apm_config.receiver_port`
 

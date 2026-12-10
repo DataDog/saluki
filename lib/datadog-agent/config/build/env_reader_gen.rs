@@ -125,8 +125,8 @@ fn path_literal(key: &str) -> String {
 /// The `EnvDecode` token for a field: its named `env_parser` if declared, else its declared type.
 ///
 /// A key whose value the translator reads as written gets the variant that
-/// `datadog_config_gen::RAW_KEYS` names for it. An integer key that the overlay marks `saturate_integer`
-/// gets the saturating variant, so an environment value reads the same as one in a file.
+/// `datadog_config_gen::RAW_KEYS` names for it. An integer key with `saturate_integer` gets
+/// `EnvDecode::SaturatingInteger`.
 fn decode_token(key: &str, info: Option<&FieldInfo>, saturates: bool) -> &'static str {
     if let Some((_, token)) = crate::datadog_config_gen::RAW_KEYS.iter().find(|(raw, _)| *raw == key) {
         return token;

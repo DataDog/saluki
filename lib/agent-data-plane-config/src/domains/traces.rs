@@ -144,9 +144,8 @@ pub struct Domain {
     /// Duration of an APM stats bucket, which is also the period between stats flushes
     /// (`apm_config.bucket_size_seconds`).
     ///
-    /// Defaults to 10 seconds, the schema default. A value of `0` seconds or less, or one that
-    /// overflows the trace-agent's duration, is replaced by the default with a warning at
-    /// translation.
+    /// Translation replaces a value of `0` or less, or one that overflows the trace-agent's duration, with the
+    /// default of 10 seconds.
     pub stats_bucket_duration: Duration,
 
     /// Span tags promoted to peer tags for peer-service aggregation.

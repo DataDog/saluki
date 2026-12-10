@@ -23,9 +23,9 @@
 # is set, so that the check reports it at its default too. Keys without a schema default are always
 # reported.
 #
-# Set `saturate_integer: true` on a full or partial key whose schema type is integer to read a valid
-# integer outside the signed 64-bit range as the nearest bound, instead of failing the load. Use it only
-# for a setting whose consumer already handles an out-of-range value. The build rejects it on any other key.
+# Set `saturate_integer: true` on a full or partial key of schema type integer to read an integer outside the
+# signed 64-bit range as the nearest bound, instead of failing the load. Use it only for a key whose consumer
+# handles an out-of-range value.
 #
 # Documentation groups keys by support:
 # - full: "Fully Supported Settings"
@@ -191,15 +191,11 @@ inventory:
     description: "APM stats bucket size in seconds"
     documentation: |-
       ADP sets the duration of an APM stats bucket, and the period between stats flushes, from this key.
-      The default is 10 seconds. The trace-agent reads the key as a deprecated setting from Agent 5.
+      The default is 10 seconds.
 
-      The trace-agent doesn't validate the value: it stops on a value of `0` or less, and a value above
-      9223372036 overflows its duration. ADP logs a warning for these values and uses the default of
-      10 seconds instead.
-
-      ADP treats a value that doesn't fit in a signed 64-bit integer like any other out-of-range value: it
-      logs a warning and uses the default of 10 seconds. Every other integer setting rejects such a value
-      when ADP loads the configuration.
+      The trace-agent stops on a value of `0` or less, and on a value above 9223372036, which overflows
+      its duration. ADP logs a warning for these values and uses the default of 10 seconds instead. A
+      value that doesn't fit in a signed 64-bit integer is clamped first, so it gets the same treatment.
     saturate_integer: true
 
   apm_config.compute_stats_by_span_kind:

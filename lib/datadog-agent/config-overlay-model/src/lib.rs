@@ -57,9 +57,8 @@ pub struct FullSupport {
     /// GitHub issue tracking number.
     #[serde(default)]
     pub issue: Option<String>,
-    /// Whether the key's integer value saturates at the `i64` bounds instead of failing to load when it is a valid
-    /// integer outside the `i64` range. Only valid on a key that the schema declares as an `integer`. Defaults to
-    /// false, which keeps the Agent's integer cast for the key.
+    /// Whether an integer outside the `i64` range reads as `i64::MAX` or `i64::MIN` instead of failing the load.
+    /// Only valid on a key of schema type `integer`.
     #[serde(default)]
     pub saturate_integer: bool,
 }
@@ -80,9 +79,8 @@ pub struct PartialSupport {
     /// GitHub issue tracking number.
     #[serde(default)]
     pub issue: Option<String>,
-    /// Whether the key's integer value saturates at the `i64` bounds instead of failing to load when it is a valid
-    /// integer outside the `i64` range. Only valid on a key that the schema declares as an `integer`. Defaults to
-    /// false, which keeps the Agent's integer cast for the key.
+    /// Whether an integer outside the `i64` range reads as `i64::MAX` or `i64::MIN` instead of failing the load.
+    /// Only valid on a key of schema type `integer`.
     #[serde(default)]
     pub saturate_integer: bool,
 }
@@ -1276,33 +1274,35 @@ properties:
     node_type: setting
     type: string
 ";
-        let overlay_for = |key: &str| {
-            let mut entries = String::new();
-            for other in ["count", "interval", "name"] {
-                let saturate = if other == key {
+        for (key, accepted) in [("count", true), ("interval", false), ("name", false)] {
+            let mut overlay = String::from("inventory:\n");
+            for entry in ["count", "interval", "name"] {
+                let saturate = if entry == key {
                     "    saturate_integer: true\n"
                 } else {
                     ""
                 };
-                entries.push_str(&format!(
-                    "  {other}:\n    support: full\n    pipelines: [cross_cutting]\n    description: \"K\"\n{saturate}"
+                overlay.push_str(&format!(
+                    "  {entry}:\n    support: full\n    pipelines: [cross_cutting]\n    description: \"K\"\n{saturate}"
                 ));
             }
-            format!("inventory:\n{entries}excluded: {{}}\n")
-        };
+            overlay.push_str("excluded: {}\n");
 
-        let loaded = load_from_strs(schema, &overlay_for("count")).expect("an integer key accepts the option");
-        assert!(loaded.inventory["count"].saturates_integer());
-        assert!(!loaded.inventory["name"].saturates_integer());
-
-        for key in ["interval", "name"] {
-            let err = load_from_strs(schema, &overlay_for(key)).expect_err("a non-integer key rejects the option");
-            assert!(
-                err.to_string().contains(&format!(
-                    "key '{key}': saturate_integer requires a schema type of integer"
-                )),
-                "unexpected error: {err}"
-            );
+            match load_from_strs(schema, &overlay) {
+                Ok(loaded) => {
+                    assert!(accepted, "{key} should be rejected");
+                    assert!(loaded.inventory[key].saturates_integer());
+                }
+                Err(err) => {
+                    assert!(!accepted, "{key} should be accepted: {err}");
+                    assert!(
+                        err.to_string().contains(&format!(
+                            "key '{key}': saturate_integer requires a schema type of integer"
+                        )),
+                        "unexpected error: {err}"
+                    );
+                }
+            }
         }
     }
 

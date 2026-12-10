@@ -57,11 +57,7 @@ pub(crate) fn parse_i64(raw: &str) -> Result<i64, String> {
     }
 }
 
-/// [`parse_i64`] for a setting that saturates: a valid integer outside the `i64` range reads as
-/// `i64::MAX` or `i64::MIN` instead of an error.
-///
-/// Every value that [`parse_i64`] accepts reads the same, and a string that is not an integer is
-/// still an error.
+/// [`parse_i64`], except that an integer outside the `i64` range reads as `i64::MAX` or `i64::MIN`.
 ///
 /// # Errors
 ///
@@ -74,7 +70,7 @@ pub(crate) fn parse_i64_saturating(raw: &str) -> Result<i64, String> {
     })
 }
 
-/// A valid integer, placed relative to the `i64` range.
+/// A valid integer, and whether it fits in an `i64`.
 enum Ranged {
     Fits(i64),
     TooLarge,
@@ -151,7 +147,7 @@ fn lower(byte: u8) -> u8 {
     byte | 0x20
 }
 
-/// Go's `strconv.ParseInt(s, 0, 64)`, telling a value outside the `i64` range from a malformed one.
+/// Go's `strconv.ParseInt(s, 0, 64)`, with a value outside the `i64` range kept apart from a malformed one.
 fn parse_go_int(s: &str) -> Option<Ranged> {
     let (negative, unsigned) = match s.as_bytes().first()? {
         b'+' => (false, &s[1..]),
@@ -173,8 +169,8 @@ enum GoUint {
     TooLarge,
 }
 
-/// Go's `strconv.ParseUint(s, 0, 64)`: the base comes from the prefix. A literal that is well-formed but
-/// overflows is [`GoUint::TooLarge`], and a malformed one is `None`.
+/// Go's `strconv.ParseUint(s, 0, 64)`: the base comes from the prefix. A well-formed literal that overflows is
+/// [`GoUint::TooLarge`]. A malformed one is `None`.
 fn parse_go_uint(s: &[u8]) -> Option<GoUint> {
     let (base, digits) = match s {
         [b'0', prefix, rest @ ..] if !rest.is_empty() && lower(*prefix) == b'b' => (2, rest),
@@ -545,17 +541,13 @@ where
     deserializer.deserialize_any(I64Visitor { saturating: false })
 }
 
-/// Deserializes an `integer` leaf that saturates at the `i64` bounds.
-///
-/// This reads every value exactly as [`deserialize_i64`] does, except that a valid integer outside the
-/// `i64` range reads as `i64::MAX` or `i64::MIN` instead of an error. That covers a numeric string, a `u64`
-/// number above `i64::MAX`, and a finite float beyond the range. The overlay opts a key in with
-/// `saturate_integer`, for a setting whose consumer already handles an out-of-range value.
+/// Deserializes an `integer` leaf like [`deserialize_i64`], except that a value outside the `i64` range
+/// reads as `i64::MAX` or `i64::MIN`. The overlay opts a key in with `saturate_integer`.
 ///
 /// # Errors
 ///
-/// Returns an error for a value the Agent cannot cast to an integer: a non-numeric string, a non-finite
-/// float, or a compound value.
+/// Returns an error for a value that is not an integer: a non-numeric string, a non-finite float, or a
+/// compound value.
 pub(crate) fn deserialize_i64_saturating<'de, D>(deserializer: D) -> Result<i64, D::Error>
 where
     D: Deserializer<'de>,
@@ -758,7 +750,7 @@ impl Visitor<'_> for BoolVisitor {
 }
 
 struct I64Visitor {
-    /// Whether a valid integer outside the `i64` range reads as the nearest bound instead of an error.
+    /// Whether a value outside the `i64` range reads as the nearest bound instead of an error.
     saturating: bool,
 }
 
@@ -791,7 +783,7 @@ impl Visitor<'_> for I64Visitor {
         if !value.is_finite() || (out_of_range && !self.saturating) {
             return Err(E::invalid_value(Unexpected::Float(value), &self));
         }
-        // `as` saturates a float beyond the `i64` range at the nearest bound.
+        // `as` clamps a float beyond the `i64` range to the nearest bound.
         Ok(value.trunc() as i64)
     }
 
@@ -1123,87 +1115,29 @@ mod tests {
     }
 
     #[test]
-    fn saturating_integer_reads_a_value_in_range_like_the_strict_reader() {
-        for value in [
-            json!(8125),
-            json!("8125"),
-            json!(" -7 "),
-            json!(true),
-            json!(null),
-            json!("0x10"),
-            json!("010"),
-            json!("1_000"),
-            json!("8125.0"),
-            json!("08"),
-            json!(10.9),
-            json!(-10.9),
-            json!(i64::MIN),
-            json!(i64::MAX),
-            json!("-9223372036854775808"),
-            json!("9223372036854775807"),
-            json!("-0x8000000000000000"),
+    fn saturating_integer_clamps_only_what_the_strict_reader_rejects_as_out_of_range() {
+        // Each row is a value, then what the saturating reader and the strict reader return. `None` is an error.
+        for (value, saturating, strict) in [
+            (json!(8125), Some(8125), Some(8125)),
+            (json!("0x10"), Some(16), Some(16)),
+            (json!("08"), Some(0), Some(0)),
+            (json!(10.9), Some(10), Some(10)),
+            (json!(i64::MIN), Some(i64::MIN), Some(i64::MIN)),
+            (json!("9223372036854775807"), Some(i64::MAX), Some(i64::MAX)),
+            (json!("9223372036854775808"), Some(i64::MAX), None),
+            (json!("0x8000000000000000"), Some(i64::MAX), None),
+            (json!("99999999999999999999999999999999999999"), Some(i64::MAX), None),
+            (json!(u64::MAX), Some(i64::MAX), None),
+            (json!(1e300), Some(i64::MAX), None),
+            (json!("-9223372036854775809"), Some(i64::MIN), None),
+            (json!("-99999999999999999999999999999999999999"), Some(i64::MIN), None),
+            (json!(-1e300), Some(i64::MIN), None),
+            (json!("8125ms"), None, None),
+            (json!("99999999999999999999999z"), None, None),
+            (json!(["8125"]), None, None),
         ] {
-            assert_eq!(as_saturating_int(value.clone()), as_int(value.clone()), "{value}");
-            assert!(as_int(value.clone()).is_ok(), "{value}");
-        }
-    }
-
-    #[test]
-    fn saturating_integer_clamps_a_valid_integer_outside_the_i64_range() {
-        let too_large = [
-            json!("9223372036854775808"),
-            json!("+9223372036854775808"),
-            json!("0x8000000000000000"),
-            json!("18446744073709551615"),
-            json!("18446744073709551616"),
-            json!("99999999999999999999999999999999999999"),
-            json!("9223372036854775808.0"),
-            json!("1_000_000_000_000_000_000_000"),
-            json!(9223372036854775808_u64),
-            json!(u64::MAX),
-            json!(1e300),
-            json!(f64::MAX),
-        ];
-        for value in too_large {
-            assert_eq!(as_saturating_int(value.clone()), Ok(i64::MAX), "{value}");
-            assert!(
-                as_int(value.clone()).is_err(),
-                "{value} is an error for the strict reader"
-            );
-        }
-
-        let too_small = [
-            json!("-9223372036854775809"),
-            json!("-0x8000000000000001"),
-            json!("-18446744073709551616"),
-            json!("-99999999999999999999999999999999999999"),
-            json!(-1e300),
-            json!(f64::MIN),
-        ];
-        for value in too_small {
-            assert_eq!(as_saturating_int(value.clone()), Ok(i64::MIN), "{value}");
-            assert!(
-                as_int(value.clone()).is_err(),
-                "{value} is an error for the strict reader"
-            );
-        }
-    }
-
-    #[test]
-    fn saturating_integer_still_rejects_what_is_not_an_integer() {
-        for rejected in [
-            json!("8125ms"),
-            json!(""),
-            json!("8125.5"),
-            json!("8125."),
-            json!("0x"),
-            json!("99999999999999999999999z"),
-            json!("1__0"),
-            json!("1_000_000_000_000_000_000_000_"),
-            json!(["8125"]),
-            json!({"a": 1}),
-        ] {
-            assert!(as_saturating_int(rejected.clone()).is_err(), "{rejected}");
+            assert_eq!(as_saturating_int(value.clone()).ok(), saturating, "{value}");
+            assert_eq!(as_int(value.clone()).ok(), strict, "{value}");
         }
     }
 

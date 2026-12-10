@@ -11,9 +11,7 @@ use saluki_common::collections::{FastHashMap, PrehashedHashMap};
 use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt};
 use stringtheory::MetaString;
 
-/// Default duration of a stats bucket in nanoseconds.
-///
-/// The configured duration drives the concentrator and the flush interval. Tests use this value.
+/// Default duration of a stats bucket in nanoseconds, for tests.
 #[cfg(test)]
 pub const BUCKET_DURATION_NS: u64 = 10_000_000_000;
 pub const TAG_SYNTHETICS: &str = "synthetics";

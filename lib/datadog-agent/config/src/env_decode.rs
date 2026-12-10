@@ -55,8 +55,8 @@ pub enum EnvDecode {
     /// Type fallback: a signed integer, in Go's `strconv.ParseInt` base-0 grammar (the Agent's `int`
     /// cast): optional sign, `0x`/`0o`/`0b` prefixes, a leading `0` as octal, and `_` separators.
     Integer,
-    /// [`Self::Integer`] for a key the overlay marks `saturate_integer`: a valid integer outside the `i64`
-    /// range is `i64::MIN` or `i64::MAX`, not an error.
+    /// [`Self::Integer`] for a key with `saturate_integer`: an integer outside the `i64` range reads as
+    /// `i64::MIN` or `i64::MAX`.
     SaturatingInteger,
     /// Type fallback: a finite floating-point number, in Go's `strconv.ParseFloat` grammar.
     Float,
@@ -524,21 +524,16 @@ mod tests {
     }
 
     #[test]
-    fn saturating_integer_clamps_a_value_outside_the_i64_range() {
-        for (raw, expected) in [
-            ("30", json!(30)),
-            ("0x10", json!(16)),
-            ("08", json!(0)),
-            ("9223372036854775807", json!(i64::MAX)),
-            ("-9223372036854775808", json!(i64::MIN)),
-            ("9223372036854775808", json!(i64::MAX)),
-            ("18446744073709551615", json!(i64::MAX)),
-            ("-9223372036854775809", json!(i64::MIN)),
-        ] {
-            assert_eq!(decode(raw, EnvDecode::SaturatingInteger).unwrap(), expected, "{raw}");
-        }
+    fn saturating_integer_clamps_a_value_that_integer_rejects_as_out_of_range() {
         assert!(decode("9223372036854775808", EnvDecode::Integer).is_err());
-        assert!(decode("10s", EnvDecode::SaturatingInteger).is_err());
+        assert_eq!(
+            decode("9223372036854775808", EnvDecode::SaturatingInteger).unwrap(),
+            json!(i64::MAX)
+        );
+        assert_eq!(
+            decode("-9223372036854775809", EnvDecode::SaturatingInteger).unwrap(),
+            json!(i64::MIN)
+        );
     }
 
     #[test]

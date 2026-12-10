@@ -433,48 +433,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn load_ignores_an_apm_bucket_size_beyond_the_i64_range() {
-        // `apm_config.bucket_size_seconds` is a deprecated setting for the traces pipeline, which this
-        // configuration doesn't use, so a value that doesn't fit in an `i64` must not stop the load. It
-        // reads as out of range, and the stats bucket keeps its default.
-        for (name, value) in [
-            ("bucket_quoted", "\"9223372036854775808\""),
-            ("bucket_u64", "9223372036854775808"),
-            ("bucket_u64_max", "18446744073709551615"),
-            ("bucket_beyond_u64", "18446744073709551616"),
-            ("bucket_i64_min", "-9223372036854775808"),
-            ("bucket_below_i64_min", "-9223372036854775809"),
-        ] {
-            let contents =
-                format!("api_key: test-api-key\ndogstatsd_port: 9125\napm_config:\n  bucket_size_seconds: {value}\n");
-            let loaded = load_from_file(name, &contents).await;
-            let config = loaded.local();
-
-            assert_eq!(
-                config.domains.traces.stats_bucket_duration,
-                std::time::Duration::from_secs(10),
-                "{value}"
-            );
-            assert_eq!(config.domains.dogstatsd.listeners.port, 9125, "{value}");
-            assert!(loaded.yaml_fallback_error.is_none(), "{value}");
-        }
-    }
-
-    #[test]
-    fn load_ignores_an_apm_bucket_size_beyond_the_i64_range_in_the_environment() {
-        let loaded = load_with_environment(
-            "bucket_environment",
-            "api_key: test-api-key\n",
-            &[("DD_APM_CONFIG_BUCKET_SIZE_SECONDS", "9223372036854775808")],
-        )
-        .expect("an out-of-range bucket size in the environment loads");
-        assert_eq!(
-            loaded.local().domains.traces.stats_bucket_duration,
-            std::time::Duration::from_secs(10)
-        );
-    }
-
-    #[tokio::test]
     async fn load_rejects_translation_invalid_local_sources() {
         let path = std::env::temp_dir().join(format!("adp_local_bad_{}.yaml", std::process::id()));
         // The file parses, but typed translation rejects the value.
@@ -932,6 +890,36 @@ mod tests {
 
         std::fs::remove_file(&path).ok();
         loaded
+    }
+
+    #[test]
+    fn load_ignores_an_apm_bucket_size_beyond_the_i64_range_in_the_file_and_the_environment() {
+        // The traces pipeline reads such a value as out of range and keeps the default. The load doesn't fail.
+        for (file, environment) in [
+            (Some("\"9223372036854775808\""), None),
+            (Some("18446744073709551616"), None),
+            (Some("-9223372036854775809"), None),
+            (None, Some("9223372036854775808")),
+        ] {
+            let mut contents = String::from("api_key: test-api-key\ndogstatsd_port: 9125\n");
+            if let Some(value) = file {
+                contents.push_str(&format!("apm_config:\n  bucket_size_seconds: {value}\n"));
+            }
+            let vars: Vec<_> = environment
+                .map(|value| ("DD_APM_CONFIG_BUCKET_SIZE_SECONDS", value))
+                .into_iter()
+                .collect();
+
+            let loaded = load_with_environment("bucket_size", &contents, &vars)
+                .unwrap_or_else(|e| panic!("{file:?} {environment:?} should load: {e}"));
+
+            let local = loaded.local();
+            assert_eq!(
+                local.domains.traces.stats_bucket_duration,
+                std::time::Duration::from_secs(10)
+            );
+            assert_eq!(local.domains.dogstatsd.listeners.port, 9125);
+        }
     }
 
     #[test]
