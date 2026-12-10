@@ -361,7 +361,7 @@ them. Each participant type picks them for the realization:
 | Realization | The tools are |
 | --- | --- |
 | Linux container, pod | `/usr/local/bin/datadog-intake` and `/usr/local/bin/millstone` in `saluki-images/correctness-tools:latest`, which `make build-correctness-tools-image` builds. |
-| macOS host process | `target/release/datadog-intake` and `target/release/millstone`, which `make build-correctness-tools-host` builds. Each runs as its own participant. `--set` replaces each path. |
+| macOS host process | `target/release/datadog-intake` and `target/release/millstone`, which `make build-integration-harness-host` builds. Each runs as its own participant. `--set` replaces each path. |
 | Windows container | `C:\tools\datadog-intake.exe` and `C:\tools\millstone.exe` in `saluki-images/correctness-tools:testing-windows`, which `ci/tooling/windows-integration-tests.ps1` builds. One image holds both, and each participant runs in its own container. |
 
 ### Adding a gRPC protocol to the intake
