@@ -3584,13 +3584,13 @@ inventory:
     description: "Promote infrastructure attributes to tags"
     documentation: |-
       Controls whether custom infrastructure tags become tags on OTLP metrics. ADP writes the entity and global tags
-      of each resource into its resource attributes, as the core Agent does. The default `false` keeps a custom tag,
-      such as a Kubernetes label that the tagger adds, as a resource attribute only, so it isn't a metric tag. When
-      `true`, custom tags also become metric tags. Unified service tags, convention keys, Kubernetes Datadog tag keys,
-      and keys with the `datadog.container.tag.` prefix become metric tags in both cases.
+      of each resource into its resource attributes. The default `false` keeps a custom tag, such as a Kubernetes
+      label that the tagger adds, as a resource attribute only, so it isn't a metric tag. When `true`, custom tags
+      also become metric tags. Unified service tags, Kubernetes Datadog tag keys, and keys with the
+      `datadog.container.tag.` prefix become metric tags in both cases.
 
       When `otlp_config.metrics.resource_attributes_as_tags` is `true`, ADP logs a warning and turns this setting
-      off, as the core Agent does. Every resource attribute, including each custom tag, then becomes a metric tag.
+      off. Every resource attribute, including each custom tag, then becomes a metric tag.
 
       ADP resolves these tags at the cardinality that `otlp_config.metrics.tag_cardinality` sets. The core Agent's
       OTLP pipeline always uses low cardinality.
