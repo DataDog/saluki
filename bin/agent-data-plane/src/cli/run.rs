@@ -480,9 +480,25 @@ async fn add_programmable_metrics_pipeline_to_blueprint(
     }
 
     let live_otlp = otlp.clone();
-    let live_plans = config_system
-        .live(|cfg| cfg)
-        .map(move |cfg| lower_from_saluki_config(cfg, &live_otlp).map_err(|e| e.to_string()));
+    let live_plans = config_system.live(|cfg| cfg).map(move |cfg| {
+        let mut plan = lower_from_saluki_config(cfg, &live_otlp).map_err(|e| e.to_string())?;
+        // Mirroring policy updates are delivered independently via `live_mirroring` runtime bindings; clear the
+        // literal fallback policy so MRF toggles do not trigger full plan recompilation or disrupt pending cuts.
+        for node in &mut plan.nodes {
+            if let saluki_metric_plan::Op::RouteFilter {
+                kind:
+                    saluki_metric_plan::RouteFilterKind::Mirroring {
+                        policy,
+                        signal_binding: Some(_),
+                        ..
+                    },
+            } = &mut node.op
+            {
+                *policy = saluki_transform_kernels::routing_filter::MetricMirroring::default();
+            }
+        }
+        Ok(plan)
+    });
     let live_mirroring = config_system
         .live(|cfg| &cfg.domains.multi_region_failover.metric_mirroring)
         .map(metric_mirroring);

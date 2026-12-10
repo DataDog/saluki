@@ -430,7 +430,19 @@ impl FusedMetricEngine {
 
     /// Flushes every stateful `Aggregate` step in topological order at `current_time_secs`, propagating emitted metrics
     /// through all downstream operators (including any downstream chained `Aggregate`).
-    pub fn flush(&mut self, current_time_secs: u64, shutdown: bool, mut emit: impl FnMut(TargetIdx, Metric)) {
+    pub fn flush(&mut self, current_time_secs: u64, shutdown: bool, emit: impl FnMut(TargetIdx, Metric)) {
+        self.flush_inner(current_time_secs, shutdown, false, emit);
+    }
+
+    /// Unconditionally drains all remaining closed and open buckets across stateful operators (used when retiring an
+    /// old generation at a live cut boundary so forward-skewed timestamped points are never lost).
+    pub(crate) fn drain_all(&mut self, current_time_secs: u64, emit: impl FnMut(TargetIdx, Metric)) {
+        self.flush_inner(current_time_secs, true, true, emit);
+    }
+
+    fn flush_inner(
+        &mut self, current_time_secs: u64, shutdown: bool, force_open: bool, mut emit: impl FnMut(TargetIdx, Metric),
+    ) {
         for idx in 0..self.steps.len() {
             if !self.inboxes[idx].is_empty() {
                 let batch = std::mem::take(&mut self.inboxes[idx]);
@@ -446,7 +458,7 @@ impl FusedMetricEngine {
             } = &mut self.steps[idx]
             {
                 if !core.is_empty() {
-                    let flush_open = shutdown && *flush_open_windows;
+                    let flush_open = force_open || (shutdown && *flush_open_windows);
                     if let Some(next_idx) = *next {
                         let dest = &mut self.inboxes[next_idx];
                         let start = dest.len();
