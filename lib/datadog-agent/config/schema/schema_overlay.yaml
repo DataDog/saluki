@@ -193,6 +193,9 @@ inventory:
       9223372036 overflows its duration. ADP logs a warning for these values and uses the default of
       10 seconds instead.
 
+      As for every integer setting, ADP rejects a value that doesn't fit in a signed 64-bit integer when it
+      loads the configuration. The trace-agent can't use such a value either.
+
   apm_config.compute_stats_by_span_kind:
     support: full
     pipelines: [traces]

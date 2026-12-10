@@ -151,6 +151,23 @@ mod scalar_shape_tests {
     }
 
     #[test]
+    fn integer_leaf_rejects_a_value_above_i64_max() {
+        // Every integer leaf follows the Agent's `cast.ToInt64E`, which has no `i64` for such a value:
+        // the Agent reads a string as `0`, and a `u64` wraps negative. ADP rejects the value for any
+        // integer setting, so `apm_config.bucket_size_seconds` has no fallback for it either.
+        for key_value in [
+            json!({ "dogstatsd_port": "9223372036854775808" }),
+            json!({ "dogstatsd_port": 9223372036854775808_u64 }),
+            json!({ "apm_config": { "bucket_size_seconds": "9223372036854775808" } }),
+            json!({ "apm_config": { "bucket_size_seconds": 9223372036854775808_u64 } }),
+            json!({ "apm_config": { "bucket_size_seconds": u64::MAX } }),
+        ] {
+            let result = serde_json::from_value::<DatadogConfiguration>(key_value.clone());
+            assert!(result.is_err(), "{key_value} should not deserialize");
+        }
+    }
+
+    #[test]
     fn integer_leaf_reads_a_quoted_zero_padded_number_as_octal() {
         let config: DatadogConfiguration =
             serde_json::from_value(json!({ "dogstatsd_buffer_size": "010" })).expect("numeric string deserializes");

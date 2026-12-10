@@ -225,9 +225,23 @@ fn non_positive_as_zero(key: &'static str, value: i64) -> u32 {
 
 /// Reads `apm_config.bucket_size_seconds` as the duration of an APM stats bucket.
 ///
-/// The trace-agent multiplies the value by a second in an `int64` of nanoseconds, and doesn't check it. A value of `0`
-/// or less stops it, and a value above [`MAX_STATS_BUCKET_SECS`] overflows. A translation error would stop every
-/// pipeline, not only the traces one, so ADP warns and uses the schema default for these values instead.
+/// The trace-agent multiplies the value by a second in an `int64` of nanoseconds, and doesn't check it
+/// ([`loadDeprecatedValues`]). A value of `0` stops it: the stats concentrator divides by the bucket size
+/// ([`alignTs`]). A negative value stops it too: `time.NewTicker` panics for an interval of `0`
+/// or less, and the flush ticker uses the bucket size ([`NewTicker`]). A value above [`MAX_STATS_BUCKET_SECS`] overflows the duration. A translation error would stop
+/// every pipeline, not only the traces one, so ADP warns and uses the schema default for these values instead.
+///
+/// Sources, as of Datadog Agent commit `f5d9c9d8366`:
+///
+/// - `c.BucketInterval = d * time.Second`, with `d` read by `GetInt`: [`loadDeprecatedValues`].
+/// - `alignTs` returns `ts - ts%bsize`, and `NewSpanConcentrator` calls it with the bucket interval: [`alignTs`],
+///   [`NewSpanConcentrator`].
+/// - `time.NewTicker(time.Duration(c.bsize) * time.Nanosecond)` runs the flush: [`NewTicker`].
+///
+/// [`loadDeprecatedValues`]: https://github.com/DataDog/datadog-agent/blob/f5d9c9d8366523235e0bbdae240078afba9b4e5b/comp/trace/config/impl/setup.go#L824-L827
+/// [`alignTs`]: https://github.com/DataDog/datadog-agent/blob/f5d9c9d8366523235e0bbdae240078afba9b4e5b/pkg/trace/stats/concentrator.go#L308-L312
+/// [`NewSpanConcentrator`]: https://github.com/DataDog/datadog-agent/blob/f5d9c9d8366523235e0bbdae240078afba9b4e5b/pkg/trace/stats/span_concentrator.go#L259-L260
+/// [`NewTicker`]: https://github.com/DataDog/datadog-agent/blob/f5d9c9d8366523235e0bbdae240078afba9b4e5b/pkg/trace/stats/concentrator.go#L125-L126
 fn stats_bucket_duration(value: i64) -> Duration {
     match u64::try_from(value) {
         Ok(secs @ 1..=MAX_STATS_BUCKET_SECS) => Duration::from_secs(secs),
@@ -235,7 +249,10 @@ fn stats_bucket_duration(value: i64) -> Duration {
             let default = DatadogConfiguration::default().apm_config.bucket_size_seconds;
             warn!(
                 config_key = "apm_config.bucket_size_seconds",
-                "Value {value} is not between 1 and {MAX_STATS_BUCKET_SECS} seconds. Using the default of {default} seconds."
+                value,
+                max = MAX_STATS_BUCKET_SECS,
+                default,
+                "APM stats bucket size is out of range. Using the default bucket size."
             );
             Duration::from_secs(u64::try_from(default).unwrap_or_default())
         }

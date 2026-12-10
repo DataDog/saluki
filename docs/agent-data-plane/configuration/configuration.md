@@ -1736,6 +1736,9 @@ The trace-agent doesn't validate the value: it stops on a value of `0` or less, 
 9223372036 overflows its duration. ADP logs a warning for these values and uses the default of
 10 seconds instead.
 
+As for every integer setting, ADP rejects a value that doesn't fit in a signed 64-bit integer when it
+loads the configuration. The trace-agent can't use such a value either.
+
 ### `apm_config.receiver_port`
 
 With `data_plane.experimental.apm.enabled` set, ADP binds the trace receiver's TCP port (and
