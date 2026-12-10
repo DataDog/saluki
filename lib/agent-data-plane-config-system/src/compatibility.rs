@@ -14,6 +14,19 @@ use tracing::{debug, error, trace, warn};
 
 use crate::ConfigurationSystem;
 
+/// Deprecated keys that ADP ignores, each with the key that replaces it.
+///
+/// The check names the replacement when it reports one of these keys. Each key here **MUST** have a
+/// medium-severity entry in the schema overlay, so the check logs it at `warn` level.
+const REPLACEMENTS: &[(&str, &str)] = &[("apm_config.disable_rare_sampler", "apm_config.enable_rare_sampler")];
+
+/// Returns the key that replaces the deprecated `key`, if the check knows it.
+fn replacement_for(key: &str) -> Option<&'static str> {
+    REPLACEMENTS
+        .iter()
+        .find_map(|(deprecated, replacement)| (*deprecated == key).then_some(*replacement))
+}
+
 /// Returns the compatibility classifier, built once for the process.
 pub(crate) fn classifier() -> &'static ConfigClassifier {
     static CLASSIFIER: OnceLock<ConfigClassifier> = OnceLock::new();
@@ -40,9 +53,14 @@ impl ConfigurationSystem {
                 SupportLevel::Partial => {
                     warn!(key = %key, "Partially supported configuration key. See documentation for details. Proceeding.")
                 }
-                SupportLevel::Incompatible(Severity::Medium) => {
-                    warn!(key = %key, "Unsupported configuration key. Proceeding.")
-                }
+                SupportLevel::Incompatible(Severity::Medium) => match replacement_for(&key) {
+                    Some(replacement) => warn!(
+                        key = %key,
+                        replacement,
+                        "Deprecated configuration key. ADP ignores it. Use `{replacement}` instead. Proceeding."
+                    ),
+                    None => warn!(key = %key, "Unsupported configuration key. Proceeding."),
+                },
                 SupportLevel::Incompatible(Severity::High) => {
                     error!(key = %key, "Unsupported configuration key is set to a value other than its default. ADP \
                     cannot run safely with this setting.");
@@ -346,6 +364,49 @@ mod tests {
         assert!(system
             .compatibility_findings(&pipelines(&[Pipeline::DogStatsD]))
             .is_empty());
+    }
+
+    #[test]
+    fn a_deprecated_key_is_reported_with_its_replacement() {
+        // The trace-agent warns when `apm_config.disable_rare_sampler` is configured, whatever its value.
+        for value in [true, false] {
+            let system = system_with(json!({ "apm_config": { "disable_rare_sampler": value } }));
+            let (result, events) =
+                super::log_capture::capture(|| system.check_compatibility(&pipelines(&[Pipeline::Traces])));
+            result.expect("a deprecated key does not stop ADP");
+
+            let warnings: Vec<_> = events.iter().filter(|event| event.fields.contains_key("key")).collect();
+            assert_eq!(warnings.len(), 1, "disable_rare_sampler: {value}");
+            let warning = warnings[0];
+            assert_eq!(warning.level, tracing::Level::WARN);
+            assert_eq!(warning.fields["key"], "apm_config.disable_rare_sampler");
+            assert_eq!(warning.fields["replacement"], "apm_config.enable_rare_sampler");
+            assert!(
+                warning.fields["message"].contains("`apm_config.enable_rare_sampler`"),
+                "{}",
+                warning.fields["message"]
+            );
+        }
+
+        // The warning applies to the traces pipeline only.
+        let system = system_with(json!({ "apm_config": { "disable_rare_sampler": true } }));
+        assert!(system
+            .compatibility_findings(&pipelines(&[Pipeline::DogStatsD]))
+            .is_empty());
+    }
+
+    #[test]
+    fn every_replacement_names_a_classified_key() {
+        for (deprecated, replacement) in super::REPLACEMENTS {
+            assert!(
+                classifier().contains(deprecated),
+                "{deprecated} has no classifier entry"
+            );
+            assert!(
+                !classifier().contains(replacement),
+                "{replacement} replaces {deprecated} but is itself unsupported"
+            );
+        }
     }
 
     #[test]
