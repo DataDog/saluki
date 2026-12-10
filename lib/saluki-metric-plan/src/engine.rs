@@ -52,6 +52,10 @@ enum CompiledOp {
         core: Box<AggregateCore<()>>,
         flush_open_windows: bool,
         rebucket_timestamped: bool,
+        /// When `true`, another `Aggregate` is reachable downstream so flushed metrics are sorted canonically
+        /// before forwarding (matching `ReferenceInterpreter` for non-commutative gauge merges without adding
+        /// sorting overhead to single-aggregate pipelines).
+        sort_flushed_output: bool,
         next: Option<StepIdx>,
     },
     HistogramSuffixFilter {
@@ -191,6 +195,7 @@ impl FusedMetricEngine {
                         )),
                         flush_open_windows: *flush_open_windows,
                         rebucket_timestamped: validated.has_upstream_aggregate(&node.id),
+                        sort_flushed_output: false,
                         next: default_next,
                     }
                 }
@@ -233,6 +238,41 @@ impl FusedMetricEngine {
 
             steps.push(compiled);
             step_ids.push(node_id.clone());
+        }
+
+        // Compute which steps can reach a downstream `Aggregate` (reverse topological pass) so chained
+        // aggregates sort their flushed output canonically while single-aggregate pipelines pay zero sort cost.
+        let mut reaches_aggregate = vec![false; steps.len()];
+        for idx in (0..steps.len()).rev() {
+            let downstream = match &steps[idx] {
+                CompiledOp::Source { next }
+                | CompiledOp::Map { next, .. }
+                | CompiledOp::PrefixFilter { next, .. }
+                | CompiledOp::TagFilter { next, .. }
+                | CompiledOp::HistogramSuffixFilter { next, .. }
+                | CompiledOp::EnrichHostTags { next, .. }
+                | CompiledOp::RouteFilter { next, .. }
+                | CompiledOp::Merge { next } => next.is_some_and(|n| reaches_aggregate[n]),
+                CompiledOp::TimestampSplit {
+                    agg_next,
+                    passthrough_next,
+                } => {
+                    agg_next.is_some_and(|n| reaches_aggregate[n])
+                        || passthrough_next.is_some_and(|n| reaches_aggregate[n])
+                }
+                CompiledOp::Tee { targets } => targets.iter().any(|&n| reaches_aggregate[n]),
+                CompiledOp::Aggregate { next, .. } => next.is_some_and(|n| reaches_aggregate[n]),
+                CompiledOp::Emit { .. } | CompiledOp::Drop => false,
+            };
+            if let CompiledOp::Aggregate {
+                sort_flushed_output, ..
+            } = &mut steps[idx]
+            {
+                *sort_flushed_output = downstream;
+                reaches_aggregate[idx] = true;
+            } else {
+                reaches_aggregate[idx] = downstream;
+            }
         }
 
         let inboxes = (0..steps.len()).map(|_| Vec::new()).collect();
@@ -347,6 +387,7 @@ impl FusedMetricEngine {
             if let CompiledOp::Aggregate {
                 core,
                 flush_open_windows,
+                sort_flushed_output,
                 next,
                 ..
             } = &mut self.steps[idx]
@@ -355,7 +396,11 @@ impl FusedMetricEngine {
                     let flush_open = shutdown && *flush_open_windows;
                     if let Some(next_idx) = *next {
                         let dest = &mut self.inboxes[next_idx];
+                        let start = dest.len();
                         core.flush_into(current_time_secs, flush_open, |metric| dest.push(metric));
+                        if *sort_flushed_output {
+                            crate::interpreter::sort_metrics_canonically(&mut dest[start..]);
+                        }
                     } else {
                         core.flush_into(current_time_secs, flush_open, |_| {});
                     }
@@ -705,6 +750,82 @@ mod tests {
         assert!(emitted.is_empty());
         two_engine.flush(120, false, |_, m| emitted.push(m));
         assert_eq!(emitted.len(), 1);
+    }
+
+    #[test]
+    fn chained_aggregate_with_colliding_gauge_mapper_matches_interpreter() {
+        use saluki_transform_kernels::mapper::{DogStatsDMapperProfile, DogStatsDMetricMapping};
+
+        let plan = MetricPlan::builder()
+            .node(
+                "src",
+                Op::Source {
+                    stream: "ingress".to_string(),
+                },
+            )
+            .node(
+                "agg1",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(10).unwrap(),
+                    context_limit: 100,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node(
+                "map",
+                Op::Map {
+                    profiles: vec![DogStatsDMapperProfile {
+                        name: "collapse".to_string(),
+                        prefix: "svc.".to_string(),
+                        mappings: vec![DogStatsDMetricMapping {
+                            metric_match: "svc.*".to_string(),
+                            match_type: "wildcard".to_string(),
+                            name: "svc.merged".to_string(),
+                            tags: Default::default(),
+                        }],
+                    }],
+                },
+            )
+            .node(
+                "agg2",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(60).unwrap(),
+                    context_limit: 100,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node(
+                "out",
+                Op::Emit {
+                    target: "rollup".to_string(),
+                },
+            )
+            .edge("src", "agg1")
+            .edge("agg1", "map")
+            .edge("map", "agg2")
+            .edge("agg2", "out")
+            .build();
+
+        let validated = validate_plan(&plan).expect("valid plan");
+        let batch = vec![Metric::gauge("svc.a", 1.0), Metric::gauge("svc.b", 2.0)];
+
+        let mut interp = ReferenceInterpreter::new(&validated, RuntimeBindings::default()).unwrap();
+        interp.ingest("ingress", 72, batch.clone()).unwrap();
+        interp.flush(80, false);
+        let expected = interp.flush(120, false);
+
+        let mut engine = FusedMetricEngine::compile(&validated, RuntimeBindings::default()).unwrap();
+        let s_idx = engine.stream_index("ingress").unwrap();
+        engine.ingest(s_idx, 72, batch, |_, _| {});
+        engine.flush(80, false, |_, _| {});
+        let mut actual = Vec::new();
+        engine.flush(120, false, |_, m| actual.push(m));
+
+        assert_eq!(actual, expected["rollup"]);
     }
 
     mod proptest_sim {
