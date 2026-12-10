@@ -8,5 +8,17 @@ repository = { workspace = true }
 [lints]
 workspace = true
 
+[features]
+default = []
+# Formats `h2` errors in `ErrorChain` without the peer-controlled debug data of a GOAWAY frame.
+h2 = ["dep:h2"]
+# Formats `tonic::Status` in `ErrorChain` without `Debug` quotes.
+tonic = ["dep:tonic"]
+
 [dependencies]
 anyhow = { workspace = true, features = ["std"] }
+h2 = { workspace = true, optional = true }
+tonic = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt"] }

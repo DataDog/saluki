@@ -66,6 +66,8 @@ most often:
 - Event batching and dispatch use `BufferedDispatcher` from `lib/saluki-core`.
 - Retries and backoff use `ExponentialBackoff` and the retry policies in `lib/saluki-io/src/net/util/retry/`.
 - Datadog sites, endpoints, and request building live in `lib/saluki-components/src/common/datadog/`.
+- Process memory monitoring and limiting use `MemoryLimiter` in `lib/saluki-core/src/accounting/limiter.rs` and its
+  single checker thread.
 - A pooled object goes back to its pool when it drops, so it doesn't need a hand-written return path.
 - Flag logic that the standard library or a workspace crate already provides, and a constant that two crates each
   define.
@@ -147,7 +149,7 @@ That's by design.
 ## Internal telemetry
 
 <!-- review:telemetry -->
-- `agent-data-plane` adds the `adp.` prefix to internal metric names at bootstrap, through
+- `agent-data-plane` adds the `data_plane.` prefix to internal metric names at bootstrap, through
   `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Remap rules
   match the prefixed name, which is correct.
 - A metric measures what its name says, in that unit, and its type fits. A counter of events doesn't count payloads.

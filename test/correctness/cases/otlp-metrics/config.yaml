@@ -45,27 +45,28 @@ procedure:
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: control, process: comparison, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: control, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
-  # lets the Agent and ADP flush.
+  # Both sides flush what they aggregated. The delivery check waits only for the control gauges at ADP, and `compare`
+  # reads the random load of both sides. Waiting slightly longer than an aggregation bucket, with the load running, lets
+  # the Agent and ADP flush the load.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the control gauges itself, and does not proxy them to the Agent.
-  - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        # The random load has no known names, so `min_series` is a floor under the about 980 series that its seed gives. The
-        # control gauges have known names and values.
-        metrics:
-          min_series: 900
-          series:
-            - {name: otlpprobe.ctl.a, metric_type: gauge, value: 1}
-            - {name: otlpprobe.ctl.b, metric_type: gauge, value: 2}
-            - {name: otlpprobe.ctl.c, metric_type: gauge, value: 3}
-      - step: intake_from
-        on: intake-adp
-        telemetry: metrics
-        select: {name_prefix: "otlpprobe.ctl."}
-        sender: adp
-        count: 3
-        timeout: 1m
+  - step: intake_from
+    on: intake-adp
+    telemetry: metrics
+    select: {name_prefix: "otlpprobe.ctl."}
+    sender: adp
+    count: 3
+    timeout: 1m
+  # `compare` reads each intake once, so it runs only after the intake of ADP holds the control gauges.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # The random load has no known names, so `min_series` is a floor under the about 980 series that its seed gives. The
+    # control gauges have known names and values.
+    metrics:
+      min_series: 900
+      series:
+        - {name: otlpprobe.ctl.a, metric_type: gauge, value: 1}
+        - {name: otlpprobe.ctl.b, metric_type: gauge, value: 2}
+        - {name: otlpprobe.ctl.c, metric_type: gauge, value: 3}

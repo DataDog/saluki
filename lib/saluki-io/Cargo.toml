@@ -45,7 +45,7 @@ rustls = { workspace = true }
 saluki-antithesis = { workspace = true }
 saluki-common = { workspace = true }
 saluki-core = { workspace = true }
-saluki-error = { workspace = true }
+saluki-error = { workspace = true, features = ["h2", "tonic"] }
 saluki-metrics = { workspace = true }
 saluki-tls = { workspace = true }
 serde = { workspace = true }

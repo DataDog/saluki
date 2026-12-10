@@ -3,6 +3,23 @@
 Agent Data Plane exposes internal telemetry as OpenMetrics text on the unprivileged API endpoint.
 You can scrape this endpoint to collect ADP process, pipeline, and component metrics.
 
+## Metric names
+
+ADP-specific internal metrics use the `data_plane.` prefix. OpenMetrics exposition replaces each
+period with `__`: for example, `data_plane.memory_limiter.current_backoff_secs` appears as
+`data_plane__memory_limiter__current_backoff_secs`. The Core Agent's built-in telemetry check
+converts `__` back to periods and adds `datadog.agent.` to the metrics it selects.
+
+The Remote Agent Registry (RAR) exports selected compatibility metrics under the Core Agent's
+existing names, such as `dogstatsd__processed` and `transactions__success`. These names stay the
+same when ADP handles the data. RAR does not export every ADP-specific internal metric; use ADP's
+`/metrics` endpoint for those metrics.
+
+In connected mode, ADP also sends the `datadog.agent.data_plane.running` gauge with a value of `1`
+and the `datadog.agent.data_plane.up` service check with status OK every 15 seconds. These signals
+use the Agent hostname and go through ADP's data pipelines without a scrape. The gauge includes
+the ADP version tag. Standalone mode does not emit these liveness signals.
+
 ## Endpoints
 
 ADP serves its full internal telemetry at `/metrics` on `data_plane.api_listen_address`, also
@@ -14,8 +31,9 @@ http://127.0.0.1:5100/metrics
 ```
 
 This is an ADP-local endpoint. When ADP registers with the Core Agent, the Core Agent also exposes
-ADP series on its own `/telemetry` endpoint alongside Core Agent series. Prefer the Core Agent
-endpoint when you want a combined view; use ADP's `/metrics` endpoint when you want ADP telemetry only.
+the selected RAR series on its own `/telemetry` endpoint alongside Core Agent series. Prefer the
+Core Agent endpoint for a combined view of compatibility metrics; use ADP's `/metrics` endpoint
+for the full set of ADP internal metrics.
 ADP series on the Core Agent endpoint carry an `emitter` label so you can distinguish them from
 Core Agent series.
 
@@ -38,12 +56,15 @@ To scrape ADP-only telemetry with the Datadog Agent, configure the
 endpoint. To collect both Core Agent and ADP series in one scrape, target the Core Agent's
 `/telemetry` endpoint instead.
 
+Map exposition names to their Datadog names and set the namespace to `datadog.agent`. For example,
+this configuration collects the memory limiter's current backoff:
+
 ```yaml
 instances:
   - openmetrics_endpoint: http://127.0.0.1:5100/metrics
-    namespace: agent_data_plane
+    namespace: datadog.agent
     metrics:
-      - ".*"
+      - data_plane__memory_limiter__current_backoff_secs: data_plane.memory_limiter.current_backoff_secs
 ```
 
 For a combined Core Agent and ADP scrape, use the Core Agent's telemetry listener rather than

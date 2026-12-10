@@ -36,8 +36,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOSTNAME = "integration-test-liveness-container-tags"
 INTAKE_ADDRESS = ("127.0.0.1", 18080)
-RUNNING_METRIC = "datadog.agent_data_plane.running"
-UP_SERVICE_CHECK = "datadog.agent_data_plane.up"
+RUNNING_METRIC = "datadog.agent.data_plane.running"
+UP_SERVICE_CHECK = "datadog.agent.data_plane.up"
 RUNNING_MARKER = "/tmp/adp-liveness-running-validated"
 UP_MARKER = "/tmp/adp-liveness-up-validated"
 REQUESTS_PATH = "/tmp/adp-liveness-intake-requests.jsonl"
