@@ -46,48 +46,100 @@ impl<'a> GoReplacement<'a> {
     }
 
     fn append(self, caps: CaptureView<'_, '_>, dst: &mut String) {
-        expand_kernel(self.template, caps, |piece| dst.push_str(piece));
+        // SAFETY: literal spans begin and end at template rune boundaries.
+        // The scanner checks both capture endpoints before appending any bytes.
+        expand_bytes_kernel(
+            self.template.as_bytes(),
+            caps.haystack.as_bytes(),
+            caps.slots,
+            caps.names,
+            |name, query| name.as_bytes() == query,
+            unsafe { dst.as_mut_vec() },
+        );
     }
 
     fn initial_capacity(self, caps: CaptureView<'_, '_>) -> usize {
         // Reserve for the untouched input and the first expanded replacement.
         // Capture text can be much longer than the reference that expands to it.
         let mut capacity = caps.haystack.len() - (caps.slots[1] - caps.slots[0]);
-        expand_kernel(self.template, caps, |piece| capacity = capacity.saturating_add(piece.len()));
+        let template = self.template.as_bytes();
+        let mut pos = 0;
+        while pos < template.len() {
+            let (next, piece) = expansion_piece(
+                template, caps.haystack.as_bytes(), caps.slots, caps.names,
+                &|name: &String, query: &[u8]| name.as_bytes() == query, pos,
+            );
+            let len = match piece {
+                Piece::Literal(start, end) | Piece::Capture(start, end) => end - start,
+                Piece::Absent => 0,
+            };
+            capacity = capacity.saturating_add(len);
+            pos = next;
+        }
         capacity
     }
 }
 
-fn expand_kernel(template: &str, caps: CaptureView<'_, '_>, mut emit: impl FnMut(&str)) {
-    let mut rest = template;
-    while let Some(dollar) = memchr(b'$', rest.as_bytes()) {
-        let (next, prefix) = after_dollar(rest.as_bytes(), dollar);
-        emit(&rest[..dollar]);
-        rest = &rest[next..];
+enum Piece {
+    Literal(usize, usize),
+    Capture(usize, usize),
+    Absent,
+}
 
-        match prefix {
-            DollarPrefix::Escaped => {
-                emit("$");
-                rest = &rest[1..];
-            }
-            DollarPrefix::Braced | DollarPrefix::Bare => {
-                let braced = matches!(prefix, DollarPrefix::Braced);
-                let body = if braced { &rest[1..] } else { rest };
-                match extract(body, braced) {
-                    Some((name, num, remaining)) => {
-                        rest = remaining;
-                        if let Some((start, end)) =
-                            lookup_capture(caps.slots, caps.names, num, |candidate| candidate == name)
-                        {
-                            emit(&caps.haystack[start..end]);
-                        }
-                    }
-                    None => emit("$"),
-                }
-            }
+fn expand_bytes_kernel(
+    template: &[u8], source: &[u8], slots: &[usize], names: &[String], compare_name: impl Fn(&String, &[u8]) -> bool,
+    dst: &mut Vec<u8>,
+) {
+    let mut pos = 0;
+    while pos < template.len() {
+        let (next, piece) = expansion_piece(template, source, slots, names, &compare_name, pos);
+        match piece {
+            Piece::Literal(start, end) => dst.extend_from_slice(&template[start..end]),
+            Piece::Capture(start, end) => dst.extend_from_slice(&source[start..end]),
+            Piece::Absent => {}
         }
+        pos = next;
     }
-    emit(rest);
+}
+
+fn expansion_piece(
+    template: &[u8], source: &[u8], slots: &[usize], names: &[String], compare_name: &impl Fn(&String, &[u8]) -> bool,
+    pos: usize,
+) -> (usize, Piece) {
+    if template[pos] != b'$' {
+        let mut end = pos + 1;
+        while end < template.len() && template[end] != b'$' {
+            end += 1;
+        }
+        return (end, Piece::Literal(pos, end));
+    }
+    let (next, prefix) = after_dollar(template, pos);
+    if matches!(prefix, DollarPrefix::Escaped) {
+        return (next + 1, Piece::Literal(pos, next));
+    }
+    let braced = matches!(prefix, DollarPrefix::Braced);
+    let start = if braced { next + 1 } else { next };
+    let body = &template[start..];
+    let chars = ReferenceChars { bytes: body, pos: 0 };
+    if let Some((name_end, rest_start)) = reference_bounds(body, chars, braced) {
+        let name = &body[..name_end];
+        let index = parse_group_index(name);
+        let piece = match lookup_capture(slots, names, index, |candidate| compare_name(candidate, name)) {
+            Some((start, end)) => {
+                assert!(start <= end && is_utf8_boundary(source, start) && is_utf8_boundary(source, end));
+                Piece::Capture(start, end)
+            }
+            None => Piece::Absent,
+        };
+        (start + rest_start, piece)
+    } else {
+        (next, Piece::Literal(pos, next))
+    }
+}
+
+#[inline]
+fn is_utf8_boundary(bytes: &[u8], at: usize) -> bool {
+    at == bytes.len() || (at < bytes.len() && bytes[at] & 0xc0 != 0x80)
 }
 
 #[inline]
@@ -309,33 +361,43 @@ fn is_name_rune(rune: u32) -> bool {
     rune == u32::from(b'_') || is_unicode_letter_or_digit(rune)
 }
 
-/// Parses a Go replacement reference after `$` and any opening brace.
-///
-/// Returns `Some((name, parsed_index, rest))` on a valid reference, or `None` when the `$` must be emitted
-/// literally.
-fn extract(body: &str, braced: bool) -> Option<(&str, Option<usize>, &str)> {
-    let chars = ReferenceChars(body.char_indices());
-    let Some((name_end, rest_start)) = reference_bounds(body.as_bytes(), chars, braced) else {
-        return None;
-    };
-    let name = &body[..name_end];
-    let num = parse_group_index(name.as_bytes());
-    Some((name, num, &body[rest_start..]))
+struct ReferenceChars<'a> {
+    bytes: &'a [u8],
+    pos: usize,
 }
-
-struct ReferenceChars<'a>(std::str::CharIndices<'a>);
 
 impl Iterator for ReferenceChars<'_> {
     type Item = Option<(usize, usize)>;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        match self.0.next() {
-            Some((idx, ch)) if is_name_rune(ch as u32) => Some(Some((idx, ch.len_utf8()))),
-            Some(_) => Some(None),
-            None => None,
+        if self.pos == self.bytes.len() {
+            return None;
         }
+        let at = self.pos;
+        let (rune, width) = decode_rune(self.bytes, at);
+        self.pos += width;
+        if is_name_rune(rune) { Some(Some((at, width))) } else { Some(None) }
     }
+}
+
+// `at` is a rune boundary in a valid UTF-8 template.
+#[inline]
+fn decode_rune(bytes: &[u8], at: usize) -> (u32, usize) {
+    let b = u32::from(bytes[at]);
+    if b < 0x80 {
+        return (b, 1);
+    }
+    let c = u32::from(bytes[at + 1]) & 0x3f;
+    if b < 0xe0 {
+        return ((b & 0x1f) << 6 | c, 2);
+    }
+    let d = u32::from(bytes[at + 2]) & 0x3f;
+    if b < 0xf0 {
+        return ((b & 0x0f) << 12 | c << 6 | d, 3);
+    }
+    let e = u32::from(bytes[at + 3]) & 0x3f;
+    ((b & 0x07) << 18 | c << 12 | d << 6 | e, 4)
 }
 
 // Each iterator item records an accepted rune's byte offset and width, or a rejected rune.
@@ -392,6 +454,7 @@ mod tests {
         assert_eq!(regex.replace_all("é😀", "x"), "xéx😀x");
         assert_eq!(regex.replace_all("é😀", "${0}$$${1}"), "$é$😀$");
         assert_eq!(regex.replace_all("", "${0}$$"), "$");
+        assert_eq!(regex.replace_all("", "$中/${中}/$😀/${a😀}"), "//$😀/${a😀}");
     }
 
     #[test]
