@@ -37,24 +37,25 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
-  # lets the Agent and ADP flush.
+  # Both sides flush what they aggregated. The delivery check takes no count, and waits for ADP only. Waiting slightly
+  # longer than an aggregation bucket, with the load running, lets the Agent and ADP flush every point that `compare`
+  # reads.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
-  - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        # The first point primes the counters. The values are the differences of the two points.
-        metrics:
-          min_series: 2
-          series:
-            - {name: otlp.summary.quantiles.count, metric_type: count, value: 15}
-            - {name: otlp.summary.quantiles.sum, metric_type: count, value: 160}
-      - step: intake_from
-        on: intake-adp
-        telemetry: metrics
-        select: {name_prefix: "otlp.summary.quantiles"}
-        sender: adp
-        timeout: 1m
+  - step: intake_from
+    on: intake-adp
+    telemetry: metrics
+    select: {name_prefix: "otlp.summary.quantiles"}
+    sender: adp
+    timeout: 1m
+  # `compare` reads each intake once, so it runs only after the intake of ADP holds the summary.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # The first point primes the counters. The values are the differences of the two points.
+    metrics:
+      min_series: 2
+      series:
+        - {name: otlp.summary.quantiles.count, metric_type: count, value: 15}
+        - {name: otlp.summary.quantiles.sum, metric_type: count, value: 160}

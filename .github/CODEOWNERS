@@ -1,15 +1,53 @@
 # Agent Data Plane has default ownership over everything.
 * @DataDog/agent-data-plane
 
-# We publish public standalone ADP container images based on CI triggered through this repository,
-# and the code ownership arrangement is to ensure that Agent Delivery has a stake in the configuration
-# on those CI jobs, such that any changes we make the image tags we're publishing, or how we build the
-# images, and so on, are reviewed by the Agent Delivery team to their satisfaction and in keeping with
-# any processes/requirements they have in place for the normal Datadog Agent releases.
-/.gitlab/release.yml @DataDog/agent-delivery
-
 # Workspaces prebuild image auto-updates
 /.devcontainer/datadog/default/ @DataDog/agent-data-plane @robot-github-sre
 
 # tests/antithesis is a shared SMP / ADP testing effort
 /test/antithesis @DataDog/single-machine-performance @DataDog/agent-data-plane
+
+# OTLP (shared ownership)
+/lib/saluki-components/src/common/otlp/ @DataDog/agent-apm @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/sources/otlp/ @DataDog/agent-apm @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+
+# Metrics: DogStatsD (incl. events and service checks)
+/bin/agent-data-plane/src/cli/dogstatsd/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/cli/dogstatsd.rs @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/dogstatsd_no_agg_split/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/dogstatsd_post_aggregate_filter/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/dogstatsd_prefix_filter/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/metric_filter/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/tag_filterlist/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/dogstatsd_contexts/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/datadog-agent/metrics-v3/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/ddsketch/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/destinations/dsd_debug_log/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/destinations/dsd_stats/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/encoders/datadog/events/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/encoders/datadog/metrics/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/encoders/datadog/service_checks/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/sources/dogstatsd/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/transforms/aggregate/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/transforms/dogstatsd_mapper/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/transforms/metric_router/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-metric-plan/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-transform-kernels/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+
+# Tracing: APM
+/bin/agent-data-plane/src/components/apm_onboarding/ @DataDog/agent-apm @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/ottl_filter_processor/ @DataDog/agent-apm @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/ottl_transform_processor/ @DataDog/agent-apm @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/ottl.rs @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/datadog-agent/apm/ @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/ottl/ @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/saluki-components/src/common/traces/ @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/saluki-components/src/decoders/datadog/ @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/saluki-components/src/encoders/datadog/traces/ @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/saluki-components/src/encoders/datadog/stats/ @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/saluki-components/src/sources/apm/ @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/saluki-components/src/transforms/apm_stats/ @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/saluki-components/src/transforms/dd_trace_normalizer/ @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/saluki-components/src/transforms/trace_obfuscation/ @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/saluki-components/src/transforms/trace_sampler/ @DataDog/agent-apm @DataDog/agent-data-plane
+/lib/saluki-components/src/transforms/trace_tag_replacer.rs @DataDog/agent-apm @DataDog/agent-data-plane

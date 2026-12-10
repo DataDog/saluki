@@ -1,7 +1,8 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive the same fixed OTLP traces over gRPC, with the marking of top-level
   spans by span kind off on both sides. The stats by span kind, the peer tags and the infra attributes are off, and the
-  rare sampler is on. The intakes must hold the same spans and APM stats, apart from the payload flag that differs.
+  rare sampler is on. Both sides mark top-level spans before their rare samplers run. The intakes must hold the same
+  spans and APM stats.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -47,57 +48,12 @@ procedure:
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.enable_rare_sampler, value: true, timeout: 60s}
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up.
+  # Both sides flush what they received while the load stays up. The delivery checks wait for some spans and statistics at
+  # ADP only, and `trace_stats` takes no count. The wait gives the spans of the Agent, and the statistics of both sides,
+  # the time to arrive.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the spans and their statistics itself, and does not proxy the traces to the Agent.
   - parallel:
-      - step: compare
-        telemetry: traces
-        comparison: intake-adp
-        baseline: intake-agent
-        # The fixture holds 6 traces and 8 spans, and the receiver keeps all of them. Both sides compute the stats of
-        # the same 6 groups: the root, the span below the service boundary, the orphan, the two peer spans together, the
-        # root with a scope, and the root of `probe-ssi`. The `CLIENT` child has no group, because it is neither
-        # top-level nor measured, and the stats by span kind are off. The count is exact: with the stats by span kind on,
-        # the `CLIENT` child would add a group, and with the peer tags on, the two peer spans would split into two.
-        traces:
-          min_traces: 6
-          max_traces: 6
-          min_spans: 8
-          max_spans: 8
-          min_stats_groups: 6
-          max_stats_groups: 6
-          spans:
-            # The marks that follow from how a span relates to its parent. The two peer spans are both roots.
-            - {service: probe-tlo-a, name: tlo.root, metrics: {_top_level: 1}}
-            - {service: probe-tlo-b, name: tlo.b.entry, metrics: {_top_level: 1}}
-            - {service: probe-tlo-a, name: tlo.orphan, metrics: {_top_level: 1}}
-            - {service: probe-tlo-peer, name: tlo.peer, metrics: {_top_level: 1}}
-            - {service: probe-tlo-scope, name: tlo.scope, metrics: {_top_level: 1}}
-            - {service: probe-ssi, name: ssi.root, metrics: {_top_level: 1}}
-            # A `CLIENT` span in the service of its parent is neither top-level nor measured.
-            - {service: probe-tlo-a, name: tlo.client, metrics: {_top_level: {absent: true}, _dd.measured: {absent: true}}}
-            # The scope convention feature leaves the deprecated `otel.library.*` tags and drops `otel.scope.*`.
-            - service: probe-tlo-scope
-              name: tlo.scope
-              meta:
-                otel.library.name: otlpprobe.scope
-                otel.library.version: "1.2.3"
-                otel.scope.name: {absent: true}
-                otel.scope.version: {absent: true}
-            # The infra attributes are off, so the tagger's `provider_kind` does not reach the span.
-            - {service: probe-tlo-a, name: tlo.root, meta: {provider_kind: {absent: true}}}
-            # Both sides mark top-level spans before their rare samplers run, and so each sampler keeps a trace with a
-            # new signature as a rare trace.
-            - {service: probe-tlo-a, name: tlo.root, metrics: {_dd.rare: 1}}
-          # The baseline is the Agent, and the comparison is ADP.
-          known_differences:
-            - gap: gap/otlp-rare-sampler-enabled-payload-flag
-              issue: 3570
-              paths: [span.agent_metadata.rare_sampler_enabled]
-              kinds: [value]
-              when: {service: [probe-tlo-a, probe-tlo-b, probe-tlo-peer, probe-tlo-scope, probe-ssi]}
-              reason: The Agent says in each payload that its rare sampler is on. ADP never sets that flag.
       - step: intake_from
         on: intake-adp
         telemetry: spans
@@ -111,3 +67,44 @@ procedure:
         select: {service: probe-tlo-a}
         sender: adp
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after the intake of ADP holds the spans and the statistics of
+  # `probe-tlo-a`.
+  - step: compare
+    telemetry: traces
+    comparison: intake-adp
+    baseline: intake-agent
+    # The fixture holds 6 traces and 8 spans, and the receiver keeps all of them. Both sides compute the stats of
+    # the same 6 groups: the root, the span below the service boundary, the orphan, the two peer spans together, the
+    # root with a scope, and the root of `probe-ssi`. The `CLIENT` child has no group, because it is neither
+    # top-level nor measured, and the stats by span kind are off. The count is exact: with the stats by span kind on,
+    # the `CLIENT` child would add a group, and with the peer tags on, the two peer spans would split into two.
+    traces:
+      min_traces: 6
+      max_traces: 6
+      min_spans: 8
+      max_spans: 8
+      min_stats_groups: 6
+      max_stats_groups: 6
+      spans:
+        # The marks that follow from how a span relates to its parent. The two peer spans are both roots.
+        - {service: probe-tlo-a, name: tlo.root, metrics: {_top_level: 1}}
+        - {service: probe-tlo-b, name: tlo.b.entry, metrics: {_top_level: 1}}
+        - {service: probe-tlo-a, name: tlo.orphan, metrics: {_top_level: 1}}
+        - {service: probe-tlo-peer, name: tlo.peer, metrics: {_top_level: 1}}
+        - {service: probe-tlo-scope, name: tlo.scope, metrics: {_top_level: 1}}
+        - {service: probe-ssi, name: ssi.root, metrics: {_top_level: 1}}
+        # A `CLIENT` span in the service of its parent is neither top-level nor measured.
+        - {service: probe-tlo-a, name: tlo.client, metrics: {_top_level: {absent: true}, _dd.measured: {absent: true}}}
+        # The scope convention feature leaves the deprecated `otel.library.*` tags and drops `otel.scope.*`.
+        - service: probe-tlo-scope
+          name: tlo.scope
+          meta:
+            otel.library.name: otlpprobe.scope
+            otel.library.version: "1.2.3"
+            otel.scope.name: {absent: true}
+            otel.scope.version: {absent: true}
+        # The infra attributes are off, so the tagger's `provider_kind` does not reach the span.
+        - {service: probe-tlo-a, name: tlo.root, meta: {provider_kind: {absent: true}}}
+        # Both sides mark top-level spans before their rare samplers run, and so each sampler keeps a trace with a
+        # new signature as a rare trace.
+        - {service: probe-tlo-a, name: tlo.root, metrics: {_dd.rare: 1}}

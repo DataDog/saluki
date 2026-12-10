@@ -27,6 +27,20 @@ use crate::{BoxError, CallbackMap, EnumMap, EvalContextFamily, OttlParser, PathR
 // Parser Implementation
 // =====================================================================================================================
 
+/// The kind of expression that a [`Parser`] parsed.
+///
+/// A caller that expects one kind can check it with [`Parser::expression_kind`]. A parser accepts all three kinds, so
+/// a list literal such as `["a", "b"]` parses as a math expression.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExpressionKind {
+    /// An editor call with an optional `where` clause, such as `set(attributes["a"], "b")`.
+    EditorStatement,
+    /// A boolean expression, such as `attributes["a"] == "b"`.
+    BooleanExpression,
+    /// A math expression, such as `1 + 2` or a literal.
+    MathExpression,
+}
+
 /// OTTL Parser that parses input strings and produces executable objects.
 /// Paths are resolved at parse time (not at execution time) for maximum performance.
 ///
@@ -103,6 +117,15 @@ impl<F: EvalContextFamily> Parser<F> {
         }
 
         parser
+    }
+
+    /// Returns the kind of expression that this parser parsed, or `None` if parsing failed.
+    pub fn expression_kind(&self) -> Option<ExpressionKind> {
+        self.arena_root.as_ref().map(|root| match root {
+            ArenaRootExpr::EditorStatement(_) => ExpressionKind::EditorStatement,
+            ArenaRootExpr::BooleanExpression(_) => ExpressionKind::BooleanExpression,
+            ArenaRootExpr::MathExpression(_) => ExpressionKind::MathExpression,
+        })
     }
 }
 

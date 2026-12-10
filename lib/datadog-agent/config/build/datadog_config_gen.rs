@@ -333,14 +333,21 @@ fn durationize(file: &mut syn::File, durations: &BTreeMap<String, u64>) {
     .visit_file_mut(file);
 }
 
-/// Keys whose value reaches the translator as written: a sequence, a string, or any other JSON value.
+/// Keys whose value reaches the translator as written: a sequence, a map, a string, or any other JSON
+/// value, each with the `EnvDecode` variant that reads its environment value.
 ///
 /// The Agent's consumer of each of these keys decodes a string value when it reads the key, not when
 /// it loads the configuration, and only when the feature that uses the key runs. Decoding it here
-/// would reject a configuration that the Agent runs with. Every key here has a list default:
-/// `env_reader_gen` decodes an environment value of these keys only when it's a JSON array, as the
-/// Agent does for such a key, and keeps any other value as a string.
-pub(crate) const RAW_KEYS: &[&str] = &["logs_config.processing_rules"];
+/// would reject a configuration that the Agent runs with.
+///
+/// - `logs_config.processing_rules` has a list default. The Agent decodes its environment value only
+///   when it's a JSON array, and keeps any other value as a string.
+/// - `logs_config.tag_filters` has a map default and `env_parser: json`. The Agent decodes its
+///   environment value as a JSON object, and reads any other value as an empty map.
+pub(crate) const RAW_KEYS: &[(&str, &str)] = &[
+    ("logs_config.processing_rules", "EnvDecode::JsonArrayOrRawString"),
+    ("logs_config.tag_filters", "EnvDecode::JsonObjectOrEmpty"),
+];
 
 /// Retype every key in [`RAW_KEYS`] to `serde_json::Value`, with no decoder.
 ///
@@ -356,7 +363,7 @@ fn keep_raw(file: &mut syn::File) {
         })
         .collect();
 
-    for path in RAW_KEYS {
+    for (path, _) in RAW_KEYS {
         let (owner_struct, leaf_field) = resolve_owner_and_leaf(file, &struct_names, path);
         let field = find_field_mut(file, &owner_struct, &leaf_field)
             .unwrap_or_else(|| panic!("raw key `{path}` resolves to unknown field `{owner_struct}.{leaf_field}`"));
