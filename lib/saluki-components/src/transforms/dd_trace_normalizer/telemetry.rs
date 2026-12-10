@@ -2,22 +2,27 @@
 //!
 //! This matches the trace-agent's normalizer counters, which it publishes as
 //! `datadog.trace_agent.normalizer.traces_dropped` and `datadog.trace_agent.normalizer.spans_malformed` with a `reason`
-//! tag, plus the tracer tags of the payload. As with the trace sampler, counts accumulate for one window and are
+//! tag, plus the receiver tags of the payload. It also reports the spans of the dropped traces as
+//! `datadog.trace_agent.receiver.spans_dropped`, with the receiver tags only. The trace-agent publishes that count for
+//! every tag combination, zero or not; the normalizer only reports it when positive. As with the trace sampler, counts accumulate for one window and are
 //! reported through the transform's metrics output, so the metrics reach the backend under their published names.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libdd_trace_normalization::normalizer_v1::{DropReason, MalformedReason, NormalizeObserver};
 use saluki_common::collections::FastHashMap;
+use saluki_common::time::get_unix_timestamp;
 use saluki_core::data_model::{
     event::{
-        metric::{context::Context, Metric},
+        metric::{context::Context, Metric, MetricMetadata, MetricValues},
         trace::PayloadFields,
         Event,
     },
     tags::TagSet,
 };
 use stringtheory::MetaString;
+
+use crate::common::traces::{telemetry_window_interval, TracerTags};
 
 /// How long a telemetry window accumulates counts before reporting.
 pub(super) const WINDOW: Duration = Duration::from_secs(10);
@@ -30,6 +35,7 @@ pub(super) const MAX_TAG_KEYS: usize = 1_000;
 
 const METRIC_TRACES_DROPPED: &str = "datadog.trace_agent.normalizer.traces_dropped";
 const METRIC_SPANS_MALFORMED: &str = "datadog.trace_agent.normalizer.spans_malformed";
+const METRIC_SPANS_DROPPED: &str = "datadog.trace_agent.receiver.spans_dropped";
 
 /// Returns the index of `reason` in [`ReasonCounts`].
 ///
@@ -64,26 +70,32 @@ const fn malformed_index(reason: MalformedReason) -> usize {
     }
 }
 
-/// Per-reason counts of dropped traces and malformed spans.
+/// Per-reason counts of dropped traces and malformed spans, and the count of spans in the dropped traces.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ReasonCounts {
     dropped: [u64; DropReason::ALL.len()],
     malformed: [u64; MalformedReason::ALL.len()],
+    spans_dropped: u64,
 }
 
 impl ReasonCounts {
-    pub(super) fn drop(&mut self, reason: DropReason) {
+    /// Counts a trace of `spans` spans that is dropped for `reason`.
+    pub(super) fn drop(&mut self, reason: DropReason, spans: usize) {
         self.dropped[drop_index(reason)] += 1;
+        self.spans_dropped += spans as u64;
     }
 
     fn is_empty(&self) -> bool {
-        self.dropped
-            .iter()
-            .chain(self.malformed.iter())
-            .all(|count| *count == 0)
+        self.spans_dropped == 0
+            && self
+                .dropped
+                .iter()
+                .chain(self.malformed.iter())
+                .all(|count| *count == 0)
     }
 
     fn merge(&mut self, other: &Self) {
+        self.spans_dropped += other.spans_dropped;
         for (total, count) in self.dropped.iter_mut().zip(other.dropped) {
             *total += count;
         }
@@ -99,60 +111,28 @@ impl NormalizeObserver for ReasonCounts {
     }
 }
 
-/// The tracer tags a count is reported under, the subset of the trace-agent's tracer tags a trace carries.
-#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
-pub(super) struct TracerTags {
-    lang: MetaString,
-    lang_version: MetaString,
-    lang_vendor: MetaString,
-    interpreter: MetaString,
-    tracer_version: MetaString,
-    endpoint_version: MetaString,
-    connection_type: MetaString,
-}
-
-impl TracerTags {
-    fn from_payload(payload: &PayloadFields) -> Self {
-        let receiver = payload.receiver();
-        Self {
-            lang: payload.language_name.clone(),
-            lang_version: payload.language_version.clone(),
-            lang_vendor: receiver.lang_vendor.clone(),
-            interpreter: receiver.interpreter.clone(),
-            tracer_version: payload.tracer_version.clone(),
-            endpoint_version: receiver.endpoint_version.clone(),
-            connection_type: receiver.connection_type.clone(),
-        }
-    }
-
-    /// Assembles the tag set with the given reason, omitting empty tags as the trace-agent does.
-    fn tag_set(&self, reason: &str) -> TagSet {
-        let mut tag_set = TagSet::with_capacity(8);
-        for (name, value) in [
-            ("lang", &self.lang),
-            ("lang_version", &self.lang_version),
-            ("lang_vendor", &self.lang_vendor),
-            ("interpreter", &self.interpreter),
-            ("tracer_version", &self.tracer_version),
-            ("endpoint_version", &self.endpoint_version),
-            ("connection_type", &self.connection_type),
-        ] {
-            if !value.is_empty() {
-                tag_set.insert_tag(MetaString::from(format!("{}:{}", name, value)));
-            }
-        }
-        tag_set.insert_tag(MetaString::from(format!("reason:{}", reason)));
-        tag_set
-    }
-}
-
 /// Counts accumulated over one telemetry window, keyed by tracer tags.
-#[derive(Default)]
 pub(super) struct NormalizerWindow {
+    started: Instant,
     counts: FastHashMap<TracerTags, ReasonCounts>,
+    hostname: Option<MetaString>,
+}
+
+impl Default for NormalizerWindow {
+    fn default() -> Self {
+        Self::new(None)
+    }
 }
 
 impl NormalizerWindow {
+    pub(super) fn new(hostname: Option<MetaString>) -> Self {
+        Self {
+            started: Instant::now(),
+            counts: FastHashMap::default(),
+            hostname,
+        }
+    }
+
     /// Adds one trace's counts under the tags of its payload.
     pub(super) fn record(&mut self, payload: &PayloadFields, counts: &ReasonCounts) {
         if counts.is_empty() {
@@ -165,17 +145,37 @@ impl NormalizerWindow {
         self.counts.entry(tags).or_default().merge(counts);
     }
 
-    /// Reports every non-zero count as a delta counter, then resets the window.
+    /// Reports every non-zero count as a rate over the window, as DogStatsD flushes the trace-agent's counts, then
+    /// resets the window.
     pub(super) fn take_window_events(&mut self) -> Vec<Event> {
+        self.take_window_events_at(get_unix_timestamp())
+    }
+
+    fn take_window_events_at(&mut self, timestamp: u64) -> Vec<Event> {
+        let interval = telemetry_window_interval(self.started, WINDOW);
+        self.started = Instant::now();
         let mut events = Vec::new();
         for (tags, counts) in self.counts.drain() {
+            if counts.spans_dropped > 0 {
+                events.push(counter_event(
+                    METRIC_SPANS_DROPPED,
+                    self.hostname.clone(),
+                    tags.tag_set(None),
+                    timestamp,
+                    counts.spans_dropped,
+                    interval,
+                ));
+            }
             for reason in DropReason::ALL {
                 let count = counts.dropped[drop_index(reason)];
                 if count > 0 {
                     events.push(counter_event(
                         METRIC_TRACES_DROPPED,
-                        tags.tag_set(reason.as_str()),
+                        self.hostname.clone(),
+                        tags.tag_set(Some(("reason", reason.as_str()))),
+                        timestamp,
                         count,
+                        interval,
                     ));
                 }
             }
@@ -184,8 +184,11 @@ impl NormalizerWindow {
                 if count > 0 {
                     events.push(counter_event(
                         METRIC_SPANS_MALFORMED,
-                        tags.tag_set(reason.as_str()),
+                        self.hostname.clone(),
+                        tags.tag_set(Some(("reason", reason.as_str()))),
+                        timestamp,
                         count,
+                        interval,
                     ));
                 }
             }
@@ -194,17 +197,26 @@ impl NormalizerWindow {
     }
 }
 
-fn counter_event(name: &'static str, tags: TagSet, count: u64) -> Event {
-    Event::Metric(Metric::counter(Context::from_parts(name, tags), count as f64))
+fn counter_event(
+    name: &'static str, hostname: Option<MetaString>, tags: TagSet, timestamp: u64, count: u64, interval: Duration,
+) -> Event {
+    Event::Metric(Metric::from_parts(
+        Context::from_parts(MetaString::from_static(name), tags).with_host(hostname),
+        MetricValues::rate((timestamp, count as f64), interval),
+        MetricMetadata::default(),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use saluki_core::data_model::event::{metric::MetricValues, trace::ReceiverMetadata};
+    use saluki_core::data_model::event::trace::ReceiverMetadata;
 
     use super::*;
+
+    const TS: u64 = 1_700_000_000;
+    const HOST: &str = "normalizer-host";
 
     fn has_counter(events: &[Event], name: &str, tags: &[&str], value: f64) -> bool {
         events.iter().any(|event| {
@@ -212,9 +224,10 @@ mod tests {
                 return false;
             };
             metric.context().name() == name
+                && metric.context().host() == Some(HOST)
                 && metric.context().tags().len() == tags.len()
                 && tags.iter().all(|tag| metric.context().tags().has_tag(tag))
-                && *metric.values() == MetricValues::counter(value)
+                && *metric.values() == MetricValues::rate((TS, value), WINDOW)
         })
     }
 
@@ -232,9 +245,13 @@ mod tests {
     #[test]
     fn window_reports_non_zero_counts_with_tracer_tags() {
         let payload = PayloadFields {
-            language_name: MetaString::from("python"),
-            tracer_version: MetaString::from("2.0.0"),
+            // The body's language and tracer version don't tag the counts: the request headers do.
+            language_name: MetaString::from("body-lang"),
+            tracer_version: MetaString::from("body-version"),
             receiver: Some(Arc::new(ReceiverMetadata {
+                lang: MetaString::from("python"),
+                tracer_version: MetaString::from("2.0.0"),
+                service: MetaString::from("checkout"),
                 interpreter: MetaString::from("CPython"),
                 endpoint_version: MetaString::from("v0.4"),
                 connection_type: MetaString::from("uds"),
@@ -243,16 +260,29 @@ mod tests {
             ..PayloadFields::default()
         };
         let mut counts = ReasonCounts::default();
-        counts.drop(DropReason::TraceIdZero);
+        counts.drop(DropReason::TraceIdZero, 3);
         counts.malformed(MalformedReason::ServiceEmpty);
         counts.malformed(MalformedReason::ServiceEmpty);
 
-        let mut window = NormalizerWindow::default();
+        let mut window = NormalizerWindow::new(Some(MetaString::from_static(HOST)));
         window.record(&payload, &counts);
         window.record(&payload, &ReasonCounts::default());
-        let events = window.take_window_events();
+        let events = window.take_window_events_at(TS);
 
-        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events.len(), 3, "{events:?}");
+        assert!(has_counter(
+            &events,
+            METRIC_SPANS_DROPPED,
+            &[
+                "lang:python",
+                "interpreter:CPython",
+                "tracer_version:2.0.0",
+                "endpoint_version:v0.4",
+                "connection_type:uds",
+                "service:checkout",
+            ],
+            3.0
+        ));
         assert!(has_counter(
             &events,
             METRIC_TRACES_DROPPED,
@@ -262,6 +292,7 @@ mod tests {
                 "tracer_version:2.0.0",
                 "endpoint_version:v0.4",
                 "connection_type:uds",
+                "service:checkout",
                 "reason:trace_id_zero"
             ],
             1.0
@@ -275,11 +306,30 @@ mod tests {
                 "tracer_version:2.0.0",
                 "endpoint_version:v0.4",
                 "connection_type:uds",
+                "service:checkout",
                 "reason:service_empty"
             ],
             2.0
         ));
         assert!(window.take_window_events().is_empty(), "the window resets");
+    }
+
+    #[test]
+    fn counts_are_rates_over_the_measured_window() {
+        let mut counts = ReasonCounts::default();
+        counts.drop(DropReason::SpanIdZero, 1);
+        // As when a slow dispatch delays the window's report.
+        let mut window = NormalizerWindow {
+            started: Instant::now() - Duration::from_millis(13_400),
+            ..NormalizerWindow::default()
+        };
+        window.record(&PayloadFields::default(), &counts);
+
+        let events = window.take_window_events_at(TS);
+        assert_eq!(
+            *events[0].try_as_metric().unwrap().values(),
+            MetricValues::rate((TS, 1.0), Duration::from_secs(13))
+        );
     }
 
     #[test]
@@ -290,7 +340,10 @@ mod tests {
         let mut window = NormalizerWindow::default();
         for i in 0..=MAX_TAG_KEYS {
             let payload = PayloadFields {
-                tracer_version: MetaString::from(i.to_string()),
+                receiver: Some(Arc::new(ReceiverMetadata {
+                    tracer_version: MetaString::from(i.to_string()),
+                    ..ReceiverMetadata::new()
+                })),
                 ..PayloadFields::default()
             };
             window.record(&payload, &counts);

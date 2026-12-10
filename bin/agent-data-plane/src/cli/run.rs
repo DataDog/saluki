@@ -657,10 +657,19 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         config.shared.static_tags.eks_fargate,
     );
     dd_traces_config.container_tags_buffer = container_tags_buffer.clone();
-    let trace_sampler_config = trace_sampler_configuration(
+    let mut trace_sampler_config = trace_sampler_configuration(
         &config.domains.traces,
         agent_env.clone(),
         trace_sampling.unwrap_or_default(),
+    );
+    // The sampler's telemetry carries the Agent's hostname, as the trace-agent's metrics do.
+    trace_sampler_config.default_hostname = Some(
+        env_provider
+            .host()
+            .get_hostname()
+            .await
+            .error_context("Failed to get default hostname for the trace sampler.")?
+            .into(),
     );
 
     let trace_obfuscation_config = TraceObfuscationConfiguration::new(
@@ -1054,6 +1063,12 @@ async fn add_apm_pipeline_to_blueprint(
     semantic_registry: SemanticRegistryProvider,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
+    let default_hostname: MetaString = env_provider
+        .host()
+        .get_hostname()
+        .await
+        .error_context("Failed to get default hostname for APM source.")?
+        .into();
     // In standalone mode there is no workload provider, so the provider finds nothing and the source forwards requests
     // without a container ID
     let workload = Arc::new(env_provider.workload().clone());
@@ -1064,6 +1079,7 @@ async fn add_apm_pipeline_to_blueprint(
         config_system.live(|config| &config.shared.endpoints.api_key),
         agent_client.cloned(),
         semantic_registry,
+        default_hostname.clone(),
     );
     blueprint.add_source("dd_traces_in", dd_traces_in)?;
 
@@ -1071,12 +1087,16 @@ async fn add_apm_pipeline_to_blueprint(
         // Datadog traces are normalized, then join the shared trace pipeline that OTLP traces also feed.
         let traces = &config.domains.traces;
         let dd_traces_normalize_config = DatadogTraceNormalizerConfiguration::new()
-            .with_component2name(traces.features.contains(&ApmFeature::Component2Name));
+            .with_component2name(traces.features.contains(&ApmFeature::Component2Name))
+            .with_default_hostname(default_hostname);
         blueprint
             .add_transform("dd_traces_normalize", dd_traces_normalize_config)?
             .connect_components_in_order(["dd_traces_in.traces", "dd_traces_normalize", "traces_process"])?
-            // The normalizer reports its telemetry as metric events, as the sampler does.
-            .connect_components("dd_traces_normalize.metrics", "metrics_enrich")?;
+            // The normalizer and the intake report their telemetry as metric events, as the sampler does.
+            .connect_components(
+                ["dd_traces_in.metrics", "dd_traces_normalize.metrics"],
+                "metrics_enrich",
+            )?;
     } else {
         // Without native intake the source proxies trace payloads and emits nothing on its traces output. A topology
         // can't hold an unconnected output, and the trace pipeline may not exist, so the output goes to a blackhole.

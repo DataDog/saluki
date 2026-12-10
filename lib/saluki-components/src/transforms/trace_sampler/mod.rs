@@ -32,6 +32,7 @@ mod core_sampler;
 mod errors;
 mod event_processor;
 mod priority_sampler;
+mod priority_telemetry;
 mod probabilistic;
 mod rare_sampler;
 mod score_sampler;
@@ -39,6 +40,7 @@ mod signature;
 mod telemetry;
 
 use self::event_processor::EventProcessor;
+use self::priority_telemetry::PriorityWindow;
 use self::probabilistic::PROB_RATE_KEY;
 use self::telemetry::{DecisionWindow, WINDOW};
 use crate::common::datadog::{
@@ -125,6 +127,11 @@ pub struct TraceSamplerConfiguration {
     /// Only priority and error sampling targets and rare sampling can change. For each field left unset by the remote
     /// configuration, the sampler uses its local setting.
     pub remote_sampling: TraceSamplingSubscription,
+
+    /// Hostname the telemetry metrics carry, as the trace-agent's metrics carry the Agent's hostname.
+    ///
+    /// `None`, or an empty hostname, leaves the metrics without a host.
+    pub default_hostname: Option<MetaString>,
 }
 
 impl TraceSamplerConfiguration {
@@ -164,6 +171,7 @@ impl TraceSamplerConfiguration {
             ),
             event_processor,
             telemetry,
+            priority_telemetry: PriorityWindow::new(self.default_hostname.clone().filter(|host| !host.is_empty())),
             static_settings: SamplerSettings {
                 target_traces_per_second: self.target_traces_per_second,
                 errors_per_second: self.errors_per_second,
@@ -227,6 +235,14 @@ impl MemoryBounds for TraceSamplerConfiguration {
             .minimum()
             .with_map::<telemetry::DecisionKey, telemetry::DecisionCounts>("sampler decision window", catalog_capacity);
 
+        // The priority telemetry window starts empty and grows up to its key cap.
+        builder
+            .firm()
+            .with_map::<crate::common::traces::TracerTags, priority_telemetry::PriorityCounts>(
+                "sampler priority telemetry window",
+                priority_telemetry::MAX_TAG_KEYS + 1,
+            );
+
         // Event extraction rates are bounded by their configured size, plus one nested operation
         // map per configured service.
         let analyzed_operations: usize = self.analyzed_spans_by_service.values().map(|ops| ops.len()).sum();
@@ -253,6 +269,8 @@ pub struct TraceSampler {
     rare_sampler: rare_sampler::RareSampler,
     event_processor: EventProcessor,
     telemetry: DecisionWindow,
+    /// Sampling priorities of Datadog traces, keyed by receiver tags.
+    priority_telemetry: PriorityWindow,
     /// Local settings used when a remote configuration leaves a field unset.
     static_settings: SamplerSettings,
     /// Agent environment, used to select a remote `by_env` entry.
@@ -588,6 +606,11 @@ impl TraceSampler {
         // needing it.
         let now = std::time::SystemTime::now();
         let user_priority = self.get_user_priority(trace, root_span_idx);
+        // The trace-agent counts the priority of each trace that reaches this point, -128 as no priority.
+        self.priority_telemetry.record(
+            &trace.payload,
+            user_priority.filter(|priority| *priority != PRIORITY_NONE),
+        );
         // The receiver of the Agent decides before any sampler runs, for an OTLP trace without a priority. It gives
         // the trace the priority 1 and a decision maker if its rate keeps the trace, and the priority 0 and no
         // decision maker if its rate drops it.
@@ -880,6 +903,7 @@ impl Transform for TraceSampler {
                         self.error_sampler.tracked_signature_count(),
                     );
                     events.extend(self.event_processor.take_window_events());
+                    events.extend(self.priority_telemetry.take_window_events());
                     context.dispatcher().buffered_named("metrics")?.send_all(events).await?;
                 }
                 maybe_events = context.events().next() => match maybe_events {
@@ -895,6 +919,7 @@ impl Transform for TraceSampler {
                             self.error_sampler.tracked_signature_count(),
                         );
                         events.extend(self.event_processor.take_window_events());
+                        events.extend(self.priority_telemetry.take_window_events());
                         context.dispatcher().buffered_named("metrics")?.send_all(events).await?;
                         break;
                     }
@@ -930,6 +955,7 @@ pub(crate) fn sampler_configuration(agent_env: AgentEnv) -> TraceSamplerConfigur
         analyzed_rate_by_service: HashMap::new(),
         max_events_per_second: 0.0,
         remote_sampling: TraceSamplingSubscription::default(),
+        default_hostname: None,
     }
 }
 
@@ -939,6 +965,7 @@ mod tests {
 
     use datadog_agent_apm::sampling::test_util::TestSamplingPublisher;
     use saluki_core::components::test_util::TestComponentDriver;
+    use saluki_core::data_model::event::metric::MetricValues;
     use saluki_core::data_model::event::{
         trace::{AttributeValue, ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo},
         Event,
@@ -974,6 +1001,7 @@ mod tests {
             ),
             event_processor: EventProcessor::for_tests(&HashMap::new(), &HashMap::new(), f64::INFINITY),
             telemetry: telemetry::DecisionWindow::new(),
+            priority_telemetry: PriorityWindow::new(None),
             static_settings: SamplerSettings {
                 target_traces_per_second: 10.0,
                 errors_per_second: 10.0,
@@ -3698,5 +3726,65 @@ mod tests {
         ]);
         let SamplerOutcome { keep, .. } = sampler.run_samplers(&mut seen);
         assert!(!keep, "the rare sampler still remembers the signature it kept");
+    }
+
+    /// The sampler counts the priority of each Datadog trace it samples under the receiver tags, as the trace-agent
+    /// counts `receiver.traces_priority`, except when the probabilistic sampler decides.
+    #[test]
+    fn sampled_traces_count_their_priority_under_receiver_tags() {
+        let receiver = ReceiverMetadata {
+            lang: MetaString::from("go"),
+            endpoint_version: MetaString::from("v1.0"),
+            ..ReceiverMetadata::new()
+        };
+        let traces_priority = |sampler: &mut TraceSampler| -> Vec<(Vec<String>, f64)> {
+            let mut counts: Vec<_> = sampler
+                .priority_telemetry
+                .take_window_events()
+                .iter()
+                .map(|event| {
+                    let metric = event.try_as_metric().unwrap();
+                    assert_eq!(metric.context().name(), "datadog.trace_agent.receiver.traces_priority");
+                    let MetricValues::Rate(points, _) = metric.values() else {
+                        panic!("expected a rate: {metric:?}");
+                    };
+                    let tags: Vec<String> = metric.context().tags().into_iter().map(|tag| tag.to_string()).collect();
+                    (tags, points.into_iter().map(|(_, value)| value).sum())
+                })
+                .collect();
+            counts.sort_by(|a, b| a.0.cmp(&b.0));
+            counts
+        };
+
+        let mut sampler = create_test_sampler();
+        sampler.probabilistic_sampler_enabled = false;
+        for priority in [
+            Some(PRIORITY_AUTO_KEEP),
+            Some(PRIORITY_USER_KEEP),
+            Some(PRIORITY_NONE),
+            None,
+        ] {
+            let mut trace = with_receiver(create_test_trace(vec![create_test_span(1, 0)]), receiver.clone());
+            trace.priority = priority;
+            sampler.run_samplers(&mut trace);
+        }
+        let tags = |priority: &str| {
+            vec![
+                "lang:go".to_string(),
+                "endpoint_version:v1.0".to_string(),
+                format!("priority:{priority}"),
+            ]
+        };
+        assert_eq!(
+            traces_priority(&mut sampler),
+            [(tags("1"), 1.0), (tags("2"), 1.0), (tags("none"), 2.0)]
+        );
+
+        // The probabilistic sampler decides without reading the priority, so nothing counts.
+        let mut sampler = create_test_sampler();
+        let mut trace = with_receiver(create_test_trace(vec![create_test_span(1, 0)]), receiver);
+        trace.priority = Some(PRIORITY_AUTO_KEEP);
+        sampler.run_samplers(&mut trace);
+        assert!(traces_priority(&mut sampler).is_empty());
     }
 }

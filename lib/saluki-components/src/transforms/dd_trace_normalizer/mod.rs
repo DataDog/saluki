@@ -38,6 +38,7 @@ mod telemetry;
 #[derive(Clone, Debug, Default)]
 pub struct DatadogTraceNormalizerConfiguration {
     component2name: bool,
+    default_hostname: Option<MetaString>,
 }
 
 impl DatadogTraceNormalizerConfiguration {
@@ -51,6 +52,13 @@ impl DatadogTraceNormalizerConfiguration {
     /// Defaults to `false`.
     pub fn with_component2name(mut self, enabled: bool) -> Self {
         self.component2name = enabled;
+        self
+    }
+
+    /// Sets the host tag attached to normalizer telemetry metrics.
+    pub fn with_default_hostname(mut self, hostname: impl Into<MetaString>) -> Self {
+        let hostname = hostname.into();
+        self.default_hostname = (!hostname.is_empty()).then_some(hostname);
         self
     }
 }
@@ -72,7 +80,10 @@ impl TransformBuilder for DatadogTraceNormalizerConfiguration {
     }
 
     async fn build(&self, _context: BuildContext) -> Result<Box<dyn Transform + Send>, GenericError> {
-        Ok(Box::new(DatadogTraceNormalizer::new(self.component2name)))
+        Ok(Box::new(DatadogTraceNormalizer::new(
+            self.component2name,
+            self.default_hostname.clone(),
+        )))
     }
 }
 
@@ -82,10 +93,12 @@ impl MemoryBounds for DatadogTraceNormalizerConfiguration {
             .minimum()
             .with_single_value::<DatadogTraceNormalizer>("component struct");
         // The telemetry window starts empty and grows up to its key cap.
-        builder.firm().with_map::<telemetry::TracerTags, ReasonCounts>(
-            "normalizer telemetry window",
-            telemetry::MAX_TAG_KEYS + 1,
-        );
+        builder
+            .firm()
+            .with_map::<crate::common::traces::TracerTags, ReasonCounts>(
+                "normalizer telemetry window",
+                telemetry::MAX_TAG_KEYS + 1,
+            );
     }
 }
 
@@ -98,10 +111,10 @@ struct DatadogTraceNormalizer {
 }
 
 impl DatadogTraceNormalizer {
-    fn new(component2name: bool) -> Self {
+    fn new(component2name: bool, default_hostname: Option<MetaString>) -> Self {
         Self {
             component2name,
-            telemetry: NormalizerWindow::default(),
+            telemetry: NormalizerWindow::new(default_hostname),
             seen_span_ids: FastHashSet::default(),
         }
     }
@@ -148,6 +161,8 @@ impl DatadogTraceNormalizer {
             lang: receiver.as_deref().map_or("", |receiver| receiver.lang.as_ref()),
             component2name: self.component2name,
         };
+        // As the trace-agent's `SpansDropped`, a dropped trace counts the spans it held before normalization.
+        let spans = trace.spans().len();
         let result = normalize_chunk_with(trace, &opts, counts);
 
         // The trace-agent counts duplicate span IDs as it normalizes each span, so only the spans that it reached.
@@ -155,7 +170,7 @@ impl DatadogTraceNormalizer {
             count_duplicate_span_ids(trace, &mut self.seen_span_ids, counts);
         }
         if let Err(reason) = result {
-            counts.drop(reason);
+            counts.drop(reason, spans);
         }
         result
     }
@@ -168,7 +183,9 @@ impl Transform for DatadogTraceNormalizer {
         health.mark_ready();
         debug!("Datadog trace normalizer transform started.");
 
+        // A dispatch that blocks past a tick delays the next window rather than bursting short ones.
         let mut window = tokio::time::interval_at(tokio::time::Instant::now() + WINDOW, WINDOW);
+        window.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             select! {
