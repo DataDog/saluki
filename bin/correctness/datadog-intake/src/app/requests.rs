@@ -5,10 +5,7 @@ use std::sync::{
     Arc,
 };
 
-use axum::{
-    extract::State,
-    Json,
-};
+use axum::{extract::State, Json};
 use saluki_common::time::{Timestamp, TimestampFormat};
 use serde::Deserialize;
 use stele::{IntakeRequest, LatestRequest, LogsRequest, RequestRoute};
