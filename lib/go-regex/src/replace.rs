@@ -46,48 +46,48 @@ impl<'a> GoReplacement<'a> {
     }
 
     fn append(self, caps: CaptureView<'_, '_>, dst: &mut String) {
-        self.expand(caps, |piece| dst.push_str(piece));
+        expand_kernel(self.template, caps, |piece| dst.push_str(piece));
     }
 
     fn initial_capacity(self, caps: CaptureView<'_, '_>) -> usize {
         // Reserve for the untouched input and the first expanded replacement.
         // Capture text can be much longer than the reference that expands to it.
         let mut capacity = caps.haystack.len() - (caps.slots[1] - caps.slots[0]);
-        self.expand(caps, |piece| capacity = capacity.saturating_add(piece.len()));
+        expand_kernel(self.template, caps, |piece| capacity = capacity.saturating_add(piece.len()));
         capacity
     }
+}
 
-    fn expand(self, caps: CaptureView<'_, '_>, mut emit: impl FnMut(&str)) {
-        let mut rest = self.template;
+fn expand_kernel(template: &str, caps: CaptureView<'_, '_>, mut emit: impl FnMut(&str)) {
+    let mut rest = template;
+    while let Some(dollar) = memchr(b'$', rest.as_bytes()) {
+        let (next, prefix) = after_dollar(rest.as_bytes(), dollar);
+        emit(&rest[..dollar]);
+        rest = &rest[next..];
 
-        while let Some(dollar) = memchr(b'$', rest.as_bytes()) {
-            let (next, prefix) = after_dollar(rest.as_bytes(), dollar);
-            emit(&rest[..dollar]);
-            rest = &rest[next..];
-
-            let (body, braced) = match prefix {
-                DollarPrefix::Escaped => {
-                    emit("$");
-                    rest = &rest[1..];
-                    continue;
-                }
-                DollarPrefix::Braced => (&rest[1..], true),
-                DollarPrefix::Bare => (rest, false),
-            };
-
-            let Some((name, num, remaining)) = extract(body, braced) else {
+        match prefix {
+            DollarPrefix::Escaped => {
                 emit("$");
-                continue;
-            };
-            rest = remaining;
-
-            if let Some((start, end)) = lookup_capture(caps.slots, caps.names, num, |candidate| candidate == name) {
-                emit(&caps.haystack[start..end]);
+                rest = &rest[1..];
+            }
+            DollarPrefix::Braced | DollarPrefix::Bare => {
+                let braced = matches!(prefix, DollarPrefix::Braced);
+                let body = if braced { &rest[1..] } else { rest };
+                match extract(body, braced) {
+                    Some((name, num, remaining)) => {
+                        rest = remaining;
+                        if let Some((start, end)) =
+                            lookup_capture(caps.slots, caps.names, num, |candidate| candidate == name)
+                        {
+                            emit(&caps.haystack[start..end]);
+                        }
+                    }
+                    None => emit("$"),
+                }
             }
         }
-
-        emit(rest);
     }
+    emit(rest);
 }
 
 #[inline]
@@ -168,7 +168,7 @@ fn replace_matches<'h, const LITERAL: bool>(
     prog: &Prog, haystack: &'h str, replacement: GoReplacement<'_>,
 ) -> Cow<'h, str> {
     let mut matches = exec::find_all(prog, haystack);
-    let Some((mut start, mut end)) = matches.next_match() else {
+    let Some((start, end)) = matches.next_match() else {
         return Cow::Borrowed(haystack);
     };
 
@@ -186,28 +186,18 @@ fn replace_matches<'h, const LITERAL: bool>(
             names: &[],
         })
     };
-    let mut dst = String::with_capacity(capacity);
-    let mut last_end = 0;
-    loop {
-        dst.push_str(&haystack[last_end..start]);
-        if LITERAL {
-            dst.push_str(template);
-        } else {
-            replacement.append(
-                CaptureView {
-                    haystack,
-                    slots: &[start, end],
-                    names: &[],
-                },
-                &mut dst,
-            );
-        }
-        last_end = end;
-        let Some(next) = matches.next_match() else { break };
-        (start, end) = next;
-    }
-    dst.push_str(&haystack[last_end..]);
-    Cow::Owned(dst)
+    let mut slots = [start, end];
+    Cow::Owned(replace_all_kernel::<LITERAL>(
+        haystack, replacement, &[], &mut slots, capacity, |slots| {
+            if let Some((start, end)) = matches.next_match() {
+                slots[0] = start;
+                slots[1] = end;
+                true
+            } else {
+                false
+            }
+        },
+    ))
 }
 
 fn replace_captures<'h>(
@@ -219,18 +209,32 @@ fn replace_captures<'h>(
     }
 
     let capacity = replacement.initial_capacity(CaptureView { haystack, slots, names });
+    Cow::Owned(replace_all_kernel::<false>(
+        haystack, replacement, names, slots, capacity, |slots| matches.next_captures(slots),
+    ))
+}
+
+// The caller supplies the first accepted row and reuses its storage for each successor.
+fn replace_all_kernel<const LITERAL: bool>(
+    haystack: &str, replacement: GoReplacement<'_>, names: &[String], slots: &mut [usize], capacity: usize,
+    mut next_row: impl FnMut(&mut [usize]) -> bool,
+) -> String {
     let mut dst = String::with_capacity(capacity);
     let mut last_end = 0;
     loop {
         dst.push_str(&haystack[last_end..slots[0]]);
-        replacement.append(CaptureView { haystack, slots, names }, &mut dst);
+        if LITERAL {
+            dst.push_str(replacement.template);
+        } else {
+            replacement.append(CaptureView { haystack, slots, names }, &mut dst);
+        }
         last_end = slots[1];
-        if !matches.next_captures(slots) {
+        if !next_row(slots) {
             break;
         }
     }
     dst.push_str(&haystack[last_end..]);
-    Cow::Owned(dst)
+    dst
 }
 
 // Each byte accounts for at most one rune boundary. Use this bound to avoid a rune-counting pass.
@@ -310,17 +314,28 @@ fn is_name_rune(rune: u32) -> bool {
 /// Returns `Some((name, parsed_index, rest))` on a valid reference, or `None` when the `$` must be emitted
 /// literally.
 fn extract(body: &str, braced: bool) -> Option<(&str, Option<usize>, &str)> {
-    let chars = body.char_indices().map(|(idx, ch)| {
-        if is_name_rune(ch as u32) {
-            Some((idx, ch.len_utf8()))
-        } else {
-            None
-        }
-    });
-    let (name_end, rest_start) = reference_bounds(body.as_bytes(), chars, braced)?;
+    let chars = ReferenceChars(body.char_indices());
+    let Some((name_end, rest_start)) = reference_bounds(body.as_bytes(), chars, braced) else {
+        return None;
+    };
     let name = &body[..name_end];
     let num = parse_group_index(name.as_bytes());
     Some((name, num, &body[rest_start..]))
+}
+
+struct ReferenceChars<'a>(std::str::CharIndices<'a>);
+
+impl Iterator for ReferenceChars<'_> {
+    type Item = Option<(usize, usize)>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.0.next() {
+            Some((idx, ch)) if is_name_rune(ch as u32) => Some(Some((idx, ch.len_utf8()))),
+            Some(_) => Some(None),
+            None => None,
+        }
+    }
 }
 
 // Each iterator item records an accepted rune's byte offset and width, or a rejected rune.

@@ -271,7 +271,24 @@ struct Parser<'a> {
     repeat_start: Option<usize>,
 }
 
-pub(crate) fn parse_perl(pattern: &str, limits: Limits) -> Result<ParsedRegexp, Error> {
+enum SizeRejection {
+    Size,
+    Height,
+}
+
+fn check_size(size: u32, height: u16) -> Option<SizeRejection> {
+    if size > MAX_SIZE {
+        Some(SizeRejection::Size)
+    } else if height > MAX_HEIGHT {
+        Some(SizeRejection::Height)
+    } else {
+        None
+    }
+}
+
+pub(crate) use parse_core as parse_perl;
+
+pub(crate) fn parse_core(pattern: &str, limits: Limits) -> Result<ParsedRegexp, Error> {
     if pattern.len() > limits.input_bytes {
         return Err(error(
             ErrorKind::ResourceLimit,
@@ -463,13 +480,11 @@ impl Parser<'_> {
     }
 
     fn check_cost(&self, cost: Cost) -> Result<(), Error> {
-        if cost.size > MAX_SIZE {
-            return Err(self.resource("expression too large"));
+        match check_size(cost.size, cost.height) {
+            Some(SizeRejection::Size) => Err(self.resource("expression too large")),
+            Some(SizeRejection::Height) => Err(self.resource("expression nesting depth exceeds limit")),
+            None => Ok(()),
         }
-        if cost.height > MAX_HEIGHT {
-            return Err(self.resource("expression nesting depth exceeds limit"));
-        }
-        Ok(())
     }
 
     fn add(&mut self, op: Op, flags: Flags, cost: Cost) -> Result<NodeId, Error> {
@@ -635,7 +650,10 @@ impl Parser<'_> {
         self.merge_tail(None)?;
         self.seal_literal();
         let base = self.frame.atom_base;
-        let mut height = self.atoms[base..].iter().map(|a| a.height).max().unwrap_or(1);
+        let mut height = 1;
+        for i in base..self.atoms.len() {
+            height = height.max(self.atoms[i].height);
+        }
         let count = self.frame.concat_count;
         let total = count + self.frame.flag_count;
         if total != 1 {
@@ -787,7 +805,7 @@ impl Parser<'_> {
                 b'*' | b'+' | b'?' => self.repeat(at + 1, b, None, previous_repeat)?,
                 b'{' => {
                     if let Some((end, min, max)) = counted(self.pattern.as_bytes(), at) {
-                        if min > MAX_REPEAT || max.is_some_and(|n| n > MAX_REPEAT || n < min) {
+                        if min > MAX_REPEAT || matches!(max, Some(n) if n > MAX_REPEAT || n < min) {
                             return Err(self.invalid("invalid repeat count", at, end));
                         }
                         self.repeat(end, b, Some((min, max)), previous_repeat)?;
@@ -831,12 +849,16 @@ impl Parser<'_> {
     }
 
     fn take_rune(&mut self) -> Option<u32> {
-        let b = *self.pattern.as_bytes().get(self.pos)?;
+        let Some(&b) = self.pattern.as_bytes().get(self.pos) else {
+            return None;
+        };
         if b.is_ascii() {
             self.pos += 1;
             return Some(u32::from(b));
         }
-        let c = self.pattern[self.pos..].chars().next()?;
+        let Some(c) = self.pattern[self.pos..].chars().next() else {
+            return None;
+        };
         self.pos += c.len_utf8();
         Some(u32::from(c))
     }
@@ -1085,13 +1107,17 @@ impl Parser<'_> {
                     child
                 }
                 Op::Star(child) | Op::Plus(child) | Op::Quest(child) | Op::Capture { child, .. } => child,
-                Op::Concat(s) | Op::Alternate(s) => *self
-                    .regexp
-                    .children(s)
-                    .iter()
-                    .rev()
-                    .find(|&&child| self.cost(child).product > budget)
-                    .expect("child exceeds repeat budget"),
+                Op::Concat(s) | Op::Alternate(s) => {
+                    let children = self.regexp.children(s);
+                    let mut n = children.len();
+                    loop {
+                        n -= 1;
+                        let child = children[n];
+                        if self.cost(child).product > budget {
+                            break child;
+                        }
+                    }
+                }
                 _ => unreachable!("leaf cannot exceed repeat budget"),
             };
         }
@@ -1206,24 +1232,25 @@ impl Parser<'_> {
                 if self.pattern.as_bytes().get(self.pos) == Some(&b'{') {
                     self.pos += 1;
                     let digits_start = self.pos;
-                    loop {
+                    let hex = loop {
                         let Some(r) = self.take_rune() else {
-                            return Err(self.invalid("unclosed hex escape", at, self.pos));
+                            break Err(self.invalid("unclosed hex escape", at, self.pos));
                         };
                         if r == u32::from(b'}') && self.pos > digits_start + 1 {
-                            break;
+                            break Ok(n);
                         }
                         let Some(digit) = unhex(r) else {
                             let end = self.pattern[self.pos..]
                                 .find('}')
                                 .map_or(self.pos, |off| self.pos + off + 1);
-                            return Err(self.invalid("invalid hex escape", at, end));
+                            break Err(self.invalid("invalid hex escape", at, end));
                         };
                         n = n * 16 + digit;
                         if n > MAX_RUNE {
-                            return Err(self.invalid("hex escape overflow", at, self.pos));
+                            break Err(self.invalid("hex escape overflow", at, self.pos));
                         }
-                    }
+                    };
+                    n = hex?;
                 } else {
                     let high = self.take_rune().and_then(unhex);
                     let low = self.take_rune().and_then(unhex);
@@ -1746,9 +1773,10 @@ fn append_group(out: &mut Vec<RuneRange>, ranges: &[RuneRange], negated: bool) {
         let mut existing = [(0, 0); SMALL_CLASS];
         existing[..out.len()].copy_from_slice(out);
         let gaps = &existing[..out.len()];
-        let additional = complement_ranges(gaps)
-            .map(|(lo, hi)| overlapping(ranges, lo, hi).len() + usize::from(negated))
-            .sum::<usize>();
+        let mut additional = 0;
+        for (lo, hi) in complement_ranges(gaps) {
+            additional += overlapping(ranges, lo, hi).len() + usize::from(negated);
+        }
         if additional != 0 {
             out.reserve_exact(additional + SMALL_CLASS);
         }
@@ -1930,7 +1958,7 @@ impl Parser<'_> {
                     self.factor_work[write] = self.list(span, false)?;
                     continue;
                 }
-                return Ok(id);
+                break Ok(id);
             }
 
             let id = self.factor_work[frame.read];

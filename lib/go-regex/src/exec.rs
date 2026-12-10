@@ -225,9 +225,9 @@ fn next_prefix(
         return input.starts_with(literal).then_some(start);
     }
     let offset = if literal.len() == 1 {
-        memchr(first, input)?
+        memchr(first, input)
     } else if let Some(finder) = finder {
-        finder.find(input)?
+        finder.find(input)
     } else if input.len() <= SHORT_HAYSTACK {
         let last = literal.len() - 1;
         let probe = if !first.is_ascii() && literal[last].is_ascii() {
@@ -238,17 +238,28 @@ fn next_prefix(
         let starts = &input[probe..=probe + latest - start];
         let mut offset = 0;
         loop {
-            offset += memchr(literal[probe], &starts[offset..])?;
+            let Some(hit) = memchr(literal[probe], &starts[offset..]) else {
+                break None;
+            };
+            offset += hit;
             if input[offset..].starts_with(literal) {
-                break offset;
+                break Some(offset);
             }
             offset += 1;
         }
     } else {
-        let offset = memchr(first, &input[..=latest - start])?;
-        offset + memmem::find(&input[offset..], literal)?
+        match memchr(first, &input[..=latest - start]) {
+            Some(offset) => match memmem::find(&input[offset..], literal) {
+                Some(hit) => Some(offset + hit),
+                None => None,
+            },
+            None => None,
+        }
     };
-    Some(start + offset)
+    match offset {
+        Some(offset) => Some(start + offset),
+        None => None,
+    }
 }
 
 const MAX_BITSTATE_INSTS: usize = 500;
@@ -866,75 +877,88 @@ impl Scratch {
     }
 
     fn pike(
-        &mut self, prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, mut pos: usize, latest: usize, end: usize,
+        &mut self, prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, pos: usize, latest: usize, end: usize,
         slots: &mut [usize],
     ) -> bool {
-        let [a, b] = &mut self.queues;
-        let (mut current, mut next) = (a, b);
-        current.clear();
-        next.clear();
-        // Reserve a distinct stamp for each byte offset, including end of input.
-        let stamps = self.seen.grow(prog.insts.len(), 0);
-        let mut base = self.next_stamp;
-        let span = haystack.len() + 1;
-        self.next_stamp = if let Some(next) = base.checked_add(span) {
-            next
-        } else {
-            stamps.fill(0);
-            base = 1;
-            base + span
-        };
-        // The queues use disjoint offsets, so they share one stamp array.
-        let mut seen = Seen { stamps, base };
-        let jobs = &mut self.jobs;
-        jobs.clear();
-        // The VM supplies the end of group zero at InstOp::Match.
-        let width = if slots.len() == 2 { 1 } else { slots.len() };
-        let mut start_slot = [0];
-        let initial = match width {
-            0 => &mut [][..],
-            1 => &mut start_slot[..],
-            _ => self.initial.reset(width, UNMATCHED),
-        };
-        let first_byte = prog.prefix.literal.as_bytes().first().copied();
-        let mut matched = false;
-        // `pos` is already the first possible start. Only consult the prefix finder again
-        // when both queues are empty and no match has ended.
-        let mut skip = false;
-        loop {
-            if current.ready.len() == 0 {
-                if matched {
+        pike_kernel(self, prog, finder, haystack, pos, latest, end, slots)
+    }
+}
+
+fn pike_kernel(
+    scratch: &mut Scratch, prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, mut pos: usize, latest: usize,
+    end: usize, slots: &mut [usize],
+) -> bool {
+    let [a, b] = &mut scratch.queues;
+    let (mut current, mut next) = (a, b);
+    current.clear();
+    next.clear();
+    // Reserve a distinct stamp for each byte offset, including end of input.
+    let stamps = scratch.seen.grow(prog.insts.len(), 0);
+    let mut base = scratch.next_stamp;
+    let span = haystack.len() + 1;
+    scratch.next_stamp = if let Some(next) = base.checked_add(span) {
+        next
+    } else {
+        stamps.fill(0);
+        base = 1;
+        base + span
+    };
+    // The queues use disjoint offsets, so they share one stamp array.
+    let mut seen = Seen { stamps, base };
+    let jobs = &mut scratch.jobs;
+    jobs.clear();
+    // The VM supplies the end of group zero at InstOp::Match.
+    let width = if slots.len() == 2 { 1 } else { slots.len() };
+    let mut start_slot = [0];
+    let initial = match width {
+        0 => &mut [][..],
+        1 => &mut start_slot[..],
+        _ => scratch.initial.reset(width, UNMATCHED),
+    };
+    let first_byte = prog.prefix.literal.as_bytes().first().copied();
+    let mut matched = false;
+    // `pos` is already the first possible start. Only consult the prefix finder again
+    // when both queues are empty and no match has ended.
+    let mut skip = false;
+    loop {
+        if current.ready.len() == 0 {
+            if matched {
+                break;
+            }
+            if skip {
+                let Some(candidate) = next_prefix(prog.prefix.literal.as_bytes(), finder, haystack, pos, latest)
+                else {
+                    break;
+                };
+                pos = candidate;
+                if pos > end {
                     break;
                 }
-                if skip {
-                    let Some(candidate) = next_prefix(prog.prefix.literal.as_bytes(), finder, haystack, pos, latest)
-                    else {
-                        break;
-                    };
-                    pos = candidate;
-                    if pos > end {
-                        break;
-                    }
-                }
             }
-            if !matched && pos <= latest && first_byte.is_none_or(|b| haystack.as_bytes().get(pos) == Some(&b)) {
-                if let Some(start) = initial.first_mut() {
-                    *start = pos;
-                }
-                add(prog, current, &mut seen, jobs, prog.start, haystack, pos, initial);
+        }
+        if !matched && pos <= latest && (match first_byte {
+            Some(b) => haystack.as_bytes().get(pos) == Some(&b),
+            None => true,
+        }) {
+            if let Some(start) = initial.first_mut() {
+                *start = pos;
             }
-            let (rune, bytes) = if pos == end {
-                (END_OF_INPUT, 0)
-            } else {
-                step(haystack, pos)
-            };
-            for (i, &pc) in current.ready.as_slice().iter().enumerate() {
-                let inst = prog.insts[pc as usize];
-                let op = inst.op();
-                if op == InstOp::Match {
-                    if width == 0 {
-                        return true;
-                    }
+            add(prog, current, &mut seen, jobs, prog.start, haystack, pos, initial);
+        }
+        let (rune, bytes) = if pos == end {
+            (END_OF_INPUT, 0)
+        } else {
+            step(haystack, pos)
+        };
+        let mut final_match = false;
+        let ready = current.ready.as_slice();
+        let mut i = 0;
+        while i < ready.len() {
+            let pc = ready[i];
+            let inst = prog.insts[pc as usize];
+            let op = inst.op();
+            if op == InstOp::Match {
+                if width != 0 {
                     let caps = current.caps.as_slice();
                     if width == 1 {
                         slots[0] = caps[i];
@@ -942,32 +966,31 @@ impl Scratch {
                         slots.copy_from_slice(&caps[i * width..(i + 1) * width]);
                     }
                     slots[1] = pos;
-                    if next.ready.len() == 0 {
-                        return true;
-                    }
-                    matched = true;
-                    // Keep only already enqueued, higher-priority threads.
-                    break;
                 }
-                if bytes != 0 && inst.matches(op, rune, &prog.runes) {
-                    let cap = if width == 0 {
-                        &mut []
-                    } else {
-                        &mut current.caps.as_mut_slice()[i * width..(i + 1) * width]
-                    };
-                    add(prog, next, &mut seen, jobs, inst.out(), haystack, pos + bytes, cap);
-                }
-            }
-            if bytes == 0 {
+                matched = true;
+                final_match = width == 0 || next.ready.len() == 0;
+                // Keep only already enqueued, higher-priority threads.
                 break;
             }
-            pos += bytes;
-            skip = true;
-            current.clear();
-            std::mem::swap(&mut current, &mut next);
+            if bytes != 0 && inst.matches(op, rune, &prog.runes) {
+                let cap = if width == 0 {
+                    &mut []
+                } else {
+                    &mut current.caps.as_mut_slice()[i * width..(i + 1) * width]
+                };
+                add(prog, next, &mut seen, jobs, inst.out(), haystack, pos + bytes, cap);
+            }
+            i += 1;
         }
-        matched
+        if final_match || bytes == 0 {
+            break;
+        }
+        pos += bytes;
+        skip = true;
+        current.clear();
+        std::mem::swap(&mut current, &mut next);
     }
+    matched
 }
 
 struct Queue {
@@ -1009,7 +1032,8 @@ fn add(
     pos: usize, slots: &mut [usize],
 ) {
     let stamp = seen.base + pos;
-    loop {
+    let mut more = true;
+    while more {
         while pc != 0 {
             if !visit_pc(seen.stamps, pc as usize, stamp) {
                 break;
@@ -1048,7 +1072,8 @@ fn add(
         }
         loop {
             let Some(job) = jobs.pop() else {
-                return;
+                more = false;
+                break;
             };
             if job.pc & RESTORE == 0 {
                 pc = job.pc;
@@ -1079,7 +1104,10 @@ where
     }
 
     fn len(&self) -> usize {
-        self.heap.as_ref().map_or(self.len, Vec::len)
+        match &self.heap {
+            Some(heap) => heap.len(),
+            None => self.len,
+        }
     }
 
     fn as_slice(&self) -> &[T] {
@@ -1099,11 +1127,14 @@ where
     }
 
     fn spill(&mut self, required: usize) -> &mut Vec<T> {
-        self.heap.get_or_insert_with(|| {
-            let mut heap = Vec::with_capacity(required.max(N * 2));
-            heap.extend_from_slice(&self.inline[..self.len]);
-            heap
-        })
+        match &mut self.heap {
+            Some(heap) => heap,
+            slot @ None => {
+                let mut heap = Vec::with_capacity(required.max(N * 2));
+                heap.extend_from_slice(&self.inline[..self.len]);
+                slot.insert(heap)
+            }
+        }
     }
 
     fn grow(&mut self, len: usize, value: T) -> &mut [T] {
