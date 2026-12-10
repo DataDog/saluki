@@ -193,88 +193,58 @@ pub fn symmetric_difference(programs: &ByEngine<Program>, alphabet: &[Symbol]) -
 }
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
-struct Anchored {
+struct SearchSide {
     threads: Vec<Thread>,
     best: Option<Slots>,
 }
 
-impl Anchored {
-    fn new(program: &Program, offset: i32) -> Self {
-        let mut slots = vec![-1; program.slots];
-        slots[0] = offset;
-        Self {
-            threads: vec![Thread {
-                pc: program.start,
-                slots,
-            }],
-            best: None,
-        }
-    }
-
+impl SearchSide {
     fn step(&self, walker: &mut Walker<'_>, mask: u32, symbol: Option<usize>, offset: i32) -> Self {
-        let (threads, found) = walker.step(self.threads.iter().cloned(), mask, symbol, offset);
-        Self {
-            threads,
-            best: found.or_else(|| self.best.clone()),
-        }
+        let start = self.best.is_none().then(|| {
+            let mut slots = vec![-1; walker.program.slots];
+            slots[0] = offset;
+            Thread { pc: walker.program.start, slots }
+        });
+        // Older start positions outrank a new start; a found match suppresses lower-priority starts.
+        let (threads, found) = walker.step(self.threads.iter().cloned().chain(start), mask, symbol, offset);
+        Self { threads, best: found.or_else(|| self.best.clone()) }
     }
 }
 
-#[derive(Default, Eq, Hash, PartialEq)]
+#[derive(Clone, Default, Eq, Hash, PartialEq)]
 struct PikeState {
     prev: Context,
-    offsets: Vec<i32>,
-    // Keep an anchored VM for each possible earlier restart of FindAll.
-    sides: ByEngine<Vec<Anchored>>,
+    current: i32,
+    sides: ByEngine<SearchSide>,
 }
 
 impl PikeState {
-    fn offset(&self) -> i32 {
-        *self.offsets.last().unwrap()
-    }
-
-    fn side(&self, i: usize, walker: &mut Walker<'_>, next: Context, symbol: Option<usize>) -> Vec<Anchored> {
-        let mask = assertions(self.prev, next);
-        let start = Anchored::new(walker.program, self.offset());
-        self.sides[i]
-            .iter()
-            .chain([&start])
-            .map(|m| m.step(walker, mask, symbol, self.offset()))
-            .collect()
-    }
-
-    fn append(&self, walker: &mut ByEngine<Walker<'_>>, letter: usize, symbol: Symbol) -> Self {
-        let mut offsets = self.offsets.clone();
-        offsets.push(self.offset() + symbol.ch.len_utf8() as i32);
+    fn advance(&self, walkers: &mut ByEngine<Walker<'_>>, letter: usize, symbol: Symbol, next_boundary: i32) -> Self {
+        let mask = assertions(self.prev, symbol.context);
         Self {
             prev: symbol.context,
-            offsets,
-            sides: std::array::from_fn(|i| self.side(i, &mut walker[i], symbol.context, Some(letter))),
+            current: next_boundary,
+            sides: std::array::from_fn(|i| self.sides[i].step(&mut walkers[i], mask, Some(letter), self.current)),
         }
     }
 
-    fn finish(&self, walker: &mut ByEngine<Walker<'_>>) -> ByEngine<Spans> {
-        std::array::from_fn(|i| {
-            let matches = self.side(i, &mut walker[i], Context::Edge, None);
-            let mut results = Vec::new();
-            let mut resume = 0;
-            let mut previous_end = -1;
-            for (offset, matched) in self.offsets.iter().copied().zip(matches) {
-                if offset < resume {
-                    continue;
-                }
-                if let Some(slots) = matched.best {
-                    let [start, end] = [slots[0], slots[1]];
-                    if start != end || end != previous_end {
-                        previous_end = end;
-                        results.push(slots);
-                    }
-                    // Empty matches restart at the next scalar even when suppressed.
-                    resume = if start == end { end + 1 } else { end };
-                }
+    fn canonicalize(&mut self) {
+        // A single first-appearance numbering across all three machines preserves
+        // exactly the equalities that can affect the final span comparison.
+        let mut classes = HashMap::from([(self.current, 0)]);
+        self.current = 0;
+        for side in &mut self.sides {
+            let slots = side.best.iter_mut().chain(side.threads.iter_mut().map(|t| &mut t.slots));
+            for tag in slots.flatten().filter(|tag| **tag != -1) {
+                let fresh = classes.len() as i32;
+                *tag = *classes.entry(*tag).or_insert(fresh);
             }
-            results
-        })
+        }
+    }
+
+    fn finish(&self, walkers: &mut ByEngine<Walker<'_>>) -> ByEngine<Option<Slots>> {
+        let eof = assertions(self.prev, Context::Edge);
+        std::array::from_fn(|i| self.sides[i].step(&mut walkers[i], eof, None, self.current).best)
     }
 }
 
@@ -287,46 +257,78 @@ pub struct PikeCase {
 pub struct PikeSearch {
     pub checked: usize,
     pub pruned: usize,
+    pub budget_exhausted: bool,
 }
 
-pub fn bounded_pike<E>(
-    programs: &ByEngine<Program>, alphabet: &[Symbol], k: usize, mut verify: impl FnMut(Vec<PikeCase>) -> Result<(), E>,
+pub const PIKE_STATE_LIMIT: usize = 250_000;
+const FRESH_BOUNDARY: i32 = -2;
+
+struct PikeNode {
+    state: Rc<PikeState>,
+    parent: Option<(usize, usize)>,
+}
+
+fn concrete_case(nodes: &[PikeNode], mut id: usize, alphabet: &[Symbol], walkers: &mut ByEngine<Walker<'_>>) -> PikeCase {
+    let mut path = Vec::new();
+    while let Some((parent, letter)) = nodes[id].parent {
+        path.push(letter);
+        id = parent;
+    }
+    let mut state = PikeState::default();
+    let mut input = String::new();
+    for letter in path.into_iter().rev() {
+        let symbol = alphabet[letter];
+        input.push(symbol.ch);
+        state = state.advance(walkers, letter, symbol, input.len().try_into().expect("witness offset fits i32"));
+    }
+    PikeCase { input, modeled: state.finish(walkers).map(|slots| slots.into_iter().collect()) }
+}
+
+pub fn capture_equivalence<E>(
+    programs: &ByEngine<Program>, alphabet: &[Symbol], state_limit: usize, mut verify: impl FnMut(PikeCase) -> Result<(), E>,
 ) -> Result<PikeSearch, E> {
-    let mut walker = programs.each_ref().map(Walker::new);
-    let start = PikeState {
-        offsets: vec![0],
-        ..PikeState::default()
-    };
-    let mut frontier = vec![(Rc::new(start), String::new())];
+    assert!(state_limit > 0);
+    let mut walkers = programs.each_ref().map(Walker::new);
+    let start = Rc::new(PikeState::default());
+    let mut seen = HashSet::from([Rc::clone(&start)]);
+    let mut nodes = vec![PikeNode { state: start, parent: None }];
     let mut stats = PikeSearch::default();
-    let mut batch = Vec::new();
-    for depth in 0..=k {
-        let mut next = Vec::new();
-        let mut unique = HashSet::new();
-        for (state, mut input) in frontier {
-            if depth < k {
-                for (letter, &symbol) in alphabet.iter().enumerate() {
-                    let dest = Rc::new(state.append(&mut walker, letter, symbol));
-                    if unique.insert(dest.clone()) {
-                        input.push(symbol.ch);
-                        next.push((dest, input.clone()));
-                        input.pop();
-                    } else {
-                        stats.pruned += 1;
-                    }
-                }
-            }
-            let modeled = state.finish(&mut walker);
-            stats.checked += 1;
-            batch.push(PikeCase { input, modeled });
-            if batch.len() == 256 {
-                verify(std::mem::take(&mut batch))?;
-            }
+    let mut representative = None;
+    let mut id = 0;
+    // Each side has finitely many ordered PCs, capture slots and one saved match.
+    // Reusing a canonical state is therefore valid regardless of the prefix length.
+    while id < nodes.len() {
+        let state = Rc::clone(&nodes[id].state);
+        stats.checked += 1;
+        let output = state.finish(&mut walkers);
+        if !agree(&output) {
+            verify(concrete_case(&nodes, id, alphabet, &mut walkers))?;
+            return Ok(stats);
         }
-        frontier = next;
+        if representative.is_none() && output[0].is_some() {
+            representative = Some(id);
+        }
+        if state.sides.iter().all(|side| side.best.is_some() && side.threads.is_empty()) {
+            id += 1;
+            continue;
+        }
+        for (letter, symbol) in alphabet.iter().copied().enumerate() {
+            let mut next = state.advance(&mut walkers, letter, symbol, FRESH_BOUNDARY);
+            next.canonicalize();
+            if seen.contains(&next) {
+                stats.pruned += 1;
+                continue;
+            }
+            if nodes.len() == state_limit {
+                stats.budget_exhausted = true;
+                return Ok(stats);
+            }
+            let next = Rc::new(next);
+            seen.insert(Rc::clone(&next));
+            nodes.push(PikeNode { state: next, parent: Some((id, letter)) });
+        }
+        id += 1;
     }
-    if !batch.is_empty() {
-        verify(batch)?;
-    }
+    verify(concrete_case(&nodes, representative.unwrap_or(0), alphabet, &mut walkers))?;
     Ok(stats)
 }

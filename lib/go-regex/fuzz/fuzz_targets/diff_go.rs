@@ -2,7 +2,7 @@
 //!
 //! Links the Go `cgo` oracle in `../go_oracle/oracle.go` when built with `--features go-oracle`.
 //!
-//! Run from `lib/go-regex/fuzz/` with `GO_BIN` pointing to Go 1.27.3:
+//! Run from `lib/go-regex/fuzz/` with a Go launcher that can select Go 1.26.11:
 //!
 //! ```text
 //! GO_BIN=/opt/homebrew/bin/go RUSTFLAGS="-C passes=sancov-module -C llvm-args=-sanitizer-coverage-level=4 \
@@ -12,21 +12,14 @@
 
 #![no_main]
 
-use std::ffi::c_char;
-use std::slice;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Once;
 
 use go_regex::{Error, ErrorKind, Regex};
-use go_regex_fuzz::FuzzCase;
+use go_regex_fuzz::{oracle::{eval_go, GoEval}, FuzzCase};
 use libfuzzer_sys::fuzz_target;
 
 extern "C" {
-    fn go_regex_eval(
-        pat_ptr: *const c_char, pat_len: i32, input_ptr: *const c_char, input_len: i32, repl_ptr: *const c_char,
-        repl_len: i32, out_len: *mut i32,
-    ) -> *mut c_char;
-    fn go_regex_free(ptr: *mut c_char);
     fn atexit(cb: extern "C" fn()) -> i32;
 }
 
@@ -56,90 +49,6 @@ fn record_and_maybe_report(counter: &AtomicU64) {
     let total = COMPARED.load(Ordering::Relaxed) + SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
     if total.is_multiple_of(100_000) {
         print_stats("progress");
-    }
-}
-
-enum GoEval {
-    Err(String),
-    Ok {
-        num_subexp: usize,
-        subexp_names: Vec<String>,
-        matches: Vec<Vec<i32>>,
-        replaced: String,
-    },
-}
-
-fn eval_go(pattern: &str, input: &str, replacement: &str) -> GoEval {
-    let mut out_len: i32 = 0;
-    // SAFETY: `pattern`, `input`, and `replacement` are live UTF-8 slices whose byte lengths fit in `i32`.
-    // `out_len` points to a valid, writable `i32` on the stack.
-    // `go_regex_eval` reads only the supplied byte ranges and copies them before returning.
-    let ptr = unsafe {
-        go_regex_eval(
-            pattern.as_ptr().cast::<c_char>(),
-            i32::try_from(pattern.len()).expect("pattern len fits i32"),
-            input.as_ptr().cast::<c_char>(),
-            i32::try_from(input.len()).expect("input len fits i32"),
-            replacement.as_ptr().cast::<c_char>(),
-            i32::try_from(replacement.len()).expect("replacement len fits i32"),
-            &mut out_len,
-        )
-    };
-    assert!(!ptr.is_null(), "go_regex_eval returned null");
-    // SAFETY: `ptr` is non-null and points to a C-heap buffer of `out_len` initialized bytes that `go_regex_eval`
-    // allocates for this call. Nothing mutates or frees `ptr` before `go_regex_free` runs.
-    let bytes = unsafe { slice::from_raw_parts(ptr.cast::<u8>(), usize::try_from(out_len).expect("out_len >= 0")) };
-    let parsed = parse_go_eval(bytes);
-    // SAFETY: `go_regex_eval` allocates `ptr` with `C.malloc` and transfers ownership to this caller.
-    // `bytes` is no longer live, and this call frees `ptr` exactly once.
-    unsafe { go_regex_free(ptr) };
-    parsed
-}
-
-fn read_u32(bytes: &[u8], pos: &mut usize) -> u32 {
-    let val = u32::from_le_bytes(bytes[*pos..*pos + 4].try_into().expect("u32 slice"));
-    *pos += 4;
-    val
-}
-
-#[allow(clippy::disallowed_methods)]
-fn read_string(bytes: &[u8], pos: &mut usize) -> String {
-    let len = read_u32(bytes, pos) as usize;
-    let s = std::str::from_utf8(&bytes[*pos..*pos + len])
-        .expect("Go oracle returns valid UTF-8")
-        .to_string();
-    *pos += len;
-    s
-}
-
-fn parse_go_eval(bytes: &[u8]) -> GoEval {
-    let status = bytes[0];
-    let mut pos = 1;
-    if status == 0 {
-        return GoEval::Err(read_string(bytes, &mut pos));
-    }
-    let num_subexp = read_u32(bytes, &mut pos) as usize;
-    let name_count = read_u32(bytes, &mut pos) as usize;
-    let mut subexp_names = Vec::with_capacity(name_count);
-    for _ in 0..name_count {
-        subexp_names.push(read_string(bytes, &mut pos));
-    }
-    let match_count = read_u32(bytes, &mut pos) as usize;
-    let mut matches = Vec::with_capacity(match_count);
-    for _ in 0..match_count {
-        let pair_count = read_u32(bytes, &mut pos) as usize;
-        let mut indices = Vec::with_capacity(pair_count);
-        for _ in 0..pair_count {
-            indices.push(read_u32(bytes, &mut pos) as i32);
-        }
-        matches.push(indices);
-    }
-    let replaced = read_string(bytes, &mut pos);
-    GoEval::Ok {
-        num_subexp,
-        subexp_names,
-        matches,
-        replaced,
     }
 }
 
@@ -194,10 +103,14 @@ fuzz_target!(|case: FuzzCase| {
             GoEval::Ok {
                 num_subexp,
                 subexp_names,
+                is_match,
+                first,
                 matches: go_matches,
                 replaced: go_replaced,
             },
         ) => {
+            assert_eq!(re.is_match(&case.input), is_match, "MatchString: {case:?}");
+            assert_eq!(re.find(&case.input).map(|m| (m.start() as i32, m.end() as i32)), first, "FindStringIndex: {case:?}");
             assert_eq!(
                 re.num_subexp(),
                 num_subexp,

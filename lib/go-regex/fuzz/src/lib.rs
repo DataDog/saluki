@@ -2,6 +2,9 @@
 
 use arbitrary::{Arbitrary, Unstructured};
 
+#[cfg(feature = "go-oracle")]
+pub mod oracle;
+
 const LITERALS: &[char] = &[
     'a', 'b', 'c', 'k', 'K', 's', 'S', 'A', 'B', '0', '1', '_', '-', ' ', '\t', '\n', '\r', '\x0b', '\x0c', '\x00',
     '.', '*', '+', '?', '[', ']', '(', ')', '{', '}', '|', '^', '$', '\\', '<', '>', '/', ':', 'é', 'É', 'K', 'ſ', 'İ',

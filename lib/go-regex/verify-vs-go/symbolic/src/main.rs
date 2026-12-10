@@ -562,7 +562,7 @@ fn main() {
                                 let cps: Vec<String> = w.chars().map(|c| format!("U+{:04X}", c as u32)).collect();
                                 println!("CAPTURE_DIFF\t{field}\twitness={}\tgo={gc:?}\tlib/go-regex={rc:?}", cps.join(","));
                             } else {
-                                println!("PROVEN_EQ\t{field}\tcaptures_checked={}", probes.len());
+                                println!("BOUNDED_EQ\t{field}\tcaptures_checked={}", probes.len());
                             }
                         } else {
                             println!("PROVEN_EQ\t{field}");

@@ -37,3 +37,8 @@ required-features = ["go-oracle"]
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "go_diff_soak"
+path = "src/bin/go_diff_soak.rs"
+required-features = ["go-oracle"]

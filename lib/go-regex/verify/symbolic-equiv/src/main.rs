@@ -49,15 +49,12 @@ use go_regex::{ErrorKind, Limits, Regex};
 use go_regex::{verify_tiers::Tier, GoReplacement};
 use oracle::{Eval, EvalMatch, Oracle, Spans, UnicodeInfo};
 use program::{Program, WireProgram};
-use search::{bounded_pike, symmetric_difference, LanguageSearch, PikeCase, PikeSearch};
+use search::{capture_equivalence, symmetric_difference, LanguageSearch, PikeCase, PikeSearch, PIKE_STATE_LIMIT};
 
 type Result<T, E = Box<dyn StdError>> = std::result::Result<T, E>;
 type Error = String;
 // Engine order: Go, Rust, Lean.
 type ByEngine<T> = [T; 3];
-const CURATED_K: usize = 5;
-const GENERATED_K: usize = 3;
-const FEEDBACK_K: usize = CURATED_K;
 const DEFAULT_RANDOM: usize = 200;
 
 #[cfg(feature = "verify-tiers")]
@@ -196,44 +193,43 @@ impl<'a> Compiled<'a> {
         (EvalMatch { is_match: Some(is_match), find_all: Some(find_all), matches, replaced }, executed)
     }
 
-    fn captures(&self, oracles: &mut Oracles, k: usize) -> Result<(PikeSearch, CaptureEvidence)> {
+    fn captures(&self, oracles: &mut Oracles) -> Result<(PikeSearch, CaptureEvidence)> {
         let mut evidence = CaptureEvidence::default();
-        let search = bounded_pike(&self.programs, &self.alphabet, k, |cases| {
-            self.verify_captures(oracles, cases, &mut evidence)
+        let search = capture_equivalence(&self.programs, &self.alphabet, PIKE_STATE_LIMIT, |case| {
+            self.verify_captures(oracles, case, &mut evidence)
         })?;
         Ok((search, evidence))
     }
 
-    fn verify_captures(&self, oracles: &mut Oracles, cases: Vec<PikeCase>, evidence: &mut CaptureEvidence) -> Result<()> {
-        let (inputs, modeled): (Vec<_>, Vec<_>) = cases.into_iter().map(|c| (c.input, c.modeled)).unzip();
-        let go = oracles.go_live.eval(self.patterns[0], &inputs, "")?;
-        let lean = oracles.lean.eval(self.patterns[2], &inputs, "")?;
+    fn verify_captures(&self, oracles: &mut Oracles, case: PikeCase, evidence: &mut CaptureEvidence) -> Result<()> {
+        let PikeCase { input, modeled } = case;
+        let inputs = std::slice::from_ref(&input);
+        let go = oracles.go_live.eval(self.patterns[0], inputs, "")?;
+        let lean = oracles.lean.eval(self.patterns[2], inputs, "")?;
         if !go.ok || !lean.ok {
             return Err(format!("live oracle rejected bytecode-admitted patterns {:?}: Go {}, Lean {}", self.patterns, go.ok, lean.ok).into());
         }
-        for (((input, modeled), go), lean) in inputs.into_iter().zip(modeled).zip(go.results).zip(lean.results) {
-            #[cfg(feature = "verify-tiers")]
-            if evidence.first_match.is_none() && !go.matches.is_empty() {
-                evidence.first_match = Some(input.clone());
-            }
-            let actual = [go.matches, self.capture_spans(&input), lean.matches];
-            if actual == modeled && agree(&actual) && !actual[0].is_empty()
-                && self.go_surrogate_prefix.as_ref().is_some_and(|prefix| input.starts_with(prefix))
-            {
-                evidence.d1_agreements += 1;
-            } else if actual != modeled {
-                evidence.model_drift += 1;
-                if evidence.first_drift.is_none() {
-                    evidence.first_drift = Some((input.clone(), modeled.clone(), actual));
-                }
-            }
-            if !agree(&modeled) {
-                evidence.diffs += 1;
-                let first = &mut evidence.first_diff;
-                if first.as_ref().is_none_or(|(old, _)| witness_order(&input) < witness_order(old)) {
-                    *first = Some((input, modeled));
-                }
-            }
+        let go = go.results.into_iter().next().ok_or("missing Go replay result")?;
+        let lean = lean.results.into_iter().next().ok_or("missing Lean replay result")?;
+        #[cfg(feature = "verify-tiers")]
+        if !go.matches.is_empty() {
+            evidence.first_match = Some(input.clone());
+        }
+        let actual = [go.matches, self.capture_spans(&input), lean.matches].map(|mut matches| {
+            matches.truncate(1);
+            matches
+        });
+        if actual == modeled && agree(&actual) && !actual[0].is_empty()
+            && self.go_surrogate_prefix.as_ref().is_some_and(|prefix| input.starts_with(prefix))
+        {
+            evidence.d1_agreements += 1;
+        } else if actual != modeled {
+            evidence.model_drift += 1;
+            evidence.first_drift = Some((input.clone(), modeled.clone(), actual));
+        }
+        if !agree(&modeled) {
+            evidence.diffs += 1;
+            evidence.first_diff = Some((input, modeled));
         }
         Ok(())
     }
@@ -267,16 +263,26 @@ fn self_tests(oracles: &mut Oracles) -> Result<()> {
     let (_, planted) = Compiled::build(oracles, [r"(a+)", r"(a+)", r"(a+?)"])?;
     let planted = planted.expect("planted PikeVM patterns must compile");
     assert!(planted.language().witness.is_none());
-    let (_, evidence) = planted.captures(oracles, CURATED_K)?;
+    let (_, evidence) = planted.captures(oracles)?;
     assert_eq!(evidence.model_drift, 0, "{:?}", evidence.first_drift);
     let (input, modeled) = evidence.first_diff.expect("planted PikeVM greediness difference");
     assert_eq!(input, "aa");
     let greedy = vec![vec![0, 2, 0, 2]];
-    let lazy = vec![vec![0, 1, 0, 1], vec![1, 2, 1, 2]];
+    let lazy = vec![vec![0, 1, 0, 1]];
     assert_eq!(modeled, [greedy.clone(), greedy, lazy]);
     let actual = planted.live(oracles, std::slice::from_ref(&input), "<$1>")?;
     assert_eq!(actual.map(|eval| eval.results.into_iter().next().unwrap().replaced), ["<aa>", "<aa>", "<a><a>"]);
     println!("PikeVM planted greediness inversion: {input:?} -> {modeled:?} (Go, Rust, Lean; shortest scalar depth)");
+
+    let (_, planted) = Compiled::build(oracles, [r"(界)(é)", r"(界)(é)", r"(界é)()"])?;
+    let planted = planted.expect("planted capture patterns must compile");
+    assert!(planted.language().witness.is_none());
+    let (_, evidence) = planted.captures(oracles)?;
+    assert_eq!(evidence.model_drift, 0, "{:?}", evidence.first_drift);
+    let (input, modeled) = evidence.first_diff.expect("planted capture-boundary difference");
+    assert_eq!(input, "界é");
+    assert_eq!(modeled, [vec![vec![0, 5, 0, 3, 3, 5]], vec![vec![0, 5, 0, 3, 3, 5]], vec![vec![0, 5, 0, 5, 5, 5]]]);
+    println!("PikeVM planted capture-boundary difference: {input:?} -> {modeled:?} (UTF-8 byte offsets)");
     Ok(())
 }
 
@@ -333,6 +339,8 @@ struct Stats {
     language_diffs: usize,
     pike_cases: usize,
     pike_pruned: usize,
+    capture_proven: usize,
+    capture_budget: usize,
     capture_diff_patterns: usize,
     capture_diff_cases: usize,
     model_drift: usize,
@@ -348,7 +356,7 @@ struct Stats {
 
 impl Stats {
     fn check_pattern(
-        &mut self, oracles: &mut Oracles, pattern: &str, mut inputs: Vec<String>, replacement: &str, k: usize,
+        &mut self, oracles: &mut Oracles, pattern: &str, mut inputs: Vec<String>, replacement: &str,
     ) -> Result<()> {
         let (admitted, compiled) = Compiled::build(oracles, [pattern; 3])?;
         let Some(compiled) = compiled else {
@@ -375,13 +383,19 @@ impl Stats {
             self.record(pattern, input, replacement, format!("product-DFA shortest witness: is_match {modeled:?}"));
             inputs.push(input.clone());
         }
-        let (search, evidence) = compiled.captures(oracles, k)?;
+        let (search, evidence) = compiled.captures(oracles)?;
+        if search.budget_exhausted {
+            self.capture_budget += 1;
+            println!("BUDGET {pattern:?}: PikeVM relative-tag transducer reached {PIKE_STATE_LIMIT} states");
+        } else if evidence.diffs == 0 && evidence.model_drift == 0 {
+            self.capture_proven += 1;
+        }
         self.pike_cases += search.checked;
         self.pike_pruned += search.pruned;
         self.capture_diff_cases += evidence.diffs;
         if let Some((input, modeled)) = evidence.first_diff {
             self.capture_diff_patterns += 1;
-            self.record(pattern, &input, replacement, format!("PikeVM k={k} shortest witness: captures {modeled:?}"));
+            self.record(pattern, &input, replacement, format!("PikeVM relative-tag shortest witness: first-match captures {modeled:?}"));
             inputs.push(input);
         }
         self.model_drift += evidence.model_drift;
@@ -394,7 +408,7 @@ impl Stats {
         #[cfg(feature = "verify-tiers")]
         if inputs.is_empty() {
             // Equivalence normally has no counterexample to replay. Keep a matching
-            // representative from the bounded search so these patterns still run live.
+            // representative from the transducer so these patterns still run live.
             inputs.push(evidence.first_match.unwrap_or_default());
         }
 
@@ -455,7 +469,7 @@ impl Stats {
         self.witnesses.drain(..).try_fold(0, |n, entry| Ok(n + usize::from(feedback.record(entry)?)))
     }
 
-    fn report(&self, corpus: &str, k: usize) {
+    fn report(&self, corpus: &str) {
         println!("{corpus} patterns checked: {} bytecode; {} rejected ({} admission differences)", self.patterns, self.rejected, self.admission_diffs);
         println!("{corpus} minterms: {} total", self.minterms);
         println!(
@@ -465,8 +479,8 @@ impl Stats {
             self.language_diffs
         );
         println!(
-            "{corpus} PikeVM k={k}: {} representative inputs checked natively; {} equivalent successor configurations pruned",
-            self.pike_cases, self.pike_pruned
+            "{corpus} PikeVM relative-tag transducer: {} finite product states checked; {} duplicate successors pruned; PROVEN_EQ={} BUDGET={} (first-match model spans)",
+            self.pike_cases, self.pike_pruned, self.capture_proven, self.capture_budget
         );
         println!(
             "{corpus} PikeVM: {} patterns / {} probes with differences; {} model disagreements",
@@ -484,6 +498,7 @@ impl Stats {
 
     fn has_diffs(&self) -> bool {
         self.language_diffs != 0 || self.capture_diff_patterns != 0 || self.model_drift != 0 || self.admission_diffs != 0 || self.live_diffs != 0
+            || self.capture_budget != 0
     }
 }
 
@@ -502,22 +517,22 @@ fn main() -> Result<()> {
     let mut appended = 0;
     let mut curated = Stats::default();
     for pattern in &patterns {
-        curated.check_pattern(&mut oracles, pattern, Vec::new(), "", CURATED_K)?;
+        curated.check_pattern(&mut oracles, pattern, Vec::new(), "")?;
         appended += curated.flush(&mut feedback)?;
     }
     println!("curated_unicode_skipped=0");
-    curated.report(if options.patterns.is_empty() { "Curated" } else { "Explicit" }, CURATED_K);
+    curated.report(if options.patterns.is_empty() { "Curated" } else { "Explicit" });
 
     let mut ingested = Stats::default();
     let mut seen: HashSet<_> = patterns.into_iter().map(str::to_owned).collect();
     for pattern in feedback_patterns {
         if !seen.contains(&pattern) {
-            ingested.check_pattern(&mut oracles, &pattern, Vec::new(), "", FEEDBACK_K)?;
+            ingested.check_pattern(&mut oracles, &pattern, Vec::new(), "")?;
             seen.insert(pattern);
             appended += ingested.flush(&mut feedback)?;
         }
     }
-    ingested.report("Feedback", FEEDBACK_K);
+    ingested.report("Feedback");
 
     let mut generated = Stats::default();
     if options.random != 0 {
@@ -526,12 +541,12 @@ fn main() -> Result<()> {
         while generated.patterns + generated.rejected < options.random {
             let pattern = generator.pattern();
             if !seen.contains(&pattern) {
-                generated.check_pattern(&mut oracles, &pattern, Vec::new(), "", GENERATED_K)?;
+                generated.check_pattern(&mut oracles, &pattern, Vec::new(), "")?;
                 seen.insert(pattern);
                 appended += generated.flush(&mut feedback)?;
             }
         }
-        generated.report("Generated", GENERATED_K);
+        generated.report("Generated");
     }
 
     let mut fuzzed = Stats::default();
@@ -544,10 +559,10 @@ fn main() -> Result<()> {
             && options.fuzz_seconds.is_none_or(|seconds| start.elapsed() < seconds)
         {
             let fuzz::Case { pattern, inputs, replacement } = fuzzer.next();
-            fuzzed.check_pattern(&mut oracles, &pattern, inputs, &replacement, GENERATED_K)?;
+            fuzzed.check_pattern(&mut oracles, &pattern, inputs, &replacement)?;
             appended += fuzzed.flush(&mut feedback)?;
         }
-        fuzzed.report("Fuzz", GENERATED_K);
+        fuzzed.report("Fuzz");
         println!("Fuzz elapsed: {:.3}s", start.elapsed().as_secs_f64());
     }
     println!(
@@ -555,7 +570,7 @@ fn main() -> Result<()> {
         feedback.entries.len(), feedback.path.display(),
     );
     if [&curated, &ingested, &generated, &fuzzed].into_iter().any(Stats::has_diffs) {
-        return Err("Go, Rust and Lean symbolic equivalence failed".into());
+        return Err("Go, Rust and Lean symbolic equivalence found disagreements or exhausted a budget".into());
     }
     #[cfg(feature = "verify-tiers")]
     if options.patterns.is_empty() {

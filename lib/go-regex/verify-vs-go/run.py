@@ -87,8 +87,30 @@ def run_probe(cases, rust_bin=RUST_PROBE, extra_env=None):
     return list(zip(cases, g_res, r_res))
 
 
-SYM_DIFF_TAGS = ("WITNESS_CONFIRMED", "CAPTURE_DIFF", "COMPILE_DIFF", "MODEL_DRIFT")
-SYM_UNRESOLVED_TAGS = ("MODEL_ERR", "BUDGET")
+SYM_TAGS = {
+    "PROVEN_EQ": "proven",
+    "BOUNDED_EQ": "bounded",
+    "BOTH_ERR": "both_err",
+    "WITNESS_CONFIRMED": "diff",
+    "CAPTURE_DIFF": "diff",
+    "COMPILE_DIFF": "diff",
+    "MODEL_DRIFT": "diff",
+    "DIFF": "diff",
+    "MODEL_ERR": "unresolved",
+    "BUDGET": "unresolved",
+    "UNRESOLVED": "unresolved",
+}
+
+
+def bucket_stats(rows):
+    counts = dict.fromkeys(SYM_TAGS, 0)
+    for row in rows:
+        tag = row[0]
+        if tag not in counts:
+            raise ValueError(f"unknown symbolic result tag: {row!r}")
+        counts[tag] += 1
+    assert sum(counts.values()) == len(rows)
+    return counts
 
 
 def run_symbolic(patterns, check_captures_k=0):
@@ -105,7 +127,8 @@ def run_symbolic(patterns, check_captures_k=0):
         parts = line.split("\t")
         parts[1] = json.loads(parts[1])
         rows.append(parts)
-    assert [r[1] for r in rows] == list(patterns), f"symbolic row framing: {len(patterns)} patterns -> {len(rows)} rows"
+    if [r[1] for r in rows] != patterns:
+        raise ValueError(f"symbolic row framing or order: {len(patterns)} patterns -> {len(rows)} rows")
     return rows
 
 
@@ -249,16 +272,12 @@ def eval_domain(label, pats, hay, rust_bin, profraw, check_captures_k=2):
         if mism:
             match_diffs.append((c["pattern"], mism))
 
-    sym_input = both_ok
-    sym_eq, sym_diffs, sym_unresolved = 0, [], []
-    for row in run_symbolic(sym_input, check_captures_k=check_captures_k):
-        tag = row[0]
-        if tag == "PROVEN_EQ":
-            sym_eq += 1
-        elif tag in SYM_DIFF_TAGS:
-            sym_diffs.append(row)
-        elif tag in SYM_UNRESOLVED_TAGS:
-            sym_unresolved.append(row)
+    sym_rows = run_symbolic(both_ok, check_captures_k=check_captures_k)
+    counts = bucket_stats(sym_rows)
+    sym_diffs = [row for row in sym_rows if SYM_TAGS[row[0]] == "diff"]
+    # Both engines admitted the pattern in the native probe. A symbolic
+    # BOTH_ERR contradicts that observation and does not resolve the row.
+    sym_unresolved = [row for row in sym_rows if SYM_TAGS[row[0]] in ("unresolved", "both_err")]
 
     return {
         "label": label,
@@ -266,8 +285,9 @@ def eval_domain(label, pats, hay, rust_bin, profraw, check_captures_k=2):
         "valid": len(both_ok),
         "invalid": both_err,
         "diffs": len(compile_splits) + len(match_diffs) + len(sym_diffs),
-        "sym_checked": len(sym_input),
-        "sym_eq": sym_eq,
+        "sym_checked": len(sym_rows),
+        "sym_eq": counts["PROVEN_EQ"],
+        "sym_bounded": counts["BOUNDED_EQ"],
         "sym_diffs": sym_diffs,
         "sym_unresolved": sym_unresolved,
         "compile_splits": compile_splits,
@@ -403,6 +423,7 @@ def main():
     a_diffs = sum(d["diffs"] for d in domains)
     sym_checked = sum(d["sym_checked"] for d in domains)
     sym_eq = sum(d["sym_eq"] for d in domains)
+    sym_bounded = sum(d.get("sym_bounded", 0) for d in domains)
     sym_diffs_total = sum(len(d["sym_diffs"]) for d in domains)
     sym_unresolved_total = sum(len(d["sym_unresolved"]) for d in domains)
 
@@ -410,8 +431,8 @@ def main():
         f"[LANE A] Pure-ASCII Exhaustive Domains — DIFFS: {a_diffs:,} ({a_checked:,} checks)",
         "  Comparing: Go regexp.{Compile, MatchString, FindStringIndex, FindAllStringIndex, FindStringSubmatchIndex, FindAllStringSubmatchIndex, SubexpNames, NumSubexp, ReplaceAllString}",
         "         vs. lib/go-regex Regex::{new, is_match, find, find_iter, captures, captures_iter, subexp_names, num_subexp, replace_all}",
-        f"  Sameness:   {a_checked - a_diffs:,}/{a_checked:,} checks agree; {sym_eq:,}/{sym_checked:,} symbolically proven equal (product DFA + bounded captures)",
-        f"  Difference: {a_diffs:,} diffs ({sym_diffs_total:,} symbolic); {sym_unresolved_total:,} symbolic MODEL_ERR/BUDGET unresolved",
+        f"  Sameness:   {a_checked - a_diffs:,}/{a_checked:,} checks agree; of {sym_checked:,} symbolic rows, {sym_eq:,} language proofs and {sym_bounded:,} language proofs with bounded capture agreement",
+        f"  Difference: {a_diffs:,} diffs ({sym_diffs_total:,} symbolic); {sym_unresolved_total:,} unresolved symbolic rows",
         f"  Mass-diff:  {'included' if run_mass_diff else 'SKIPPED (--quick/--no-mass-diff)'}",
         f"  {'Domain':<50} {'Checked':>10} {'Valid':>10} {'Invalid':>9} {'Diffs':>7}",
         "  " + "-" * 90,
@@ -475,44 +496,41 @@ def main():
     fold_pats = [rf"(?i)\x{{{cp:X}}}" for cp in uinfo["fold_orbits"]]
     sym_c = run_symbolic(cat_pats + scr_pats + fold_pats, check_captures_k=0)
 
-    def bucket_stats(rows):
-        eq = wit = cmp_d = drift = unres = 0
-        wits, cmps = [], []
-        for parts in rows:
-            tag = parts[0]
-            if tag == "PROVEN_EQ":
-                eq += 1
-            elif tag == "WITNESS_CONFIRMED":
-                wit += 1
-                wits.append((parts[1], parts[2].replace("witness=", ""), parts[3].replace("go=", ""), parts[4].replace("lib/go-regex=", "")))
-            elif tag == "COMPILE_DIFF":
-                cmp_d += 1
-                cmps.append(parts[1])
-            elif tag == "MODEL_DRIFT":
-                drift += 1
-            elif tag in SYM_UNRESOLVED_TAGS:
-                unres += 1
-        return eq, wit, cmp_d, drift, wits, cmps, unres
+    def lane_c_stats(rows):
+        counts = bucket_stats(rows)
+        wits = [(p, w.removeprefix("witness="), g.removeprefix("go="), r.removeprefix("lib/go-regex="))
+                for tag, p, w, g, r in (row for row in rows if row[0] == "WITNESS_CONFIRMED")]
+        cmps = [row[1] for row in rows if row[0] == "COMPILE_DIFF"]
+        diffs = sum(n for tag, n in counts.items() if SYM_TAGS[tag] == "diff")
+        unres = sum(n for tag, n in counts.items() if SYM_TAGS[tag] == "unresolved")
+        return counts, wits, cmps, diffs, unres
 
     n_cat, n_scr = len(cat_pats), len(scr_pats)
-    c_eq, c_wit, c_cmp, c_dr, c_wits, _, c_un = bucket_stats(sym_c[:n_cat])
-    s_eq, s_wit, s_cmp, s_dr, s_wits, s_cmps, s_un = bucket_stats(sym_c[n_cat : n_cat + n_scr])
-    f_eq, f_wit, f_cmp, f_dr, f_wits, _, f_un = bucket_stats(sym_c[n_cat + n_scr :])
+    c, c_wits, _, c_diff, c_un = lane_c_stats(sym_c[:n_cat])
+    s, s_wits, s_cmps, s_diff, s_un = lane_c_stats(sym_c[n_cat : n_cat + n_scr])
+    f, f_wits, _, f_diff, f_un = lane_c_stats(sym_c[n_cat + n_scr :])
     tot_checked = n_cat + n_scr + len(fold_pats)
-    tot_eq, tot_wit, tot_cmp, tot_dr = c_eq + s_eq + f_eq, c_wit + s_wit + f_wit, c_cmp + s_cmp + f_cmp, c_dr + s_dr + f_dr
+    counts = {tag: c[tag] + s[tag] + f[tag] for tag in SYM_TAGS}
+    accounted = sum(counts.values())
+    assert accounted == len(sym_c) == tot_checked
+    tot_eq, tot_wit, tot_cmp = (counts[tag] for tag in ("PROVEN_EQ", "WITNESS_CONFIRMED", "COMPILE_DIFF"))
+    tot_diff = c_diff + s_diff + f_diff
     tot_un = c_un + s_un + f_un
+    # No bounded check was requested for Lane C. Such a row cannot stand in for a proof.
+    tot_un += counts["BOUNDED_EQ"]
 
     sec_c = [
-        f"[LANE C] Unicode Property & Case-Fold Symbolic Equivalence (all infinite UTF-8) — DIFFS: {tot_wit + tot_cmp + tot_dr:,} ({tot_checked:,} patterns)",
+        f"[LANE C] Unicode Property & Case-Fold Symbolic Equivalence (all infinite UTF-8) — DIFFS: {tot_diff:,} ({tot_checked:,} patterns)",
         "  Comparing: Go regexp.{Compile, MatchString} (syntax.Prog)",
         "         vs. lib/go-regex Regex::{new, is_match} (native rune Prog)",
         f"  Sameness:   {tot_eq:,}/{tot_checked:,} atomic patterns proven equal over all UTF-8 strings",
-        f"  Difference: {tot_wit:,} silent match-time diffs + {tot_cmp:,} compile-time splits vs. {uinfo['go_version']} + {tot_dr:,} model drift; {tot_un:,} unresolved",
-        f"  {'Surface':<42} {'Checked':>8} {'Equal':>7} {'Match Diff':>11} {'Compile Diff':>13}",
+        f"  Accounting: {accounted:,}/{len(sym_c):,} rows, {len(sym_c) - accounted:,} unaccounted; " + ", ".join(f"{tag}={n:,}" for tag, n in counts.items()),
+        f"  Difference: {tot_wit:,} silent match-time diffs + {tot_cmp:,} compile-time splits vs. {uinfo['go_version']} + {tot_diff - tot_wit - tot_cmp:,} other diffs; {tot_un:,} unresolved",
+        f"  {'Surface':<42} {'Checked':>8} {'Proven':>7} {'Match Diff':>11} {'Compile Diff':>13}",
         "  " + "-" * 84,
-        f"  {'Categories (' + str(len(uinfo['cats'])) + ' x 4 forms)':<42} {n_cat:>8,} {c_eq:>7,} {c_wit:>11,} {c_cmp:>13,}",
-        f"  {'Scripts (' + str(len(uinfo['scripts'])) + ' x 4 forms)':<42} {n_scr:>8,} {s_eq:>7,} {s_wit:>11,} {s_cmp:>13,}",
-        f"  {'All Go SimpleFold orbits (' + str(len(fold_pats)) + ')':<42} {len(fold_pats):>8,} {f_eq:>7,} {f_wit:>11,} {f_cmp:>13,}",
+        f"  {'Categories (' + str(len(uinfo['cats'])) + ' x 4 forms)':<42} {n_cat:>8,} {c['PROVEN_EQ']:>7,} {c['WITNESS_CONFIRMED']:>11,} {c['COMPILE_DIFF']:>13,}",
+        f"  {'Scripts (' + str(len(uinfo['scripts'])) + ' x 4 forms)':<42} {n_scr:>8,} {s['PROVEN_EQ']:>7,} {s['WITNESS_CONFIRMED']:>11,} {s['COMPILE_DIFF']:>13,}",
+        f"  {'All Go SimpleFold orbits (' + str(len(uinfo['fold_orbits'])) + ')':<42} {len(fold_pats):>8,} {f['PROVEN_EQ']:>7,} {f['WITNESS_CONFIRMED']:>11,} {f['COMPILE_DIFF']:>13,}",
         "  " + "-" * 84,
         f"  {'Total':<42} {tot_checked:>8,} {tot_eq:>7,} {tot_wit:>11,} {tot_cmp:>13,}",
     ]
@@ -537,7 +555,7 @@ def main():
     sec_c.append(f"\n  Compile-time diffs ({tot_cmp} total; {len(uniq_scripts)} distinct \\p{{script}} forms):")
     sec_c.append("    " + "   ".join(rf"\p{{{s}}}" for s in uniq_scripts))
     sections.append("\n".join(sec_c))
-    summary_rows.append(("C", "Unicode properties & SimpleFold (all UTF-8)", tot_checked, tot_eq, tot_wit + tot_cmp + tot_dr, f"{tot_wit} match + {tot_cmp} compile diffs, {tot_un} unresolved"))
+    summary_rows.append(("C", "Unicode properties & SimpleFold (all UTF-8)", tot_checked, tot_eq + counts["BOTH_ERR"], tot_diff, f"{tot_wit} match + {tot_cmp} compile diffs, {tot_un} unresolved"))
     # ==================================================================
     # LANE D: Exhaustive Surrogate Block (2,048 x 3), All 212 x 2 {1000} Properties, & Exact Binary-Searched Limits
     # ==================================================================
@@ -822,5 +840,12 @@ def main():
     print("  " + "-" * 124)
     for sec in sections:
         print("\n" + sec)
+    unresolved = sym_unresolved_total + tot_un
+    if tot_all_diffs or unresolved:
+        print(f"Verifier failed: {tot_all_diffs:,} differences and {unresolved:,} unresolved rows", file=sys.stderr)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -69,15 +69,11 @@ impl Oracle {
     }
 
     pub fn lean() -> io::Result<Self> {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../lean/.lake/build/bin/go_regex_oracle"
-        );
-        Self::start("Lean", &mut Command::new(path)).map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!("start Lean oracle {path}: {e}; run lake build in lib/go-regex/lean"),
-            )
+        let path = std::env::var_os("GO_REGEX_LEAN_ORACLE").unwrap_or_else(|| concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../../lean/.lake/build/bin/go_regex_oracle"
+        ).into());
+        Self::start("Lean", &mut Command::new(&path)).map_err(|e| {
+            io::Error::new(e.kind(), format!("start Lean oracle {path:?}: {e}; run lake build in lib/go-regex/lean"))
         })
     }
 

@@ -5,10 +5,11 @@ use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
     hint::black_box,
+    io::{BufRead, BufReader, Write},
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     sync::atomic::{AtomicIsize, AtomicUsize, Ordering::Relaxed},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::{json, Value};
@@ -940,12 +941,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"os"
 	"regexp"
 	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type Case struct {
@@ -963,20 +968,29 @@ var (
 )
 
 func main() {
-	data, err := os.ReadFile(os.Args[1])
-	if err != nil {
-		panic(err)
+	if runtime.Version() != "go1.26.11" || unicode.Version != "15.0.0" {
+		panic(fmt.Sprintf("expected go1.26.11 / Unicode 15.0.0, got %s / %s", runtime.Version(), unicode.Version))
 	}
-	var m struct {
-		Cases []Case `json:"cases"`
-	}
-	if err := json.Unmarshal(data, &m); err != nil {
-		panic(err)
-	}
-	enc := json.NewEncoder(os.Stdout)
-	for _, c := range m.Cases {
-		var ms0, ms1, ms2 runtime.MemStats
+	samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	heap := func() uint64 {
 		runtime.GC()
+		debug.FreeOSMemory()
+		metrics.Read(samples)
+		return samples[0].Value.Uint64()
+	}
+	dec := json.NewDecoder(os.Stdin)
+	enc := json.NewEncoder(os.Stdout)
+	for {
+		var c Case
+		if err := dec.Decode(&c); err == io.EOF {
+			break
+		} else if err != nil {
+			panic(err)
+		}
+		// Keep only this tuple's compiled regexp live across its two snapshots.
+		sinkI, sinkR, sinkS = nil, nil, ""
+		heap0 := heap()
+		var ms0, ms1 runtime.MemStats
 		runtime.ReadMemStats(&ms0)
 		re, err := regexp.Compile(c.Pattern)
 		runtime.ReadMemStats(&ms1)
@@ -984,8 +998,11 @@ func main() {
 			enc.Encode(map[string]any{"error": err.Error()})
 			continue
 		}
-		runtime.GC()
-		runtime.ReadMemStats(&ms2)
+		heap1 := heap()
+		if heap1 < heap0 {
+			enc.Encode(map[string]any{"invalid": "negative retained heap delta", "heap_before": heap0, "heap_after": heap1})
+			continue
+		}
 		n, start := 0, time.Now()
 		for n < 3 || time.Since(start) < 20*time.Millisecond {
 			sinkR, _ = regexp.Compile(c.Pattern)
@@ -1034,7 +1051,7 @@ func main() {
 		}
 		runtime.ReadMemStats(&a1)
 		enc.Encode(map[string]any{"digest": digest, "compile_ns": compileNs,
-			"compile_bytes": ms1.TotalAlloc - ms0.TotalAlloc, "retained_bytes": int64(ms2.HeapAlloc) - int64(ms0.HeapAlloc),
+			"compile_bytes": ms1.TotalAlloc - ms0.TotalAlloc, "retained_bytes": heap1 - heap0,
 			"op_ns": samples[2], "op_bytes": float64(a1.TotalAlloc-a0.TotalAlloc) / float64(loops),
 			"op_allocs": float64(a1.Mallocs-a0.Mallocs) / float64(loops)})
 		runtime.KeepAlive(re)
@@ -1126,85 +1143,68 @@ fn rust_metrics(case: &Case) -> Result<Option<Value>> {
     ))
 }
 
-fn go_sweep(seed: u64, count: usize, output: &str, replay: &[String]) -> Result<()> {
-    let go = env::var("PERF_HUNTER_GO").unwrap_or_else(|_| {
-        "/work/home/hyp/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.11.linux-amd64/bin/go".into()
-    });
-    let mut rng = Rng(seed);
-    let mut cases: Vec<Case> = (0..count)
-        .map(|i| {
-            Genes::new(
-                &mut rng,
-                i % FAMILIES.len(),
-                i / FAMILIES.len() % SHAPES.len(),
-                i / (FAMILIES.len() * SHAPES.len()) % OPERATIONS.len(),
-            )
-            .render()
-        })
-        .collect();
+enum Sweep {
+    Count(usize),
+    Time(Duration),
+}
+
+fn go_sweep(seed: u64, sweep: Sweep, output: &str, replay: &[String]) -> Result<()> {
+    let mut replay_cases = Vec::new();
     for path in replay {
         for v in entries(path)? {
-            cases.push(Case::parse(&v)?);
+            replay_cases.push(Case::parse(&v)?);
         }
     }
     let dir = env::temp_dir().join(format!("perf-hunter-go-{}", std::process::id()));
-    fs::create_dir_all(&dir)?;
+    fs::create_dir(&dir)?;
+    let result = go_sweep_in(seed, sweep, output, replay_cases, &dir);
+    let _ = fs::remove_dir_all(&dir);
+    result
+}
+
+fn go_sweep_in(seed: u64, sweep: Sweep, output: &str, replay: Vec<Case>, dir: &Path) -> Result<()> {
+    let go = env::var("PERF_HUNTER_GO").unwrap_or_else(|_| "go".into());
     fs::write(dir.join("go.mod"), "module gobench\n\ngo 1.26\n")?;
     fs::write(dir.join("main.go"), GO_BENCH)?;
-    let manifest = dir.join("cases.json");
-    save(
-        manifest.to_str().ok_or("temp path is not UTF-8")?,
-        &json!({"cases": cases.iter().map(Case::value).collect::<Vec<_>>()}),
-    )?;
     let build = Command::new(&go)
         .args(["build", "-o", "gobench", "."])
-        .current_dir(&dir)
-        .env("GOTOOLCHAIN", "local")
+        .current_dir(dir)
+        .env("GOTOOLCHAIN", "go1.26.11")
         .env("GOWORK", "off")
-        .env(
-            "GOROOT",
-            Path::new(&go)
-                .parent()
-                .and_then(Path::parent)
-                .ok_or("Go binary has no GOROOT")?,
-        )
         .env("GOFLAGS", "-mod=mod")
         .output()?;
     if !build.status.success() {
         return Err(format!("Go build failed: {}", String::from_utf8_lossy(&build.stderr)).into());
     }
-    let version = String::from_utf8(
-        Command::new(&go)
-            .arg("version")
-            .env("GOTOOLCHAIN", "local")
-            .env("GOWORK", "off")
-            .env(
-                "GOROOT",
-                Path::new(&go)
-                    .parent()
-                    .and_then(Path::parent)
-                    .ok_or("Go binary has no GOROOT")?,
-            )
-            .output()?
-            .stdout,
-    )?;
-    if !version.starts_with("go version go1.26.11 ") {
-        return Err(format!("expected Go 1.26.11, got {}", version.trim()).into());
-    }
-    let out = Command::new(dir.join("gobench")).arg(&manifest).output()?;
-    if !out.status.success() {
-        return Err(format!("Go worker failed: {}", String::from_utf8_lossy(&out.stderr)).into());
-    }
-    let mut go_rows: Vec<Value> = out
-        .stdout
-        .split(|&b| b == b'\n')
-        .filter(|l| !l.is_empty())
-        .map(serde_json::from_slice)
-        .collect::<std::result::Result<_, _>>()?;
-    let go_hwm = go_rows.pop().ok_or("Go worker produced no VmHWM row")?;
-    if go_rows.len() != cases.len() {
-        return Err(format!("Go worker returned {} rows for {} cases", go_rows.len(), cases.len()).into());
-    }
+    let version = "go1.26.11";
+    let mut worker = Command::new(dir.join("gobench"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = worker.stdin.take().unwrap();
+    let mut responses = BufReader::new(worker.stdout.take().unwrap()).lines();
+    let mut read = || -> Result<Value> {
+        let line = responses.next().ok_or("Go worker stopped before reporting a result")??;
+        Ok(serde_json::from_str(&line)?)
+    };
+    let mut rng = Rng(seed);
+    let generated = (0..).map(|i| {
+        Genes::new(
+            &mut rng,
+            i % FAMILIES.len(),
+            i / FAMILIES.len() % SHAPES.len(),
+            i / (FAMILIES.len() * SHAPES.len()) % OPERATIONS.len(),
+        )
+        .render()
+    });
+    let start = Instant::now();
+    let timed = matches!(sweep, Sweep::Time(_));
+    let cases: Box<dyn Iterator<Item = Case>> = match sweep {
+        Sweep::Count(n) => Box::new(generated.take(n).chain(replay)),
+        Sweep::Time(limit) => Box::new(
+            replay.into_iter().chain(generated).take_while(move |_| start.elapsed() < limit),
+        ),
+    };
     let measures = [
         ("compile_ns", 1.10),
         ("op_ns", 1.10),
@@ -1217,61 +1217,95 @@ fn go_sweep(seed: u64, count: usize, output: &str, replay: &[String]) -> Result<
     let mut is_match_count = 0;
     let mut is_match_max_op_bytes = 0.0_f64;
     let mut rows = Vec::new();
-    for (i, (case, g)) in cases.iter().zip(&go_rows).enumerate() {
-        let r = rust_metrics(case)?;
-        let (Some(r), None) = (&r, g.get("error")) else {
-            if r.is_some() != g.get("error").is_none() {
+    let mut invalid = Vec::new();
+    let mut both_err = 0;
+    let measured = (|| -> Result<()> {
+        for (i, case) in cases.enumerate() {
+            let mut value = case.value();
+            serde_json::to_writer(&mut input, &value)?;
+            input.write_all(b"\n")?;
+            let g = read()?;
+            if g.get("invalid").is_some() {
+                eprintln!("INVALID Go retained heap at tuple {i}: {g}");
+                invalid.push(json!({"case": value, "go": g}));
+                continue;
+            }
+            let r = rust_metrics(&case)?;
+            let (Some(r), None) = (&r, g.get("error")) else {
+                if r.is_some() != g.get("error").is_none() {
+                    return Err(format!(
+                        "COMPILE ADMISSION MISMATCH vs Go: {} rust_ok={} go={g}",
+                        case.pattern,
+                        r.is_some()
+                    )
+                    .into());
+                }
+                both_err += 1;
+                continue;
+            };
+            if r["digest"] != g["digest"] {
                 return Err(format!(
-                    "COMPILE ADMISSION MISMATCH vs Go: {} rust_ok={} go={g}",
-                    case.pattern,
-                    r.is_some()
+                    "OUTPUT MISMATCH vs Go at {i}: rust={} go={} case={}",
+                    r["digest"],
+                    g["digest"],
+                    case.value()
                 )
                 .into());
             }
-            continue;
-        };
-        if r["digest"] != g["digest"] {
-            return Err(format!(
-                "OUTPUT MISMATCH vs Go at {i}: rust={} go={} case={}",
-                r["digest"],
-                g["digest"],
-                case.value()
-            )
-            .into());
-        }
-        if case.op == 0 {
-            is_match_count += 1;
-            is_match_max_op_bytes = is_match_max_op_bytes.max(r["op_bytes"].as_f64().unwrap());
-        }
-        let mut flagged = Vec::new();
-        for (key, margin) in measures {
-            let (rv, gv) = (r[key].as_f64().unwrap_or(0.0), g[key].as_f64().unwrap_or(0.0));
-            if rv > gv && rv > 0.0 {
-                *strict_violations.entry(key).or_insert(0) += 1;
+            if case.op == 0 {
+                is_match_count += 1;
+                is_match_max_op_bytes = is_match_max_op_bytes.max(r["op_bytes"].as_f64().unwrap());
             }
-            if rv > gv * margin && rv > 0.0 {
-                flagged.push(json!({"measure": key, "rust": rv, "go": gv, "ratio": if gv > 0.0 { rv / gv } else { f64::INFINITY }}));
-                *violations.entry(key).or_insert(0) += 1;
+            let mut flagged = Vec::new();
+            for (key, margin) in measures {
+                let number = |v: &Value| -> Result<f64> {
+                    v[key].as_f64().filter(|&value| value.is_finite() && value >= 0.0)
+                        .ok_or_else(|| format!("INVALID measurement {key} at tuple {i}: {v}").into())
+                };
+                let (rv, gv) = (number(r)?, number(&g)?);
+                if rv > gv && rv > 0.0 {
+                    *strict_violations.entry(key).or_insert(0) += 1;
+                }
+                if rv > gv * margin && rv > 0.0 {
+                    let ratio = (gv != 0.0).then(|| rv / gv);
+                    flagged.push(json!({"measure": key, "rust": rv, "go": gv, "ratio": ratio}));
+                    *violations.entry(key).or_insert(0) += 1;
+                }
             }
+            value.as_object_mut().unwrap().remove("input");
+            value["rust"] = r.clone();
+            value["go"] = g.clone();
+            value["rust_worse_than_go"] = json!(flagged);
+            rows.push(value);
         }
-        let mut value = case.value();
-        value.as_object_mut().unwrap().remove("input");
-        value["rust"] = r.clone();
-        value["go"] = g.clone();
-        value["rust_worse_than_go"] = json!(flagged);
-        rows.push(value);
+        Ok(())
+    })();
+    drop(input);
+    let go_hwm = measured.and_then(|()| read());
+    drop(responses);
+    let status = worker.wait()?;
+    let go_hwm = go_hwm?;
+    let go_hwm = go_hwm["vmhwm_kib"].as_u64().ok_or("Go worker produced no VmHWM row")?;
+    if !status.success() {
+        return Err(format!("Go worker failed: {status}").into());
     }
     let rust_hwm = vmhwm_kib();
     save(
         output,
-        &json!({"go": version.trim(), "seed": seed, "tuples": rows.len(), "cpu_margin": 1.10,
+        &json!({"go": version, "seed": seed, "tuples": rows.len(), "cpu_margin": 1.10,
+            "elapsed_seconds": start.elapsed().as_secs_f64(), "invalid": invalid, "both_err": both_err,
             "violations_by_measure": violations, "strict_violations_by_measure": strict_violations,
             "is_match_steady_state": {"tuples": is_match_count, "max_op_bytes": is_match_max_op_bytes},
-            "process_vmhwm_kib": {"rust": rust_hwm, "go": go_hwm["vmhwm_kib"]}, "rows": rows}),
+            "process_vmhwm_kib": {"rust": rust_hwm, "go": go_hwm}, "rows": rows}),
     )?;
-    let _ = fs::remove_dir_all(&dir);
-    println!("{} vs Rust: {} comparable tuples, Rust>Go violations by measure {violations:?}, process VmHWM rust={rust_hwm} KiB go={} KiB", version.trim(), rows.len(), go_hwm["vmhwm_kib"]);
+    println!("{version} vs Rust: {} comparable tuples, {} invalid, {both_err} both rejected; Rust>Go violations by measure {violations:?}, process VmHWM rust={rust_hwm} KiB go={go_hwm} KiB", rows.len(), invalid.len());
     println!("Strict Rust>Go violations {strict_violations:?}; is_match warmed max allocated bytes/op {is_match_max_op_bytes} ({is_match_count} tuples)");
+    if !invalid.is_empty() {
+        return Err("INVALID Go retained heap measurements; see sweep output".into());
+    }
+    if timed && !strict_violations.is_empty() {
+        return Err("Rust exceeded Go during resource fuzzing; see sweep output".into());
+    }
     if is_match_max_op_bytes != 0.0 {
         return Err("is_match allocated in steady state; see sweep output".into());
     }
@@ -1289,7 +1323,14 @@ fn main() -> Result<()> {
             confirm(&a[1], &a[2], pairs, &selected)
         }
         Some("sample") if a.len() == 5 && Path::new(&a[1]).is_file() => worker(&a[1], a[2].parse()?, &a[3], a[4].parse()?),
-        Some("go-sweep") if a.len() >= 4 => go_sweep(a[1].parse()?, a[2].parse()?, &a[3], &a[4..]),
-        _ => Err("usage: perf_hunter hunt SEED EVALUATIONS MANIFEST [REPLAY_MANIFEST]\n       perf_hunter confirm MANIFEST RESULTS EVEN_PAIRS [INDEX ...]\n       perf_hunter sample MANIFEST INDEX {candidate|baseline|setup} LOOPS\n       perf_hunter go-sweep SEED COUNT RESULTS [REPLAY_MANIFEST ...]".into()),
+        Some("go-sweep") if a.len() >= 5 && a[2] == "--fuzz-seconds" => {
+            let seconds = a[3].parse()?;
+            if seconds == 0 {
+                return Err("--fuzz-seconds requires a positive duration".into());
+            }
+            go_sweep(a[1].parse()?, Sweep::Time(Duration::from_secs(seconds)), &a[4], &a[5..])
+        }
+        Some("go-sweep") if a.len() >= 4 => go_sweep(a[1].parse()?, Sweep::Count(a[2].parse()?), &a[3], &a[4..]),
+        _ => Err("usage: perf_hunter hunt SEED EVALUATIONS MANIFEST [REPLAY_MANIFEST]\n       perf_hunter confirm MANIFEST RESULTS EVEN_PAIRS [INDEX ...]\n       perf_hunter sample MANIFEST INDEX {candidate|baseline|setup} LOOPS\n       perf_hunter go-sweep SEED {COUNT|--fuzz-seconds SECONDS} RESULTS [REPLAY_MANIFEST ...]".into()),
     }
 }

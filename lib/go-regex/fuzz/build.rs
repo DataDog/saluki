@@ -6,6 +6,7 @@ fn main() {
     println!("cargo:rerun-if-changed=go_oracle/oracle.go");
     println!("cargo:rerun-if-changed=go_oracle/go.mod");
     println!("cargo:rerun-if-env-changed=GO_BIN");
+    println!("cargo:rerun-if-env-changed=GO_REGEX_GO_VERSION");
 
     if env::var_os("CARGO_FEATURE_GO_ORACLE").is_none() {
         return;
@@ -17,8 +18,12 @@ fn main() {
     let archive_path = out_dir.join("libgo_oracle.a");
 
     let go_bin = env::var("GO_BIN").unwrap_or_else(|_| "go".to_string());
+    let version = env::var("GO_REGEX_GO_VERSION").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "1.26.11".into());
     let status = Command::new(&go_bin)
         .current_dir(&oracle_dir)
+        .env("GOWORK", "off")
+        .env("GOTOOLCHAIN", format!("go{version}"))
+        .env("CGO_ENABLED", "1")
         .args(["build", "-buildmode=c-archive", "-o"])
         .arg(&archive_path)
         .arg(".")

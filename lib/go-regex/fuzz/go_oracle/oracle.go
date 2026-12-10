@@ -6,11 +6,21 @@ package main
 import "C"
 import (
 	"encoding/binary"
+	"fmt"
 	"regexp"
+	"runtime"
+	"unicode"
 	"unsafe"
 )
 
 func main() {}
+
+//export go_regex_assert_baseline
+func go_regex_assert_baseline() {
+	if runtime.Version() != "go1.26.11" || unicode.Version != "15.0.0" {
+		panic(fmt.Sprintf("expected go1.26.11 / Unicode 15.0.0, got %s / %s", runtime.Version(), unicode.Version))
+	}
+}
 
 //export go_regex_free
 func go_regex_free(ptr *C.char) {
@@ -38,11 +48,25 @@ func go_regex_eval(
 		buf = append(buf, msg...)
 	} else {
 		names := re.SubexpNames()
+		matched := re.MatchString(input)
+		first := re.FindStringIndex(input)
 		matches := re.FindAllStringSubmatchIndex(input, -1)
 		replaced := re.ReplaceAllString(input, repl)
 
 		buf = make([]byte, 0, 64+len(replaced))
 		buf = append(buf, 1)
+		if matched {
+			buf = append(buf, 1)
+		} else {
+			buf = append(buf, 0)
+		}
+		if first == nil {
+			buf = binary.LittleEndian.AppendUint32(buf, ^uint32(0))
+			buf = binary.LittleEndian.AppendUint32(buf, ^uint32(0))
+		} else {
+			buf = binary.LittleEndian.AppendUint32(buf, uint32(first[0]))
+			buf = binary.LittleEndian.AppendUint32(buf, uint32(first[1]))
+		}
 		buf = binary.LittleEndian.AppendUint32(buf, uint32(re.NumSubexp()))
 		buf = binary.LittleEndian.AppendUint32(buf, uint32(len(names)))
 		for _, name := range names {
