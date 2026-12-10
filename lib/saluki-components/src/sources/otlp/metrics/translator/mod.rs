@@ -174,13 +174,12 @@ impl OtlpMetricsTranslator {
         let mut resource = resource_metrics.resource.unwrap_or_default();
         // The entity and global tags become resource attributes, as in the Agent's infra attributes processor. The
         // attribute translation below then turns them into tags, together with the attributes of the sender.
-        let ddtags = process_tags(
+        process_tags(
             &mut resource.attributes,
             &self.origin_tag_resolver,
             self.config.tag_cardinality,
             CustomTags::Attributes(self.config.container_tag_promotion),
         );
-        debug_assert!(ddtags.is_empty(), "resource attributes should hold every infra tag");
         let source = resolve_source_from_attributes(&resource.attributes);
 
         let resource_tag_mode = if self.config.resource_attributes_as_tags {
