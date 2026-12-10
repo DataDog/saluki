@@ -342,19 +342,18 @@ takes `intake`.
   know stops it at startup, with the names it does, so the case fails at once. A sender may compress its messages with
   gzip or zstd, and the intake keeps each message once decompressed. No participant type connects to the `grpc`
   endpoint yet.
-- *Protocols.* `stateful_metrics` reads the metrics of a stateful encoding stream: the `StatefulStream` method of the
-  `datadog.intake.stateful.StatefulIntake` service, which Agent Data Plane opens when it sends metrics that way. The
-  intake acknowledges each batch in order, reads it against the definitions that the same stream made earlier, and
-  keeps the metrics where it keeps the ones that arrive over HTTP, so `/metrics/dump` shows them like any others and
-  `/metrics/dump_requests` lists each batch that carried series as a request to the method path. The host of a series
-  is a `host:<value>` tag, as it is for the HTTP routes. A batch that is not valid, or whose id does not come after the
-  one before it, ends the call with `INVALID_ARGUMENT`, with a message that says why. The call's `dd-content-encoding`
-  header says how the batches are compressed (`zstd` when it is missing, `gzip` or `identity`), and its
-  `dd-state-request-bytes` header says how much the stream may define, up to 5 MiB. A batch is at most 5 MiB once
-  decompressed. Only count, rate and gauge series are read, which are the ones that the sender makes. The messages of
-  the protocol are generated from a copy of its wire definition, in `proto/` of the protocol's folder, and its tests send
-  the batches of the real Foldspace client, which are kept as fixtures in `fixtures/`. Both are copies for now, because
-  the Foldspace repository is private and CI cannot fetch it: see `fixtures/README.md` for how they are written.
+- *Protocols.* `stateful_metrics` is the `StatefulStream` method of the `datadog.intake.stateful.StatefulIntake`
+  service, which Agent Data Plane opens when it sends metrics with the stateful encoding. The intake acknowledges each
+  batch with its id, in order, and a batch whose id does not come after the one before it ends the call with
+  `INVALID_ARGUMENT`, with a message that says why. It does not read what is in a batch: a decoder does, which the
+  protocol makes when a call opens, from the call's headers. `dd-content-encoding` says how the batches are compressed,
+  and `dd-state-request-bytes` says how much the stream may define. What a decoder returns is kept where the intake
+  keeps the metrics that arrive over HTTP, so `/metrics/dump` shows them like any others, and `/metrics/dump_requests`
+  lists each batch that held some as a request to the method path. The protocol is registered with a decoder that reads
+  nothing, so for now the intake acknowledges a stateful stream and keeps nothing of it, and the batches show only in
+  `/grpc/dump_requests`. A decoder has to read what the Foldspace client writes, so it is written where that library
+  can be used, which is not here: the Foldspace repository is private, and CI cannot fetch it. The two messages of the
+  envelope are copied into `proto/` of the protocol's folder until it is public.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
@@ -399,9 +398,8 @@ payloads lives in it. Nothing outside the folder needs to know what the payloads
    gives the names to the intake in `INTAKE_GRPC_METHODS`.
 
 The intake starts a new call of the method for each gRPC call it gets, so a call keeps its own state. Its tests start a
-real gRPC client against the listener: follow the ones in `grpc.rs`. A protocol whose client is not a dependency keeps the
-batches that the client wrote as fixtures, with what the intake has to read from each, and a generator that writes them
-again: see `grpc/stateful_metrics/fixtures/` for one.
+real gRPC client against the listener: follow the ones in `grpc.rs`. A protocol that reads what its messages hold with a
+decoder of its own can test everything around the decoder with a fake one, as `grpc/stateful_metrics/tests.rs` does.
 
 ## Steps
 
