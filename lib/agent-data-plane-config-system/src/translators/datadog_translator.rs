@@ -82,6 +82,8 @@ impl<'a> DatadogTranslator<'a> {
     pub(crate) fn translate(mut self) -> (SalukiConfiguration, Option<TranslateErrors>) {
         let datadog = self.datadog;
         let errors = drive(datadog, &mut self).err();
+
+        // Apply values that need to be calculated from two or more inputs.
         self.apply_deprecated_max_tps_alias();
         self.detect_receiver_tls();
         self.resolve_v3_sketch_payload_limits();
