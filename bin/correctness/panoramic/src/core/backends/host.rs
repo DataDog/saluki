@@ -26,16 +26,16 @@ use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 use tokio::time::{timeout, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 
-use super::backend::{Backend, Created, Exec, Identities, Preparing, Realized, Running, Scope};
 use super::container::fill;
-use super::handle::HandleError;
-use super::ledger::ResourceLedger;
-use super::observe::{ExitStatus, ProcessExit, Sink};
-use super::participant::Enclosure;
-use super::plan::{Launch, PlannedParticipant};
-use super::reference::Values;
-use super::spec::{Contents, OutputChannel, ProcessSpec, Protocol};
-use super::wiring::PlannedAddress;
+use crate::core::backend::{Backend, Created, Exec, Identities, Preparing, Realized, Running, Scope};
+use crate::core::handle::HandleError;
+use crate::core::ledger::ResourceLedger;
+use crate::core::observe::{ExitStatus, ProcessExit, Sink};
+use crate::core::participant::Enclosure;
+use crate::core::plan::{Launch, PlannedParticipant};
+use crate::core::reference::Values;
+use crate::core::spec::{Contents, OutputChannel, ProcessSpec, Protocol};
+use crate::core::wiring::PlannedAddress;
 
 /// The variables of the runner's environment that a program gets, when the runner has them.
 const PASS_THROUGH: [&str; 3] = ["PATH", "HOME", "TMPDIR"];

@@ -19,18 +19,18 @@ use kube::Client;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::backend::Backends;
-use super::case::{self, CASE_FILE};
 use super::container::LINUX;
-use super::deadline::{Budget, Deadline};
-use super::ledger::{ResourceLedger, RECLAIM_TIME};
-use super::lifecycle::{self, CaseRun};
-use super::participant::{Enclosure, Os};
-use super::plan::plan;
 use super::pod::PodBackend;
-use super::record::CaseRecord;
-use super::result::{ErrorKind, PhaseTracker, ReclaimEntry, ReclaimResult, TestOutcome};
-use super::tasks::{CaseTasks, TASK_STOP_TIME};
+use crate::core::backend::Backends;
+use crate::core::case::{self, CASE_FILE};
+use crate::core::deadline::{Budget, Deadline};
+use crate::core::ledger::{ResourceLedger, RECLAIM_TIME};
+use crate::core::lifecycle::{self, CaseRun};
+use crate::core::participant::{Enclosure, Os};
+use crate::core::plan::plan;
+use crate::core::record::CaseRecord;
+use crate::core::result::{ErrorKind, PhaseTracker, ReclaimEntry, ReclaimResult, TestOutcome};
+use crate::core::tasks::{CaseTasks, TASK_STOP_TIME};
 
 const BUDGET: Duration = Duration::from_secs(180);
 /// How long the checks before reclaim may take, so that a stalled request cannot keep the case from its cleanup.
@@ -38,7 +38,7 @@ const CHECK_TIME: Duration = Duration::from_secs(30);
 
 /// What a case run left: its result, the ledger's reclaim entries, and the cluster.
 struct Ran {
-    result: super::result::TestResult,
+    result: crate::core::result::TestResult,
     entries: Vec<ReclaimEntry>,
     client: Client,
     node: Container,

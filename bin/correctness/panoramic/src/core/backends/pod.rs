@@ -43,21 +43,21 @@ use tokio::time::{sleep_until, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-use super::backend::{
+use super::container::exec_in;
+use crate::core::backend::{
     Backend, Created, Exec, Identities, Preparing, Realized, Running, Scope, CRI_SOCKET, EXIT_DIR_ENV, HOST_PID,
     KUBELET, LOG_DIR_ENV,
 };
-use super::container::exec_in;
-use super::handle::HandleError;
-use super::ledger::{random_id, ResourceLedger};
-use super::observe::Sink;
-use super::participant::Enclosure;
-use super::plan::{Launch, PlannedFile, PlannedParticipant};
-use super::reference::{Later, Place, Values};
-use super::spec::{Contents, OutputChannel, ProcessSpec, Protocol};
-use super::tasks::CaseTasks;
-use super::template::Template;
-use super::wiring::PlannedAddress;
+use crate::core::handle::HandleError;
+use crate::core::ledger::{random_id, ResourceLedger};
+use crate::core::observe::Sink;
+use crate::core::participant::Enclosure;
+use crate::core::plan::{Launch, PlannedFile, PlannedParticipant};
+use crate::core::reference::{Later, Place, Values};
+use crate::core::spec::{Contents, OutputChannel, ProcessSpec, Protocol};
+use crate::core::tasks::CaseTasks;
+use crate::core::template::Template;
+use crate::core::wiring::PlannedAddress;
 
 /// The mode of each of a participant's own directories, writable by a process that does not run as root.
 const OWN_DIR_MODE: u32 = 0o777;

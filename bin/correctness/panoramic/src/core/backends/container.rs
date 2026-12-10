@@ -32,19 +32,19 @@ use tokio::io::AsyncWrite;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::backend::{
+use crate::core::backend::{
     Backend, Created, Exec, Facts, Identities, Preparing, Realized, Running, Scope, EXIT_DIR_ENV,
     HOST_CGROUP_NAMESPACE, HOST_PID, LOG_DIR_ENV,
 };
-use super::handle::HandleError;
-use super::ledger::{random_id, ResourceLedger};
-use super::observe::Sink;
-use super::participant::Enclosure;
-use super::plan::{Launch, PlannedParticipant};
-use super::reference::Values;
-use super::spec::{Contents, OutputChannel, ProcessSpec};
-use super::template::Template;
-use super::wiring::PlannedAddress;
+use crate::core::handle::HandleError;
+use crate::core::ledger::{random_id, ResourceLedger};
+use crate::core::observe::Sink;
+use crate::core::participant::Enclosure;
+use crate::core::plan::{Launch, PlannedParticipant};
+use crate::core::reference::Values;
+use crate::core::spec::{Contents, OutputChannel, ProcessSpec};
+use crate::core::template::Template;
+use crate::core::wiring::PlannedAddress;
 
 /// The mode of each of a participant's own directories. The case volume is root-owned, so a process that does not
 /// run as root needs them writable to create sockets, exit records and log files there.

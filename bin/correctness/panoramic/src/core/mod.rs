@@ -9,19 +9,16 @@
 //! Core names neither participant types nor steps: the binary registers both in a [`registry::Registry`].
 
 pub(crate) mod backend;
+pub(crate) mod backends;
 pub(crate) mod case;
-pub(crate) mod container;
-pub(crate) mod courier;
 pub(crate) mod deadline;
 pub(crate) mod handle;
-pub(crate) mod host;
 pub(crate) mod ledger;
 pub(crate) mod lifecycle;
 pub(crate) mod observe;
 mod order;
 pub(crate) mod participant;
 pub(crate) mod plan;
-pub(crate) mod pod;
 mod print;
 pub(crate) mod probe;
 pub(crate) mod record;
@@ -33,8 +30,3 @@ pub(crate) mod step;
 pub(crate) mod tasks;
 pub(crate) mod template;
 pub(crate) mod wiring;
-
-#[cfg(test)]
-mod daemon_tests;
-#[cfg(test)]
-mod kind_tests;
