@@ -1,7 +1,8 @@
 //! Decoders for the Datadog APM trace wire formats.
 //!
 //! [`decode_v04_payload`](crate::decoders::datadog::decode_v04_payload) decodes the v0.4 MessagePack `[][]Span` format,
-//! and [`decode_v04_json`](crate::decoders::datadog::decode_v04_json) the same format in JSON, and
+//! [`decode_v05_payload`](crate::decoders::datadog::decode_v05_payload) the v0.5 MessagePack dictionary format, and
+//! [`decode_v04_json`](crate::decoders::datadog::decode_v04_json) the v0.4 format in JSON, and
 //! [`decode_v01_json`](crate::decoders::datadog::decode_v01_json) the v0.1 JSON `[]Span` format, into the same output
 //! as the v1.0 decoder; see their modules for how they match the trace-agent. The JSON decoders convert the classic
 //! tracer payload model to the same output. The rest of this page covers the v1.0 format (also called the `idx`/`etp`
@@ -15,6 +16,11 @@
 //! - **Structs are maps keyed by field number** (`uint32`), not by name.
 //! - **Attribute maps are flat arrays** with three slots per entry (`key`, `type`, `value`).
 //! - **`AnyValue`** is a `uint32` type discriminant followed by the value.
+//!
+//! A string reference takes a few bytes but can stand for a string of any length. The caller bounds the bytes that the
+//! references of a payload resolve to, per byte of the payload, with a floor of 1 MiB. A payload past the bound fails
+//! with [`DecodeError::ResolvedStringsTooLarge`](datadog::DecodeError::ResolvedStringsTooLarge). The trace-agent has no
+//! such bound, so this is a deliberate deviation. The v0.5 decoder applies the same bound.
 //!
 //! [`decode_v1_payload`](datadog::decode_v1_payload) decodes one tracer payload into the unified
 //! `Trace` model, producing one `Trace` per trace chunk. String references are resolved to owned
@@ -34,6 +40,7 @@ mod json;
 mod read;
 mod string_table;
 mod v04;
+mod v05;
 mod value;
 
 #[cfg(test)]
@@ -44,6 +51,7 @@ pub(crate) use self::json::decode_v04_any;
 pub use self::json::{decode_v01_json, decode_v04_json};
 use self::string_table::StringTable;
 pub use self::v04::decode_v04_payload;
+pub use self::v05::decode_v05_payload;
 use crate::common::traces::{attribute_as_string, TAG_PROCESS_TAGS, TAG_SDK_OTLP_EXPORT};
 
 /// Plausible minimum average wire size of a trace chunk containing a span list and 16-byte trace ID.
@@ -72,10 +80,12 @@ pub struct DecodedV1 {
 /// # Errors
 ///
 /// Returns a [`DecodeError`] if the input is not a well-formed v1.0 tracer payload (truncated,
-/// malformed MessagePack, oversized headers, out-of-range string references, and so on).
-pub fn decode_v1_payload(bytes: &[u8]) -> Result<DecodedV1, DecodeError> {
+/// malformed MessagePack, oversized headers, out-of-range string references, and so on), or
+/// [`DecodeError::ResolvedStringsTooLarge`] if its string references resolve to more than
+/// `resolved_bytes_per_payload_byte` bytes for each of its bytes.
+pub fn decode_v1_payload(bytes: &[u8], resolved_bytes_per_payload_byte: usize) -> Result<DecodedV1, DecodeError> {
     let mut reader = bytes;
-    let payload = decode_tracer_payload(&mut reader)?;
+    let payload = decode_tracer_payload(&mut reader, resolved_bytes_per_payload_byte)?;
     if !reader.is_empty() {
         return Err(DecodeError::TrailingBytes { len: reader.len() });
     }
@@ -202,8 +212,8 @@ fn split_trace_id(id: &[u8]) -> (u64, u64) {
 }
 
 /// Decodes the top-level `TracerPayload` map.
-fn decode_tracer_payload(r: &mut &[u8]) -> Result<DecodedPayload, DecodeError> {
-    let mut strings = StringTable::new();
+fn decode_tracer_payload(r: &mut &[u8], resolved_bytes_per_payload_byte: usize) -> Result<DecodedPayload, DecodeError> {
+    let mut strings = StringTable::new(r.len(), resolved_bytes_per_payload_byte);
     let mut payload = DecodedPayload {
         container_id: MetaString::empty(),
         language_name: MetaString::empty(),

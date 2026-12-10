@@ -270,6 +270,11 @@ pub struct DataPlaneExperimentalApm {
     ///
     /// Defaults to `false`.
     pub native_trace_intake: Option<bool>,
+    /// Bytes the string references of a v0.5 or v1.0 trace payload may resolve to, per byte of the payload
+    /// (`data_plane.experimental.apm.resolved_bytes_per_payload_byte`).
+    ///
+    /// Defaults to 512.
+    pub resolved_bytes_per_payload_byte: Option<usize>,
 }
 
 /// `data_plane.checks.*`.
@@ -664,6 +669,9 @@ impl SalukiOnly {
         if let Some(v) = self.data_plane.experimental.apm.native_trace_intake {
             config.domains.apm.native_trace_intake = v;
         }
+        if let Some(v) = self.data_plane.experimental.apm.resolved_bytes_per_payload_byte {
+            config.domains.apm.resolved_bytes_per_payload_byte = v;
+        }
 
         // domains.checks
         if let Some(v) = &self.checks_ipc_endpoint {
@@ -679,10 +687,10 @@ impl SalukiOnly {
 mod tests {
     use agent_data_plane_config::defaults::{
         DEFAULT_AGGREGATE_WINDOW_DURATION_SECONDS, DEFAULT_APM_NATIVE_TRACE_INTAKE, DEFAULT_APM_PROXY_DESTINATION,
-        DEFAULT_DOGSTATSD_MAPPER_STRING_INTERNER_SIZE_BYTES, DEFAULT_ENCODER_FLUSH_TIMEOUT,
-        DEFAULT_ERROR_SAMPLING_ENABLED, DEFAULT_MAX_RESOURCE_LEN, DEFAULT_RARE_SAMPLER_CARDINALITY,
-        DEFAULT_RARE_SAMPLER_COOLDOWN_SECS, DEFAULT_RARE_SAMPLER_TPS, DEFAULT_REMOTE_AGENT_STRING_INTERNER_SIZE_BYTES,
-        MAX_STRING_INTERNER_SIZE_BYTES,
+        DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE, DEFAULT_DOGSTATSD_MAPPER_STRING_INTERNER_SIZE_BYTES,
+        DEFAULT_ENCODER_FLUSH_TIMEOUT, DEFAULT_ERROR_SAMPLING_ENABLED, DEFAULT_MAX_RESOURCE_LEN,
+        DEFAULT_RARE_SAMPLER_CARDINALITY, DEFAULT_RARE_SAMPLER_COOLDOWN_SECS, DEFAULT_RARE_SAMPLER_TPS,
+        DEFAULT_REMOTE_AGENT_STRING_INTERNER_SIZE_BYTES, MAX_STRING_INTERNER_SIZE_BYTES,
     };
     use agent_data_plane_config::domains::dogstatsd::TagValueMismatchAction;
     use serde_json::json;
@@ -743,7 +751,8 @@ mod tests {
                     "apm": {
                         "enabled": true,
                         "proxy_destination": "unix:///var/run/datadog/trace-agent.socket",
-                        "native_trace_intake": true
+                        "native_trace_intake": true,
+                        "resolved_bytes_per_payload_byte": 1024
                     }
                 }
             },
@@ -858,6 +867,7 @@ mod tests {
             "unix:///var/run/datadog/trace-agent.socket"
         );
         assert!(config.domains.apm.native_trace_intake);
+        assert_eq!(config.domains.apm.resolved_bytes_per_payload_byte, 1024);
 
         // domains.checks
         assert_eq!(config.domains.checks.ipc_endpoint, "localhost:5006");
@@ -1146,5 +1156,9 @@ mod tests {
         assert!(!config.control.apm);
         assert_eq!(config.domains.apm.proxy_destination, DEFAULT_APM_PROXY_DESTINATION);
         assert_eq!(config.domains.apm.native_trace_intake, DEFAULT_APM_NATIVE_TRACE_INTAKE);
+        assert_eq!(
+            config.domains.apm.resolved_bytes_per_payload_byte,
+            DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE
+        );
     }
 }

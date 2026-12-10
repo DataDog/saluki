@@ -120,3 +120,10 @@ pub const DEFAULT_APM_PROXY_DESTINATION: &str = "http://127.0.0.1:8127";
 
 /// Default for serving the trace intake endpoints natively: off, so the APM relay proxies them to the trace-agent.
 pub const DEFAULT_APM_NATIVE_TRACE_INTAKE: bool = false;
+
+/// Default bytes the string references of a v0.5 or v1.0 trace payload may resolve to, per byte of the payload.
+///
+/// A typical span has a ratio near 4. A batch of database spans that share a 5 KB query as resource and tag has a
+/// ratio near 200. With this default and the 25 MiB maximum request size, a hostile payload resolves to at most about
+/// 13 GB of strings.
+pub const DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE: usize = 512;

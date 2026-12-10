@@ -63,10 +63,26 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
         default: "false",
         documentation: Some(
             "ADP serves `/v1.0/traces`, `/v0.4/traces`, `/v0.3/traces` and `/v0.2/traces` itself, in JSON and \
-             MessagePack, and picks the decoder from `Content-Type` as the trace-agent does. It also serves the \
-             deprecated `/v0.1/spans` and `/spans`, in JSON. As the trace-agent does, `/v0.2/traces`, `/v0.1/spans` \
-             and `/spans` reject MessagePack with `415 Unsupported Media Type`. ADP still forwards the other trace \
-             endpoints to the trace-agent behind the APM relay.",
+             MessagePack, and picks the decoder from `Content-Type` as the trace-agent does. It also serves \
+             `/v0.5/traces`, in MessagePack, and the deprecated `/v0.1/spans` and `/spans`, in JSON. As the \
+             trace-agent does, `/v0.2/traces`, `/v0.1/spans` and `/spans` reject MessagePack with \
+             `415 Unsupported Media Type`. ADP still forwards the other trace endpoints to the trace-agent behind \
+             the APM relay.",
+        ),
+    },
+    SalukiKey {
+        yaml_path: "data_plane.experimental.apm.resolved_bytes_per_payload_byte",
+        description: "Resolved string bytes allowed per v0.5 or v1.0 trace payload byte",
+        default: "512",
+        documentation: Some(
+            "The v0.5 and v1.0 trace formats send each string once and then refer to it by index. With the native \
+             trace intake, ADP bounds the total length of the strings that the references of a payload resolve to. \
+             The bound is this value times the length of the payload, and at least 1 MiB. ADP refuses a payload \
+             past the bound with `400 Bad Request`. The trace-agent has no such bound.
+
+\
+             A typical span has a ratio near 4. A batch of database spans that share a 5 KB query as resource and \
+             tag has a ratio near 200. Increase this value if your tracers share longer strings across many spans.",
         ),
     },
     SalukiKey {
