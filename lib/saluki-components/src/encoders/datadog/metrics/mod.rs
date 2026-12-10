@@ -1923,9 +1923,6 @@ struct SeriesResources<'a> {
 impl<'a> SeriesResources<'a> {
     /// Reads the resources of a series from the tags of `metric` and from `additional_tags`.
     ///
-    /// This matches the way the Datadog Agent reads them at serialization time:
-    /// <https://github.com/DataDog/datadog-agent/blob/7006cd5c966917ff45cc8278ea0d7d4a80e82e5b/pkg/metrics/series.go#L120-L167>
-    ///
     /// This method reads the origin tags of the context, then the instrumented tags, then `additional_tags`. A `device:`
     /// tag replaces the value of each earlier one, so the last one wins. The Agent also reads the origin tags before the
     /// tags of the metric.
