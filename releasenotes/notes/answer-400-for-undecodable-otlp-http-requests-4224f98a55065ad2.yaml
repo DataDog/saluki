@@ -1,0 +1,9 @@
+fixes:
+  - |
+    Answer an OTLP HTTP metrics or logs request whose body cannot be decoded with status ``400`` instead of ``500``,
+    as the OpenTelemetry Collector does. Status ``500`` now means that Agent Data Plane failed to process a valid
+    request.
+  - |
+    Count every OTLP request that is refused because its body cannot be decoded under
+    ``component_errors_total{reason="bad_request"}``, for metrics, logs, and traces. Metrics requests were counted under
+    ``reason="decode"``, which Agent Data Plane no longer reports, and logs requests were not counted.

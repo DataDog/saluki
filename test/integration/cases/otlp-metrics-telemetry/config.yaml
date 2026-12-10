@@ -108,35 +108,35 @@ procedure:
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"invalid_value\"} 0\n"}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"invalid_value\"} 0\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"unsupported_temporality\"} 0\n"}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"unsupported_temporality\"} 0\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"histogram_conversion\"} 0\n"}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"histogram_conversion\"} 0\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
+        body: {contains: "data_plane__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"decode\"} 0\n"}
+        body: {contains: "data_plane__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"bad_request\"} 0\n"}
         timeout: 60s
   # ADP, request 3: `drops`. NaN and infinity count `invalid_value` 2, the sum of unspecified temporality counts
   # `unsupported_temporality` 5, and the delta histogram of mismatched buckets counts `histogram_conversion` 1. Only
@@ -158,35 +158,35 @@ procedure:
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"invalid_value\"} 2\n"}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"invalid_value\"} 2\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"unsupported_temporality\"} 5\n"}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"unsupported_temporality\"} 5\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"histogram_conversion\"} 1\n"}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"histogram_conversion\"} 1\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
+        body: {contains: "data_plane__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"decode\"} 0\n"}
+        body: {contains: "data_plane__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"bad_request\"} 0\n"}
         timeout: 60s
   # The healthy sibling is the one item of the request that reaches the intake. Without `points`, a NaN or an infinity
   # at the intake would fail the read, so no dropped point got through. The summary that ADP logs counts every metric
@@ -238,35 +238,35 @@ procedure:
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"invalid_value\"} 2\n"}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"invalid_value\"} 2\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"unsupported_temporality\"} 5\n"}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"unsupported_temporality\"} 5\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"histogram_conversion\"} 1\n"}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"histogram_conversion\"} 1\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
+        body: {contains: "data_plane__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
         timeout: 60s
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"decode\"} 0\n"}
+        body: {contains: "data_plane__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"bad_request\"} 0\n"}
         timeout: 60s
 
   # The Agent, as the reference. A beacon belongs to one export of its pipeline, so the case sends one request at a

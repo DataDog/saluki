@@ -126,21 +126,21 @@ procedure:
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",endpoint_version=\"opentelemetry_grpc_v1\",lang=\"go\",message_type=\"otlp_spans\",tracer_version=\"otlp-1.30.0\"} 3\n"}
+        body: {contains: "data_plane__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",endpoint_version=\"opentelemetry_grpc_v1\",lang=\"go\",message_type=\"otlp_spans\",tracer_version=\"otlp-1.30.0\"} 3\n"}
         timeout: 2m
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",endpoint_version=\"opentelemetry_grpc_v1\",lang=\"python\",message_type=\"otlp_spans\",tracer_version=\"otlp-1.2.3\"} 5\n"}
+        body: {contains: "data_plane__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",endpoint_version=\"opentelemetry_grpc_v1\",lang=\"python\",message_type=\"otlp_spans\",tracer_version=\"otlp-1.2.3\"} 5\n"}
         timeout: 2m
       - step: http_check
         on: adp
         endpoint: api
         path: /metrics
         status: {equal: 200}
-        body: {contains: "adp__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",endpoint_version=\"opentelemetry_grpc_v1\",message_type=\"otlp_spans\",tracer_version=\"otlp-\"} 1\n"}
+        body: {contains: "data_plane__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",endpoint_version=\"opentelemetry_grpc_v1\",message_type=\"otlp_spans\",tracer_version=\"otlp-\"} 1\n"}
         timeout: 2m
   # The Agent sends each count through DogStatsD as a rate: the count over the 10 s bucket. The three requests can land in
   # different buckets or writer ticks, so each value is the total of its series, which the step sums across flushes.

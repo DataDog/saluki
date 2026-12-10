@@ -577,6 +577,23 @@ pub fn configured_tags_fixture() -> Vec<u8> {
     ])
 }
 
+/// One request with the gauge `spaced_gauge` and the delta histogram `spaced_sketch`, both of the area `gap`. Each has
+/// one point and no attributes.
+///
+/// The case sets `otlp_config.metrics.tags` to a tag, a tag after a comma and a space, and a tag after an empty token.
+/// Neither receiver sends a tag for the empty token. The Agent sends the tag after the space with the space, and ADP
+/// trims it.
+pub fn configured_tags_spacing_fixture() -> Vec<u8> {
+    request(vec![
+        probe(&name("gap", "spaced_gauge"), vec![], vec![]),
+        resource_metrics(
+            None,
+            None,
+            vec![attributed_histogram(&name("gap", "spaced_sketch"), vec![])],
+        ),
+    ])
+}
+
 /// The resource of the probes that the V3 fixture adds: a host, a core mapping, and the container mappings.
 fn mapped_resource() -> Option<Resource> {
     resource(vec![
@@ -666,6 +683,7 @@ mod tests {
             core_resource_attributes_fixture(),
             resource_attributes_fixture(),
             scope_metadata_fixture(),
+            configured_tags_spacing_fixture(),
         ] {
             let names = names(fixture);
             assert_unique(&names);
@@ -675,6 +693,7 @@ mod tests {
             core_resource_attributes_fixture(),
             resource_attributes_fixture(),
             scope_metadata_fixture(),
+            configured_tags_spacing_fixture(),
         ] {
             let probes = names(fixture)
                 .into_iter()
