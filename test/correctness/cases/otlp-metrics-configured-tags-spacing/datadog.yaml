@@ -1,0 +1,17 @@
+# OTLP correctness test configuration for the whitespace of configured metric tags.
+hostname: "correctness-testing"
+
+# Dummy API key.
+api_key: dummy-api-key-correctness-testing
+
+# We have to specifically configure the health port to use.
+health_port: 5555
+
+# The second tag follows a comma and a space. The third follows an empty token.
+otlp_config:
+  metrics:
+    tags: "correctness:configured, spaced:after-comma,,after:empty-token"
+  receiver:
+    protocols:
+      grpc:
+        max_recv_msg_size_mib: 4
