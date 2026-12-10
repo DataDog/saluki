@@ -2730,6 +2730,42 @@ mod tests {
     }
 
     #[test]
+    fn apm_config_bucket_size_seconds_beyond_the_i64_range_falls_back_to_the_default_with_a_warning() {
+        // The key saturates at the `i64` bounds when it's read, so a value that doesn't fit in an `i64`
+        // takes the same out-of-range path as `i64::MAX` and `i64::MIN`, and doesn't stop the load.
+        for value in [
+            json!("9223372036854775808"),
+            json!(9223372036854775808_u64),
+            json!(u64::MAX),
+            json!("18446744073709551615"),
+            json!(i64::MIN),
+            json!("-9223372036854775809"),
+        ] {
+            let ((config, errors), events) = crate::compatibility::log_capture::capture(|| {
+                translate_explicit(json!({ "apm_config": { "bucket_size_seconds": value } }))
+            });
+            assert!(
+                errors.is_none(),
+                "{value} should not be a translation error: {errors:?}"
+            );
+            assert_eq!(
+                config.domains.traces.stats_bucket_duration,
+                Duration::from_secs(10),
+                "bucket size {value}"
+            );
+
+            let warnings: Vec<_> = events
+                .iter()
+                .filter(|event| {
+                    event.level == tracing::Level::WARN
+                        && event.fields.get("config_key").map(String::as_str) == Some("apm_config.bucket_size_seconds")
+                })
+                .collect();
+            assert_eq!(warnings.len(), 1, "{value} should warn once");
+        }
+    }
+
+    #[test]
     fn otlp_receiver_and_apm_probabilistic_sampling_percentages_translate_independently() {
         // Unset, the OTLP receiver keeps every trace while the APM probabilistic sampler stays disabled at 0%.
         let (config, errors) = translate_explicit(json!({}));

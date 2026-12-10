@@ -55,6 +55,9 @@ pub enum EnvDecode {
     /// Type fallback: a signed integer, in Go's `strconv.ParseInt` base-0 grammar (the Agent's `int`
     /// cast): optional sign, `0x`/`0o`/`0b` prefixes, a leading `0` as octal, and `_` separators.
     Integer,
+    /// [`Self::Integer`] for a key the overlay marks `saturate_integer`: a valid integer outside the `i64`
+    /// range is `i64::MIN` or `i64::MAX`, not an error.
+    SaturatingInteger,
     /// Type fallback: a finite floating-point number, in Go's `strconv.ParseFloat` grammar.
     Float,
     /// Type fallback: a string list (the Agent's `[]string` cast). A JSON array of strings or `null`
@@ -119,6 +122,7 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
         EnvDecode::RawString | EnvDecode::DurationString => Ok(Value::String(raw.to_string())),
         EnvDecode::Bool => cast_de::parse_bool(raw).map(Value::Bool),
         EnvDecode::Integer => cast_de::parse_i64(raw).map(|n| Value::Number(n.into())),
+        EnvDecode::SaturatingInteger => cast_de::parse_i64_saturating(raw).map(|n| Value::Number(n.into())),
         EnvDecode::Float => cast_de::parse_f64(raw).map(finite_number),
         EnvDecode::StringList => Ok(string_array(cast_de::parse_string_list(raw))),
         EnvDecode::DecimalInteger => cast_de::parse_decimal_i64(raw).map(|n| Value::Number(n.into())),
@@ -517,6 +521,24 @@ mod tests {
         // An invalid octal digit reads as 0, as with the Agent's integer getter.
         assert_eq!(decode("08", EnvDecode::Integer).unwrap(), json!(0));
         assert!(decode("08.", EnvDecode::Integer).is_err());
+    }
+
+    #[test]
+    fn saturating_integer_clamps_a_value_outside_the_i64_range() {
+        for (raw, expected) in [
+            ("30", json!(30)),
+            ("0x10", json!(16)),
+            ("08", json!(0)),
+            ("9223372036854775807", json!(i64::MAX)),
+            ("-9223372036854775808", json!(i64::MIN)),
+            ("9223372036854775808", json!(i64::MAX)),
+            ("18446744073709551615", json!(i64::MAX)),
+            ("-9223372036854775809", json!(i64::MIN)),
+        ] {
+            assert_eq!(decode(raw, EnvDecode::SaturatingInteger).unwrap(), expected, "{raw}");
+        }
+        assert!(decode("9223372036854775808", EnvDecode::Integer).is_err());
+        assert!(decode("10s", EnvDecode::SaturatingInteger).is_err());
     }
 
     #[test]

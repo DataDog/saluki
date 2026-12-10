@@ -51,16 +51,48 @@ pub(crate) fn parse_bool(raw: &str) -> Result<bool, String> {
 ///
 /// Returns a message naming the value when it is not an integer in that grammar.
 pub(crate) fn parse_i64(raw: &str) -> Result<i64, String> {
+    match parse_i64_ranged(raw)? {
+        Ranged::Fits(value) => Ok(value),
+        Ranged::TooLarge | Ranged::TooSmall => Err(format!("invalid integer `{raw}`")),
+    }
+}
+
+/// [`parse_i64`] for a setting that saturates: a valid integer outside the `i64` range reads as
+/// `i64::MAX` or `i64::MIN` instead of an error.
+///
+/// Every value that [`parse_i64`] accepts reads the same, and a string that is not an integer is
+/// still an error.
+///
+/// # Errors
+///
+/// Returns a message naming the value when it is not an integer in that grammar.
+pub(crate) fn parse_i64_saturating(raw: &str) -> Result<i64, String> {
+    Ok(match parse_i64_ranged(raw)? {
+        Ranged::Fits(value) => value,
+        Ranged::TooLarge => i64::MAX,
+        Ranged::TooSmall => i64::MIN,
+    })
+}
+
+/// A valid integer, placed relative to the `i64` range.
+enum Ranged {
+    Fits(i64),
+    TooLarge,
+    TooSmall,
+}
+
+/// The shared body of [`parse_i64`] and [`parse_i64_saturating`].
+fn parse_i64_ranged(raw: &str) -> Result<Ranged, String> {
     let literal = trim_zero_decimal(raw.trim());
-    if let Some(value) = parse_go_int(literal) {
-        return Ok(value);
+    if let Some(ranged) = parse_go_int(literal) {
+        return Ok(ranged);
     }
     if is_invalid_octal(literal) {
         tracing::warn!(
             "Integer `{raw}` has a leading 0, so it is octal, but it holds an 8 or 9. Reading it as 0, as the \
              Datadog Agent does."
         );
-        return Ok(0);
+        return Ok(Ranged::Fits(0));
     }
     Err(format!("invalid integer `{raw}`"))
 }
@@ -119,23 +151,31 @@ fn lower(byte: u8) -> u8 {
     byte | 0x20
 }
 
-/// Go's `strconv.ParseInt(s, 0, 64)`.
-fn parse_go_int(s: &str) -> Option<i64> {
+/// Go's `strconv.ParseInt(s, 0, 64)`, telling a value outside the `i64` range from a malformed one.
+fn parse_go_int(s: &str) -> Option<Ranged> {
     let (negative, unsigned) = match s.as_bytes().first()? {
         b'+' => (false, &s[1..]),
         b'-' => (true, &s[1..]),
         _ => (false, s),
     };
-    let magnitude = parse_go_uint(unsigned.as_bytes())?;
-    if negative {
-        i64::try_from(-i128::from(magnitude)).ok()
-    } else {
-        i64::try_from(magnitude).ok()
-    }
+    Some(match (parse_go_uint(unsigned.as_bytes())?, negative) {
+        (GoUint::Fits(magnitude), true) => i64::try_from(-i128::from(magnitude)).map_or(Ranged::TooSmall, Ranged::Fits),
+        (GoUint::Fits(magnitude), false) => i64::try_from(magnitude).map_or(Ranged::TooLarge, Ranged::Fits),
+        (GoUint::TooLarge, true) => Ranged::TooSmall,
+        (GoUint::TooLarge, false) => Ranged::TooLarge,
+    })
 }
 
-/// Go's `strconv.ParseUint(s, 0, 64)`: the base comes from the prefix.
-fn parse_go_uint(s: &[u8]) -> Option<u64> {
+/// A well-formed Go unsigned integer literal.
+enum GoUint {
+    Fits(u64),
+    /// More than `u64::MAX`.
+    TooLarge,
+}
+
+/// Go's `strconv.ParseUint(s, 0, 64)`: the base comes from the prefix. A literal that is well-formed but
+/// overflows is [`GoUint::TooLarge`], and a malformed one is `None`.
+fn parse_go_uint(s: &[u8]) -> Option<GoUint> {
     let (base, digits) = match s {
         [b'0', prefix, rest @ ..] if !rest.is_empty() && lower(*prefix) == b'b' => (2, rest),
         [b'0', prefix, rest @ ..] if !rest.is_empty() && lower(*prefix) == b'o' => (8, rest),
@@ -145,7 +185,7 @@ fn parse_go_uint(s: &[u8]) -> Option<u64> {
         _ => (10, s),
     };
 
-    let mut value: u64 = 0;
+    let mut value: Option<u64> = Some(0);
     let mut saw_underscore = false;
     for &byte in digits {
         let digit = match byte {
@@ -160,12 +200,12 @@ fn parse_go_uint(s: &[u8]) -> Option<u64> {
         if digit >= base {
             return None;
         }
-        value = value.checked_mul(u64::from(base))?.checked_add(u64::from(digit))?;
+        value = value.and_then(|value| value.checked_mul(u64::from(base))?.checked_add(u64::from(digit)));
     }
     if saw_underscore && !underscore_ok(s) {
         return None;
     }
-    Some(value)
+    Some(value.map_or(GoUint::TooLarge, GoUint::Fits))
 }
 
 /// Go's `underscoreOK`: whether `_` appears only between digits, or between a base prefix and a digit.
@@ -502,7 +542,25 @@ pub(crate) fn deserialize_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
 where
     D: Deserializer<'de>,
 {
-    deserializer.deserialize_any(I64Visitor)
+    deserializer.deserialize_any(I64Visitor { saturating: false })
+}
+
+/// Deserializes an `integer` leaf that saturates at the `i64` bounds.
+///
+/// This reads every value exactly as [`deserialize_i64`] does, except that a valid integer outside the
+/// `i64` range reads as `i64::MAX` or `i64::MIN` instead of an error. That covers a numeric string, a `u64`
+/// number above `i64::MAX`, and a finite float beyond the range. The overlay opts a key in with
+/// `saturate_integer`, for a setting whose consumer already handles an out-of-range value.
+///
+/// # Errors
+///
+/// Returns an error for a value the Agent cannot cast to an integer: a non-numeric string, a non-finite
+/// float, or a compound value.
+pub(crate) fn deserialize_i64_saturating<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserializer.deserialize_any(I64Visitor { saturating: true })
 }
 
 /// Deserializes a `number` leaf (`cast.ToFloat64E`).
@@ -699,7 +757,10 @@ impl Visitor<'_> for BoolVisitor {
     }
 }
 
-struct I64Visitor;
+struct I64Visitor {
+    /// Whether a valid integer outside the `i64` range reads as the nearest bound instead of an error.
+    saturating: bool,
+}
 
 impl Visitor<'_> for I64Visitor {
     type Value = i64;
@@ -717,19 +778,30 @@ impl Visitor<'_> for I64Visitor {
     }
 
     fn visit_u64<E: de::Error>(self, value: u64) -> Result<i64, E> {
-        i64::try_from(value).map_err(|_| E::invalid_value(Unexpected::Unsigned(value), &self))
+        match i64::try_from(value) {
+            Ok(value) => Ok(value),
+            Err(_) if self.saturating => Ok(i64::MAX),
+            Err(_) => Err(E::invalid_value(Unexpected::Unsigned(value), &self)),
+        }
     }
 
     // Go's `int(float64)` truncation, which is what the Agent reads for a leaf written `10.5`.
     fn visit_f64<E: de::Error>(self, value: f64) -> Result<i64, E> {
-        if !value.is_finite() || value < i64::MIN as f64 || value > i64::MAX as f64 {
+        let out_of_range = value < i64::MIN as f64 || value > i64::MAX as f64;
+        if !value.is_finite() || (out_of_range && !self.saturating) {
             return Err(E::invalid_value(Unexpected::Float(value), &self));
         }
+        // `as` saturates a float beyond the `i64` range at the nearest bound.
         Ok(value.trunc() as i64)
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<i64, E> {
-        parse_i64(value).map_err(|_| E::invalid_value(Unexpected::Str(value), &self))
+        let parsed = if self.saturating {
+            parse_i64_saturating(value)
+        } else {
+            parse_i64(value)
+        };
+        parsed.map_err(|_| E::invalid_value(Unexpected::Str(value), &self))
     }
 
     fn visit_unit<E: de::Error>(self) -> Result<i64, E> {
@@ -851,7 +923,7 @@ impl<'de> Visitor<'de> for OptionalI64Visitor {
     }
 
     fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Option<i64>, D::Error> {
-        deserializer.deserialize_any(I64Visitor).map(Some)
+        deserializer.deserialize_any(I64Visitor { saturating: false }).map(Some)
     }
 }
 
@@ -892,6 +964,9 @@ mod tests {
     struct Int(#[serde(deserialize_with = "deserialize_i64")] i64);
 
     #[derive(Deserialize)]
+    struct SaturatingInt(#[serde(deserialize_with = "deserialize_i64_saturating")] i64);
+
+    #[derive(Deserialize)]
     struct Float(#[serde(deserialize_with = "deserialize_f64")] f64);
 
     #[derive(Deserialize)]
@@ -919,6 +994,12 @@ mod tests {
 
     fn as_int(value: Value) -> Result<i64, String> {
         serde_json::from_value::<Int>(value)
+            .map(|i| i.0)
+            .map_err(|e| e.to_string())
+    }
+
+    fn as_saturating_int(value: Value) -> Result<i64, String> {
+        serde_json::from_value::<SaturatingInt>(value)
             .map(|i| i.0)
             .map_err(|e| e.to_string())
     }
@@ -1038,6 +1119,91 @@ mod tests {
         for (raw, expected) in accepted {
             assert_eq!(parse_i64(raw), Ok(*expected), "{raw}");
             assert_eq!(as_int(json!(raw)), Ok(*expected), "{raw} through the leaf deserializer");
+        }
+    }
+
+    #[test]
+    fn saturating_integer_reads_a_value_in_range_like_the_strict_reader() {
+        for value in [
+            json!(8125),
+            json!("8125"),
+            json!(" -7 "),
+            json!(true),
+            json!(null),
+            json!("0x10"),
+            json!("010"),
+            json!("1_000"),
+            json!("8125.0"),
+            json!("08"),
+            json!(10.9),
+            json!(-10.9),
+            json!(i64::MIN),
+            json!(i64::MAX),
+            json!("-9223372036854775808"),
+            json!("9223372036854775807"),
+            json!("-0x8000000000000000"),
+        ] {
+            assert_eq!(as_saturating_int(value.clone()), as_int(value.clone()), "{value}");
+            assert!(as_int(value.clone()).is_ok(), "{value}");
+        }
+    }
+
+    #[test]
+    fn saturating_integer_clamps_a_valid_integer_outside_the_i64_range() {
+        let too_large = [
+            json!("9223372036854775808"),
+            json!("+9223372036854775808"),
+            json!("0x8000000000000000"),
+            json!("18446744073709551615"),
+            json!("18446744073709551616"),
+            json!("99999999999999999999999999999999999999"),
+            json!("9223372036854775808.0"),
+            json!("1_000_000_000_000_000_000_000"),
+            json!(9223372036854775808_u64),
+            json!(u64::MAX),
+            json!(1e300),
+            json!(f64::MAX),
+        ];
+        for value in too_large {
+            assert_eq!(as_saturating_int(value.clone()), Ok(i64::MAX), "{value}");
+            assert!(
+                as_int(value.clone()).is_err(),
+                "{value} is an error for the strict reader"
+            );
+        }
+
+        let too_small = [
+            json!("-9223372036854775809"),
+            json!("-0x8000000000000001"),
+            json!("-18446744073709551616"),
+            json!("-99999999999999999999999999999999999999"),
+            json!(-1e300),
+            json!(f64::MIN),
+        ];
+        for value in too_small {
+            assert_eq!(as_saturating_int(value.clone()), Ok(i64::MIN), "{value}");
+            assert!(
+                as_int(value.clone()).is_err(),
+                "{value} is an error for the strict reader"
+            );
+        }
+    }
+
+    #[test]
+    fn saturating_integer_still_rejects_what_is_not_an_integer() {
+        for rejected in [
+            json!("8125ms"),
+            json!(""),
+            json!("8125.5"),
+            json!("8125."),
+            json!("0x"),
+            json!("99999999999999999999999z"),
+            json!("1__0"),
+            json!("1_000_000_000_000_000_000_000_"),
+            json!(["8125"]),
+            json!({"a": 1}),
+        ] {
+            assert!(as_saturating_int(rejected.clone()).is_err(), "{rejected}");
         }
     }
 

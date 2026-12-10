@@ -176,6 +176,11 @@ fails until `renamed-key-*` cases record the setting and its former names, by en
 `cast_de.rs` coercion to each schema type. For example, `dogstatsd_port: "8125.0"` is valid and coerced to the integer
 `8125`, and `1` or `"T"` is coerced to a `bool`.
 
+An integer that doesn't fit in an `i64` is an error, so a deprecated setting with such a value can stop ADP at startup.
+When the key's translator already falls back on an out-of-range value, set `saturate_integer: true` on its `full` or
+`partial` overlay entry. The key then reads such a value as `i64::MAX` or `i64::MIN`, in the file and in the
+environment, and every other value as before. The build rejects the option on a key that isn't an `integer`.
+
 ## Documented enum settings
 
 A `string` setting whose schema documentation names a closed set of values becomes an enum in `agent-data-plane-config`

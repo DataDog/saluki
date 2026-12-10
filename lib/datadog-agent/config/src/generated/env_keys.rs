@@ -60,7 +60,7 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_APM_CONFIG_BUCKET_SIZE_SECONDS"],
         path: &["apm_config", "bucket_size_seconds"],
-        decode: EnvDecode::Integer,
+        decode: EnvDecode::SaturatingInteger,
     },
     EnvKey {
         env_vars: &["DD_APM_COMPUTE_STATS_BY_SPAN_KIND"],

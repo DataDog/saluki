@@ -823,7 +823,7 @@ pub struct ApmConfig {
     pub apm_non_local_traffic: bool,
 
     #[serde(default = "defaults::default_u64::<i64, 10>")]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64_saturating")]
     pub bucket_size_seconds: i64,
 
     #[serde(default = "defaults::default_bool::<true>")]

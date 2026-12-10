@@ -23,6 +23,10 @@
 # is set, so that the check reports it at its default too. Keys without a schema default are always
 # reported.
 #
+# Set `saturate_integer: true` on a full or partial key whose schema type is integer to read a valid
+# integer outside the signed 64-bit range as the nearest bound, instead of failing the load. Use it only
+# for a setting whose consumer already handles an out-of-range value. The build rejects it on any other key.
+#
 # Documentation groups keys by support:
 # - full: "Fully Supported Settings"
 # - partial: "Behavioral Differences"
@@ -193,8 +197,10 @@ inventory:
       9223372036 overflows its duration. ADP logs a warning for these values and uses the default of
       10 seconds instead.
 
-      As for every integer setting, ADP rejects a value that doesn't fit in a signed 64-bit integer when it
-      loads the configuration. The trace-agent can't use such a value either.
+      ADP treats a value that doesn't fit in a signed 64-bit integer like any other out-of-range value: it
+      logs a warning and uses the default of 10 seconds. Every other integer setting rejects such a value
+      when ADP loads the configuration.
+    saturate_integer: true
 
   apm_config.compute_stats_by_span_kind:
     support: full
