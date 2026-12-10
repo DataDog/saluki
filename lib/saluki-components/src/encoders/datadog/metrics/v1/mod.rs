@@ -2,11 +2,11 @@ use http::HeaderValue;
 use saluki_common::iter::ReusableDeduplicator;
 use saluki_core::data_model::{
     event::metric::{Metric, MetricOrigin, MetricValues},
-    tags::{BorrowedTag, SharedTagSet},
+    tags::SharedTagSet,
 };
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 
-use super::metric_tags;
+use super::{metric_tags, SeriesResources, SeriesTagKind};
 
 pub(super) const SERIES_COMPRESSED_SIZE_LIMIT: usize = 2_000_000; // ~2 MiB
 pub(super) const SERIES_UNCOMPRESSED_SIZE_LIMIT: usize = 4_000_000; // ~4 MiB
@@ -62,22 +62,14 @@ pub(super) fn encode_series_metric(
     }
     obj.insert("points".into(), JsonValue::Array(points));
 
-    let deduplicated = tags_deduplicator.deduplicated(metric_tags(metric, additional_tags));
-    let mut tags_out = Vec::new();
-    let mut device: Option<String> = None;
-    for tag in deduplicated {
-        let (name, value) = BorrowedTag::from(tag).name_and_value();
-        if name == "dd.internal.resource" {
-            continue;
-        }
-        if device.is_none() && name == "device" {
-            if let Some(v) = value {
-                device = Some(v.to_string());
-                continue;
-            }
-        }
-        tags_out.push(JsonValue::String(tag.to_string()));
-    }
+    // The V1 payload has no field for the resources from `dd.internal.resource:` tags, so the encoder drops them, as the
+    // Agent does.
+    let series_resources = SeriesResources::from_metric(metric, additional_tags, tags_deduplicator);
+    let tags_out = tags_deduplicator
+        .deduplicated(metric_tags(metric, additional_tags))
+        .filter(|tag| matches!(SeriesTagKind::from_tag(tag), SeriesTagKind::Plain))
+        .map(|tag| JsonValue::String(tag.to_string()))
+        .collect();
     obj.insert("tags".into(), JsonValue::Array(tags_out));
 
     obj.insert(
@@ -85,8 +77,8 @@ pub(super) fn encode_series_metric(
         JsonValue::String(metric.context().host().unwrap_or_default().to_string()),
     );
 
-    if let Some(device) = device.filter(|device| !device.is_empty()) {
-        obj.insert("device".into(), JsonValue::String(device));
+    if let Some(device) = series_resources.device {
+        obj.insert("device".into(), JsonValue::String(device.to_string()));
     }
 
     obj.insert("type".into(), JsonValue::String(type_str.into()));
@@ -233,6 +225,42 @@ mod tests {
             tag_strs
         );
         assert!(tag_strs.contains(&"env:prod"));
+    }
+
+    #[test]
+    fn device_tag_extraction_keeps_the_value_of_the_last_device_tag() {
+        let cases: [(&[&'static str], Option<&str>); 4] = [
+            (&["device:eth0", "env:prod", "device:eth1"], Some("eth1")),
+            (&["device:", "env:prod", "device:eth0"], Some("eth0")),
+            (&["device:eth0", "env:prod", "device:"], None),
+            (&["device:", "env:prod"], None),
+        ];
+
+        for (tags, expected_device) in cases {
+            let context = Context::from_static_parts("my.metric", tags);
+            let counter = Metric::from_parts(context, MetricValues::counter([1.0_f64]), MetricMetadata::default());
+
+            let json = encode_one(&counter);
+            assert_eq!(
+                json.get("device").and_then(JsonValue::as_str),
+                expected_device,
+                "tags: {tags:?}"
+            );
+            assert_eq!(json["tags"], serde_json::json!(["env:prod"]), "tags: {tags:?}");
+        }
+    }
+
+    #[test]
+    fn bare_device_and_dd_internal_resource_tags_are_kept() {
+        let context = Context::from_static_parts("my.metric", &["device", "dd.internal.resource", "env:prod"]);
+        let counter = Metric::from_parts(context, MetricValues::counter([1.0_f64]), MetricMetadata::default());
+
+        let json = encode_one(&counter);
+        assert!(json.get("device").is_none());
+        assert_eq!(
+            json["tags"],
+            serde_json::json!(["device", "dd.internal.resource", "env:prod"])
+        );
     }
 
     #[test]
