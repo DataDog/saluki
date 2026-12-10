@@ -282,6 +282,17 @@ fn emit(
     })
 }
 
+#[inline]
+fn fold_literal_inst(rune: u32) -> Option<(InstOp, u32, u32, u32)> {
+    let second = simple_fold(rune);
+    if second == rune {
+        return None;
+    }
+    let third = simple_fold(second);
+    let long = third != rune && simple_fold(third) != rune;
+    Some((InstOp::RuneFold, rune, second, third | (u32::from(long) * LONG_FOLD)))
+}
+
 fn link(insts: &mut [Inst], link: u32) -> &mut u32 {
     insts[(link >> 1) as usize].link(link & 1 != 0)
 }
@@ -516,11 +527,8 @@ impl Compiler<'_> {
             };
         };
         if fold {
-            let second = simple_fold(rune);
-            if second != rune {
-                let third = simple_fold(second);
-                let long = third != rune && simple_fold(third) != rune;
-                return self.emit(InstOp::RuneFold, rune, second, third | (u32::from(long) * LONG_FOLD), 1);
+            if let Some((op, arg, start, packed)) = fold_literal_inst(rune) {
+                return self.emit(op, arg, start, packed, 1);
             }
         }
         self.emit(InstOp::Rune1, rune, 0, 0, ch.len_utf8() as u32)

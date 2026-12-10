@@ -125,1410 +125,8 @@ def compile.emit
         compile.Frag (core.convert.FromSame compile.Limit) residual
     ok (r1, insts, budget)
 
-/-- [go_regex::prog::{go_regex::prog::Inst}::link]:
-    Source: 'lib/go-regex/src/prog.rs', lines 68:4-70:5 -/
-def prog.Inst.link
-  (self : prog.Inst) (arg : Bool) :
-  Result (Std.U32 × (Std.U32 → prog.Inst))
-  := do
-  if arg
-  then let back := fun i => { self with arg := i }
-       ok (self.arg, back)
-  else let back := fun i => { self with out := i }
-       ok (self.out, back)
-
-/-- [go_regex::compile::link]:
-    Source: 'lib/go-regex/src/compile.rs', lines 285:0-287:1 -/
-def compile.link
-  (insts : Slice prog.Inst) (link : Std.U32) :
-  Result (Std.U32 × (Std.U32 → Slice prog.Inst))
-  := do
-  let i ← link >>> 1#i32
-  let i1 ← lift (UScalar.cast .Usize i)
-  let (i2, index_mut_back) ← Slice.index_mut_usize insts i1
-  let i3 ← lift (link &&& 1#u32)
-  let (i4, link_back) ← prog.Inst.link i2 (i3 != 0#u32)
-  let back := fun i5 => let i6 := link_back i5
-                        index_mut_back i6
-  ok (i4, back)
-
-/-- [go_regex::compile::patch]: loop body 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 291:4-293:5 -/
-@[rust_loop_body]
-def compile.patch_loop.body
-  (pc : Std.U32) (insts : Slice prog.Inst) (head : Std.U32) :
-  Result (ControlFlow ((Slice prog.Inst) × Std.U32) (Slice prog.Inst))
-  := do
-  if head != 0#u32
-  then
-    let (i, link_back) ← compile.link insts head
-    let (head1, i1) := core.mem.replace i pc
-    let insts1 := link_back i1
-    ok (cont (insts1, head1))
-  else ok (done insts)
-
-/-- [go_regex::compile::patch]: loop 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 291:4-293:5 -/
-@[rust_loop]
-def compile.patch_loop
-  (insts : Slice prog.Inst) (head : Std.U32) (pc : Std.U32) :
-  Result (Slice prog.Inst)
-  := do
-  loop
-    (fun (insts1, head1) => compile.patch_loop.body pc insts1 head1)
-    (insts, head)
-
-/-- [go_regex::compile::patch]:
-    Source: 'lib/go-regex/src/compile.rs', lines 289:0-294:1 -/
-@[reducible]
-def compile.patch
-  (insts : Slice prog.Inst) (head : Std.U32) (pc : Std.U32) :
-  Result (Slice prog.Inst)
-  := do
-  compile.patch_loop insts head pc
-
-/-- [go_regex::compile::append]:
-    Source: 'lib/go-regex/src/compile.rs', lines 296:0-305:1 -/
-def compile.append
-  (insts : Slice prog.Inst) (first : compile.Frag) (second : compile.Frag) :
-  Result (compile.Frag × (Slice prog.Inst))
-  := do
-  if first.head = 0#u32
-  then ok ({ first with head := second.head, tail := second.tail }, insts)
-  else
-    if second.head != 0#u32
-    then
-      let (_, link_back) ← compile.link insts first.tail
-      let insts1 := link_back second.head
-      ok ({ first with tail := second.tail }, insts1)
-    else ok (first, insts)
-
-/-- [go_regex::compile::cat]:
-    Source: 'lib/go-regex/src/compile.rs', lines 307:0-318:1 -/
-def compile.cat
-  (insts : Slice prog.Inst) (first : compile.Frag) (second : compile.Frag) :
-  Result (compile.Frag × (Slice prog.Inst))
-  := do
-  if first.pc = 0#u32
-  then ok (compile.Frag.FAIL, insts)
-  else
-    if second.pc = 0#u32
-    then ok (compile.Frag.FAIL, insts)
-    else
-      let insts1 ← compile.patch insts first.head second.pc
-      let i ←
-        lift (core.num.U32.saturating_add first.min_bytes second.min_bytes)
-      ok ({ second with pc := first.pc, min_bytes := i }, insts1)
-
-/-- [go_regex::prog::{go_regex::prog::Inst}::set_branches]:
-    Source: 'lib/go-regex/src/prog.rs', lines 72:4-75:5 -/
-def prog.Inst.set_branches
-  (self : prog.Inst) (out : Std.U32) (arg : Std.U32) : Result prog.Inst := do
-  ok { self with out, arg }
-
-/-- [go_regex::compile::alt]:
-    Source: 'lib/go-regex/src/compile.rs', lines 320:0-342:1 -/
-def compile.alt
-  (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
-  (first : compile.Frag) (second : compile.Frag) :
-  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
-    prog.Inst) × Std.Usize × Bool)
-  := do
-  if first.pc = 0#u32
-  then ok (core.result.Result.Ok second, insts, budget, linear)
-  else
-    if second.pc = 0#u32
-    then ok (core.result.Result.Ok first, insts, budget, linear)
-    else
-      let i ←
-        lift (core.cmp.impls.OrdU32.min first.min_bytes second.min_bytes)
-      let (r, insts1, budget1) ←
-        compile.emit insts budget prog.InstOp.Alt 0#u32 0#u32 0#u32 i
-      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-      match cf with
-      | core.ops.control_flow.ControlFlow.Continue val =>
-        let i1 ← lift (UScalar.cast .Usize val.pc)
-        let (i2, index_mut_back) ←
-          alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
-            prog.Inst) insts1 i1
-        let i3 ← prog.Inst.set_branches i2 first.pc second.pc
-        let insts2 := index_mut_back i3
-        let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut insts2)
-        let (links, s1) ← compile.append s first second
-        let insts3 := deref_mut_back s1
-        ok (core.result.Result.Ok
-          { val with head := links.head, tail := links.tail }, insts3, budget1,
-          false)
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        let r1 ←
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            compile.Frag (core.convert.FromSame compile.Limit) residual
-        ok (r1, insts1, budget1, false)
-
-/-- [go_regex::compile::dot_opcode]:
-    Source: 'lib/go-regex/src/compile.rs', lines 345:0-351:1 -/
-def compile.dot_opcode (dot_matches_newline : Bool) : Result prog.InstOp := do
-  if dot_matches_newline
-  then ok prog.InstOp.RuneAny
-  else ok prog.InstOp.RuneAnyNotNL
-
-/-- [go_regex::syntax::{go_regex::syntax::Flags}::NON_GREEDY]
-    Source: 'lib/go-regex/src/syntax.rs', lines 51:4-51:46 -/
-@[global_simps, irreducible]
-def syntax.Flags.NON_GREEDY : Result Std.U16 := 1#u16 <<< 5#i32
-
-/-- [go_regex::compile::repeat_branch_order]:
-    Source: 'lib/go-regex/src/compile.rs', lines 354:0-357:1 -/
-def compile.repeat_branch_order (flags : Std.U16) : Result (Bool × Bool) := do
-  let i ← syntax.Flags.NON_GREEDY
-  let i1 ← lift (flags &&& i)
-  ok (i1 != 0#u16, ¬ (i1 != 0#u16))
-
-/-- [go_regex::compile::capture_slot_index]:
-    Source: 'lib/go-regex/src/compile.rs', lines 360:0-362:1 -/
-def compile.capture_slot_index
-  (index : Std.U32) (closing : Bool) : Result Std.U32 := do
-  let i ← 2#u32 * index
-  let i1 ← lift (core.convert.num.FromU32Bool.from closing)
-  i + i1
-
-/-- [go_regex::compile::coalesce_empty_width]:
-    Source: 'lib/go-regex/src/compile.rs', lines 367:0-372:1 -/
-def compile.coalesce_empty_width
-  (previous : Option Std.U8) (current : Option Std.U8) : Result Bool := do
-  match previous with
-  | none => ok false
-  | some a => match current with
-              | none => ok false
-              | some b => ok (a = b)
-
-/-- [go_regex::dfa::context]:
-    Source: 'lib/go-regex/src/dfa.rs', lines 342:0-349:1 -/
-def dfa.context (rune : Std.U32) : Result (Option Std.U8) := do
-  match rune with
-  | 4294967295#uscalar => ok none
-  | 10#uscalar => ok (some 10#u8)
-  | 95#uscalar => ok (some 97#u8)
-  | _ =>
-    if 48#u32 <= rune
-    then
-      if rune <= 57#u32
-      then ok (some 97#u8)
-      else
-        if 65#u32 <= rune
-        then
-          if rune <= 90#u32
-          then ok (some 97#u8)
-          else
-            if 97#u32 <= rune
-            then if rune <= 122#u32
-                 then ok (some 97#u8)
-                 else ok (some 32#u8)
-            else ok (some 32#u8)
-        else
-          if 97#u32 <= rune
-          then if rune <= 122#u32
-               then ok (some 97#u8)
-               else ok (some 32#u8)
-          else ok (some 32#u8)
-    else
-      if 65#u32 <= rune
-      then
-        if rune <= 90#u32
-        then ok (some 97#u8)
-        else
-          if 97#u32 <= rune
-          then if rune <= 122#u32
-               then ok (some 97#u8)
-               else ok (some 32#u8)
-          else ok (some 32#u8)
-      else
-        if 97#u32 <= rune
-        then if rune <= 122#u32
-             then ok (some 97#u8)
-             else ok (some 32#u8)
-        else ok (some 32#u8)
-
-/-- [go_regex::exec::UNMATCHED]
-    Source: 'lib/go-regex/src/exec.rs', lines 15:0-15:47 -/
-@[global_simps, irreducible]
-def exec.UNMATCHED : Std.Usize := core.num.Usize.MAX
-
-/-- [go_regex::exec::select_literal_match]:
-    Source: 'lib/go-regex/src/exec.rs', lines 18:0-20:1 -/
-def exec.select_literal_match
-  {T0 : Type _} {T1 : Type _} (coreopsfunctionFnT0TupleBoolInst :
-  core.ops.function.Fn T0 Unit Bool) (coreopsfunctionFnT1TupleOptionUsizeInst :
-  core.ops.function.Fn T1 Unit (Option Std.Usize)) (latest : Std.Usize)
-  (whole : T0) (substring : T1) :
-  Result Bool
-  := do
-  if latest = 0#usize
-  then coreopsfunctionFnT0TupleBoolInst.call whole ()
-  else
-    let o ← coreopsfunctionFnT1TupleOptionUsizeInst.call substring ()
-    ok (core.option.Option.is_some o)
-
-/-- [go_regex::exec::next_match_cursor]:
-    Source: 'lib/go-regex/src/exec.rs', lines 189:0-210:1 -/
-def exec.next_match_cursor
-  (bytes : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
-  (previous_end : Std.Usize) :
-  Result (Std.Usize × Bool)
-  := do
-  if start != «end»
-  then ok («end», true)
-  else
-    let i := Slice.len bytes
-    let width ←
-      if «end» < i
-      then
-        do
-        let b ← Slice.index_usize bytes «end»
-        if b < 128#u8
-        then ok 1#usize
-        else
-          if b < 224#u8
-          then ok 2#usize
-          else if b < 240#u8
-               then ok 3#usize
-               else ok 4#usize
-      else ok 1#usize
-    let i1 ← «end» + width
-    ok (i1, «end» != previous_end)
-
-/-- [go_regex::exec::record_match]:
-    Source: 'lib/go-regex/src/exec.rs', lines 600:0-605:1 -/
-def exec.record_match
-  (slots : Slice Std.Usize) (start : Std.Usize) («end» : Std.Usize) :
-  Result (Slice Std.Usize)
-  := do
-  let i := Slice.len slots
-  if i >= 2#usize
-  then
-    let slots1 ← Slice.update slots 0#usize start
-    Slice.update slots1 1#usize «end»
-  else ok slots
-
-/-- [go_regex::exec::write_capture]:
-    Source: 'lib/go-regex/src/exec.rs', lines 612:0-619:1 -/
-def exec.write_capture
-  (slots : Slice Std.Usize) (index : Std.Usize) (pos : Std.Usize) :
-  Result ((Option Std.Usize) × (Slice Std.Usize))
-  := do
-  let (o, get_mut_back) ←
-    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice Std.Usize)
-      slots index
-  match o with
-  | none => let slots1 := get_mut_back none
-            ok (none, slots1)
-  | some _ => let slots1 := get_mut_back (some pos)
-              ok (o, slots1)
-
-/-- [go_regex::exec::is_word]:
-    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
-def exec.is_word (b : Std.U8) : Result Bool := do
-  if 48#u8 <= b
-  then
-    if b <= 57#u8
-    then ok true
-    else
-      if 65#u8 <= b
-      then
-        if b <= 90#u8
-        then ok true
-        else
-          if 97#u8 <= b
-          then
-            if b <= 122#u8
-            then ok true
-            else match b with
-                 | 95#uscalar => ok true
-                 | _ => ok false
-          else match b with
-               | 95#uscalar => ok true
-               | _ => ok false
-      else
-        if 97#u8 <= b
-        then
-          if b <= 122#u8
-          then ok true
-          else match b with
-               | 95#uscalar => ok true
-               | _ => ok false
-        else match b with
-             | 95#uscalar => ok true
-             | _ => ok false
-  else
-    if 65#u8 <= b
-    then
-      if b <= 90#u8
-      then ok true
-      else
-        if 97#u8 <= b
-        then
-          if b <= 122#u8
-          then ok true
-          else match b with
-               | 95#uscalar => ok true
-               | _ => ok false
-        else match b with
-             | 95#uscalar => ok true
-             | _ => ok false
-    else
-      if 97#u8 <= b
-      then
-        if b <= 122#u8
-        then ok true
-        else match b with
-             | 95#uscalar => ok true
-             | _ => ok false
-      else match b with
-           | 95#uscalar => ok true
-           | _ => ok false
-
-/-- [go_regex::exec::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::is_word}::call_once]:
-    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
-def P.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
-  (state : Std.U8 → Result Bool) (args : Std.U8) : Result Bool := do
-  exec.is_word args
-
-/-- Trait implementation: [go_regex::exec::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::is_word}]
-    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
-@[reducible]
-def P.Insts.CoreOpsFunctionFnOnceTupleU8Bool : core.ops.function.FnOnce (Std.U8
-  → Result Bool) Std.U8 Bool := {
-  call_once := P.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
-}
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::NO_WORD_BOUNDARY]
-    Source: 'lib/go-regex/src/syntax.rs', lines 74:4-74:51 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.NO_WORD_BOUNDARY : Result Std.U8 := 1#u8 <<< 5#i32
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::WORD_BOUNDARY]
-    Source: 'lib/go-regex/src/syntax.rs', lines 73:4-73:48 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.WORD_BOUNDARY : Result Std.U8 := 1#u8 <<< 4#i32
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::END_TEXT]
-    Source: 'lib/go-regex/src/syntax.rs', lines 72:4-72:43 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.END_TEXT : Result Std.U8 := 1#u8 <<< 3#i32
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::BEGIN_TEXT]
-    Source: 'lib/go-regex/src/syntax.rs', lines 71:4-71:45 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.BEGIN_TEXT : Result Std.U8 := 1#u8 <<< 2#i32
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::END_LINE]
-    Source: 'lib/go-regex/src/syntax.rs', lines 70:4-70:43 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.END_LINE : Result Std.U8 := 1#u8 <<< 1#i32
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::BEGIN_LINE]
-    Source: 'lib/go-regex/src/syntax.rs', lines 69:4-69:45 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.BEGIN_LINE : Result Std.U8 := 1#u8 <<< 0#i32
-
-/-- [go_regex::exec::match_empty_width::{closure#1}]
-    Source: 'lib/go-regex/src/exec.rs', lines 650:61-650:75 -/
-@[reducible]
-def exec.match_empty_width.closure_1 := Unit
-
-/-- [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure#1}}::call_once]:
-    Source: 'lib/go-regex/src/exec.rs', lines 650:61-650:75 -/
-def
-  exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
-  (c : exec.match_empty_width.closure_1) (tupled_args : Std.U8) :
-  Result Bool
-  := do
-  ok (tupled_args != 10#u8)
-
-/-- Trait implementation: [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure#1}}]
-    Source: 'lib/go-regex/src/exec.rs', lines 650:61-650:75 -/
-@[reducible]
-def exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
-  core.ops.function.FnOnce exec.match_empty_width.closure_1 Std.U8 Bool := {
-  call_once :=
-    exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
-}
-
-/-- [go_regex::exec::match_empty_width::{closure}]
-    Source: 'lib/go-regex/src/exec.rs', lines 649:63-649:77 -/
-@[reducible]
-def exec.match_empty_width.closure := Unit
-
-/-- [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure}}::call_once]:
-    Source: 'lib/go-regex/src/exec.rs', lines 649:63-649:77 -/
-def
-  exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
-  (c : exec.match_empty_width.closure) (tupled_args : Std.U8) :
-  Result Bool
-  := do
-  ok (tupled_args != 10#u8)
-
-/-- Trait implementation: [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure}}]
-    Source: 'lib/go-regex/src/exec.rs', lines 649:63-649:77 -/
-@[reducible]
-def exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
-  core.ops.function.FnOnce exec.match_empty_width.closure Std.U8 Bool := {
-  call_once :=
-    exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
-}
-
-/-- [go_regex::exec::match_empty_width]:
-    Source: 'lib/go-regex/src/exec.rs', lines 646:0-663:1 -/
-def exec.match_empty_width
-  (prev : Option Std.U8) (next : Option Std.U8) (mask : Std.U8) :
-  Result Bool
-  := do
-  let i ← syntax.EmptyOp.BEGIN_TEXT
-  let i1 ← lift (mask &&& i)
-  if i1 != 0#u8
-  then
-    let b := core.option.Option.is_some prev
-    if b
-    then ok false
-    else
-      let i2 ← syntax.EmptyOp.END_TEXT
-      let i3 ← lift (mask &&& i2)
-      if i3 != 0#u8
-      then
-        let b1 := core.option.Option.is_some next
-        if b1
-        then ok false
-        else
-          let i4 ← syntax.EmptyOp.BEGIN_LINE
-          let i5 ← lift (mask &&& i4)
-          if i5 != 0#u8
-          then
-            let b2 ←
-              core.option.Option.is_some_and
-                exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-                prev ()
-            if b2
-            then ok false
-            else
-              let i6 ← syntax.EmptyOp.END_LINE
-              let i7 ← lift (mask &&& i6)
-              if i7 != 0#u8
-              then
-                let b3 ←
-                  core.option.Option.is_some_and
-                    exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-                    next ()
-                if b3
-                then ok false
-                else
-                  let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-                  let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-                  let i10 ← lift (i8 ||| i9)
-                  let boundary ← lift (mask &&& i10)
-                  if boundary = 0#u8
-                  then ok true
-                  else
-                    let b4 ←
-                      core.option.Option.is_some_and
-                        P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
-                        (exec.is_word)
-                    let b5 ←
-                      core.option.Option.is_some_and
-                        P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
-                        (exec.is_word)
-                    if b4 != b5
-                    then ok (boundary = i8)
-                    else ok (boundary = i9)
-              else
-                let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-                let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-                let i10 ← lift (i8 ||| i9)
-                let boundary ← lift (mask &&& i10)
-                if boundary = 0#u8
-                then ok true
-                else
-                  let b3 ←
-                    core.option.Option.is_some_and
-                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
-                      (exec.is_word)
-                  let b4 ←
-                    core.option.Option.is_some_and
-                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
-                      (exec.is_word)
-                  if b3 != b4
-                  then ok (boundary = i8)
-                  else ok (boundary = i9)
-          else
-            let i6 ← syntax.EmptyOp.END_LINE
-            let i7 ← lift (mask &&& i6)
-            if i7 != 0#u8
-            then
-              let b2 ←
-                core.option.Option.is_some_and
-                  exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-                  next ()
-              if b2
-              then ok false
-              else
-                let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-                let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-                let i10 ← lift (i8 ||| i9)
-                let boundary ← lift (mask &&& i10)
-                if boundary = 0#u8
-                then ok true
-                else
-                  let b3 ←
-                    core.option.Option.is_some_and
-                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
-                      (exec.is_word)
-                  let b4 ←
-                    core.option.Option.is_some_and
-                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
-                      (exec.is_word)
-                  if b3 != b4
-                  then ok (boundary = i8)
-                  else ok (boundary = i9)
-            else
-              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-              let i10 ← lift (i8 ||| i9)
-              let boundary ← lift (mask &&& i10)
-              if boundary = 0#u8
-              then ok true
-              else
-                let b2 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
-                    (exec.is_word)
-                let b3 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
-                    (exec.is_word)
-                if b2 != b3
-                then ok (boundary = i8)
-                else ok (boundary = i9)
-      else
-        let i4 ← syntax.EmptyOp.BEGIN_LINE
-        let i5 ← lift (mask &&& i4)
-        if i5 != 0#u8
-        then
-          let b1 ←
-            core.option.Option.is_some_and
-              exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-              prev ()
-          if b1
-          then ok false
-          else
-            let i6 ← syntax.EmptyOp.END_LINE
-            let i7 ← lift (mask &&& i6)
-            if i7 != 0#u8
-            then
-              let b2 ←
-                core.option.Option.is_some_and
-                  exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-                  next ()
-              if b2
-              then ok false
-              else
-                let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-                let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-                let i10 ← lift (i8 ||| i9)
-                let boundary ← lift (mask &&& i10)
-                if boundary = 0#u8
-                then ok true
-                else
-                  let b3 ←
-                    core.option.Option.is_some_and
-                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
-                      (exec.is_word)
-                  let b4 ←
-                    core.option.Option.is_some_and
-                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
-                      (exec.is_word)
-                  if b3 != b4
-                  then ok (boundary = i8)
-                  else ok (boundary = i9)
-            else
-              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-              let i10 ← lift (i8 ||| i9)
-              let boundary ← lift (mask &&& i10)
-              if boundary = 0#u8
-              then ok true
-              else
-                let b2 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
-                    (exec.is_word)
-                let b3 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
-                    (exec.is_word)
-                if b2 != b3
-                then ok (boundary = i8)
-                else ok (boundary = i9)
-        else
-          let i6 ← syntax.EmptyOp.END_LINE
-          let i7 ← lift (mask &&& i6)
-          if i7 != 0#u8
-          then
-            let b1 ←
-              core.option.Option.is_some_and
-                exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-                next ()
-            if b1
-            then ok false
-            else
-              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-              let i10 ← lift (i8 ||| i9)
-              let boundary ← lift (mask &&& i10)
-              if boundary = 0#u8
-              then ok true
-              else
-                let b2 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
-                    (exec.is_word)
-                let b3 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
-                    (exec.is_word)
-                if b2 != b3
-                then ok (boundary = i8)
-                else ok (boundary = i9)
-          else
-            let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-            let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-            let i10 ← lift (i8 ||| i9)
-            let boundary ← lift (mask &&& i10)
-            if boundary = 0#u8
-            then ok true
-            else
-              let b1 ←
-                core.option.Option.is_some_and
-                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev (exec.is_word)
-              let b2 ←
-                core.option.Option.is_some_and
-                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next (exec.is_word)
-              if b1 != b2
-              then ok (boundary = i8)
-              else ok (boundary = i9)
-  else
-    let i2 ← syntax.EmptyOp.END_TEXT
-    let i3 ← lift (mask &&& i2)
-    if i3 != 0#u8
-    then
-      let b := core.option.Option.is_some next
-      if b
-      then ok false
-      else
-        let i4 ← syntax.EmptyOp.BEGIN_LINE
-        let i5 ← lift (mask &&& i4)
-        if i5 != 0#u8
-        then
-          let b1 ←
-            core.option.Option.is_some_and
-              exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-              prev ()
-          if b1
-          then ok false
-          else
-            let i6 ← syntax.EmptyOp.END_LINE
-            let i7 ← lift (mask &&& i6)
-            if i7 != 0#u8
-            then
-              let b2 ←
-                core.option.Option.is_some_and
-                  exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-                  next ()
-              if b2
-              then ok false
-              else
-                let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-                let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-                let i10 ← lift (i8 ||| i9)
-                let boundary ← lift (mask &&& i10)
-                if boundary = 0#u8
-                then ok true
-                else
-                  let b3 ←
-                    core.option.Option.is_some_and
-                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
-                      (exec.is_word)
-                  let b4 ←
-                    core.option.Option.is_some_and
-                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
-                      (exec.is_word)
-                  if b3 != b4
-                  then ok (boundary = i8)
-                  else ok (boundary = i9)
-            else
-              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-              let i10 ← lift (i8 ||| i9)
-              let boundary ← lift (mask &&& i10)
-              if boundary = 0#u8
-              then ok true
-              else
-                let b2 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
-                    (exec.is_word)
-                let b3 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
-                    (exec.is_word)
-                if b2 != b3
-                then ok (boundary = i8)
-                else ok (boundary = i9)
-        else
-          let i6 ← syntax.EmptyOp.END_LINE
-          let i7 ← lift (mask &&& i6)
-          if i7 != 0#u8
-          then
-            let b1 ←
-              core.option.Option.is_some_and
-                exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-                next ()
-            if b1
-            then ok false
-            else
-              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-              let i10 ← lift (i8 ||| i9)
-              let boundary ← lift (mask &&& i10)
-              if boundary = 0#u8
-              then ok true
-              else
-                let b2 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
-                    (exec.is_word)
-                let b3 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
-                    (exec.is_word)
-                if b2 != b3
-                then ok (boundary = i8)
-                else ok (boundary = i9)
-          else
-            let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-            let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-            let i10 ← lift (i8 ||| i9)
-            let boundary ← lift (mask &&& i10)
-            if boundary = 0#u8
-            then ok true
-            else
-              let b1 ←
-                core.option.Option.is_some_and
-                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev (exec.is_word)
-              let b2 ←
-                core.option.Option.is_some_and
-                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next (exec.is_word)
-              if b1 != b2
-              then ok (boundary = i8)
-              else ok (boundary = i9)
-    else
-      let i4 ← syntax.EmptyOp.BEGIN_LINE
-      let i5 ← lift (mask &&& i4)
-      if i5 != 0#u8
-      then
-        let b ←
-          core.option.Option.is_some_and
-            exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-            prev ()
-        if b
-        then ok false
-        else
-          let i6 ← syntax.EmptyOp.END_LINE
-          let i7 ← lift (mask &&& i6)
-          if i7 != 0#u8
-          then
-            let b1 ←
-              core.option.Option.is_some_and
-                exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-                next ()
-            if b1
-            then ok false
-            else
-              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-              let i10 ← lift (i8 ||| i9)
-              let boundary ← lift (mask &&& i10)
-              if boundary = 0#u8
-              then ok true
-              else
-                let b2 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
-                    (exec.is_word)
-                let b3 ←
-                  core.option.Option.is_some_and
-                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
-                    (exec.is_word)
-                if b2 != b3
-                then ok (boundary = i8)
-                else ok (boundary = i9)
-          else
-            let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-            let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-            let i10 ← lift (i8 ||| i9)
-            let boundary ← lift (mask &&& i10)
-            if boundary = 0#u8
-            then ok true
-            else
-              let b1 ←
-                core.option.Option.is_some_and
-                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev (exec.is_word)
-              let b2 ←
-                core.option.Option.is_some_and
-                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next (exec.is_word)
-              if b1 != b2
-              then ok (boundary = i8)
-              else ok (boundary = i9)
-      else
-        let i6 ← syntax.EmptyOp.END_LINE
-        let i7 ← lift (mask &&& i6)
-        if i7 != 0#u8
-        then
-          let b ←
-            core.option.Option.is_some_and
-              exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
-              next ()
-          if b
-          then ok false
-          else
-            let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-            let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-            let i10 ← lift (i8 ||| i9)
-            let boundary ← lift (mask &&& i10)
-            if boundary = 0#u8
-            then ok true
-            else
-              let b1 ←
-                core.option.Option.is_some_and
-                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev (exec.is_word)
-              let b2 ←
-                core.option.Option.is_some_and
-                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next (exec.is_word)
-              if b1 != b2
-              then ok (boundary = i8)
-              else ok (boundary = i9)
-        else
-          let i8 ← syntax.EmptyOp.WORD_BOUNDARY
-          let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
-          let i10 ← lift (i8 ||| i9)
-          let boundary ← lift (mask &&& i10)
-          if boundary = 0#u8
-          then ok true
-          else
-            let b ←
-              core.option.Option.is_some_and
-                P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev (exec.is_word)
-            let b1 ←
-              core.option.Option.is_some_and
-                P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next (exec.is_word)
-            if b != b1
-            then ok (boundary = i8)
-            else ok (boundary = i9)
-
-/-- [go_regex::exec::visit_pc]:
-    Source: 'lib/go-regex/src/exec.rs', lines 998:0-1005:1 -/
-def exec.visit_pc
-  (stamps : Slice Std.Usize) (pc : Std.Usize) (stamp : Std.Usize) :
-  Result (Bool × (Slice Std.Usize))
-  := do
-  let (previous, index_mut_back) ← Slice.index_mut_usize stamps pc
-  if previous = stamp
-  then let stamps1 := index_mut_back previous
-       ok (false, stamps1)
-  else let stamps1 := index_mut_back stamp
-       ok (true, stamps1)
-
-/-- [go_regex::prog::END_OF_INPUT]
-    Source: 'lib/go-regex/src/prog.rs', lines 5:0-5:46 -/
-@[global_simps, irreducible]
-def prog.END_OF_INPUT : Std.U32 := core.num.U32.MAX
-
-/-- [go_regex::prog::LONG_FOLD]
-    Source: 'lib/go-regex/src/prog.rs', lines 6:0-6:42 -/
-@[global_simps, irreducible]
-def prog.LONG_FOLD : Result Std.U32 := 1#u32 <<< 21#i32
-
-/-- [go_regex::prog::{go_regex::prog::Inst}::op]:
-    Source: 'lib/go-regex/src/prog.rs', lines 54:4-56:5 -/
-def prog.Inst.impl.op (self : prog.Inst) : Result prog.InstOp := do
-  ok self.op
-
-/-- [go_regex::prog::{go_regex::prog::Inst}::out]:
-    Source: 'lib/go-regex/src/prog.rs', lines 59:4-61:5 -/
-def prog.Inst.impl.out (self : prog.Inst) : Result Std.U32 := do
-  ok self.out
-
-/-- [go_regex::prog::{go_regex::prog::Inst}::arg]:
-    Source: 'lib/go-regex/src/prog.rs', lines 64:4-66:5 -/
-def prog.Inst.impl.arg (self : prog.Inst) : Result Std.U32 := do
-  ok self.arg
-
-/-- [go_regex::prog::{go_regex::prog::Inst}::inline]:
-    Source: 'lib/go-regex/src/prog.rs', lines 92:4-97:5 -/
-def prog.Inst.impl.inline (self : prog.Inst) : Result Std.U32 := do
-  let a ← Array.index_usize self.inline 0#usize
-  let b ← Array.index_usize self.inline 1#usize
-  let c ← Array.index_usize self.inline 2#usize
-  ok (core.num.U32.from_le_bytes (Array.make 4#usize [ a, b, c, 0#u8 ]))
-
-/-- [go_regex::prog::{go_regex::prog::Inst}::runes]:
-    Source: 'lib/go-regex/src/prog.rs', lines 85:4-89:5 -/
-def prog.Inst.runes
-  (self : prog.Inst) (pool : Slice Std.U32) : Result (Slice Std.U32) := do
-  let start ← lift (UScalar.cast .Usize self.rune_start)
-  let i ← prog.Inst.impl.inline self
-  let len ← lift (UScalar.cast .Usize i)
-  let i1 ← start + len
-  core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice
-    Std.U32) pool { start, «end» := i1 }
-
-/-- [go_regex::prog::matches_fold]:
-    Source: 'lib/go-regex/src/prog.rs', lines 111:0-117:1 -/
-def prog.matches_fold
-  {T0 : Type _} (coreopsfunctionFnT0TupleU32U32Inst : core.ops.function.Fn T0
-  Std.U32 Std.U32) (first : Std.U32) (second : Std.U32)
-  (encoded_third : Std.U32) (rune : Std.U32) (fold : T0) :
-  Result Bool
-  := do
-  let i ← prog.LONG_FOLD
-  let i1 ← lift (~~~ i)
-  let third ← lift (encoded_third &&& i1)
-  if rune = first
-  then ok true
-  else
-    if rune = second
-    then ok true
-    else
-      if rune = third
-      then ok true
-      else
-        let i2 ← lift (encoded_third &&& i)
-        if i2 != 0#u32
-        then
-          if rune != prog.END_OF_INPUT
-          then
-            let i3 ← coreopsfunctionFnT0TupleU32U32Inst.call fold third
-            ok (i3 = rune)
-          else ok false
-        else ok false
-
-/-- [go_regex::prog::matches_basic]:
-    Source: 'lib/go-regex/src/prog.rs', lines 120:0-127:1 -/
-def prog.matches_basic
-  (op : prog.InstOp) (arg : Std.U32) (rune : Std.U32) : Result Bool := do
-  match op with
-  | prog.InstOp.Fail => ok false
-  | prog.InstOp.Match => ok false
-  | prog.InstOp.Nop => ok false
-  | prog.InstOp.Alt => ok false
-  | prog.InstOp.Capture => ok false
-  | prog.InstOp.EmptyWidth => ok false
-  | prog.InstOp.Rune => ok false
-  | prog.InstOp.Rune1 => ok (rune = arg)
-  | prog.InstOp.RuneFold => ok false
-  | prog.InstOp.RuneAny => ok (rune != prog.END_OF_INPUT)
-  | prog.InstOp.RuneAnyNotNL =>
-    let i ← lift (UScalar.cast .U32 10#u8)
-    if rune != i
-    then ok (rune != prog.END_OF_INPUT)
-    else ok false
-
-/-- [go_regex::prog::matches_class]: loop body 0:
-    Source: 'lib/go-regex/src/prog.rs', lines 134:8-143:9 -/
-@[rust_loop_body]
-def prog.matches_class_loop0.body
-  (rune : Std.U32) (ranges : Slice Std.U32) («at» : Std.Usize) :
-  Result (ControlFlow Std.Usize Bool)
-  := do
-  let i ← «at» + 1#usize
-  let i1 := Slice.len ranges
-  if i < i1
-  then
-    let i2 ← Slice.index_usize ranges «at»
-    if rune < i2
-    then ok (done false)
-    else
-      let i3 ← Slice.index_usize ranges i
-      if rune <= i3
-      then ok (done true)
-      else let at1 ← «at» + 2#usize
-           ok (cont at1)
-  else ok (done false)
-
-/-- [go_regex::prog::matches_class]: loop 0:
-    Source: 'lib/go-regex/src/prog.rs', lines 134:8-143:9 -/
-@[rust_loop]
-def prog.matches_class_loop0
-  (rune : Std.U32) (ranges : Slice Std.U32) («at» : Std.Usize) :
-  Result Bool
-  := do
-  loop
-    (fun at1 => prog.matches_class_loop0.body rune ranges at1)
-    «at»
-
-/-- [go_regex::prog::matches_class]: loop body 1:
-    Source: 'lib/go-regex/src/prog.rs', lines 154:8-165:9 -/
-@[rust_loop_body]
-def prog.matches_class_loop1.body
-  (rune : Std.U32) (ranges : Slice Std.U32) (low : Std.Usize)
-  (high : Std.Usize) :
-  Result (ControlFlow (Std.Usize × Std.Usize) Bool)
-  := do
-  if low < high
-  then
-    let i ← high - low
-    let i1 ← i / 2#usize
-    let mid ← low + i1
-    let «at» ← mid * 2#usize
-    let i2 ← Slice.index_usize ranges «at»
-    if rune < i2
-    then ok (cont (low, mid))
-    else
-      let i3 ← «at» + 1#usize
-      let i4 ← Slice.index_usize ranges i3
-      if rune > i4
-      then let low1 ← mid + 1#usize
-           ok (cont (low1, high))
-      else ok (done true)
-  else ok (done false)
-
-/-- [go_regex::prog::matches_class]: loop 1:
-    Source: 'lib/go-regex/src/prog.rs', lines 154:8-165:9 -/
-@[rust_loop]
-def prog.matches_class_loop1
-  (rune : Std.U32) (ranges : Slice Std.U32) (low : Std.Usize)
-  (high : Std.Usize) :
-  Result Bool
-  := do
-  loop
-    (fun (low1, high1) => prog.matches_class_loop1.body rune ranges low1 high1)
-    (low, high)
-
-/-- [go_regex::prog::matches_class]:
-    Source: 'lib/go-regex/src/prog.rs', lines 130:0-168:1 -/
-def prog.matches_class
-  (rune : Std.U32) (ranges : Slice Std.U32) : Result Bool := do
-  let i := Slice.len ranges
-  if i <= 8#usize
-  then prog.matches_class_loop0 rune ranges 0#usize
-  else
-    let i1 ← Slice.index_usize ranges 3#usize
-    if rune <= i1
-    then
-      let i2 ← Slice.index_usize ranges 1#usize
-      if rune <= i2
-      then let i3 ← Slice.index_usize ranges 0#usize
-           ok (rune >= i3)
-      else let i3 ← Slice.index_usize ranges 2#usize
-           ok (rune >= i3)
-    else
-      let i2 := Slice.len ranges
-      let high ← i2 / 2#usize
-      prog.matches_class_loop1 rune ranges 2#usize high
-
-/-- [go_regex::replace::MAX_GROUP_INDEX_PREFIX]
-    Source: 'lib/go-regex/src/replace.rs', lines 15:0-15:50 -/
-@[global_simps, irreducible]
-def replace.MAX_GROUP_INDEX_PREFIX : Std.Usize := 100000000#usize
-
-/-- [go_regex::replace::capture_range]:
-    Source: 'lib/go-regex/src/replace.rs', lines 94:0-104:1 -/
-def replace.capture_range
-  (slots : Slice Std.Usize) (index : Std.Usize) :
-  Result (Option (Std.Usize × Std.Usize))
-  := do
-  let i := Slice.len slots
-  let i1 ← i / 2#usize
-  if index >= i1
-  then ok none
-  else
-    let offset ← 2#usize * index
-    let start ← Slice.index_usize slots offset
-    if start = exec.UNMATCHED
-    then ok none
-    else
-      let i2 ← offset + 1#usize
-      let i3 ← Slice.index_usize slots i2
-      ok (some (start, i3))
-
-/-- [go_regex::replace::lookup_capture]: loop body 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 115:4-124:1 -/
-@[rust_loop_body]
-def replace.lookup_capture_loop.body
-  {T0 : Type _} (coreopsfunctionFnT0TupleSharedStringBoolInst :
-  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
-  (names : Slice String) (name_matches : T0) (i : Std.Usize) :
-  Result (ControlFlow Std.Usize (Option (Std.Usize × Std.Usize)))
-  := do
-  let i1 := Slice.len names
-  if i < i1
-  then
-    let s ← Slice.index_usize names i
-    let b ← coreopsfunctionFnT0TupleSharedStringBoolInst.call name_matches s
-    if b
-    then
-      let o ← replace.capture_range slots i
-      match o with
-      | none => let i2 ← i + 1#usize
-                ok (cont i2)
-      | some _ => ok (done o)
-    else let i2 ← i + 1#usize
-         ok (cont i2)
-  else ok (done none)
-
-/-- [go_regex::replace::lookup_capture]: loop 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 115:4-124:1 -/
-@[rust_loop]
-def replace.lookup_capture_loop
-  {T0 : Type _} (coreopsfunctionFnT0TupleSharedStringBoolInst :
-  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
-  (names : Slice String) (name_matches : T0) (i : Std.Usize) :
-  Result (Option (Std.Usize × Std.Usize))
-  := do
-  loop
-    (fun i1 => replace.lookup_capture_loop.body
-      coreopsfunctionFnT0TupleSharedStringBoolInst slots names name_matches i1)
-    i
-
-/-- [go_regex::replace::lookup_capture]:
-    Source: 'lib/go-regex/src/replace.rs', lines 107:0-124:1 -/
-def replace.lookup_capture
-  {T0 : Type _} (coreopsfunctionFnT0TupleShared0StringBoolInst :
-  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
-  (names : Slice String) (index : Option Std.Usize) (name_matches : T0) :
-  Result (Option (Std.Usize × Std.Usize))
-  := do
-  match index with
-  | none =>
-    replace.lookup_capture_loop coreopsfunctionFnT0TupleShared0StringBoolInst
-      slots names name_matches 1#usize
-  | some index1 => replace.capture_range slots index1
-
-/-- [go_regex::replace::should_expand_template]:
-    Source: 'lib/go-regex/src/replace.rs', lines 127:0-132:1 -/
-def replace.should_expand_template
-  (dollar : Option Std.Usize) : Result Bool := do
-  match dollar with
-  | none => ok false
-  | some _ => ok true
-
-/-- [go_regex::replace::DollarPrefix]
-    Source: 'lib/go-regex/src/replace.rs', lines 281:0-285:1 -/
-@[discriminant isize]
-inductive replace.DollarPrefix where
-| Escaped : replace.DollarPrefix
-| Braced : replace.DollarPrefix
-| Bare : replace.DollarPrefix
-
-/-- [go_regex::replace::dollar_prefix]:
-    Source: 'lib/go-regex/src/replace.rs', lines 288:0-294:1 -/
-def replace.dollar_prefix
-  (next : Option Std.U8) : Result replace.DollarPrefix := do
-  match next with
-  | none => ok replace.DollarPrefix.Bare
-  | some i =>
-    match i with
-    | 36#uscalar => ok replace.DollarPrefix.Escaped
-    | 123#uscalar => ok replace.DollarPrefix.Braced
-    | _ => ok replace.DollarPrefix.Bare
-
-/-- [go_regex::replace::after_dollar]:
-    Source: 'lib/go-regex/src/replace.rs', lines 297:0-301:1 -/
-def replace.after_dollar
-  (bytes : Slice Std.U8) (dollar : Std.Usize) :
-  Result (Std.Usize × replace.DollarPrefix)
-  := do
-  let next ← dollar + 1#usize
-  let i := Slice.len bytes
-  let byte ←
-    if next < i
-    then do
-         let i1 ← Slice.index_usize bytes next
-         ok (some i1)
-    else ok none
-  let dp ← replace.dollar_prefix byte
-  ok (next, dp)
-
-/-- [go_regex::replace::reference_bounds]: loop body 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 327:4-329:5 -/
-@[rust_loop_body]
-def replace.reference_bounds_loop.body
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
-  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
-  (chars : T0) («end» : Std.Usize) :
-  Result (ControlFlow (T0 × Std.Usize) Std.Usize)
-  := do
-  let (o, chars1) ←
-    coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst.next chars
-  match o with
-  | none => ok (done «end»)
-  | some o1 =>
-    match o1 with
-    | none => ok (done «end»)
-    | some p =>
-      let (idx, width) := p
-      let end1 ← idx + width
-      ok (cont (chars1, end1))
-
-/-- [go_regex::replace::reference_bounds]: loop 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 327:4-329:5 -/
-@[rust_loop]
-def replace.reference_bounds_loop
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
-  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
-  (chars : T0) («end» : Std.Usize) :
-  Result Std.Usize
-  := do
-  loop
-    (fun (chars1, end1) => replace.reference_bounds_loop.body
-      coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst chars1 end1)
-    (chars, «end»)
-
-/-- [go_regex::replace::reference_bounds]:
-    Source: 'lib/go-regex/src/replace.rs', lines 323:0-340:1 -/
-def replace.reference_bounds
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
-  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
-  (bytes : Slice Std.U8) (chars : T0) (braced : Bool) :
-  Result (Option (Std.Usize × Std.Usize))
-  := do
-  let «end» ←
-    replace.reference_bounds_loop
-      coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst chars 0#usize
-  if «end» = 0#usize
-  then ok none
-  else
-    if braced
-    then
-      let o ←
-        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
-          bytes «end»
-      match o with
-      | none => ok none
-      | some i =>
-        match i with
-        | 125#uscalar => let i1 ← «end» + 1#usize
-                         ok (some («end», i1))
-        | _ => ok none
-    else ok (some («end», «end»))
-
-/-- [go_regex::replace::parse_group_index]: loop body 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 350:4-358:5 -/
-@[rust_loop_body]
-def replace.parse_group_index_loop0.body
-  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
-  Result (ControlFlow (Std.Usize × Std.Usize) (Std.Usize × Bool))
-  := do
-  let i1 := Slice.len «name»
-  if i < i1
-  then
-    let i2 ← Slice.index_usize «name» i
-    let digit ← lift (core.num.U8.wrapping_sub i2 48#u8)
-    if digit > 9#u8
-    then ok (done (num, false))
-    else
-      if num >= replace.MAX_GROUP_INDEX_PREFIX
-      then ok (done (num, false))
-      else
-        let i3 ← num * 10#usize
-        let i4 ← lift (core.convert.num.FromUsizeU8.from digit)
-        let num1 ← i3 + i4
-        let i5 ← i + 1#usize
-        ok (cont (num1, i5))
-  else ok (done (num, true))
-
-/-- [go_regex::replace::parse_group_index]: loop 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 350:4-358:5 -/
-@[rust_loop]
-def replace.parse_group_index_loop0
-  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
-  Result (Std.Usize × Bool)
-  := do
-  loop
-    (fun (num1, i1) => replace.parse_group_index_loop0.body «name» num1 i1)
-    (num, i)
-
-/-- [go_regex::replace::parse_group_index]: loop body 1:
-    Source: 'lib/go-regex/src/replace.rs', lines 350:4-358:5 -/
-@[rust_loop_body]
-def replace.parse_group_index_loop1.body
-  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
-  Result (ControlFlow (Std.Usize × Std.Usize) (Std.Usize × Bool))
-  := do
-  let i1 := Slice.len «name»
-  if i < i1
-  then
-    let i2 ← Slice.index_usize «name» i
-    let digit ← lift (core.num.U8.wrapping_sub i2 48#u8)
-    if digit > 9#u8
-    then ok (done (num, false))
-    else
-      if num >= replace.MAX_GROUP_INDEX_PREFIX
-      then ok (done (num, false))
-      else
-        let i3 ← num * 10#usize
-        let i4 ← lift (core.convert.num.FromUsizeU8.from digit)
-        let num1 ← i3 + i4
-        let i5 ← i + 1#usize
-        ok (cont (num1, i5))
-  else ok (done (num, true))
-
-/-- [go_regex::replace::parse_group_index]: loop 1:
-    Source: 'lib/go-regex/src/replace.rs', lines 350:4-358:5 -/
-@[rust_loop]
-def replace.parse_group_index_loop1
-  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
-  Result (Std.Usize × Bool)
-  := do
-  loop
-    (fun (num1, i1) => replace.parse_group_index_loop1.body «name» num1 i1)
-    (num, i)
-
-/-- [go_regex::replace::parse_group_index]:
-    Source: 'lib/go-regex/src/replace.rs', lines 342:0-361:1 -/
-def replace.parse_group_index
-  («name» : Slice Std.U8) : Result (Option Std.Usize) := do
-  let i := Slice.len «name»
-  if i > 1#usize
-  then
-    let i1 ← Slice.index_usize «name» 0#usize
-    if i1 = 48#u8
-    then ok none
-    else
-      let (num, valid) ←
-        replace.parse_group_index_loop0 «name» 0#usize 0#usize
-      if valid
-      then ok (some num)
-      else ok none
-  else
-    let (num, valid) ←
-      replace.parse_group_index_loop1 «name» 0#usize 0#usize
-    if valid
-    then ok (some num)
-    else ok none
-
-/-- [go_regex::syntax::escape_simple]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 121:0-131:1 -/
-def syntax.escape_simple (c : Std.U32) : Result (Option Std.U32) := do
-  match c with
-  | 97#uscalar => ok (some 7#u32)
-  | 102#uscalar => ok (some 12#u32)
-  | 110#uscalar => ok (some 10#u32)
-  | 114#uscalar => ok (some 13#u32)
-  | 116#uscalar => ok (some 9#u32)
-  | 118#uscalar => ok (some 11#u32)
-  | _ => ok none
-
 /-- [go_regex::unicode_tables::ASCII_FOLD]
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 2893:0-2905:2 -/
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 2910:0-2922:2 -/
 @[global_simps, irreducible]
 def unicode_tables.ASCII_FOLD : Array Std.U16 128#usize :=
   Array.make 128#usize [
@@ -1550,7 +148,7 @@ def unicode_tables.ASCII_FOLD : Array Std.U16 128#usize :=
     ]
 
 /-- [go_regex::unicode_tables::SIMPLE_FOLD]
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 2313:0-2890:2 -/
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 2330:0-2907:2 -/
 def simpleFoldPart0 : {rows : List (Nat × Nat) // rows.length = 64} :=
   ⟨[
     (65, 97), (66, 98), (67, 99), (68, 100),
@@ -2507,5 +1105,1815 @@ noncomputable def unicode_tables.simple_fold (r : Std.U32) : Result Std.U32 := d
   else
     let i := Slice.len unicode_tables.SIMPLE_FOLD
     unicode_tables.simple_fold_search r 0#usize i
+
+/-- [go_regex::prog::LONG_FOLD]
+    Source: 'lib/go-regex/src/prog.rs', lines 6:0-6:42 -/
+@[global_simps, irreducible]
+def prog.LONG_FOLD : Result Std.U32 := 1#u32 <<< 21#i32
+
+/-- [go_regex::compile::fold_literal_inst]:
+    Source: 'lib/go-regex/src/compile.rs', lines 286:0-294:1 -/
+noncomputable def compile.fold_literal_inst
+  (rune : Std.U32) :
+  Result (Option (prog.InstOp × Std.U32 × Std.U32 × Std.U32))
+  := do
+  let second ← unicode_tables.simple_fold rune
+  if second = rune
+  then ok none
+  else
+    let third ← unicode_tables.simple_fold second
+    let long ←
+      if third != rune
+      then do
+           let i ← unicode_tables.simple_fold third
+           ok (i != rune)
+      else ok false
+    let i ← lift (core.convert.num.FromU32Bool.from long)
+    let i1 ← prog.LONG_FOLD
+    let i2 ← i * i1
+    let i3 ← lift (third ||| i2)
+    ok (some (prog.InstOp.RuneFold, rune, second, i3))
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::link]:
+    Source: 'lib/go-regex/src/prog.rs', lines 68:4-70:5 -/
+def prog.Inst.link
+  (self : prog.Inst) (arg : Bool) :
+  Result (Std.U32 × (Std.U32 → prog.Inst))
+  := do
+  if arg
+  then let back := fun i => { self with arg := i }
+       ok (self.arg, back)
+  else let back := fun i => { self with out := i }
+       ok (self.out, back)
+
+/-- [go_regex::compile::link]:
+    Source: 'lib/go-regex/src/compile.rs', lines 296:0-298:1 -/
+def compile.link
+  (insts : Slice prog.Inst) (link : Std.U32) :
+  Result (Std.U32 × (Std.U32 → Slice prog.Inst))
+  := do
+  let i ← link >>> 1#i32
+  let i1 ← lift (UScalar.cast .Usize i)
+  let (i2, index_mut_back) ← Slice.index_mut_usize insts i1
+  let i3 ← lift (link &&& 1#u32)
+  let (i4, link_back) ← prog.Inst.link i2 (i3 != 0#u32)
+  let back := fun i5 => let i6 := link_back i5
+                        index_mut_back i6
+  ok (i4, back)
+
+/-- [go_regex::compile::patch]: loop body 0:
+    Source: 'lib/go-regex/src/compile.rs', lines 302:4-304:5 -/
+@[rust_loop_body]
+def compile.patch_loop.body
+  (pc : Std.U32) (insts : Slice prog.Inst) (head : Std.U32) :
+  Result (ControlFlow ((Slice prog.Inst) × Std.U32) (Slice prog.Inst))
+  := do
+  if head != 0#u32
+  then
+    let (i, link_back) ← compile.link insts head
+    let (head1, i1) := core.mem.replace i pc
+    let insts1 := link_back i1
+    ok (cont (insts1, head1))
+  else ok (done insts)
+
+/-- [go_regex::compile::patch]: loop 0:
+    Source: 'lib/go-regex/src/compile.rs', lines 302:4-304:5 -/
+@[rust_loop]
+def compile.patch_loop
+  (insts : Slice prog.Inst) (head : Std.U32) (pc : Std.U32) :
+  Result (Slice prog.Inst)
+  := do
+  loop
+    (fun (insts1, head1) => compile.patch_loop.body pc insts1 head1)
+    (insts, head)
+
+/-- [go_regex::compile::patch]:
+    Source: 'lib/go-regex/src/compile.rs', lines 300:0-305:1 -/
+@[reducible]
+def compile.patch
+  (insts : Slice prog.Inst) (head : Std.U32) (pc : Std.U32) :
+  Result (Slice prog.Inst)
+  := do
+  compile.patch_loop insts head pc
+
+/-- [go_regex::compile::append]:
+    Source: 'lib/go-regex/src/compile.rs', lines 307:0-316:1 -/
+def compile.append
+  (insts : Slice prog.Inst) (first : compile.Frag) (second : compile.Frag) :
+  Result (compile.Frag × (Slice prog.Inst))
+  := do
+  if first.head = 0#u32
+  then ok ({ first with head := second.head, tail := second.tail }, insts)
+  else
+    if second.head != 0#u32
+    then
+      let (_, link_back) ← compile.link insts first.tail
+      let insts1 := link_back second.head
+      ok ({ first with tail := second.tail }, insts1)
+    else ok (first, insts)
+
+/-- [go_regex::compile::cat]:
+    Source: 'lib/go-regex/src/compile.rs', lines 318:0-329:1 -/
+def compile.cat
+  (insts : Slice prog.Inst) (first : compile.Frag) (second : compile.Frag) :
+  Result (compile.Frag × (Slice prog.Inst))
+  := do
+  if first.pc = 0#u32
+  then ok (compile.Frag.FAIL, insts)
+  else
+    if second.pc = 0#u32
+    then ok (compile.Frag.FAIL, insts)
+    else
+      let insts1 ← compile.patch insts first.head second.pc
+      let i ←
+        lift (core.num.U32.saturating_add first.min_bytes second.min_bytes)
+      ok ({ second with pc := first.pc, min_bytes := i }, insts1)
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::set_branches]:
+    Source: 'lib/go-regex/src/prog.rs', lines 72:4-75:5 -/
+def prog.Inst.set_branches
+  (self : prog.Inst) (out : Std.U32) (arg : Std.U32) : Result prog.Inst := do
+  ok { self with out, arg }
+
+/-- [go_regex::compile::alt]:
+    Source: 'lib/go-regex/src/compile.rs', lines 331:0-353:1 -/
+def compile.alt
+  (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
+  (first : compile.Frag) (second : compile.Frag) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × Std.Usize × Bool)
+  := do
+  if first.pc = 0#u32
+  then ok (core.result.Result.Ok second, insts, budget, linear)
+  else
+    if second.pc = 0#u32
+    then ok (core.result.Result.Ok first, insts, budget, linear)
+    else
+      let i ←
+        lift (core.cmp.impls.OrdU32.min first.min_bytes second.min_bytes)
+      let (r, insts1, budget1) ←
+        compile.emit insts budget prog.InstOp.Alt 0#u32 0#u32 0#u32 i
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        let i1 ← lift (UScalar.cast .Usize val.pc)
+        let (i2, index_mut_back) ←
+          alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+            prog.Inst) insts1 i1
+        let i3 ← prog.Inst.set_branches i2 first.pc second.pc
+        let insts2 := index_mut_back i3
+        let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut insts2)
+        let (links, s1) ← compile.append s first second
+        let insts3 := deref_mut_back s1
+        ok (core.result.Result.Ok
+          { val with head := links.head, tail := links.tail }, insts3, budget1,
+          false)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            compile.Frag (core.convert.FromSame compile.Limit) residual
+        ok (r1, insts1, budget1, false)
+
+/-- [go_regex::compile::dot_opcode]:
+    Source: 'lib/go-regex/src/compile.rs', lines 356:0-362:1 -/
+def compile.dot_opcode (dot_matches_newline : Bool) : Result prog.InstOp := do
+  if dot_matches_newline
+  then ok prog.InstOp.RuneAny
+  else ok prog.InstOp.RuneAnyNotNL
+
+/-- [go_regex::syntax::{go_regex::syntax::Flags}::NON_GREEDY]
+    Source: 'lib/go-regex/src/syntax.rs', lines 51:4-51:46 -/
+@[global_simps, irreducible]
+def syntax.Flags.NON_GREEDY : Result Std.U16 := 1#u16 <<< 5#i32
+
+/-- [go_regex::compile::repeat_branch_order]:
+    Source: 'lib/go-regex/src/compile.rs', lines 365:0-368:1 -/
+def compile.repeat_branch_order (flags : Std.U16) : Result (Bool × Bool) := do
+  let i ← syntax.Flags.NON_GREEDY
+  let i1 ← lift (flags &&& i)
+  ok (i1 != 0#u16, ¬ (i1 != 0#u16))
+
+/-- [go_regex::compile::capture_slot_index]:
+    Source: 'lib/go-regex/src/compile.rs', lines 371:0-373:1 -/
+def compile.capture_slot_index
+  (index : Std.U32) (closing : Bool) : Result Std.U32 := do
+  let i ← 2#u32 * index
+  let i1 ← lift (core.convert.num.FromU32Bool.from closing)
+  i + i1
+
+/-- [go_regex::compile::coalesce_empty_width]:
+    Source: 'lib/go-regex/src/compile.rs', lines 378:0-383:1 -/
+def compile.coalesce_empty_width
+  (previous : Option Std.U8) (current : Option Std.U8) : Result Bool := do
+  match previous with
+  | none => ok false
+  | some a => match current with
+              | none => ok false
+              | some b => ok (a = b)
+
+/-- [go_regex::dfa::context]:
+    Source: 'lib/go-regex/src/dfa.rs', lines 342:0-349:1 -/
+def dfa.context (rune : Std.U32) : Result (Option Std.U8) := do
+  match rune with
+  | 4294967295#uscalar => ok none
+  | 10#uscalar => ok (some 10#u8)
+  | 95#uscalar => ok (some 97#u8)
+  | _ =>
+    if 48#u32 <= rune
+    then
+      if rune <= 57#u32
+      then ok (some 97#u8)
+      else
+        if 65#u32 <= rune
+        then
+          if rune <= 90#u32
+          then ok (some 97#u8)
+          else
+            if 97#u32 <= rune
+            then if rune <= 122#u32
+                 then ok (some 97#u8)
+                 else ok (some 32#u8)
+            else ok (some 32#u8)
+        else
+          if 97#u32 <= rune
+          then if rune <= 122#u32
+               then ok (some 97#u8)
+               else ok (some 32#u8)
+          else ok (some 32#u8)
+    else
+      if 65#u32 <= rune
+      then
+        if rune <= 90#u32
+        then ok (some 97#u8)
+        else
+          if 97#u32 <= rune
+          then if rune <= 122#u32
+               then ok (some 97#u8)
+               else ok (some 32#u8)
+          else ok (some 32#u8)
+      else
+        if 97#u32 <= rune
+        then if rune <= 122#u32
+             then ok (some 97#u8)
+             else ok (some 32#u8)
+        else ok (some 32#u8)
+
+/-- [go_regex::exec::UNMATCHED]
+    Source: 'lib/go-regex/src/exec.rs', lines 15:0-15:47 -/
+@[global_simps, irreducible]
+def exec.UNMATCHED : Std.Usize := core.num.Usize.MAX
+
+/-- [go_regex::exec::select_literal_match]:
+    Source: 'lib/go-regex/src/exec.rs', lines 18:0-20:1 -/
+def exec.select_literal_match
+  {T0 : Type _} {T1 : Type _} (coreopsfunctionFnT0TupleBoolInst :
+  core.ops.function.Fn T0 Unit Bool) (coreopsfunctionFnT1TupleOptionUsizeInst :
+  core.ops.function.Fn T1 Unit (Option Std.Usize)) (latest : Std.Usize)
+  (whole : T0) (substring : T1) :
+  Result Bool
+  := do
+  if latest = 0#usize
+  then coreopsfunctionFnT0TupleBoolInst.call whole ()
+  else
+    let o ← coreopsfunctionFnT1TupleOptionUsizeInst.call substring ()
+    ok (core.option.Option.is_some o)
+
+/-- [go_regex::exec::next_match_cursor]:
+    Source: 'lib/go-regex/src/exec.rs', lines 189:0-210:1 -/
+def exec.next_match_cursor
+  (bytes : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
+  (previous_end : Std.Usize) :
+  Result (Std.Usize × Bool)
+  := do
+  if start != «end»
+  then ok («end», true)
+  else
+    let i := Slice.len bytes
+    let width ←
+      if «end» < i
+      then
+        do
+        let b ← Slice.index_usize bytes «end»
+        if b < 128#u8
+        then ok 1#usize
+        else
+          if b < 224#u8
+          then ok 2#usize
+          else if b < 240#u8
+               then ok 3#usize
+               else ok 4#usize
+      else ok 1#usize
+    let i1 ← «end» + width
+    ok (i1, «end» != previous_end)
+
+/-- [go_regex::exec::record_match]:
+    Source: 'lib/go-regex/src/exec.rs', lines 600:0-605:1 -/
+def exec.record_match
+  (slots : Slice Std.Usize) (start : Std.Usize) («end» : Std.Usize) :
+  Result (Slice Std.Usize)
+  := do
+  let i := Slice.len slots
+  if i >= 2#usize
+  then
+    let slots1 ← Slice.update slots 0#usize start
+    Slice.update slots1 1#usize «end»
+  else ok slots
+
+/-- [go_regex::exec::write_capture]:
+    Source: 'lib/go-regex/src/exec.rs', lines 612:0-619:1 -/
+def exec.write_capture
+  (slots : Slice Std.Usize) (index : Std.Usize) (pos : Std.Usize) :
+  Result ((Option Std.Usize) × (Slice Std.Usize))
+  := do
+  let (o, get_mut_back) ←
+    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice Std.Usize)
+      slots index
+  match o with
+  | none => let slots1 := get_mut_back none
+            ok (none, slots1)
+  | some _ => let slots1 := get_mut_back (some pos)
+              ok (o, slots1)
+
+/-- [go_regex::exec::is_word]:
+    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
+def exec.is_word (b : Std.U8) : Result Bool := do
+  if 48#u8 <= b
+  then
+    if b <= 57#u8
+    then ok true
+    else
+      if 65#u8 <= b
+      then
+        if b <= 90#u8
+        then ok true
+        else
+          if 97#u8 <= b
+          then
+            if b <= 122#u8
+            then ok true
+            else match b with
+                 | 95#uscalar => ok true
+                 | _ => ok false
+          else match b with
+               | 95#uscalar => ok true
+               | _ => ok false
+      else
+        if 97#u8 <= b
+        then
+          if b <= 122#u8
+          then ok true
+          else match b with
+               | 95#uscalar => ok true
+               | _ => ok false
+        else match b with
+             | 95#uscalar => ok true
+             | _ => ok false
+  else
+    if 65#u8 <= b
+    then
+      if b <= 90#u8
+      then ok true
+      else
+        if 97#u8 <= b
+        then
+          if b <= 122#u8
+          then ok true
+          else match b with
+               | 95#uscalar => ok true
+               | _ => ok false
+        else match b with
+             | 95#uscalar => ok true
+             | _ => ok false
+    else
+      if 97#u8 <= b
+      then
+        if b <= 122#u8
+        then ok true
+        else match b with
+             | 95#uscalar => ok true
+             | _ => ok false
+      else match b with
+           | 95#uscalar => ok true
+           | _ => ok false
+
+/-- [go_regex::exec::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::is_word}::call_once]:
+    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
+def P.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
+  (state : Std.U8 → Result Bool) (args : Std.U8) : Result Bool := do
+  exec.is_word args
+
+/-- Trait implementation: [go_regex::exec::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::is_word}]
+    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
+@[reducible]
+def P.Insts.CoreOpsFunctionFnOnceTupleU8Bool : core.ops.function.FnOnce (Std.U8
+  → Result Bool) Std.U8 Bool := {
+  call_once := P.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
+}
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::NO_WORD_BOUNDARY]
+    Source: 'lib/go-regex/src/syntax.rs', lines 74:4-74:51 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.NO_WORD_BOUNDARY : Result Std.U8 := 1#u8 <<< 5#i32
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::WORD_BOUNDARY]
+    Source: 'lib/go-regex/src/syntax.rs', lines 73:4-73:48 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.WORD_BOUNDARY : Result Std.U8 := 1#u8 <<< 4#i32
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::END_TEXT]
+    Source: 'lib/go-regex/src/syntax.rs', lines 72:4-72:43 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.END_TEXT : Result Std.U8 := 1#u8 <<< 3#i32
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::BEGIN_TEXT]
+    Source: 'lib/go-regex/src/syntax.rs', lines 71:4-71:45 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.BEGIN_TEXT : Result Std.U8 := 1#u8 <<< 2#i32
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::END_LINE]
+    Source: 'lib/go-regex/src/syntax.rs', lines 70:4-70:43 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.END_LINE : Result Std.U8 := 1#u8 <<< 1#i32
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::BEGIN_LINE]
+    Source: 'lib/go-regex/src/syntax.rs', lines 69:4-69:45 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.BEGIN_LINE : Result Std.U8 := 1#u8 <<< 0#i32
+
+/-- [go_regex::exec::match_empty_width::{closure#1}]
+    Source: 'lib/go-regex/src/exec.rs', lines 650:61-650:75 -/
+@[reducible]
+def exec.match_empty_width.closure_1 := Unit
+
+/-- [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure#1}}::call_once]:
+    Source: 'lib/go-regex/src/exec.rs', lines 650:61-650:75 -/
+def
+  exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
+  (c : exec.match_empty_width.closure_1) (tupled_args : Std.U8) :
+  Result Bool
+  := do
+  ok (tupled_args != 10#u8)
+
+/-- Trait implementation: [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure#1}}]
+    Source: 'lib/go-regex/src/exec.rs', lines 650:61-650:75 -/
+@[reducible]
+def exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
+  core.ops.function.FnOnce exec.match_empty_width.closure_1 Std.U8 Bool := {
+  call_once :=
+    exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
+}
+
+/-- [go_regex::exec::match_empty_width::{closure}]
+    Source: 'lib/go-regex/src/exec.rs', lines 649:63-649:77 -/
+@[reducible]
+def exec.match_empty_width.closure := Unit
+
+/-- [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure}}::call_once]:
+    Source: 'lib/go-regex/src/exec.rs', lines 649:63-649:77 -/
+def
+  exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
+  (c : exec.match_empty_width.closure) (tupled_args : Std.U8) :
+  Result Bool
+  := do
+  ok (tupled_args != 10#u8)
+
+/-- Trait implementation: [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure}}]
+    Source: 'lib/go-regex/src/exec.rs', lines 649:63-649:77 -/
+@[reducible]
+def exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
+  core.ops.function.FnOnce exec.match_empty_width.closure Std.U8 Bool := {
+  call_once :=
+    exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
+}
+
+/-- [go_regex::exec::match_empty_width]:
+    Source: 'lib/go-regex/src/exec.rs', lines 646:0-663:1 -/
+def exec.match_empty_width
+  (prev : Option Std.U8) (next : Option Std.U8) (mask : Std.U8) :
+  Result Bool
+  := do
+  let i ← syntax.EmptyOp.BEGIN_TEXT
+  let i1 ← lift (mask &&& i)
+  if i1 != 0#u8
+  then
+    let b := core.option.Option.is_some prev
+    if b
+    then ok false
+    else
+      let i2 ← syntax.EmptyOp.END_TEXT
+      let i3 ← lift (mask &&& i2)
+      if i3 != 0#u8
+      then
+        let b1 := core.option.Option.is_some next
+        if b1
+        then ok false
+        else
+          let i4 ← syntax.EmptyOp.BEGIN_LINE
+          let i5 ← lift (mask &&& i4)
+          if i5 != 0#u8
+          then
+            let b2 ←
+              core.option.Option.is_some_and
+                exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+                prev ()
+            if b2
+            then ok false
+            else
+              let i6 ← syntax.EmptyOp.END_LINE
+              let i7 ← lift (mask &&& i6)
+              if i7 != 0#u8
+              then
+                let b3 ←
+                  core.option.Option.is_some_and
+                    exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+                    next ()
+                if b3
+                then ok false
+                else
+                  let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+                  let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+                  let i10 ← lift (i8 ||| i9)
+                  let boundary ← lift (mask &&& i10)
+                  if boundary = 0#u8
+                  then ok true
+                  else
+                    let b4 ←
+                      core.option.Option.is_some_and
+                        P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
+                        (exec.is_word)
+                    let b5 ←
+                      core.option.Option.is_some_and
+                        P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
+                        (exec.is_word)
+                    if b4 != b5
+                    then ok (boundary = i8)
+                    else ok (boundary = i9)
+              else
+                let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+                let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+                let i10 ← lift (i8 ||| i9)
+                let boundary ← lift (mask &&& i10)
+                if boundary = 0#u8
+                then ok true
+                else
+                  let b3 ←
+                    core.option.Option.is_some_and
+                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
+                      (exec.is_word)
+                  let b4 ←
+                    core.option.Option.is_some_and
+                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
+                      (exec.is_word)
+                  if b3 != b4
+                  then ok (boundary = i8)
+                  else ok (boundary = i9)
+          else
+            let i6 ← syntax.EmptyOp.END_LINE
+            let i7 ← lift (mask &&& i6)
+            if i7 != 0#u8
+            then
+              let b2 ←
+                core.option.Option.is_some_and
+                  exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+                  next ()
+              if b2
+              then ok false
+              else
+                let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+                let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+                let i10 ← lift (i8 ||| i9)
+                let boundary ← lift (mask &&& i10)
+                if boundary = 0#u8
+                then ok true
+                else
+                  let b3 ←
+                    core.option.Option.is_some_and
+                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
+                      (exec.is_word)
+                  let b4 ←
+                    core.option.Option.is_some_and
+                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
+                      (exec.is_word)
+                  if b3 != b4
+                  then ok (boundary = i8)
+                  else ok (boundary = i9)
+            else
+              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+              let i10 ← lift (i8 ||| i9)
+              let boundary ← lift (mask &&& i10)
+              if boundary = 0#u8
+              then ok true
+              else
+                let b2 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
+                    (exec.is_word)
+                let b3 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
+                    (exec.is_word)
+                if b2 != b3
+                then ok (boundary = i8)
+                else ok (boundary = i9)
+      else
+        let i4 ← syntax.EmptyOp.BEGIN_LINE
+        let i5 ← lift (mask &&& i4)
+        if i5 != 0#u8
+        then
+          let b1 ←
+            core.option.Option.is_some_and
+              exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+              prev ()
+          if b1
+          then ok false
+          else
+            let i6 ← syntax.EmptyOp.END_LINE
+            let i7 ← lift (mask &&& i6)
+            if i7 != 0#u8
+            then
+              let b2 ←
+                core.option.Option.is_some_and
+                  exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+                  next ()
+              if b2
+              then ok false
+              else
+                let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+                let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+                let i10 ← lift (i8 ||| i9)
+                let boundary ← lift (mask &&& i10)
+                if boundary = 0#u8
+                then ok true
+                else
+                  let b3 ←
+                    core.option.Option.is_some_and
+                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
+                      (exec.is_word)
+                  let b4 ←
+                    core.option.Option.is_some_and
+                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
+                      (exec.is_word)
+                  if b3 != b4
+                  then ok (boundary = i8)
+                  else ok (boundary = i9)
+            else
+              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+              let i10 ← lift (i8 ||| i9)
+              let boundary ← lift (mask &&& i10)
+              if boundary = 0#u8
+              then ok true
+              else
+                let b2 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
+                    (exec.is_word)
+                let b3 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
+                    (exec.is_word)
+                if b2 != b3
+                then ok (boundary = i8)
+                else ok (boundary = i9)
+        else
+          let i6 ← syntax.EmptyOp.END_LINE
+          let i7 ← lift (mask &&& i6)
+          if i7 != 0#u8
+          then
+            let b1 ←
+              core.option.Option.is_some_and
+                exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+                next ()
+            if b1
+            then ok false
+            else
+              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+              let i10 ← lift (i8 ||| i9)
+              let boundary ← lift (mask &&& i10)
+              if boundary = 0#u8
+              then ok true
+              else
+                let b2 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
+                    (exec.is_word)
+                let b3 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
+                    (exec.is_word)
+                if b2 != b3
+                then ok (boundary = i8)
+                else ok (boundary = i9)
+          else
+            let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+            let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+            let i10 ← lift (i8 ||| i9)
+            let boundary ← lift (mask &&& i10)
+            if boundary = 0#u8
+            then ok true
+            else
+              let b1 ←
+                core.option.Option.is_some_and
+                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev (exec.is_word)
+              let b2 ←
+                core.option.Option.is_some_and
+                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next (exec.is_word)
+              if b1 != b2
+              then ok (boundary = i8)
+              else ok (boundary = i9)
+  else
+    let i2 ← syntax.EmptyOp.END_TEXT
+    let i3 ← lift (mask &&& i2)
+    if i3 != 0#u8
+    then
+      let b := core.option.Option.is_some next
+      if b
+      then ok false
+      else
+        let i4 ← syntax.EmptyOp.BEGIN_LINE
+        let i5 ← lift (mask &&& i4)
+        if i5 != 0#u8
+        then
+          let b1 ←
+            core.option.Option.is_some_and
+              exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+              prev ()
+          if b1
+          then ok false
+          else
+            let i6 ← syntax.EmptyOp.END_LINE
+            let i7 ← lift (mask &&& i6)
+            if i7 != 0#u8
+            then
+              let b2 ←
+                core.option.Option.is_some_and
+                  exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+                  next ()
+              if b2
+              then ok false
+              else
+                let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+                let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+                let i10 ← lift (i8 ||| i9)
+                let boundary ← lift (mask &&& i10)
+                if boundary = 0#u8
+                then ok true
+                else
+                  let b3 ←
+                    core.option.Option.is_some_and
+                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
+                      (exec.is_word)
+                  let b4 ←
+                    core.option.Option.is_some_and
+                      P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
+                      (exec.is_word)
+                  if b3 != b4
+                  then ok (boundary = i8)
+                  else ok (boundary = i9)
+            else
+              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+              let i10 ← lift (i8 ||| i9)
+              let boundary ← lift (mask &&& i10)
+              if boundary = 0#u8
+              then ok true
+              else
+                let b2 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
+                    (exec.is_word)
+                let b3 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
+                    (exec.is_word)
+                if b2 != b3
+                then ok (boundary = i8)
+                else ok (boundary = i9)
+        else
+          let i6 ← syntax.EmptyOp.END_LINE
+          let i7 ← lift (mask &&& i6)
+          if i7 != 0#u8
+          then
+            let b1 ←
+              core.option.Option.is_some_and
+                exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+                next ()
+            if b1
+            then ok false
+            else
+              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+              let i10 ← lift (i8 ||| i9)
+              let boundary ← lift (mask &&& i10)
+              if boundary = 0#u8
+              then ok true
+              else
+                let b2 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
+                    (exec.is_word)
+                let b3 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
+                    (exec.is_word)
+                if b2 != b3
+                then ok (boundary = i8)
+                else ok (boundary = i9)
+          else
+            let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+            let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+            let i10 ← lift (i8 ||| i9)
+            let boundary ← lift (mask &&& i10)
+            if boundary = 0#u8
+            then ok true
+            else
+              let b1 ←
+                core.option.Option.is_some_and
+                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev (exec.is_word)
+              let b2 ←
+                core.option.Option.is_some_and
+                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next (exec.is_word)
+              if b1 != b2
+              then ok (boundary = i8)
+              else ok (boundary = i9)
+    else
+      let i4 ← syntax.EmptyOp.BEGIN_LINE
+      let i5 ← lift (mask &&& i4)
+      if i5 != 0#u8
+      then
+        let b ←
+          core.option.Option.is_some_and
+            exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+            prev ()
+        if b
+        then ok false
+        else
+          let i6 ← syntax.EmptyOp.END_LINE
+          let i7 ← lift (mask &&& i6)
+          if i7 != 0#u8
+          then
+            let b1 ←
+              core.option.Option.is_some_and
+                exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+                next ()
+            if b1
+            then ok false
+            else
+              let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+              let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+              let i10 ← lift (i8 ||| i9)
+              let boundary ← lift (mask &&& i10)
+              if boundary = 0#u8
+              then ok true
+              else
+                let b2 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev
+                    (exec.is_word)
+                let b3 ←
+                  core.option.Option.is_some_and
+                    P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next
+                    (exec.is_word)
+                if b2 != b3
+                then ok (boundary = i8)
+                else ok (boundary = i9)
+          else
+            let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+            let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+            let i10 ← lift (i8 ||| i9)
+            let boundary ← lift (mask &&& i10)
+            if boundary = 0#u8
+            then ok true
+            else
+              let b1 ←
+                core.option.Option.is_some_and
+                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev (exec.is_word)
+              let b2 ←
+                core.option.Option.is_some_and
+                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next (exec.is_word)
+              if b1 != b2
+              then ok (boundary = i8)
+              else ok (boundary = i9)
+      else
+        let i6 ← syntax.EmptyOp.END_LINE
+        let i7 ← lift (mask &&& i6)
+        if i7 != 0#u8
+        then
+          let b ←
+            core.option.Option.is_some_and
+              exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool
+              next ()
+          if b
+          then ok false
+          else
+            let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+            let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+            let i10 ← lift (i8 ||| i9)
+            let boundary ← lift (mask &&& i10)
+            if boundary = 0#u8
+            then ok true
+            else
+              let b1 ←
+                core.option.Option.is_some_and
+                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev (exec.is_word)
+              let b2 ←
+                core.option.Option.is_some_and
+                  P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next (exec.is_word)
+              if b1 != b2
+              then ok (boundary = i8)
+              else ok (boundary = i9)
+        else
+          let i8 ← syntax.EmptyOp.WORD_BOUNDARY
+          let i9 ← syntax.EmptyOp.NO_WORD_BOUNDARY
+          let i10 ← lift (i8 ||| i9)
+          let boundary ← lift (mask &&& i10)
+          if boundary = 0#u8
+          then ok true
+          else
+            let b ←
+              core.option.Option.is_some_and
+                P.Insts.CoreOpsFunctionFnOnceTupleU8Bool prev (exec.is_word)
+            let b1 ←
+              core.option.Option.is_some_and
+                P.Insts.CoreOpsFunctionFnOnceTupleU8Bool next (exec.is_word)
+            if b != b1
+            then ok (boundary = i8)
+            else ok (boundary = i9)
+
+/-- [go_regex::exec::visit_pc]:
+    Source: 'lib/go-regex/src/exec.rs', lines 998:0-1005:1 -/
+def exec.visit_pc
+  (stamps : Slice Std.Usize) (pc : Std.Usize) (stamp : Std.Usize) :
+  Result (Bool × (Slice Std.Usize))
+  := do
+  let (previous, index_mut_back) ← Slice.index_mut_usize stamps pc
+  if previous = stamp
+  then let stamps1 := index_mut_back previous
+       ok (false, stamps1)
+  else let stamps1 := index_mut_back stamp
+       ok (true, stamps1)
+
+/-- [go_regex::prog::END_OF_INPUT]
+    Source: 'lib/go-regex/src/prog.rs', lines 5:0-5:46 -/
+@[global_simps, irreducible]
+def prog.END_OF_INPUT : Std.U32 := core.num.U32.MAX
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::op]:
+    Source: 'lib/go-regex/src/prog.rs', lines 54:4-56:5 -/
+def prog.Inst.impl.op (self : prog.Inst) : Result prog.InstOp := do
+  ok self.op
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::out]:
+    Source: 'lib/go-regex/src/prog.rs', lines 59:4-61:5 -/
+def prog.Inst.impl.out (self : prog.Inst) : Result Std.U32 := do
+  ok self.out
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::arg]:
+    Source: 'lib/go-regex/src/prog.rs', lines 64:4-66:5 -/
+def prog.Inst.impl.arg (self : prog.Inst) : Result Std.U32 := do
+  ok self.arg
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::inline]:
+    Source: 'lib/go-regex/src/prog.rs', lines 92:4-97:5 -/
+def prog.Inst.impl.inline (self : prog.Inst) : Result Std.U32 := do
+  let a ← Array.index_usize self.inline 0#usize
+  let b ← Array.index_usize self.inline 1#usize
+  let c ← Array.index_usize self.inline 2#usize
+  ok (core.num.U32.from_le_bytes (Array.make 4#usize [ a, b, c, 0#u8 ]))
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::runes]:
+    Source: 'lib/go-regex/src/prog.rs', lines 85:4-89:5 -/
+def prog.Inst.runes
+  (self : prog.Inst) (pool : Slice Std.U32) : Result (Slice Std.U32) := do
+  let start ← lift (UScalar.cast .Usize self.rune_start)
+  let i ← prog.Inst.impl.inline self
+  let len ← lift (UScalar.cast .Usize i)
+  let i1 ← start + len
+  core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice
+    Std.U32) pool { start, «end» := i1 }
+
+/-- [go_regex::unicode_tables::{impl core::ops::function::Fn<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call]:
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
+    Visibility: public -/
+noncomputable def P.Insts.CoreOpsFunctionFnTupleU32U32.call
+  (state : Std.U32 → Result Std.U32) (args : Std.U32) : Result Std.U32 := do
+  unicode_tables.simple_fold args
+
+/-- [go_regex::unicode_tables::{impl core::ops::function::FnMut<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call_mut]:
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
+    Visibility: public -/
+noncomputable def P.Insts.CoreOpsFunctionFnMutTupleU32U32.call_mut
+  (state : Std.U32 → Result Std.U32) (args : Std.U32) :
+  Result (Std.U32 × (Std.U32 → Result Std.U32))
+  := do
+  let i ← unicode_tables.simple_fold args
+  ok (i, state)
+
+/-- [go_regex::unicode_tables::{impl core::ops::function::FnOnce<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call_once]:
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
+    Visibility: public -/
+noncomputable def P.Insts.CoreOpsFunctionFnOnceTupleU32U32.call_once
+  (state : Std.U32 → Result Std.U32) (args : Std.U32) : Result Std.U32 := do
+  unicode_tables.simple_fold args
+
+/-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::FnOnce<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
+@[reducible]
+noncomputable def P.Insts.CoreOpsFunctionFnOnceTupleU32U32 : core.ops.function.FnOnce
+  (Std.U32 → Result Std.U32) Std.U32 Std.U32 := {
+  call_once := P.Insts.CoreOpsFunctionFnOnceTupleU32U32.call_once
+}
+
+/-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::FnMut<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
+@[reducible]
+noncomputable def P.Insts.CoreOpsFunctionFnMutTupleU32U32 : core.ops.function.FnMut (Std.U32
+  → Result Std.U32) Std.U32 Std.U32 := {
+  FnOnceInst := P.Insts.CoreOpsFunctionFnOnceTupleU32U32
+  call_mut := P.Insts.CoreOpsFunctionFnMutTupleU32U32.call_mut
+}
+
+/-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::Fn<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
+@[reducible]
+noncomputable def P.Insts.CoreOpsFunctionFnTupleU32U32 : core.ops.function.Fn (Std.U32 →
+  Result Std.U32) Std.U32 Std.U32 := {
+  FnMutInst := P.Insts.CoreOpsFunctionFnMutTupleU32U32
+  call := P.Insts.CoreOpsFunctionFnTupleU32U32.call
+}
+
+/-- [go_regex::prog::matches_class]: loop body 0:
+    Source: 'lib/go-regex/src/prog.rs', lines 134:8-143:9 -/
+@[rust_loop_body]
+def prog.matches_class_loop0.body
+  (rune : Std.U32) (ranges : Slice Std.U32) («at» : Std.Usize) :
+  Result (ControlFlow Std.Usize Bool)
+  := do
+  let i ← «at» + 1#usize
+  let i1 := Slice.len ranges
+  if i < i1
+  then
+    let i2 ← Slice.index_usize ranges «at»
+    if rune < i2
+    then ok (done false)
+    else
+      let i3 ← Slice.index_usize ranges i
+      if rune <= i3
+      then ok (done true)
+      else let at1 ← «at» + 2#usize
+           ok (cont at1)
+  else ok (done false)
+
+/-- [go_regex::prog::matches_class]: loop 0:
+    Source: 'lib/go-regex/src/prog.rs', lines 134:8-143:9 -/
+@[rust_loop]
+def prog.matches_class_loop0
+  (rune : Std.U32) (ranges : Slice Std.U32) («at» : Std.Usize) :
+  Result Bool
+  := do
+  loop
+    (fun at1 => prog.matches_class_loop0.body rune ranges at1)
+    «at»
+
+/-- [go_regex::prog::matches_class]: loop body 1:
+    Source: 'lib/go-regex/src/prog.rs', lines 154:8-165:9 -/
+@[rust_loop_body]
+def prog.matches_class_loop1.body
+  (rune : Std.U32) (ranges : Slice Std.U32) (low : Std.Usize)
+  (high : Std.Usize) :
+  Result (ControlFlow (Std.Usize × Std.Usize) Bool)
+  := do
+  if low < high
+  then
+    let i ← high - low
+    let i1 ← i / 2#usize
+    let mid ← low + i1
+    let «at» ← mid * 2#usize
+    let i2 ← Slice.index_usize ranges «at»
+    if rune < i2
+    then ok (cont (low, mid))
+    else
+      let i3 ← «at» + 1#usize
+      let i4 ← Slice.index_usize ranges i3
+      if rune > i4
+      then let low1 ← mid + 1#usize
+           ok (cont (low1, high))
+      else ok (done true)
+  else ok (done false)
+
+/-- [go_regex::prog::matches_class]: loop 1:
+    Source: 'lib/go-regex/src/prog.rs', lines 154:8-165:9 -/
+@[rust_loop]
+def prog.matches_class_loop1
+  (rune : Std.U32) (ranges : Slice Std.U32) (low : Std.Usize)
+  (high : Std.Usize) :
+  Result Bool
+  := do
+  loop
+    (fun (low1, high1) => prog.matches_class_loop1.body rune ranges low1 high1)
+    (low, high)
+
+/-- [go_regex::prog::matches_class]:
+    Source: 'lib/go-regex/src/prog.rs', lines 130:0-168:1 -/
+def prog.matches_class
+  (rune : Std.U32) (ranges : Slice Std.U32) : Result Bool := do
+  let i := Slice.len ranges
+  if i <= 8#usize
+  then prog.matches_class_loop0 rune ranges 0#usize
+  else
+    let i1 ← Slice.index_usize ranges 3#usize
+    if rune <= i1
+    then
+      let i2 ← Slice.index_usize ranges 1#usize
+      if rune <= i2
+      then let i3 ← Slice.index_usize ranges 0#usize
+           ok (rune >= i3)
+      else let i3 ← Slice.index_usize ranges 2#usize
+           ok (rune >= i3)
+    else
+      let i2 := Slice.len ranges
+      let high ← i2 / 2#usize
+      prog.matches_class_loop1 rune ranges 2#usize high
+
+/-- [go_regex::prog::matches_basic]:
+    Source: 'lib/go-regex/src/prog.rs', lines 120:0-127:1 -/
+def prog.matches_basic
+  (op : prog.InstOp) (arg : Std.U32) (rune : Std.U32) : Result Bool := do
+  match op with
+  | prog.InstOp.Fail => ok false
+  | prog.InstOp.Match => ok false
+  | prog.InstOp.Nop => ok false
+  | prog.InstOp.Alt => ok false
+  | prog.InstOp.Capture => ok false
+  | prog.InstOp.EmptyWidth => ok false
+  | prog.InstOp.Rune => ok false
+  | prog.InstOp.Rune1 => ok (rune = arg)
+  | prog.InstOp.RuneFold => ok false
+  | prog.InstOp.RuneAny => ok (rune != prog.END_OF_INPUT)
+  | prog.InstOp.RuneAnyNotNL =>
+    let i ← lift (UScalar.cast .U32 10#u8)
+    if rune != i
+    then ok (rune != prog.END_OF_INPUT)
+    else ok false
+
+/-- [go_regex::prog::matches_fold]:
+    Source: 'lib/go-regex/src/prog.rs', lines 111:0-117:1 -/
+def prog.matches_fold
+  {T0 : Type _} (coreopsfunctionFnT0TupleU32U32Inst : core.ops.function.Fn T0
+  Std.U32 Std.U32) (first : Std.U32) (second : Std.U32)
+  (encoded_third : Std.U32) (rune : Std.U32) (fold : T0) :
+  Result Bool
+  := do
+  let i ← prog.LONG_FOLD
+  let i1 ← lift (~~~ i)
+  let third ← lift (encoded_third &&& i1)
+  if rune = first
+  then ok true
+  else
+    if rune = second
+    then ok true
+    else
+      if rune = third
+      then ok true
+      else
+        let i2 ← lift (encoded_third &&& i)
+        if i2 != 0#u32
+        then
+          if rune != prog.END_OF_INPUT
+          then
+            let i3 ← coreopsfunctionFnT0TupleU32U32Inst.call fold third
+            ok (i3 = rune)
+          else ok false
+        else ok false
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::matches]:
+    Source: 'lib/go-regex/src/prog.rs', lines 100:4-107:5 -/
+noncomputable def prog.Inst.matches
+  (self : prog.Inst) (op : prog.InstOp) (rune : Std.U32) (pool : Slice Std.U32)
+  :
+  Result Bool
+  := do
+  match op with
+  | prog.InstOp.Fail => fail panic
+  | prog.InstOp.Match => fail panic
+  | prog.InstOp.Nop => fail panic
+  | prog.InstOp.Alt => fail panic
+  | prog.InstOp.Capture => fail panic
+  | prog.InstOp.EmptyWidth => fail panic
+  | prog.InstOp.Rune =>
+    let s ← prog.Inst.runes self pool
+    prog.matches_class rune s
+  | prog.InstOp.Rune1 => prog.matches_basic prog.InstOp.Rune1 self.arg rune
+  | prog.InstOp.RuneFold =>
+    let i ← prog.Inst.impl.inline self
+    prog.matches_fold P.Insts.CoreOpsFunctionFnTupleU32U32 self.arg
+      self.rune_start i rune (unicode_tables.simple_fold)
+  | prog.InstOp.RuneAny => prog.matches_basic prog.InstOp.RuneAny self.arg rune
+  | prog.InstOp.RuneAnyNotNL =>
+    prog.matches_basic prog.InstOp.RuneAnyNotNL self.arg rune
+
+/-- [go_regex::replace::MAX_GROUP_INDEX_PREFIX]
+    Source: 'lib/go-regex/src/replace.rs', lines 15:0-15:50 -/
+@[global_simps, irreducible]
+def replace.MAX_GROUP_INDEX_PREFIX : Std.Usize := 100000000#usize
+
+/-- [go_regex::replace::capture_range]:
+    Source: 'lib/go-regex/src/replace.rs', lines 94:0-104:1 -/
+def replace.capture_range
+  (slots : Slice Std.Usize) (index : Std.Usize) :
+  Result (Option (Std.Usize × Std.Usize))
+  := do
+  let i := Slice.len slots
+  let i1 ← i / 2#usize
+  if index >= i1
+  then ok none
+  else
+    let offset ← 2#usize * index
+    let start ← Slice.index_usize slots offset
+    if start = exec.UNMATCHED
+    then ok none
+    else
+      let i2 ← offset + 1#usize
+      let i3 ← Slice.index_usize slots i2
+      ok (some (start, i3))
+
+/-- [go_regex::replace::lookup_capture]: loop body 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 115:4-124:1 -/
+@[rust_loop_body]
+def replace.lookup_capture_loop.body
+  {T0 : Type _} (coreopsfunctionFnT0TupleSharedStringBoolInst :
+  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
+  (names : Slice String) (name_matches : T0) (i : Std.Usize) :
+  Result (ControlFlow Std.Usize (Option (Std.Usize × Std.Usize)))
+  := do
+  let i1 := Slice.len names
+  if i < i1
+  then
+    let s ← Slice.index_usize names i
+    let b ← coreopsfunctionFnT0TupleSharedStringBoolInst.call name_matches s
+    if b
+    then
+      let o ← replace.capture_range slots i
+      match o with
+      | none => let i2 ← i + 1#usize
+                ok (cont i2)
+      | some _ => ok (done o)
+    else let i2 ← i + 1#usize
+         ok (cont i2)
+  else ok (done none)
+
+/-- [go_regex::replace::lookup_capture]: loop 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 115:4-124:1 -/
+@[rust_loop]
+def replace.lookup_capture_loop
+  {T0 : Type _} (coreopsfunctionFnT0TupleSharedStringBoolInst :
+  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
+  (names : Slice String) (name_matches : T0) (i : Std.Usize) :
+  Result (Option (Std.Usize × Std.Usize))
+  := do
+  loop
+    (fun i1 => replace.lookup_capture_loop.body
+      coreopsfunctionFnT0TupleSharedStringBoolInst slots names name_matches i1)
+    i
+
+/-- [go_regex::replace::lookup_capture]:
+    Source: 'lib/go-regex/src/replace.rs', lines 107:0-124:1 -/
+def replace.lookup_capture
+  {T0 : Type _} (coreopsfunctionFnT0TupleShared0StringBoolInst :
+  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
+  (names : Slice String) (index : Option Std.Usize) (name_matches : T0) :
+  Result (Option (Std.Usize × Std.Usize))
+  := do
+  match index with
+  | none =>
+    replace.lookup_capture_loop coreopsfunctionFnT0TupleShared0StringBoolInst
+      slots names name_matches 1#usize
+  | some index1 => replace.capture_range slots index1
+
+/-- [go_regex::replace::should_expand_template]:
+    Source: 'lib/go-regex/src/replace.rs', lines 127:0-132:1 -/
+def replace.should_expand_template
+  (dollar : Option Std.Usize) : Result Bool := do
+  match dollar with
+  | none => ok false
+  | some _ => ok true
+
+/-- [go_regex::replace::DollarPrefix]
+    Source: 'lib/go-regex/src/replace.rs', lines 281:0-285:1 -/
+@[discriminant isize]
+inductive replace.DollarPrefix where
+| Escaped : replace.DollarPrefix
+| Braced : replace.DollarPrefix
+| Bare : replace.DollarPrefix
+
+/-- [go_regex::replace::dollar_prefix]:
+    Source: 'lib/go-regex/src/replace.rs', lines 288:0-294:1 -/
+def replace.dollar_prefix
+  (next : Option Std.U8) : Result replace.DollarPrefix := do
+  match next with
+  | none => ok replace.DollarPrefix.Bare
+  | some i =>
+    match i with
+    | 36#uscalar => ok replace.DollarPrefix.Escaped
+    | 123#uscalar => ok replace.DollarPrefix.Braced
+    | _ => ok replace.DollarPrefix.Bare
+
+/-- [go_regex::replace::after_dollar]:
+    Source: 'lib/go-regex/src/replace.rs', lines 297:0-301:1 -/
+def replace.after_dollar
+  (bytes : Slice Std.U8) (dollar : Std.Usize) :
+  Result (Std.Usize × replace.DollarPrefix)
+  := do
+  let next ← dollar + 1#usize
+  let i := Slice.len bytes
+  let byte ←
+    if next < i
+    then do
+         let i1 ← Slice.index_usize bytes next
+         ok (some i1)
+    else ok none
+  let dp ← replace.dollar_prefix byte
+  ok (next, dp)
+
+/-- [go_regex::unicode_tables::LETTER_OR_DIGIT]
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 2185:0-2327:2 -/
+def letterOrDigitPart0 : {rows : List (Nat × Nat) // rows.length = 64} :=
+  ⟨[
+    (48, 57), (65, 90), (97, 122), (170, 170),
+    (181, 181), (186, 186), (192, 214), (216, 246),
+    (248, 705), (710, 721), (736, 740), (748, 748),
+    (750, 750), (880, 884), (886, 887), (890, 893),
+    (895, 895), (902, 902), (904, 906), (908, 908),
+    (910, 929), (931, 1013), (1015, 1153), (1162, 1327),
+    (1329, 1366), (1369, 1369), (1376, 1416), (1488, 1514),
+    (1519, 1522), (1568, 1610), (1632, 1641), (1646, 1647),
+    (1649, 1747), (1749, 1749), (1765, 1766), (1774, 1788),
+    (1791, 1791), (1808, 1808), (1810, 1839), (1869, 1957),
+    (1969, 1969), (1984, 2026), (2036, 2037), (2042, 2042),
+    (2048, 2069), (2074, 2074), (2084, 2084), (2088, 2088),
+    (2112, 2136), (2144, 2154), (2160, 2183), (2185, 2190),
+    (2208, 2249), (2308, 2361), (2365, 2365), (2384, 2384),
+    (2392, 2401), (2406, 2415), (2417, 2432), (2437, 2444),
+    (2447, 2448), (2451, 2472), (2474, 2480), (2482, 2482)
+  ], rfl⟩
+
+def letterOrDigitPart1 : {rows : List (Nat × Nat) // rows.length = 64} :=
+  ⟨[
+    (2486, 2489), (2493, 2493), (2510, 2510), (2524, 2525),
+    (2527, 2529), (2534, 2545), (2556, 2556), (2565, 2570),
+    (2575, 2576), (2579, 2600), (2602, 2608), (2610, 2611),
+    (2613, 2614), (2616, 2617), (2649, 2652), (2654, 2654),
+    (2662, 2671), (2674, 2676), (2693, 2701), (2703, 2705),
+    (2707, 2728), (2730, 2736), (2738, 2739), (2741, 2745),
+    (2749, 2749), (2768, 2768), (2784, 2785), (2790, 2799),
+    (2809, 2809), (2821, 2828), (2831, 2832), (2835, 2856),
+    (2858, 2864), (2866, 2867), (2869, 2873), (2877, 2877),
+    (2908, 2909), (2911, 2913), (2918, 2927), (2929, 2929),
+    (2947, 2947), (2949, 2954), (2958, 2960), (2962, 2965),
+    (2969, 2970), (2972, 2972), (2974, 2975), (2979, 2980),
+    (2984, 2986), (2990, 3001), (3024, 3024), (3046, 3055),
+    (3077, 3084), (3086, 3088), (3090, 3112), (3114, 3129),
+    (3133, 3133), (3160, 3162), (3165, 3165), (3168, 3169),
+    (3174, 3183), (3200, 3200), (3205, 3212), (3214, 3216)
+  ], rfl⟩
+
+def letterOrDigitPart2 : {rows : List (Nat × Nat) // rows.length = 64} :=
+  ⟨[
+    (3218, 3240), (3242, 3251), (3253, 3257), (3261, 3261),
+    (3293, 3294), (3296, 3297), (3302, 3311), (3313, 3314),
+    (3332, 3340), (3342, 3344), (3346, 3386), (3389, 3389),
+    (3406, 3406), (3412, 3414), (3423, 3425), (3430, 3439),
+    (3450, 3455), (3461, 3478), (3482, 3505), (3507, 3515),
+    (3517, 3517), (3520, 3526), (3558, 3567), (3585, 3632),
+    (3634, 3635), (3648, 3654), (3664, 3673), (3713, 3714),
+    (3716, 3716), (3718, 3722), (3724, 3747), (3749, 3749),
+    (3751, 3760), (3762, 3763), (3773, 3773), (3776, 3780),
+    (3782, 3782), (3792, 3801), (3804, 3807), (3840, 3840),
+    (3872, 3881), (3904, 3911), (3913, 3948), (3976, 3980),
+    (4096, 4138), (4159, 4169), (4176, 4181), (4186, 4189),
+    (4193, 4193), (4197, 4198), (4206, 4208), (4213, 4225),
+    (4238, 4238), (4240, 4249), (4256, 4293), (4295, 4295),
+    (4301, 4301), (4304, 4346), (4348, 4680), (4682, 4685),
+    (4688, 4694), (4696, 4696), (4698, 4701), (4704, 4744)
+  ], rfl⟩
+
+def letterOrDigitPart3 : {rows : List (Nat × Nat) // rows.length = 64} :=
+  ⟨[
+    (4746, 4749), (4752, 4784), (4786, 4789), (4792, 4798),
+    (4800, 4800), (4802, 4805), (4808, 4822), (4824, 4880),
+    (4882, 4885), (4888, 4954), (4992, 5007), (5024, 5109),
+    (5112, 5117), (5121, 5740), (5743, 5759), (5761, 5786),
+    (5792, 5866), (5873, 5880), (5888, 5905), (5919, 5937),
+    (5952, 5969), (5984, 5996), (5998, 6000), (6016, 6067),
+    (6103, 6103), (6108, 6108), (6112, 6121), (6160, 6169),
+    (6176, 6264), (6272, 6276), (6279, 6312), (6314, 6314),
+    (6320, 6389), (6400, 6430), (6470, 6509), (6512, 6516),
+    (6528, 6571), (6576, 6601), (6608, 6617), (6656, 6678),
+    (6688, 6740), (6784, 6793), (6800, 6809), (6823, 6823),
+    (6917, 6963), (6981, 6988), (6992, 7001), (7043, 7072),
+    (7086, 7141), (7168, 7203), (7232, 7241), (7245, 7293),
+    (7296, 7304), (7312, 7354), (7357, 7359), (7401, 7404),
+    (7406, 7411), (7413, 7414), (7418, 7418), (7424, 7615),
+    (7680, 7957), (7960, 7965), (7968, 8005), (8008, 8013)
+  ], rfl⟩
+
+def letterOrDigitPart4 : {rows : List (Nat × Nat) // rows.length = 64} :=
+  ⟨[
+    (8016, 8023), (8025, 8025), (8027, 8027), (8029, 8029),
+    (8031, 8061), (8064, 8116), (8118, 8124), (8126, 8126),
+    (8130, 8132), (8134, 8140), (8144, 8147), (8150, 8155),
+    (8160, 8172), (8178, 8180), (8182, 8188), (8305, 8305),
+    (8319, 8319), (8336, 8348), (8450, 8450), (8455, 8455),
+    (8458, 8467), (8469, 8469), (8473, 8477), (8484, 8484),
+    (8486, 8486), (8488, 8488), (8490, 8493), (8495, 8505),
+    (8508, 8511), (8517, 8521), (8526, 8526), (8579, 8580),
+    (11264, 11492), (11499, 11502), (11506, 11507), (11520, 11557),
+    (11559, 11559), (11565, 11565), (11568, 11623), (11631, 11631),
+    (11648, 11670), (11680, 11686), (11688, 11694), (11696, 11702),
+    (11704, 11710), (11712, 11718), (11720, 11726), (11728, 11734),
+    (11736, 11742), (11823, 11823), (12293, 12294), (12337, 12341),
+    (12347, 12348), (12353, 12438), (12445, 12447), (12449, 12538),
+    (12540, 12543), (12549, 12591), (12593, 12686), (12704, 12735),
+    (12784, 12799), (13312, 19903), (19968, 42124), (42192, 42237)
+  ], rfl⟩
+
+def letterOrDigitPart5 : {rows : List (Nat × Nat) // rows.length = 64} :=
+  ⟨[
+    (42240, 42508), (42512, 42539), (42560, 42606), (42623, 42653),
+    (42656, 42725), (42775, 42783), (42786, 42888), (42891, 42954),
+    (42960, 42961), (42963, 42963), (42965, 42969), (42994, 43009),
+    (43011, 43013), (43015, 43018), (43020, 43042), (43072, 43123),
+    (43138, 43187), (43216, 43225), (43250, 43255), (43259, 43259),
+    (43261, 43262), (43264, 43301), (43312, 43334), (43360, 43388),
+    (43396, 43442), (43471, 43481), (43488, 43492), (43494, 43518),
+    (43520, 43560), (43584, 43586), (43588, 43595), (43600, 43609),
+    (43616, 43638), (43642, 43642), (43646, 43695), (43697, 43697),
+    (43701, 43702), (43705, 43709), (43712, 43712), (43714, 43714),
+    (43739, 43741), (43744, 43754), (43762, 43764), (43777, 43782),
+    (43785, 43790), (43793, 43798), (43808, 43814), (43816, 43822),
+    (43824, 43866), (43868, 43881), (43888, 44002), (44016, 44025),
+    (44032, 55203), (55216, 55238), (55243, 55291), (63744, 64109),
+    (64112, 64217), (64256, 64262), (64275, 64279), (64285, 64285),
+    (64287, 64296), (64298, 64310), (64312, 64316), (64318, 64318)
+  ], rfl⟩
+
+def letterOrDigitPart6 : {rows : List (Nat × Nat) // rows.length = 64} :=
+  ⟨[
+    (64320, 64321), (64323, 64324), (64326, 64433), (64467, 64829),
+    (64848, 64911), (64914, 64967), (65008, 65019), (65136, 65140),
+    (65142, 65276), (65296, 65305), (65313, 65338), (65345, 65370),
+    (65382, 65470), (65474, 65479), (65482, 65487), (65490, 65495),
+    (65498, 65500), (65536, 65547), (65549, 65574), (65576, 65594),
+    (65596, 65597), (65599, 65613), (65616, 65629), (65664, 65786),
+    (66176, 66204), (66208, 66256), (66304, 66335), (66349, 66368),
+    (66370, 66377), (66384, 66421), (66432, 66461), (66464, 66499),
+    (66504, 66511), (66560, 66717), (66720, 66729), (66736, 66771),
+    (66776, 66811), (66816, 66855), (66864, 66915), (66928, 66938),
+    (66940, 66954), (66956, 66962), (66964, 66965), (66967, 66977),
+    (66979, 66993), (66995, 67001), (67003, 67004), (67072, 67382),
+    (67392, 67413), (67424, 67431), (67456, 67461), (67463, 67504),
+    (67506, 67514), (67584, 67589), (67592, 67592), (67594, 67637),
+    (67639, 67640), (67644, 67644), (67647, 67669), (67680, 67702),
+    (67712, 67742), (67808, 67826), (67828, 67829), (67840, 67861)
+  ], rfl⟩
+
+def letterOrDigitPart7 : {rows : List (Nat × Nat) // rows.length = 64} :=
+  ⟨[
+    (67872, 67897), (67968, 68023), (68030, 68031), (68096, 68096),
+    (68112, 68115), (68117, 68119), (68121, 68149), (68192, 68220),
+    (68224, 68252), (68288, 68295), (68297, 68324), (68352, 68405),
+    (68416, 68437), (68448, 68466), (68480, 68497), (68608, 68680),
+    (68736, 68786), (68800, 68850), (68864, 68899), (68912, 68921),
+    (69248, 69289), (69296, 69297), (69376, 69404), (69415, 69415),
+    (69424, 69445), (69488, 69505), (69552, 69572), (69600, 69622),
+    (69635, 69687), (69734, 69743), (69745, 69746), (69749, 69749),
+    (69763, 69807), (69840, 69864), (69872, 69881), (69891, 69926),
+    (69942, 69951), (69956, 69956), (69959, 69959), (69968, 70002),
+    (70006, 70006), (70019, 70066), (70081, 70084), (70096, 70106),
+    (70108, 70108), (70144, 70161), (70163, 70187), (70207, 70208),
+    (70272, 70278), (70280, 70280), (70282, 70285), (70287, 70301),
+    (70303, 70312), (70320, 70366), (70384, 70393), (70405, 70412),
+    (70415, 70416), (70419, 70440), (70442, 70448), (70450, 70451),
+    (70453, 70457), (70461, 70461), (70480, 70480), (70493, 70497)
+  ], rfl⟩
+
+def letterOrDigitPart8 : {rows : List (Nat × Nat) // rows.length = 64} :=
+  ⟨[
+    (70656, 70708), (70727, 70730), (70736, 70745), (70751, 70753),
+    (70784, 70831), (70852, 70853), (70855, 70855), (70864, 70873),
+    (71040, 71086), (71128, 71131), (71168, 71215), (71236, 71236),
+    (71248, 71257), (71296, 71338), (71352, 71352), (71360, 71369),
+    (71424, 71450), (71472, 71481), (71488, 71494), (71680, 71723),
+    (71840, 71913), (71935, 71942), (71945, 71945), (71948, 71955),
+    (71957, 71958), (71960, 71983), (71999, 71999), (72001, 72001),
+    (72016, 72025), (72096, 72103), (72106, 72144), (72161, 72161),
+    (72163, 72163), (72192, 72192), (72203, 72242), (72250, 72250),
+    (72272, 72272), (72284, 72329), (72349, 72349), (72368, 72440),
+    (72704, 72712), (72714, 72750), (72768, 72768), (72784, 72793),
+    (72818, 72847), (72960, 72966), (72968, 72969), (72971, 73008),
+    (73030, 73030), (73040, 73049), (73056, 73061), (73063, 73064),
+    (73066, 73097), (73112, 73112), (73120, 73129), (73440, 73458),
+    (73474, 73474), (73476, 73488), (73490, 73523), (73552, 73561),
+    (73648, 73648), (73728, 74649), (74880, 75075), (77712, 77808)
+  ], rfl⟩
+
+def letterOrDigitPart9 : {rows : List (Nat × Nat) // rows.length = 64} :=
+  ⟨[
+    (77824, 78895), (78913, 78918), (82944, 83526), (92160, 92728),
+    (92736, 92766), (92768, 92777), (92784, 92862), (92864, 92873),
+    (92880, 92909), (92928, 92975), (92992, 92995), (93008, 93017),
+    (93027, 93047), (93053, 93071), (93760, 93823), (93952, 94026),
+    (94032, 94032), (94099, 94111), (94176, 94177), (94179, 94179),
+    (94208, 100343), (100352, 101589), (101632, 101640), (110576, 110579),
+    (110581, 110587), (110589, 110590), (110592, 110882), (110898, 110898),
+    (110928, 110930), (110933, 110933), (110948, 110951), (110960, 111355),
+    (113664, 113770), (113776, 113788), (113792, 113800), (113808, 113817),
+    (119808, 119892), (119894, 119964), (119966, 119967), (119970, 119970),
+    (119973, 119974), (119977, 119980), (119982, 119993), (119995, 119995),
+    (119997, 120003), (120005, 120069), (120071, 120074), (120077, 120084),
+    (120086, 120092), (120094, 120121), (120123, 120126), (120128, 120132),
+    (120134, 120134), (120138, 120144), (120146, 120485), (120488, 120512),
+    (120514, 120538), (120540, 120570), (120572, 120596), (120598, 120628),
+    (120630, 120654), (120656, 120686), (120688, 120712), (120714, 120744)
+  ], rfl⟩
+
+def letterOrDigitPart10 : {rows : List (Nat × Nat) // rows.length = 64} :=
+  ⟨[
+    (120746, 120770), (120772, 120779), (120782, 120831), (122624, 122654),
+    (122661, 122666), (122928, 122989), (123136, 123180), (123191, 123197),
+    (123200, 123209), (123214, 123214), (123536, 123565), (123584, 123627),
+    (123632, 123641), (124112, 124139), (124144, 124153), (124896, 124902),
+    (124904, 124907), (124909, 124910), (124912, 124926), (124928, 125124),
+    (125184, 125251), (125259, 125259), (125264, 125273), (126464, 126467),
+    (126469, 126495), (126497, 126498), (126500, 126500), (126503, 126503),
+    (126505, 126514), (126516, 126519), (126521, 126521), (126523, 126523),
+    (126530, 126530), (126535, 126535), (126537, 126537), (126539, 126539),
+    (126541, 126543), (126545, 126546), (126548, 126548), (126551, 126551),
+    (126553, 126553), (126555, 126555), (126557, 126557), (126559, 126559),
+    (126561, 126562), (126564, 126564), (126567, 126570), (126572, 126578),
+    (126580, 126583), (126585, 126588), (126590, 126590), (126592, 126601),
+    (126603, 126619), (126625, 126627), (126629, 126633), (126635, 126651),
+    (130032, 130041), (131072, 173791), (173824, 177977), (177984, 178205),
+    (178208, 183969), (183984, 191456), (194560, 195101), (196608, 201546)
+  ], rfl⟩
+
+def letterOrDigitPart11 : {rows : List (Nat × Nat) // rows.length = 1} :=
+  ⟨[
+    (201552, 205743)
+  ], rfl⟩
+
+def unicode_tables.letter_or_digit_rows : List (Nat × Nat) :=
+  letterOrDigitPart0.1 ++ letterOrDigitPart1.1 ++ letterOrDigitPart2.1 ++ letterOrDigitPart3.1 ++ letterOrDigitPart4.1 ++ letterOrDigitPart5.1 ++ letterOrDigitPart6.1 ++ letterOrDigitPart7.1 ++
+        letterOrDigitPart8.1 ++ letterOrDigitPart9.1 ++ letterOrDigitPart10.1 ++ letterOrDigitPart11.1
+
+set_option maxRecDepth 4096 in
+@[irreducible]
+noncomputable def unicode_tables.LETTER_OR_DIGIT : Slice (Std.U32 × Std.U32) :=
+  Array.to_slice
+    (Array.make 705#usize (unicode_tables.letter_or_digit_rows.map
+      (fun (a, b) => (⟨BitVec.ofNat 32 a⟩, ⟨BitVec.ofNat 32 b⟩)))
+      (by simp only [unicode_tables.letter_or_digit_rows, List.length_map, List.length_append,
+        letterOrDigitPart0.2, letterOrDigitPart1.2, letterOrDigitPart2.2, letterOrDigitPart3.2, letterOrDigitPart4.2, letterOrDigitPart5.2, letterOrDigitPart6.2, letterOrDigitPart7.2,
+        letterOrDigitPart8.2, letterOrDigitPart9.2, letterOrDigitPart10.2, letterOrDigitPart11.2]; decide))
+
+/-- [go_regex::unicode_tables::letter_or_digit_search]:
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 117:0-131:1 -/
+noncomputable def unicode_tables.letter_or_digit_search
+  (rune : Std.U32) (lo : Std.Usize) (hi : Std.Usize) : Result Bool := do
+  if lo >= hi
+  then ok false
+  else
+    let i ← hi - lo
+    let i1 ← i / 2#usize
+    let mid ← lo + i1
+    let p ← Slice.index_usize unicode_tables.LETTER_OR_DIGIT mid
+    let (first, _) := p
+    let (_, last) := p
+    if rune < first
+    then unicode_tables.letter_or_digit_search rune lo mid
+    else
+      if rune > last
+      then
+        let i2 ← mid + 1#usize
+        unicode_tables.letter_or_digit_search rune i2 hi
+      else ok true
+partial_fixpoint
+
+/-- [go_regex::unicode_tables::is_unicode_letter_or_digit]:
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 110:0-115:1
+    Visibility: public -/
+noncomputable def unicode_tables.is_unicode_letter_or_digit
+  (rune : Std.U32) : Result Bool := do
+  if rune < 128#u32
+  then
+    if 65#u32 <= rune
+    then
+      if rune <= 90#u32
+      then ok true
+      else
+        if 97#u32 <= rune
+        then
+          if rune <= 122#u32
+          then ok true
+          else if 48#u32 <= rune
+               then ok (rune <= 57#u32)
+               else ok false
+        else if 48#u32 <= rune
+             then ok (rune <= 57#u32)
+             else ok false
+    else
+      if 97#u32 <= rune
+      then
+        if rune <= 122#u32
+        then ok true
+        else if 48#u32 <= rune
+             then ok (rune <= 57#u32)
+             else ok false
+      else if 48#u32 <= rune
+           then ok (rune <= 57#u32)
+           else ok false
+  else
+    let i := Slice.len unicode_tables.LETTER_OR_DIGIT
+    unicode_tables.letter_or_digit_search rune 0#usize i
+
+/-- [go_regex::replace::is_name_rune]:
+    Source: 'lib/go-regex/src/replace.rs', lines 304:0-306:1 -/
+noncomputable def replace.is_name_rune (rune : Std.U32) : Result Bool := do
+  let i ← lift (core.convert.num.FromU32U8.from 95#u8)
+  if rune = i
+  then ok true
+  else unicode_tables.is_unicode_letter_or_digit rune
+
+/-- [go_regex::replace::reference_bounds]: loop body 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 332:4-334:5 -/
+@[rust_loop_body]
+def replace.reference_bounds_loop.body
+  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
+  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
+  (chars : T0) («end» : Std.Usize) :
+  Result (ControlFlow (T0 × Std.Usize) Std.Usize)
+  := do
+  let (o, chars1) ←
+    coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst.next chars
+  match o with
+  | none => ok (done «end»)
+  | some o1 =>
+    match o1 with
+    | none => ok (done «end»)
+    | some p =>
+      let (idx, width) := p
+      let end1 ← idx + width
+      ok (cont (chars1, end1))
+
+/-- [go_regex::replace::reference_bounds]: loop 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 332:4-334:5 -/
+@[rust_loop]
+def replace.reference_bounds_loop
+  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
+  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
+  (chars : T0) («end» : Std.Usize) :
+  Result Std.Usize
+  := do
+  loop
+    (fun (chars1, end1) => replace.reference_bounds_loop.body
+      coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst chars1 end1)
+    (chars, «end»)
+
+/-- [go_regex::replace::reference_bounds]:
+    Source: 'lib/go-regex/src/replace.rs', lines 328:0-345:1 -/
+def replace.reference_bounds
+  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
+  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
+  (bytes : Slice Std.U8) (chars : T0) (braced : Bool) :
+  Result (Option (Std.Usize × Std.Usize))
+  := do
+  let «end» ←
+    replace.reference_bounds_loop
+      coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst chars 0#usize
+  if «end» = 0#usize
+  then ok none
+  else
+    if braced
+    then
+      let o ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
+          bytes «end»
+      match o with
+      | none => ok none
+      | some i =>
+        match i with
+        | 125#uscalar => let i1 ← «end» + 1#usize
+                         ok (some («end», i1))
+        | _ => ok none
+    else ok (some («end», «end»))
+
+/-- [go_regex::replace::parse_group_index]: loop body 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 355:4-363:5 -/
+@[rust_loop_body]
+def replace.parse_group_index_loop0.body
+  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
+  Result (ControlFlow (Std.Usize × Std.Usize) (Std.Usize × Bool))
+  := do
+  let i1 := Slice.len «name»
+  if i < i1
+  then
+    let i2 ← Slice.index_usize «name» i
+    let digit ← lift (core.num.U8.wrapping_sub i2 48#u8)
+    if digit > 9#u8
+    then ok (done (num, false))
+    else
+      if num >= replace.MAX_GROUP_INDEX_PREFIX
+      then ok (done (num, false))
+      else
+        let i3 ← num * 10#usize
+        let i4 ← lift (core.convert.num.FromUsizeU8.from digit)
+        let num1 ← i3 + i4
+        let i5 ← i + 1#usize
+        ok (cont (num1, i5))
+  else ok (done (num, true))
+
+/-- [go_regex::replace::parse_group_index]: loop 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 355:4-363:5 -/
+@[rust_loop]
+def replace.parse_group_index_loop0
+  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
+  Result (Std.Usize × Bool)
+  := do
+  loop
+    (fun (num1, i1) => replace.parse_group_index_loop0.body «name» num1 i1)
+    (num, i)
+
+/-- [go_regex::replace::parse_group_index]: loop body 1:
+    Source: 'lib/go-regex/src/replace.rs', lines 355:4-363:5 -/
+@[rust_loop_body]
+def replace.parse_group_index_loop1.body
+  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
+  Result (ControlFlow (Std.Usize × Std.Usize) (Std.Usize × Bool))
+  := do
+  let i1 := Slice.len «name»
+  if i < i1
+  then
+    let i2 ← Slice.index_usize «name» i
+    let digit ← lift (core.num.U8.wrapping_sub i2 48#u8)
+    if digit > 9#u8
+    then ok (done (num, false))
+    else
+      if num >= replace.MAX_GROUP_INDEX_PREFIX
+      then ok (done (num, false))
+      else
+        let i3 ← num * 10#usize
+        let i4 ← lift (core.convert.num.FromUsizeU8.from digit)
+        let num1 ← i3 + i4
+        let i5 ← i + 1#usize
+        ok (cont (num1, i5))
+  else ok (done (num, true))
+
+/-- [go_regex::replace::parse_group_index]: loop 1:
+    Source: 'lib/go-regex/src/replace.rs', lines 355:4-363:5 -/
+@[rust_loop]
+def replace.parse_group_index_loop1
+  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
+  Result (Std.Usize × Bool)
+  := do
+  loop
+    (fun (num1, i1) => replace.parse_group_index_loop1.body «name» num1 i1)
+    (num, i)
+
+/-- [go_regex::replace::parse_group_index]:
+    Source: 'lib/go-regex/src/replace.rs', lines 347:0-366:1 -/
+def replace.parse_group_index
+  («name» : Slice Std.U8) : Result (Option Std.Usize) := do
+  let i := Slice.len «name»
+  if i > 1#usize
+  then
+    let i1 ← Slice.index_usize «name» 0#usize
+    if i1 = 48#u8
+    then ok none
+    else
+      let (num, valid) ←
+        replace.parse_group_index_loop0 «name» 0#usize 0#usize
+      if valid
+      then ok (some num)
+      else ok none
+  else
+    let (num, valid) ←
+      replace.parse_group_index_loop1 «name» 0#usize 0#usize
+    if valid
+    then ok (some num)
+    else ok none
+
+/-- [go_regex::syntax::escape_simple]:
+    Source: 'lib/go-regex/src/syntax.rs', lines 121:0-131:1 -/
+def syntax.escape_simple (c : Std.U32) : Result (Option Std.U32) := do
+  match c with
+  | 97#uscalar => ok (some 7#u32)
+  | 102#uscalar => ok (some 12#u32)
+  | 110#uscalar => ok (some 10#u32)
+  | 114#uscalar => ok (some 13#u32)
+  | 116#uscalar => ok (some 9#u32)
+  | 118#uscalar => ok (some 11#u32)
+  | _ => ok none
 
 end GoRegexMIR

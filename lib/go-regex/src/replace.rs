@@ -300,13 +300,18 @@ fn after_dollar(bytes: &[u8], dollar: usize) -> (usize, DollarPrefix) {
     (next, dollar_prefix(byte))
 }
 
+#[inline]
+fn is_name_rune(rune: u32) -> bool {
+    rune == u32::from(b'_') || is_unicode_letter_or_digit(rune)
+}
+
 /// Parses a Go replacement reference after `$` and any opening brace.
 ///
 /// Returns `Some((name, parsed_index, rest))` on a valid reference, or `None` when the `$` must be emitted
 /// literally.
 fn extract(body: &str, braced: bool) -> Option<(&str, Option<usize>, &str)> {
     let chars = body.char_indices().map(|(idx, ch)| {
-        if ch == '_' || is_unicode_letter_or_digit(ch) {
+        if is_name_rune(ch as u32) {
             Some((idx, ch.len_utf8()))
         } else {
             None

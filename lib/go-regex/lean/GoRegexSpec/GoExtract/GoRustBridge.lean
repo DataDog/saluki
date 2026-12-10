@@ -3,10 +3,13 @@ import GoRegexSpec.Aeneas.RustMirRefinement
 import GoRegexSpec.Aeneas.ScannerRefinement
 import GoRegexSpec.Aeneas.DecisionRefinement
 import GoRegexSpec.Aeneas.SimpleFoldRefinement
+import GoRegexSpec.Aeneas.InstRefinement
+import GoRegexSpec.Aeneas.CharClassRefinement
 
 open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP
 open private assertion from GoRegexSpec.PikeVM
 open private byteChar is_word_refines emptyWidthSpec basicMatch rune from GoRegexSpec.Aeneas.RustMirRefinement
+open private packInline unpackPack from GoRegexSpec.Aeneas.InstRefinement
 
 namespace GoRegexSpec.GoExtract
 
@@ -20,6 +23,16 @@ theorem go_rust_matchRune1 (literal r : U32) :
         (runeValue (UInt32.ofBitVec r.bv))) := by
   rw [GoRegexSpec.Aeneas.matches_basic_refines, matchRune_literal_refines]
   rfl
+
+theorem go_rust_matchClass (r : U32) (ranges : Slice U32) (rs : CharClass)
+    (enc : ranges.val = rs.flatMap (fun p => [⟨p.1.toBitVec⟩, ⟨p.2.toBitVec⟩]))
+    (valid : ∀ p ∈ rs, p.1 ≤ p.2) (ordered : rs.Pairwise (fun a b => a.2 < b.1)) :
+    GoRegexMIR.prog.matches_class r ranges = .ok
+      (Syntax.Inst.MatchRune id ⟨7, 0, 0, classRunes rs⟩ (runeValue (UInt32.ofBitVec r.bv))) := by
+  rw [GoRegexSpec.Aeneas.matches_class_refines r ranges rs enc valid ordered,
+    matchRune_class_refines _ rs valid ordered]
+
+#print axioms go_rust_matchClass
 
 theorem go_rust_matchEmptyWidth (prev next : Option U8) (kind : EmptyWidth) (i : Syntax.Inst)
     (tag : UInt8.ofNat i.Arg.toNat = widthFlag kind) :
@@ -102,8 +115,8 @@ private theorem foldBitFields (third : U32) (valid : third.val < 0x110000) (long
 
 private theorem packedFold_refines (first second third input : U32) (long : Bool)
     (valid : third.val < 0x110000) (notEof : input ≠ GoRegexMIR.prog.END_OF_INPUT) :
-    GoRegexMIR.prog.matches_fold (BuiltinFn U32 U32) first second (encodeFold third long) input
-      GoRegexMIR.unicode_tables.simple_fold = .ok
+    GoRegexMIR.prog.matches_fold GoRegexMIR.P.Insts.CoreOpsFunctionFnTupleU32U32 first second
+      (encodeFold third long) input GoRegexMIR.unicode_tables.simple_fold = .ok
       (input == first || input == second || input == third ||
         (long && input == foldRuneU32 (goSimpleFold third.val))) := by
   obtain ⟨decoded, flag⟩ := foldBitFields third valid long
@@ -127,22 +140,121 @@ private theorem packedFold_refines (first second third input : U32) (long : Bool
   have eof : (input != GoRegexMIR.prog.END_OF_INPUT) = true := by simp [notEof]
   have setBit : (longFoldBit != 0#u32) = true := by decide
   have noBit : ((0#u32 : U32) != 0#u32) = false := by decide
-  have lookup : (BuiltinFn U32 U32).call GoRegexMIR.unicode_tables.simple_fold third =
-      .ok (foldRuneU32 (goSimpleFold third.val)) := simple_fold_refines third valid
+  have lookup : GoRegexMIR.P.Insts.CoreOpsFunctionFnTupleU32U32.call
+      GoRegexMIR.unicode_tables.simple_fold third = .ok (foldRuneU32 (goSimpleFold third.val)) :=
+    simple_fold_refines third valid
   cases long <;> simp only [h₁, h₂, h₃, firstMiss, secondMiss, thirdMiss, eof, setBit, noBit, lookup,
     ite_false, ite_true, Bool.false_eq_true, Bool.false_and, Bool.true_and, Bool.false_or, bind_ok,
     eqTest]
 
-/-- The packed fields follow `compile::literal`: singleton orbits use Rune1,
-    length two reuses the first rune as the third, and length four sets LONG_FOLD. -/
-noncomputable def foldedLiteralKernel (first input : U32) : Result Bool :=
+/-- Composition of the compiler's pure field selection, packed constructor and dispatcher. -/
+noncomputable def foldedLiteralKernel (first input : U32) : Result Bool := do
+  let fields ← GoRegexMIR.compile.fold_literal_inst first
+  let (op, arg, start, packed) := fields.getD (.Rune1, first, 0#u32, 0#u32)
+  let inst ← GoRegexMIR.prog.Inst.new op arg start packed
+  let tag ← GoRegexMIR.prog.Inst.impl.op inst
+  GoRegexMIR.prog.Inst.matches inst tag input (Slice.new U32)
+
+private theorem foldLiteralFields_refines (first : U32) (valid : first.val < 0x110000) :
+    let r := first.val
+    let a := goSimpleFold r
+    let b := goSimpleFold a
+    let c := goSimpleFold b
+    GoRegexMIR.compile.fold_literal_inst first =
+      .ok (if a = r then none else some (.RuneFold, first, foldRuneU32 a,
+        encodeFold (foldRuneU32 b) (b != r && c != r))) := by
+  dsimp only
+  have av := goSimpleFold_bound valid
+  have bv := goSimpleFold_bound av
+  have cv := goSimpleFold_bound bv
+  have av' : (foldRuneU32 (goSimpleFold first.val)).val = goSimpleFold first.val :=
+    foldRuneU32_val (by omega)
+  have bv' : (foldRuneU32 (goSimpleFold (goSimpleFold first.val))).val = goSimpleFold (goSimpleFold first.val) :=
+    foldRuneU32_val (by omega)
+  have cv' : (foldRuneU32 (goSimpleFold (goSimpleFold (goSimpleFold first.val)))).val =
+      goSimpleFold (goSimpleFold (goSimpleFold first.val)) := foldRuneU32_val (by omega)
+  have same (x : U32) (n : Nat) (h : x.val = n) : (x = first) ↔ n = first.val :=
+    ⟨fun e => h ▸ congrArg UScalar.val e, fun e => UScalar.eq_of_val_eq (h.trans e)⟩
+  have bits (x : U32) (n : Nat) (h : x.val = n) : (x != first) = (n != first.val) := by
+    have eq : (x == first) = (n == first.val) := Bool.eq_iff_iff.mpr (by simp [same x n h])
+    exact congrArg (!·) eq
+  simp only [GoRegexMIR.compile.fold_literal_inst, simple_fold_refines first valid, bind_ok]
+  by_cases ha : goSimpleFold first.val = first.val
+  · rw [ite_eq_left ((same _ _ av').mpr ha), ite_eq_left ha]
+  · rw [ite_eq_right (fun h => ha ((same _ _ av').mp h)), ite_eq_right ha]
+    have lookupB : GoRegexMIR.unicode_tables.simple_fold (foldRuneU32 (goSimpleFold first.val)) =
+        .ok (foldRuneU32 (goSimpleFold (goSimpleFold first.val))) := by
+      have h := simple_fold_refines (foldRuneU32 (goSimpleFold first.val)) (by rw [av']; exact av)
+      rwa [av'] at h
+    have lookupC : GoRegexMIR.unicode_tables.simple_fold (foldRuneU32 (goSimpleFold (goSimpleFold first.val))) =
+        .ok (foldRuneU32 (goSimpleFold (goSimpleFold (goSimpleFold first.val)))) := by
+      have h := simple_fold_refines (foldRuneU32 (goSimpleFold (goSimpleFold first.val))) (by rw [bv']; exact bv)
+      rwa [bv'] at h
+    simp only [lookupB, bind_ok, bits _ _ bv', lookupC, bits _ _ cv']
+    generalize (goSimpleFold (goSimpleFold first.val) != first.val) = b
+    generalize (goSimpleFold (goSimpleFold (goSimpleFold first.val)) != first.val) = c
+    have mask : GoRegexMIR.prog.LONG_FOLD = .ok longFoldBit := by
+      unfold GoRegexMIR.prog.LONG_FOLD
+      rfl
+    have mul0 : (core.convert.num.FromU32Bool.from false * longFoldBit : Result U32) = .ok 0#u32 := rfl
+    have mul1 : (core.convert.num.FromU32Bool.from true * longFoldBit : Result U32) = .ok longFoldBit := rfl
+    have or0 (x : U32) : x ||| 0#u32 = x := by
+      apply U32.bv_eq_imp_eq; exact BitVec.or_zero
+    cases b <;> cases c <;>
+      simp only [Bool.false_eq_true, Bool.false_and, Bool.true_and, ite_true, ite_false, mask,
+        lift, bind_ok, mul0, mul1, or0, encodeFold]
+
+set_option maxRecDepth 4000 in
+private theorem foldedLiteralKernel_refines (first input : U32) (valid : first.val < 0x110000) :
+    let r := first.val
+    let a := goSimpleFold r
+    let b := goSimpleFold a
+    let c := goSimpleFold b
+    foldedLiteralKernel first input =
+      (if a = r then GoRegexMIR.prog.matches_basic .Rune1 first input else
+        GoRegexMIR.prog.matches_fold GoRegexMIR.P.Insts.CoreOpsFunctionFnTupleU32U32 first
+          (foldRuneU32 a) (encodeFold (foldRuneU32 b) (b != r && c != r)) input
+          GoRegexMIR.unicode_tables.simple_fold) := by
   let a := goSimpleFold first.val
-  if a = first.val then GoRegexMIR.prog.matches_basic .Rune1 first input else
   let b := goSimpleFold a
   let c := goSimpleFold b
   let long := b != first.val && c != first.val
-  GoRegexMIR.prog.matches_fold (BuiltinFn U32 U32) first (foldRuneU32 a)
-    (encodeFold (foldRuneU32 b) long) input GoRegexMIR.unicode_tables.simple_fold
+  have bv : b < 0x110000 := goSimpleFold_bound (goSimpleFold_bound valid)
+  have bv' : (foldRuneU32 b).val = b := foldRuneU32_val (by omega)
+  have bound : (encodeFold (foldRuneU32 b) long).val < 2 ^ 24 := by
+    have under : (foldRuneU32 b).bv.toNat < 2^24 := by change (foldRuneU32 b).val < _; omega
+    change (encodeFold (foldRuneU32 b) long).bv.toNat < 2^24
+    rw [BitVec.toNat_lt_iff_getLsbD_eq_false 24 (by decide)] at under ⊢
+    intro j
+    have top (j : Nat) : longFoldBit.bv.getLsbD (24 + j) = false := by
+      change (BitVec.twoPow 32 21).getLsbD (24 + j) = false
+      simp only [BitVec.getLsbD_twoPow]
+      have h : 24 + j ≠ 21 := by omega
+      simp [Ne.symm h]
+    cases long <;> simp only [encodeFold, Bool.false_eq_true, ite_false, ite_true, UScalar.bv_or,
+      BitVec.getLsbD_or, under, top, Bool.or_false]
+  dsimp only
+  unfold foldedLiteralKernel
+  rw [foldLiteralFields_refines first valid]
+  by_cases ha : a = first.val
+  · rw [ite_eq_left ha, ite_eq_left ha]
+    rw [bind_ok]
+    change (do
+      let i ← GoRegexMIR.prog.Inst.new .Rune1 first 0#u32 0#u32
+      let tag ← GoRegexMIR.prog.Inst.impl.op i
+      GoRegexMIR.prog.Inst.matches i tag input (Slice.new U32)) = _
+    rw [GoRegexSpec.Aeneas.inst_new_refines .Rune1 first 0#u32 0#u32 (by decide)]
+    simp only [bind_tc_eq, bind_ok, GoRegexMIR.prog.Inst.impl.op, GoRegexMIR.prog.Inst.matches]
+  · rw [ite_eq_right ha, ite_eq_right ha]
+    rw [bind_ok]
+    change (do
+      let i ← GoRegexMIR.prog.Inst.new .RuneFold first (foldRuneU32 a) (encodeFold (foldRuneU32 b) long)
+      let tag ← GoRegexMIR.prog.Inst.impl.op i
+      GoRegexMIR.prog.Inst.matches i tag input (Slice.new U32)) = _
+    rw [GoRegexSpec.Aeneas.inst_new_refines _ _ _ _ bound]
+    simp only [bind_tc_eq, bind_ok, GoRegexMIR.prog.Inst.impl.op, GoRegexMIR.prog.Inst.matches,
+      GoRegexSpec.Aeneas.inst_inline_refines, unpackPack _ _ _ _ _ bound]
+    rfl
 
 /-- On every Unicode code point, the Rust packed test and extracted Go's
     FoldCase literal agree, with the actual successor tables on both sides. -/
@@ -178,8 +290,9 @@ theorem go_rust_matchRuneFold (first input : U32)
   have stepB : goRuneFold (Int.ofNat a) = Int.ofNat b := goRuneFold_nat a
   have stepC : goRuneFold (Int.ofNat b) = Int.ofNat c := goRuneFold_nat b
   have stepD : goRuneFold (Int.ofNat c) = Int.ofNat d := goRuneFold_nat c
+  rw [foldedLiteralKernel_refines first input firstValid]
   change (if a = r then GoRegexMIR.prog.matches_basic .Rune1 first input else
-    GoRegexMIR.prog.matches_fold (BuiltinFn U32 U32) first (foldRuneU32 a)
+    GoRegexMIR.prog.matches_fold GoRegexMIR.P.Insts.CoreOpsFunctionFnTupleU32U32 first (foldRuneU32 a)
       (encodeFold (foldRuneU32 b) (b != r && c != r)) input GoRegexMIR.unicode_tables.simple_fold) = _
   by_cases ha : a = r
   · have chain : FoldChain goRuneFold (runeInt first) (goRuneFold (runeInt first)) [] :=
@@ -224,10 +337,9 @@ theorem go_rust_matchRuneFold (first input : U32)
 
 #print axioms foldBitFields
 #print axioms packedFold_refines
+#print axioms foldLiteralFields_refines
+#print axioms foldedLiteralKernel_refines
 #print axioms go_rust_matchRuneFold
-
-export GoRegexSpec.Aeneas (simple_escape_refines repeat_branch_order_refines capture_slot_index_refines
-  should_expand_template_refines select_literal_match_refines)
 
 #print axioms go_rust_dot_opcode
 

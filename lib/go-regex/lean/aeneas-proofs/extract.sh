@@ -6,6 +6,7 @@ cd "$proofs/../../../.."
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export RUSTC="$(command -v rustc)"
+export RUSTUP_TOOLCHAIN="$(charon toolchain-version)"
 
 charon cargo --preset aeneas --error-on-warnings \
     --start-from crate::compile::emit \
@@ -15,6 +16,7 @@ charon cargo --preset aeneas --error-on-warnings \
     --start-from crate::compile::cat \
     --start-from crate::compile::alt \
     --start-from crate::compile::dot_opcode \
+    --start-from crate::compile::fold_literal_inst \
     --start-from crate::compile::repeat_branch_order \
     --start-from crate::compile::capture_slot_index \
     --start-from crate::compile::coalesce_empty_width \
@@ -25,6 +27,7 @@ charon cargo --preset aeneas --error-on-warnings \
     --start-from crate::prog::Inst::arg \
     --start-from crate::prog::Inst::runes \
     --start-from crate::prog::Inst::set_branches \
+    --start-from crate::prog::Inst::matches \
     --start-from crate::prog::matches_basic \
     --start-from crate::prog::matches_class \
     --start-from crate::prog::matches_fold \
@@ -39,6 +42,7 @@ charon cargo --preset aeneas --error-on-warnings \
     --start-from crate::replace::dollar_prefix \
     --start-from crate::replace::parse_group_index \
     --start-from crate::replace::after_dollar \
+    --start-from crate::replace::is_name_rune \
     --start-from crate::replace::reference_bounds \
     --start-from crate::replace::lookup_capture \
     --start-from crate::dfa::context \

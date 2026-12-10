@@ -234,8 +234,7 @@ theorem lazyFlag_refines (prev next : Option Char) (kind : EmptyWidth) :
     cases prev.any (fun c => CharClass.asciiWord c.val) <;>
     cases next.any (fun c => CharClass.asciiWord c.val) <;> decide
 
-/-- The external Go Unicode predicates use the same Go 1.26.11 category data as the spec.
-    On ASCII, Go tests letters and decimal digits directly. -/
+/-- Model hooks for the conditional scanner refinement. -/
 def unicodeLetter (c : Char) : Bool :=
   if c.val < 128 then (65 ≤ c.val && c.val ≤ 90) || (97 ≤ c.val && c.val ≤ 122)
   else CharClass.contains c.val specLetters
@@ -530,6 +529,278 @@ theorem matchRune_interval_refines (arg lo hi r : UInt32) :
       CharClass.contains r [(lo, hi)] := by
   simp only [Syntax.Inst.MatchRune, Id.run, pure, matchRunePos_interval_refines]
   cases CharClass.contains r [(lo, hi)] <;> rfl
+
+/-- The boundary representation of an interval class in `regexp/syntax.Inst.Rune`. -/
+def classRunes (rs : CharClass) : List Int :=
+  rs.flatMap fun p => [runeValue p.1, runeValue p.2]
+
+private theorem classRunes_length (rs : CharClass) : (classRunes rs).length = 2 * rs.length := by
+  induction rs with
+  | nil => rfl
+  | cons p ps ih => simp [classRunes] at *; omega
+
+private theorem classRunes_pair (rs : CharClass) (i : Nat) (hi : i < rs.length) :
+    (classRunes rs)[2 * i]! = runeValue rs[i].1 ∧
+      (classRunes rs)[2 * i + 1]! = runeValue rs[i].2 := by
+  induction rs generalizing i with
+  | nil => simp at hi
+  | cons p ps ih =>
+    cases i with
+    | zero => simp [classRunes]
+    | succ i =>
+      have h₀ : 2 * (i + 1) = (2 * i) + 1 + 1 := by omega
+      have h₁ : 2 * (i + 1) + 1 = (2 * i + 1) + 1 + 1 := by omega
+      simpa only [classRunes, List.flatMap_cons, List.cons_append, List.nil_append,
+        Nat.succ_eq_add_one, h₀, h₁, List.getElem!_cons_succ, List.getElem_cons_succ]
+        using ih i (by simpa using hi)
+
+private theorem runeValue_lt (a b : UInt32) : runeValue a < runeValue b ↔ a < b := by
+  simp [runeValue, UInt32.lt_iff_toNat_lt]
+
+private theorem runeValue_le (a b : UInt32) : runeValue a ≤ runeValue b ↔ a ≤ b := by
+  simp [runeValue, UInt32.le_iff_toNat_le]
+
+private def classHit (r : UInt32) (rs : CharClass) (lo hi : Nat) : Prop :=
+  ∃ (i : Nat) (hi' : i < rs.length), lo ≤ i ∧ i < hi ∧ rs[i].1 ≤ r ∧ r ≤ rs[i].2
+
+private theorem classHit_narrow {r : UInt32} {rs : CharClass} {lo hi lo' hi' : Nat}
+    (hlo : lo ≤ lo') (hhi : hi' ≤ hi)
+    (excluded : ∀ i (h : i < rs.length), lo ≤ i → i < hi → (i < lo' ∨ hi' ≤ i) →
+      ¬ (rs[i].1 ≤ r ∧ r ≤ rs[i].2)) :
+    classHit r rs lo' hi' ↔ classHit r rs lo hi := by
+  constructor
+  · rintro ⟨i, hib, hl, hh, hp⟩
+    exact ⟨i, hib, by omega, by omega, hp⟩
+  · rintro ⟨i, hib, hl, hh, hp⟩
+    have keep : ¬ (i < lo' ∨ hi' ≤ i) := fun out => excluded i hib hl hh out hp
+    exact ⟨i, hib, by omega, by omega, hp⟩
+
+private theorem classHit_before {r : UInt32} {rs : CharClass} {i m : Nat}
+    (valid : ∀ p ∈ rs, p.1 ≤ p.2) (ordered : rs.Pairwise (fun a b => a.2 < b.1))
+    (hi : i < rs.length) (hm : m < rs.length) (h : i ≤ m) (below : rs[m].2 < r) :
+    ¬ r ≤ rs[i].2 := by
+  obtain he | hl := Nat.eq_or_lt_of_le h
+  · subst i; exact UInt32.not_le.mpr below
+  · have sep := List.pairwise_iff_getElem.mp ordered i m hi hm hl
+    exact UInt32.not_le.mpr (UInt32.lt_trans
+      (UInt32.lt_of_lt_of_le sep (valid _ (List.getElem_mem hm))) below)
+
+private theorem classHit_after {r : UInt32} {rs : CharClass} {i m : Nat}
+    (valid : ∀ p ∈ rs, p.1 ≤ p.2) (ordered : rs.Pairwise (fun a b => a.2 < b.1))
+    (hi : i < rs.length) (hm : m < rs.length) (h : m ≤ i) (below : r < rs[m].1) :
+    ¬ rs[i].1 ≤ r := by
+  obtain he | hl := Nat.eq_or_lt_of_le h
+  · subst i; exact UInt32.not_le.mpr below
+  · have sep := List.pairwise_iff_getElem.mp ordered m i hm hi hl
+    exact UInt32.not_le.mpr (UInt32.lt_trans below
+      (UInt32.lt_of_le_of_lt (valid _ (List.getElem_mem hm)) sep))
+
+private def loopFound {σ : Type} : Option (σ ⊕ Int) → Bool
+  | some (.inr x) => x != -1
+  | _ => false
+
+private def classLinear (r : Int) (xs : List Int) (j : Nat) : LoopStep Nat Int :=
+  if j < xs.length then
+    if r < xs[j]! then .ret (-1)
+    else if r ≤ xs[j + 1]! then .ret (Int.ofNat (j / 2)) else .next (j + 2)
+  else .stop j
+
+private theorem classLinear_correct (r : UInt32) (rs : CharClass)
+    (valid : ∀ p ∈ rs, p.1 ≤ p.2) (ordered : rs.Pairwise (fun a b => a.2 < b.1))
+    (fuel i : Nat) (enough : rs.length - i < fuel) :
+    loopFound (runLoop fuel (2 * i) (classLinear (runeValue r) (classRunes rs))) = true ↔
+      classHit r rs i rs.length := by
+  cases fuel with
+  | zero => omega
+  | succ fuel =>
+    rw [runLoop]
+    simp only [classLinear, classRunes_length]
+    by_cases hi : i < rs.length
+    · have atR : 2 * i < 2 * rs.length := by omega
+      obtain ⟨lower, upper⟩ := classRunes_pair rs i hi
+      rw [ite_eq_left atR, lower, upper]
+      by_cases low : r < rs[i].1
+      · rw [ite_eq_left ((runeValue_lt _ _).mpr low)]
+        simp only [loopFound, bne_self_eq_false, Bool.false_eq_true, false_iff]
+        rintro ⟨j, hj, hji, _, hlow, _⟩
+        exact classHit_after valid ordered hj hi hji low hlow
+      · rw [ite_eq_right (fun h => low ((runeValue_lt _ _).mp h))]
+        by_cases high : r ≤ rs[i].2
+        · rw [ite_eq_left ((runeValue_le _ _).mpr high)]
+          have neq : Int.ofNat (2 * i / 2) ≠ -1 := Int.ne_of_gt (Int.lt_of_lt_of_le (by decide) (Int.natCast_nonneg _))
+          simp only [loopFound, bne, beq_eq_false_iff_ne.mpr neq, Bool.not_false, true_iff]
+          exact ⟨i, hi, Nat.le_refl _, hi, UInt32.not_lt.mp low, high⟩
+        · rw [ite_eq_right (fun h => high ((runeValue_le _ _).mp h))]
+          have next : 2 * i + 2 = 2 * (i + 1) := by omega
+          rw [next, classLinear_correct r rs valid ordered fuel (i+1) (by omega)]
+          apply classHit_narrow (Nat.le_succ i) (Nat.le_refl _)
+          intro j hj jl _ out hit
+          have eq : j = i := by omega
+          subst j
+          exact high hit.2
+    · rw [if_neg (by omega : ¬ 2 * i < 2 * rs.length)]
+      simp only [loopFound, Bool.false_eq_true, false_iff]
+      rintro ⟨j, _, hji, hj, _⟩
+      omega
+
+private def classBinary (r : Int) (xs : List Int) (window : Nat × Nat) : LoopStep (Nat × Nat) Int :=
+  let (lo, hi) := window
+  if lo < hi then
+    let m := (lo + hi) >>> 1
+    if xs[2 * m]! ≤ r then
+      if r ≤ xs[2 * m + 1]! then .ret (Int.ofNat m) else .next (m + 1, hi)
+    else .next (lo, m)
+  else .stop (lo, hi)
+
+private theorem classBinary_correct (r : UInt32) (rs : CharClass)
+    (valid : ∀ p ∈ rs, p.1 ≤ p.2) (ordered : rs.Pairwise (fun a b => a.2 < b.1))
+    (fuel lo hi : Nat) (bound : hi ≤ rs.length) (enough : hi - lo < fuel) :
+    loopFound (runLoop fuel (lo, hi) (classBinary (runeValue r) (classRunes rs))) = true ↔
+      classHit r rs lo hi := by
+  cases fuel with
+  | zero => omega
+  | succ fuel =>
+    rw [runLoop]
+    dsimp only [classBinary]
+    by_cases h : lo < hi
+    · rw [if_pos h]
+      let m := (lo + hi) >>> 1
+      have hm : m = (lo + hi) / 2 := by simp [m, Nat.shiftRight_eq_div_pow]
+      have hml : lo ≤ m := by omega
+      have hmh : m < hi := by omega
+      have hmb : m < rs.length := by omega
+      obtain ⟨lower, upper⟩ := classRunes_pair rs m hmb
+      rw [lower, upper]
+      by_cases low : rs[m].1 ≤ r
+      · rw [ite_eq_left ((runeValue_le _ _).mpr low)]
+        by_cases high : r ≤ rs[m].2
+        · rw [ite_eq_left ((runeValue_le _ _).mpr high)]
+          have neq : Int.ofNat m ≠ -1 := Int.ne_of_gt (Int.lt_of_lt_of_le (by decide) (Int.natCast_nonneg _))
+          change loopFound (some (Sum.inr (Int.ofNat m) : (Nat × Nat) ⊕ Int)) = true ↔ _
+          simp only [loopFound, bne, beq_eq_false_iff_ne.mpr neq, Bool.not_false, true_iff]
+          exact ⟨m, hmb, hml, hmh, low, high⟩
+        · rw [ite_eq_right (fun h => high ((runeValue_le _ _).mp h)),
+            classBinary_correct r rs valid ordered fuel (m+1) hi bound (by omega)]
+          apply classHit_narrow (by omega) (Nat.le_refl _)
+          intro i hib _ hih out hit
+          exact classHit_before valid ordered hib hmb (by omega) (UInt32.not_le.mp high) hit.2
+      · rw [ite_eq_right (fun h => low ((runeValue_le _ _).mp h)),
+          classBinary_correct r rs valid ordered fuel lo m (by omega) (by omega)]
+        apply classHit_narrow (Nat.le_refl _) (by omega)
+        intro i hib hlo _ out hit
+        exact classHit_after valid ordered hib hmb (by omega) (UInt32.not_le.mp low) hit.1
+    · rw [if_neg h]
+      simp only [loopFound, Bool.false_eq_true, false_iff]
+      rintro ⟨i, _, hl, hh, _⟩
+      omega
+
+theorem class_contains_iff (r : UInt32) (rs : CharClass)
+    (valid : ∀ p ∈ rs, p.1 ≤ p.2) (ordered : rs.Pairwise (fun a b => a.2 < b.1)) :
+    CharClass.contains r rs = true ↔ ∃ p ∈ rs, p.1 ≤ r ∧ r ≤ p.2 := by
+  induction rs with
+  | nil => simp [CharClass.contains]
+  | cons p ps ih =>
+    rcases p with ⟨lo, hi⟩
+    obtain ⟨sep, ordered⟩ := List.pairwise_cons.mp ordered
+    have h := valid _ List.mem_cons_self
+    have tail := ih (fun p hp => valid p (List.mem_cons_of_mem _ hp)) ordered
+    by_cases hlo : r < lo
+    · simp only [CharClass.contains, if_pos hlo, Bool.false_eq_true, false_iff]
+      rintro ⟨p, hp, hl, _⟩
+      rcases List.mem_cons.mp hp with rfl | hp
+      · exact UInt32.not_le.mpr hlo hl
+      · exact UInt32.not_le.mpr (UInt32.lt_trans (UInt32.lt_of_lt_of_le hlo h) (sep p hp)) hl
+    · by_cases hhi : r ≤ hi
+      · simpa only [CharClass.contains, if_neg hlo, if_pos hhi, true_iff]
+          using (show ∃ p ∈ (lo, hi) :: ps, p.1 ≤ r ∧ r ≤ p.2 from
+            ⟨(lo, hi), List.mem_cons_self, UInt32.not_lt.mp hlo, hhi⟩)
+      · simp only [CharClass.contains, if_neg hlo, if_neg hhi, tail, List.mem_cons]
+        constructor
+        · rintro ⟨p, hp, hit⟩; exact ⟨p, Or.inr hp, hit⟩
+        · rintro ⟨p, rfl | hp, hl, hh⟩
+          · exact (hhi hh).elim
+          · exact ⟨p, hp, hl, hh⟩
+
+private theorem classHit_contains (r : UInt32) (rs : CharClass)
+    (valid : ∀ p ∈ rs, p.1 ≤ p.2) (ordered : rs.Pairwise (fun a b => a.2 < b.1)) :
+    classHit r rs 0 rs.length ↔ CharClass.contains r rs = true := by
+  rw [class_contains_iff r rs valid ordered]
+  constructor
+  · rintro ⟨i, h, _, _, hit⟩; exact ⟨rs[i], List.getElem_mem h, hit⟩
+  · rintro ⟨p, hp, hit⟩
+    obtain ⟨i, h, rfl⟩ := List.getElem_of_mem hp
+    exact ⟨i, h, Nat.zero_le _, h, hit⟩
+
+/-- Includes the 2–4 interval linear scan and the binary search for larger classes. -/
+theorem matchRune_class_refines (r : UInt32) (rs : CharClass)
+    (valid : ∀ p ∈ rs, p.1 ≤ p.2) (ordered : rs.Pairwise (fun a b => a.2 < b.1)) :
+    Syntax.Inst.MatchRune id ⟨7, 0, 0, classRunes rs⟩ (runeValue r) = CharClass.contains r rs := by
+  cases rs with
+  | nil => rfl
+  | cons p rs =>
+  rcases p with ⟨lo, hi⟩
+  cases rs with
+  | nil => exact matchRune_interval_refines 0 lo hi r
+  | cons p tail =>
+    let rs : CharClass := (lo, hi) :: p :: tail
+    have large : 2 ≤ rs.length := by simp [rs]
+    have len : (classRunes rs).length / 2 = rs.length := by rw [classRunes_length]; omega
+    have not0 : ((classRunes rs).length == 0) = false := by
+      apply beq_eq_false_iff_ne.mpr; rw [classRunes_length]; omega
+    have not1 : ((classRunes rs).length == 1) = false := by
+      apply beq_eq_false_iff_ne.mpr; rw [classRunes_length]; omega
+    have not2 : ((classRunes rs).length == 2) = false := by
+      apply beq_eq_false_iff_ne.mpr; rw [classRunes_length]; omega
+    change Syntax.Inst.MatchRune id ⟨7, 0, 0, classRunes rs⟩ (runeValue r) = _
+    simp only [Syntax.Inst.MatchRune, Syntax.Inst.MatchRunePos, Id.run, pure,
+      not0, not1, not2, Bool.false_eq_true, ite_false]
+    simp only [decide_eq_true_eq, len]
+    split
+    · have stepEq : (fun j => if !(decide (j < (classRunes rs).length)) then LoopStep.stop j else
+          if runeValue r < (classRunes rs)[j]! then .ret (-1)
+          else if runeValue r ≤ (classRunes rs)[j + 1]! then .ret (Int.ofNat (j / 2))
+          else .next (j + 2)) = classLinear (runeValue r) (classRunes rs) := by
+        funext j
+        by_cases h : j < (classRunes rs).length <;> simp [classLinear, h]
+      rw [stepEq]
+      have linear := Bool.eq_iff_iff.mpr
+        ((classLinear_correct r rs valid ordered (rs.length + 1) 0 (by omega)).trans
+          (classHit_contains r rs valid ordered))
+      revert linear
+      cases runLoop (rs.length + 1) 0 (classLinear (runeValue r) (classRunes rs)) with
+      | none => exact id
+      | some out => cases out <;> exact id
+    · have stepEq : (fun (w : Nat × Nat) => if !(decide (w.1 < w.2)) then LoopStep.stop (w.1,w.2) else
+          let m := (w.1 + w.2) >>> 1
+          if (classRunes rs)[(2 * Int.ofNat m).toNat]! ≤ runeValue r then
+            if runeValue r ≤ (classRunes rs)[(2 * Int.ofNat m + 1).toNat]! then .ret (Int.ofNat m)
+            else .next (m+1, w.2)
+          else .next (w.1, m)) = classBinary (runeValue r) (classRunes rs) := by
+        funext ⟨a,b⟩
+        have lower (m : Nat) : (2 * Int.ofNat m).toNat = 2 * m := by
+          change (((2 : Nat) : Int) * (m : Int)).toNat = _
+          rw [← Int.natCast_mul, Int.toNat_natCast]
+        have upper (m : Nat) : (2 * Int.ofNat m + 1).toNat = 2 * m + 1 := by
+          change (((2 : Nat) : Int) * (m : Int) + 1).toNat = _
+          rw [← Int.natCast_mul, Int.toNat_natCast_add_one]
+        by_cases h : a < b <;> simp only [classBinary, Prod.fst, Prod.snd, h, decide_true,
+          decide_false, Bool.not_true, Bool.not_false, Bool.false_eq_true, ite_false, ite_true,
+          lower, upper]
+      rw [stepEq]
+      have binary := Bool.eq_iff_iff.mpr
+        ((classBinary_correct r rs valid ordered (rs.length + 1) 0 rs.length (Nat.le_refl _) (by omega)).trans
+          (classHit_contains r rs valid ordered))
+      revert binary
+      cases runLoop (rs.length + 1) (0, rs.length) (classBinary (runeValue r) (classRunes rs)) with
+      | none => exact id
+      | some out => cases out with
+        | inr v => exact id
+        | inl state => cases state; exact id
+
+#print axioms class_contains_iff
+#print axioms classLinear_correct
+#print axioms classBinary_correct
+#print axioms matchRune_class_refines
 
 private def foldLookup (rows : List (Nat × Nat)) (r : Nat) : Nat :=
   (Std.TreeMap.ofList rows).getD r r
