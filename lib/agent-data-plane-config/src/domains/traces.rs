@@ -226,7 +226,9 @@ pub struct Domain {
 
     /// Whether the trace payloads carry the `_dd.otel.gateway` tag (`otelcollector.gateway.mode`).
     ///
-    /// ADP applies the key whether or not it runs an OpenTelemetry Collector.
+    /// ADP applies the key whether or not it runs an OpenTelemetry Collector. The core agent does the same: its
+    /// [trace writer](https://github.com/DataDog/datadog-agent/blob/34beb40867e11e77cb77f7b9c5bcb5c3f51a2386/pkg/trace/writer/trace.go#L280-L297)
+    /// tags the payload whenever the key is set.
     pub otel_gateway_mode: bool,
 
     /// Rare-span sampler settings.
