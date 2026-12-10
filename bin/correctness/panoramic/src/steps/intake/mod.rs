@@ -15,3 +15,6 @@ pub(crate) mod points;
 
 mod sender;
 pub(crate) use self::sender::IntakeFromFactory;
+
+mod settled;
+pub(crate) use self::settled::IntakeSettledFactory;
