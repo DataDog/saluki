@@ -67,7 +67,7 @@ use crate::{
         mrf_configuration, obfuscation_configuration, origin_tag_cardinality, otlp_context_settings,
         otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_receiver, otlp_traces_settings,
         ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist, trace_configuration,
-        trace_sampler_configuration, trace_tag_replacer_configuration, traces_api_key, traces_forwarder_configuration,
+        trace_sampler_configuration, trace_tag_replacer_configuration, traces_api_key, traces_datadog_forwarder,
     },
     components::{
         apm_onboarding::ApmOnboardingConfiguration, dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
@@ -214,14 +214,10 @@ async fn create_topology(
 
     // Traces and APM stats don't share `dd_out`, so routing them elsewhere never affects metrics, logs, or events.
     if dp.traces_forwarder_required(otlp) {
-        check_traces_api_key_override(&shared)?;
-        let dd_traces_forwarder_config = DatadogForwarderConfiguration::new(
-            traces_forwarder_configuration(&shared),
-            traces_api_key(&config_system.live(|config| &config.shared.endpoints)),
-            config_system.live(|config| &config.shared.endpoints.traces.additional_endpoints),
-            config_system.live(|config| &config.shared.secrets).map(Secrets::in_use),
-        );
-        blueprint.add_forwarder("dd_traces_out", dd_traces_forwarder_config)?;
+        blueprint.add_forwarder(
+            "dd_traces_out",
+            traces_datadog_forwarder(&config_system.current_handle()),
+        )?;
     }
 
     if dp.metrics_pipeline_required(otlp) {
@@ -308,36 +304,6 @@ async fn create_topology(
     }
 
     Ok((blueprint, dogstatsd_api))
-}
-
-/// Checks the deprecated `apm_config.api_key` once at startup, before the traces forwarder takes its key, and warns
-/// when it takes effect.
-///
-/// A blank value is configured, so it replaces `api_key` with a key that no intake accepts. The trace-agent refuses to
-/// start in that case, and so does ADP.
-///
-/// Neither the error nor the warning shows the key.
-///
-/// # Errors
-///
-/// Returns an error when `apm_config.api_key` is configured and blank.
-fn check_traces_api_key_override(shared: &SharedConfiguration) -> Result<(), GenericError> {
-    let Some(api_key) = &shared.endpoints.traces.api_key_override else {
-        return Ok(());
-    };
-
-    if api_key.is_blank() {
-        return Err(generic_error!(
-            "`apm_config.api_key` is configured but blank, so traces and APM stats have no API key. Set it to a key, \
-             or remove it to use `api_key`. `apm_config.api_key` is deprecated: use `api_key` instead."
-        ));
-    }
-
-    warn!(
-        "`apm_config.api_key` is deprecated. Use `api_key` instead. While `apm_config.api_key` is set, ADP sends \
-         traces and APM stats with it, and a change to `api_key` doesn't reach them."
-    );
-    Ok(())
 }
 
 const LIVENESS_METRICS_DESTINATION: &str = "metrics_enrich";
@@ -1097,7 +1063,9 @@ async fn add_apm_pipeline_to_blueprint(
         &config,
         datadog_agent_config::is_containerized(),
         Some(workload),
-        config_system.live(|config| &config.shared.endpoints.api_key),
+        // The org propagation marker and the tracer flare follow the key that traces are sent under, as in the
+        // trace-agent.
+        traces_api_key(&config_system.current_handle()),
         agent_client.cloned(),
         semantic_registry,
     );
@@ -1275,97 +1243,6 @@ mod tests {
 
     use super::*;
     use crate::dogstatsd_contexts::DogStatsDContextDumpAPIHandler;
-
-    /// Captures the formatted fields of every event that `f` emits.
-    fn captured_logs(f: impl FnOnce()) -> Vec<String> {
-        use std::{
-            fmt,
-            sync::{Arc, Mutex},
-        };
-
-        use tracing::{
-            field::{Field, Visit},
-            Event, Subscriber,
-        };
-        use tracing_subscriber::{
-            layer::{Context, SubscriberExt as _},
-            Layer, Registry,
-        };
-
-        struct Fields(String);
-
-        impl Visit for Fields {
-            fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-                self.0.push_str(&format!("{}={:?} ", field.name(), value));
-            }
-        }
-
-        struct Capture(Arc<Mutex<Vec<String>>>);
-
-        impl<S: Subscriber> Layer<S> for Capture {
-            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-                let mut fields = Fields(String::new());
-                event.record(&mut fields);
-                self.0.lock().unwrap().push(fields.0);
-            }
-        }
-
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = Registry::default().with(Capture(Arc::clone(&events)));
-        tracing::subscriber::with_default(subscriber, f);
-        let events = events.lock().unwrap().clone();
-        events
-    }
-
-    fn shared_with_traces_api_key_override(api_key: Option<&str>) -> SharedConfiguration {
-        let mut shared = SharedConfiguration::default();
-        shared.endpoints.api_key = "core-secret-key".to_string();
-        shared.endpoints.traces.api_key_override =
-            api_key.map(|api_key| agent_data_plane_config::shared::RedactedApiKey::new(api_key.to_string()));
-        shared
-    }
-
-    #[test]
-    fn a_configured_traces_api_key_override_warns_without_naming_any_key() {
-        let shared = shared_with_traces_api_key_override(Some("apm-secret-key"));
-
-        let mut result = None;
-        let logs = captured_logs(|| result = Some(check_traces_api_key_override(&shared)));
-
-        result.unwrap().expect("a non-blank override is valid");
-        assert_eq!(1, logs.len(), "{logs:?}");
-        // The warning names the deprecated key and its replacement.
-        assert!(logs[0].contains("`apm_config.api_key` is deprecated"), "{logs:?}");
-        assert!(logs[0].contains("Use `api_key` instead"), "{logs:?}");
-        // It names no key, in full or in part.
-        for key in ["apm-secret-key", "core-secret-key", "secret"] {
-            assert!(!logs[0].contains(key), "{logs:?}");
-        }
-    }
-
-    #[test]
-    fn an_absent_traces_api_key_override_logs_nothing() {
-        let shared = shared_with_traces_api_key_override(None);
-
-        let mut result = None;
-        let logs = captured_logs(|| result = Some(check_traces_api_key_override(&shared)));
-
-        result.unwrap().expect("no override is valid");
-        assert!(logs.is_empty(), "{logs:?}");
-    }
-
-    #[test]
-    fn a_blank_traces_api_key_override_stops_startup_like_the_trace_agent() {
-        for blank in ["", "  ", "\t"] {
-            let shared = shared_with_traces_api_key_override(Some(blank));
-
-            let error = check_traces_api_key_override(&shared).expect_err("a blank override has no usable key");
-
-            let message = format!("{error:#}");
-            assert!(message.contains("`apm_config.api_key`"), "{message}");
-            assert!(!message.contains("core-secret-key"), "{message}");
-        }
-    }
 
     const CONTEXT_DUMP_FILENAME: &str = "dogstatsd_contexts.json.zstd";
     const CONTEXT_DUMP_ROUTE: &str = crate::dogstatsd_contexts::CONTEXT_DUMP_ROUTE;

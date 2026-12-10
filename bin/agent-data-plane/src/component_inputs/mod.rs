@@ -20,8 +20,7 @@ use saluki_core::data_model::origin::OriginTagCardinality;
 
 pub(crate) use self::apm::apm_source_configuration;
 pub(crate) use self::datadog::{
-    datadog_metrics_configuration, forwarder_configuration, mrf_configuration, traces_api_key,
-    traces_forwarder_configuration,
+    datadog_metrics_configuration, forwarder_configuration, mrf_configuration, traces_api_key, traces_datadog_forwarder,
 };
 pub(crate) use self::dogstatsd::{metric_mirroring, metric_name_filter, tag_filter_entries, tag_value_allowlist};
 pub(crate) use self::logs::{logs_processing_rules, logs_tag_filters};

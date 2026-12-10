@@ -17,6 +17,7 @@ use tracing::warn;
 
 use crate::source::SourceTree;
 use crate::system::{translate_strict, validate, ConfigurationSystem, ConfigurationUpdates, Error};
+use crate::traces_api_key::TracesApiKeyOverride;
 use crate::{datadog_yaml, saluki_env_overlay};
 
 /// Where environment variables sit relative to the configuration file.
@@ -146,6 +147,7 @@ impl LoadedConfiguration {
     /// Returns an error if the local configuration fails validation.
     pub async fn standalone(self) -> Result<ConfigurationSystem, Error> {
         validate(&self.local)?;
+        TracesApiKeyOverride::read_from(&self.base).log_startup();
         Ok(ConfigurationSystem::standalone(self.local, self.base))
     }
 }
@@ -650,7 +652,7 @@ mod tests {
         assert!(loaded.local().control.standalone_mode);
     }
 
-    /// The configured `apm_config.api_key` of a local snapshot, as the model holds it.
+    /// The usable `apm_config.api_key` of a local snapshot, as the model holds it.
     fn traces_api_key_override(config: &SalukiConfiguration) -> Option<String> {
         config
             .shared
@@ -662,48 +664,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_deprecated_traces_api_key_from_the_file_is_an_override_only_when_configured() {
+    async fn the_deprecated_traces_api_key_from_the_file_is_an_override_only_when_usable() {
         for (yaml, expected) in [
+            ("api_key: core-key\n", None),
+            ("api_key: core-key\napm_config:\n  api_key: apm-key\n", Some("apm-key")),
+            // The value equals `api_key`, and still pins the traces key.
             (
-                "api_key: core-key
-",
-                None,
-            ),
-            (
-                "api_key: core-key
-apm_config:
-  api_key: apm-key
-",
-                Some("apm-key"),
-            ),
-            // The value equals `api_key`, and is still configured.
-            (
-                "api_key: core-key
-apm_config:
-  api_key: core-key
-",
+                "api_key: core-key\napm_config:\n  api_key: core-key\n",
                 Some("core-key"),
             ),
-            // A null is not configured, as in the Agent. An empty string is configured.
-            (
-                "api_key: core-key
-apm_config:
-  api_key:
-",
-                None,
-            ),
-            (
-                "api_key: core-key
-apm_config:
-  api_key: \"\"\n",
-                Some(""),
-            ),
-            (
-                "api_key: core-key
-apm_config:
-  api_key: \"  \"\n",
-                Some("  "),
-            ),
+            // A number is the text the Agent casts it to.
+            ("api_key: core-key\napm_config:\n  api_key: 123456\n", Some("123456")),
+            // A null, a blank value, and a secret handle that nothing resolved leave traces on `api_key`.
+            ("api_key: core-key\napm_config:\n  api_key:\n", None),
+            ("api_key: core-key\napm_config:\n  api_key: \"\"\n", None),
+            ("api_key: core-key\napm_config:\n  api_key: \"  \"\n", None),
+            ("api_key: core-key\napm_config:\n  api_key: ENC[apm_key]\n", None),
         ] {
             let loaded = load_from_file("traces_api_key_override", yaml).await;
 
@@ -715,6 +691,26 @@ apm_config:
         }
     }
 
+    /// Sets environment variables and removes them on drop, so a failed assertion cannot leak them into other tests.
+    struct EnvVars(Vec<&'static str>);
+
+    impl EnvVars {
+        fn set(vars: &[(&'static str, &str)]) -> Self {
+            for (name, value) in vars {
+                std::env::set_var(name, value);
+            }
+            Self(vars.iter().map(|(name, _)| *name).collect())
+        }
+    }
+
+    impl Drop for EnvVars {
+        fn drop(&mut self) {
+            for name in &self.0 {
+                std::env::remove_var(name);
+            }
+        }
+    }
+
     #[test]
     fn the_deprecated_traces_api_key_is_not_read_from_the_environment() {
         // The Agent binds no environment variable to `apm_config.api_key`, so ADP doesn't read one either. The other
@@ -722,16 +718,38 @@ apm_config:
         let _guard = test_env_lock();
         let path = std::env::temp_dir().join(format!("adp_traces_api_key_env_{}.yaml", std::process::id()));
         std::fs::write(&path, "{}\n").unwrap();
-        std::env::set_var("DD_APM_CONFIG_API_KEY", "env-apm-key");
-        std::env::set_var("DD_APM_CONFIG_MAX_RESOURCE_LEN", "1234");
+        let _env = EnvVars::set(&[
+            ("DD_APM_CONFIG_API_KEY", "env-apm-key"),
+            ("DD_APM_CONFIG_MAX_RESOURCE_LEN", "1234"),
+        ]);
 
-        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile));
 
-        std::env::remove_var("DD_APM_CONFIG_API_KEY");
-        std::env::remove_var("DD_APM_CONFIG_MAX_RESOURCE_LEN");
         std::fs::remove_file(&path).ok();
+        let loaded = loaded.expect("local sources load");
         assert_eq!(None, traces_api_key_override(loaded.local()));
         assert_eq!(1234, loaded.local().domains.traces.max_resource_len);
+    }
+
+    #[tokio::test]
+    async fn a_standalone_start_warns_about_the_deprecated_traces_api_key() {
+        let capture = crate::log_capture::Capture::start();
+        let loaded = load_from_file(
+            "traces_api_key_standalone",
+            "api_key: core-key\napm_config:\n  api_key: apm-key\n",
+        )
+        .await;
+
+        loaded.standalone().await.expect("the configuration is valid");
+
+        // Other settings can warn too, such as an unresolved `run_path` placeholder.
+        let events: Vec<_> = capture
+            .take()
+            .into_iter()
+            .filter(|event| event.target.ends_with("::traces_api_key"))
+            .collect();
+        assert_eq!(1, events.len());
+        assert!(events[0].message().starts_with("`apm_config.api_key` is deprecated"));
     }
 
     #[test]

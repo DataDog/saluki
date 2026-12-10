@@ -18,6 +18,7 @@ use tracing::{debug, warn};
 
 use crate::saluki_only::SalukiOnly;
 use crate::source::SourceTree;
+use crate::traces_api_key::TracesApiKeyOverride;
 use crate::translators::DatadogTranslator;
 
 // Timeout for waiting for the initial configuration snapshot from the Datadog Agent.
@@ -126,6 +127,9 @@ impl ConfigurationSystem {
         } = evaluate(&base, &SourceTree::empty(), &first);
         let config = stages.into_authoritative()?;
 
+        let traces_api_key = TracesApiKeyOverride::read_from(&merged);
+        traces_api_key.log_startup();
+
         let (publisher, current) = live::channel(config);
         let sources = Arc::new(RwLock::new(Arc::new(merged)));
 
@@ -136,6 +140,7 @@ impl ConfigurationSystem {
                 agent,
                 publisher,
                 sources: Arc::clone(&sources),
+                traces_api_key,
             })),
         };
 
@@ -234,6 +239,8 @@ struct UpdateState {
     agent: SourceTree,
     publisher: LivePublisher<SalukiConfiguration>,
     sources: Arc<RwLock<Arc<SourceTree>>>,
+    // What `apm_config.api_key` held in the last accepted configuration, to warn when an update changes it.
+    traces_api_key: TracesApiKeyOverride,
 }
 
 impl UpdateState {
@@ -255,6 +262,9 @@ impl UpdateState {
             match stages.into_authoritative() {
                 Ok(config) => {
                     self.agent = tentative;
+                    let traces_api_key = TracesApiKeyOverride::read_from(&merged);
+                    TracesApiKeyOverride::log_change(&self.traces_api_key, &traces_api_key);
+                    self.traces_api_key = traces_api_key;
                     {
                         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
                         *sources = Arc::new(merged);
@@ -1303,14 +1313,41 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_deprecated_traces_api_key_still_leaves_the_api_key_valid() {
-        // The gate only needs `api_key`. The traces pipeline refuses a blank override when ADP builds it, as the
-        // trace-agent does, so a configuration that never sends traces keeps working.
-        let sources = SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY, "apm_config": { "api_key": "  " } }));
+    fn a_blank_or_unresolved_deprecated_traces_api_key_is_ignored_and_traces_keep_the_api_key() {
+        for ignored in [json!(""), json!("  "), json!("\t"), json!("ENC[apm_key]"), json!(null)] {
+            let sources = SourceTree::all_explicit(json!({
+                "api_key": TEST_API_KEY,
+                "apm_config": { "api_key": ignored.clone() },
+            }));
 
-        let config = translate_authoritative(&sources).expect("the API key is valid");
+            let config = translate_authoritative(&sources).unwrap_or_else(|e| panic!("{ignored}: {e}"));
 
-        assert_eq!(config.shared.endpoints.traces_api_key(), "  ");
+            assert_eq!(config.shared.endpoints.traces.api_key_override, None, "{ignored}");
+            assert_eq!(config.shared.endpoints.traces_api_key(), TEST_API_KEY, "{ignored}");
+        }
+    }
+
+    #[test]
+    fn a_numeric_deprecated_traces_api_key_is_read_as_text_and_a_wrong_type_never_shows_its_value() {
+        let sources = SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY, "apm_config": { "api_key": 123456 } }));
+        let config = translate_authoritative(&sources).expect("a number casts to a string, as in the Agent");
+        assert_eq!(config.shared.endpoints.traces_api_key(), "123456");
+
+        for value in [
+            json!(true),
+            json!(["apm-secret-key"]),
+            json!({ "key": "apm-secret-key" }),
+        ] {
+            let sources =
+                SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY, "apm_config": { "api_key": value } }));
+
+            let error = translate_strict(&sources).expect_err("a boolean, a list, and a map are not a key");
+
+            let message = format!("{error:#} {error:?}");
+            assert!(message.contains("an API key as a string or a number"), "{message}");
+            assert!(!message.contains("apm-secret-key"), "{message}");
+            assert!(!message.contains("true"), "{message}");
+        }
     }
 
     #[test]
@@ -2096,12 +2133,27 @@ mod tests {
 
     #[tokio::test]
     async fn a_streamed_api_key_update_leaves_the_deprecated_traces_api_key_in_charge() {
+        let capture = crate::log_capture::Capture::start();
         let (system, agent_tx) = connected_system(json!({ "apm_config": { "api_key": "apm-key" } })).await;
         let mut shared = system.live(|c| &c.shared.endpoints.api_key);
         let mut traces = system
             .live(|c| &c.shared.endpoints)
             .map(|e| e.traces_api_key().to_string());
         assert_eq!(traces.as_str(), "apm-key");
+        let messages = || -> Vec<String> {
+            capture
+                .take()
+                .iter()
+                // Other settings can warn too, such as an unresolved `run_path` placeholder.
+                .filter(|event| event.target.ends_with("::traces_api_key"))
+                .inspect(|event| assert_eq!(tracing::Level::WARN, event.level, "{}", event.rendered()))
+                .map(|event| event.rendered())
+                .collect()
+        };
+        // Startup warns once that the setting is deprecated.
+        let startup = messages();
+        assert_eq!(1, startup.len(), "{startup:?}");
+        assert!(startup[0].contains("`apm_config.api_key` is deprecated"), "{startup:?}");
 
         agent_tx
             .send(ConfigUpdate::Partial(ConfigSetting::explicit(
@@ -2122,19 +2174,69 @@ mod tests {
             "the traces key stays the deprecated one"
         );
         assert_eq!(system.config().shared.endpoints.traces_api_key(), "apm-key");
+        assert!(
+            messages().is_empty(),
+            "a change to `api_key` is not a change to the override"
+        );
 
-        // The Agent can stream the deprecated key too.
-        agent_tx
-            .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                "apm_config.api_key",
-                json!("streamed-apm-key"),
-            )))
-            .await
-            .unwrap();
+        // The Agent can stream the deprecated key too. ADP applies it at once and warns, because the trace-agent
+        // ignores a change at runtime.
+        let stream = |value| {
+            let agent_tx = agent_tx.clone();
+            async move {
+                agent_tx
+                    .send(ConfigUpdate::Partial(ConfigSetting::explicit(
+                        "apm_config.api_key",
+                        value,
+                    )))
+                    .await
+                    .unwrap();
+            }
+        };
+        stream(json!("streamed-apm-key")).await;
         let updated = tokio::time::timeout(Duration::from_secs(2), traces.changed())
             .await
             .expect("the traces view observes the streamed override");
         assert_eq!(updated, "streamed-apm-key");
+        let changed = messages();
+        assert_eq!(1, changed.len(), "{changed:?}");
+        assert!(changed[0].contains("`apm_config.api_key` changed"), "{changed:?}");
+
+        // A blank value is ignored, so traces fall back to `api_key` and ADP says why.
+        stream(json!("  ")).await;
+        let updated = tokio::time::timeout(Duration::from_secs(2), traces.changed())
+            .await
+            .expect("the traces view observes the removal");
+        assert_eq!(updated, "rotated-key");
+        let removed = messages();
+        assert_eq!(2, removed.len(), "{removed:?}");
+        assert!(removed[0].contains("`apm_config.api_key` is blank"), "{removed:?}");
+        assert!(
+            removed[1].contains("`apm_config.api_key` is no longer set"),
+            "{removed:?}"
+        );
+
+        stream(json!("late-apm-key")).await;
+        let updated = tokio::time::timeout(Duration::from_secs(2), traces.changed())
+            .await
+            .expect("the traces view observes the new override");
+        assert_eq!(updated, "late-apm-key");
+        let set = messages();
+        assert_eq!(1, set.len(), "{set:?}");
+        assert!(set[0].contains("`apm_config.api_key` is now set"), "{set:?}");
+
+        // No warning shows a key.
+        for text in startup.iter().chain(&changed).chain(&removed).chain(&set) {
+            for key in [
+                "apm-key",
+                "streamed-apm-key",
+                "late-apm-key",
+                "rotated-key",
+                TEST_API_KEY,
+            ] {
+                assert!(!text.contains(key), "{text}");
+            }
+        }
     }
 
     #[test]

@@ -25,10 +25,13 @@
 mod compatibility;
 mod datadog_yaml;
 mod loaded;
+#[cfg(test)]
+mod log_capture;
 mod saluki_env_overlay;
 mod saluki_only;
 mod source;
 mod system;
+mod traces_api_key;
 mod translators;
 
 pub use loaded::{EnvPrecedence, LoadedConfiguration};

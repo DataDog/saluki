@@ -261,19 +261,24 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
         yaml_path: "apm_config.api_key",
         description: "Deprecated API key for traces and APM stats",
         default: "",
-        documentation: Some(
-            "The trace-agent still reads this deprecated Agent 5 setting, but the Datadog Agent's schema doesn't \
-             declare it. ADP reads it from the configuration file and the Agent's configuration stream. ADP doesn't \
-             read it from an environment variable, as the Agent doesn't. When the setting is configured, ADP sends \
-             traces and APM stats with this key instead of `api_key`, and logs a warning at startup. The key replaces \
-             the key of the primary traces endpoint only: `apm_config.additional_endpoints` keep their keys, and \
-             metrics, logs, and events keep `api_key`.
-
-\
-             While the setting is configured, a change to `api_key` doesn't reach traces and APM stats. A blank value \
-             stops ADP at startup when the traces pipeline runs, as it stops the trace-agent. Use `api_key` instead \
-             of this setting.",
-        ),
+        documentation: Some(concat!(
+            "The trace-agent still reads this deprecated Agent 5 setting, but the Datadog Agent's schema doesn't ",
+            "declare it, so ADP reads it itself. ADP reads it from the configuration file and the Agent's ",
+            "configuration stream. ADP doesn't read it from an environment variable, as the Agent doesn't. When the ",
+            "setting holds a key, ADP sends traces and APM stats with it instead of `api_key`, and logs a warning at ",
+            "startup. ADP also uses it for the org propagation marker and the tracer flare, as the trace-agent does. ",
+            "The key replaces the key of the primary traces endpoint only: `apm_config.additional_endpoints` keep ",
+            "their keys, and metrics, logs, and events keep `api_key`.\n\n",
+            "While the setting holds a key, a change to `api_key` doesn't reach traces and APM stats. ADP ignores a ",
+            "blank value and logs a warning, and traces use `api_key`. The trace-agent stops on a blank value, but ",
+            "ADP doesn't stop the whole process for a setting that only traces use. ADP also ignores a value that ",
+            "is an unresolved `ENC[...]` secret handle, because ADP doesn't resolve secrets itself.\n\n",
+            "ADP differs from the trace-agent when the setting changes at runtime. The trace-agent ignores a change ",
+            "to this setting until it restarts. ADP applies a change at once, because the Agent can stream the ",
+            "setting after ADP builds the traces forwarder. ADP logs a warning each time the setting changes. When ",
+            "the setting goes away, traces use `api_key` at once, but the trace-agent keeps the old key until ",
+            "`api_key` changes. Use `api_key` instead of this setting.",
+        )),
     },
     SalukiKey {
         yaml_path: "apm_config.obfuscation.sql.dbms",

@@ -258,7 +258,10 @@ An inventory key marked `none` or `unknown`, or a key under `excluded`, is absen
    Saluki-only environment reader discovers paths from `SalukiOnly`, so without a field, the key is unreachable from
    the environment.
 5. Add one `seed` assignment to the destination.
-6. Keep `SALUKI_KEYS` consistent with the source key and default.
+6. If the Agent doesn't bind the key to an environment variable, add its dotted path to `NOT_READ_FROM_ENVIRONMENT` in
+   `saluki_env_overlay.rs`. The key stays reachable from the file and the Agent stream, and ADP never reads a variable
+   that the Agent ignores.
+7. Keep `SALUKI_KEYS` consistent with the source key and default.
 
 ### Migrate a raw consumer
 

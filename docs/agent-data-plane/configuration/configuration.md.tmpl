@@ -64,7 +64,8 @@ ways that are not yet fully characterized.
 
 <!-- section:adp-only -->
 
-The following settings are specific to ADP and have no equivalent in the core agent.
+The Datadog Agent's configuration schema doesn't declare the following settings, so ADP reads them itself. Most have
+no equivalent in the Agent. Another Agent process can read one, as the trace-agent reads `apm_config.api_key`.
 
 { adp_only_table }
 { adp_only_docs }

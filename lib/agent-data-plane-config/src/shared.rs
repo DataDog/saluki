@@ -229,11 +229,11 @@ impl Endpoints {
 
     /// Returns the API key for trace and APM stats payloads, as configured and without trimming.
     ///
-    /// A configured [`api_key_override`](TracesIntake::api_key_override) wins, even when it equals
-    /// [`api_key`](Self::api_key) or is blank, as it does in the trace-agent. Otherwise traces use
-    /// [`api_key`](Self::api_key).
+    /// A usable [`api_key_override`](TracesIntake::api_key_override) wins, even when it equals
+    /// [`api_key`](Self::api_key), as it does in the trace-agent. Otherwise traces use [`api_key`](Self::api_key).
     ///
-    /// While the override is configured, a change to [`api_key`](Self::api_key) doesn't change the result.
+    /// While the override is set, a change to [`api_key`](Self::api_key) doesn't change the result. When the override
+    /// goes away, the result is [`api_key`](Self::api_key) at once.
     pub fn traces_api_key(&self) -> &str {
         match &self.traces.api_key_override {
             Some(api_key) => api_key.as_str(),
@@ -245,7 +245,7 @@ impl Endpoints {
 /// An API key whose `Debug` and `Serialize` forms never show its value.
 ///
 /// Read the value with [`as_str`](Self::as_str).
-#[derive(Clone, Default, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct RedactedApiKey(String);
 
 impl RedactedApiKey {
@@ -262,6 +262,15 @@ impl RedactedApiKey {
     /// Returns whether the API key is empty or only whitespace, which no intake accepts.
     pub fn is_blank(&self) -> bool {
         self.0.trim().is_empty()
+    }
+
+    /// Returns whether the API key is the unresolved handle of a secret, of the form `ENC[...]`.
+    ///
+    /// The Datadog Agent resolves a handle before it uses the value. ADP resolves no secrets itself, so an intake
+    /// rejects a handle that reaches it.
+    pub fn is_secret_handle(&self) -> bool {
+        let api_key = self.0.trim();
+        api_key.starts_with("ENC[") && api_key.ends_with(']')
     }
 }
 
@@ -293,9 +302,9 @@ pub struct TracesIntake {
 
     /// API key that replaces [`Endpoints::api_key`] for traces and APM stats (`apm_config.api_key`, deprecated).
     ///
-    /// `None` unless the setting is configured. The trace-agent applies it to the primary traces endpoint only, so
-    /// `apm_config.additional_endpoints` keep their own keys. An explicit blank value is kept as `Some`: the trace-agent
-    /// refuses to start with it.
+    /// `None` unless the setting holds a usable key. The trace-agent applies it to the primary traces endpoint only, so
+    /// `apm_config.additional_endpoints` keep their own keys. Configuration translation reads a blank value, or an
+    /// unresolved secret handle, as `None`: the setting is ignored and traces keep using [`Endpoints::api_key`].
     pub api_key_override: Option<RedactedApiKey>,
 
     /// Additional dual-shipping endpoints for traces and APM stats, keyed by intake URL with their API keys
@@ -908,18 +917,31 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_override_is_kept_rather_than_falling_back_to_the_api_key() {
+    fn a_redacted_api_key_classifies_blank_values_and_secret_handles() {
         for blank in ["", "   ", "\t\n"] {
-            let endpoints = endpoints_with_api_keys("core-key", Some(blank));
-
-            assert_eq!(blank, endpoints.traces_api_key());
-            assert!(endpoints.traces.api_key_override.as_ref().unwrap().is_blank());
+            assert!(RedactedApiKey::new(blank.to_string()).is_blank());
         }
         assert!(!RedactedApiKey::new(" key ".to_string()).is_blank());
+
+        for handle in ["ENC[apm_key]", "  ENC[apm_key]\n", "ENC[]"] {
+            assert!(RedactedApiKey::new(handle.to_string()).is_secret_handle(), "{handle:?}");
+        }
+        for key in [
+            "key",
+            "ENC[apm_key",
+            "ENC(apm_key)",
+            "xENC[apm_key]",
+            "enc[apm_key]",
+            "",
+        ] {
+            assert!(!RedactedApiKey::new(key.to_string()).is_secret_handle(), "{key:?}");
+        }
     }
 
     #[test]
     fn a_redacted_api_key_shows_no_key_material() {
+        // This covers the override only. The other keys of `Endpoints` and `TracesIntake`, such as the keys of
+        // `additional_endpoints`, are plain strings.
         let secret = "super-secret-apm-key";
         let traces = TracesIntake {
             api_key_override: Some(RedactedApiKey::new(secret.to_string())),

@@ -69,6 +69,17 @@ impl DatadogForwarderConfiguration {
         }
     }
 
+    /// Returns the live view that the primary endpoints take their API key from.
+    ///
+    /// This is `None` for a forwarder whose primary key can be unset, such as an endpoint override. The view tells a
+    /// test which configured key the forwarder follows.
+    pub fn primary_api_key_view(&self) -> Option<Live<String>> {
+        match &self.api_keys.primary {
+            Some(ApiKeyView::Required(view)) => Some(view.clone()),
+            Some(ApiKeyView::Optional(_)) | None => None,
+        }
+    }
+
     /// Creates a new `DatadogForwarderConfiguration` that forwards to a single endpoint override.
     ///
     /// The override replaces the endpoints of `forwarder` entirely, and `api_key_view` is the live view its key comes
