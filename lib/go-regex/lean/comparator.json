@@ -3,6 +3,7 @@
   "solution_module": "GoRegexSpec.Solution",
   "theorem_names": [
     "GoRegexSpec.compile_valid_targets",
+    "GoRegexSpec.compileGoString_valid_targets",
     "GoRegexSpec.pikevm_bounded_steps",
     "GoRegexSpec.pikevm_captures_well_formed",
     "GoRegexSpec.zero_count_rewrite_sound",

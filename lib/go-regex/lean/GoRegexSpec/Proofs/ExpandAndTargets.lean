@@ -180,6 +180,24 @@ private theorem lowerList_bound (n : Nat) (rs : List Regexp)
 termination_by structural rs
 end
 
+mutual
+private theorem preserveGoNops_bound (n : Nat) (r : Core) (h : CaptureBound n r) :
+    CaptureBound n (preserveGoNops r) := by
+  cases r with
+  | capture i body => exact ⟨h.1, preserveGoNops_bound n body h.2⟩
+  | concat rs | alternate rs => exact preserveGoNopsIn_bound n rs h
+  | star body _ | plus body _ | quest body _ => exact preserveGoNops_bound n body h
+  | empty | fail | literal | charClass | emptyWidth => trivial
+termination_by structural r
+
+private theorem preserveGoNopsIn_bound (n : Nat) (rs : List Core) (h : CaptureListBound n rs) :
+    CaptureListBound n (preserveGoNopsIn rs) := by
+  cases rs with
+  | nil => trivial
+  | cons r rs => exact ⟨preserveGoNops_bound n r h.1, preserveGoNopsIn_bound n rs h.2⟩
+termination_by structural rs
+end
+
 private theorem subexpNames_size (r : Regexp) : r.subexpNames.size = r.numSubexp + 1 := by
   have fold_size (caps : List (Nat × String)) (names : Array String) :
       (caps.foldl (fun ns (i, name) => if i == 0 then ns else ns.set! i name) names).size =
@@ -412,28 +430,153 @@ private theorem compiler_invariants_witness :
     decide
   exact ⟨hcap, compileCore_valid _ _ _ _ hcap (by decide) (seed_valid_targets _), rfl⟩
 
+private theorem capture_lower_bound (r : Regexp) : CaptureBound r.subexpNames.size (lower r) := by
+  apply lower_bound
+  intro cap hm
+  rw [subexpNames_size]
+  exact Nat.lt_succ_of_le ((fold_max_bounds r.captures 0).2 cap hm)
+
 theorem compile_valid_targets (r : Regexp) :
     let p := compile r
     p.entry < p.size ∧
       (∀ (pc : Nat) (inst : Inst) (target : Nat),
         p.code[pc]? = some inst → target ∈ inst.targets → target < p.size) ∧
       (∀ (pc slot next : Nat), p.code[pc]? = some (Inst.save slot next) → slot < 2 * p.subexpNames.size) := by
-  have hcaps : ∀ cap ∈ r.captures, cap.1 < r.subexpNames.size := by
-    intro cap hm
-    rw [subexpNames_size]
-    exact Nat.lt_succ_of_le ((fold_max_bounds r.captures 0).2 cap hm)
   have hbuild := compileCore_valid r.subexpNames.size (lower r) 1 #[.fail, .accept]
-    (lower_bound _ _ hcaps) (by decide) (seed_valid_targets _)
+    (capture_lower_bound r) (by decide) (seed_valid_targets _)
   rcases hrun : (compileCore 1 (lower r)).run #[.fail, .accept] with ⟨entry, code⟩
   simp only [Builds, hrun] at hbuild
   simp only [compile, hrun]
   exact ⟨hbuild.2.2, fun pc inst target hi ht => (hbuild.2.1 pc inst hi).1 target ht,
     fun pc slot next hi => (hbuild.2.1 pc (.save slot next) hi).2⟩
 
+private theorem skipGoNops_valid {n : Nat} {code : Array Inst} (hc : ValidCode n code)
+    {pc : Nat} (hp : pc < code.size) (fuel : Nat) : skipGoNops code pc fuel < code.size := by
+  induction fuel generalizing pc with
+  | zero => exact hp
+  | succ fuel ih =>
+    rw [skipGoNops]
+    split
+    · rename_i lo hi next hg
+      split
+      · exact ih ((hc pc _ hg).1 next (by simp [Inst.targets]))
+      · exact hp
+    · exact hp
+
+private theorem resolve_targets_valid {n : Nat} {code : Array Inst} (hc : ValidCode n code) (fuel : Nat) :
+    ValidCode n (code.map fun i => match i with
+      | .charClass rs k => .charClass rs (skipGoNops code k fuel)
+      | .emptyWidth w k => .emptyWidth w (skipGoNops code k fuel)
+      | .save slot k => .save slot (skipGoNops code k fuel)
+      | .split a b => .split (skipGoNops code a fuel) (skipGoNops code b fuel)
+      | _ => i) := by
+  intro pc inst h
+  rw [Array.getElem?_map] at h
+  cases hg : code[pc]? with
+  | none => simp [hg] at h
+  | some i =>
+    have hi := hc pc i hg
+    simp only [hg, Option.map_some, Option.some.injEq] at h
+    rw [← h, Array.size_map]
+    cases i <;>
+      simp only [ValidInst, Inst.targets, List.mem_cons, List.not_mem_nil, or_false] at hi ⊢ <;>
+      first
+      | exact hi
+      | exact ⟨fun _ h => h ▸ skipGoNops_valid hc (hi.1 _ rfl) fuel, hi.2⟩
+      | exact ⟨fun target h => by
+          rcases h with rfl | rfl
+          · exact skipGoNops_valid hc (hi.1 _ (Or.inl rfl)) fuel
+          · exact skipGoNops_valid hc (hi.1 _ (Or.inr rfl)) fuel, trivial⟩
+
+private theorem prefix_fold_valid {n : Nat} (path : List (Nat × UInt32)) {code : Array Inst}
+    {stop : Nat} (hc : ValidCode n code) (hs : stop < code.size) :
+    let (start, out) := path.foldr (fun (_, r) (acc : Nat × Array Inst) =>
+      let (k, out) := acc
+      (out.size, out.push (.charClass [(if surrogate r then 0xfffd else r,
+        if surrogate r then 0xfffd else r)] k))) (stop, code)
+    ValidCode n out ∧ start < out.size := by
+  induction path with
+  | nil => exact ⟨hc, hs⟩
+  | cons head tail ih =>
+    rcases head with ⟨_, r⟩
+    simp only [List.foldr_cons]
+    generalize tail.foldr _ _ = acc at ih ⊢
+    rcases acc with ⟨k, out⟩
+    exact (builds_emit ih.1 ⟨fun target h => by
+      have ht : target = k := by simpa [Inst.targets] using h
+      exact ht ▸ ih.2, trivial⟩).2
+
+private theorem repairGoPrefix_valid {p q : Program} (hc : ValidCode p.subexpNames.size p.code)
+    (h : repairGoPrefix p = some q) :
+    ValidCode q.subexpNames.size q.code ∧ q.entry < q.size := by
+  simp only [repairGoPrefix, Bind.bind] at h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨inst, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases inst with
+  | emptyWidth kind next =>
+    cases kind <;> try contradiction
+    case beginText =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨last, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨inst, hg, h⟩ := Option.bind_eq_some_iff.mp h
+      cases inst with
+      | charClass rs stop =>
+        injection h with hq
+        subst q
+        have hm := resolve_targets_valid hc p.size
+        have hs := (hm _ _ hg).1 stop (by simp [Inst.targets])
+        have hf := prefix_fold_valid (goLiteralPrefix p.code (skipGoNops p.code next p.size) p.size) hm hs
+        dsimp only at hf
+        exact (builds_emit (inst := .emptyWidth .beginText _) hf.1 ⟨fun target h => by
+          simp only [Inst.targets, List.mem_singleton] at h
+          exact h ▸ hf.2, trivial⟩).2
+      | _ => contradiction
+  | _ => contradiction
+
+theorem compileGoString_valid_targets (r : Regexp) :
+    let p := compileGoString r
+    (p.entry < p.size ∧
+      (∀ (pc : Nat) (inst : Inst) (target : Nat),
+        p.code[pc]? = some inst → target ∈ inst.targets → target < p.size) ∧
+      (∀ (pc slot next : Nat), p.code[pc]? = some (Inst.save slot next) → slot < 2 * p.subexpNames.size)) ∧
+    (let w := Regexp.concat [.emptyWidth .beginText, .literal false [0xd800]]
+     parsePerl "\\A\\x{D800}" = .ok w ∧
+     (compile w).size < (compileGoString w).size ∧
+      (pikeSearch (compile w) "�" 0).result = .ok none ∧
+      (pikeSearch (compileGoString w) "�" 0).result = .ok (some ⟨0, 3, 1, #[0, 3]⟩)) := by
+  constructor
+  · simp only [compileGoString]
+    split
+    · exact compile_valid_targets r
+    · have hb := compileCore_valid r.subexpNames.size (preserveGoNops (lower r)) 1 #[.fail, .accept]
+        (preserveGoNops_bound _ _ (capture_lower_bound r)) (by decide) (seed_valid_targets _)
+      rcases hrun : (compileCore 1 (preserveGoNops (lower r))).run #[.fail, .accept] with ⟨entry, code⟩
+      simp only [Builds, hrun] at hb
+      have hc : ValidCode (compile r).subexpNames.size code := hb.2.1
+      dsimp only
+      cases h : repairGoPrefix ⟨code, entry, (compile r).subexpNames⟩ with
+      | none => exact compile_valid_targets r
+      | some q =>
+        have ⟨hq, he⟩ := repairGoPrefix_valid hc h
+        exact ⟨he, fun pc inst target hi ht => (hq pc inst hi).1 target ht,
+          fun pc slot next hi => (hq pc (.save slot next) hi).2⟩
+  · dsimp only
+    have hw : compileGoString (.concat [.emptyWidth .beginText, .literal false [0xd800]]) =
+        ⟨#[.fail, .accept, .charClass [(0xd800, 0xd800)] 1, .emptyWidth .beginText 2,
+          .charClass [(0xfffd, 0xfffd)] 1, .emptyWidth .beginText 4], 5, #[""]⟩ := by
+      simp only [compileGoString, repairGoPrefix, guard, Bind.bind, Option.bind, Pure.pure,
+        Alternative.failure]
+      cbv
+    rw [hw]
+    exact ⟨by first | rfl | cbv, by decide, rfl, rfl⟩
+
 end Compiler
 
 #print axioms expand_no_dollar_identity
 #print axioms expand_double_dollar_sound
 #print axioms compile_valid_targets
+#print axioms compileGoString_valid_targets
 
 end GoRegexSpec.Proofs

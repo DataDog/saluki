@@ -12,6 +12,20 @@ theorem compile_valid_targets (r : Regexp) :
       (∀ (pc slot next : Nat), p.code[pc]? = some (Inst.save slot next) → slot < 2 * p.subexpNames.size) := by
   sorry
 
+/-- The Go string compiler, including D1 prefix repair, produces valid programs. -/
+theorem compileGoString_valid_targets (r : Regexp) :
+    let p := compileGoString r
+    (p.entry < p.size ∧
+      (∀ (pc : Nat) (inst : Inst) (target : Nat),
+        p.code[pc]? = some inst → target ∈ inst.targets → target < p.size) ∧
+      (∀ (pc slot next : Nat), p.code[pc]? = some (Inst.save slot next) → slot < 2 * p.subexpNames.size)) ∧
+    (let w := Regexp.concat [.emptyWidth .beginText, .literal false [0xd800]]
+     parsePerl "\\A\\x{D800}" = .ok w ∧
+     (compile w).size < (compileGoString w).size ∧
+      (pikeSearch (compile w) "�" 0).result = .ok none ∧
+      (pikeSearch (compileGoString w) "�" 0).result = .ok (some ⟨0, 3, 1, #[0, 3]⟩)) := by
+  sorry
+
 /-- The work bound counts actual popped threads. A run cannot meet it by exhausting fuel. -/
 theorem pikevm_bounded_steps (r : Regexp) (input : String) (start : Nat) :
     let p := compile r
