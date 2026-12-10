@@ -177,6 +177,7 @@ pub(crate) struct Prog {
     pub(crate) one_pass: Option<OnePassProg>,
     pub(super) prefix_end: u32,
     pub(super) min_input_len: usize,
+    pub(super) max_input_len: usize,
     pub(super) linear: bool,
     pub(super) cond: EmptyOp,
     pub(crate) has_surrogate_prefix: bool,
@@ -192,24 +193,31 @@ impl Prog {
     }
 
     pub(super) fn prefilter(&self) -> Option<&Prefilter> {
-        if self.prefilter_budget == 0 {
-            return None;
-        }
         self.prefilter
-            .get_or_init(|| Prefilter::new(self, self.prefilter_budget).map(Box::new))
+            .get_or_init(|| {
+                if self.prefilter_budget == 0 {
+                    None
+                } else {
+                    Prefilter::new(self, self.prefilter_budget).map(Box::new)
+                }
+            })
             .as_deref()
     }
 
     pub(crate) fn memory_usage(&self) -> usize {
+        self.program_bytes()
+            + if self.prefilter_budget == 0 {
+                0
+            } else {
+                size_of::<Prefilter>() + self.prefilter_budget
+            }
+    }
+
+    pub(super) fn program_bytes(&self) -> usize {
         size_of_val(&*self.insts)
             + size_of_val(&*self.runes)
             + self.prefix.literal.len()
             + self.one_pass.as_ref().map_or(0, OnePassProg::memory_usage)
-            + self
-                .prefilter
-                .get()
-                .and_then(Option::as_deref)
-                .map_or(0, |p| size_of_val(p) + p.memory_usage())
     }
 }
 

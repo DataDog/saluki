@@ -234,7 +234,7 @@ theorem lazyFlag_refines (prev next : Option Char) (kind : EmptyWidth) :
     cases prev.any (fun c => CharClass.asciiWord c.val) <;>
     cases next.any (fun c => CharClass.asciiWord c.val) <;> decide
 
-/-- The external Go Unicode predicates use the same Go 1.27.3 category data as the spec.
+/-- The external Go Unicode predicates use the same Go 1.26.11 category data as the spec.
     On ASCII, Go tests letters and decimal digits directly. -/
 def unicodeLetter (c : Char) : Bool :=
   if c.val < 128 then (65 ≤ c.val && c.val ≤ 90) || (97 ≤ c.val && c.val ≤ 122)
@@ -530,6 +530,119 @@ theorem matchRune_interval_refines (arg lo hi r : UInt32) :
       CharClass.contains r [(lo, hi)] := by
   simp only [Syntax.Inst.MatchRune, Id.run, pure, matchRunePos_interval_refines]
   cases CharClass.contains r [(lo, hi)] <;> rfl
+
+private def foldLookup (rows : List (Nat × Nat)) (r : Nat) : Nat :=
+  (Std.TreeMap.ofList rows).getD r r
+
+/-- The sparse table observed by calling Go's `unicode.SimpleFold` on every rune. -/
+def goSimpleFold (r : Nat) : Nat := foldLookup goSimpleFoldRows r
+
+private def increasingKeys : List Nat → Bool
+  | x :: y :: ys => decide (x < y) && increasingKeys (y :: ys)
+  | _ => true
+
+private theorem increasingKeys_pairwise (keys : List Nat) (h : increasingKeys keys = true) :
+    keys.Pairwise (· < ·) := by
+  induction keys with
+  | nil => exact .nil
+  | cons x xs ih =>
+    cases xs with
+    | nil => simp
+    | cons y ys =>
+      simp only [increasingKeys, Bool.and_eq_true, decide_eq_true_eq] at h
+      have tail := ih h.2
+      refine .cons ?_ tail
+      intro z hz
+      rcases List.mem_cons.mp hz with rfl | hz
+      · exact h.1
+      · exact Nat.lt_trans h.1 ((List.pairwise_cons.mp tail).1 z hz)
+
+set_option maxRecDepth 12000 in
+set_option maxHeartbeats 2000000 in
+private theorem goFoldKeys_ordered : increasingKeys (goSimpleFoldRows.map Prod.fst) = true := by
+  decide +kernel
+
+theorem goSimpleFoldRows_ordered : goSimpleFoldRows.Pairwise (fun a b => a.1 < b.1) :=
+  List.pairwise_map.mp (increasingKeys_pairwise _ goFoldKeys_ordered)
+
+theorem goSimpleFold_of_mem {r s : Nat} (h : (r, s) ∈ goSimpleFoldRows) : goSimpleFold r = s := by
+  unfold goSimpleFold foldLookup
+  have distinct : goSimpleFoldRows.Pairwise (fun a b => ¬ compare a.1 b.1 = .eq) :=
+    goSimpleFoldRows_ordered.imp fun hab heq => (Nat.ne_of_lt hab) (Nat.compare_eq_eq.mp heq)
+  exact Std.TreeMap.getD_ofList_of_mem (l := goSimpleFoldRows) (k := r) (k' := r)
+    (fallback := r) (Nat.compare_eq_eq.mpr rfl) distinct h
+
+theorem goSimpleFold_of_missing {r : Nat} (h : ∀ s, (r, s) ∉ goSimpleFoldRows) : goSimpleFold r = r := by
+  unfold goSimpleFold foldLookup
+  refine Std.TreeMap.getD_ofList_of_contains_eq_false (l := goSimpleFoldRows) (k := r)
+    (fallback := r) ?_
+  apply Bool.eq_false_iff.mpr
+  intro hit
+  have mem : r ∈ goSimpleFoldRows.map Prod.fst := List.contains_iff_mem.mp hit
+  obtain ⟨⟨a, b⟩, hab, ha⟩ := List.mem_map.mp mem
+  change a = r at ha
+  subst a
+  exact h b hab
+
+private def orbitCloses (r : Nat) : Bool :=
+  let a := goSimpleFold r
+  let b := goSimpleFold a
+  let c := goSimpleFold b
+  let d := goSimpleFold c
+  a == r || b == r || c == r || d == r
+
+set_option maxRecDepth 12000 in
+set_option maxHeartbeats 8000000 in
+private theorem goFoldRows_valid : goSimpleFoldRows.all
+    (fun p => p.1 < 0x110000 && p.2 < 0x110000 && orbitCloses p.1) = true := by decide +kernel
+
+theorem goSimpleFoldRows_bound {p : Nat × Nat} (h : p ∈ goSimpleFoldRows) :
+    p.1 < 0x110000 ∧ p.2 < 0x110000 := by
+  have valid := List.all_eq_true.mp goFoldRows_valid p h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at valid
+  exact valid.1
+
+theorem goSimpleFold_bound {r : Nat} (h : r < 0x110000) : goSimpleFold r < 0x110000 := by
+  by_cases hm : ∃ s, (r, s) ∈ goSimpleFoldRows
+  · obtain ⟨s, hm⟩ := hm
+    rw [goSimpleFold_of_mem hm]
+    exact (goSimpleFoldRows_bound hm).2
+  · rw [goSimpleFold_of_missing (fun s hs => hm ⟨s, hs⟩)]
+    exact h
+
+/-- Every orbit returns after at most four successors; this includes singleton defaults. -/
+theorem goSimpleFold_returns (r : Nat) :
+    let a := goSimpleFold r
+    let b := goSimpleFold a
+    let c := goSimpleFold b
+    let d := goSimpleFold c
+    a = r ∨ b = r ∨ c = r ∨ d = r := by
+  have closed : orbitCloses r = true := by
+    by_cases hm : ∃ s, (r, s) ∈ goSimpleFoldRows
+    · obtain ⟨s, hm⟩ := hm
+      have valid := List.all_eq_true.mp goFoldRows_valid (r, s) hm
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at valid
+      exact valid.2
+    · have fixed := goSimpleFold_of_missing (fun s hs => hm ⟨s, hs⟩)
+      simp [orbitCloses, fixed]
+  simpa only [orbitCloses, Bool.or_eq_true, beq_iff_eq, or_assoc] using closed
+
+/-- Supply the actual Go successor table to the extracted signed-rune loop. -/
+def goRuneFold (r : Int) : Int := if r < 0 then r else Int.ofNat (goSimpleFold r.toNat)
+
+@[simp] theorem goRuneFold_nat (r : Nat) : goRuneFold (Int.ofNat r) = Int.ofNat (goSimpleFold r) := by
+  have nonnegative : ¬ Int.ofNat r < 0 := Int.not_lt.mpr (Int.ofNat_nonneg r)
+  simp only [goRuneFold, nonnegative, ite_false]
+  rfl
+
+#print axioms increasingKeys_pairwise
+#print axioms goSimpleFoldRows_ordered
+#print axioms goSimpleFold_of_mem
+#print axioms goSimpleFold_of_missing
+#print axioms goSimpleFoldRows_bound
+#print axioms goSimpleFold_bound
+#print axioms goSimpleFold_returns
+#print axioms goRuneFold_nat
 
 /-- `tail` enumerates precisely the rest of the cycle of `first`, in successor order. -/
 def FoldChain (fold : Int → Int) (first : Int) : Int → List Int → Prop

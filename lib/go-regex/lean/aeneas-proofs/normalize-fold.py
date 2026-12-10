@@ -36,13 +36,17 @@ def chunk_table(match):
     lengths = ",\n        ".join(
         ", ".join(f"{n}.2" for n in names[i : i + 8]) for i in range(0, len(names), 8)
     )
-    prefix = "\n\n".join(parts) + "\n\n"
+    prefix = (
+        "\n\n".join(parts) + "\n\n"
+        "def unicode_tables.simple_fold_rows : List (Nat × Nat) :=\n"
+        f"  {joined}\n\n"
+    )
     header = match[1].replace("@[global_simps, irreducible]\n", "@[irreducible]\n")
     header = header.replace("def unicode_tables.SIMPLE_FOLD :", "noncomputable def unicode_tables.SIMPLE_FOLD :")
     return (
-        f"{prefix}set_option maxRecDepth 4096 in\n{header}(({joined}).map\n"
+        f"{prefix}set_option maxRecDepth 4096 in\n{header}(unicode_tables.simple_fold_rows.map\n"
         "      (fun (a, b) => (⟨BitVec.ofNat 32 a⟩, ⟨BitVec.ofNat 32 b⟩)))\n"
-        f"      (by simp only [List.length_map, List.length_append,\n        {lengths}]; decide))"
+        f"      (by simp only [unicode_tables.simple_fold_rows, List.length_map, List.length_append,\n        {lengths}]; decide))"
     )
 path = Path(sys.argv[1])
 text, count = TABLE.subn(chunk_table, path.read_text())

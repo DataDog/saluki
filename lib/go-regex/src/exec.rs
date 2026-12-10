@@ -68,6 +68,9 @@ fn legacy_anchor(prog: &Prog, tier: Tier) -> bool {
 
 #[inline]
 fn anchored_linear_end(prog: &Prog, haystack: &str) -> Option<usize> {
+    if haystack.len() > prog.max_input_len {
+        return None;
+    }
     let assertions = prog.cond.0 & !EmptyOp::BEGIN_TEXT;
     let literal = &prog.prefix.literal;
     if assertions != 0 && !context_matches(haystack, 0, assertions)
@@ -132,6 +135,15 @@ impl FindAll<'_, '_> {
     pub(crate) fn next_match(&mut self) -> Option<(usize, usize)> {
         let mut slots = [UNMATCHED; 2];
         self.advance::<false>(&mut slots).then_some((slots[0], slots[1]))
+    }
+
+    pub(crate) fn has_next_match(&mut self) -> bool {
+        let cursor = (self.start, self.previous_end);
+        if self.next_match().is_none() {
+            return false;
+        }
+        (self.start, self.previous_end) = cursor;
+        true
     }
 
     pub(crate) fn next_captures(&mut self, slots: &mut [usize]) -> bool {
@@ -242,15 +254,17 @@ fn next_prefix(
 const MAX_BITSTATE_INSTS: usize = 500;
 const MAX_BITSTATE_BITS: usize = 256 * 1024;
 
+#[inline]
 fn search(
     prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize, slots: &mut [usize], tier: Tier,
 ) -> bool {
     search_with_report(prog, finder, haystack, start, slots, tier, None)
 }
 
+#[inline]
 pub(super) fn search_with_report(
     prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize, slots: &mut [usize], tier: Tier,
-    mut report: Option<&mut TierOutcome>,
+    report: Option<&mut TierOutcome>,
 ) -> bool {
     let Some(latest) = haystack.len().checked_sub(prog.min_input_len) else {
         return false;
@@ -261,18 +275,19 @@ pub(super) fn search_with_report(
     debug_assert!(haystack.is_char_boundary(start));
     let tier = if prog.has_surrogate_prefix { Tier::Auto } else { tier };
     let anchored = prog.cond.0 & EmptyOp::BEGIN_TEXT != 0;
-    if tier == Tier::Auto
-        && anchored
-        && (start != 0 || !context_matches(haystack, start, prog.cond.0) || !haystack.starts_with(&*prog.prefix.literal))
+    if tier == Tier::Auto && anchored
+        && (start != 0 || haystack.len() > prog.max_input_len || !anchored_prefix_matches(prog, haystack))
     {
         return false;
     }
-    if tier == Tier::Auto && anchored && crate::prefilter::folded_head(prog).is_some_and(|(a, b)| {
-        haystack.as_bytes().first().is_none_or(|&byte| byte != a && byte != b)
-    })
-    {
-        return false;
-    }
+    search_admitted(prog, finder, haystack, start, latest, slots, tier, report)
+}
+
+fn search_admitted(
+    prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize, latest: usize, slots: &mut [usize],
+    tier: Tier, mut report: Option<&mut TierOutcome>,
+) -> bool {
+    let anchored = prog.cond.0 & EmptyOp::BEGIN_TEXT != 0;
     let prefilter = match tier {
         Tier::Auto if haystack.len() - start > SHORT_HAYSTACK => prog.prefilter(),
         Tier::PrefilterLazyDfa => prog.prefilter(),
@@ -317,6 +332,24 @@ pub(super) fn search_with_report(
         }
     }
     legacy_search(prog, finder, haystack, start, latest, slots, tier, report)
+}
+
+#[inline]
+fn anchored_prefix_matches(prog: &Prog, haystack: &str) -> bool {
+    let literal = prog.prefix.literal.as_bytes();
+    let assertions = prog.cond.0 & !(EmptyOp::BEGIN_TEXT | EmptyOp::BEGIN_LINE);
+    if (!literal.is_empty() && !haystack.as_bytes().starts_with(literal))
+        || (assertions != 0 && !match_empty_width(None, haystack.as_bytes().first().copied(), assertions))
+    {
+        return false;
+    }
+    let inst = prog.insts[prog.prefix_end as usize];
+    match inst.op() {
+        op @ (InstOp::Rune | InstOp::Rune1 | InstOp::RuneFold | InstOp::RuneAny | InstOp::RuneAnyNotNL) => {
+            inst.matches(op, step(haystack, literal.len()).0, &prog.runes)
+        }
+        _ => true,
+    }
 }
 
 fn mark_tier(report: Option<&mut TierOutcome>, tier: Tier) {
@@ -430,6 +463,8 @@ fn search_dfa(
     }
     let first = if anchored {
         Some(start)
+    } else if line && single_line_start(haystack.as_bytes(), span.earliest, span.end) {
+        Some(span.earliest)
     } else {
         dfa::reverse_search(prog, haystack, span.earliest, span.end, tiny)
     };
@@ -442,6 +477,14 @@ fn search_dfa(
         slots,
         report,
     ))
+}
+
+#[inline]
+fn single_line_start(bytes: &[u8], first: usize, end: usize) -> bool {
+    // An accepted span with just one possible line start needs no reverse DFA search.
+    end - first <= SHORT_HAYSTACK
+        && (first == 0 || bytes[first - 1] == b'\n')
+        && memchr(b'\n', &bytes[first..end]).is_none()
 }
 
 fn replay_span(
@@ -492,7 +535,9 @@ fn legacy_search(
     let anchored = prog.cond.0 & EmptyOp::BEGIN_TEXT != 0;
     let literal = prog.prefix.literal.as_bytes();
     let first = if anchored {
-        if start != 0 || !context_matches(haystack, 0, prog.cond.0) || !haystack.as_bytes().starts_with(literal) {
+        if tier != Tier::Auto
+            && (start != 0 || !context_matches(haystack, 0, prog.cond.0) || !haystack.as_bytes().starts_with(literal))
+        {
             return false;
         }
         0
@@ -533,16 +578,6 @@ fn legacy_search(
         }
         slots.fill(UNMATCHED);
         return false;
-    }
-    if anchored {
-        let op = next_inst.op();
-        if matches!(
-            op,
-            InstOp::Rune | InstOp::Rune1 | InstOp::RuneFold | InstOp::RuneAny | InstOp::RuneAnyNotNL
-        ) && !next_inst.matches(op, step(haystack, literal.len()).0, &prog.runes)
-        {
-            return false;
-        }
     }
     let stride = haystack.len() + 1;
     let inst_count = prog.insts.len();

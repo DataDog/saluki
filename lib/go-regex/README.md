@@ -1,7 +1,7 @@
 # go-regex
 
-`go-regex` is a native Rust implementation of Go **1.27.3** `regexp` in Perl mode. It uses leftmost-first matching,
-a UTF-8 `&str` API, and **Unicode 17.0.0** tables. Agent Data Plane uses it wherever a pattern or replacement template
+`go-regex` is a native Rust implementation of Go **1.26.11** `regexp` in Perl mode. It uses leftmost-first matching,
+a UTF-8 `&str` API, and **Unicode 15.0.0** tables. Agent Data Plane uses it wherever a pattern or replacement template
 comes from Datadog Agent configuration, so the pattern must behave exactly as it does in the Go Agent. The only
 runtime dependency is `memchr`.
 
@@ -44,6 +44,10 @@ in [`lean/source-departures.md`](lean/source-departures.md).
 - [`AGENTS.md`](AGENTS.md): invariants, the change-to-check matrix, and the defect workflow for contributors.
 
 ## Checks
+
+The Go comparison and extraction default to Go 1.26.11. Set `GO_REGEX_GO_VERSION` to select a different reference
+toolchain; the checked-in Unicode 15.0.0 tables and proof inputs correspond to the default. The Rust MIR check
+extracts 34 entry points; see [the extraction boundary](lean/source-departures.md) for what the proofs cover.
 
 Run from the repository root:
 

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
 )
 
 // The allowlist selects declarations, not translations of their bodies.
@@ -965,6 +966,52 @@ func typesVersion() string {
 	return major + "." + minor
 }
 
+// simpleFoldChunk bounds each generated list so Lean elaboration stays shallow.
+const simpleFoldChunk = 64
+
+// emitSimpleFoldRows emits every nonidentity directed pair (r, unicode.SimpleFold(r))
+// for 0 <= r <= unicode.MaxRune, read from the running Go runtime's unicode package.
+func emitSimpleFoldRows(e *extractor) {
+	var rows []string
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if f := unicode.SimpleFold(r); f != r {
+			rows = append(rows, fmt.Sprintf("(%d, %d)", r, f))
+		}
+	}
+	e.line(0, "-- unicode.SimpleFold rows: nonidentity pairs (r, SimpleFold r) for every")
+	e.line(0, "-- 0 <= r <= unicode.MaxRune (%d) in the %s runtime, unicode.Version %s.", unicode.MaxRune, runtime.Version(), unicode.Version)
+	e.line(0, "-- %d rows in chunks of at most %d.", len(rows), simpleFoldChunk)
+	var names []string
+	for start, chunk := 0, 0; start < len(rows); start, chunk = start+simpleFoldChunk, chunk+1 {
+		end := min(start+simpleFoldChunk, len(rows))
+		name := fmt.Sprintf("goSimpleFoldChunk%d", chunk)
+		names = append(names, name)
+		e.line(0, "")
+		e.line(0, "private def %s : List (Nat × Nat) :=", name)
+		for i := start; i < end; i += 8 {
+			j := min(i+8, end)
+			open := "   "
+			if i == start {
+				open = "  ["
+			}
+			suffix := ","
+			if j == end {
+				suffix = "]"
+			}
+			e.line(0, "%s%s%s", open, strings.Join(rows[i:j], ", "), suffix)
+		}
+	}
+	e.line(0, "")
+	e.line(0, "def goSimpleFoldRows : List (Nat × Nat) :=")
+	for i, name := range names {
+		suffix := " ++"
+		if i == len(names)-1 {
+			suffix = ""
+		}
+		e.line(0, "  %s%s", name, suffix)
+	}
+}
+
 func main() {
 	defer func() {
 		if v := recover(); v != nil {
@@ -1023,6 +1070,7 @@ func main() {
 		}
 		l.function()
 	}
+	emitSimpleFoldRows(e)
 	e.line(0, "end GoRegexSpec.GoExtract")
 	_, err = os.Stdout.Write(e.out.Bytes())
 	must(err)
