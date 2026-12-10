@@ -265,6 +265,7 @@ pub struct GenerationManager {
     next_gen_id: GenerationId,
     max_observed_ts: u64,
     pending_telemetry: RegionTelemetryDelta,
+    gauges_dirty: bool,
 }
 
 impl GenerationManager {
@@ -284,6 +285,7 @@ impl GenerationManager {
             next_gen_id: GenerationId(2),
             max_observed_ts: 0,
             pending_telemetry: RegionTelemetryDelta::default(),
+            gauges_dirty: false,
         })
     }
 
@@ -340,6 +342,7 @@ impl GenerationManager {
     /// When `include_gauges` is `true`, rule counts (including `0` for pruned no-op filter nodes) and active-context
     /// snapshots are included so RAR/status gauges initialize and reset cleanly.
     pub fn take_telemetry(&mut self, include_gauges: bool) -> RegionTelemetryDelta {
+        let include_gauges = include_gauges || std::mem::take(&mut self.gauges_dirty);
         let mut delta = std::mem::take(&mut self.pending_telemetry);
         let mut active_ops = self.active.engine.take_telemetry(include_gauges);
         if include_gauges {
@@ -568,6 +571,7 @@ impl GenerationManager {
         let previous = std::mem::replace(&mut self.active, pending.next);
         self.last_known_good = Some(previous.plan);
         self.epoch = self.epoch.saturating_add(1);
+        self.gauges_dirty = true;
     }
 }
 
