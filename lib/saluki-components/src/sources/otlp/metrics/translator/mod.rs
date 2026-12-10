@@ -1385,6 +1385,22 @@ mod tests {
         assert_eq!(namespaces, ["kube_namespace:ns"]);
     }
 
+    /// A tagger tag whose key is the Datadog name of a container mapping, but not a Kubernetes Datadog tag key, gets no
+    /// prefixed copy and is not a metric tag, as in the Agent.
+    #[test]
+    fn known_convention_keys_outside_kubernetes_dd_tags_are_not_metric_tags() {
+        for promotion in [ContainerTagPromotion::Off, ContainerTagPromotion::Duplicate] {
+            let mut translator = translator_with_provider(TestWorkloadProvider::with_entity(
+                EntityId::Container("c1".into()),
+                &["kube_node:node-1", "eks_cluster_arn:arn"],
+            ));
+            translator.config.container_tag_promotion = promotion;
+
+            let tags = gauge_tags(&mut translator, vec![string_attribute("container.id", "c1")]);
+            assert_eq!(tags, ["container_id:c1"], "promotion: {promotion:?}");
+        }
+    }
+
     /// With `resource_attributes_as_tags`, the translator ignores `infra_attributes_as_tags`, as the Agent does. Each
     /// custom tag then arrives as a raw tag, and no `datadog.container.tag.` copy exists to arrive with it.
     #[test]
