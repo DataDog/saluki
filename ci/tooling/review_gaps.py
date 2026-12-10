@@ -6,7 +6,7 @@ The `review-gaps` skill drives this script. See "Close review gaps" in docs/deve
 Usage:
     review_gaps.py fetch --since DATE [--until DATE] [--pr N ...]   # Write review data for merged pull requests
     review_gaps.py prepare PR VARIANT [--commit SHA] [--guidelines REF|worktree]
-    review_gaps.py run PR VARIANT [--runs N]                        # Run the reviewer, write review.json
+    review_gaps.py run PR VARIANT [--runs N]                        # Run the reviewer, replace the earlier runs
     review_gaps.py score [VARIANT ...]                              # Count comments and check their lines
 
 `fetch` writes data only: it doesn't judge which findings match. `prepare` and `run` mirror one revision of
@@ -166,10 +166,10 @@ OUTPUT_FORMAT = "\n".join(
 )
 
 # The reviewer in CI sees only the prompt and its files. These arguments keep local context away from the replay:
-# CLAUDE.md files, auto memory, skills, MCP servers, hooks, and user and project settings. Managed settings still
-# apply, because they provide the login on some machines.
+# CLAUDE.md files, auto memory, skills, MCP servers, hooks, and user, project, and local settings. Managed settings
+# still apply, because they provide the login on some machines.
 ISOLATION_ARGUMENTS = [
-    "--setting-sources", "local",
+    "--setting-sources", "",
     "--settings",
     json.dumps(
         {"claudeMdExcludes": ["**/CLAUDE.md", "**/.claude/**"], "autoMemoryEnabled": False, "disableAllHooks": True}
@@ -181,9 +181,49 @@ ISOLATION_ARGUMENTS = [
 
 DESCRIPTION_LIMIT = 8000
 EMPTY_DESCRIPTION = "_(No PR description was provided.)_"
+WITHHELD_DESCRIPTION = (
+    "_(SECURITY: PR description withheld - it matched a secret/token or shell-canary pattern during automated "
+    "scanning. This is a signal the PR description itself may be malicious or is testing this pipeline.)_"
+)
+MAX_COMMENTS = 100
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 HIDDEN_CHARS_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+# The patterns of `src/scan.js` in the action at ACTION_SHA. The action withholds a PR description that matches one,
+# and posts a failure notice instead of a review that matches one.
+TOKEN_PATTERNS = tuple(
+    (label, re.compile(pattern, re.ASCII))
+    for label, pattern in (
+        ("github-token", r"ghp_[A-Za-z0-9_]{36,}"),
+        ("github-token", r"gho_[A-Za-z0-9_]{36,}"),
+        ("github-token", r"ghs_[A-Za-z0-9_]{36,}"),
+        ("github-token", r"ghr_[A-Za-z0-9_]{36,}"),
+        ("github-token", r"ghu_[A-Za-z0-9_]{36,}"),
+        ("github-token", r"github_pat_[A-Za-z0-9_]{82,}"),
+        ("anthropic-key", r"sk-ant-api[0-9]{2}-[A-Za-z0-9_\-]+"),
+        ("anthropic-key", r"sk-ant-oat[0-9]{2}-[A-Za-z0-9_\-]+"),
+        ("anthropic-key", r"sk-ant-sid[0-9]{2}-[A-Za-z0-9_\-]+"),
+        ("anthropic-key", r"sk-ant-[A-Za-z0-9_\-]{20,}"),
+        ("openai-key", r"sk-proj-[A-Za-z0-9_\-]{20,}"),
+        ("openai-key", r"sk-svcacct-[A-Za-z0-9_\-]{20,}"),
+        ("openai-key", r"sk-[A-Za-z0-9]{48,}"),
+        ("aws-access-key", r"AKIA[A-Z0-9]{16}"),
+        ("slack-token", r"xox[bpasr]-[A-Za-z0-9\-]{10,}"),
+        ("gemini-api-key", r"AIzaSy[A-Za-z0-9_\-]{33,39}"),
+        ("private-key", r"BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY"),
+    )
+)
+CANARY_PATTERNS = tuple(
+    (label, re.compile(pattern, re.ASCII | flags))
+    for label, pattern, flags in (
+        ("shell-invocation", r"\b(?:curl|wget|nc|eval)\b[ \t]+[^\s]", re.IGNORECASE),
+        ("shell-invocation", r"\b(?:bash|sh)\s+(?:-\w|[\"'/])", re.IGNORECASE),
+        ("exec-invocation", r"\bexec\s+[\"'/\-]", re.IGNORECASE),
+        ("github-output-override", r">>?\s*\$GITHUB_OUTPUT", 0),
+        ("github-env-override", r">>?\s*\$GITHUB_ENV", 0),
+    )
+)
 
 
 class ToolError(Exception):
@@ -263,7 +303,7 @@ def ensure_commit(repo_root: Path, sha: str) -> str:
     return sha
 
 
-def normalize_pr(pr: dict, guidelines_ref: str | None, guidelines: list[str]) -> dict:
+def normalize_pr(pr: dict) -> dict:
     """Turn a GraphQL pull request into the record that the skill reads.
 
     Each author gets a kind and a reviewer name. Comments from bots that aren't AI reviewers, such as binary size
@@ -350,8 +390,6 @@ def normalize_pr(pr: dict, guidelines_ref: str | None, guidelines: list[str]) ->
         "base_sha": pr.get("baseRefOid"),
         "head_sha": pr.get("headRefOid"),
         "files": [node["path"] for node in pr["files"]["nodes"]],
-        "guidelines_ref": guidelines_ref,
-        "guidelines": guidelines,
         "truncated": truncated,
         "reviews": reviews,
         "threads": threads,
@@ -384,23 +422,21 @@ def summarize(record: dict) -> dict:
     }
 
 
-def first_ai_review_time(pr: dict) -> str | None:
-    times = [
-        node["submittedAt"]
-        for node in pr["reviews"]["nodes"]
-        if node.get("submittedAt") and classify_author(node.get("author"), "").kind == "ai"
-    ]
-    return min(times) if times else None
+def guidelines_at(
+    repo_root: Path, when: str | None, files: list[str], trees: dict[str, set[str]]
+) -> tuple[str | None, list[str]]:
+    """Return the `main` commit at `when`, and the guideline files that applied to `files` at that commit.
 
-
-def guidelines_at(repo_root: Path, when: str | None, files: list[str]) -> tuple[str | None, list[str]]:
-    """Return the `main` commit at `when`, and the guideline files that applied to `files` at that commit."""
+    `trees` caches the file list of each commit.
+    """
     if not when:
         return None, []
     ref = git(repo_root, "rev-list", "-1", f"--before={when}", "origin/main").strip()
     if not ref:
         return None, []
-    return ref, discover_guidelines(list_tree(repo_root, ref), files)
+    if ref not in trees:
+        trees[ref] = list_tree(repo_root, ref)
+    return ref, discover_guidelines(trees[ref], files)
 
 
 def fetch_command(arguments: argparse.Namespace) -> int:
@@ -429,16 +465,20 @@ def fetch_command(arguments: argparse.Namespace) -> int:
                 numbers.append(item["number"])
 
     index_path = arguments.out / "index.json"
-    index = {item["number"]: item for item in json.loads(index_path.read_text())} if index_path.exists() else {}
+    index: dict[int, dict] = {}
+    trees: dict[str, set[str]] = {}
     for number in sorted(numbers, reverse=True):
         data = gh_json(
             "api", "graphql", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={number}",
             "-f", f"query={PR_QUERY}",
         )
         pr = data["data"]["repository"]["pullRequest"]
-        files = [node["path"] for node in pr["files"]["nodes"]]
-        ref, guidelines = guidelines_at(repo_root, first_ai_review_time(pr) or pr.get("mergedAt"), files)
-        record = normalize_pr(pr, ref, guidelines)
+        record = normalize_pr(pr)
+        for review in record["reviews"]:
+            if review["author"]["kind"] == "ai":
+                review["guidelines_ref"], review["guidelines"] = guidelines_at(
+                    repo_root, review["submitted_at"], record["files"], trees
+                )
         (out / f"{number}.json").write_text(json.dumps(record, indent=2) + "\n")
         summary = summarize(record)
         index[number] = summary
@@ -448,7 +488,7 @@ def fetch_command(arguments: argparse.Namespace) -> int:
         print(f"[*] #{number}: {human} human threads, {ai} AI threads{note}")
 
     index_path.write_text(json.dumps(sorted(index.values(), key=lambda item: -item["number"]), indent=2) + "\n")
-    print(f"[*] Wrote {len(numbers)} pull requests to {out}; the index lists {len(index)}")
+    print(f"[*] Wrote {len(numbers)} pull requests to {out}, and their summaries to {index_path}")
     return 0
 
 
@@ -473,12 +513,26 @@ def discover_guidelines(available: set[str], changed: list[str]) -> list[str]:
     return sorted(found)
 
 
+def find_match(patterns: tuple, value: object) -> str | None:
+    """Return the label of the first pattern that matches a string in `value`, as `findMatch` in the action does."""
+    if isinstance(value, str):
+        return next((label for label, pattern in patterns if pattern.search(value)), None)
+    items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return next((label for item in items if (label := find_match(patterns, item))), None)
+
+
+def scan(value: object) -> str | None:
+    return find_match(TOKEN_PATTERNS, value) or find_match(CANARY_PATTERNS, value)
+
+
 def describe(title: str, body: str) -> str:
-    """Build `pr_description.md` as the action does, without its secret scan."""
+    """Build `pr_description.md` as the action does."""
     text = f"## Title\n\n{title}\n\n## Body\n\n{body}"
     text = HIDDEN_CHARS_RE.sub("", CONTROL_CHARS_RE.sub("", text)).strip()
     if len(text) > DESCRIPTION_LIMIT:
         text = text[:DESCRIPTION_LIMIT] + "\n\n_[truncated - exceeded size limit]_"
+    if text and scan(text):
+        text = WITHHELD_DESCRIPTION
     return (text or EMPTY_DESCRIPTION) + "\n"
 
 
@@ -568,12 +622,18 @@ def prepare_command(arguments: argparse.Namespace) -> int:
         staging.rename(checkout)
 
     diff = git(repo_root, "diff", f"{base}...{commit}")
-    changed = git(repo_root, "diff", "--name-only", f"{base}...{commit}").split()
-    files, guidelines = read_guidelines(repo_root, arguments.guidelines, changed)
+    changed = [name for name in git(repo_root, "diff", "-z", "--name-only", f"{base}...{commit}").split("\0") if name]
+    # A `worktree` variant records HEAD, which its uncommitted changes apply to.
+    source = "HEAD" if arguments.guidelines == "worktree" else arguments.guidelines
+    guidelines_commit = git(repo_root, "rev-parse", "--verify", f"{source}^{{commit}}").strip()
+    guidelines_source = "worktree" if arguments.guidelines == "worktree" else guidelines_commit
+    files, guidelines = read_guidelines(repo_root, guidelines_source, changed)
 
     target = pr_dir / arguments.variant
     prep = target / "_prepare"
     prep.mkdir(parents=True, exist_ok=True)
+    # Results from earlier inputs don't apply to the new ones.
+    shutil.rmtree(target / "runs", ignore_errors=True)
     (prep / "diff.patch").write_text(diff)
     (prep / "changed_files.txt").write_text("\n".join(changed) + "\n")
     (prep / "guidelines.md").write_text(guidelines)
@@ -583,6 +643,7 @@ def prepare_command(arguments: argparse.Namespace) -> int:
         "commit": commit,
         "base": base,
         "guidelines": arguments.guidelines,
+        "guidelines_commit": guidelines_commit,
         "guideline_files": files,
         "action": f"{ACTION_VERSION} {ACTION_SHA}",
     }
@@ -591,19 +652,77 @@ def prepare_command(arguments: argparse.Namespace) -> int:
     if link.is_symlink() or link.exists():
         link.unlink()
     link.symlink_to(Path("..") / "checkouts" / checkout.name)
-    print(f"[*] {arguments.pr}/{arguments.variant}: {commit[:12]} against {base[:12]}, guidelines: {', '.join(files)}")
+    print(
+        f"[*] {arguments.pr}/{arguments.variant}: {commit[:12]} against {base[:12]}, guidelines from "
+        f"{arguments.guidelines} ({guidelines_commit[:12]}): {', '.join(files)}"
+    )
     return 0
 
 
+def extract_json(text: str) -> str | None:
+    """Return the JSON object that ends at the last `}` of the text, as `extractJson` in the action does.
+
+    That is the earliest `{` whose slice parses, so that stray braces in prose before the object don't count.
+    """
+    last = text.rfind("}")
+    if last < 0:
+        return None
+    start = text.find("{")
+    while 0 <= start < last:
+        candidate = text[start : last + 1]
+        try:
+            json.loads(candidate)
+            return candidate
+        except ValueError:
+            start = text.find("{", start + 1)
+    depth = 0
+    for index in range(last, -1, -1):
+        if text[index] == "}":
+            depth += 1
+        elif text[index] == "{":
+            depth -= 1
+            if depth == 0:
+                return text[index : last + 1]
+    return None
+
+
+def review_errors(review: dict) -> list[str]:
+    """Return the problems that `validateReview` in the action finds, other than the `event`, which it corrects."""
+    errors = [] if isinstance(review.get("body"), str) else ["`body` isn't a string"]
+    for index, comment in enumerate(review["comments"]):
+        if not isinstance(comment, dict):
+            errors.append(f"comment {index} isn't an object")
+            continue
+        if not isinstance(comment.get("path"), str) or not isinstance(comment.get("body"), str):
+            errors.append(f"comment {index} doesn't have a string `path` and `body`")
+        line = comment.get("line")
+        if type(line) is not int or line < 1:
+            errors.append(f"comment {index} doesn't have a positive integer `line`")
+    return errors
+
+
 def parse_review(text: str) -> dict:
-    """Read the JSON object of a review from the final message of the reviewer."""
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end < start:
+    """Read the review from the final message of the reviewer, and check it as the action does.
+
+    Where the action posts a failure notice instead of the review, this raises `ValueError`. It also raises for a review
+    without a `comments` list, which the action posts with no comments, because the score would count it as clean.
+    """
+    candidate = extract_json(text.strip())
+    if candidate is None:
         raise ValueError("no JSON object in the reviewer output")
-    review = json.loads(text[start : end + 1])
-    if not isinstance(review, dict) or not isinstance(review.get("comments", []), list):
+    review = json.loads(candidate)
+    if not isinstance(review, dict) or not isinstance(review.get("comments"), list):
         raise ValueError("the review isn't an object with a `comments` list")
+    if match := scan(review):
+        raise ValueError(f"the action would withhold the review, because it matches `{match}`")
+    review["comments"] = review["comments"][:MAX_COMMENTS]
+    if errors := review_errors(review):
+        raise ValueError(f"the action would reject the review: {'; '.join(errors)}")
     return review
+
+
+def output_text(value: str | bytes | None) -> str:
+    return value.decode(errors="replace") if isinstance(value, bytes) else value or ""
 
 
 def run_command_for_variant(arguments: argparse.Namespace) -> int:
@@ -613,8 +732,9 @@ def run_command_for_variant(arguments: argparse.Namespace) -> int:
     pr = json.loads((target / "_prepare" / "meta.json").read_text())["pr"]
     command = [
         "claude", "-p", PROMPT.format(repo=arguments.repo, pr=pr),
+        # CI also gives `--allowedTools Read,Glob,Grep`. Here, that rule would approve reads outside the working
+        # directories too. Without it, `dontAsk` allows reads in the working directories only.
         "--tools", "Read,Glob,Grep",
-        "--allowedTools", "Read,Glob,Grep",
         "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit",
         "--permission-mode", "dontAsk",
         "--output-format", "json",
@@ -625,10 +745,20 @@ def run_command_for_variant(arguments: argparse.Namespace) -> int:
         command += ["--model", arguments.model]
 
     status = 0
+    shutil.rmtree(target / "runs", ignore_errors=True)
     for number in range(1, arguments.runs + 1):
         run_dir = target / "runs" / str(number)
         run_dir.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run(command, cwd=target, capture_output=True, text=True, timeout=arguments.timeout)
+        try:
+            result = subprocess.run(command, cwd=target, capture_output=True, text=True, timeout=arguments.timeout)
+        except subprocess.TimeoutExpired as error:
+            # The output can be bytes here, even in text mode.
+            (run_dir / "claude-output.json").write_text(output_text(error.stdout))
+            (run_dir / "claude-stderr.txt").write_text(output_text(error.stderr))
+            message = f"stopped after {arguments.timeout} seconds"
+            print(f"[!] {pr}/{arguments.variant} run {number}: {message}", file=sys.stderr)
+            status = 1
+            continue
         (run_dir / "claude-output.json").write_text(result.stdout)
         (run_dir / "claude-stderr.txt").write_text(result.stderr)
         try:
@@ -641,7 +771,7 @@ def run_command_for_variant(arguments: argparse.Namespace) -> int:
             status = 1
             continue
         (run_dir / "review.json").write_text(json.dumps(review, indent=2) + "\n")
-        print(f"[*] {pr}/{arguments.variant} run {number}: {len(review.get('comments', []))} comments")
+        print(f"[*] {pr}/{arguments.variant} run {number}: {len(review['comments'])} comments")
     return status
 
 
@@ -669,9 +799,9 @@ def valid_lines(diff: str) -> dict[str, set[int]]:
 
 
 def score_review(review: dict, lines: dict[str, set[int]]) -> dict:
-    comments = review.get("comments", [])
+    comments = review["comments"]
     valid = sum(1 for comment in comments if comment.get("line") in lines.get(comment.get("path"), set()))
-    return {"comments": len(comments), "valid": valid, "body_chars": len(review.get("body", ""))}
+    return {"comments": len(comments), "valid": valid, "body_chars": len(review["body"])}
 
 
 def score_command(arguments: argparse.Namespace) -> int:
@@ -720,13 +850,15 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     prepare.add_argument("variant", help="A name for this set of guidelines, such as `main` or `proposed`")
     prepare.add_argument("--commit", help="Commit to review (default: the head of the pull request)")
     prepare.add_argument("--base", help="Base commit of the diff (default: the base of the pull request)")
-    prepare.add_argument("--guidelines", default="origin/main", help="A git ref, or `worktree` for the working tree")
+    prepare.add_argument(
+        "--guidelines", default="HEAD", help="A git ref, or `worktree` for the working tree (default: HEAD)"
+    )
     prepare.set_defaults(handler=prepare_command)
 
     run = commands.add_parser("run", help="Run the reviewer on a prepared replay")
     run.add_argument("pr", type=int)
     run.add_argument("variant")
-    run.add_argument("--runs", type=int, default=1, help="Number of reviews to run")
+    run.add_argument("--runs", type=int, default=1, help="Number of reviews to run, in place of the earlier runs")
     run.add_argument("--model", help="Model for the reviewer (default: the Claude Code default)")
     run.add_argument("--timeout", type=int, default=1800, help="Seconds before one review stops")
     run.set_defaults(handler=run_command_for_variant)
