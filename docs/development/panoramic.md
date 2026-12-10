@@ -900,8 +900,9 @@ the right group. The [group comparison](#why-one-span-can-produce-two-group-diff
 
 Random load has no metric name that a case can write. If both sides leave out a tag, such as a tag that origin
 detection adds, they still agree. A `series` criterion without a `name` checks such a tag: a series of any name that
-holds every tag of `tags` meets it, after the filter that removes internal telemetry. The criterion needs at least one
-tag. If no series of a side meets it, the failure lists, for each expected tag, the tags with the same key that the
+holds every tag of `tags` meets it, after the filter that removes internal telemetry. That filter also removes the
+`kubernetes.` and `containerd.` series of the Agent's kubelet and containerd checks, which tag the load's container too.
+The criterion needs at least one tag. If no series of a side meets it, the failure lists, for each expected tag, the tags with the same key that the
 side holds, so that a wrong value shows.
 
 ::: v-pre

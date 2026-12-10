@@ -778,6 +778,16 @@ mod tests {
                 &["kube_container_name:load", "port:8080"],
                 &[gauge(1.0)],
             ),
+            metric_json(
+                "kubernetes.cpu.usage.total",
+                &["kube_container_name:load", "port:8080"],
+                &[gauge(1.0)],
+            ),
+            metric_json(
+                "containerd.cpu.total",
+                &["kube_container_name:load", "port:8080"],
+                &[gauge(1.0)],
+            ),
             metric_json("random.a", &["kube_container_name:other", "port:8080"], &[count(1.0)]),
             metric_json("random.b", &["kube_container_name:load"], &[count(1.0)]),
         ]);
