@@ -30,7 +30,9 @@
 //! The options of the step:
 //!
 //! - `on`: the intake participant.
-//! - `name`, `metric_type`, `value`, `tags` and `tags_match`: the criteria. Only `name` is required.
+//! - `name`, `metric_type`, `value`, `tags` and `tags_match`: the criteria. Only `name` is required. A tag may hold
+//!   references to the endpoint or the identity of a participant, such as `container_id:{{ sender.container_id }}`. The
+//!   step fills them in when it runs, so a tag can name a value that exists only then. The other fields hold none.
 //! - `points`: only `finite`. Leaves out the points of the selected metrics whose value is not finite, and lets other
 //!   metrics have such points.
 //! - `timeout`: how long to wait for a metric that meets the criteria.
@@ -53,6 +55,7 @@ use crate::core::handle::HandleError;
 use crate::core::probe::{POLL_INTERVAL, PROBE_TIMEOUT};
 use crate::core::record::StepStatus;
 use crate::core::step::{Need, Step, StepContext, StepFactory, StepFields, StepReport};
+use crate::core::template::Template;
 
 /// The operation the step calls on its participant.
 const DUMP: &str = "dump";
@@ -67,6 +70,10 @@ impl StepFactory for IntakeHasMetricFactory {
         "intake_has_metric"
     }
 
+    fn template_fields(&self) -> &'static [&'static str] {
+        &["tags"]
+    }
+
     fn build(&self, fields: &StepFields) -> Result<Box<dyn Step>, String> {
         let fields: Fields = fields.decode()?;
         if let Some(points) = fields.points.filter(|points| *points != Points::Finite) {
@@ -76,9 +83,11 @@ impl StepFactory for IntakeHasMetricFactory {
                 points.name()
             ));
         }
+        // The criteria hold no tags, because a tag can hold a reference. `run` adds the filled tags. This checks the
+        // combination of the other fields.
         let criteria = MetricCriteria::new(
             fields.name,
-            fields.tags,
+            Vec::new(),
             fields.tags_match,
             fields.metric_type,
             fields.value,
@@ -86,6 +95,7 @@ impl StepFactory for IntakeHasMetricFactory {
         Ok(Box::new(IntakeHasMetric {
             on: fields.on,
             criteria,
+            tags: fields.tags,
             finite_only: fields.points == Some(Points::Finite),
             timeout: fields.timeout,
         }))
@@ -102,7 +112,7 @@ struct Fields {
     #[serde(default)]
     value: Option<f64>,
     #[serde(default)]
-    tags: Vec<String>,
+    tags: Vec<Template>,
     #[serde(default)]
     tags_match: TagMatch,
     #[serde(default)]
@@ -114,7 +124,10 @@ struct Fields {
 #[derive(Debug)]
 struct IntakeHasMetric {
     on: String,
+    /// The criteria without the expected tags, which `tags` holds until the step fills them in.
     criteria: MetricCriteria,
+    /// The expected tags as the case writes them, with their references not filled in yet.
+    tags: Vec<Template>,
     /// Whether to leave out the points of the selected metrics whose value is NaN or an infinity. Without it, a point
     /// with such a value in any metric of the dump is an error.
     finite_only: bool,
@@ -148,6 +161,12 @@ impl Step for IntakeHasMetric {
     async fn run(&self, cx: &StepContext<'_>) -> StepReport {
         let polled = async {
             let handle = cx.handle(&self.on)?;
+            let tags = self
+                .tags
+                .iter()
+                .map(|tag| cx.fill(tag, false))
+                .collect::<Result<_, _>>()?;
+            let criteria = self.criteria.with_tags(tags);
             // The last dump that succeeded, normalized, and the error of the last dump if that one failed.
             let mut snapshot = None;
             let mut failed;
@@ -157,9 +176,8 @@ impl Step for IntakeHasMetric {
                     Ok(dump) => {
                         let selected = self.select(dump)?;
                         let (metrics, failures) = NormalizedMetrics::from_stele_metrics(&selected.metrics);
-                        if self.criteria.is_met_by(&metrics) {
-                            let message =
-                                format!("'{}' holds a metric matching {}.", self.on, self.criteria.describe());
+                        if criteria.is_met_by(&metrics) {
+                            let message = format!("'{}' holds a metric matching {}.", self.on, criteria.describe());
                             return Ok(StepReport {
                                 status: StepStatus::Passed,
                                 message,
@@ -184,7 +202,7 @@ impl Step for IntakeHasMetric {
             }
             let summary = format!(
                 "No metric matching {} reached '{}' within {}.",
-                self.criteria.describe(),
+                criteria.describe(),
                 self.on,
                 self.timeout.text
             );
@@ -194,7 +212,7 @@ impl Step for IntakeHasMetric {
                     if let Some(e) = failed {
                         let _ = write!(message, "\nThe last dump failed: {}", e);
                     }
-                    self.describe(&snapshot, &mut message);
+                    self.describe(&criteria, &snapshot, &mut message);
                     Ok(StepReport {
                         status: StepStatus::Failed,
                         message,
@@ -239,8 +257,8 @@ impl IntakeHasMetric {
     }
 
     /// Lists, into `out`, the contexts with the expected name and why each fails, or else the other names observed.
-    fn describe(&self, snapshot: &Snapshot, out: &mut String) {
-        let name = self.criteria.name();
+    fn describe(&self, criteria: &MetricCriteria, snapshot: &Snapshot, out: &mut String) {
+        let name = criteria.name();
         let mut candidates: Vec<String> = snapshot
             .metrics
             .metrics()
@@ -252,9 +270,9 @@ impl IntakeHasMetric {
                     metric.value_type(),
                     get_formatted_metric_value(metric.normalized_value()),
                     metric.raw_values().len(),
-                    self.criteria
+                    criteria
                         .mismatch(metric)
-                        .map(|mismatch| self.criteria.describe_mismatch(mismatch, metric))
+                        .map(|mismatch| criteria.describe_mismatch(mismatch, metric))
                         .unwrap_or_default()
                 )
             })
@@ -301,6 +319,8 @@ impl IntakeHasMetric {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use serde_json::json;
 
     use super::super::scripted::{observation, run, Scripted, DUMP_FILE};
@@ -494,5 +514,140 @@ mod tests {
             assert!(build(points).contains("is not an option here"), "{}", points);
         }
         assert!(build("inf").contains("unknown variant `inf`"));
+    }
+
+    /// A dump with one gauge, `app.gauge`, with the tags `tags`.
+    fn gauge_with_tags(tags: &[&str]) -> Scripted {
+        dump_of(json!([{
+            "context": {"name": "app.gauge", "tags": tags},
+            "values": [[1, gauge(1.0)]],
+        }]))
+    }
+
+    /// The fields of a step whose tags hold a reference to the endpoint `api` of `app`, which listens on the port 8080.
+    fn fields_with_reference(tags_match: &str) -> String {
+        format!(
+            r#"{{on: app, name: app.gauge, tags: ["port:{{{{ app.endpoints.api.port }}}}", "kind:test"], tags_match: {}, timeout: 2s}}"#,
+            tags_match
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reference_in_a_tag_is_filled_in_when_the_step_runs() {
+        let dump = gauge_with_tags(&["kind:test", "port:8080"]);
+        for tags_match in ["subset", "exact"] {
+            let report = run(
+                &IntakeHasMetricFactory,
+                &fields_with_reference(tags_match),
+                &dump,
+                &observation(),
+            )
+            .await;
+
+            assert_eq!(report.status, StepStatus::Passed, "{}: {}", tags_match, report.message);
+            assert!(report.message.contains("port:8080"), "{}", report.message);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tag_with_another_value_than_its_reference_fails_and_the_message_shows_the_filled_tag() {
+        let dump = gauge_with_tags(&["kind:test", "port:9999"]);
+        let report = run(
+            &IntakeHasMetricFactory,
+            &fields_with_reference("exact"),
+            &dump,
+            &observation(),
+        )
+        .await;
+
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains("missing [port:8080]") && report.message.contains("unexpected [port:9999]"),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("{{"), "{}", report.message);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reference_with_no_value_errors_the_step_at_once() {
+        // The scripted participants have no container ID.
+        let fields = r#"{on: app, name: app.gauge, tags: ["container_id:{{ peer.container_id }}"], timeout: 2s}"#;
+        let (report, elapsed) = timed(fields, &gauge_with_tags(&["container_id:abc"])).await;
+
+        assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
+        assert!(report.message.contains("has no value yet"), "{}", report.message);
+        assert!(elapsed < POLL_INTERVAL, "{:?}", elapsed);
+    }
+
+    /// Plans a case with the participants `sender` and `intake`, and the one step that has `fields`. Returns the
+    /// problems the plan finds.
+    fn plan_with(fields: &str) -> Result<(), Vec<String>> {
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("case");
+        std::fs::create_dir(&dir).unwrap();
+        let config = format!(
+            "
+timeout: 1m
+subject_os: [linux]
+participants:
+  sender:
+    subject: true
+    image: alpine:3.20
+  intake:
+    type: datadog-intake
+procedure:
+  - {{step: intake_has_metric, on: intake, timeout: 5s, {}}}
+",
+            fields
+        );
+        std::fs::write(dir.join(crate::core::case::CASE_FILE), config).unwrap();
+        crate::load_and_plan(&dir, &BTreeMap::new())
+            .map(|_| ())
+            .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_plan_accepts_a_reference_to_a_participant_in_a_tag() {
+        let fields = r#"name: app.gauge, tags: ["container_id:{{ sender.container_id }}"]"#;
+        assert_eq!(plan_with(fields), Ok(()));
+    }
+
+    #[test]
+    fn the_plan_rejects_a_reference_in_a_tag_that_names_nothing_a_step_can_read() {
+        for (reference, problem) in [
+            (
+                "nobody.container_id",
+                "names participant 'nobody', which the case does not have",
+            ),
+            (
+                "sender.endpoints.api.port",
+                "names endpoint 'api', which participant 'sender' does not have",
+            ),
+            ("self.container_id", "names 'self', and a step has none"),
+        ] {
+            let fields = format!(r#"name: app.gauge, tags: ["id:{{{{ {} }}}}"]"#, reference);
+            let errors = plan_with(&fields).unwrap_err();
+
+            assert_eq!(errors.len(), 1, "{}: {:#?}", reference, errors);
+            assert!(
+                errors[0].contains("step 1: intake_has_metric: tags: ") && errors[0].contains(problem),
+                "{}: {}",
+                reference,
+                errors[0]
+            );
+        }
+    }
+
+    #[test]
+    fn the_plan_rejects_a_reference_in_a_field_other_than_the_tags() {
+        let errors = plan_with("name: 'app.{{ sender.container_id }}'").unwrap_err();
+
+        assert_eq!(errors.len(), 1, "{:#?}", errors);
+        assert!(
+            errors[0].contains("intake_has_metric: 'name' holds no references, so it cannot contain '{{'"),
+            "{}",
+            errors[0]
+        );
     }
 }

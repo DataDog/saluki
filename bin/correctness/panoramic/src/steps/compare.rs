@@ -4,6 +4,9 @@
 //! The comparison is what a case checks ADP against the Agent with: each sends to its own intake, and the step compares
 //! what the two intakes hold. Both dumps are kept, with the files collected from each intake, when the case fails.
 //!
+//! The step reads each intake once and does not retry. Run it after the steps that wait for each side to deliver, such
+//! as `intake_from`, and not in the same `parallel` block as them.
+//!
 //! Two intakes that hold nothing, or the same unrelated records, are equal. A case sets the `metrics` or `traces`
 //! section to say what each intake must hold, and the step checks each side against it before it compares the sides.
 //!
