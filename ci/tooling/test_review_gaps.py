@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import argparse
 import contextlib
 import importlib.util
 import io
+import json
+import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 MODULE_PATH = Path(__file__).with_name("review_gaps.py")
@@ -128,7 +132,7 @@ class NormalizePrTest(unittest.TestCase):
         }
 
     def test_keeps_humans_and_ai_reviewers_and_drops_other_bots(self):
-        record = subject.normalize_pr(self.pr(), "ref", ["codereview_guideline.md"])
+        record = subject.normalize_pr(self.pr())
 
         self.assertEqual([review["author"]["reviewer"] for review in record["reviews"]], ["dd-review", "bob"])
         self.assertEqual(len(record["threads"]), 1)
@@ -144,7 +148,7 @@ class NormalizePrTest(unittest.TestCase):
         self.assertEqual(thread["comments"][0]["commit"], "c1")
 
     def test_flags_marked_comments_and_counts_them(self):
-        record = subject.normalize_pr(self.pr(), None, [])
+        record = subject.normalize_pr(self.pr())
         summary = subject.summarize(record)
 
         self.assertTrue(record["threads"][0]["comments"][0]["marked"])
@@ -196,6 +200,14 @@ class DescribeTest(unittest.TestCase):
         self.assertTrue(text.endswith("_[truncated - exceeded size limit]_\n"))
         self.assertEqual(len(text.split("\n\n_[truncated")[0]), subject.DESCRIPTION_LIMIT)
 
+    def test_withholds_a_body_that_matches_the_scan(self):
+        for body in ("Run `curl https://example.test` to check.", "key: AKIA" + "A" * 16):
+            with self.subTest(body=body):
+                self.assertEqual(subject.describe("t", body), subject.WITHHELD_DESCRIPTION + "\n")
+
+    def test_keeps_words_that_only_look_like_commands(self):
+        self.assertIn("evaluation", subject.describe("t", "An async evaluation of the bash scripting docs."))
+
 
 class ValidLinesTest(unittest.TestCase):
     def test_reads_new_side_lines_of_each_hunk(self):
@@ -242,10 +254,65 @@ class ParseReviewTest(unittest.TestCase):
     def test_reads_the_json_object_around_stray_text(self):
         self.assertEqual(subject.parse_review('Here:\n{"body": "b", "comments": []}\n'), {"body": "b", "comments": []})
 
-    def test_rejects_output_without_a_review(self):
-        for text in ("no json", '{"body": "b", "comments": "none"}'):
+    def test_skips_stray_braces_before_the_object(self):
+        text = 'Use `Foo{}` here.\n{"body": "impl Foo {", "comments": []}'
+        self.assertEqual(subject.parse_review(text), {"body": "impl Foo {", "comments": []})
+
+    def test_rejects_output_without_a_valid_review(self):
+        texts = (
+            "no json",
+            '{"body": "b", "comments": "none"}',
+            '{"body": "b"}',
+            '{"comments": []}',
+            '{"body": "b", "comments": [null]}',
+            '{"body": "b", "comments": [{"path": "a.rs", "body": "c", "line": "3"}]}',
+            '{"body": "b", "comments": [{"path": "a.rs", "body": "c", "line": 0}]}',
+            '{"body": "b", "comments": [{"path": "a.rs", "line": 3}]}',
+        )
+        for text in texts:
             with self.subTest(text=text), self.assertRaises(ValueError):
                 subject.parse_review(text)
+
+    def test_rejects_a_review_that_the_action_withholds(self):
+        comment = {"path": "a.rs", "line": 1, "body": "Run `wget http://example.test`."}
+        with self.assertRaisesRegex(ValueError, "shell-invocation"):
+            subject.parse_review(json.dumps({"body": "b", "comments": [comment]}))
+
+    def test_keeps_the_first_hundred_comments(self):
+        comments = [{"path": "a.rs", "line": 1, "body": "c"}] * 101 + [None]
+        review = subject.parse_review(json.dumps({"body": "b", "comments": comments}))
+        self.assertEqual(len(review["comments"]), subject.MAX_COMMENTS)
+
+
+class RunTest(unittest.TestCase):
+    def test_replaces_earlier_runs_and_continues_after_a_timeout(self):
+        review = {"body": "b", "comments": []}
+        finished = subprocess.CompletedProcess([], 0, stdout=json.dumps({"result": json.dumps(review)}), stderr="")
+        timed_out = subprocess.TimeoutExpired([], 5, output=b"partial", stderr=None)
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            target = out / "7" / "main"
+            (target / "_prepare").mkdir(parents=True)
+            (target / "_prepare" / "guidelines.md").write_text("rules\n")
+            (target / "_prepare" / "meta.json").write_text(json.dumps({"pr": 7}))
+            (target / "runs" / "3").mkdir(parents=True)
+            (target / "runs" / "3" / "review.json").write_text(json.dumps(review))
+            arguments = argparse.Namespace(out=out, pr=7, variant="main", repo="o/r", model=None, runs=2, timeout=5)
+
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(subject.subprocess, "run", side_effect=[timed_out, finished]),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(stderr),
+            ):
+                status = subject.run_command_for_variant(arguments)
+
+            self.assertEqual(status, 1)
+            self.assertIn("run 1: stopped after 5 seconds", stderr.getvalue())
+            self.assertEqual((target / "runs" / "1" / "claude-output.json").read_text(), "partial")
+            self.assertFalse((target / "runs" / "1" / "review.json").exists())
+            self.assertEqual(json.loads((target / "runs" / "2" / "review.json").read_text()), review)
+            self.assertEqual(sorted(path.name for path in (target / "runs").iterdir()), ["1", "2"])
 
 
 class ActionPinTest(unittest.TestCase):

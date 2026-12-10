@@ -26,30 +26,41 @@ Run `python3 ci/tooling/review_gaps.py fetch` with the window from the arguments
 `--until`, or `--pr N ...`. Without arguments, use the last 30 days. The work directory defaults to
 `target/review-gaps/`. Check free space with `df -h` first: a replay checkout takes about 60 MiB.
 
-Read `target/review-gaps/index.json`. Keep the pull requests that have human threads, human review
-bodies, or marked comments (`marked` is above zero). Also keep the pull requests where AI reviewers
-left threads and a human approved without comment: they are candidates for noise. Tell the user how
-many pull requests are in each group before you continue.
+Read `target/review-gaps/index.json`. It lists the pull requests of this fetch only. Keep the pull
+requests that have human threads, human review bodies, or marked comments (`marked` is above zero).
+Also keep the pull requests where AI reviewers left threads or review bodies (`ai.threads` or
+`ai.review_bodies` is above zero) and a human approved without comment: they are candidates for
+noise. Tell the user how many pull requests are in each group before you continue.
 
 ## Step 2: Pair the findings
 
 For each pull request that you kept, read `target/review-gaps/prs/<number>.json`. Read the diff when
-a thread needs context (`gh pr diff <number>`). For each human finding, find the AI findings about
-the same concern, in threads or in review bodies. Bits Code Review puts its findings in the review
-body, and `/dd-review` puts them in threads. Label each finding:
+a thread needs context (`gh pr diff <number>`). When the record's `truncated` list isn't empty, the
+record is missing some reviews, threads, or comments. Fetch the missing data with `gh api` before
+you give a label that depends on it, or leave the finding without a label.
+
+For each human finding, find the AI findings about the same concern, in threads or in review bodies.
+Bits Code Review puts its findings in the review body, and `/dd-review` puts them in threads. Label
+each finding:
 
 - **caught**: a human and an AI reviewer raised the same concern.
-- **gap**: only a human raised it, and the author acted on it. Signs of action: the thread is
-  `outdated`, the author's reply agrees, or a later commit changes the code.
-- **noise**: only an AI reviewer raised it, and a maintainer dismissed it or the author ignored it
-  with no change.
+- **gap**: only a human raised it, the author acted on it, and an AI reviewer saw the code. Signs of
+  action: the thread is `outdated`, the author's reply agrees, or a later commit changes the code.
+  An AI reviewer saw the code when one of its reviews has a `commit` that contains the problem. If
+  no AI review does, the finding isn't a gap: leave it without a label.
+- **noise**: only an AI reviewer raised it, and a maintainer dismissed it in a reply, or the thread
+  is resolved with no change to the code.
+- **likely noise**: only an AI reviewer raised it, and a maintainer approved after it with no reply
+  and no change. A maintainer can also overlook or defer a real finding, so don't base an edit on
+  likely noise alone. Leave other findings that got no answer without a label.
 
 Drop questions that got a plain answer, preferences with no defect, and findings that the author
 pushed back on successfully. A comment that starts with `Review improvement note:` is a marked
 lesson. Keep every marked comment, and give it the most weight.
 
-Then classify each gap. Read the guideline files in the record's `guidelines` list at the
-`guidelines_ref` commit (`git show <ref>:<path>`). Those are the rules that the AI reviewers had.
+Then classify each gap. Each AI review in the record's `reviews` has the `guidelines` files that
+applied when it ran, and the `guidelines_ref` commit to read them at (`git show <ref>:<path>`). Read
+them for the AI reviews that saw the code. Those are the rules that the AI reviewers had.
 
 - **uncovered**: no rule covers the concern.
 - **missed**: a rule covers it, but the reviewer didn't apply it. Note the rule, and what in its
@@ -78,7 +89,7 @@ the report. Common reasons: one pull request and not blocking, no diff can show 
 it, or it is a preference.
 
 For noise, the fix is usually to tighten the rule that caused the finding, or to add an item to
-"What not to flag" in `docs/development/how-we-review.md`.
+"What we don't flag" in `docs/development/how-we-review.md`.
 
 ## Step 4: Cluster
 
@@ -120,8 +131,12 @@ python3 ci/tooling/review_gaps.py run <pr> proposed --runs 2
 python3 ci/tooling/review_gaps.py score
 ```
 
+`prepare` reads the guidelines of the `main` variant at `HEAD`, so the two variants differ only by
+the changes in the working tree. Each `meta.json` records the commit in `guidelines_commit`.
+
 A replay calls Claude once for each run, and a run takes several minutes. Tell the user the number
-of runs before you start, and run them in the background.
+of runs before you start, and run them in the background. `run` replaces the earlier runs of the
+variant, and `prepare` deletes them.
 
 `prepare` warns when the base branch changed after the commit, which happens in a stack. Then
 compare `_prepare/changed_files.txt` with `gh pr view <pr> --json files`. If the replay diff has
@@ -129,10 +144,13 @@ more files, give `--base`, such as `--base <sha>^` when each branch of the stack
 
 Read each `runs/<n>/review.json`. For positives, record whether each run raises the concern, in any
 wording. For controls, compare the comment counts and look for new findings that the edit caused.
-An edit passes when it catches the concern on most positive runs and adds no noise on the controls.
+A gap edit passes when the `proposed` variant catches the concern on most positive runs, and more
+often than the `main` variant, without adding noise on the controls. A noise edit passes when it
+reduces noise on the controls, and keeps the hit rate of the `main` variant on positives.
 
-If a replay fails, read `runs/<n>/claude-output.json` and `claude-stderr.txt`. When `prepare` warns
-that the workflow pins another action revision, tell the user: the replay can differ from CI.
+If a replay fails, read `runs/<n>/claude-output.json` and `claude-stderr.txt`. A run also fails
+when the action would reject or withhold its review. When `prepare` warns that the workflow pins
+another action revision, tell the user: the replay can differ from CI.
 
 ## Step 7: Report and stop
 
