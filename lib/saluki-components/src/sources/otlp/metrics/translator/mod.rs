@@ -1303,7 +1303,6 @@ mod tests {
     }
 
     /// Ports `TestInfraAttributesMetricProcessorMetricsAttributesAsTags`
-    /// (<https://github.com/DataDog/datadog-agent/blob/7006cd5c966/comp/otelcol/otlp/components/processor/infraattributesprocessor/metrics_test.go#L271-L341>),
     /// and checks the tags that the Agent's metrics translator then emits.
     #[test]
     fn infra_attributes_as_tags_controls_custom_tags() {
@@ -1457,8 +1456,7 @@ mod tests {
         }
     }
 
-    /// Ports the container detection cases of `standardTests`
-    /// (<https://github.com/DataDog/datadog-agent/blob/7006cd5c966/comp/otelcol/otlp/components/processor/infraattributesprocessor/metrics_test.go#L186-L228>).
+    /// Ports the container detection cases of `standardTests`.
     /// The detected container has no tags, and the metric still gets its `container_id` (#3638).
     #[test]
     fn detects_the_container_of_a_resource() {
