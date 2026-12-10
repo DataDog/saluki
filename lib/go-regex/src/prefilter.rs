@@ -376,13 +376,20 @@ const SUFFIX_BYTES: usize = 4;
 #[derive(Debug)]
 enum Terminal {
     Literal { bytes: [u8; SUFFIX_BYTES], len: usize, folded: bool },
-    Packed(packed::Searcher),
+    Packed {
+        guard: packed::Searcher,
+        common: [u8; SUFFIX_BYTES],
+        common_len: usize,
+    },
 }
 
 impl Terminal {
     fn can_match(&self, haystack: &[u8]) -> bool {
         match self {
-            Self::Packed(guard) => guard.find(haystack).is_some(),
+            Self::Packed { guard, common, common_len } => {
+                (*common_len == 0 || memchr::memmem::find(haystack, &common[SUFFIX_BYTES - common_len..]).is_some())
+                    && guard.find(haystack).is_some()
+            }
             Self::Literal { bytes, len, folded } => {
                 let needle = &bytes[SUFFIX_BYTES - len..];
                 if !folded {
@@ -397,7 +404,7 @@ impl Terminal {
 
     fn heap_bytes(&self) -> usize {
         match self {
-            Self::Packed(guard) => guard.memory_usage(),
+            Self::Packed { guard, .. } => guard.memory_usage(),
             Self::Literal { .. } => 0,
         }
     }
@@ -416,11 +423,12 @@ fn terminal_guard(prog: &Prog) -> Option<Terminal> {
     let mut accept = None;
     for (pc, &inst) in prog.insts.iter().enumerate() {
         let mut link = |target: u32| {
-            if target != 0 {
-                let head = &mut heads[target as usize];
-                edges.push((pc as u32, *head));
-                *head = edges.len() as u32;
-            }
+            // Unreachable fragments can still contain the compiler's intrusive patch links, not PCs.
+            let Some(head) = heads.get_mut(target as usize).filter(|_| target != 0) else {
+                return;
+            };
+            edges.push((pc as u32, *head));
+            *head = edges.len() as u32;
         };
         match inst.op() {
             InstOp::Fail => {}
@@ -487,11 +495,21 @@ fn terminal_guard(prog: &Prog) -> Option<Terminal> {
     if folded {
         return None;
     }
+    let &(common, len) = suffixes.first()?;
+    let common_len = suffixes.iter().fold(len, |len, (bytes, width)| {
+        (0..len.min(*width))
+            .take_while(|&i| common[SUFFIX_BYTES - i - 1] == bytes[SUFFIX_BYTES - i - 1])
+            .count()
+    });
     let mut builder = packed::Searcher::builder();
     for (bytes, len) in suffixes {
         builder.add(&bytes[SUFFIX_BYTES - len..]);
     }
-    builder.build().map(Terminal::Packed)
+    builder.build().map(|guard| Terminal::Packed {
+        guard,
+        common,
+        common_len: if common_len >= 3 { common_len } else { 0 },
+    })
 }
 
 fn record_suffix(suffixes: &mut Vec<([u8; SUFFIX_BYTES], usize)>, bytes: [u8; SUFFIX_BYTES], len: usize) -> Option<()> {
@@ -515,13 +533,37 @@ pub(super) struct Prefilter {
     folded_skip: Option<packed::Searcher>,
     required_infix: Option<[u8; 4]>,
     complete: bool,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "verify-tiers"))]
     folded: bool,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "verify-tiers"))]
     literals: Box<[Box<[u8]>]>,
 }
 
 impl Prefilter {
+    pub(super) fn reserve(prog: &Prog, budget: usize) -> usize {
+        if prog.prefix.complete || prog.start == 0 || prog.linear {
+            return 0;
+        }
+        if prog.prefix.literal.is_empty() {
+            let mut pc = prog.start;
+            for _ in 0..MAX_STEPS {
+                let inst = prog.insts[pc as usize];
+                match inst.op() {
+                    InstOp::Alt => return budget,
+                    InstOp::Nop | InstOp::Capture | InstOp::EmptyWidth => pc = inst.out(),
+                    _ => break,
+                }
+            }
+        }
+        if !(4..=32_768).contains(&prog.insts.len()) {
+            return 0;
+        }
+        // A terminal guard stores at most AUTOMATIC_LITERAL_LIMIT fixed-length suffixes. The builder
+        // enforces this reserve on the packed searcher's reported footprint before retaining it.
+        const TERMINAL_RESERVE: usize = AUTOMATIC_LITERAL_LIMIT * (64 + SUFFIX_BYTES);
+        budget.min(TERMINAL_RESERVE)
+    }
+
     /// Builds a prefilter for `prog` when its literal set is useful and fits in `budget` bytes.
     pub(super) fn new(prog: &Prog, budget: usize) -> Option<Self> {
         if budget == 0
@@ -541,9 +583,9 @@ impl Prefilter {
             folded_skip: None,
             required_infix: None,
             complete: false,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "verify-tiers"))]
             folded: false,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "verify-tiers"))]
             literals: Box::default(),
         });
         if !prefilter.complete {
@@ -576,9 +618,9 @@ impl Prefilter {
             folded_skip: None,
             required_infix,
             complete,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "verify-tiers"))]
             folded: ascii_case_insensitive,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "verify-tiers"))]
             literals: literals.into_boxed_slice(),
         };
         let spare = budget.saturating_sub(prefilter.memory_usage());
@@ -632,7 +674,7 @@ impl Prefilter {
         self.complete
     }
 
-    /// Returns the bytes held by the automaton and, in debug builds, the retained literals.
+    /// Returns the bytes held by the automaton and by literals retained for verification.
     pub(super) fn memory_usage(&self) -> usize {
         self.ac.as_ref().map_or(0, AhoCorasick::memory_usage)
             + self.terminal.as_ref().map_or(0, Terminal::heap_bytes)
@@ -640,17 +682,17 @@ impl Prefilter {
             + self.retained_bytes()
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "verify-tiers"))]
     fn retained_bytes(&self) -> usize {
         std::mem::size_of_val(&*self.literals) + self.literals.iter().map(|literal| literal.len()).sum::<usize>()
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(any(debug_assertions, feature = "verify-tiers")))]
     fn retained_bytes(&self) -> usize {
         0
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "verify-tiers"))]
     fn cross_check(&self, haystack: &str, start: usize, found: Option<(usize, usize)>) {
         assert_eq!(
             found,
@@ -659,12 +701,12 @@ impl Prefilter {
         );
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(any(debug_assertions, feature = "verify-tiers")))]
     fn cross_check(&self, _haystack: &str, _start: usize, _found: Option<(usize, usize)>) {}
 }
 
-/// Debug-only reference: the earliest offset, then the first literal in priority order that matches there.
-#[cfg(debug_assertions)]
+/// Reference: the earliest offset, then the first literal in priority order that matches there.
+#[cfg(any(debug_assertions, feature = "verify-tiers"))]
 fn naive_find(literals: &[Box<[u8]>], folded: bool, haystack: &[u8], start: usize) -> Option<(usize, usize)> {
     for at in start..haystack.len() {
         for literal in literals {
@@ -708,6 +750,18 @@ mod tests {
     }
 
     #[test]
+    fn memory_usage_covers_lazy_prefilter_at_compile_time() {
+        let regex = Regex::new(r"(?:first|second)X").unwrap();
+        let prog = &regex.inner.prog;
+        let before = regex.memory_usage();
+        assert!(prog.prefilter.get().is_none());
+        let prefilter = prog.prefilter().unwrap();
+        assert!(prefilter.has_starts());
+        assert_eq!(before, regex.memory_usage());
+        assert!(prog.memory_usage() >= prog.program_bytes() + std::mem::size_of_val(prefilter) + prefilter.memory_usage());
+    }
+
+    #[test]
     fn folded_head_probe_is_exact_without_an_automaton() {
         let regex = Regex::new(r"(?i)(?:a(?:b|[a-c]){0,48}X終)").unwrap();
         let input = format!("A{}x終{}", "b".repeat(48), "skip".repeat(50));
@@ -718,6 +772,13 @@ mod tests {
         let regex = Regex::new(r"(?i)k[0-9]+").unwrap();
         assert!(folded_head(&regex.inner.prog).is_none());
         assert_eq!(regex.find(&format!("K42{}", "skip".repeat(50))).unwrap().as_str(), "K42");
+    }
+
+    #[test]
+    fn terminal_guard_ignores_unpatched_links_from_an_impossible_branch() {
+        let regex = Regex::new(r"(?:foo.*bar|x(?:yz)?\A)").unwrap();
+        let haystack = format!("{}foo42bar", "ignored ".repeat(12));
+        assert_eq!(regex.find(&haystack).unwrap().as_str(), "foo42bar");
     }
 
     #[test]

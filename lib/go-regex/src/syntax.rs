@@ -1,5 +1,7 @@
 //! Iterative Go Perl-mode parsing and counted-repeat lowering.
 
+use std::borrow::Cow;
+
 use crate::unicode_tables::{
     fold_range, lookup_unicode_property, lookup_unicode_property_tables, min_fold_rune, simple_fold,
 };
@@ -133,6 +135,7 @@ pub(crate) struct Regexp {
     nodes: Vec<Node>,
     child_pool: Vec<NodeId>,
     rune_pool: Vec<u32>,
+    class_pool: Vec<Cow<'static, [RuneRange]>>,
     root: NodeId,
     needs_simplify: bool,
     pub(super) has_surrogate_literal: bool,
@@ -155,8 +158,8 @@ impl Regexp {
         &self.rune_pool[span.range()]
     }
 
-    pub(super) fn take_rune_pool(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.rune_pool)
+    pub(super) fn class(&self, span: PoolSpan) -> &[RuneRange] {
+        &self.class_pool[span.start as usize]
     }
 
     fn add_node(&mut self, op: Op, flags: Flags) -> NodeId {
@@ -255,6 +258,7 @@ struct Parser<'a> {
     factor_work: Vec<NodeId>,
     factor_stack: Vec<FactorFrame>,
     class: Vec<RuneRange>,
+    class_base: &'static [RuneRange],
     class_tmp: Vec<RuneRange>,
     pending_flags: Vec<FlagDirective>,
     prepared: usize,
@@ -283,6 +287,7 @@ pub(crate) fn parse_perl(pattern: &str, limits: Limits) -> Result<ParsedRegexp, 
             nodes: Vec::new(),
             child_pool: Vec::new(),
             rune_pool: Vec::new(),
+            class_pool: Vec::new(),
             root: 0,
             needs_simplify: false,
             has_surrogate_literal: false,
@@ -299,6 +304,7 @@ pub(crate) fn parse_perl(pattern: &str, limits: Limits) -> Result<ParsedRegexp, 
         factor_work: Vec::new(),
         factor_stack: Vec::new(),
         class: Vec::new(),
+        class_base: &[],
         class_tmp: Vec::new(),
         pending_flags: Vec::new(),
         prepared: 0,
@@ -666,18 +672,11 @@ impl Parser<'_> {
         self.alts.truncate(base);
         self.charge_push(atom.id)?;
         if let Op::CharClass(s) = self.regexp.node(atom.id).op {
-            let mut ranges = [(0, 0); 2];
-            if s.len <= 4 {
-                for (slot, pair) in ranges.iter_mut().zip(self.regexp.runes(s).chunks_exact(2)) {
-                    *slot = (pair[0], pair[1]);
-                }
-                if let Some((_, folded)) = class_literal(&ranges[..s.len as usize / 2]) {
-                    let flags = Flags((self.flags.0 & !Flags::FOLD_CASE) | if folded { Flags::FOLD_CASE } else { 0 });
-                    self.regexp.nodes[atom.id as usize] = Node {
-                        op: Op::Literal(PoolSpan { len: 1, ..s }),
-                        flags,
-                    };
-                }
+            if let Some((rune, folded)) = class_literal(self.regexp.class(s)) {
+                let flags = Flags((self.flags.0 & !Flags::FOLD_CASE) | if folded { Flags::FOLD_CASE } else { 0 });
+                let span = PoolSpan::new(self.regexp.rune_pool.len(), 1);
+                self.regexp.rune_pool.push(rune);
+                self.regexp.nodes[atom.id as usize] = Node { op: Op::Literal(span), flags };
             }
         }
         Ok(atom)
@@ -1136,6 +1135,7 @@ impl Parser<'_> {
             return self.plain_op(op, self.flags);
         }
         self.class.clear();
+        self.class_base = &[];
         if self.class_escape()? {
             self.note_atom()?;
             return self.push_class();
@@ -1220,6 +1220,7 @@ impl Parser<'_> {
         self.emit(1 + usize::from(negated), start, self.pos)?;
         self.note_atom()?;
         self.class.clear();
+        self.class_base = &[];
         let mut members = 0usize;
         let mut emitted_members = 0usize;
         let mut posix_close = 0;
@@ -1294,6 +1295,7 @@ impl Parser<'_> {
                     emitted_members += 1;
                 }
             }
+            self.materialize_class();
             if self.class != [(0, MAX_RUNE)] {
                 append_range(&mut self.class, lo, hi, self.flags);
                 if self.class.len() <= SMALL_CLASS {
@@ -1303,6 +1305,7 @@ impl Parser<'_> {
         }
         clean(&mut self.class);
         if negated {
+            self.materialize_class();
             negate_class(&mut self.class);
         }
         self.push_class()
@@ -1341,11 +1344,12 @@ impl Parser<'_> {
         Ok(true)
     }
 
-    fn add_ascii_group(&mut self, ranges: &[RuneRange], negated: bool) {
-        if self.class == [(0, MAX_RUNE)] {
+    fn add_ascii_group(&mut self, ranges: &'static [RuneRange], negated: bool) {
+        if self.class == [(0, MAX_RUNE)] || self.class_base == [(0, MAX_RUNE)] {
             return;
         }
         if self.flags.has(Flags::FOLD_CASE) {
+            self.materialize_class();
             self.class_tmp.clear();
             for &(lo, hi) in ranges {
                 fold_range(&mut self.class_tmp, lo, hi);
@@ -1353,7 +1357,7 @@ impl Parser<'_> {
             clean(&mut self.class_tmp);
             append_group(&mut self.class, &self.class_tmp, negated);
         } else {
-            append_group(&mut self.class, ranges, negated);
+            self.add_static_group(ranges, negated);
         }
     }
 
@@ -1387,25 +1391,54 @@ impl Parser<'_> {
             property_emitted_len(name)
         };
         self.emit(4 + property_len, at, self.pos)?;
-        if self.class == [(0, MAX_RUNE)] {
+        if self.class == [(0, MAX_RUNE)] || self.class_base == [(0, MAX_RUNE)] {
             return Ok(());
         }
         if let Some(fold) = fold.filter(|&extra| !std::ptr::eq(base, extra)) {
-            self.class_tmp.clear();
-            self.class_tmp.extend_from_slice(base);
-            self.class_tmp.extend_from_slice(fold);
-            clean(&mut self.class_tmp);
-            append_group(&mut self.class, &self.class_tmp, negated);
+            if self.class.is_empty() && self.class_base.is_empty() {
+                self.class.reserve_exact(base.len() + fold.len() + usize::from(negated));
+                sorted_union(&mut self.class, base, fold);
+                if negated {
+                    negate_class(&mut self.class);
+                }
+            } else {
+                self.materialize_class();
+                self.class_tmp.clear();
+                self.class_tmp.reserve_exact(base.len() + fold.len());
+                sorted_union(&mut self.class_tmp, base, fold);
+                append_group(&mut self.class, &self.class_tmp, negated);
+            }
         } else {
-            append_group(&mut self.class, base, negated);
+            self.add_static_group(base, negated);
         }
         Ok(())
     }
 
+    fn add_static_group(&mut self, ranges: &'static [RuneRange], negated: bool) {
+        if !negated && self.class.is_empty() {
+            if self.class_base.is_empty() {
+                self.class_base = ranges;
+                return;
+            }
+            if std::ptr::eq(self.class_base, ranges) {
+                return;
+            }
+        }
+        self.materialize_class();
+        append_group(&mut self.class, ranges, negated);
+    }
+
+    fn materialize_class(&mut self) {
+        if !self.class_base.is_empty() {
+            self.class.extend_from_slice(std::mem::take(&mut self.class_base));
+        }
+    }
+
     fn push_class(&mut self) -> Result<(), Error> {
         self.check_wrapper_height(1)?;
-        let n = self.class.len() * 2;
-        if let Some((rune, folded)) = class_literal(&self.class) {
+        let ranges = if self.class_base.is_empty() { self.class.as_slice() } else { self.class_base };
+        let n = ranges.len() * 2;
+        if let Some((rune, folded)) = class_literal(ranges) {
             let flags = Flags((self.flags.0 & !Flags::FOLD_CASE) | if folded { Flags::FOLD_CASE } else { 0 });
             return self.literal(rune, flags, n);
         }
@@ -1418,13 +1451,15 @@ impl Parser<'_> {
     }
 
     fn store_class(&mut self, flags: Flags) -> Result<NodeId, Error> {
-        let span = PoolSpan::new(self.regexp.rune_pool.len(), self.class.len() * 2);
-        let pool = &mut self.regexp.rune_pool;
-        if pool.capacity() - pool.len() < span.len as usize {
-            // Leave room for a short literal before the pool grows again.
-            pool.reserve(span.len as usize + 4);
-        }
-        pool.extend(self.class.iter().flat_map(|&(lo, hi)| [lo, hi]));
+        let ranges = if !self.class_base.is_empty() {
+            Cow::Borrowed(std::mem::take(&mut self.class_base))
+        } else if self.class.len() > SMALL_CLASS {
+            Cow::Owned(std::mem::take(&mut self.class))
+        } else {
+            Cow::Owned(self.class.clone())
+        };
+        let span = PoolSpan::new(self.regexp.class_pool.len(), ranges.len() * 2);
+        self.regexp.class_pool.push(ranges);
         self.leaf(Op::CharClass(span), flags)
     }
 
@@ -1434,9 +1469,9 @@ impl Parser<'_> {
             flags,
         } = *self.regexp.node(id)
         {
-            match self.regexp.runes(s) {
-                [0, MAX_RUNE] => return self.leaf(Op::AnyChar, flags),
-                [0, 9, 11, MAX_RUNE] => return self.leaf(Op::AnyCharNotNL, flags),
+            match self.regexp.class(s) {
+                [(0, MAX_RUNE)] => return self.leaf(Op::AnyChar, flags),
+                [(0, 9), (11, MAX_RUNE)] => return self.leaf(Op::AnyCharNotNL, flags),
                 _ => {}
             }
         }
@@ -1519,6 +1554,29 @@ fn clean(ranges: &mut Vec<RuneRange>) {
         }
     }
     ranges.truncate(write + 1);
+}
+
+fn sorted_union(out: &mut Vec<RuneRange>, mut left: &[RuneRange], mut right: &[RuneRange]) {
+    while let Some((&a, rest)) = left.split_first() {
+        if let Some((&b, rest)) = right.split_first().filter(|(b, _)| b.0 < a.0) {
+            push_sorted(out, b);
+            right = rest;
+        } else {
+            push_sorted(out, a);
+            left = rest;
+        }
+    }
+    for &range in right {
+        push_sorted(out, range);
+    }
+}
+
+fn push_sorted(out: &mut Vec<RuneRange>, (lo, hi): RuneRange) {
+    if let Some(last) = out.last_mut().filter(|last| lo <= last.1 + 1) {
+        last.1 = last.1.max(hi);
+    } else {
+        out.push((lo, hi));
+    }
 }
 
 // Large unions can repeat the same property thousands of times; charge their final
@@ -1966,8 +2024,11 @@ impl Parser<'_> {
         }
         let (a, b) = (self.regexp.node(a), self.regexp.node(b));
         match (a.op, b.op) {
-            (Op::Literal(x), Op::Literal(y)) | (Op::CharClass(x), Op::CharClass(y)) => {
+            (Op::Literal(x), Op::Literal(y)) => {
                 (a.flags.0 ^ b.flags.0) & Flags::FOLD_CASE == 0 && self.regexp.runes(x) == self.regexp.runes(y)
+            }
+            (Op::CharClass(x), Op::CharClass(y)) => {
+                (a.flags.0 ^ b.flags.0) & Flags::FOLD_CASE == 0 && self.regexp.class(x) == self.regexp.class(y)
             }
             (Op::AnyChar, Op::AnyChar) | (Op::AnyCharNotNL, Op::AnyCharNotNL) => true,
             (
@@ -2051,7 +2112,7 @@ impl Parser<'_> {
             Op::AnyCharNotNL => {
                 let has_newline = branches.iter().any(|&id| match self.regexp.node(id).op {
                     Op::Literal(s) => self.regexp.runes(s) == [10],
-                    Op::CharClass(s) => self.regexp.runes(s).chunks_exact(2).any(|p| p[0] <= 10 && p[1] >= 10),
+                    Op::CharClass(s) => self.regexp.class(s).iter().any(|&(lo, hi)| lo <= 10 && 10 <= hi),
                     _ => false,
                 });
                 return if has_newline { self.leaf(Op::AnyChar, node.flags) } else { Ok(best) };
@@ -2060,9 +2121,38 @@ impl Parser<'_> {
                 let other = self.regexp.node(id);
                 matches!(other.op, Op::Literal(t) if other.flags == node.flags && self.regexp.runes(t) == self.regexp.runes(s))
             }) => return Ok(best),
+            Op::CharClass(s) if branches.iter().all(|&id| {
+                let other = self.regexp.node(id);
+                let base = self.regexp.class(s);
+                match other.op {
+                    Op::Literal(t) => {
+                        let rune = self.regexp.runes(t)[0];
+                        let mut next = rune;
+                        loop {
+                            if !range_covered(base, next, next) {
+                                break false;
+                            }
+                            if !other.flags.has(Flags::FOLD_CASE) {
+                                break true;
+                            }
+                            next = simple_fold(next);
+                            if next == rune {
+                                break true;
+                            }
+                        }
+                    }
+                    Op::CharClass(t) => s == t || {
+                        let subset = self.regexp.class(t);
+                        std::ptr::eq(subset, base)
+                            || subset.iter().all(|&(lo, hi)| range_covered(base, lo, hi))
+                    },
+                    _ => false,
+                }
+            }) => return Ok(best),
             _ => {}
         }
         self.class.clear();
+        self.class_base = &[];
         let mut tidy_at = 4096;
         for &id in branches {
             tidy_class(&mut self.class, &mut tidy_at);
@@ -2072,9 +2162,7 @@ impl Parser<'_> {
                     let r = self.regexp.runes(s)[0];
                     append_range(&mut self.class, r, r, other.flags);
                 }
-                Op::CharClass(s) => self
-                    .class
-                    .extend(self.regexp.runes(s).chunks_exact(2).map(|p| (p[0], p[1]))),
+                Op::CharClass(s) => self.class.extend_from_slice(self.regexp.class(s)),
                 _ => unreachable!("char run contains only literals and classes"),
             }
         }
@@ -2085,6 +2173,10 @@ impl Parser<'_> {
             _ => self.store_class(node.flags),
         }
     }
+}
+
+fn range_covered(ranges: &[RuneRange], lo: u32, hi: u32) -> bool {
+    ranges.get(ranges.partition_point(|&(_, end)| end < lo)).is_some_and(|&(start, end)| start <= lo && hi <= end)
 }
 
 fn char_rank(op: Op) -> u8 {

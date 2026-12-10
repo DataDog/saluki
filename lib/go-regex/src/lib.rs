@@ -289,8 +289,13 @@ impl Regex {
     /// Returns the capture groups for the leftmost-first match in `haystack`, if any.
     pub fn captures<'h>(&self, haystack: &'h str) -> Option<Captures<'h>> {
         let prog = &self.inner.prog;
+        let start = if prog.slots <= INLINE_SLOT_COUNT {
+            0
+        } else {
+            exec::find(prog, haystack, 0)?.0
+        };
         let mut slots = CaptureSlots::new(prog.slots);
-        exec::captures_read(prog, haystack, 0, slots.as_mut_slice(prog.slots)).then(|| Captures {
+        exec::captures_read(prog, haystack, start, slots.as_mut_slice(prog.slots)).then(|| Captures {
             haystack,
             slots,
             shared: Arc::clone(&self.inner),
@@ -405,10 +410,10 @@ impl Regex {
         replace::replace_all(&self.inner.prog, &self.inner.subexp_names, haystack, replacement)
     }
 
-    /// Returns the retained heap payload in bytes for this compiled regular expression.
+    /// Returns an upper bound on retained heap payload in bytes for this compiled regular expression.
     ///
-    /// Clones share this allocation. The count excludes the `Regex` value and temporary search state. Components
-    /// that hold a `Regex` add this value to their memory bounds.
+    /// Clones share this allocation. The count includes space for lazy prefilters, but excludes the `Regex` value
+    /// and per-thread search state. Components that hold a `Regex` add this value to their memory bounds.
     pub fn memory_usage(&self) -> usize {
         size_of::<SharedRegex>()
             + self.inner.prog.memory_usage()
@@ -623,6 +628,10 @@ impl<'h> Iterator for CaptureMatches<'_, 'h> {
             return None;
         }
         let len = self.regex.inner.prog.slots;
+        if len > INLINE_SLOT_COUNT && !self.inner.has_next_match() {
+            self.done = true;
+            return None;
+        }
         let mut slots = CaptureSlots::new(len);
         if !self.inner.next_captures(slots.as_mut_slice(len)) {
             self.done = true;
@@ -706,6 +715,30 @@ mod tests {
         let captures = Regex::new("(?<letter>é)").unwrap().captures("!é!").unwrap();
         assert_eq!(Range::from(captures.get_match()), 1..3);
         assert_eq!(<&str>::from(captures.name("letter").unwrap()), "é");
+    }
+
+    #[test]
+    fn many_capture_results_preserve_empty_match_iteration() {
+        let re = Regex::new(&format!("{}(?<last>é*)", "()".repeat(INLINE_SLOT_COUNT / 2))).unwrap();
+        let first = re.captures("é!").unwrap();
+        assert_eq!(first.name("last").unwrap().range(), 0..2);
+        let mut all = re.captures_iter("é!");
+        assert_eq!(all.next().unwrap().name("last").unwrap().range(), 0..2);
+        assert_eq!(all.next().unwrap().name("last").unwrap().range(), 3..3);
+        assert!(all.next().is_none());
+        assert!(all.next().is_none());
+    }
+
+    #[test]
+    fn fixed_anchor_bounds_utf8_bytes_without_treating_line_end_as_text_end() {
+        let text = "a😀終";
+        let re = Regex::new(r"^a..$").unwrap();
+        assert_eq!(re.find(text).unwrap().as_str(), text);
+        assert!(!re.is_match(&format!("{text} trailing")));
+
+        let re = Regex::new(r"\A(?m:a..$)").unwrap();
+        let lines = format!("{text}\ntrailing input");
+        assert_eq!(re.find(&lines).unwrap().as_str(), text);
     }
 
     #[test]
