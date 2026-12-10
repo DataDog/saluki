@@ -2904,6 +2904,79 @@ def replace.parse_group_index
     then ok (some num)
     else ok none
 
+/-- [go_regex::syntax::PoolSpan]
+    Source: 'lib/go-regex/src/syntax.rs', lines 13:0-16:1 -/
+structure syntax.PoolSpan where
+  start : Std.U32
+  len : Std.U32
+
+/-- [go_regex::syntax::Flags]
+    Source: 'lib/go-regex/src/syntax.rs', lines 42:0-42:33 -/
+@[reducible]
+def syntax.Flags := Std.U16
+
+/-- [go_regex::syntax::Op]
+    Source: 'lib/go-regex/src/syntax.rs', lines 84:0-104:1 -/
+@[discriminant isize]
+inductive syntax.Op where
+| NoMatch : syntax.Op
+| EmptyMatch : syntax.Op
+| Literal : syntax.PoolSpan → syntax.Op
+| CharClass : syntax.PoolSpan → syntax.Op
+| AnyCharNotNL : syntax.Op
+| AnyChar : syntax.Op
+| BeginLine : syntax.Op
+| EndLine : syntax.Op
+| BeginText : syntax.Op
+| EndText : syntax.Op
+| WordBoundary : syntax.Op
+| NoWordBoundary : syntax.Op
+| Capture : Std.U32 → Std.U32 → syntax.Op
+| Star : Std.U32 → syntax.Op
+| Plus : Std.U32 → syntax.Op
+| Quest : Std.U32 → syntax.Op
+| Repeat : Std.U32 → Std.U16 → Option Std.U16 → syntax.Op
+| Concat : syntax.PoolSpan → syntax.Op
+| Alternate : syntax.PoolSpan → syntax.Op
+
+/-- [go_regex::syntax::Node]
+    Source: 'lib/go-regex/src/syntax.rs', lines 78:0-81:1 -/
+structure syntax.Node where
+  op : syntax.Op
+  flags : syntax.Flags
+
+/-- [go_regex::syntax::{go_regex::syntax::Op}::empty_width]:
+    Source: 'lib/go-regex/src/syntax.rs', lines 107:4-117:5 -/
+def syntax.Op.empty_width (self : syntax.Op) : Result (Option Std.U8) := do
+  match self with
+  | syntax.Op.NoMatch => ok none
+  | syntax.Op.EmptyMatch => ok none
+  | syntax.Op.Literal _ => ok none
+  | syntax.Op.CharClass _ => ok none
+  | syntax.Op.AnyCharNotNL => ok none
+  | syntax.Op.AnyChar => ok none
+  | syntax.Op.BeginLine => let i ← syntax.EmptyOp.BEGIN_LINE
+                           ok (some i)
+  | syntax.Op.EndLine => let i ← syntax.EmptyOp.END_LINE
+                         ok (some i)
+  | syntax.Op.BeginText => let i ← syntax.EmptyOp.BEGIN_TEXT
+                           ok (some i)
+  | syntax.Op.EndText => let i ← syntax.EmptyOp.END_TEXT
+                         ok (some i)
+  | syntax.Op.WordBoundary =>
+    let i ← syntax.EmptyOp.WORD_BOUNDARY
+    ok (some i)
+  | syntax.Op.NoWordBoundary =>
+    let i ← syntax.EmptyOp.NO_WORD_BOUNDARY
+    ok (some i)
+  | syntax.Op.Capture _ _ => ok none
+  | syntax.Op.Star _ => ok none
+  | syntax.Op.Plus _ => ok none
+  | syntax.Op.Quest _ => ok none
+  | syntax.Op.Repeat _ _ _ => ok none
+  | syntax.Op.Concat _ => ok none
+  | syntax.Op.Alternate _ => ok none
+
 /-- [go_regex::syntax::escape_simple]:
     Source: 'lib/go-regex/src/syntax.rs', lines 121:0-131:1 -/
 def syntax.escape_simple (c : Std.U32) : Result (Option Std.U32) := do
@@ -2915,5 +2988,113 @@ def syntax.escape_simple (c : Std.U32) : Result (Option Std.U32) := do
   | 116#uscalar => ok (some 9#u32)
   | 118#uscalar => ok (some 11#u32)
   | _ => ok none
+
+/-- [go_regex::syntax::coalesce_concat]: loop body 1:
+    Source: 'lib/go-regex/src/syntax.rs', lines 2332:16-2336:17 -/
+@[rust_loop_body]
+def syntax.coalesce_concat_loop0_loop0.body
+  (i : Std.Usize) (children : alloc.vec.Vec Std.U32) (j : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U32) × Std.Usize) (alloc.vec.Vec
+    Std.U32))
+  := do
+  if j < i
+  then
+    let retained ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+        children j
+    let children1 ← alloc.vec.Vec.push children retained
+    let j1 ← j + 1#usize
+    ok (cont (children1, j1))
+  else ok (done children)
+
+/-- [go_regex::syntax::coalesce_concat]: loop 1:
+    Source: 'lib/go-regex/src/syntax.rs', lines 2332:16-2336:17 -/
+@[rust_loop]
+def syntax.coalesce_concat_loop0_loop0
+  (children : alloc.vec.Vec Std.U32) (i : Std.Usize) (j : Std.Usize) :
+  Result (alloc.vec.Vec Std.U32)
+  := do
+  loop
+    (fun (children1, j1) => syntax.coalesce_concat_loop0_loop0.body i children1
+      j1)
+    (children, j)
+
+/-- [go_regex::syntax::coalesce_concat]: loop body 0:
+    Source: 'lib/go-regex/src/syntax.rs', lines 2326:4-2344:5 -/
+@[rust_loop_body]
+def syntax.coalesce_concat_loop0.body
+  (nodes : Slice syntax.Node) (source : Std.Usize) («end» : Std.Usize)
+  (children : alloc.vec.Vec Std.U32) (i : Std.Usize) (previous : Option Std.U8)
+  (copied : Bool) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U32) × Std.Usize × (Option Std.U8)
+    × Bool) ((alloc.vec.Vec Std.U32) × Bool))
+  := do
+  if i < «end»
+  then
+    let child ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+        children i
+    let i1 ← lift (UScalar.cast .Usize child)
+    let n ← Slice.index_usize nodes i1
+    let current ← syntax.Op.empty_width n.op
+    let b ← compile.coalesce_empty_width previous current
+    if b
+    then
+      if copied
+      then let i2 ← i + 1#usize
+           ok (cont (children, i2, current, copied))
+      else
+        let children1 ← syntax.coalesce_concat_loop0_loop0 children i source
+        let i2 ← i + 1#usize
+        ok (cont (children1, i2, current, true))
+    else
+      let children1 ←
+        if copied
+        then alloc.vec.Vec.push children child
+        else ok children
+      let i2 ← i + 1#usize
+      ok (cont (children1, i2, current, copied))
+  else ok (done (children, copied))
+
+/-- [go_regex::syntax::coalesce_concat]: loop 0:
+    Source: 'lib/go-regex/src/syntax.rs', lines 2326:4-2344:5 -/
+@[rust_loop]
+def syntax.coalesce_concat_loop0
+  (nodes : Slice syntax.Node) (children : alloc.vec.Vec Std.U32)
+  (source : Std.Usize) («end» : Std.Usize) (i : Std.Usize)
+  (previous : Option Std.U8) (copied : Bool) :
+  Result ((alloc.vec.Vec Std.U32) × Bool)
+  := do
+  loop
+    (fun (children1, i1, previous1, copied1) =>
+      syntax.coalesce_concat_loop0.body nodes source «end» children1 i1
+      previous1 copied1)
+    (children, i, previous, copied)
+
+/-- [go_regex::syntax::coalesce_concat]:
+    Source: 'lib/go-regex/src/syntax.rs', lines 2319:0-2354:1 -/
+def syntax.coalesce_concat
+  (nodes : Slice syntax.Node) (children : alloc.vec.Vec Std.U32)
+  (span : syntax.PoolSpan) :
+  Result (syntax.PoolSpan × (alloc.vec.Vec Std.U32))
+  := do
+  let start := alloc.vec.Vec.len children
+  let source ← lift (UScalar.cast .Usize span.start)
+  let i ← span.start + span.len
+  let «end» ← lift (UScalar.cast .Usize i)
+  let (children1, copied) ←
+    syntax.coalesce_concat_loop0 nodes children source «end» source none
+      false
+  let i1 := alloc.vec.Vec.len children1
+  let i2 ← lift (UScalar.cast .Usize core.num.U32.MAX)
+  massert ((¬ copied) || (i1 <= i2))
+  if copied
+  then
+    let i3 ← lift (UScalar.cast .U32 start)
+    let i4 := alloc.vec.Vec.len children1
+    let i5 ← i4 - start
+    let i6 ← lift (UScalar.cast .U32 i5)
+    ok ({ start := i3, len := i6 }, children1)
+  else ok (span, children1)
 
 end GoRegexMIR
