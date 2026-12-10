@@ -61,8 +61,7 @@ static KUBERNETES_MAPPING: LazyLock<FastHashMap<&'static str, &'static str>> = L
 // https://github.com/DataDog/datadog-agent/blob/d33d042d6786e8b85f72bb627fbf06ad8a658031/comp/core/tagger/taggerimpl/collectors/workloadmeta_extract.go
 // A resource attribute with one of these keys becomes a tag of the same name. The translator doesn't check the
 // value: an empty, non-string, or missing value gives a tag with an empty value, such as `env:`. The Agent does the
-// same:
-// https://github.com/DataDog/datadog-agent/blob/7006cd5c966917ff45cc8278ea0d7d4a80e82e5b/pkg/opentelemetry-mapping-go/otlp/attributes/attributes.go#L259-L262
+// same.
 // Note: if any OTel semantics happen to overlap with these tag names, they will also be added as Datadog tags.
 static KUBERNETES_DD_TAGS: LazyLock<FastHashSet<&'static str>> = LazyLock::new(|| {
     let tags = vec![
@@ -471,8 +470,7 @@ mod tests {
     #[test]
     fn mapped_mode_emits_an_empty_datadog_tag_for_an_empty_or_non_string_value() {
         // The Agent formats a Datadog-named key as `key + ":" + value.Str()` with no value check, and `Str()` is `""`
-        // for every non-string value:
-        // https://github.com/DataDog/datadog-agent/blob/7006cd5c966917ff45cc8278ea0d7d4a80e82e5b/pkg/opentelemetry-mapping-go/otlp/attributes/attributes.go#L259-L262
+        // for every non-string value.
         let cases = [
             attr("env", Value::StringValue(String::new())),
             attr("kube_namespace", Value::IntValue(5)),
