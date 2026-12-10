@@ -72,8 +72,8 @@ procedure:
       # their outputs equal, and only this expectation would fail.
       series:
         - {name: external_data.probe, tags: [probe:external-data, kube_container_name:probe]}
-  # Two sides that both fail to resolve the load's container send the same metrics without its tags, and `compare`
-  # passes. Each intake must hold a metric with the tag of its container.
-  - parallel:
-      - {step: intake_has_tags, on: intake-adp, tags: [kube_container_name:load], timeout: 1m}
-      - {step: intake_has_tags, on: intake-agent, tags: [kube_container_name:load], timeout: 1m}
+        # Two sides that both fail to resolve the load's container send the same metrics without its tags, and
+        # agree. So a series of any name on each side must hold the tag of the load's container. The load's `|c:` and
+        # `|e:` fields name the same container as its socket credentials, so the tag shows that some origin source
+        # resolved, not which one. The variants without client fields cover the socket credentials.
+        - {tags: [kube_container_name:load]}

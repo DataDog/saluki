@@ -50,15 +50,13 @@ procedure:
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP resolve the senders while they flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
-  # Two sides that both fail to resolve the load's container send the same metrics without its tags, and `compare`
-  # passes. Each intake must hold a metric with the tags of its container. At high cardinality, they include its ID.
-  - parallel:
-      - step: intake_has_tags
-        on: intake-adp
-        tags: [kube_container_name:load, "container_id:{{ load.container_id }}"]
-        timeout: 1m
-      - step: intake_has_tags
-        on: intake-agent
-        tags: [kube_container_name:load, "container_id:{{ load.container_id }}"]
-        timeout: 1m
+  # Two sides that both fail to resolve the load's container from its socket credentials send the same metrics without
+  # its tags, and agree. So a series of any name on each side must hold the tags of the load's container. At high
+  # cardinality, they include its ID.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      series:
+        - {tags: [kube_container_name:load, "container_id:{{ load.container_id }}"]}

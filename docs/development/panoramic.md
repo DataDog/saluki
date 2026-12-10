@@ -584,20 +584,6 @@ it plans the case. A reference in another field of the step is an error. The rep
 
 :::
 
-### Checking a tag when the names are random
-
-Random load has no metric name that a case can write. If both sides leave out a tag, such as a tag that origin
-detection adds, they still agree, so `compare` cannot show it. `intake_has_tags` passes once one metric context holds
-every tag of `tags`, whatever its name. Its tags can hold references, as for `intake_has_metric`. It reads tags only,
-so a point that is not finite does not make it error. A failure lists the tags with the same key that the intake holds.
-`dsd-origin-detection-matrix-legacy` runs it on each intake after `compare`:
-
-```yaml
-- parallel:
-    - {step: intake_has_tags, on: intake-adp, tags: [kube_container_name:load], timeout: 1m}
-    - {step: intake_has_tags, on: intake-agent, tags: [kube_container_name:load], timeout: 1m}
-```
-
 ### Checking metrics with a value that is not a number
 
 The mock intake keeps a NaN or an infinity as a point value. JSON has no number for these values, so the intake writes
@@ -864,7 +850,9 @@ For logs, `logs.min_count` sets the minimum number of records per intake. If you
   internal telemetry.
 - `series`: a list of criteria. One series of each side must meet each criterion. A criterion has a `name`, and
   optionally `tags`, `tags_match`, `metric_type` and `value`. See
-  [Checking a metric at the intake](#checking-a-metric-at-the-intake).
+  [Checking a metric at the intake](#checking-a-metric-at-the-intake). A criterion without a `name` needs `tags`, and
+  a series of any name can meet it. See
+  [Check a tag when the names are random](#check-a-tag-when-the-names-are-random).
 
 For traces, set expectations under `traces`:
 
@@ -907,6 +895,32 @@ This minimum counts the groups each intake holds. In spans-only mode (`otlp_dire
 For example, `test/correctness/cases/otlp-traces-stats/config.yaml` requires at least 37 stats groups in each intake.
 Its `spans` entries also check that the named probe spans arrived. Neither check proves that a span counted toward
 the right group. The [group comparison](#why-one-span-can-produce-two-group-differences) tests that separately.
+
+#### Check a tag when the names are random
+
+Random load has no metric name that a case can write. If both sides leave out a tag, such as a tag that origin
+detection adds, they still agree. A `series` criterion without a `name` checks such a tag: a series of any name that
+holds every tag of `tags` meets it, after the filter that removes internal telemetry. The criterion needs at least one
+tag. If no series of a side meets it, the failure lists, for each expected tag, the tags with the same key that the
+side holds, so that a wrong value shows.
+
+::: v-pre
+
+A tag of a `series` criterion can hold a [reference](#references), such as `container_id:{{ load.container_id }}`.
+`compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in another field of
+the step is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks the tags of the load's container:
+
+```yaml
+- step: compare
+  telemetry: metrics
+  comparison: intake-adp
+  baseline: intake-agent
+  metrics:
+    series:
+      - {tags: [kube_container_name:load, "container_id:{{ load.container_id }}"]}
+```
+
+:::
 
 #### Check span tags at each intake
 
