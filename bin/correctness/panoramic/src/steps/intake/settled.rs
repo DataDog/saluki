@@ -121,6 +121,9 @@ const TRACE_STATS_WAIT: Duration = Duration::from_secs(35);
 /// The quiet window of trace statistics after [`TRACE_STATS_WAIT`], for a payload that is still on its way.
 const AFTER_TRACE_STATS: Duration = Duration::from_secs(3);
 
+/// Time that `timeout` keeps for the reads and the poll scheduling of the step, which the waits above do not count.
+const READ_SLACK: Duration = Duration::from_secs(2);
+
 /// The route of the intake that answers the latest request of each route and `User-Agent`.
 const LATEST: &str = "/requests/latest";
 
@@ -155,9 +158,11 @@ enum Telemetry {
 
 impl Telemetry {
     /// How long the step waits when nothing is slow, which `timeout` must cover. The read that ends a wait can start up
-    /// to one [`POLL_INTERVAL`] after the wait ends. For `dogstatsd`, the longest wait is the one that finds no flush.
+    /// to one [`POLL_INTERVAL`] after the wait ends, and [`READ_SLACK`] covers the reads themselves. For `dogstatsd`,
+    /// the longest wait is the one that finds no flush.
     fn least_timeout(self) -> Duration {
         POLL_INTERVAL
+            + READ_SLACK
             + match self {
                 Self::Dogstatsd => MARK + NO_FLUSH + AFTER_FLUSH,
                 Self::OtlpMetrics => OTLP_METRICS_QUIET,
@@ -461,7 +466,7 @@ impl IntakeSettled {
         let least = telemetry.least_timeout();
         if timeout.duration < least {
             return Err(format!(
-                "timeout {} is shorter than the {} that the step waits for this telemetry when nothing is slow",
+                "timeout {} is shorter than the {} that the step needs for this telemetry when nothing is slow",
                 timeout.text,
                 seconds(least)
             ));
@@ -788,6 +793,16 @@ mod tests {
                 report.message
             );
         }
+    }
+
+    #[test]
+    fn the_least_timeout_keeps_slack_for_the_reads() {
+        let least = |telemetry| format!("{:?}", Telemetry::least_timeout(telemetry));
+        assert_eq!(least(Telemetry::Dogstatsd), "38.5s");
+        assert_eq!(least(Telemetry::OtlpMetrics), "10.5s");
+        assert_eq!(least(Telemetry::Logs), "10.5s");
+        assert_eq!(least(Telemetry::Spans), "10.5s");
+        assert_eq!(least(Telemetry::Traces), "40.5s");
     }
 
     #[tokio::test(start_paused = true)]
