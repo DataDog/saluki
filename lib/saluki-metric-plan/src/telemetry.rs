@@ -53,6 +53,9 @@ pub enum OperatorTelemetry {
         /// Number of metrics received by this aggregate operator since the last drain.
         events_received: u64,
 
+        /// Number of metrics dropped due to `context_limit` since the last drain.
+        events_dropped: u64,
+
         /// Number of flushes completed since the last drain.
         flushes: u64,
 
