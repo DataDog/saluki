@@ -25,20 +25,22 @@
 //!   of the sender that carries a metric that is not internal telemetry, which `compare` drops too, is the flush that
 //!   follows the last bucket. Then the step waits until the sender has sent no metrics, events or service checks
 //!   request for [`AFTER_FLUSH`]. If no flush comes within [`NO_FLUSH`] of the mark, the last bucket went out before
-//!   the mark, and the step ends. A request that carries only internal telemetry, such as the liveness metric of ADP,
-//!   is not a flush. This path also covers a flush that is later than [`NO_FLUSH`] allows, so a slow side can pass
-//!   it with a partial snapshot, and `compare` then fails.
+//!   the mark, and the step waits only for the same [`AFTER_FLUSH`] with no request on those routes. A request that
+//!   carries only internal telemetry, such as the liveness metric of ADP, is not a flush. This path also covers a flush
+//!   that is later than [`NO_FLUSH`] allows, so a slow side can pass it with a partial snapshot, and `compare` then
+//!   fails.
 //! - `otlp_metrics`, `logs` and `spans`: neither side aggregates these. The step waits until the sender has sent no
 //!   request on the route for a quiet window. `spans` is for a case whose `compare` reads no trace statistics.
 //! - `traces`: spans and trace statistics. Neither side sends anything that shows that its last statistics bucket has
 //!   gone out, and a flush with no statistics sends no request. So the step waits as for `spans`, and also for
 //!   [`TRACE_STATS_WAIT`] from its start, and then until the sender has sent no trace statistics request for
-//!   [`AFTER_TRACE_STATS`].
+//!   [`AFTER_TRACE_STATS`] after that.
 //!
-//! A quiet window starts at the start of its wait, and starts again whenever a read shows a new request of the sender.
-//! Every request of the sender counts, also one that carries only internal telemetry. A heartbeat comes every 15
-//! seconds at most, which is longer than every window, so it can make the wait longer, and never shorter. A side that is
-//! slow keeps sending, and the step waits for it until `timeout`, except for a late DogStatsD flush as above.
+//! A quiet window starts at the start of its wait, or at the end of the first read if that read shows a request of the
+//! sender, and starts again whenever a read shows a new request of the sender. Every request of the sender counts, also
+//! one that carries only internal telemetry. A heartbeat comes every 15 seconds at most, which is longer than every
+//! window, so it can make the wait longer, and never shorter. A side that is slow keeps sending, and the step waits for
+//! it until `timeout`, except for a late DogStatsD flush as above.
 //!
 //! When the wait ends, the step fails unless the intake holds at least one request of the sender on the routes of the
 //! rule, and for `traces` on both routes. This catches a wrong `sender`, which would otherwise end a quiet window at
@@ -157,7 +159,7 @@ impl Telemetry {
     fn least_timeout(self) -> Duration {
         POLL_INTERVAL
             + match self {
-                Self::Dogstatsd => MARK + NO_FLUSH,
+                Self::Dogstatsd => MARK + NO_FLUSH + AFTER_FLUSH,
                 Self::OtlpMetrics => OTLP_METRICS_QUIET,
                 Self::Logs | Self::Spans => SPANS_AND_LOGS_QUIET,
                 Self::Traces => TRACE_STATS_WAIT + AFTER_TRACE_STATS,
@@ -262,7 +264,7 @@ struct Quiet {
     window: Duration,
     /// When the wait started.
     since: Instant,
-    /// How long after `since` the wait ends at the earliest, however long ago the last request came.
+    /// How long after `since` the window starts at the earliest, however long ago the last request came.
     not_before: Duration,
     /// What the last read that worked showed, or `None` before the first one.
     held: Option<Held>,
@@ -285,19 +287,20 @@ impl Quiet {
         }
     }
 
-    /// Takes in the rows of a read that started at `started`. A new request of the sender starts the window again when
-    /// the read ends, because it can have arrived at any time before then. A request stored before the first read that
-    /// worked does not start the window again.
+    /// Takes in the rows of a read that started at `started`. A request of the sender that the first read that worked
+    /// shows, or a new one that a later read shows, starts the window again when the read ends, because it can have
+    /// arrived at any time before then.
     fn update(&mut self, rows: &[LatestRequest], sender: Sender, started: Instant) {
         let held = Held::of(rows, sender, self.routes);
         match &self.held {
-            // An earlier read failed, so the window starts at the read that worked.
-            None => self.changed_at = self.changed_at.max(started),
+            // An earlier read can have failed, so the window starts at the read that worked.
+            None if held.seq() == 0 => self.changed_at = self.changed_at.max(started),
+            None => self.changed_at = Instant::now(),
             Some(before) if before.seq() != held.seq() => self.changed_at = Instant::now(),
             Some(_) => {}
         }
         self.held = Some(held);
-        self.ended = started >= (self.since + self.not_before).max(self.changed_at + self.window);
+        self.ended = started >= self.changed_at.max(self.since + self.not_before) + self.window;
     }
 
     /// The sentence of a message that says the wait ended.
@@ -538,14 +541,21 @@ impl IntakeSettled {
         }
 
         let Some(flush) = records.into_iter().find(is_flush) else {
-            let (rows, _) = intake.poll(LATEST, |_: &Vec<LatestRequest>, _| true).await?;
+            // Events and service checks carry no metric, so they can still be coming without a flush.
+            let rows = intake
+                .quiet(
+                    &mut [Quiet::new(&DOGSTATSD_ROUTES, AFTER_FLUSH, Instant::now())],
+                    self.sender,
+                )
+                .await?;
             return Ok(Settled {
                 message: format!(
                     "'{}' got no flush from '{}' in the {}s after the step looked for one, so its last flush had \
-                     already come, or is later than the step allows.",
+                     already come, or is later than the step allows. Nothing came for {}s after.",
                     on,
                     sender,
-                    NO_FLUSH.as_secs()
+                    NO_FLUSH.as_secs(),
+                    AFTER_FLUSH.as_secs()
                 ),
                 rows,
             });
@@ -650,8 +660,8 @@ impl Step for IntakeSettled {
     }
 
     /// The timeout, and the last read of each part of the wait, which can end up to [`PROBE_TIMEOUT`] after the
-    /// timeout. The parts follow each other: `dogstatsd` notes the metrics route, looks for the flush, and then reads
-    /// the intake again. The other rules have one part.
+    /// timeout. The parts follow each other: `dogstatsd` notes the metrics route, looks for the flush, and then waits
+    /// for its routes to be quiet. The other rules have one part.
     fn budget(&self) -> Duration {
         let parts = if self.telemetry == Telemetry::Dogstatsd { 3 } else { 1 };
         self.timeout.duration + PROBE_TIMEOUT * parts
@@ -807,11 +817,19 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn dogstatsd_without_a_flush_ends_after_twenty_seconds() {
-        let script = Script(vec![sent(1_000, RequestRoute::Metrics, AGENT, "app.count")]);
+        let script = Script(vec![
+            sent(1_000, RequestRoute::Metrics, AGENT, "app.count"),
+            sent(34_000, RequestRoute::Events, AGENT, ""),
+        ]);
         let step = step("{on: intake, telemetry: dogstatsd, sender: agent, timeout: 2m}");
         let (report, elapsed) = settle(&step, &script).await;
-        assert_report(&report, StepStatus::Passed, &["got no flush from 'agent' in the 20s"]);
-        assert_eq!(elapsed, Duration::from_secs(33));
+        assert_report(
+            &report,
+            StepStatus::Passed,
+            &["got no flush from 'agent' in the 20s", "Nothing came for 3s after."],
+        );
+        // The search for a flush ends at 33s, and the events request at 34s starts the 3s again.
+        assert_eq!(elapsed, Duration::from_secs(37));
     }
 
     #[tokio::test(start_paused = true)]
@@ -867,7 +885,7 @@ mod tests {
                 "No trace stats request from 'adp' came to 'intake' for 3s after the first 35s. The last of 2 requests",
             ],
         );
-        // The spans stop at 2s, so their wait ends at 10s, and the statistics wait to 35s.
-        assert_eq!(elapsed, Duration::from_secs(35));
+        // The spans stop at 2s, so their wait ends at 10s. The statistics stop at 31s, and their 3s start at 35s.
+        assert_eq!(elapsed, Duration::from_secs(38));
     }
 }
