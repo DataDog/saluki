@@ -22,7 +22,6 @@
 /bin/agent-data-plane/src/components/dogstatsd_contexts/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/datadog-agent/metrics-v3/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/ddsketch/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
-/lib/saluki-components/src/common/otlp/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/saluki-components/src/destinations/dsd_debug_log/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/saluki-components/src/destinations/dsd_stats/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/saluki-components/src/encoders/datadog/events/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
