@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["ProcessingRule","ProcessingRules"],"struct":["Domain","InvalidProcessingRules","ProcessingRuleEntry","SourceMatch"]};
+window.SIDEBAR_ITEMS = {"enum":["ProcessingRule","ProcessingRules"],"struct":["Domain","InvalidProcessingRules","InvalidTagFilters","ProcessingRuleEntry","SourceMatch","TagFilterPatterns"]};
