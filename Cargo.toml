@@ -142,7 +142,6 @@ zstd = { version = "0.14.3", default-features = false }
 bitmask-enum = { version = "2.2", default-features = false }
 figment = { version = "0.10", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-foldspace-core = { git = "https://github.com/DataDog/foldspace", rev = "62daca7c4d7a097939bffcaa06bc746642ce0c10" }
 foldhash = { version = "0.2", default-features = false, features = ["std"] }
 h2 = { version = "0.4", default-features = false }
 headers = { version = "0.4", default-features = false }

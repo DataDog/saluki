@@ -80,8 +80,6 @@ allow = ["OpenSSL"]
 
 [sources]
 allow-git = [
-  # The stateful metrics wire types, which the mock intake decodes. Pinned to the revision that Agent Data Plane uses.
-  "https://github.com/DataDog/foldspace",
   # Git dependency for `lading_payload`, which isn't published on crates.io. We use a tagged version, though, so this
   # is reasonable from our perspective... especially considering the fact that we're the ones who own the repository.
   "https://github.com/DataDog/lading",

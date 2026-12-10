@@ -4,7 +4,7 @@
 //! [`StreamDecoder`] belongs to one stream: it remembers each definition that the stream made, and reads a batch
 //! against them.
 //!
-//! The wire format is the one in the `stateful_encoding.proto` of the Foldspace protocol:
+//! The wire format is the one in `stateful_encoding.proto` of the Foldspace protocol, which `proto/` holds a copy of:
 //!
 //! - A batch's `data` is a `MetricDatumSequence`, compressed as the `dd-content-encoding` header of the call says.
 //! - A datum is a definition or a series batch. A definition gives an `id` to a string, or to a tagset, a resource set
@@ -13,7 +13,8 @@
 //! - A series batch holds the columns of a V3 metrics payload, with the dictionary columns left out. Its reference
 //!   columns and its timestamps are delta encoded across the batch, and the encoding starts again with each batch.
 //!
-//! This is written from that description, and checked against what the Foldspace client produces in the tests. It
+//! This is written from that description, and checked against what the Foldspace client produces, which the tests keep
+//! as fixtures. It
 //! asks for the same of every batch: a definition that is not complete, a reference to something that was never
 //! defined, columns that do not agree on how many series there are, and a series that no column accounts for are all
 //! errors, because a decoder that guesses would hide the very mistakes that this intake is here to find.
@@ -25,10 +26,11 @@ use std::{
 };
 
 use datadog_protos::metrics::v3::MetricData;
-use foldspace_core::proto::stateful::{metric_datum::Data, MetricDatumSequence};
 use prost::Message as _;
 use protobuf::Message as _;
 use stele::{Metric, MetricValue};
+
+use super::proto::{metric_datum::Data, MetricDatumSequence};
 
 /// The most that a batch may be once decompressed, as the protocol says.
 pub const MAX_BATCH_BYTES: usize = 5 * 1024 * 1024;

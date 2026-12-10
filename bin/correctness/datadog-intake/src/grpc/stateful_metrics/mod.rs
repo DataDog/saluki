@@ -15,13 +15,20 @@
 
 pub mod decode;
 
+/// The messages of the protocol, which are generated from `proto/datadog/stateful/stateful_metrics.proto` by the
+/// `build.rs` of the intake. That file is a copy of the wire definition of Foldspace: see its header.
+#[allow(missing_docs)]
+mod proto {
+    include!(concat!(env!("OUT_DIR"), "/datadog.intake.stateful.rs"));
+}
+
 #[cfg(test)]
 mod tests;
 
-use foldspace_core::proto::stateful::{batch_status::Status as BatchState, BatchStatus, StatefulBatch};
 use tonic::Status;
 
 use self::decode::{DecodeError, Encoding, StreamDecoder, MAX_BATCH_BYTES, MAX_STATE_BYTES};
+use self::proto::{batch_status::Status as BatchState, BatchStatus, StatefulBatch};
 use super::{
     method::{Headers, Method, TypedCall},
     protocols::Stores,
