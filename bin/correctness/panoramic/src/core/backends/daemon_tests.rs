@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::container::{ContainerBackend, LINUX};
-use crate::core::backend::{Backend, Backends, Preparing, Scope};
+use crate::core::backends::{Backend, Backends, Preparing, Scope};
 use crate::core::case::{self, CASE_FILE};
 use crate::core::deadline::{Budget, Deadline};
 use crate::core::ledger::ResourceLedger;

@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::core::backend::KUBELET;
+use crate::core::backends::KUBELET;
 use crate::core::participant::{Enclosure, Os, SpecContext};
 use crate::core::spec::{
     Address, Consumed, EndpointSpec, ExitChannel, FileSource, FileSpec, HostMount, OutputChannel, ParticipantSpec,

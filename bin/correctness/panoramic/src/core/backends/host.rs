@@ -26,8 +26,8 @@ use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 use tokio::time::{timeout, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 
-use super::container::fill;
-use crate::core::backend::{Backend, Created, Exec, Identities, Preparing, Realized, Running, Scope};
+use super::fill;
+use crate::core::backends::{Backend, Created, Exec, Identities, Preparing, Realized, Running, Scope};
 use crate::core::handle::HandleError;
 use crate::core::ledger::ResourceLedger;
 use crate::core::observe::{ExitStatus, ProcessExit, Sink};

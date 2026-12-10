@@ -21,8 +21,8 @@ use serde_json::Value;
 use tokio::sync::watch;
 use tokio::time::{timeout_at, Instant};
 
-use super::backend::{Exec, Realized};
-use super::backends::courier::{Courier, HttpResponse};
+use super::backends::{Exec, Realized};
+use super::courier::{Courier, HttpResponse};
 use super::observe::{first_exit, ExitStatus, Observation, ProcessExit, CONTAINER_OUTPUT};
 use super::plan::{Launch, PlannedParticipant, PlannedProgram};
 use super::reference::Values;

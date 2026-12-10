@@ -32,7 +32,8 @@ use tokio::io::AsyncWrite;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::core::backend::{
+use super::fill;
+use crate::core::backends::{
     Backend, Created, Exec, Facts, Identities, Preparing, Realized, Running, Scope, EXIT_DIR_ENV,
     HOST_CGROUP_NAMESPACE, HOST_PID, LOG_DIR_ENV,
 };
@@ -306,13 +307,6 @@ impl Scope for CaseContainers {
             published,
         }))
     }
-}
-
-/// Fills every reference of `template`, held by participant `name`.
-pub(super) fn fill(values: &Values, name: &str, template: &Template) -> Result<String, GenericError> {
-    values
-        .fill(name, template)
-        .map_err(|e| generic_error!("Participant '{}': {}", name, e))
 }
 
 /// A participant's container, created and not started.

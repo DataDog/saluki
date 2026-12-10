@@ -45,8 +45,8 @@ use tokio::time::{timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use super::backend::Realized;
-use super::backends::courier::Courier;
+use super::backends::Realized;
+use super::courier::Courier;
 use super::spec::{CollectFile, Keep};
 
 /// The file, in a participant's log directory, of the container log of a participant whose processes are all

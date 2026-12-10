@@ -44,7 +44,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use super::container::exec_in;
-use crate::core::backend::{
+use crate::core::backends::{
     Backend, Created, Exec, Identities, Preparing, Realized, Running, Scope, CRI_SOCKET, EXIT_DIR_ENV, HOST_PID,
     KUBELET, LOG_DIR_ENV,
 };
@@ -530,11 +530,7 @@ impl CasePods {
                 name
             ));
         };
-        let fill = |template: &Template| {
-            values
-                .fill(name, template)
-                .map_err(|e| generic_error!("Participant '{}': {}", name, e))
-        };
+        let fill = |template: &Template| super::fill(values, name, template);
         let fill_all =
             |templates: &Option<Vec<Template>>| templates.iter().flatten().map(fill).collect::<Result<Vec<_>, _>>();
         let facts = Enclosure::KubernetesPod.facts();
@@ -836,9 +832,7 @@ impl Created for CreatedPod {
             known.identify(&name, &identities);
             let mut files = Archive::new();
             for file in &late {
-                let contents = known
-                    .fill(&name, &file.contents)
-                    .map_err(|e| generic_error!("Participant '{}': {}", name, e))?;
+                let contents = super::fill(&known, &name, &file.contents)?;
                 let path = format!("{}/{}", case.late_dir(&name), file.index);
                 files.add_file(&archive_path(&path), contents.as_bytes(), file.mode)?;
             }

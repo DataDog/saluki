@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::container::LINUX;
 use super::pod::PodBackend;
-use crate::core::backend::Backends;
+use crate::core::backends::Backends;
 use crate::core::case::{self, CASE_FILE};
 use crate::core::deadline::{Budget, Deadline};
 use crate::core::ledger::{ResourceLedger, RECLAIM_TIME};
@@ -29,7 +29,7 @@ use crate::core::lifecycle::{self, CaseRun};
 use crate::core::participant::{Enclosure, Os};
 use crate::core::plan::plan;
 use crate::core::record::CaseRecord;
-use crate::core::result::{ErrorKind, PhaseTracker, ReclaimEntry, ReclaimResult, TestOutcome};
+use crate::core::result::{ErrorKind, PhaseTracker, ReclaimEntry, ReclaimResult, TestOutcome, TestResult};
 use crate::core::tasks::{CaseTasks, TASK_STOP_TIME};
 
 const BUDGET: Duration = Duration::from_secs(180);
@@ -38,7 +38,7 @@ const CHECK_TIME: Duration = Duration::from_secs(30);
 
 /// What a case run left: its result, the ledger's reclaim entries, and the cluster.
 struct Ran {
-    result: crate::core::result::TestResult,
+    result: TestResult,
     entries: Vec<ReclaimEntry>,
     client: Client,
     node: Container,
