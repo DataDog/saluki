@@ -454,8 +454,9 @@ impl Transform for MetricRegion {
                     if let Some(cut_ts) = self.generations.pending_cut_timestamp() {
                         let now = get_unix_timestamp().max(cut_ts);
                         self.generations.flush(now, false, |target, metric| {
-                            emitted.entry(target.to_string()).or_default().push(metric);
+                            push_emitted(&mut emitted, target, metric);
                         });
+                        telemetry.publish(self.generations.take_telemetry(false));
                         if let Err(e) = self.dispatch_emitted(&mut emitted, context.dispatcher()).await {
                             error!(error = %e, "Failed to dispatch metrics drained at stateful cut boundary.");
                         }
