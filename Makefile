@@ -701,16 +701,19 @@ verify-go-regex-perf: ## Measures go-regex vs. Go: stage breakdown and 1/8-worke
 		(cd $(GO_REGEX_VERIFY_DIR)/perf-analysis && cargo run --release --quiet -- rss $$engine $$workers ./go-bench) || exit 1; \
 	done; done
 
-.PHONY: verify-go-regex-lean
-verify-go-regex-lean: ## Builds the go-regex Lean model, universal proofs, and Go 1.26.11 stdlib extraction proofs (needs lake)
-	@command -v lake >/dev/null || { echo "lake not found; install elan (https://github.com/leanprover/elan)"; exit 1; }
-	@echo "[*] Checking Go 1.26.11 stdlib extraction..."
+.PHONY: verify-go-regex-go-artifacts
+verify-go-regex-go-artifacts: ## Checks all generated Go regexp and Unicode artifacts against the pinned Go toolchain
+	@echo "[*] Checking generated Go regexp and Unicode artifacts..."
 	@bash $(GO_REGEX_LEAN_DIR)/go-extract/extract.sh --check
+
+.PHONY: verify-go-regex-lean
+verify-go-regex-lean: verify-go-regex-go-artifacts ## Builds the go-regex Lean model, universal proofs, and Go 1.26.11 stdlib extraction proofs (needs lake)
+	@command -v lake >/dev/null || { echo "lake not found; install elan (https://github.com/leanprover/elan)"; exit 1; }
 	@echo "[*] Building go-regex Lean model and universal proofs..."
 	@cd $(GO_REGEX_LEAN_DIR) && lake build
 	@cd $(GO_REGEX_LEAN_DIR) && lake build GoRegexSpec.Solution GoRegexSpec.Proofs.CostBounds GoRegexSpec.Proofs.ExtendedTheorems GoRegexSpec.GoExtract.GoRefinement
 .PHONY: verify-go-regex-aeneas
-verify-go-regex-aeneas: ## Checks extracted go-regex Rust MIR and builds its Lean refinement proofs (needs lake)
+verify-go-regex-aeneas: verify-go-regex-go-artifacts ## Checks extracted go-regex Rust MIR and builds its Lean refinement proofs (needs lake)
 	@command -v lake >/dev/null || { echo "lake not found; install elan (https://github.com/leanprover/elan)"; exit 1; }
 	@command -v charon >/dev/null && command -v aeneas >/dev/null || { echo "charon and aeneas are required on PATH" >&2; exit 1; }
 	@bash $(GO_REGEX_LEAN_DIR)/aeneas-proofs/extract.sh --check

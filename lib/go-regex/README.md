@@ -21,10 +21,10 @@ let re = RegexBuilder::new(r"\pL+").limits(Limits { compiled_bytes: 1 << 16, ..L
 
 ## Scope
 
-Matches Go on compile admission, `NumSubexp`, `SubexpNames`, `SubexpIndex`, capture-group byte offsets
-(`FindAllStringSubmatchIndex`), `ReplaceAllString`, and `ExpandString` output for valid UTF-8 inputs. POSIX syntax,
-`Longest`, invalid-UTF-8 byte slices, and rune readers are out of scope. Every permitted departure from Go is listed
-in [`lean/source-departures.md`](lean/source-departures.md).
+The compatibility target covers compile admission, `NumSubexp`, `SubexpNames`, `SubexpIndex`, capture-group byte
+offsets (`FindAllStringSubmatchIndex`), `ReplaceAllString`, and `ExpandString` for valid UTF-8 inputs. POSIX mode,
+`Longest`, invalid-UTF-8 byte slices, and rune readers are out of scope. The [scope and departures
+catalog](lean/source-departures.md) explains the parser-limit boundary and other exclusions.
 
 ## Layout
 
@@ -46,8 +46,10 @@ in [`lean/source-departures.md`](lean/source-departures.md).
 ## Checks
 
 The Go comparison and extraction default to Go 1.26.11. Set `GO_REGEX_GO_VERSION` to select a different reference
-toolchain; the checked-in Unicode 15.0.0 tables and proof inputs correspond to the default. The Rust MIR check
-extracts 34 entry points; see [the extraction boundary](lean/source-departures.md) for what the proofs cover.
+toolchain; the checked-in Go extraction and Unicode 15.0.0 tables correspond to the default. Lean proves model
+properties, including program validity for the oracle's `compileGoString` path. Go/Rust extraction proves selected
+kernel facts, not whole-engine equivalence; symbolic and live differential checks compare the engines. See the
+[extraction boundary](lean/source-departures.md) for what each proof covers.
 
 Run from the repository root:
 
@@ -56,8 +58,10 @@ cargo test -p go-regex --release
 RUSTDOCFLAGS="-D warnings" cargo doc -p go-regex --no-deps
 make verify-go-regex-loop      # diff + SmallCheck -> symbolic -> perf fuzz -> cargo test
 make verify-go-regex-perf      # stage breakdown and VmRSS/VmHWM at 1 and 8 workers
-make verify-go-regex-lean      # Lean model + frozen Challenge/Solution
-make verify-go-regex-aeneas    # MIR extraction check + refinement proofs
+make verify-go-regex-go-artifacts # check all three generated Go/Unicode artifacts
+make verify-go-regex-lean         # artifact freshness + Lean model and solution proofs
+make verify-go-regex-aeneas       # Go artifact and MIR freshness + refinement proofs
+(cd lib/go-regex/lean && lake comparator) # frozen statements and allowed axioms
 ```
 
 `AGENTS.md` §4 says which of these a given change must pass.

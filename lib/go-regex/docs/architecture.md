@@ -1,7 +1,7 @@
 # go-regex architecture
 
-This page explains how `lib/go-regex` compiles and runs a Go Perl-mode regular expression. It names the code that
-does each step. Paths are relative to `lib/go-regex/`.
+This page explains how `lib/go-regex` compiles and runs a Go 1.26.11 Perl-mode regular expression. It names the code
+that does each step. Paths are relative to `lib/go-regex/`.
 
 ## Pipeline
 
@@ -31,7 +31,7 @@ does each step. Paths are relative to `lib/go-regex/`.
  Regex::{is_match, find, find_iter, captures, captures_iter, replace_all, ...}
      │
      ▼
- exec::search ── tier selection ──► memchr prefix │ straight-line │ OnePass │ BitState │ PikeVM
+ exec ── tier selection ──► literal/prefix scan │ prefilter/lazy DFA │ straight-line/OnePass │ BitState │ PikeVM
 ```
 
 ## Parser (`src/syntax.rs`)
@@ -68,13 +68,13 @@ Go counts capture groups in the original AST before simplification, and `Simplif
 3. The compiler emits no `Capture` instruction for the removed body, so the slots for those groups stay `UNMATCHED`.
 
 `tests/dialect.rs::supports_advanced_go_dialect_constructs` and the `(a)(b){0}(c)` replacement cases in
-`tests/go_regexp.rs` check this. The Lean theorem `zero_count_rewrite_sound` proves the same rewrite sound in the model.
+`tests/go_regexp.rs` exercise the native behavior. The Lean theorem `zero_count_rewrite_sound` proves preservation
+for the model's different implementation of the rewrite; see [source departures](../lean/source-departures.md).
 
 ## Unicode tables (`src/unicode_tables.rs`)
 
-`tools/gen_unicode_tables.go` generates this file from the pinned Go toolchain
-(`go run tools/gen_unicode_tables.go > src/unicode_tables.rs`). Do not edit it by hand. All tables are `static`, so
-they live in `.rodata`. There is no heap use and no lazy initialization.
+`tools/gen_unicode_tables.go` generates this file from Go 1.26.11's Unicode 15.0.0 tables. Do not edit it by hand.
+All tables are `static`, so they live in `.rodata`. There is no heap use and no lazy initialization for these tables.
 
 | Table | Contents |
 | --- | --- |
@@ -86,8 +86,9 @@ they live in `.rodata`. There is no heap use and no lazy initialization.
 `lookup_unicode_property_tables` normalizes the name (removes `_`, `-`, and spaces; folds ASCII case) and
 binary-searches `PROPERTIES`. `simple_fold`, `min_fold_rune`, and `fold_range` implement case folding.
 `is_unicode_letter_or_digit` serves the `$name` scanner in `replace.rs`. The Lean model uses a separate generated
-table, `lean/GoRegexSpec/UnicodeData.lean`, from `lean/tools/unicode-data.go`. Regenerate both from the same Go
-toolchain.
+table, `lean/GoRegexSpec/UnicodeData.lean`, from `lean/tools/unicode-data.go`. Both generators have a `--check`
+mode. From the repository root, `make verify-go-regex-go-artifacts` checks both tables and the Go extraction
+with the same toolchain.
 
 ## Program representation (`src/prog.rs`)
 
@@ -103,7 +104,8 @@ toolchain.
 Go's `syntax.Inst` is 40 bytes on 64-bit targets, because it holds a `[]rune` slice header. Here, a class
 instruction stores an offset (`rune_start`) and a 24-bit length (`inline`) into one shared `Prog::runes: Box<[u32]>`
 pool. The pool holds flattened `lo, hi` pairs. `compact_classes` removes duplicate spans and relocates them.
-`lean/GoRegexSpec/Proofs/CostBounds.lean` models this layout as `rustInstBytes = 16` against `goInstBytes = 40`.
+The 16-byte size is a Rust layout assertion, not a whole-program memory comparison. Lean's
+`Proofs/CostBounds.lean` bounds model counters, not native layout, allocation, or CPU time.
 
 | `InstOp` | Fields used |
 | --- | --- |
@@ -158,13 +160,11 @@ regenerating `lean/GoRegexSpec/Aeneas/GoRegex.lean`.
 
 ## Execution (`src/exec.rs`)
 
-Every entry point (`is_match`, `find`, `captures_read`, `find_all`) first rejects haystacks shorter than
-`min_input_len`. Then `search` picks the first tier that applies:
+Search rejects haystacks shorter than `min_input_len`. Eligible searches can then use the literal prefilter and
+lazy DFA before falling back to `legacy_search`. The fallback chooses the first applicable path below:
 
 ```
  complete literal prefix ───────────────► memchr / memmem scan only (no VM)
-        │ no
- anchored (BEGIN_TEXT) and linear ──────► anchored_linear_end: straight-line run from prefix_end
         │ no
  prefix then Match, ≤ 2 slots ──────────► report prefix match
         │ no
@@ -175,6 +175,9 @@ Every entry point (`is_match`, `find`, `captures_read`, `find_all`) first reject
                                           Scratch::pike      (PikeVM)
 ```
 
+- **Prefilter and lazy DFA (`search_admitted`, `search_dfa`).** The prefilter can reject a haystack, return a complete
+  literal match, or guide the DFA. A forward DFA search can use reverse search to narrow a match's start before
+  replaying captures. If the DFA cannot decide within its cache budget, the legacy paths still handle the search.
 - **Prefix scan (`next_prefix`).** A one-byte literal uses `memchr`. A haystack longer than `SHORT_HAYSTACK` (64
   bytes) uses a `memmem::Finder` that `find_all` builds once per iteration. A short haystack probes the rarer end of
   the literal with `memchr`. The scan bounds the last start position by `min_input_len`.
@@ -190,8 +193,8 @@ Every entry point (`is_match`, `find`, `captures_read`, `find_all`) first reject
 - **Empty-width assertions.** `match_empty_width` checks the `EmptyOp` mask against the bytes before and after a
   position. Word boundaries use ASCII `is_word`, as in Go.
 
-All tiers return the same rows as the PikeVM. This is an invariant: the tiers are optimizations, not separate
-semantics.
+All tiers must return the same rows. This is a native engine invariant, not a whole-engine Lean theorem. Live
+tests and differential checks exercise tier behavior; the MIR proof for the DFA covers its context classifier only.
 
 ### FindAll iteration
 
@@ -215,7 +218,7 @@ Results do not allocate in the common case either:
 `Regex::memory_usage` returns the retained heap of the compiled program: instructions, rune pool, prefix, one-pass
 tables, and group names. ADP components add it to their `MemoryBounds`. For example,
 `lib/saluki-components/src/transforms/logs_processing_rules/mod.rs` reports it as `"compiled regex heap"`. Scratch is
-per thread and does not grow with the number of compiled patterns.
+per thread. Lazy DFA caches and their fallback path are separate from the PikeVM scratch accounting.
 
 ## Replacement (`src/replace.rs`)
 

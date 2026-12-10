@@ -201,14 +201,13 @@ verify-go-regex-linux-amd64:
   script:
     - make verify-go-regex-diff
     - make verify-go-regex-symbolic
-# Checks the Lean model of lib/go-regex. The CI image has no Lean toolchain, so this installs elan on demand and is
-# manual until a dedicated image carries it.
+# Checks the Lean model of lib/go-regex, installing elan on demand.
 verify-go-regex-lean-linux-amd64:
   extends: .linux-amd64-test-job
   stage: test
   rules:
-    - when: manual
-      allow_failure: true
+    - changes:
+        - lib/go-regex/**/*
   script:
     - command -v lake >/dev/null || (curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none)
     - export PATH="$HOME/.elan/bin:$PATH"
@@ -219,8 +218,8 @@ verify-go-regex-aeneas-linux-amd64:
   extends: .linux-amd64-test-job-heavy
   stage: test
   rules:
-    - when: manual
-      allow_failure: true
+    - changes:
+        - lib/go-regex/**/*
   script:
     - command -v lake >/dev/null || (curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none)
     - export PATH="$HOME/.elan/bin:$PATH"

@@ -23,6 +23,9 @@ if [[ ${1-} == --check ]]; then
         printf 'GoRegexp.lean differs from live GOROOT; run %s to regenerate it.\n' "$0" >&2
         exit 1
     }
+    go run ../tools/unicode-data.go --check
+    go run ../../tools/gen_unicode_tables.go --check
+    printf '%s\n' "Fresh under $actual: GoRegexp.lean, UnicodeData.lean, src/unicode_tables.rs"
 else
     mkdir -p -- "$(dirname -- "$output")"
     cp -- "$scratch" "$output"

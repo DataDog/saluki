@@ -2,16 +2,55 @@
 
 This is an executable specification for Go **1.26.11** (`go1.26.11 linux/amd64`), using Lean **4.35.0** (`eb6cafb7290e8bd5f2937522d8d804f58f02bafc`). The Go references below are paths in that toolchain. The comparison covers `regexp.Compile` admission, `NumSubexp`, `SubexpNames`, `FindAllStringSubmatchIndex`, and the text produced by `ReplaceAllString` and `ExpandString`, over valid UTF-8 pattern, input, and template strings. It compares ordered match rows and byte offsets, not slice identity or `nil` vs. empty slices. It compares the suffix appended by `ExpandString`, using valid match rows, not the caller's destination prefix or allocation. The parser-limit boundary below qualifies compile admission. This is not a Go implementation proof, an equivalence proof for the Rust engine, or a CPU/memory bound.
 
-Go-backed extraction selects its toolchain with `GO_REGEX_GO_VERSION` (default `1.26.11`); the checked-in artifacts
-use Unicode **15.0.0**. The Go extractor enumerates the nonidentity `unicode.SimpleFold` pairs. Lean compares their
-complete sparse table against the `UnicodeData.lean` cycles by kernel decision, including the identity default
-for every unlisted code point. The Rust MIR refinement checks both the ASCII shortcut and the sparse table search.
+Go-backed extraction uses `GOWORK=off` and `GOTOOLCHAIN=go${GO_REGEX_GO_VERSION:-1.26.11}`. The checked-in
+artifacts use Unicode **15.0.0**. `go-extract/extract.sh --check` verifies the selected Go version and reproduces
+`GoExtract/GoRegexp.lean`, `UnicodeData.lean` and Rust's `src/unicode_tables.rs` byte-for-byte with that same Go.
+Freshness checks are not proofs that the generators preserve the meaning of their inputs. The Go extractor
+enumerates nonidentity `unicode.SimpleFold` rows. Lean checks the sparse table against the generated cycles by
+kernel decision, with identity as the default. The Rust MIR refinement checks the ASCII shortcut and sparse lookup.
 
-The MIR extractor has 34 roots. It checks the DFA's context classifier, not determinization or the prefilter.
+The MIR allowlist includes the DFA's context classifier, not determinization or the prefilter.
 Charon lowered all three larger kernels, but the pinned Aeneas backend rejected `prefilter::extract_kernel`
 (nested-loop return; unexpected array type in `fold_orbit`), `dfa::determinize_step` (continue to an outer loop),
 and `dfa::is_match_state` (the same determinization error, plus “Can't copy a mutable borrow” at `&mut []`).
 These kernels and prefilter soundness are not covered by the MIR refinements.
+
+## Source-correspondence trusted computing base
+
+Lean's kernel checks theorems about the generated Lean terms. Linking those terms to Go or Rust source also
+trusts the pinned toolchains, the generators and the extraction conventions below. Source hashes and reproducible
+output identify the inputs and transformations; neither certifies semantic preservation.
+
+- **Go extraction (`go-extract/main.go`).** The translator selects typed Go ASTs from `GOROOT` using `go/parser`
+  and `go/types`. Its slice and receiver model assumes non-nil receivers and the no-panic bounds of 64-bit Go.
+  Patching returns the updated program explicitly or `none` on invalid access or exhaustion; it does not model Go
+  pointer identity or mutation of aliased slices. Callers must establish the domain of any applied refinement.
+- **Go arithmetic and slices.** Go `int` and signed runes (including the `-1` sentinel) become mathematical `Int`;
+  unsigned values use fixed-width Lean integers (`uint` as `UInt64`). Rune casts use the signed interpretation of
+  the low 32 bits. Integer division and remainder use Lean operators, so correspondence requires the relevant
+  operand and no-overflow domains. Slices become lists. The class searches and replacement scanner use `Nat` for
+  nonnegative cursors, including `MatchRunePos`'s `lo`, `hi` and `m`. Its `uint(lo+hi)` midpoint cast is erased
+  on the slice-index domain, where the nonnegative sum fits without overflow.
+- **Go string decoding and library calls.** `Regexp.extract` models a valid UTF-8 string as `List Char`. The
+  recognized `DecodeRuneInString`/break/advance idiom becomes a character `takeWhile`; byte widths are erased and
+  `len`, indexing and slicing on the scan use character positions. The ASCII delimiters and numeric digits have
+  width one; the numeric phase stops on the first non-ASCII digit candidate without consuming it as a digit.
+  `unicode.IsLetter`, `unicode.IsDigit` and `unicode.SimpleFold` are hooks in the emitted bodies, not translations
+  of the library implementations. The refinements must supply and justify their chosen interpretations separately.
+- **Go loop totalization.** `MatchRunePos` uses fuel `0x110001` for SimpleFold and `len(Rune)/2 + 1` for class
+  search, with fallback `-1`. `Syntax.matchRune` uses `len(Rune)/2 + 2` with fallback `false`. The patch-list walk
+  uses `2 * len(Inst) + 1` with fallback `none`; the numeric phase of `Regexp.extract` uses `len(name) + 1` in
+  character positions and falls back to the scanned name, zero, an empty suffix and failure. Applying the
+  refinements to Go requires domain arguments that exclude spurious exhaustion, not just an equality involving
+  the totalized model.
+- **Rust extraction (`aeneas-proofs/extract.sh`).** Source binding trusts rustc's MIR lowering, Charon's export and
+  Aeneas's Lean translation for the selected roots and callees. The generated `Aeneas/GoRegex.lean` also passes
+  through `aeneas-proofs/normalize-fold.py` before the freshness comparison. The postpass checks row count and
+  U32 bounds, then replaces the fold table literal with ordered chunks of `Nat` pairs mapped back through
+  `BitVec.ofNat 32`. It removes the table's `global_simps` attribute, keeps `irreducible`, and marks the table,
+  `simple_fold_search` and `simple_fold` noncomputable to avoid Lean code generation for this partial fixpoint.
+  The proofs use the normalized terms; they do not certify equivalence to the raw Aeneas export. The postpass is
+  trusted to preserve row values, order, and the search bodies.
 
 ## Internal representation and execution
 
@@ -41,13 +80,22 @@ The following differences can be observed outside that comparison:
 
 **Unicode property lookup.** Go 1.26.11 normalizes the name, handles `Any`, `Assigned`, `ASCII`, and `LC`, then checks direct category keys, direct script keys, and canonical category aliases, in that order. Only already-canonical script keys are reachable, so `Canadian_Aboriginal` is rejected even with different case or separators. Lean normalizes ASCII case and removes ASCII spaces, underscores, and hyphens. It handles `Any`, `Assigned`, and `ASCII` first, then looks up generated category and reachable script keys (including `lc`) or a canonical category alias. The generator rejects direct-key collisions, conflicting aliases, and collisions with the special spellings.
 
-**Zero-count rewrite.** `Regexp.rewriteZeroCounts` models the exact-zero capture rewrite from `lib/go-regex/src/ast.rs::normalize` across a whole AST. It preserves capture indices and names in pre-order in an impossible `\P{Any}` branch. It does not model Rust's other normalization passes or assert Rust execution correspondence.
+**Zero-count rewrite.** Lean's `Regexp.rewriteZeroCounts` preserves capture indices and names in preorder in an
+impossible `\P{Any}` branch. Rust's arena parser records the capture inventory separately when it opens each group
+(`src/syntax.rs`), and `simplify`/`lower_repeat` replace exact-zero repeats with `EmptyMatch` without retaining the
+dead body. Its parser cost check still accounts for the historical impossible-branch representation.
+`src/compile.rs::compile` sizes the slots from the separate name inventory. `zero_count_rewrite_sound` proves a
+Lean model equivalence, not refinement of that native metadata or lowering path.
 
 `regexp.CompilePOSIX`, `Regexp.Longest`, reader/byte-slice APIs, regexp serialization, and Go's engine selection are outside the selected surface. The spec does not silently substitute Go or Rust code to evaluate inputs.
 
 ## Challenge closure and evidence
 
-`GoRegexSpec.Challenge` imports `PikeVM` (through `Syntax` and the character-class/Unicode modules) and `Expand` (through character classes). `OracleMain` and `Witnesses` do not import the challenge. `comparator.json` names the six original challenge theorems; `GoRegexSpec.Solution` supplies their proofs. `GoRegexSpec.Proofs.ExtendedTheorems` is a separate model proof target and does not change the original comparator surface.
+`GoRegexSpec.Challenge` imports `PikeVM` (through `Syntax` and the character-class/Unicode modules) and `Expand`
+(through character classes). `OracleMain` and `Witnesses` do not import the challenge. `comparator.json` names the
+six original model theorems and `compileGoString_valid_targets`; `GoRegexSpec.Solution` supplies their proofs.
+`GoRegexSpec.Proofs.ExtendedTheorems` is a separate model proof target. The existing search-step and capture-span
+theorems still concern `compile`, not `compileGoString` in general.
 
 On the Nix workstation, the inherited `LEAN_CC` points to a different Lean release. To build a native executable that uses the workstation's loader, run:
 
@@ -62,6 +110,7 @@ The original concrete witness theorems use Lean's checked native evaluator (`dec
 | Target | Required observation | Checked witness / wrong outcome to challenge |
 | --- | --- | --- |
 | `compile_valid_targets` | The start PC and every stored edge index the array, and every capture write has an allocated slot, even in unreachable code. | `compile_valid_targets_witness` checks a program with a split, back edge, and capture writes. A one-past-end jump or save slot should invalidate the claim. |
+| `compileGoString_valid_targets` | The same entry, edge and slot bounds hold for the oracle's Go string compiler, including after prefix repair. | The theorem proves `\A\x{D800}` parses to the witness AST and that on U+FFFD the repaired program grows and returns the UTF-8 span `[0,3)`, while the scalar `compile` program returns no match. |
 | `pikevm_bounded_steps` | Actual popped paths are bounded and execution returns normally, not by fuel exhaustion. | `pikevm_steps_and_captures_witness` consumes distinct byte spans and uses multiple boundaries; a fault that enqueues the same cyclic path without deduplication should exhaust fuel. |
 | `pikevm_captures_well_formed` | Complete UTF-8 byte spans lie within the overall match, which begins at or after the requested rune offset and ends at the stated rune boundary; missing captures are paired `-1`s. | `pikevm_steps_and_captures_witness` starts after two multi-byte runes and checks the byte geometry of a repeated capture and slot 0. `duplicate_name_first_participating` also exercises unmatched capture slots. |
 | `zero_count_rewrite_sound` | Compiled capture metadata and complete search results agree before and after rewriting exact-zero repetitions anywhere in the AST. Step counts need not agree. | `contextual_zero_count_rewrite_witness` checks both compiled search results for `(a)(?P<z>b){0}(c)`, including the participating neighbors and the unpopulated `z` slot. Dropping declarations with the dead body should falsify the claim. |
