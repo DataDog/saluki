@@ -71,6 +71,13 @@ pub enum EnvDecode {
     /// It stores any other value, such as invalid JSON or a JSON object, as the string it is, and the
     /// consumer rejects that string only when the feature that uses the key runs.
     JsonArrayOrRawString,
+    /// A JSON object, else an empty object.
+    ///
+    /// For a key with a map default and `env_parser: json` whose consumer decodes the value itself. The Agent decodes
+    /// the value of such a key into a map (`ParseEnvJSON`, `pkg/config/nodetreemodel/config.go`). When the value isn't
+    /// a JSON object, it logs an error and reads the value as an empty map, which still replaces a value from the
+    /// configuration file.
+    JsonObjectOrEmpty,
     /// Saluki-only: a signed decimal integer, optionally followed by an all-zero fraction. A leading
     /// `0` is decimal.
     DecimalInteger,
@@ -94,6 +101,7 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
             Ok(array @ Value::Array(_)) => array,
             _ => Value::String(raw.to_string()),
         }),
+        EnvDecode::JsonObjectOrEmpty => Ok(json_object_or_empty(raw).unwrap_or_else(|_| Value::Object(Map::new()))),
         EnvDecode::CommaSeparated => Ok(comma_separated(raw)),
         EnvDecode::CommaAndSpaceSeparated => Ok(comma_and_space_separated(raw)),
         EnvDecode::CommaThenSpaceSeparated => Ok(comma_then_space_separated(raw)),
@@ -119,6 +127,23 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
 /// value).
 fn parse_json(raw: &str) -> Result<Value, String> {
     serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))
+}
+
+/// [`EnvDecode::JsonObjectOrEmpty`]: the JSON object in `raw`.
+///
+/// Like the Agent's `json.Unmarshal` into a map, `null` is an empty map with no error.
+///
+/// # Errors
+///
+/// Returns a message when `raw` isn't valid JSON, or holds a value other than an object or `null`. The caller reads the
+/// value as an empty map, and logs the message with the name of the environment variable.
+pub(crate) fn json_object_or_empty(raw: &str) -> Result<Value, String> {
+    match serde_json::from_str(raw) {
+        Ok(object @ Value::Object(_)) => Ok(object),
+        Ok(Value::Null) => Ok(Value::Object(Map::new())),
+        Ok(_) => Err("not a JSON object".to_string()),
+        Err(error) => Err(format!("invalid JSON: {error}")),
+    }
 }
 
 /// `env_parser: comma_separated` (`ParseEnvSplitComma`, `config.go:704`).
@@ -310,6 +335,17 @@ mod tests {
                 Value::String(raw.into()),
                 "{raw}"
             );
+        }
+    }
+
+    #[test]
+    fn json_object_or_empty_reads_anything_but_a_json_object_as_an_empty_object() {
+        assert_eq!(
+            decode(r#"{"exclude":["a:b"]}"#, EnvDecode::JsonObjectOrEmpty).unwrap(),
+            json!({"exclude": ["a:b"]})
+        );
+        for raw in ["null", "not json", r#"["a:b"]"#, r#""a:b""#, "5", "true"] {
+            assert_eq!(decode(raw, EnvDecode::JsonObjectOrEmpty).unwrap(), json!({}), "{raw}");
         }
     }
 
