@@ -584,6 +584,20 @@ it plans the case. A reference in another field of the step is an error. The rep
 
 :::
 
+### Checking a tag when the names are random
+
+Random load has no metric name that a case can write. If both sides leave out a tag, such as a tag that origin
+detection adds, they still agree, so `compare` cannot show it. `intake_has_tags` passes once one metric context holds
+every tag of `tags`, whatever its name. Its tags can hold references, as for `intake_has_metric`. It reads tags only,
+so a point that is not finite does not make it error. A failure lists the tags with the same key that the intake holds.
+`dsd-origin-detection-matrix-legacy` runs it on each intake after `compare`:
+
+```yaml
+- parallel:
+    - {step: intake_has_tags, on: intake-adp, tags: [kube_container_name:load], timeout: 1m}
+    - {step: intake_has_tags, on: intake-agent, tags: [kube_container_name:load], timeout: 1m}
+```
+
 ### Checking metrics with a value that is not a number
 
 The mock intake keeps a NaN or an infinity as a point value. JSON has no number for these values, so the intake writes

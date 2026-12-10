@@ -50,3 +50,8 @@ procedure:
   # lets the Agent and ADP resolve the senders while they flush.
   - {step: process_stable_for, on: load, duration: 32s}
   - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # Two sides that both fail to resolve the load's container send the same metrics without its tags, and `compare`
+  # passes. Each intake must hold a metric with the tag of its container.
+  - parallel:
+      - {step: intake_has_tags, on: intake-adp, tags: [kube_container_name:load], timeout: 1m}
+      - {step: intake_has_tags, on: intake-agent, tags: [kube_container_name:load], timeout: 1m}
