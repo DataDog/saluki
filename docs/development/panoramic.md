@@ -391,7 +391,7 @@ payloads lives in it. Nothing outside the folder needs to know what the payloads
    dependency, because every job that builds the workspace stops when cargo cannot fetch it. In that case copy the
    definition into `proto/`, and say in its header where it comes from.
 3. Declare the folder as a module of `grpc.rs`, and give it a `register` function that adds the method to the state. The
-   function is given the stores of the intake, which are the places that the HTTP routes keep what they receive in, so a
+   function is given the intake's `MetricsState`, which is where the HTTP routes keep the metrics they receive, so a
    protocol that writes there is read by a case in the same way. Add `("<name>", <name>::register)` to the table in
    `grpc/protocols.rs`.
 4. Name the protocol in a case: `with: {grpc: {methods: [<name>]}}` on the `datadog-intake` participant. Panoramic
@@ -399,7 +399,7 @@ payloads lives in it. Nothing outside the folder needs to know what the payloads
 
 The intake starts a new call of the method for each gRPC call it gets, so a call keeps its own state. Its tests start a
 real gRPC client against the listener: follow the ones in `grpc.rs`. A protocol that reads what its messages hold with a
-decoder of its own can test everything around the decoder with a fake one, as `grpc/stateful_metrics/tests.rs` does.
+decoder of its own can test everything around the decoder with a fake one, as `grpc/stateful_metrics/mod.rs` does.
 
 ## Steps
 

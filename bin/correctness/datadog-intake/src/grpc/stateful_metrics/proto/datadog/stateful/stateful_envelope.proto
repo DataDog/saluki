@@ -1,16 +1,10 @@
-// The envelope of the stateful stream: the two messages that carry a batch and its acknowledgement.
+// The envelope of the stateful stream: the messages that carry a batch and its acknowledgement.
 //
-// VENDORED. This is a copy of the transport layer of `proto/datadog/stateful/stateful_encoding.proto` from
-// https://github.com/DataDog/foldspace at revision 62daca7c4d7a097939bffcaa06bc746642ce0c10, which is the revision that
-// the Agent Data Plane stateful metrics sender is built on. The text below is copied as it is. What was left out is the
-// options for Go and Java, which do not apply here, and everything that is not the envelope: the metric and log
-// messages that a batch holds in `data`, and the service and the stateless call.
-//
-// It is here because that repository is private, and a git dependency on it stops every CI job that builds this
-// workspace. Once DataDog/foldspace is public, delete this file, and the `proto/` folder and its line in `build.rs`
-// if nothing else is in them, and depend on `foldspace-core`, which has these types.
-//
-// The names, the field numbers and the types must stay as they are in Foldspace: the field numbers are the wire format.
+// VENDORED from `proto/datadog/stateful/stateful_encoding.proto` of https://github.com/DataDog/foldspace at revision
+// 62daca7c4d7a097939bffcaa06bc746642ce0c10, which the Agent Data Plane stateful metrics sender is built on. The text
+// below is copied as it is, without the Go and Java options, the log and metric messages, and the service. Names and
+// field numbers are the wire format and must not change. Delete this file once `foldspace-core`, which has these
+// types, can be a dependency.
 
 syntax = "proto3";
 

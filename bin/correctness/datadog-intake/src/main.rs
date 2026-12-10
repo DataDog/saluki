@@ -95,8 +95,7 @@ async fn run() -> Result<(), GenericError> {
 
     if let Some(grpc_listen_addr) = optional_listen_addr(GRPC_LISTEN_ADDR_VAR)? {
         let protocols = names(&env::var(GRPC_METHODS_VAR).unwrap_or_default());
-        let stores = grpc::protocols::Stores { metrics: metrics_state };
-        let grpc_state = grpc::protocols::register(GrpcIntakeState::new(), &protocols, &stores)
+        let grpc_state = grpc::protocols::register(GrpcIntakeState::new(), &protocols, &metrics_state)
             .with_error_context(|| format!("Failed to turn on the gRPC protocols named in {GRPC_METHODS_VAR}."))?;
         let grpc_listener = TcpListener::bind(&grpc_listen_addr).await.with_error_context(|| {
             format!("Failed to bind gRPC intake listener on {grpc_listen_addr} ({GRPC_LISTEN_ADDR_VAR}).")
