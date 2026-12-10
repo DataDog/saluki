@@ -94,7 +94,7 @@ impl Memo {
                 truncate_utf8_str(s, limit).to_owned()
             }
         };
-        if s.len() < MIN_MEMO_LEN {
+        if s.len() < MIN_MEMO_LEN || !s.is_cheaply_cloneable() {
             *s = cut(s).into();
             return;
         }
