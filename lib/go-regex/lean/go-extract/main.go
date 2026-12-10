@@ -978,16 +978,37 @@ func emitSimpleFoldRows(e *extractor) {
 			rows = append(rows, fmt.Sprintf("(%d, %d)", r, f))
 		}
 	}
-	e.line(0, "-- unicode.SimpleFold rows: nonidentity pairs (r, SimpleFold r) for every")
-	e.line(0, "-- 0 <= r <= unicode.MaxRune (%d) in the %s runtime, unicode.Version %s.", unicode.MaxRune, runtime.Version(), unicode.Version)
+	e.line(0, "-- unicode.SimpleFold nonidentity pairs from the %s runtime, unicode.Version %s.", runtime.Version(), unicode.Version)
+	emitUnicodeRows(e, "goSimpleFold", "Nat", rows)
+}
+
+// Queries the running Go standard library, including its Latin-1 fast paths.
+func emitUnicodePredicate(e *extractor, name string, contains func(rune) bool) {
+	var rows []string
+	for lo := rune(0); lo <= unicode.MaxRune; lo++ {
+		if !contains(lo) {
+			continue
+		}
+		hi := lo
+		for hi < unicode.MaxRune && contains(hi+1) {
+			hi++
+		}
+		rows = append(rows, fmt.Sprintf("(%d, %d)", lo, hi))
+		lo = hi
+	}
+	e.line(0, "-- Inclusive unicode.%s ranges from the %s runtime, unicode.Version %s.", name, runtime.Version(), unicode.Version)
+	emitUnicodeRows(e, "go"+name, "UInt32", rows)
+}
+
+func emitUnicodeRows(e *extractor, prefix, prim string, rows []string) {
 	e.line(0, "-- %d rows in chunks of at most %d.", len(rows), simpleFoldChunk)
 	var names []string
 	for start, chunk := 0, 0; start < len(rows); start, chunk = start+simpleFoldChunk, chunk+1 {
 		end := min(start+simpleFoldChunk, len(rows))
-		name := fmt.Sprintf("goSimpleFoldChunk%d", chunk)
+		name := fmt.Sprintf("%sChunk%d", prefix, chunk)
 		names = append(names, name)
 		e.line(0, "")
-		e.line(0, "private def %s : List (Nat × Nat) :=", name)
+		e.line(0, "private def %s : List (%s × %s) :=", name, prim, prim)
 		for i := start; i < end; i += 8 {
 			j := min(i+8, end)
 			open := "   "
@@ -1002,7 +1023,7 @@ func emitSimpleFoldRows(e *extractor) {
 		}
 	}
 	e.line(0, "")
-	e.line(0, "def goSimpleFoldRows : List (Nat × Nat) :=")
+	e.line(0, "def %sRows : List (%s × %s) :=", prefix, prim, prim)
 	for i, name := range names {
 		suffix := " ++"
 		if i == len(names)-1 {
@@ -1071,6 +1092,9 @@ func main() {
 		l.function()
 	}
 	emitSimpleFoldRows(e)
+	emitUnicodePredicate(e, "IsLetter", unicode.IsLetter)
+	emitUnicodePredicate(e, "IsDigit", unicode.IsDigit)
+	emitUnicodePredicate(e, "IsLetterOrDigit", func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 	e.line(0, "end GoRegexSpec.GoExtract")
 	_, err = os.Stdout.Write(e.out.Bytes())
 	must(err)
