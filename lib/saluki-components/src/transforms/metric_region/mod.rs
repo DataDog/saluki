@@ -19,10 +19,11 @@ use saluki_core::{
 };
 use saluki_error::{generic_error, GenericError};
 use saluki_metric_plan::{FusedMetricEngine, Op, RuntimeBindings, ValidatedPlan};
-
-const TARGET_PRIMARY: &str = "primary";
 use tokio::{select, time::interval_at};
 use tracing::{debug, error, trace};
+
+const DEFAULT_OUTPUT_TARGET: &str = "primary";
+const MAX_RETAINED_DISPATCH_BUFFER_CAP: usize = 1024;
 
 /// Classifier mapping an incoming metric to a logical plan source stream name.
 pub type StreamClassifier = Arc<dyn Fn(&Metric) -> &'static str + Send + Sync>;
@@ -31,38 +32,55 @@ pub type StreamClassifier = Arc<dyn Fn(&Metric) -> &'static str + Send + Sync>;
 pub struct MetricRegionConfiguration {
     plan: ValidatedPlan,
     default_stream: String,
+    default_output_target: String,
     stream_classifier: Option<StreamClassifier>,
     flush_interval: Duration,
     initial_bindings: RuntimeBindings,
     outputs: Vec<OutputDefinition<EventType>>,
 }
 
+fn build_output_definitions(plan: &ValidatedPlan, default_output_target: &str) -> Vec<OutputDefinition<EventType>> {
+    let mut outputs = Vec::new();
+    for node in &plan.plan().nodes {
+        if let Op::Emit { target } = &node.op {
+            if target == default_output_target {
+                outputs.push(OutputDefinition::default_output(EventType::Metric));
+            } else {
+                outputs.push(OutputDefinition::named_output(target.clone(), EventType::Metric));
+            }
+        }
+    }
+    outputs
+}
+
 impl MetricRegionConfiguration {
     /// Creates a new `MetricRegionConfiguration` for `plan`.
     ///
     /// Metrics arriving on the transform's input enter at `default_stream` unless overridden with
-    /// [`with_stream_classifier`][Self::with_stream_classifier]. The plan's `"primary"` emit target (when present)
-    /// binds to the transform's default output; every other emit target binds to a named output of the same name.
+    /// [`with_stream_classifier`][Self::with_stream_classifier]. By default, the plan's `"primary"` emit target (when
+    /// present) binds to the transform's default output (customizable via
+    /// [`with_default_output_target`][Self::with_default_output_target]); every other emit target binds to a named
+    /// output of the same name.
     pub fn new(plan: ValidatedPlan, default_stream: impl Into<String>, flush_interval: Duration) -> Self {
-        let mut outputs = Vec::new();
-        for node in plan.plan().nodes.iter() {
-            if let Op::Emit { target } = &node.op {
-                if target == TARGET_PRIMARY {
-                    outputs.push(OutputDefinition::default_output(EventType::Metric));
-                } else {
-                    outputs.push(OutputDefinition::named_output(target.clone(), EventType::Metric));
-                }
-            }
-        }
+        let default_output_target = DEFAULT_OUTPUT_TARGET.to_string();
+        let outputs = build_output_definitions(&plan, &default_output_target);
 
         Self {
             plan,
             default_stream: default_stream.into(),
+            default_output_target,
             stream_classifier: None,
             flush_interval,
             initial_bindings: RuntimeBindings::default(),
             outputs,
         }
+    }
+
+    /// Sets which logical emit target name binds to the transform's default output port.
+    pub fn with_default_output_target(mut self, target: impl Into<String>) -> Self {
+        self.default_output_target = target.into();
+        self.outputs = build_output_definitions(&self.plan, &self.default_output_target);
+        self
     }
 
     /// Supplies initial runtime bindings (host tags and mirroring signals).
@@ -98,7 +116,7 @@ impl TransformBuilder for MetricRegionConfiguration {
             .target_names()
             .iter()
             .map(|name| {
-                if name == TARGET_PRIMARY {
+                if name == &self.default_output_target {
                     OutputName::Default
                 } else {
                     OutputName::Given(name.clone().into())
@@ -163,6 +181,9 @@ impl MetricRegion {
             };
             for metric in metrics.drain(..) {
                 buffered.push(Event::Metric(metric)).await?;
+            }
+            if metrics.capacity() > MAX_RETAINED_DISPATCH_BUFFER_CAP {
+                metrics.shrink_to(MAX_RETAINED_DISPATCH_BUFFER_CAP);
             }
             buffered.flush().await?;
         }
@@ -342,7 +363,7 @@ mod tests {
             .node(
                 "primary_out",
                 Op::Emit {
-                    target: TARGET_PRIMARY.to_string(),
+                    target: DEFAULT_OUTPUT_TARGET.to_string(),
                 },
             )
             .node(
@@ -481,7 +502,7 @@ mod tests {
             .node(
                 "out",
                 Op::Emit {
-                    target: TARGET_PRIMARY.to_string(),
+                    target: DEFAULT_OUTPUT_TARGET.to_string(),
                 },
             )
             .edge("in", "agg1")
@@ -509,5 +530,52 @@ mod tests {
             .collect();
         assert_eq!(emitted.len(), 1);
         assert_eq!(emitted[0].context().name(), "temp");
+    }
+
+    #[test]
+    fn metric_region_memory_bounds_account_for_aggregate_storage() {
+        use saluki_core::{accounting::ComponentRegistry, support::SubsystemIdentifier};
+        use saluki_transform_kernels::aggregate::AggregateCore;
+
+        let context_limit = 23;
+        let plan = MetricPlan::builder()
+            .node(
+                "src",
+                Op::Source {
+                    stream: "ingress".to_string(),
+                },
+            )
+            .node(
+                "agg",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(10).unwrap(),
+                    context_limit,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node(
+                "out",
+                Op::Emit {
+                    target: DEFAULT_OUTPUT_TARGET.to_string(),
+                },
+            )
+            .edge("src", "agg")
+            .edge("agg", "out")
+            .build();
+
+        let validated = validate_plan(&plan).unwrap();
+        let cfg = MetricRegionConfiguration::new(validated, "ingress", Duration::from_secs(10));
+        let registry = ComponentRegistry::default();
+        cfg.specify_bounds(&mut registry.bounds_builder(&SubsystemIdentifier::from_dotted("test")));
+        let bounds = registry.as_bounds();
+
+        let expected_minimum = std::mem::size_of::<MetricRegion>();
+        let expected_agg =
+            AggregateCore::<()>::page_overhead_bytes() + context_limit * AggregateCore::<()>::entry_size_bytes();
+
+        assert_eq!(bounds.total_minimum_required_bytes(), expected_minimum);
+        assert_eq!(bounds.total_firm_limit_bytes(), expected_minimum + expected_agg);
     }
 }
