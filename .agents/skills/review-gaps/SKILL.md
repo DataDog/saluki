@@ -212,6 +212,8 @@ final summary. Follow steps 1 to 6 with the changes below, and replace step 7.
 
 **Before step 1.** Run `python3 ci/tooling/review_gaps.py history`. If `open` lists a pull
 request, stop, and finish with "Previous proposal #N is still open." Keep the `rules` for step 4.
+`history` reads only pull requests by members and collaborators. It lists the others in
+`skipped`: name them in the summary.
 
 **Step 1.** Fetch the last 30 days: `fetch --since <the date 30 days ago>`. If `fetch` warns that
 it dropped the comments of some authors, and they include maintainers, such as the authors of most

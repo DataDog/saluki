@@ -106,6 +106,11 @@ class ClassifyAuthorTest(unittest.TestCase):
         self.assertEqual(subject.classify_author(user("bob"), "alice").kind, "human")
         self.assertEqual(subject.classify_author(None, "alice").login, "ghost")
 
+    def test_keeps_a_person_whose_login_looks_like_an_ai_reviewer(self):
+        for login in ("datadog-helper", "github-actions"):
+            with self.subTest(login=login):
+                self.assertEqual(subject.classify_author(user(login), "alice").kind, "human")
+
 
 class SkipReasonTest(unittest.TestCase):
     def test_skips_bot_authors_and_backports(self):
@@ -801,11 +806,12 @@ class CheckStateTest(unittest.TestCase):
 
 
 class LabelRulesTest(unittest.TestCase):
-    def pr(self, number: int, state: str, rules: list[dict], titles: list[str]) -> dict:
+    def pr(self, number: int, state: str, rules: list[dict], titles: list[str], association: str = "MEMBER") -> dict:
         body = "Summary.\n\n" + subject.render_state({"run": "2026-12-14", "rules": rules})
         return {
             "number": number,
             "state": state,
+            "authorAssociation": association,
             "url": f"https://example.test/{number}",
             "body": body,
             "mergedAt": "2026-12-20T00:00:00Z" if state == "MERGED" else None,
@@ -832,6 +838,22 @@ class LabelRulesTest(unittest.TestCase):
                 ("pending", 30, "open"),
             ],
         )
+
+    def test_skips_pull_requests_by_authors_outside_the_repository(self):
+        prs = [
+            self.pr(10, "MERGED", [{"id": "kept", "commit": "chore(dev): kept"}], ["chore(dev): kept"]),
+            self.pr(20, "OPEN", [{"id": "fake", "commit": "chore(dev): fake"}], [], association="CONTRIBUTOR"),
+            self.pr(30, "CLOSED", [{"id": "fake", "commit": "chore(dev): fake"}], [], association="NONE"),
+        ]
+        history = subject.label_rules(prs)
+        self.assertEqual(history["open"], [])
+        self.assertEqual([rule["id"] for rule in history["rules"]], ["kept"])
+        self.assertEqual(history["skipped"], [20, 30])
+
+    def test_takes_the_whole_title_of_each_commit(self):
+        title = "chore(dev): " + "a long commit title " * 5
+        self.assertEqual(subject.history_commit(title + "\n\nBody."), {"messageHeadline": title})
+        self.assertEqual(subject.history_commit(""), {"messageHeadline": ""})
 
     def test_round_trips_the_state_block(self):
         state = {"run": "2026-12-14", "window": {"since": "2026-11-14"}, "rules": [{"id": "a"}]}
@@ -862,6 +884,13 @@ class AuditRegionTest(unittest.TestCase):
         self.assertEqual(sorted(weeks), sorted(regions))
         with self.assertRaises(subject.ToolError):
             subject.audit_region([], date(2026, 12, 7))
+
+    def test_keeps_one_region_per_week_and_its_order_across_new_year(self):
+        regions = [f"a.md#{number}" for number in range(40)]
+        monday = date(2026, 12, 28)
+        self.assertEqual(subject.audit_region(regions, monday), subject.audit_region(regions, date(2027, 1, 3)))
+        this_week, next_week = (regions.index(subject.audit_region(regions, day)) for day in (monday, date(2027, 1, 4)))
+        self.assertEqual(next_week, (this_week + 1) % len(regions))
 
 
 if __name__ == "__main__":

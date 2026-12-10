@@ -99,6 +99,20 @@ BASE_CHANGES = """timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT], first: 50) 
       }"""
 PR_QUERY = PR_QUERY.replace("BASE_CHANGES", BASE_CHANGES)
 
+HISTORY_QUERY = """
+query($search: String!, $limit: Int!) {
+  search(query: $search, type: ISSUE, first: $limit) {
+    issueCount
+    nodes {
+      ... on PullRequest {
+        number state url body mergedAt closedAt authorAssociation
+        commits(first: 100) { nodes { commit { message } } }
+      }
+    }
+  }
+}
+"""
+
 PREPARE_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -1157,11 +1171,15 @@ def label_rules(prs: list[dict]) -> dict:
 
     A rule is accepted when its pull request merged with the rule's commit, and rejected when the pull request closed
     or merged without it. Reviewers reject one rule by dropping its commit, so the commit titles must stay as written.
+    Pull requests by authors outside the repository are skipped: anyone can write a state block in a description.
     """
-    rules, open_prs = [], []
+    rules, open_prs, skipped = [], [], []
     for pr in sorted(prs, key=lambda item: item["number"]):
         state = parse_state(pr.get("body", ""))
         if state is None:
+            continue
+        if pr.get("authorAssociation") not in TRUSTED_ASSOCIATIONS:
+            skipped.append(pr["number"])
             continue
         titles = {commit.get("messageHeadline", "").strip() for commit in pr.get("commits", [])}
         if pr["state"] == "OPEN":
@@ -1175,15 +1193,36 @@ def label_rules(prs: list[dict]) -> dict:
                 status = "rejected"
             decided = pr.get("mergedAt") or pr.get("closedAt")
             rules.append({**rule, "pr": pr["number"], "url": pr.get("url"), "status": status, "decided_at": decided})
-    return {"open": open_prs, "rules": rules}
+    return {"open": open_prs, "rules": rules, "skipped": skipped}
+
+
+def history_commit(message: str) -> dict:
+    return {"messageHeadline": (message.splitlines() or [""])[0]}
 
 
 def history_command(arguments: argparse.Namespace) -> int:
-    prs = gh_json(
-        "pr", "list", "--repo", arguments.repo, "--state", "all", "--search", f'"{STATE_FENCE}" in:body',
-        "--limit", str(arguments.limit), "--json", "number,state,url,body,mergedAt,closedAt,commits",
+    data = gh_json(
+        "api", "graphql", "-f", f'search=repo:{arguments.repo} is:pr "{STATE_FENCE}" in:body',
+        "-F", f"limit={arguments.limit}", "-f", f"query={HISTORY_QUERY}",
     )
-    print(json.dumps(label_rules(prs), indent=2))
+    search = data["data"]["search"]
+    # GitHub cuts `messageHeadline` short, with an ellipsis, so take the title from the full message.
+    prs = [
+        {**node, "commits": [history_commit(item["commit"]["message"]) for item in node["commits"]["nodes"]]}
+        for node in search["nodes"]
+        if node
+    ]
+    history = label_rules(prs)
+    print(json.dumps(history, indent=2))
+    if search["issueCount"] > len(prs):
+        print(f"[!] Read {len(prs)} of {search['issueCount']} pull requests: raise --limit", file=sys.stderr)
+    if history["skipped"]:
+        skipped = ", ".join(f"#{number}" for number in history["skipped"])
+        print(
+            f"[!] Skipped {skipped}: their authors aren't members or collaborators. If they include maintainers, the "
+            "token can't see their membership.",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -1196,7 +1235,8 @@ def audit_region(regions: list[str], day: date) -> str:
     """Pick the region to audit in the week of `day`, so that the weekly runs go through every region in turn."""
     if not regions:
         raise ToolError(f"{MANIFEST_PATH} lists no regions")
-    return regions[day.isocalendar()[1] % len(regions)]
+    # Day 1 of the proleptic Gregorian calendar is a Monday, so this counts weeks from Monday to Sunday.
+    return regions[(day.toordinal() - 1) // 7 % len(regions)]
 
 
 def audit_region_command(arguments: argparse.Namespace) -> int:
@@ -1259,7 +1299,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     state.set_defaults(handler=state_command)
 
     history = commands.add_parser("history", help="Label the rules of earlier weekly runs from their pull requests")
-    history.add_argument("--limit", type=int, default=100)
+    history.add_argument("--limit", type=int, default=100, help="Pull requests to read, at most 100")
     history.set_defaults(handler=history_command)
 
     audit = commands.add_parser("audit-region", help="Print the region that this week's run audits")

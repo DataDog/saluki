@@ -183,8 +183,8 @@ does these steps:
 
 1. It stops when a pull request from an earlier run is still open, because its edits would conflict with the open
    pull request.
-2. It reads earlier runs with `review_gaps.py history`. A rule that reviewers rejected comes back only with new
-   evidence.
+2. It reads earlier runs with `review_gaps.py history`, from pull requests by members and collaborators only. A rule
+   that reviewers rejected comes back only with new evidence.
 3. It fetches the pull requests that merged in the last 30 days. It proposes a rule only when the rule has evidence
    from at least two pull requests, and at least one of them merged in the last 7 days. A blocking class of defect
    needs only one pull request.
@@ -196,6 +196,7 @@ does these steps:
 
 `fetch` skips pull requests from forks and from authors outside the repository, and drops the comments of people who
 aren't members or collaborators before the session reads them, because a comment can hold instructions for the model.
+Only a bot account counts as an AI reviewer, because anyone can register a login that looks like one.
 
 DataDog/saluki is public, so Bits Code can't push the branch or open the pull request itself. It posts the result to
 `#agent-data-plane`. When the run made commits, open the session from that message, and select **Create pull request**.
