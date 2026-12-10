@@ -260,11 +260,29 @@ pub(super) fn search_with_report(
     }
     debug_assert!(haystack.is_char_boundary(start));
     let tier = if prog.has_surrogate_prefix { Tier::Auto } else { tier };
+    let anchored = prog.cond.0 & EmptyOp::BEGIN_TEXT != 0;
+    if tier == Tier::Auto
+        && anchored
+        && (start != 0 || !context_matches(haystack, start, prog.cond.0) || !haystack.starts_with(&*prog.prefix.literal))
+    {
+        return false;
+    }
+    if tier == Tier::Auto && anchored && crate::prefilter::folded_head(prog).is_some_and(|(a, b)| {
+        haystack.as_bytes().first().is_none_or(|&byte| byte != a && byte != b)
+    })
+    {
+        return false;
+    }
     let prefilter = match tier {
-        Tier::Auto | Tier::PrefilterLazyDfa => prog.prefilter.as_deref(),
+        Tier::Auto if haystack.len() - start > SHORT_HAYSTACK => prog.prefilter(),
+        Tier::PrefilterLazyDfa => prog.prefilter(),
         _ => None,
     };
     if let Some(prefilter) = prefilter {
+        if tier == Tier::Auto && !anchored && start == 0 && !prefilter.can_match(haystack) {
+            mark_tier(report, Tier::PrefilterLazyDfa);
+            return false;
+        }
         if prefilter.is_complete() {
             mark_tier(report, Tier::PrefilterLazyDfa);
             if let Some((first, end)) = prefilter.find(haystack, start) {
@@ -277,7 +295,7 @@ pub(super) fn search_with_report(
     let use_dfa = match tier {
         Tier::Auto => {
             haystack.len() - start > SHORT_HAYSTACK
-                && (!prog.linear || prog.prefix.literal.is_empty() || prefilter.is_some())
+                && (!prog.linear || prog.prefix.literal.is_empty() || prefilter.is_some_and(|p| p.has_starts()))
                 && !prog.has_surrogate_prefix
         }
         Tier::PrefilterLazyDfa | Tier::LazyDfaOnly | Tier::TinyCacheLazyDfa => true,
@@ -292,6 +310,7 @@ pub(super) fn search_with_report(
             latest,
             slots,
             tier,
+            prefilter,
             report.as_deref_mut(),
         ) {
             return matched;
@@ -315,7 +334,7 @@ fn report_dfa(report: Option<&mut TierOutcome>, tier: Tier) {
 
 fn search_dfa(
     prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, search_start: usize, latest: usize, slots: &mut [usize],
-    tier: Tier, mut report: Option<&mut TierOutcome>,
+    tier: Tier, prefilter: Option<&crate::prefilter::Prefilter>, mut report: Option<&mut TierOutcome>,
 ) -> Option<bool> {
     let mut start = search_start;
     let anchored = prog.cond.0 & EmptyOp::BEGIN_TEXT != 0;
@@ -323,10 +342,8 @@ fn search_dfa(
         return Some(false);
     }
     let boolean = slots.is_empty();
-    let prefilter = match tier {
-        Tier::Auto | Tier::PrefilterLazyDfa if !anchored => prog.prefilter.as_deref(),
-        _ => None,
-    };
+    let guard = prefilter.filter(|p| anchored && tier == Tier::Auto && p.has_terminal());
+    let prefilter = prefilter.filter(|p| !anchored && p.has_starts());
     let executed_tier = if prefilter.is_some() {
         Tier::PrefilterLazyDfa
     } else if tier == Tier::TinyCacheLazyDfa {
@@ -335,6 +352,13 @@ fn search_dfa(
         Tier::LazyDfaOnly
     };
     let literal = prog.prefix.literal.as_bytes();
+    let scan_prefix = matches!(tier, Tier::Auto | Tier::PrefilterLazyDfa) && !anchored;
+    let folded = if scan_prefix && prefilter.is_none() {
+        crate::prefilter::folded_head(prog)
+    } else {
+        None
+    };
+    let line = prog.cond.0 & EmptyOp::BEGIN_LINE != 0;
     // Cheap false positives (for example, a common log key with an unrelated
     // value) should not disable skipping. Charge each failed probe for the
     // bytes inspected. The final probe can overshoot by at most one scan.
@@ -345,8 +369,14 @@ fn search_dfa(
                 .find(haystack, start)
                 .map(|(first, _)| first)
                 .filter(|&first| first <= latest)
-        } else if matches!(tier, Tier::Auto | Tier::PrefilterLazyDfa) && !literal.is_empty() && !anchored {
+        } else if scan_prefix && !literal.is_empty() {
             next_prefix(literal, finder, haystack, start, latest)
+        } else if let Some((a, b)) = folded {
+            let bytes = haystack.as_bytes();
+            memchr::memchr2_iter(a, b, &bytes[start..])
+                .map(|offset| start + offset)
+                .take_while(|&at| at <= latest)
+                .find(|&at| !line || at == 0 || bytes[at - 1] == b'\n')
         } else {
             break;
         };
@@ -382,7 +412,7 @@ fn search_dfa(
     }
 
     let tiny = tier == Tier::TinyCacheLazyDfa;
-    let result = dfa::search(prog, haystack, start, anchored, boolean, tiny);
+    let result = dfa::search(prog, haystack, start, anchored, boolean, tiny, guard);
     report_dfa(
         report.as_deref_mut(),
         if result.is_some() {
@@ -434,7 +464,17 @@ fn replay_span(
         end.saturating_sub(prog.min_input_len)
     };
     SCRATCH.with_borrow_mut(|scratch| {
-        let matched = scratch.pike(prog, None, haystack, first, latest, end, slots);
+        let matched = if exact_start {
+            if scratch.bitstate::<true>(prog, None, haystack, first, first, end, slots) {
+                true
+            } else {
+                // The bounded DFS can stop with pending capture rollback jobs.
+                slots.fill(UNMATCHED);
+                scratch.pike(prog, None, haystack, first, latest, end, slots)
+            }
+        } else {
+            scratch.pike(prog, None, haystack, first, latest, end, slots)
+        };
         if matched && slots[1] == end {
             return true;
         }
@@ -513,7 +553,7 @@ fn legacy_search(
             && stride <= MAX_BITSTATE_BITS / inst_count
         {
             mark_tier(report, Tier::BitState);
-            scratch.bitstate(prog, finder, haystack, first, latest, slots)
+            scratch.bitstate::<false>(prog, finder, haystack, first, latest, haystack.len(), slots)
         } else {
             mark_tier(report, Tier::PikeOnly);
             scratch.pike(prog, finder, haystack, first, latest, haystack.len(), slots)
@@ -684,11 +724,15 @@ impl Scratch {
         }
     }
 
-    fn bitstate(
+    fn bitstate<const EXACT_SPAN: bool>(
         &mut self, prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, mut start: usize, latest: usize,
-        slots: &mut [usize],
+        end: usize, slots: &mut [usize],
     ) -> bool {
-        let stride = haystack.len() + 1;
+        let stride = if EXACT_SPAN { 0 } else { haystack.len() + 1 };
+        // The DFA has already chosen both endpoints. Limit speculative work
+        // linearly in the span (including nullable cycles); if it runs out,
+        // the caller replays with Pike rather than allocating a visited grid.
+        let mut steps = end.saturating_sub(start).saturating_mul(4).saturating_add(64);
         let visited = &mut self.visited[..(stride * prog.insts.len()).div_ceil(64)];
         visited.fill(0);
         self.jobs.clear();
@@ -697,18 +741,28 @@ impl Scratch {
             let (mut pc, mut pos) = entry(prog, haystack, start, slots.len());
             loop {
                 while pc != 0 {
-                    let at = pc as usize * stride + pos;
-                    let flag = 1 << (at % 64);
-                    let word = &mut visited[at / 64];
-                    if *word & flag != 0 {
-                        break;
+                    if EXACT_SPAN {
+                        if steps == 0 {
+                            return false;
+                        }
+                        steps -= 1;
+                    } else {
+                        let at = pc as usize * stride + pos;
+                        let flag = 1 << (at % 64);
+                        let word = &mut visited[at / 64];
+                        if *word & flag != 0 {
+                            break;
+                        }
+                        *word |= flag;
                     }
-                    *word |= flag;
                     let inst = prog.insts[pc as usize];
                     let op = inst.op();
                     match op {
                         InstOp::Fail => break,
                         InstOp::Match => {
+                            if EXACT_SPAN && pos != end {
+                                return false;
+                            }
                             record_match(slots, start, pos);
                             return true;
                         }
@@ -737,6 +791,9 @@ impl Scratch {
                             }
                         }
                         _ => {
+                            if EXACT_SPAN && pos == end {
+                                break;
+                            }
                             let (rune, width) = step(haystack, pos);
                             if !inst.matches(op, rune, &prog.runes) {
                                 break;

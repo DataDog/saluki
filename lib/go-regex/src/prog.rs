@@ -1,4 +1,4 @@
-use std::mem::size_of_val;
+use std::{mem::size_of_val, sync::OnceLock};
 
 use crate::{prefilter::Prefilter, syntax::EmptyOp, unicode_tables::simple_fold};
 
@@ -180,7 +180,8 @@ pub(crate) struct Prog {
     pub(super) linear: bool,
     pub(super) cond: EmptyOp,
     pub(crate) has_surrogate_prefix: bool,
-    pub(super) prefilter: Option<Box<Prefilter>>,
+    pub(super) prefilter: OnceLock<Option<Box<Prefilter>>>,
+    pub(super) prefilter_budget: usize,
     // Unlike an allocation address, this cannot be reused after a program is dropped.
     pub(super) dfa_id: u64,
 }
@@ -190,6 +191,15 @@ impl Prog {
         self.prefix.complete && self.prefix.literal.is_empty()
     }
 
+    pub(super) fn prefilter(&self) -> Option<&Prefilter> {
+        if self.prefilter_budget == 0 {
+            return None;
+        }
+        self.prefilter
+            .get_or_init(|| Prefilter::new(self, self.prefilter_budget).map(Box::new))
+            .as_deref()
+    }
+
     pub(crate) fn memory_usage(&self) -> usize {
         size_of_val(&*self.insts)
             + size_of_val(&*self.runes)
@@ -197,7 +207,8 @@ impl Prog {
             + self.one_pass.as_ref().map_or(0, OnePassProg::memory_usage)
             + self
                 .prefilter
-                .as_deref()
+                .get()
+                .and_then(Option::as_deref)
                 .map_or(0, |p| size_of_val(p) + p.memory_usage())
     }
 }

@@ -1,9 +1,8 @@
 //! Required-start literal prefilter for compiled Go regular expressions.
 //!
-//! [`extract_kernel`] walks raw compiled instructions in priority order. It returns literals such that every match
-//! starts with one of them, listed in leftmost-first priority order. A path that cannot be written as literal bytes
-//! is cut into an incomplete prefix, which stays a required start. [`Prefilter`] finds the leftmost candidate with
-//! an Aho-Corasick automaton.
+//! [`extract_kernel`] walks leading alternatives in priority order, without
+//! expanding a character class or branching after a literal has started. A
+//! partial literal is only a candidate start, not an exact match.
 //!
 //! An ASCII case fold such as `k` matches `K` through the automaton's ASCII case-insensitive mode, so it adds no
 //! path branches. The Unicode partners of ASCII letters (U+212A KELVIN SIGN, U+017F LONG S) become separate
@@ -18,13 +17,11 @@ use crate::{
 };
 
 /// Maximum number of instructions visited while extracting literals.
-const MAX_STEPS: usize = 1 << 16;
+const MAX_STEPS: usize = 512;
 /// Maximum byte length of one extracted literal. A longer path is cut into an incomplete prefix.
 const MAX_LITERAL_BYTES: usize = 256;
 /// Maximum number of live literals, counting emitted literals and pending paths.
-const MAX_LITERALS: usize = 1024;
-/// Largest character class that is expanded into literal variants. A larger class ends the prefix.
-const CLASS_FANOUT: usize = 8;
+const MAX_LITERALS: usize = MAX_STEPS / 2;
 /// Largest case-fold orbit that is expanded. Unicode orbits are at most four runes.
 const FOLD_ORBIT_MAX: usize = 8;
 /// Largest literal count for which the automatic Aho-Corasick kind is used, which can select Teddy.
@@ -33,8 +30,6 @@ const AUTOMATIC_LITERAL_LIMIT: usize = 64;
 const NO_RUNE: u32 = u32::MAX;
 /// Sentinel for a task that ends its literal after appending one rune.
 const END_PC: u32 = u32::MAX;
-const SURROGATE_START: u32 = 0xD800;
-const SURROGATE_END: u32 = 0xDFFF;
 
 /// Literal strings such that every match starts with one of them, in leftmost-first priority order.
 #[derive(Debug)]
@@ -51,7 +46,6 @@ struct Task {
     pc: u32,
     len: u32,
     rune: u32,
-    zero_width: u32,
     incomplete: bool,
 }
 
@@ -72,45 +66,80 @@ struct Search {
 
 /// Extracts ordered required-start literals from a compiled program. Thin wrapper over [`extract_kernel`].
 pub(super) fn extract_literals(prog: &Prog) -> Option<LiteralSet> {
-    extract_kernel(&prog.insts, &prog.runes, prog.start)
+    if !prog.prefix.literal.is_empty() {
+        return None;
+    }
+    extract_kernel(&prog.insts, prog.start)
+}
+
+/// A single, mandatory ASCII fold needs a byte probe, not an automaton.
+pub(super) fn folded_head(prog: &Prog) -> Option<(u8, u8)> {
+    if !prog.prefix.literal.is_empty() {
+        return None;
+    }
+    let inst = prog.insts.get(prog.prefix_end as usize)?;
+    if inst.op() != InstOp::RuneFold || inst.arg() >= 128 {
+        return None;
+    }
+    let first = inst.arg();
+    let second = simple_fold(first);
+    // K and S also have non-ASCII fold partners. A two-byte probe cannot
+    // replace the rune check for those orbits.
+    (second != first && second < 128 && simple_fold(second) == first).then_some((first as u8, second as u8))
 }
 
 /// Pure kernel: extracts ordered required-start literals from raw instructions and their rune pool.
 ///
 /// `start` is the entry instruction. Returns `None` for an empty program, an empty literal, or a set that exceeds
 /// the caps. The kernel reads only its arguments and does not depend on the program's prefix or AhoCorasick.
-pub(super) fn extract_kernel(insts: &[Inst], runes: &[u32], start: u32) -> Option<LiteralSet> {
-    if insts.is_empty() {
-        return None;
+pub(super) fn extract_kernel(insts: &[Inst], start: u32) -> Option<LiteralSet> {
+    let mut steps = 0;
+    let mut pc = start;
+    let mut incomplete = false;
+    // Do not allocate just to discover that the entry has no alternatives.
+    loop {
+        if steps == MAX_STEPS {
+            return None;
+        }
+        steps += 1;
+        let inst = *insts.get(pc as usize)?;
+        match inst.op() {
+            InstOp::Alt => break,
+            InstOp::Nop => pc = inst.out(),
+            InstOp::Capture | InstOp::EmptyWidth => {
+                incomplete = true;
+                pc = inst.out();
+            }
+            _ => return None,
+        }
     }
     let mut search = Search {
         stack: vec![Task {
-            pc: start,
+            pc,
             len: 0,
             rune: NO_RUNE,
-            zero_width: 0,
-            incomplete: false,
+            incomplete,
         }],
         buf: Vec::new(),
-        steps: 0,
+        steps: steps - 1,
         folded: false,
     };
     let mut literals: Vec<Box<[u8]>> = Vec::new();
     let mut exact = true;
     while let Some(task) = search.stack.pop() {
         search.buf.truncate(task.len as usize);
-        let is_exact = match walk(insts, runes, &mut search, task, literals.len()) {
+        let is_exact = match walk(insts, &mut search, task, literals.len()) {
             Walk::Pruned => continue,
             Walk::Emit(is_exact) => is_exact,
         };
-        if search.buf.is_empty() {
+        if search.buf.is_empty() || search.steps > MAX_STEPS {
             return None;
         }
         debug_assert!(literals.len() < MAX_LITERALS);
         literals.push(Box::from(search.buf.as_slice()));
         exact &= is_exact;
     }
-    if literals.is_empty() {
+    if literals.len() < 2 {
         return None;
     }
     Some(LiteralSet {
@@ -124,7 +153,7 @@ pub(super) fn extract_kernel(insts: &[Inst], runes: &[u32], start: u32) -> Optio
 ///
 /// `literals` is the number of emitted literals. The walk keeps `literals + stack + pending paths` within
 /// [`MAX_LITERALS`], so every pending path can still produce a literal.
-fn walk(insts: &[Inst], runes: &[u32], search: &mut Search, task: Task, literals: usize) -> Walk {
+fn walk(insts: &[Inst], search: &mut Search, task: Task, literals: usize) -> Walk {
     let Search {
         stack,
         buf,
@@ -133,7 +162,7 @@ fn walk(insts: &[Inst], runes: &[u32], search: &mut Search, task: Task, literals
     } = search;
     let mut pc = task.pc;
     let mut incomplete = task.incomplete;
-    let mut zero_width = task.zero_width;
+    let mut partner_positions = 0;
     if task.rune != NO_RUNE {
         if !append_rune(buf, task.rune) {
             return Walk::Emit(false);
@@ -141,9 +170,7 @@ fn walk(insts: &[Inst], runes: &[u32], search: &mut Search, task: Task, literals
         if task.pc == END_PC {
             return Walk::Emit(false);
         }
-        zero_width = 0;
     }
-    let zero_width_limit = insts.len() as u32;
     loop {
         *steps += 1;
         if *steps > MAX_STEPS {
@@ -160,19 +187,15 @@ fn walk(insts: &[Inst], runes: &[u32], search: &mut Search, task: Task, literals
                 pc = inst.out();
             }
             InstOp::Alt => {
-                if repeats_rune(insts, pc, inst.out(), inst.arg()) || repeats_rune(insts, pc, inst.arg(), inst.out()) {
+                // Alternatives encountered after consuming input include
+                // counted repetitions and loops. Never enumerate their paths.
+                if !buf.is_empty() || literals + stack.len() + 2 > MAX_LITERALS {
                     return Walk::Emit(false);
                 }
-                // A cycle that consumes no input cannot add a new literal, so cut it.
-                if zero_width >= zero_width_limit || literals + stack.len() + 2 > MAX_LITERALS {
-                    return Walk::Emit(false);
-                }
-                zero_width += 1;
                 stack.push(Task {
                     pc: inst.arg(),
                     len: buf.len() as u32,
                     rune: NO_RUNE,
-                    zero_width,
                     incomplete,
                 });
                 pc = inst.out();
@@ -181,7 +204,6 @@ fn walk(insts: &[Inst], runes: &[u32], search: &mut Search, task: Task, literals
                 if !append_rune(buf, inst.arg()) {
                     return Walk::Emit(false);
                 }
-                zero_width = 0;
                 pc = inst.out();
             }
             InstOp::RuneFold => {
@@ -206,8 +228,13 @@ fn walk(insts: &[Inst], runes: &[u32], search: &mut Search, task: Task, literals
                                 partners += 1;
                             }
                         }
-                        if literals + stack.len() + partners + 1 > MAX_LITERALS {
-                            return Walk::Emit(false);
+                        // Copying every growing prefix on a long folded branch
+                        // would be quadratic, even without expanding classes.
+                        if partners != 0 {
+                            if partner_positions == 2 || literals + stack.len() + partners + 1 > MAX_LITERALS {
+                                return Walk::Emit(false);
+                            }
+                            partner_positions += 1;
                         }
                         let len = buf.len() as u32;
                         for &member in orbit {
@@ -216,7 +243,6 @@ fn walk(insts: &[Inst], runes: &[u32], search: &mut Search, task: Task, literals
                                     pc: END_PC,
                                     len,
                                     rune: member,
-                                    zero_width: 0,
                                     incomplete,
                                 });
                             }
@@ -225,69 +251,13 @@ fn walk(insts: &[Inst], runes: &[u32], search: &mut Search, task: Task, literals
                         if !append_rune(buf, ascii) {
                             return Walk::Emit(false);
                         }
-                        zero_width = 0;
                         pc = inst.out();
                     }
-                    None => {
-                        // No ASCII member can be case-insensitive, so enumerate every member exactly.
-                        if literals + stack.len() + count > MAX_LITERALS {
-                            return Walk::Emit(false);
-                        }
-                        let len = buf.len() as u32;
-                        for &member in orbit {
-                            stack.push(Task {
-                                pc: inst.out(),
-                                len,
-                                rune: member,
-                                zero_width: 0,
-                                incomplete,
-                            });
-                        }
-                        return Walk::Pruned;
-                    }
+                    None => return Walk::Emit(false),
                 }
             }
-            InstOp::Rune => {
-                let ranges = inst.runes(runes);
-                let Some(count) = class_count(ranges) else {
-                    return Walk::Emit(false);
-                };
-                if literals + stack.len() + count > MAX_LITERALS {
-                    return Walk::Emit(false);
-                }
-                let len = buf.len() as u32;
-                for pair in ranges.chunks_exact(2) {
-                    let mut rune = pair[0];
-                    while rune <= pair[1] {
-                        if rune >= SURROGATE_START && rune <= SURROGATE_END {
-                            rune = SURROGATE_END + 1;
-                            continue;
-                        }
-                        stack.push(Task {
-                            pc: inst.out(),
-                            len,
-                            rune,
-                            zero_width: 0,
-                            incomplete,
-                        });
-                        rune += 1;
-                    }
-                }
-                return Walk::Pruned;
-            }
-            InstOp::RuneAny | InstOp::RuneAnyNotNL => return Walk::Emit(false),
+            InstOp::Rune | InstOp::RuneAny | InstOp::RuneAnyNotNL => return Walk::Emit(false),
         }
-    }
-}
-
-// Do not expand the many spellings of an optional class or a consuming
-// loop when the bytes collected before it are already a required prefix.
-fn repeats_rune(insts: &[Inst], pc: u32, branch: u32, other: u32) -> bool {
-    let first = insts[branch as usize];
-    match first.op() {
-        InstOp::Rune => first.out() == pc || first.out() == other,
-        InstOp::Rune1 | InstOp::RuneFold | InstOp::RuneAny | InstOp::RuneAnyNotNL => first.out() == pc,
-        _ => false,
     }
 }
 
@@ -338,25 +308,6 @@ fn fold_orbit(rune: u32) -> Option<([u32; FOLD_ORBIT_MAX], usize)> {
         variant = simple_fold(variant);
     }
     Some((orbit, count))
-}
-
-/// Returns the number of valid scalar values in inclusive `[lo, hi]` ranges, or `None` above [`CLASS_FANOUT`].
-fn class_count(ranges: &[u32]) -> Option<usize> {
-    let mut count = 0;
-    for pair in ranges.chunks_exact(2) {
-        let (lo, hi) = (pair[0], pair[1]);
-        let mut span = (hi - lo) as usize + 1;
-        let surrogate_lo = lo.max(SURROGATE_START);
-        let surrogate_hi = hi.min(SURROGATE_END);
-        if surrogate_lo <= surrogate_hi {
-            span -= (surrogate_hi - surrogate_lo) as usize + 1;
-        }
-        count += span;
-        if count > CLASS_FANOUT {
-            return None;
-        }
-    }
-    Some(count)
 }
 
 // An exact byte substring in every required start is itself required, at any
@@ -420,10 +371,147 @@ fn folded_skip(literals: &[Box<[u8]>]) -> Option<packed::Searcher> {
     builder.build()
 }
 
+const SUFFIX_BYTES: usize = 4;
+
+#[derive(Debug)]
+enum Terminal {
+    Literal { bytes: [u8; SUFFIX_BYTES], len: usize, folded: bool },
+    Packed(packed::Searcher),
+}
+
+impl Terminal {
+    fn can_match(&self, haystack: &[u8]) -> bool {
+        match self {
+            Self::Packed(guard) => guard.find(haystack).is_some(),
+            Self::Literal { bytes, len, folded } => {
+                let needle = &bytes[SUFFIX_BYTES - len..];
+                if !folded {
+                    return memchr::memmem::find(haystack, needle).is_some();
+                }
+                let (&first, rest) = needle.split_first().expect("nonempty terminal literal");
+                memchr::memchr2_iter(first.to_ascii_lowercase(), first.to_ascii_uppercase(), haystack)
+                    .any(|at| haystack.get(at + 1..at + needle.len()).is_some_and(|tail| tail.eq_ignore_ascii_case(rest)))
+            }
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Packed(guard) => guard.memory_usage(),
+            Self::Literal { .. } => 0,
+        }
+    }
+}
+
+// Every accepting path crosses one of these terminal byte strings. Walk
+// backwards over epsilon edges and literal runes; any path for which we
+// cannot prove a nonempty suffix disables the guard.
+fn terminal_guard(prog: &Prog) -> Option<Terminal> {
+    let n = prog.insts.len();
+    if prog.linear || !(4..=32_768).contains(&n) {
+        return None;
+    }
+    let mut heads = vec![0_u32; n];
+    let mut edges = Vec::with_capacity(n);
+    let mut accept = None;
+    for (pc, &inst) in prog.insts.iter().enumerate() {
+        let mut link = |target: u32| {
+            if target != 0 {
+                let head = &mut heads[target as usize];
+                edges.push((pc as u32, *head));
+                *head = edges.len() as u32;
+            }
+        };
+        match inst.op() {
+            InstOp::Fail => {}
+            InstOp::Match => accept = Some(pc),
+            InstOp::Alt => {
+                link(inst.out());
+                link(inst.arg());
+            }
+            _ => link(inst.out()),
+        }
+    }
+    let mut work = vec![(accept?, [0_u8; SUFFIX_BYTES], 0)];
+    let mut suffixes = Vec::new();
+    let mut folded = false;
+    let mut remaining = 8192_usize;
+    while let Some((pc, bytes, len)) = work.pop() {
+        remaining = remaining.checked_sub(1)?;
+        if pc == prog.start as usize || len == SUFFIX_BYTES {
+            record_suffix(&mut suffixes, bytes, len)?;
+            if len == SUFFIX_BYTES {
+                continue;
+            }
+        }
+        let mut edge = heads[pc];
+        while edge != 0 {
+            remaining = remaining.checked_sub(1)?;
+            let (prev, next) = edges[edge as usize - 1];
+            let prev = prev as usize;
+            edge = next;
+            let inst = prog.insts[prev];
+            let rune = match inst.op() {
+                InstOp::Nop | InstOp::Alt | InstOp::Capture | InstOp::EmptyWidth => {
+                    work.push((prev, bytes, len));
+                    continue;
+                }
+                InstOp::Rune1 => char::from_u32(inst.arg()),
+                InstOp::RuneFold => {
+                    let (orbit, count) = fold_orbit(inst.arg())?;
+                    if orbit[..count].iter().all(|&r| r < 128) {
+                        folded = true;
+                        Some(char::from(inst.arg() as u8).to_ascii_lowercase())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let Some(rune) = rune else {
+                record_suffix(&mut suffixes, bytes, len)?;
+                continue;
+            };
+            let mut buffer = [0; 4];
+            let encoded = rune.encode_utf8(&mut buffer).as_bytes();
+            let mut bytes = bytes;
+            let end = SUFFIX_BYTES - len;
+            let take = encoded.len().min(end);
+            bytes[end - take..end].copy_from_slice(&encoded[encoded.len() - take..]);
+            work.push((prev, bytes, len + take));
+        }
+    }
+    if let [(bytes, len)] = suffixes.as_slice() {
+        return Some(Terminal::Literal { bytes: *bytes, len: *len, folded });
+    }
+    if folded {
+        return None;
+    }
+    let mut builder = packed::Searcher::builder();
+    for (bytes, len) in suffixes {
+        builder.add(&bytes[SUFFIX_BYTES - len..]);
+    }
+    builder.build().map(Terminal::Packed)
+}
+
+fn record_suffix(suffixes: &mut Vec<([u8; SUFFIX_BYTES], usize)>, bytes: [u8; SUFFIX_BYTES], len: usize) -> Option<()> {
+    if len == 0 {
+        return None;
+    }
+    if !suffixes.contains(&(bytes, len)) {
+        if suffixes.len() == AUTOMATIC_LITERAL_LIMIT {
+            return None;
+        }
+        suffixes.push((bytes, len));
+    }
+    Some(())
+}
+
 /// Leftmost-first literal prefilter backed by an Aho-Corasick automaton.
 #[derive(Debug)]
 pub(super) struct Prefilter {
-    ac: AhoCorasick,
+    ac: Option<AhoCorasick>,
+    terminal: Option<Terminal>,
     folded_skip: Option<packed::Searcher>,
     required_infix: Option<[u8; 4]>,
     complete: bool,
@@ -435,9 +523,6 @@ pub(super) struct Prefilter {
 
 impl Prefilter {
     /// Builds a prefilter for `prog` when its literal set is useful and fits in `budget` bytes.
-    ///
-    /// Returns `None` when the literal prefix already covers the program, or when the literals or the automaton do
-    /// not fit the budget.
     pub(super) fn new(prog: &Prog, budget: usize) -> Option<Self> {
         if budget == 0
             || prog.prefix.complete
@@ -450,37 +535,44 @@ impl Prefilter {
         {
             return None;
         }
-        let LiteralSet {
-            literals,
-            complete,
-            ascii_case_insensitive,
-        } = extract_literals(prog)?;
-        if literals.len() == 1 && &literals[0][..] == prog.prefix.literal.as_bytes() {
-            return None;
+        let mut prefilter = Self::starts(prog, budget).unwrap_or_else(|| Self {
+            ac: None,
+            terminal: None,
+            folded_skip: None,
+            required_infix: None,
+            complete: false,
+            #[cfg(debug_assertions)]
+            folded: false,
+            #[cfg(debug_assertions)]
+            literals: Box::default(),
+        });
+        if !prefilter.complete {
+            let spare = budget.saturating_sub(prefilter.memory_usage());
+            if spare != 0 {
+                prefilter.terminal = terminal_guard(prog).filter(|guard| guard.heap_bytes() <= spare);
+            }
         }
+        (prefilter.ac.is_some() || prefilter.terminal.is_some()).then_some(prefilter)
+    }
+
+    fn starts(prog: &Prog, budget: usize) -> Option<Self> {
+        let LiteralSet { literals, complete, ascii_case_insensitive } = extract_literals(prog)?;
         let literal_bytes: usize = literals.iter().map(|literal| literal.len()).sum();
         if literal_bytes > budget {
             return None;
         }
         let kind = (literals.len() > AUTOMATIC_LITERAL_LIMIT).then_some(AhoCorasickKind::ContiguousNFA);
-        let required_infix = if kind.is_some() && !ascii_case_insensitive {
-            shared_infix(&literals)
-        } else {
-            None
-        };
+        let required_infix = if kind.is_some() && !ascii_case_insensitive { shared_infix(&literals) } else { None };
         let ac = AhoCorasick::builder()
             .match_kind(MatchKind::LeftmostFirst)
             .ascii_case_insensitive(ascii_case_insensitive)
             .kind(kind)
             .build(&literals)
             .ok()?;
-        let skip = if ascii_case_insensitive {
-            folded_skip(&literals)
-        } else {
-            None
-        };
+        let skip = ascii_case_insensitive.then(|| folded_skip(&literals)).flatten();
         let mut prefilter = Self {
-            ac,
+            ac: Some(ac),
+            terminal: None,
             folded_skip: None,
             required_infix,
             complete,
@@ -494,11 +586,24 @@ impl Prefilter {
         (prefilter.memory_usage() <= budget).then_some(prefilter)
     }
 
+    pub(super) fn has_starts(&self) -> bool {
+        self.ac.is_some()
+    }
+
+    pub(super) fn has_terminal(&self) -> bool {
+        self.terminal.is_some()
+    }
+
+    pub(super) fn can_match(&self, haystack: &str) -> bool {
+        self.terminal.as_ref().is_none_or(|guard| guard.can_match(haystack.as_bytes()))
+    }
+
     /// Returns the leftmost candidate `(start, end)` at or after `start`.
     ///
     /// No match begins before `start` of the candidate. When [`Self::is_complete`] is true, the candidate is the
     /// match itself.
     pub(super) fn find(&self, haystack: &str, start: usize) -> Option<(usize, usize)> {
+        let ac = self.ac.as_ref()?;
         if start > haystack.len() {
             return None;
         }
@@ -515,7 +620,7 @@ impl Prefilter {
                     .map(|m| m.start()),
             };
             candidate
-                .and_then(|at| self.ac.find(Input::new(haystack).span(at..haystack.len())))
+                .and_then(|at| ac.find(Input::new(haystack).span(at..haystack.len())))
                 .map(|found| (found.start(), found.end()))
         };
         self.cross_check(haystack, start, found);
@@ -529,7 +634,8 @@ impl Prefilter {
 
     /// Returns the bytes held by the automaton and, in debug builds, the retained literals.
     pub(super) fn memory_usage(&self) -> usize {
-        self.ac.memory_usage()
+        self.ac.as_ref().map_or(0, AhoCorasick::memory_usage)
+            + self.terminal.as_ref().map_or(0, Terminal::heap_bytes)
             + self.folded_skip.as_ref().map_or(0, packed::Searcher::memory_usage)
             + self.retained_bytes()
     }
@@ -578,4 +684,55 @@ fn naive_find(literals: &[Box<[u8]>], folded: bool, haystack: &[u8], start: usiz
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Regex;
+
+    #[test]
+    fn only_long_automatic_search_builds_a_bounded_prefilter() {
+        let regex = Regex::new(r"(?m)^(?P<name>a[ab]{12}X終)").unwrap();
+        let prog = &regex.inner.prog;
+        assert!(extract_literals(prog).is_none());
+        assert!(!regex.is_match("aaaaaaaaaaaaaX初"));
+        assert!(prog.prefilter.get().is_none());
+        let hit = format!("{}\naaaaaaaaaaaaaX終", "ignored".repeat(10));
+        assert!(regex.is_match(&hit));
+        assert!(prog.prefilter.get().is_some_and(|result| result.as_ref().is_none_or(|guard| !guard.has_starts())));
+
+        let regex = Regex::new(r"(?i)(?:(?:a(?:b)?)+end)").unwrap();
+        assert!(extract_literals(&regex.inner.prog).is_none());
+        assert!(regex.is_match(&format!("{}ABAbAbEND", "ignored".repeat(10))));
+    }
+
+    #[test]
+    fn folded_head_probe_is_exact_without_an_automaton() {
+        let regex = Regex::new(r"(?i)(?:a(?:b|[a-c]){0,48}X終)").unwrap();
+        let input = format!("A{}x終{}", "b".repeat(48), "skip".repeat(50));
+        assert!(folded_head(&regex.inner.prog).is_some());
+        assert_eq!(regex.find(&input).unwrap().range(), 0..53);
+        assert!(extract_literals(&regex.inner.prog).is_none());
+
+        let regex = Regex::new(r"(?i)k[0-9]+").unwrap();
+        assert!(folded_head(&regex.inner.prog).is_none());
+        assert_eq!(regex.find(&format!("K42{}", "skip".repeat(50))).unwrap().as_str(), "K42");
+    }
+
+    #[test]
+    fn required_endings_respect_utf8_and_ascii_folding() {
+        let regex = Regex::new(r"^.*foo.*bar.*last").unwrap();
+        let guard = regex.inner.prog.prefilter().unwrap();
+        assert!(!guard.can_match("foo bar lasx repeated st"));
+        assert!(guard.can_match("foo bar last"));
+
+        let regex = Regex::new(r"(?i).*(?:foo|bar)X終").unwrap();
+        let guard = regex.inner.prog.prefilter().unwrap();
+        assert!(!guard.can_match("fooY終"));
+        assert!(guard.can_match("BARx終"));
+
+        let regex = Regex::new(r"(?i).*(?:foo|bar)K").unwrap();
+        assert!(regex.is_match(&format!("{}fooK", "ignored".repeat(10))));
+    }
 }
