@@ -280,10 +280,10 @@ impl Metric {
         for series in payload.series {
             let name = series.metric().to_string();
             let mut tags: Vec<String> = series.tags().iter().map(|tag| tag.to_string()).collect();
-            // V2 protobuf encodes the hostname as a resource with type="host". The Datadog Agent's wire format
-            // contract requires at least one such resource per series, but we still tolerate its absence. The host
-            // is appended to the tag list (as `host:<value>`) to match the backend's representation and to keep
-            // comparison logic uniform with the V1 JSON path.
+            // V2 protobuf encodes the hostname as a resource with type="host". A series without a hostname has no
+            // such resource, as in the Datadog Agent, and an empty name is treated the same way. The host is appended
+            // to the tag list (as `host:<value>`) to match the backend's representation and to keep comparison logic
+            // uniform with the V1 JSON path.
             if let Some(host) = series.resources.iter().find(|r| r.type_() == "host") {
                 let host_name = host.name();
                 if !host_name.is_empty() {
