@@ -47,8 +47,10 @@ procedure:
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
       - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
-      # A side that falls back to V2 sends the same series and sketches, so `compare` passes it. Only the path steps
-      # catch the fallback. Each step needs one item at least, because the load decides how many reach each intake.
+  # A side that falls back to V2 sends the same series and sketches, so `compare` passes it. Only the path steps catch
+  # the fallback, so they run after the final flush of each side. Each step needs one item at least, because the load
+  # decides how many reach each intake.
+  - parallel:
       - step: intake_from
         on: intake-adp
         telemetry: metrics
