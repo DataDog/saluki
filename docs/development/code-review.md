@@ -120,8 +120,8 @@ of a diff breaks it. The rule at step 4 is in the checklist under "Numbers and i
 
 AI review gets better when we feed back what it misses. A **review gap** is a problem that a human reviewer flagged,
 that the author acted on, and that no AI reviewer raised on the same pull request, although one reviewed the code.
-**Review noise** is the reverse: an AI finding that maintainers dismiss. The `review-gaps` skill runs the loop below with `ci/tooling/review_gaps.py`. Run
-it about once a month, or after a batch of large pull requests.
+**Review noise** is the reverse: an AI finding that maintainers dismiss. The `review-gaps` skill runs the loop below
+with `ci/tooling/review_gaps.py`. Run it about once a month, or after a batch of large pull requests.
 
 ### Mark a lesson in review
 
@@ -148,8 +148,8 @@ flags these comments, and the skill reads them first.
 ### Replay
 
 `review_gaps.py prepare` and `review_gaps.py run` repeat a `/dd-review` run locally. The guidelines come from a git ref,
-`HEAD` by default, or from the working tree, so you can test an edit before you commit it. `review_gaps.py score` counts the comments of
-each run, and checks that each comment is on a line of the diff, as GitHub requires.
+`HEAD` by default, or from the working tree, so you can test an edit before you commit it. `review_gaps.py score`
+counts the comments of each run, and checks that each comment is on a line of the diff, as GitHub requires.
 
 - Replay at the commit that the human reviewed, which is the `commit` of their review in the fetched data. At the final
   head of the pull request, the problem is often already fixed.
