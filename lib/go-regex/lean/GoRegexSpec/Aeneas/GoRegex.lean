@@ -25,12 +25,12 @@ namespace GoRegexMIR
 @[global_simps, irreducible] def compile.INST_BYTES : Std.Usize := 16#usize
 
 /-- [go_regex::compile::Limit]
-    Source: 'lib/go-regex/src/compile.rs', lines 116:0-116:13 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 117:0-117:13 -/
 @[reducible]
 def compile.Limit := Unit
 
 /-- [go_regex::compile::charge]:
-    Source: 'lib/go-regex/src/compile.rs', lines 119:0-121:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 120:0-122:1 -/
 def compile.charge
   (budget : Std.Usize) (bytes : Std.Usize) :
   Result (core.result.Result Std.Usize compile.Limit)
@@ -39,7 +39,7 @@ def compile.charge
   core.option.Option.ok_or o ()
 
 /-- [go_regex::compile::Frag]
-    Source: 'lib/go-regex/src/compile.rs', lines 238:0-243:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 241:0-246:1 -/
 structure compile.Frag where
   pc : Std.U32
   head : Std.U32
@@ -47,7 +47,7 @@ structure compile.Frag where
   min_bytes : Std.U32
 
 /-- [go_regex::compile::{go_regex::compile::Frag}::FAIL]
-    Source: 'lib/go-regex/src/compile.rs', lines 246:4-251:6 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 249:4-254:6 -/
 @[global_simps, irreducible]
 def compile.Frag.FAIL : compile.Frag :=
   { pc := 0#u32, head := 0#u32, tail := 0#u32, min_bytes := core.num.U32.MAX }
@@ -100,7 +100,7 @@ def prog.Inst.new
     }
 
 /-- [go_regex::compile::emit]:
-    Source: 'lib/go-regex/src/compile.rs', lines 254:0-266:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 257:0-269:1 -/
 def compile.emit
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (op : prog.InstOp)
   (arg : Std.U32) (rune_start : Std.U32) (rune_len : Std.U32)
@@ -138,7 +138,7 @@ def prog.Inst.link
        ok (self.out, back)
 
 /-- [go_regex::compile::link]:
-    Source: 'lib/go-regex/src/compile.rs', lines 268:0-270:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 271:0-273:1 -/
 def compile.link
   (insts : Slice prog.Inst) (link : Std.U32) :
   Result (Std.U32 × (Std.U32 → Slice prog.Inst))
@@ -153,7 +153,7 @@ def compile.link
   ok (i4, back)
 
 /-- [go_regex::compile::patch]: loop body 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 274:4-276:5 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 277:4-279:5 -/
 @[rust_loop_body]
 def compile.patch_loop.body
   (pc : Std.U32) (insts : Slice prog.Inst) (head : Std.U32) :
@@ -168,7 +168,7 @@ def compile.patch_loop.body
   else ok (done insts)
 
 /-- [go_regex::compile::patch]: loop 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 274:4-276:5 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 277:4-279:5 -/
 @[rust_loop]
 def compile.patch_loop
   (insts : Slice prog.Inst) (head : Std.U32) (pc : Std.U32) :
@@ -179,7 +179,7 @@ def compile.patch_loop
     (insts, head)
 
 /-- [go_regex::compile::patch]:
-    Source: 'lib/go-regex/src/compile.rs', lines 272:0-277:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 275:0-280:1 -/
 @[reducible]
 def compile.patch
   (insts : Slice prog.Inst) (head : Std.U32) (pc : Std.U32) :
@@ -188,7 +188,7 @@ def compile.patch
   compile.patch_loop insts head pc
 
 /-- [go_regex::compile::append]:
-    Source: 'lib/go-regex/src/compile.rs', lines 279:0-288:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 282:0-291:1 -/
 def compile.append
   (insts : Slice prog.Inst) (first : compile.Frag) (second : compile.Frag) :
   Result (compile.Frag × (Slice prog.Inst))
@@ -204,7 +204,7 @@ def compile.append
     else ok (first, insts)
 
 /-- [go_regex::compile::cat]:
-    Source: 'lib/go-regex/src/compile.rs', lines 290:0-301:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 293:0-304:1 -/
 def compile.cat
   (insts : Slice prog.Inst) (first : compile.Frag) (second : compile.Frag) :
   Result (compile.Frag × (Slice prog.Inst))
@@ -227,7 +227,7 @@ def prog.Inst.set_branches
   ok { self with out, arg }
 
 /-- [go_regex::compile::alt]:
-    Source: 'lib/go-regex/src/compile.rs', lines 303:0-325:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 306:0-328:1 -/
 def compile.alt
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
   (first : compile.Frag) (second : compile.Frag) :
@@ -266,7 +266,7 @@ def compile.alt
         ok (r1, insts1, budget1, false)
 
 /-- [go_regex::compile::dot_opcode]:
-    Source: 'lib/go-regex/src/compile.rs', lines 328:0-334:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 331:0-337:1 -/
 def compile.dot_opcode (dot_matches_newline : Bool) : Result prog.InstOp := do
   if dot_matches_newline
   then ok prog.InstOp.RuneAny
@@ -278,14 +278,14 @@ def compile.dot_opcode (dot_matches_newline : Bool) : Result prog.InstOp := do
 def syntax.Flags.NON_GREEDY : Result Std.U16 := 1#u16 <<< 5#i32
 
 /-- [go_regex::compile::repeat_branch_order]:
-    Source: 'lib/go-regex/src/compile.rs', lines 337:0-340:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 340:0-343:1 -/
 def compile.repeat_branch_order (flags : Std.U16) : Result (Bool × Bool) := do
   let i ← syntax.Flags.NON_GREEDY
   let i1 ← lift (flags &&& i)
   ok (i1 != 0#u16, ¬ (i1 != 0#u16))
 
 /-- [go_regex::compile::capture_slot_index]:
-    Source: 'lib/go-regex/src/compile.rs', lines 343:0-345:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 346:0-348:1 -/
 def compile.capture_slot_index
   (index : Std.U32) (closing : Bool) : Result Std.U32 := do
   let i ← 2#u32 * index
@@ -293,7 +293,7 @@ def compile.capture_slot_index
   i + i1
 
 /-- [go_regex::compile::coalesce_empty_width]:
-    Source: 'lib/go-regex/src/compile.rs', lines 350:0-355:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 353:0-358:1 -/
 def compile.coalesce_empty_width
   (previous : Option Std.U8) (current : Option Std.U8) : Result Bool := do
   match previous with
@@ -323,7 +323,7 @@ def exec.select_literal_match
     ok (core.option.Option.is_some o)
 
 /-- [go_regex::exec::next_match_cursor]:
-    Source: 'lib/go-regex/src/exec.rs', lines 181:0-202:1 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 177:0-198:1 -/
 def exec.next_match_cursor
   (bytes : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
   (previous_end : Std.Usize) :
@@ -351,7 +351,7 @@ def exec.next_match_cursor
     ok (i1, «end» != previous_end)
 
 /-- [go_regex::exec::record_match]:
-    Source: 'lib/go-regex/src/exec.rs', lines 515:0-520:1 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 525:0-530:1 -/
 def exec.record_match
   (slots : Slice Std.Usize) (start : Std.Usize) («end» : Std.Usize) :
   Result (Slice Std.Usize)
@@ -364,7 +364,7 @@ def exec.record_match
   else ok slots
 
 /-- [go_regex::exec::write_capture]:
-    Source: 'lib/go-regex/src/exec.rs', lines 527:0-534:1 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 537:0-544:1 -/
 def exec.write_capture
   (slots : Slice Std.Usize) (index : Std.Usize) (pos : Std.Usize) :
   Result ((Option Std.Usize) × (Slice Std.Usize))
@@ -379,7 +379,7 @@ def exec.write_capture
               ok (o, slots1)
 
 /-- [go_regex::exec::is_word]:
-    Source: 'lib/go-regex/src/exec.rs', lines 549:0-551:1 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 559:0-561:1 -/
 def exec.is_word (b : Std.U8) : Result Bool := do
   if 48#u8 <= b
   then
@@ -441,13 +441,13 @@ def exec.is_word (b : Std.U8) : Result Bool := do
            | _ => ok false
 
 /-- [go_regex::exec::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::is_word}::call_once]:
-    Source: 'lib/go-regex/src/exec.rs', lines 549:0-551:1 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 559:0-561:1 -/
 def P.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
   (state : Std.U8 → Result Bool) (args : Std.U8) : Result Bool := do
   exec.is_word args
 
 /-- Trait implementation: [go_regex::exec::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::is_word}]
-    Source: 'lib/go-regex/src/exec.rs', lines 549:0-551:1 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 559:0-561:1 -/
 @[reducible]
 def P.Insts.CoreOpsFunctionFnOnceTupleU8Bool : core.ops.function.FnOnce (Std.U8
   → Result Bool) Std.U8 Bool := {
@@ -485,12 +485,12 @@ def syntax.EmptyOp.END_LINE : Result Std.U8 := 1#u8 <<< 1#i32
 def syntax.EmptyOp.BEGIN_LINE : Result Std.U8 := 1#u8 <<< 0#i32
 
 /-- [go_regex::exec::match_empty_width::{closure#1}]
-    Source: 'lib/go-regex/src/exec.rs', lines 565:61-565:75 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 575:61-575:75 -/
 @[reducible]
 def exec.match_empty_width.closure_1 := Unit
 
 /-- [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure#1}}::call_once]:
-    Source: 'lib/go-regex/src/exec.rs', lines 565:61-565:75 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 575:61-575:75 -/
 def
   exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
   (c : exec.match_empty_width.closure_1) (tupled_args : Std.U8) :
@@ -499,7 +499,7 @@ def
   ok (tupled_args != 10#u8)
 
 /-- Trait implementation: [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure#1}}]
-    Source: 'lib/go-regex/src/exec.rs', lines 565:61-565:75 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 575:61-575:75 -/
 @[reducible]
 def exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
   core.ops.function.FnOnce exec.match_empty_width.closure_1 Std.U8 Bool := {
@@ -508,12 +508,12 @@ def exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
 }
 
 /-- [go_regex::exec::match_empty_width::{closure}]
-    Source: 'lib/go-regex/src/exec.rs', lines 564:63-564:77 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 574:63-574:77 -/
 @[reducible]
 def exec.match_empty_width.closure := Unit
 
 /-- [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure}}::call_once]:
-    Source: 'lib/go-regex/src/exec.rs', lines 564:63-564:77 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 574:63-574:77 -/
 def
   exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
   (c : exec.match_empty_width.closure) (tupled_args : Std.U8) :
@@ -522,7 +522,7 @@ def
   ok (tupled_args != 10#u8)
 
 /-- Trait implementation: [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure}}]
-    Source: 'lib/go-regex/src/exec.rs', lines 564:63-564:77 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 574:63-574:77 -/
 @[reducible]
 def exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
   core.ops.function.FnOnce exec.match_empty_width.closure Std.U8 Bool := {
@@ -531,7 +531,7 @@ def exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
 }
 
 /-- [go_regex::exec::match_empty_width]:
-    Source: 'lib/go-regex/src/exec.rs', lines 561:0-578:1 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 571:0-588:1 -/
 def exec.match_empty_width
   (prev : Option Std.U8) (next : Option Std.U8) (mask : Std.U8) :
   Result Bool
@@ -987,7 +987,7 @@ def exec.match_empty_width
             else ok (boundary = i9)
 
 /-- [go_regex::exec::visit_pc]:
-    Source: 'lib/go-regex/src/exec.rs', lines 896:0-903:1 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 906:0-913:1 -/
 def exec.visit_pc
   (stamps : Slice Std.Usize) (pc : Std.Usize) (stamp : Std.Usize) :
   Result (Bool × (Slice Std.Usize))
@@ -1193,7 +1193,7 @@ def prog.matches_class
 def replace.MAX_GROUP_INDEX_PREFIX : Std.Usize := 100000000#usize
 
 /-- [go_regex::replace::capture_range]:
-    Source: 'lib/go-regex/src/replace.rs', lines 99:0-109:1 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 94:0-104:1 -/
 def replace.capture_range
   (slots : Slice Std.Usize) (index : Std.Usize) :
   Result (Option (Std.Usize × Std.Usize))
@@ -1213,7 +1213,7 @@ def replace.capture_range
       ok (some (start, i3))
 
 /-- [go_regex::replace::lookup_capture]: loop body 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 120:4-129:1 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 115:4-124:1 -/
 @[rust_loop_body]
 def replace.lookup_capture_loop.body
   {T0 : Type _} (coreopsfunctionFnT0TupleSharedStringBoolInst :
@@ -1238,7 +1238,7 @@ def replace.lookup_capture_loop.body
   else ok (done none)
 
 /-- [go_regex::replace::lookup_capture]: loop 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 120:4-129:1 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 115:4-124:1 -/
 @[rust_loop]
 def replace.lookup_capture_loop
   {T0 : Type _} (coreopsfunctionFnT0TupleSharedStringBoolInst :
@@ -1252,7 +1252,7 @@ def replace.lookup_capture_loop
     i
 
 /-- [go_regex::replace::lookup_capture]:
-    Source: 'lib/go-regex/src/replace.rs', lines 112:0-129:1 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 107:0-124:1 -/
 def replace.lookup_capture
   {T0 : Type _} (coreopsfunctionFnT0TupleShared0StringBoolInst :
   core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
@@ -1266,7 +1266,7 @@ def replace.lookup_capture
   | some index1 => replace.capture_range slots index1
 
 /-- [go_regex::replace::should_expand_template]:
-    Source: 'lib/go-regex/src/replace.rs', lines 132:0-137:1 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 127:0-132:1 -/
 def replace.should_expand_template
   (dollar : Option Std.Usize) : Result Bool := do
   match dollar with
@@ -1274,7 +1274,7 @@ def replace.should_expand_template
   | some _ => ok true
 
 /-- [go_regex::replace::DollarPrefix]
-    Source: 'lib/go-regex/src/replace.rs', lines 286:0-290:1 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 281:0-285:1 -/
 @[discriminant isize]
 inductive replace.DollarPrefix where
 | Escaped : replace.DollarPrefix
@@ -1282,7 +1282,7 @@ inductive replace.DollarPrefix where
 | Bare : replace.DollarPrefix
 
 /-- [go_regex::replace::dollar_prefix]:
-    Source: 'lib/go-regex/src/replace.rs', lines 293:0-299:1 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 288:0-294:1 -/
 def replace.dollar_prefix
   (next : Option Std.U8) : Result replace.DollarPrefix := do
   match next with
@@ -1294,7 +1294,7 @@ def replace.dollar_prefix
     | _ => ok replace.DollarPrefix.Bare
 
 /-- [go_regex::replace::after_dollar]:
-    Source: 'lib/go-regex/src/replace.rs', lines 302:0-306:1 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 297:0-301:1 -/
 def replace.after_dollar
   (bytes : Slice Std.U8) (dollar : Std.Usize) :
   Result (Std.Usize × replace.DollarPrefix)
@@ -1311,7 +1311,7 @@ def replace.after_dollar
   ok (next, dp)
 
 /-- [go_regex::replace::reference_bounds]: loop body 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 332:4-334:5 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 327:4-329:5 -/
 @[rust_loop_body]
 def replace.reference_bounds_loop.body
   {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
@@ -1332,7 +1332,7 @@ def replace.reference_bounds_loop.body
       ok (cont (chars1, end1))
 
 /-- [go_regex::replace::reference_bounds]: loop 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 332:4-334:5 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 327:4-329:5 -/
 @[rust_loop]
 def replace.reference_bounds_loop
   {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
@@ -1346,7 +1346,7 @@ def replace.reference_bounds_loop
     (chars, «end»)
 
 /-- [go_regex::replace::reference_bounds]:
-    Source: 'lib/go-regex/src/replace.rs', lines 328:0-345:1 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 323:0-340:1 -/
 def replace.reference_bounds
   {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
   core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
@@ -1374,7 +1374,7 @@ def replace.reference_bounds
     else ok (some («end», «end»))
 
 /-- [go_regex::replace::parse_group_index]: loop body 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 355:4-363:5 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 350:4-358:5 -/
 @[rust_loop_body]
 def replace.parse_group_index_loop0.body
   («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
@@ -1399,7 +1399,7 @@ def replace.parse_group_index_loop0.body
   else ok (done (num, true))
 
 /-- [go_regex::replace::parse_group_index]: loop 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 355:4-363:5 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 350:4-358:5 -/
 @[rust_loop]
 def replace.parse_group_index_loop0
   («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
@@ -1410,7 +1410,7 @@ def replace.parse_group_index_loop0
     (num, i)
 
 /-- [go_regex::replace::parse_group_index]: loop body 1:
-    Source: 'lib/go-regex/src/replace.rs', lines 355:4-363:5 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 350:4-358:5 -/
 @[rust_loop_body]
 def replace.parse_group_index_loop1.body
   («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
@@ -1435,7 +1435,7 @@ def replace.parse_group_index_loop1.body
   else ok (done (num, true))
 
 /-- [go_regex::replace::parse_group_index]: loop 1:
-    Source: 'lib/go-regex/src/replace.rs', lines 355:4-363:5 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 350:4-358:5 -/
 @[rust_loop]
 def replace.parse_group_index_loop1
   («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
@@ -1446,7 +1446,7 @@ def replace.parse_group_index_loop1
     (num, i)
 
 /-- [go_regex::replace::parse_group_index]:
-    Source: 'lib/go-regex/src/replace.rs', lines 347:0-366:1 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 342:0-361:1 -/
 def replace.parse_group_index
   («name» : Slice Std.U8) : Result (Option Std.Usize) := do
   let i := Slice.len «name»

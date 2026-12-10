@@ -179,6 +179,7 @@ pub(crate) struct Prog {
     pub(super) min_input_len: usize,
     pub(super) linear: bool,
     pub(super) cond: EmptyOp,
+    pub(crate) has_surrogate_prefix: bool,
     pub(super) prefilter: Option<Box<Prefilter>>,
     // Unlike an allocation address, this cannot be reused after a program is dropped.
     pub(super) dfa_id: u64,

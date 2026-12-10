@@ -123,10 +123,15 @@ impl ForcedTierBackend for LaneCBackend {
             Forced::PikeOnly => Tier::PikeOnly,
         };
         let (is_match, matched) = regex.is_match_with_tier_report(input, forced);
-        let (_, found) = regex.find_with_tier_report(input, forced);
-        // Both searches must attest the requested backend; a fallback on either reports the fallback.
-        let executed_tier = if observed(matched.executed_tier) == observed(found.executed_tier) { observed(matched.executed_tier) } else { Tier::Auto };
         let num_subexp = regex.num_subexp();
+        let mut slots = vec![usize::MAX; (num_subexp + 1) * 2];
+        let (_, captured) = regex.captures_read_with_tier_report(input, &mut slots, forced);
+        // Both searches must attest the requested backend; a fallback on either reports the fallback.
+        let executed_tier = if matched.executed_tier == captured.executed_tier {
+            observed(matched.executed_tier)
+        } else {
+            Tier::Auto
+        };
         let mut matches = Vec::new();
         let mut replaced = String::new();
         let mut template = go_regex::GoReplacement::new(replacement);
@@ -147,7 +152,7 @@ impl ForcedTierBackend for LaneCBackend {
             subexp_names: regex.subexp_names().to_vec(),
             results: vec![crate::EvalMatch { is_match: Some(is_match), find_all: Some(find_all), matches, replaced }],
         };
-        Ok((response, TierOutcome { executed_tier, cache_evictions: matched.cache_evictions.max(found.cache_evictions) }))
+        Ok((response, TierOutcome { executed_tier, cache_evictions: matched.cache_evictions.max(captured.cache_evictions) }))
     }
 }
 
@@ -183,6 +188,22 @@ fn cases() -> Vec<Case> {
             pattern: "a*b".into(),
             input: "aaaaab".into(),
             replacement: "$0!".into(),
+            cache_stress: false,
+            additional_tiers: &[Tier::TinyCacheLazyDfa],
+        },
+        Case {
+            label: "large DFA replays captures before the end of input",
+            pattern: r"(![ab]{130}c)\B".into(),
+            input: format!("---!{}cX", "a".repeat(130)),
+            replacement: "<$1>".into(),
+            cache_stress: false,
+            additional_tiers: &[],
+        },
+        Case {
+            label: "anchored genuine replacement character",
+            pattern: "^\u{fffd}(?:a|b)".into(),
+            input: "\u{fffd}a!".into(),
+            replacement: "<$0>".into(),
             cache_stress: false,
             additional_tiers: &[Tier::TinyCacheLazyDfa],
         },
@@ -439,6 +460,7 @@ pub(crate) fn run(diff: &mut Differential<'_>, feedback: &mut Feedback) -> Summa
                         tier_stats.unverified += 1;
                     } else {
                         tier_stats.fallback += 1;
+                        println!("  [TIER FALLBACK] {label}: requested={}, executed={}", tier.label(), outcome.executed_tier.label());
                     }
                 }
             }

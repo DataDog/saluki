@@ -5,6 +5,10 @@ name = "symbolic-equiv"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = ["verify-tiers"]
+verify-tiers = []
+
 [dependencies]
 aho-corasick = "1.1.4"
 go-regex = { path = "../.." }

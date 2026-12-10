@@ -98,6 +98,7 @@ pub(crate) fn literal(literal: Literal<'_>, pattern_len: usize, limits: Limits) 
         min_input_len: len,
         linear: true,
         cond: EmptyOp(0),
+        has_surrogate_prefix: false,
         prefilter: None,
         dfa_id: 0,
     })
@@ -198,6 +199,8 @@ fn compile_program(mut regexp: Regexp, slots: usize, mut budget: usize, go_shape
         prefix_end,
         min_input_len,
         cond,
+        // The Go-shaped path succeeds only after copying and rewriting a surrogate prefix.
+        has_surrogate_prefix: go_shape,
         prefilter: None,
         dfa_id: 0,
     })

@@ -45,6 +45,8 @@ use std::time::{Duration, Instant};
 
 use alphabet::{minterms, Symbol};
 use go_regex::{ErrorKind, Limits, Regex};
+#[cfg(feature = "verify-tiers")]
+use go_regex::{verify_tiers::Tier, GoReplacement};
 use oracle::{Eval, EvalMatch, Oracle, Spans, UnicodeInfo};
 use program::{Program, WireProgram};
 use search::{bounded_pike, symmetric_difference, LanguageSearch, PikeCase, PikeSearch};
@@ -57,6 +59,9 @@ const CURATED_K: usize = 5;
 const GENERATED_K: usize = 3;
 const FEEDBACK_K: usize = CURATED_K;
 const DEFAULT_RANDOM: usize = 200;
+
+#[cfg(feature = "verify-tiers")]
+const FORCED_TIERS: [Tier; 3] = [Tier::LazyDfaOnly, Tier::TinyCacheLazyDfa, Tier::PikeOnly];
 
 fn agree<T: PartialEq>([go, rust, lean]: &ByEngine<T>) -> bool {
     go == rust && go == lean
@@ -106,6 +111,8 @@ struct Compiled<'a> {
     regex: Regex,
     patterns: ByEngine<&'a str>,
     go_surrogate_prefix: Option<String>,
+    #[cfg(feature = "verify-tiers")]
+    anchored: bool,
 }
 
 impl<'a> Compiled<'a> {
@@ -121,10 +128,16 @@ impl<'a> Compiled<'a> {
         let rust = compile_bytecode(rust_pattern)
             .map_err(|err| format!("go-regex admitted {rust_pattern:?} but its bytecode compiler rejected it: {err}"))?;
         let go_surrogate_prefix = go.surrogate_prefix.clone();
+        #[cfg(feature = "verify-tiers")]
+        let anchored = rust.cond.0 & syntax::EmptyOp::BEGIN_TEXT != 0;
         let programs = [Program::from(go), Program::from(rust), Program::from(lean)];
         let alphabet = minterms(programs.iter().flat_map(Program::rune_sets).cloned().collect());
         let programs = programs.map(|p| p.lower(&alphabet));
-        Ok((admitted, Some(Self { alphabet, programs, regex, patterns, go_surrogate_prefix })))
+        Ok((admitted, Some(Self {
+            alphabet, programs, regex, patterns, go_surrogate_prefix,
+            #[cfg(feature = "verify-tiers")]
+            anchored,
+        })))
     }
 
     fn language(&self) -> LanguageSearch {
@@ -159,6 +172,30 @@ impl<'a> Compiled<'a> {
         Ok([go, rust, lean])
     }
 
+    #[cfg(feature = "verify-tiers")]
+    fn live_tier(&self, input: &str, replacement: &str, tier: Tier) -> (EvalMatch, bool) {
+        let (is_match, matched) = self.regex.is_match_with_tier_report(input, tier);
+        let mut slots = vec![usize::MAX; (self.regex.num_subexp() + 1) * 2];
+        let (_, captured) = self.regex.captures_read_with_tier_report(input, &mut slots, tier);
+        let executed = matched.executed_tier == tier && captured.executed_tier == tier;
+        let mut template = GoReplacement::new(replacement);
+        let mut replaced = String::new();
+        let mut last = 0;
+        let matches = self.regex.captures_iter_with_tier(input, tier).map(|capture| {
+            let whole = capture.get(0).expect("group zero participates");
+            replaced.push_str(&input[last..whole.start()]);
+            template.replace_append(&capture, &mut replaced);
+            last = whole.end();
+            (0..=self.regex.num_subexp())
+                .flat_map(|i| capture.get(i).map_or([-1, -1], |m| [m.start() as i32, m.end() as i32]))
+                .collect()
+        }).collect();
+        replaced.push_str(&input[last..]);
+        let find_all = self.regex.find_iter_with_tier(input, tier)
+            .map(|m| [m.start() as i32, m.end() as i32]).collect();
+        (EvalMatch { is_match: Some(is_match), find_all: Some(find_all), matches, replaced }, executed)
+    }
+
     fn captures(&self, oracles: &mut Oracles, k: usize) -> Result<(PikeSearch, CaptureEvidence)> {
         let mut evidence = CaptureEvidence::default();
         let search = bounded_pike(&self.programs, &self.alphabet, k, |cases| {
@@ -175,6 +212,10 @@ impl<'a> Compiled<'a> {
             return Err(format!("live oracle rejected bytecode-admitted patterns {:?}: Go {}, Lean {}", self.patterns, go.ok, lean.ok).into());
         }
         for (((input, modeled), go), lean) in inputs.into_iter().zip(modeled).zip(go.results).zip(lean.results) {
+            #[cfg(feature = "verify-tiers")]
+            if evidence.first_match.is_none() && !go.matches.is_empty() {
+                evidence.first_match = Some(input.clone());
+            }
             let actual = [go.matches, self.capture_spans(&input), lean.matches];
             if actual == modeled && agree(&actual) && !actual[0].is_empty()
                 && self.go_surrogate_prefix.as_ref().is_some_and(|prefix| input.starts_with(prefix))
@@ -205,6 +246,8 @@ fn witness_order(input: &str) -> (usize, usize, &str) {
 #[derive(Default)]
 struct CaptureEvidence {
     diffs: usize,
+    #[cfg(feature = "verify-tiers")]
+    first_match: Option<String>,
     first_diff: Option<(String, ByEngine<Spans>)>,
     model_drift: usize,
     d1_agreements: usize,
@@ -296,6 +339,8 @@ struct Stats {
     d1_agreements: usize,
     live_cases: usize,
     live_diffs: usize,
+    #[cfg(feature = "verify-tiers")]
+    tier_executions: [usize; FORCED_TIERS.len()],
     d1_probes: usize,
     /// Synthesized disagreement witnesses, appended to the feedback corpus.
     witnesses: Vec<corpus::FeedbackEntry>,
@@ -346,8 +391,21 @@ impl Stats {
             inputs.push(input);
         }
 
+        #[cfg(feature = "verify-tiers")]
+        if inputs.is_empty() {
+            // Equivalence normally has no counterexample to replay. Keep a matching
+            // representative from the bounded search so these patterns still run live.
+            inputs.push(evidence.first_match.unwrap_or_default());
+        }
+
         inputs.sort_unstable_by(|a, b| witness_order(a).cmp(&witness_order(b)));
         inputs.dedup();
+        #[cfg(feature = "verify-tiers")]
+        if !compiled.anchored {
+            let padding = "🙂".repeat(17); // 68 bytes, beyond the Auto DFA threshold.
+            let padded: Vec<_> = inputs.iter().map(|input| format!("{padding}{input}")).collect();
+            inputs.extend(padded);
+        }
         let eval = compiled.live(oracles, &inputs, replacement)?;
         let metadata = eval.each_ref().map(|e| (e.ok, e.num_subexp, e.subexp_names.as_slice()));
         if !agree(&metadata) {
@@ -361,6 +419,14 @@ impl Stats {
         for (i, input) in inputs.iter().enumerate() {
             self.live_cases += 1;
             let actual = eval.each_ref().map(|e| &e.results[i]);
+            #[cfg(feature = "verify-tiers")]
+            for (tier, count) in FORCED_TIERS.into_iter().zip(&mut self.tier_executions) {
+                let (forced, executed) = compiled.live_tier(input, replacement, tier);
+                *count += usize::from(executed);
+                if &forced != actual[0] {
+                    return Err(format!("{tier:?} differential on {pattern:?}, {input:?}, replacement {replacement:?}: Go {:?}, Rust {forced:?}", actual[0]).into());
+                }
+            }
             let mut drift = false;
             if let Some((_, modeled)) = run.witness.as_ref().filter(|(s, _)| s == input) {
                 let matched = actual.map(|e| e.is_match.unwrap());
@@ -410,6 +476,10 @@ impl Stats {
             println!("{corpus} D1: {} explicit prefix probes; {} PikeVM probes with live agreement on the runtime adaptation", self.d1_probes, self.d1_agreements);
         }
         println!("{corpus} live differential: {} witness/mutated inputs; {} disagreements", self.live_cases, self.live_diffs);
+        #[cfg(feature = "verify-tiers")]
+        for (tier, count) in FORCED_TIERS.into_iter().zip(self.tier_executions) {
+            println!("{corpus} {tier:?}: {count} live executions (fallbacks excluded)");
+        }
     }
 
     fn has_diffs(&self) -> bool {
@@ -486,6 +556,14 @@ fn main() -> Result<()> {
     );
     if [&curated, &ingested, &generated, &fuzzed].into_iter().any(Stats::has_diffs) {
         return Err("Go, Rust and Lean symbolic equivalence failed".into());
+    }
+    #[cfg(feature = "verify-tiers")]
+    if options.patterns.is_empty() {
+        for (i, tier) in FORCED_TIERS.into_iter().enumerate() {
+            if [&curated, &ingested, &generated, &fuzzed].iter().all(|stats| stats.tier_executions[i] == 0) {
+                return Err(format!("no live {tier:?} executions were observed").into());
+            }
+        }
     }
     Ok(())
 }

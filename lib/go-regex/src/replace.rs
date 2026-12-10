@@ -50,16 +50,11 @@ impl<'a> GoReplacement<'a> {
     }
 
     fn initial_capacity(self, caps: CaptureView<'_, '_>) -> usize {
-        let haystack_len = caps.haystack.len();
-        let matched_len = caps.slots[1] - caps.slots[0];
-        if self.template.len() >= matched_len {
-            return haystack_len;
-        }
-
-        // Capture references can be much longer than their spelling in the template.
-        let mut capacity = haystack_len - matched_len;
+        // Reserve for the untouched input and the first expanded replacement.
+        // Capture text can be much longer than the reference that expands to it.
+        let mut capacity = caps.haystack.len() - (caps.slots[1] - caps.slots[0]);
         self.expand(caps, |piece| capacity = capacity.saturating_add(piece.len()));
-        capacity.min(haystack_len)
+        capacity
     }
 
     fn expand(self, caps: CaptureView<'_, '_>, mut emit: impl FnMut(&str)) {
@@ -386,6 +381,21 @@ mod tests {
 
         let regex = Regex::new("(?<x>a)|(?<x>b)").unwrap();
         assert_eq!(regex.replace_all("b", "[$x|$1]"), "[b|]");
+    }
+
+    #[test]
+    fn first_expansion_reserves_room_for_capture_text_and_untouched_input() {
+        let input = format!("{}MATCH", "x".repeat(8192));
+        let expected = format!("{}<MATCH>", &input[..8192]);
+        for (pattern, replacement) in [("MATCH", "<$0>"), ("(?<hit>MATCH)", "<${hit}>")] {
+            let regex = Regex::new(pattern).unwrap();
+            let Cow::Owned(output) = regex.replace_all(&input, replacement) else {
+                panic!("expected a replacement for {pattern}");
+            };
+            assert_eq!(output, expected);
+            assert_eq!(output.capacity(), expected.len());
+            assert!(matches!(regex.replace_all("still absent", replacement), Cow::Borrowed("still absent")));
+        }
     }
 
     #[test]

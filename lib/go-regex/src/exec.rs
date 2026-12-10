@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, ops::Range};
 
 use memchr::{
     memchr,
@@ -63,11 +63,7 @@ pub(crate) fn find_with_tier(prog: &Prog, haystack: &str, start: usize, tier: Ti
 // Preserve Go's anchored prefix executor, including the surrogate-to-U+FFFD
 // encoding case. A rune DFA must not reinterpret that prefix as raw instructions.
 fn legacy_anchor(prog: &Prog, tier: Tier) -> bool {
-    prog.cond.0 & EmptyOp::BEGIN_TEXT != 0 && prog.linear && (tier == Tier::Auto || has_replacement_prefix(prog))
-}
-
-fn has_replacement_prefix(prog: &Prog) -> bool {
-    prog.cond.0 & EmptyOp::BEGIN_TEXT != 0 && prog.prefix.literal.contains('\u{fffd}')
+    prog.cond.0 & EmptyOp::BEGIN_TEXT != 0 && prog.linear && (tier == Tier::Auto || prog.has_surrogate_prefix)
 }
 
 #[inline]
@@ -263,8 +259,7 @@ pub(super) fn search_with_report(
         return false;
     }
     debug_assert!(haystack.is_char_boundary(start));
-    let replacement_prefix = has_replacement_prefix(prog);
-    let tier = if replacement_prefix { Tier::Auto } else { tier };
+    let tier = if prog.has_surrogate_prefix { Tier::Auto } else { tier };
     let prefilter = match tier {
         Tier::Auto | Tier::PrefilterLazyDfa => prog.prefilter.as_deref(),
         _ => None,
@@ -283,7 +278,7 @@ pub(super) fn search_with_report(
         Tier::Auto => {
             haystack.len() - start > SHORT_HAYSTACK
                 && (!prog.linear || prog.prefix.literal.is_empty() || prefilter.is_some())
-                && !replacement_prefix
+                && !prog.has_surrogate_prefix
         }
         Tier::PrefilterLazyDfa | Tier::LazyDfaOnly | Tier::TinyCacheLazyDfa => true,
         _ => false,
@@ -319,9 +314,10 @@ fn report_dfa(report: Option<&mut TierOutcome>, tier: Tier) {
 }
 
 fn search_dfa(
-    prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, mut start: usize, latest: usize, slots: &mut [usize],
+    prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, search_start: usize, latest: usize, slots: &mut [usize],
     tier: Tier, mut report: Option<&mut TierOutcome>,
 ) -> Option<bool> {
+    let mut start = search_start;
     let anchored = prog.cond.0 & EmptyOp::BEGIN_TEXT != 0;
     if anchored && start != 0 {
         return Some(false);
@@ -370,7 +366,9 @@ fn search_dfa(
             },
         );
         match result {
-            Some((Some(span), _)) => return Some(replay_span(prog, haystack, first, span.end, true, slots)),
+            Some((Some(span), _)) => {
+                return Some(replay_span(prog, haystack, search_start, first..span.end, true, slots, report));
+            }
             Some((None, last)) => retry_bytes = retry_bytes.saturating_sub(last - first + 1),
             None => {
                 start = first;
@@ -386,7 +384,7 @@ fn search_dfa(
     let tiny = tier == Tier::TinyCacheLazyDfa;
     let result = dfa::search(prog, haystack, start, anchored, boolean, tiny);
     report_dfa(
-        report,
+        report.as_deref_mut(),
         if result.is_some() {
             executed_tier
         } else {
@@ -408,14 +406,19 @@ fn search_dfa(
     Some(replay_span(
         prog,
         haystack,
-        first.unwrap_or(span.earliest),
-        span.end,
+        search_start,
+        first.unwrap_or(span.earliest)..span.end,
         first.is_some(),
         slots,
+        report,
     ))
 }
 
-fn replay_span(prog: &Prog, haystack: &str, first: usize, end: usize, exact_start: bool, slots: &mut [usize]) -> bool {
+fn replay_span(
+    prog: &Prog, haystack: &str, start: usize, span: Range<usize>, exact_start: bool, slots: &mut [usize],
+    report: Option<&mut TierOutcome>,
+) -> bool {
+    let Range { start: first, end } = span;
     if slots.is_empty() {
         return true;
     }
@@ -428,11 +431,18 @@ fn replay_span(prog: &Prog, haystack: &str, first: usize, end: usize, exact_star
     let latest = if exact_start {
         first
     } else {
-        end.min(haystack.len() - prog.min_input_len)
+        end.saturating_sub(prog.min_input_len)
     };
-    let matched = SCRATCH.with_borrow_mut(|scratch| scratch.pike(prog, None, haystack, first, latest, end, slots));
-    debug_assert!(matched && slots[1] == end);
-    matched
+    SCRATCH.with_borrow_mut(|scratch| {
+        let matched = scratch.pike(prog, None, haystack, first, latest, end, slots);
+        if matched && slots[1] == end {
+            return true;
+        }
+        debug_assert!(matched && slots[1] == end, "DFA span disagrees with Pike replay");
+        mark_tier(report, Tier::PikeOnly);
+        let latest = haystack.len() - prog.min_input_len;
+        scratch.pike(prog, None, haystack, start, latest, haystack.len(), slots)
+    })
 }
 
 fn legacy_search(
@@ -1238,6 +1248,41 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn large_dfa_replays_captures_before_the_end_of_input() {
+        let prog = program(r"(![ab]{130}c)\B", Limits::default());
+        assert!((129..=200).contains(&prog.insts.len()));
+        let text = format!("---!{}cX", "a".repeat(130));
+        let end = text.len() - 1;
+        assert_eq!(dfa::reverse_search(&prog, &text, 0, end, false), None);
+        let mut slots = [UNMATCHED; 4];
+        let mut report = TierOutcome::INITIAL;
+        assert!(read_captures(&prog, None, &text, 0, &mut slots, Tier::LazyDfaOnly, Some(&mut report)));
+        assert_eq!(report.executed_tier, Tier::LazyDfaOnly);
+        assert_eq!(slots, [3, end, 3, end]);
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "DFA span disagrees with Pike replay"))]
+    fn inconsistent_dfa_end_restarts_pike_at_original_start() {
+        let prog = program(r"(a|ab)", Limits::default());
+        let mut slots = [UNMATCHED; 4];
+        let mut report = TierOutcome::INITIAL;
+        assert!(replay_span(&prog, "axab", 0, 2..4, true, &mut slots, Some(&mut report)));
+        assert_eq!(report.executed_tier, Tier::PikeOnly);
+        assert_eq!(slots, [0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn genuine_replacement_character_does_not_mask_forced_dfa() {
+        let regex = crate::Regex::new("^\u{fffd}(?:a|b)").unwrap();
+        for tier in [Tier::LazyDfaOnly, Tier::TinyCacheLazyDfa] {
+            let (found, report) = regex.find_with_tier_report("\u{fffd}a!", tier);
+            assert_eq!(found.map(|m| m.range()), Some(0..4));
+            assert_eq!(report.executed_tier, tier);
         }
     }
 
