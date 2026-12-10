@@ -21,14 +21,14 @@ use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::Instant;
 
-use crate::core::backend::Backends;
+use crate::core::backends::container::{ContainerBackend, LINUX, WINDOWS};
+use crate::core::backends::host::{locate, HostBackend};
+use crate::core::backends::pod::PodBackend;
+use crate::core::backends::Backends;
 use crate::core::case::{self, CaseError};
-use crate::core::container::{ContainerBackend, LINUX, WINDOWS};
-use crate::core::host::{locate, HostBackend};
 use crate::core::lifecycle::{self, CaseRun};
 use crate::core::participant::{Enclosure, Os};
 use crate::core::plan::{self, CasePlan, Launch};
-use crate::core::pod::PodBackend;
 use crate::core::registry::Registry;
 use crate::core::result::TestResult;
 use crate::events::TestEvent;
