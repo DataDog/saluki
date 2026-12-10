@@ -42,7 +42,10 @@
 use std::{
     collections::VecDeque,
     error::Error as _,
+    future::poll_fn,
+    ops::ControlFlow,
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -72,10 +75,10 @@ use tokio::{
     select,
     sync::mpsc::{self, error::SendError},
     task::{JoinError, JoinSet},
-    time::sleep,
+    time::{sleep, Sleep},
 };
 use tokio_util::sync::CancellationToken;
-use tower::{BoxError, Service, ServiceBuilder, ServiceExt as _};
+use tower::{BoxError, Service, ServiceBuilder};
 use tracing::{debug, error, warn};
 use url::Url;
 
@@ -104,6 +107,24 @@ pub(crate) const ENDPOINT_CHANNEL_CAPACITY: usize = 8;
 
 type EndpointNameFn = dyn Fn(&Uri) -> Option<MetaString> + Send + Sync;
 
+type EndpointError<B> = RetryCircuitBreakerError<BoxError, Request<TransactionBody<B>>>;
+
+/// The service stack that sends the requests of one endpoint. See [`build_endpoint_service`].
+trait EndpointService<B>:
+    Service<Request<TransactionBody<B>>, Response = Response<Incoming>, Error = EndpointError<B>, Future: Send + 'static>
+{
+}
+
+impl<B, S> EndpointService<B> for S where
+    S: Service<
+        Request<TransactionBody<B>>,
+        Response = Response<Incoming>,
+        Error = EndpointError<B>,
+        Future: Send + 'static,
+    >
+{
+}
+
 struct InFlightTransaction<R> {
     metadata: Metadata,
     body_size: u64,
@@ -111,8 +132,7 @@ struct InFlightTransaction<R> {
     result: R,
 }
 
-type InFlightTransactionResult<B> =
-    InFlightTransaction<Result<EndpointResponse, RetryCircuitBreakerError<BoxError, Request<TransactionBody<B>>>>>;
+type InFlightTransactionResult<B> = InFlightTransaction<Result<EndpointResponse, EndpointError<B>>>;
 
 /// The response to a request, read inside the request's task.
 enum EndpointResponse {
@@ -146,157 +166,8 @@ async fn read_endpoint_response(response: Response<Incoming>, cancel: &Cancellat
     };
     EndpointResponse::Failure(status, body)
 }
+
 type InFlightTaskResult<B> = Result<InFlightTransactionResult<B>, JoinError>;
-
-fn prepare_transaction_for_dispatch<B>(
-    pending_txn: PendingTransaction<Transaction<B>>, retry_telemetry: &mut TransactionRetryTelemetry,
-    endpoint_name: &EndpointNameFn,
-) -> (Metadata, Request<TransactionBody<B>>, Option<TransactionRetryCounters>)
-where
-    B: Buf + Clone,
-{
-    let (txn, retry_counters) = match pending_txn {
-        PendingTransaction::HighPriority(txn) => (txn, None),
-        PendingTransaction::LowPriority(txn) => {
-            // Low-priority provenance drives Core Agent-compatible retry accounting, including input overflow.
-            let resolved = endpoint_name(txn.request_uri());
-            let logical = resolved.as_deref().unwrap_or_else(|| txn.request_uri().path());
-            let counters = retry_telemetry.counters_for(logical);
-            (txn, Some(counters))
-        }
-    };
-    let (metadata, request) = txn.into_parts();
-
-    (metadata, request, retry_counters)
-}
-
-async fn requeue_transaction<B>(
-    metadata: Metadata, request: Request<TransactionBody<B>>, pending_txns: &mut PendingTransactions<Transaction<B>>,
-    requeued_counters: Option<&TransactionRetryCounters>,
-) -> Result<PushResult, GenericError>
-where
-    B: Buf + Clone,
-{
-    let push_result = pending_txns
-        .push_low_priority(Transaction::reassemble(metadata, request))
-        .await?;
-    if let Some(counters) = requeued_counters {
-        counters.increment_requeued();
-    }
-
-    Ok(push_result)
-}
-
-async fn requeue_or_log<B>(
-    status: &str, metadata: Metadata, request: Request<TransactionBody<B>>,
-    pending_txns: &mut PendingTransactions<Transaction<B>>, requeued_counters: Option<&TransactionRetryCounters>,
-    telemetry: &ComponentTelemetry, endpoint_url: &str, endpoint_domain: &str,
-) where
-    B: Buf + Clone,
-{
-    match requeue_transaction(metadata, request, pending_txns, requeued_counters).await {
-        Ok(push_result) => track_queue_drops(telemetry, endpoint_domain, push_result),
-        Err(e) => {
-            error!(endpoint_url, error = %e, "Failed to re-enqueue {} transaction. Events may be permanently lost.", status)
-        }
-    }
-}
-
-async fn handle_in_flight_transaction_result<B>(
-    task_result: InFlightTaskResult<B>, pending_txns: &mut PendingTransactions<Transaction<B>>,
-    telemetry: &ComponentTelemetry, endpoint_url: &str, endpoint_domain: &str,
-) where
-    B: Buf + Clone,
-{
-    let InFlightTransaction {
-        metadata,
-        body_size,
-        retry_counters,
-        result,
-    } = match task_result {
-        Ok(in_flight_txn) => in_flight_txn,
-        Err(e) => {
-            error!(endpoint_url, error = %e, error_source = ?e.source(), "Request task failed to run to completion.");
-            return;
-        }
-    };
-
-    // Any low-priority transaction that reached the inner service counts as a retry on success,
-    // final Service error, Cancelled, or Retry; Open means no dispatch.
-    let reached_inner_service = !matches!(&result, Err(RetryCircuitBreakerError::Open(_)));
-    if reached_inner_service {
-        if let Some(counters) = retry_counters.as_ref() {
-            counters.increment_retries();
-        }
-    }
-
-    match result {
-        // We got a response -- maybe successful, maybe not -- so just process that. A rejected API key (HTTP 403) is
-        // surfaced by the inspection layer in the service stack rather than here, since a retriable 403 becomes a
-        // `Retry` result and never reaches this arm.
-        Ok(http_response) => process_http_response(
-            http_response,
-            metadata,
-            body_size,
-            telemetry,
-            endpoint_url,
-            endpoint_domain,
-        ),
-
-        // The service itself encountered an error while sending the request or receiving the response:
-        // connection reset by peer, I/O error, etc.
-        Err(RetryCircuitBreakerError::Service(e)) => {
-            telemetry.track_permanently_failed_transaction(&metadata, None, endpoint_domain);
-            error!(endpoint_url, error = %e, error_source = ?e.source(), "Failed to send request.");
-        }
-
-        // The request completed and needs to be retried, so re-enqueue it to the low-priority queue.
-        Err(RetryCircuitBreakerError::Retry(req)) => {
-            requeue_or_log(
-                "failed",
-                metadata,
-                req,
-                pending_txns,
-                None,
-                telemetry,
-                endpoint_url,
-                endpoint_domain,
-            )
-            .await;
-        }
-
-        // The request was rejected before inward dispatch, so re-enqueue it without counting another retry.
-        Err(RetryCircuitBreakerError::Open(req)) => {
-            requeue_or_log(
-                "failed",
-                metadata,
-                req,
-                pending_txns,
-                retry_counters.as_ref(),
-                telemetry,
-                endpoint_url,
-                endpoint_domain,
-            )
-            .await;
-        }
-
-        // The request was aborted by shutdown before it completed. The remote endpoint may already have
-        // received it, but we can't know, so requeue it to have it persisted with the rest.
-        Err(RetryCircuitBreakerError::Cancelled(req)) => {
-            requeue_or_log(
-                "aborted",
-                metadata,
-                req,
-                pending_txns,
-                retry_counters.as_ref(),
-                telemetry,
-                endpoint_url,
-                endpoint_domain,
-            )
-            .await;
-        }
-    }
-}
 
 /// Size of buffer chunks for request builder buffers.
 ///
@@ -630,10 +501,12 @@ where
         let secrets = secrets_refresher.gate.clone();
         secrets_refresher.spawn();
 
-        runtime::worker(
-            "io_loop",
-            run_io_loop(transactions_rx, io, secrets, config, metrics_builder, endpoints),
-        )
+        runtime::worker("io_loop", async move {
+            let spawner = EndpointSpawner::new(io, secrets, config, metrics_builder);
+            ForwarderIoLoop::spawn_endpoints(spawner, endpoints)
+                .run(transactions_rx)
+                .await;
+        })
         // The main I/O loop finishes only after its endpoint loops drain. See the module documentation.
         .with_shutdown_timeout(Duration::MAX)
         .spawn();
@@ -677,102 +550,157 @@ where
     }
 }
 
-async fn run_io_loop<B>(
-    mut transactions_rx: mpsc::Receiver<Transaction<B>>, io: ForwarderIo<B>, secrets: SecretsGate,
-    config: ForwarderConfiguration, metrics_builder: MetricsBuilder, resolved_endpoints: Vec<RoutableEndpoint>,
-) where
+/// The resources that the endpoint I/O loops of one kind of traffic share: authoritative traffic, or sketch shadow
+/// traffic.
+struct EndpointSpawner<B> {
+    io: ForwarderIo<B>,
+    secrets: SecretsGate,
+    config: ForwarderConfiguration,
+    metrics: MetricsBuilder,
+    queue_telemetry: SharedTransactionQueueTelemetry,
+}
+
+impl<B> EndpointSpawner<B>
+where
     B: Body + Buf + Clone + Send + Sync + 'static,
     B::Data: Send,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    // Spawn an endpoint I/O task for each endpoint we're configured to send to, which we'll forward transactions to.
-    let mut endpoint_txs = Vec::new();
-    let has_metrics_primary = resolved_endpoints
-        .iter()
-        .any(|endpoint| endpoint.route() == EndpointRoute::MetricsPrimary);
-    let shared_txnq_telemetry = SharedTransactionQueueTelemetry::from_builder(&metrics_builder);
-    let mut shadow_setup = None;
+    fn new(io: ForwarderIo<B>, secrets: SecretsGate, config: ForwarderConfiguration, metrics: MetricsBuilder) -> Self {
+        let queue_telemetry = SharedTransactionQueueTelemetry::from_builder(&metrics);
+        Self {
+            io,
+            secrets,
+            config,
+            metrics,
+            queue_telemetry,
+        }
+    }
 
-    for routable_endpoint in resolved_endpoints {
-        let shadow_enabled = config.endpoint_supports_sketch_shadow(&routable_endpoint, has_metrics_primary);
-        let (route, resolved_endpoint, target) = routable_endpoint.into_parts();
-        let endpoint_url = resolved_endpoint.endpoint().to_string();
-        let endpoint_domain = resolved_endpoint.endpoint().origin().ascii_serialization();
-        let task_name = endpoint_io_loop_task_name(&resolved_endpoint);
+    /// Returns the spawner for sketch shadow traffic, which has its own limits and telemetry.
+    fn for_sketch_shadow(&self) -> Self {
+        let config = self.config.for_sketch_shadow();
+        let metrics = self.metrics.clone().add_default_tag("traffic:sketch_shadow");
+        // Shadow transactions carry no event or data point counts. Their sent bytes, HTTP errors, and queue evictions
+        // still count, so tag them as validation traffic.
+        let mut io = self.io.clone();
+        io.telemetry = ComponentTelemetry::from_builder(&metrics);
+        let queue_telemetry = SharedTransactionQueueTelemetry::from_builder(&metrics);
+        Self {
+            io,
+            secrets: self.secrets.clone(),
+            config,
+            metrics,
+            queue_telemetry,
+        }
+    }
 
-        let spawn_endpoint_worker = |worker_io: &ForwarderIo<B>,
-                                     worker_config: &ForwarderConfiguration,
-                                     worker_metrics: &MetricsBuilder,
-                                     queue_telemetry: &SharedTransactionQueueTelemetry,
-                                     task_name: String| {
-            let endpoint_telemetry =
-                EndpointTelemetry::from_builder(worker_metrics, &endpoint_url, &endpoint_domain, queue_telemetry);
-            let (endpoint_tx, endpoint_rx) = mpsc::channel(ENDPOINT_CHANNEL_CAPACITY);
+    /// Spawns the I/O loop of `endpoint` as a child of the current process, and returns the sender of its input.
+    fn spawn(
+        &self, task_name: String, route: EndpointRoute, endpoint: &ResolvedEndpoint,
+    ) -> mpsc::Sender<Transaction<B>> {
+        let telemetry = EndpointTelemetry::from_builder(
+            &self.metrics,
+            endpoint.endpoint().as_str(),
+            &endpoint.endpoint().origin().ascii_serialization(),
+            &self.queue_telemetry,
+        );
+        let (tx, input) = mpsc::channel(ENDPOINT_CHANNEL_CAPACITY);
+        let worker = EndpointWorker {
+            input,
+            io: self.io.clone(),
+            secrets: self.secrets.clone(),
+            config: self.config.clone(),
+            telemetry,
+            route,
+            endpoint: endpoint.clone(),
+        };
 
-            runtime::worker(
-                task_name,
-                run_endpoint_io_loop(
-                    endpoint_rx,
-                    worker_io.clone(),
-                    secrets.clone(),
-                    worker_config.clone(),
-                    endpoint_telemetry,
-                    route,
-                    resolved_endpoint.clone(),
-                ),
-            )
+        runtime::worker(task_name, worker.run())
             // The drain of an endpoint can take longer than the default timeout. See the module documentation.
             .with_shutdown_timeout(Duration::MAX)
             .spawn();
-            endpoint_tx
-        };
+        tx
+    }
+}
 
-        let tx = spawn_endpoint_worker(
-            &io,
-            &config,
-            &metrics_builder,
-            &shared_txnq_telemetry,
-            task_name.clone(),
-        );
-        let shadow_tx = if shadow_enabled {
-            let (shadow_io, shadow_config, shadow_metrics, shadow_queue_telemetry) =
-                shadow_setup.get_or_insert_with(|| {
-                    let shadow_config = config.for_sketch_shadow();
-                    let shadow_metrics = metrics_builder.clone().add_default_tag("traffic:sketch_shadow");
-                    // Shadow transactions carry no event or data point counts. Their sent bytes, HTTP errors, and
-                    // queue evictions still count, so tag them as validation traffic.
-                    let mut shadow_io = io.clone();
-                    shadow_io.telemetry = ComponentTelemetry::from_builder(&shadow_metrics);
-                    let shadow_queue_telemetry = SharedTransactionQueueTelemetry::from_builder(&shadow_metrics);
-                    (shadow_io, shadow_config, shadow_metrics, shadow_queue_telemetry)
-                });
-            Some(spawn_endpoint_worker(
-                shadow_io,
-                shadow_config,
-                shadow_metrics,
-                shadow_queue_telemetry,
-                format!("{task_name}_sketch_shadow"),
-            ))
-        } else {
-            None
-        };
-        endpoint_txs.push(EndpointSender {
-            configured_endpoint: resolved_endpoint.configured_endpoint().to_string(),
-            endpoint_url,
-            endpoint_domain,
-            target,
-            route,
-            tx,
-            shadow_tx,
-        });
+/// The main I/O loop, which sends a copy of each transaction to the endpoint I/O loops that serve it.
+struct ForwarderIoLoop<B>
+where
+    B: Buf + Clone,
+{
+    endpoints: Vec<EndpointSender<B>>,
+    has_metrics_primary: bool,
+    telemetry: ComponentTelemetry,
+    shadow_telemetry: ComponentTelemetry,
+}
+
+impl<B> ForwarderIoLoop<B>
+where
+    B: Body + Buf + Clone + Send + Sync + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    /// Spawns an I/O loop for each endpoint.
+    ///
+    /// Call this from the process of the main I/O loop, so that the endpoint loops are its children.
+    fn spawn_endpoints(spawner: EndpointSpawner<B>, resolved_endpoints: Vec<RoutableEndpoint>) -> Self {
+        let has_metrics_primary = resolved_endpoints
+            .iter()
+            .any(|endpoint| endpoint.route() == EndpointRoute::MetricsPrimary);
+        let mut shadow_spawner = None;
+        let mut endpoints = Vec::with_capacity(resolved_endpoints.len());
+
+        for routable_endpoint in resolved_endpoints {
+            let shadow_enabled = spawner
+                .config
+                .endpoint_supports_sketch_shadow(&routable_endpoint, has_metrics_primary);
+            let (route, endpoint, target) = routable_endpoint.into_parts();
+            let task_name = endpoint_io_loop_task_name(&endpoint);
+
+            let tx = spawner.spawn(task_name.clone(), route, &endpoint);
+            let shadow_tx = shadow_enabled.then(|| {
+                shadow_spawner.get_or_insert_with(|| spawner.for_sketch_shadow()).spawn(
+                    format!("{task_name}_sketch_shadow"),
+                    route,
+                    &endpoint,
+                )
+            });
+            endpoints.push(EndpointSender {
+                configured_endpoint: endpoint.configured_endpoint().to_string(),
+                endpoint_url: endpoint.endpoint().to_string(),
+                endpoint_domain: endpoint.endpoint().origin().ascii_serialization(),
+                target,
+                route,
+                tx,
+                shadow_tx,
+            });
+        }
+
+        let telemetry = spawner.io.telemetry;
+        let shadow_telemetry = shadow_spawner.map_or_else(|| telemetry.clone(), |shadow| shadow.io.telemetry);
+        Self {
+            endpoints,
+            has_metrics_primary,
+            telemetry,
+            shadow_telemetry,
+        }
     }
 
-    let shadow_telemetry = shadow_setup
-        .as_ref()
-        .map_or_else(|| io.telemetry.clone(), |(shadow_io, ..)| shadow_io.telemetry.clone());
+    async fn run(self, mut transactions_rx: mpsc::Receiver<Transaction<B>>) {
+        while let Some(transaction) = transactions_rx.recv().await {
+            self.route(transaction).await;
+        }
 
-    // Listen for transactions to forward, and send a copy of each one to the matching endpoint I/O tasks.
-    while let Some(transaction) = transactions_rx.recv().await {
+        debug!("Requests channel for main I/O task complete. Stopping endpoint I/O tasks.");
+
+        // Dropping the endpoint senders lets each endpoint loop drain and stop. This process does not wait for them
+        // here: they are its children, so it does not finish until they do.
+        drop(self);
+    }
+
+    /// Sends a copy of `transaction` to each endpoint I/O loop that serves it.
+    async fn route(&self, transaction: Transaction<B>) {
         let is_metrics_request = transaction.metadata().payload_info.is_some()
             || is_metrics_request_uri(transaction.request_uri(), METRICS_SERIES_V3_PATH);
         let is_shadow = transaction
@@ -780,9 +708,13 @@ async fn run_io_loop<B>(
             .sketch_shadow
             .as_ref()
             .is_some_and(|shadow| shadow.is_shadow);
-        let telemetry = if is_shadow { &shadow_telemetry } else { &io.telemetry };
-        for endpoint_sender in &endpoint_txs {
-            if !should_route_to_endpoint(is_metrics_request, has_metrics_primary, endpoint_sender.route) {
+        let telemetry = if is_shadow {
+            &self.shadow_telemetry
+        } else {
+            &self.telemetry
+        };
+        for endpoint_sender in &self.endpoints {
+            if !should_route_to_endpoint(is_metrics_request, self.has_metrics_primary, endpoint_sender.route) {
                 continue;
             }
             if !matches_metrics_routing_targets(endpoint_sender.target, transaction.metadata()) {
@@ -805,13 +737,6 @@ async fn run_io_loop<B>(
             }
         }
     }
-
-    debug!("Requests channel for main I/O task complete. Stopping endpoint I/O tasks.");
-
-    // Drop our endpoint I/O task channels, which will cause them to shut down once they've processed all outstanding
-    // requests in their respective channel. We do not wait for that here. The endpoint tasks are our own children, and
-    // we do not finish until they finish. Thus, the drain stays in order, but this task does not track it.
-    drop(endpoint_txs);
 }
 
 struct EndpointSender<B>
@@ -964,265 +889,716 @@ impl EndpointTelemetry {
     }
 }
 
-/// Shutdown phase of an endpoint I/O loop.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Phase {
-    /// Input is open. Every pending transaction can be sent.
-    Running,
-
-    /// Input is closed and the delivery grace is running. Only transactions that were never sent can be sent.
-    Draining,
-
-    /// Nothing more is sent. Cancelled requests resolve and are requeued.
-    ///
-    /// A request that the retry policy cannot copy cannot be cancelled, so it holds this phase until it completes. The
-    /// production retry policies copy every request.
-    Settling,
+/// One endpoint I/O loop, before it starts.
+///
+/// [`run`][Self::run] takes the loop through its phases, and each transition consumes the loop and returns it in the
+/// next phase. [`Running`] ends when input closes, in [`Draining`] if there is a delivery grace or in [`Settling`] if
+/// there is not. `Draining` ends in `Settling` when the grace elapses, or in [`Stopped`] once nothing is left to send or
+/// settle. `Settling` ends in `Stopped`. A readiness error in `Running` or `Draining` goes straight to `Stopped`.
+struct EndpointWorker<B>
+where
+    B: Buf + Clone,
+{
+    input: mpsc::Receiver<Transaction<B>>,
+    io: ForwarderIo<B>,
+    secrets: SecretsGate,
+    config: ForwarderConfiguration,
+    telemetry: EndpointTelemetry,
+    route: EndpointRoute,
+    endpoint: ResolvedEndpoint,
 }
 
-async fn run_endpoint_io_loop<B>(
-    mut txns_rx: mpsc::Receiver<Transaction<B>>, io: ForwarderIo<B>, secrets: SecretsGate,
-    config: ForwarderConfiguration, mut endpoint_telemetry: EndpointTelemetry, route: EndpointRoute,
-    endpoint: ResolvedEndpoint,
-) where
+impl<B> EndpointWorker<B>
+where
     B: Body + Buf + Clone + Send + Sync + 'static,
     B::Data: Send,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    let queue_id = generate_retry_queue_id(io.context.clone(), &endpoint);
-    let endpoint_url = endpoint.endpoint().to_string();
-    let configured_endpoint = endpoint.configured_endpoint().to_string();
-    let endpoint_domain = endpoint.endpoint().origin().ascii_serialization();
-
-    // Match against the endpoint string from configuration, not the version-prefixed URL used for requests.
-    let v3_api = &config.v3_api;
-    let metrics_primary_v3_override = (route == EndpointRoute::MetricsPrimary)
-        .then(|| config.opw_metrics_v3_series_override())
-        .flatten();
-    let endpoint_v3_settings = if config.compressor_disables_metrics_v3() {
-        EndpointV3Settings::disabled()
-    } else {
-        EndpointV3Settings::from_v3_config(V3EndpointConfig {
-            configured_endpoint: &configured_endpoint,
-            series_config: &config.use_v3_api.series,
-            metrics_primary_v3_override,
-            serializer_v3_sketches_endpoints: &v3_api.sketches.endpoints,
-        })
-    };
-    debug!(
-        endpoint_url,
-        endpoint_concurrency = config.effective_endpoint_concurrency(),
-        configured_endpoint,
-        ?endpoint_v3_settings,
-        "Starting endpoint I/O task."
-    );
-    let endpoint_request_mapper = (io.endpoint_request_mapper_factory)(endpoint);
-
-    // Cancelling `grace` cancels every request. Requests sent before input closes capture `before_close`, so they can
-    // be cancelled on their own. See the module documentation.
-    let grace = CancellationToken::new();
-    let before_close = grace.child_token();
-    let breaker = RetryCircuitBreakerControl::default();
-    breaker.set_cancellation(before_close.clone());
-    let retry_policy = config
-        .retry
-        .to_default_http_retry_policy(secrets, endpoint_telemetry.retry_cause);
-    let mut service = build_endpoint_service(
-        &io,
-        &config,
-        retry_policy,
-        endpoint_request_mapper,
-        endpoint_url.clone(),
-        breaker.clone(),
-    );
-
-    let retry = &config.retry;
-    let retry_queue = build_retry_queue(retry, queue_id, io.retry_storage_path, &endpoint_url).await;
-    let queue_domain = MetaString::from(endpoint_domain.as_str());
-    let in_flight_telemetry = endpoint_telemetry.queue.clone();
-    let mut pending_txns = PendingTransactions::new(
-        config.endpoint_buffer_size,
-        retry_queue,
-        endpoint_telemetry.queue,
-        queue_domain.clone(),
-        retry.effective_capacity_time_interval_secs(),
-    );
-
-    let mut in_flight = JoinSet::new();
-    in_flight_telemetry.record_in_flight_requests(&queue_domain, 0);
-    let mut transaction_input_telemetry_by_endpoint = FastHashMap::<MetaString, TransactionInputTelemetry>::default();
-    let mut phase = Phase::Running;
-    let grace_timer = sleep(Duration::MAX);
-    tokio::pin!(grace_timer);
-
-    loop {
-        // Once input closes, nothing is sent until the loop takes in the close. A transaction sent in between would
-        // capture `before_close` and miss the grace.
-        let may_dispatch = match phase {
-            Phase::Running => !pending_txns.is_empty() && !txns_rx.is_closed(),
-            Phase::Draining => pending_txns.has_high_priority(),
-            Phase::Settling => false,
+    async fn run(self) {
+        let stopped = match self.start().await.serve().await {
+            ControlFlow::Break(stopped) => stopped,
+            ControlFlow::Continue(Closed::Settling(settling)) => settling.settle().await,
+            ControlFlow::Continue(Closed::Draining(draining)) => match draining.drain().await {
+                ControlFlow::Break(stopped) => stopped,
+                ControlFlow::Continue(settling) => settling.settle().await,
+            },
         };
-        // Once nothing is left to send or settle, the drain ends without waiting for the rest of the grace.
-        let grace_pending = phase == Phase::Draining && (pending_txns.has_high_priority() || !in_flight.is_empty());
+        stopped.finish().await;
+    }
 
-        select! {
-            // Try and drain the next transaction from our channel, and push it into the pending transactions queue.
-            maybe_txn = txns_rx.recv(), if phase == Phase::Running => match maybe_txn {
-                Some(txn) => {
-                    // Endpoint targeting was checked before dispatch to this task. Filter by protocol before queuing.
-                    let Some(txn) = prepare_metrics_transaction(txn, &configured_endpoint, &endpoint_v3_settings,
-                        config.compressor_disables_metrics_v3()) else { continue; };
-                    let transaction_size = txn.size_bytes();
-                    let resolved = (io.endpoint_name)(txn.request_uri());
-                    let logical = resolved.as_deref().unwrap_or_else(|| txn.request_uri().path());
-                    track_transaction_input_for_endpoint(
-                        &mut transaction_input_telemetry_by_endpoint,
-                        &io.telemetry,
-                        &endpoint_domain,
-                        logical,
-                        transaction_size,
-                    );
+    async fn start(self) -> EndpointIoLoop<B, impl EndpointService<B>, Running<B>> {
+        let Self {
+            input,
+            io,
+            secrets,
+            config,
+            telemetry,
+            route,
+            endpoint,
+        } = self;
 
-                    match pending_txns.push_high_priority(txn).await {
-                        Ok(push_result) => track_queue_drops(&io.telemetry, &endpoint_domain, push_result),
-                        Err(e) => error!(endpoint_url, error = %e, "Failed to enqueue transaction. Events may be permanently lost."),
-                    }
+        let queue_id = generate_retry_queue_id(io.context.clone(), &endpoint);
+        let endpoint_url = endpoint.endpoint().to_string();
+        let configured_endpoint = endpoint.configured_endpoint().to_string();
+        let endpoint_domain = endpoint.endpoint().origin().ascii_serialization();
+
+        // Match against the endpoint string from configuration, not the version-prefixed URL used for requests.
+        let disables_v3 = config.compressor_disables_metrics_v3();
+        let v3_api = &config.v3_api;
+        let metrics_primary_v3_override = (route == EndpointRoute::MetricsPrimary)
+            .then(|| config.opw_metrics_v3_series_override())
+            .flatten();
+        let v3_settings = if disables_v3 {
+            EndpointV3Settings::disabled()
+        } else {
+            EndpointV3Settings::from_v3_config(V3EndpointConfig {
+                configured_endpoint: &configured_endpoint,
+                series_config: &config.use_v3_api.series,
+                metrics_primary_v3_override,
+                serializer_v3_sketches_endpoints: &v3_api.sketches.endpoints,
+            })
+        };
+        debug!(
+            endpoint_url,
+            endpoint_concurrency = config.effective_endpoint_concurrency(),
+            configured_endpoint,
+            endpoint_v3_settings = ?v3_settings,
+            "Starting endpoint I/O task."
+        );
+        let endpoint_request_mapper = (io.endpoint_request_mapper_factory)(endpoint);
+
+        // Cancelling `grace` cancels every request. Requests sent before input closes capture `before_close`, so they can
+        // be cancelled on their own. See the module documentation.
+        let grace = CancellationToken::new();
+        let before_close = grace.child_token();
+        let breaker = RetryCircuitBreakerControl::default();
+        breaker.set_cancellation(before_close.clone());
+        let retry_policy = config
+            .retry
+            .to_default_http_retry_policy(secrets, telemetry.retry_cause);
+        let service = build_endpoint_service(
+            &io,
+            &config,
+            retry_policy,
+            endpoint_request_mapper,
+            endpoint_url.clone(),
+            breaker.clone(),
+        );
+
+        let retry = &config.retry;
+        let retry_queue = build_retry_queue(retry, queue_id, io.retry_storage_path, &endpoint_url).await;
+        let queue_domain = MetaString::from(endpoint_domain.as_str());
+        let in_flight_telemetry = telemetry.queue.clone();
+        let pending = PendingTransactions::new(
+            config.endpoint_buffer_size,
+            retry_queue,
+            telemetry.queue,
+            queue_domain.clone(),
+            retry.effective_capacity_time_interval_secs(),
+        );
+        let in_flight = InFlight::new(in_flight_telemetry, queue_domain);
+
+        EndpointIoLoop {
+            core: EndpointCore {
+                in_flight,
+                service,
+                queue: EndpointQueue {
+                    pending,
+                    telemetry: io.telemetry,
+                    retry_telemetry: telemetry.retry,
+                    endpoint_name: io.endpoint_name,
+                    endpoint_url,
+                    endpoint_domain,
                 },
-                None => {
-                    breaker.set_cancellation(grace.clone());
-                    if config.stop_timeout.is_zero() {
-                        debug!(endpoint_url, "Requests channel for endpoint I/O task complete. Cancelling any in-flight requests...");
-                        grace.cancel();
-                        phase = Phase::Settling;
-                    } else {
-                        debug!(endpoint_url, stop_timeout = ?config.stop_timeout, "Requests channel for endpoint I/O task complete. Sending queued transactions...");
-                        if !config.stop_wait_for_inflight {
-                            before_close.cancel();
-                        }
-                        breaker.set_fail_fast(true);
-                        if let Some(deadline) = tokio::time::Instant::now().checked_add(config.stop_timeout) {
-                            grace_timer.as_mut().reset(deadline);
-                        }
-                        phase = Phase::Draining;
-                    }
-                }
             },
+            phase: Running {
+                txns_rx: input,
+                configured_endpoint,
+                v3_settings,
+                disables_v3,
+                input_telemetry: FastHashMap::default(),
+                breaker,
+                grace,
+                before_close,
+                stop_timeout: config.stop_timeout,
+                stop_wait_for_inflight: config.stop_wait_for_inflight,
+            },
+        }
+    }
+}
 
-            // While there are pending transactions to send, wait for the service to become ready and then send the next
-            // one. After input closes, only transactions that were never sent are eligible.
-            svc = service.ready(), if may_dispatch => match svc {
-                Ok(svc) => {
+/// An endpoint I/O loop in phase `P`.
+#[must_use = "only `Stopped` flushes the pending transactions"]
+struct EndpointIoLoop<B, S, P>
+where
+    B: Buf + Clone,
+{
+    core: EndpointCore<B, S>,
+    phase: P,
+}
+
+/// Input is open. Every pending transaction can be sent.
+struct Running<B>
+where
+    B: Buf + Clone,
+{
+    txns_rx: mpsc::Receiver<Transaction<B>>,
+    configured_endpoint: String,
+    v3_settings: EndpointV3Settings,
+    disables_v3: bool,
+    input_telemetry: FastHashMap<MetaString, TransactionInputTelemetry>,
+    breaker: RetryCircuitBreakerControl,
+    grace: CancellationToken,
+    before_close: CancellationToken,
+    stop_timeout: Duration,
+    stop_wait_for_inflight: bool,
+}
+
+/// Input is closed and the delivery grace is running. Only transactions that were never sent can be sent.
+struct Draining {
+    grace: CancellationToken,
+    timer: Pin<Box<Sleep>>,
+}
+
+/// Nothing more is sent. Cancelled requests resolve and are requeued.
+///
+/// A request that the retry policy cannot copy cannot be cancelled, so it holds this phase until it completes. The
+/// production retry policies copy every request.
+struct Settling;
+
+/// Nothing more is sent. Only the flush remains.
+struct Stopped<B>
+where
+    B: Buf + Clone,
+{
+    /// The input of a loop that stops before its input closes. It stays open until the flush ends.
+    _input: Option<mpsc::Receiver<Transaction<B>>>,
+}
+
+/// The phase that follows the close of input. A zero grace skips `Draining`.
+enum Closed<B, S>
+where
+    B: Buf + Clone,
+{
+    Draining(EndpointIoLoop<B, S, Draining>),
+    Settling(EndpointIoLoop<B, S, Settling>),
+}
+
+impl<B, S> EndpointIoLoop<B, S, Running<B>>
+where
+    B: Buf + Clone + Send + 'static,
+    S: EndpointService<B>,
+{
+    async fn serve(mut self) -> ControlFlow<EndpointIoLoop<B, S, Stopped<B>>, Closed<B, S>> {
+        loop {
+            // Once input closes, nothing is sent until the loop takes in the close. A transaction sent in between would
+            // capture `before_close` and miss the grace.
+            let may_dispatch = !self.core.queue.pending.is_empty() && !self.phase.txns_rx.is_closed();
+
+            select! {
+                maybe_txn = self.phase.txns_rx.recv() => match maybe_txn {
+                    Some(txn) => self.accept(txn).await,
+                    None => return ControlFlow::Continue(self.close()),
+                },
+
+                ready = poll_fn(|cx| self.core.service.poll_ready(cx)), if may_dispatch => match ready {
                     // Input can close while the loop waits for a send slot. The service keeps the slot.
-                    if phase == Phase::Running && txns_rx.is_closed() {
-                        continue;
+                    Ok(()) if self.phase.txns_rx.is_closed() => {}
+                    Ok(()) => {
+                        // Dequeuing can read from disk, and requests can finish while it does, so dequeue first.
+                        let next = self.core.queue.pending.pop().await;
+                        self.core.dispatch(next, &self.phase.before_close).await;
                     }
-
-                    // Dequeuing can read from disk, and requests can finish while it does, so dequeue first.
-                    let pending_txn = if phase == Phase::Draining {
-                        pending_txns.pop_high_priority().map(PendingTransaction::HighPriority)
-                    } else {
-                        pending_txns.pop().await
-                    };
-
-                    // A finished request releases its concurrency permit before its task is joined, so collect
-                    // finished tasks before dispatching, or the in-flight count would include them.
-                    while let Some(task_result) = in_flight.try_join_next() {
-                        handle_in_flight_transaction_result(
-                            task_result,
-                            &mut pending_txns,
-                            &io.telemetry,
-                            &endpoint_url,
-                            &endpoint_domain,
-                        ).await;
+                    Err(e) => {
+                        self.core.report_readiness_error(e);
+                        return ControlFlow::Break(self.stop());
                     }
-
-                    if let Some(pending_txn) = pending_txn {
-                        let (metadata, request, retry_counters) = prepare_transaction_for_dispatch(
-                            pending_txn,
-                            &mut endpoint_telemetry.retry,
-                            io.endpoint_name.as_ref(),
-                        );
-                        let body_size = request.body().remaining() as u64;
-                        // The task also reads the response, so that a stalled body cannot block the loop. It stops
-                        // reading when the request's token is cancelled.
-                        let cancel = if phase == Phase::Draining { grace.clone() } else { before_close.clone() };
-                        let call = svc.call(request);
-                        in_flight.spawn(async move {
-                            let result = match call.await {
-                                Ok(response) => Ok(read_endpoint_response(response, &cancel).await),
-                                Err(e) => Err(e),
-                            };
-                            InFlightTransaction {
-                                metadata,
-                                body_size,
-                                retry_counters,
-                                result,
-                            }
-                        });
-
-                        debug!(endpoint_url, "Request sent.");
-                    }
-                    in_flight_telemetry.record_in_flight_requests(&queue_domain, in_flight.len());
                 },
-                Err(e) => match e {
-                    RetryCircuitBreakerError::Service(e) => {
-                        io.telemetry.track_sent_request_error();
-                        error!(endpoint_url, error = %e, error_source = ?e.source(), "Unexpected error when querying service for readiness.");
-                        break;
-                    },
-                    RetryCircuitBreakerError::Retry(_)
-                    | RetryCircuitBreakerError::Open(_)
-                    | RetryCircuitBreakerError::Cancelled(_) => {
-                        unreachable!("should not get retry, open, or cancelled error when querying service for readiness")
-                    },
-                }
-            },
 
-            // Drive any in-flight transactions to completion.
-            maybe_result = in_flight.join_next(), if !in_flight.is_empty() => {
-                let task_result = maybe_result.expect("in_flight marked as not being empty");
-                in_flight_telemetry.record_in_flight_requests(&queue_domain, in_flight.len());
-                handle_in_flight_transaction_result(
-                    task_result,
-                    &mut pending_txns,
-                    &io.telemetry,
-                    &endpoint_url,
-                    &endpoint_domain,
-                ).await;
-            },
-
-            () = &mut grace_timer, if grace_pending => {
-                warn!(endpoint_url, in_flight = in_flight.len(), "Forwarder stop timeout elapsed. Cancelling requests in flight.");
-                grace.cancel();
-                phase = Phase::Settling;
-            },
-
-            else => break,
+                Some(task_result) = self.core.in_flight.tasks.join_next(), if !self.core.in_flight.is_empty() => {
+                    self.core.complete(task_result).await;
+                },
+            }
         }
     }
 
-    // Flush any outstanding transactions in the pending transactions queue, which will potentially enqueue them to disk
-    // if we have disk persistent enabled for the retry queue.
-    match pending_txns.flush().await {
-        // If we successfully flushed the pending transactions, track the number of events that were dropped, if any.
-        Ok(flush_result) => {
+    async fn accept(&mut self, txn: Transaction<B>) {
+        let Running {
+            configured_endpoint,
+            v3_settings,
+            disables_v3,
+            input_telemetry,
+            ..
+        } = &mut self.phase;
+        // Endpoint targeting was checked before dispatch to this task. Filter by protocol before queuing.
+        let Some(txn) = prepare_metrics_transaction(txn, configured_endpoint, v3_settings, *disables_v3) else {
+            return;
+        };
+        self.core.queue.enqueue(txn, input_telemetry).await;
+    }
+
+    /// Takes in the close of input. See the module documentation.
+    fn close(self) -> Closed<B, S> {
+        let Self {
+            core,
+            phase:
+                Running {
+                    breaker,
+                    grace,
+                    before_close,
+                    stop_timeout,
+                    stop_wait_for_inflight,
+                    ..
+                },
+        } = self;
+        let endpoint_url = core.queue.endpoint_url.as_str();
+
+        breaker.set_cancellation(grace.clone());
+        if stop_timeout.is_zero() {
             debug!(
-                items_dropped = flush_result.items_dropped,
-                events_dropped = flush_result.events_dropped,
-                "Flushed pending transactions prior to shutdown."
+                endpoint_url,
+                "Requests channel for endpoint I/O task complete. Cancelling any in-flight requests..."
             );
-            track_queue_drops(&io.telemetry, &endpoint_domain, flush_result);
+            grace.cancel();
+            return Closed::Settling(EndpointIoLoop { core, phase: Settling });
         }
-        Err(e) => {
-            error!(endpoint_url, error = %e, "Failed to flush pending transactions. Events may be permanently lost.")
+
+        debug!(
+            endpoint_url,
+            ?stop_timeout,
+            "Requests channel for endpoint I/O task complete. Sending queued transactions..."
+        );
+        if !stop_wait_for_inflight {
+            before_close.cancel();
+        }
+        breaker.set_fail_fast(true);
+        let timer = Box::pin(sleep(stop_timeout));
+        Closed::Draining(EndpointIoLoop {
+            core,
+            phase: Draining { grace, timer },
+        })
+    }
+
+    fn stop(self) -> EndpointIoLoop<B, S, Stopped<B>> {
+        EndpointIoLoop {
+            core: self.core,
+            phase: Stopped {
+                _input: Some(self.phase.txns_rx),
+            },
+        }
+    }
+}
+
+impl<B, S> EndpointIoLoop<B, S, Draining>
+where
+    B: Buf + Clone + Send + 'static,
+    S: EndpointService<B>,
+{
+    async fn drain(mut self) -> ControlFlow<EndpointIoLoop<B, S, Stopped<B>>, EndpointIoLoop<B, S, Settling>> {
+        loop {
+            let has_unsent = self.core.queue.pending.has_high_priority();
+            // Once nothing is left to send or settle, the drain ends without waiting for the rest of the grace.
+            let grace_pending = has_unsent || !self.core.in_flight.is_empty();
+
+            select! {
+                ready = poll_fn(|cx| self.core.service.poll_ready(cx)), if has_unsent => match ready {
+                    Ok(()) => {
+                        let next = self.core.queue.pending.pop_high_priority().map(PendingTransaction::HighPriority);
+                        self.core.dispatch(next, &self.phase.grace).await;
+                    }
+                    Err(e) => {
+                        self.core.report_readiness_error(e);
+                        return ControlFlow::Break(self.stop());
+                    }
+                },
+
+                Some(task_result) = self.core.in_flight.tasks.join_next(), if !self.core.in_flight.is_empty() => {
+                    self.core.complete(task_result).await;
+                },
+
+                () = self.phase.timer.as_mut(), if grace_pending => return ControlFlow::Continue(self.expire()),
+
+                else => return ControlFlow::Break(self.stop()),
+            }
         }
     }
 
-    // Any request still in flight here is aborted when the set is dropped, so none remain once this task stops.
-    in_flight_telemetry.record_in_flight_requests(&queue_domain, 0);
+    /// Ends the grace, and cancels every request in flight.
+    fn expire(self) -> EndpointIoLoop<B, S, Settling> {
+        warn!(
+            endpoint_url = self.core.queue.endpoint_url.as_str(),
+            in_flight = self.core.in_flight.len(),
+            "Forwarder stop timeout elapsed. Cancelling requests in flight."
+        );
+        self.phase.grace.cancel();
+        EndpointIoLoop {
+            core: self.core,
+            phase: Settling,
+        }
+    }
 
-    debug!(endpoint_url, "Endpoint I/O task stopped.");
+    fn stop(self) -> EndpointIoLoop<B, S, Stopped<B>> {
+        EndpointIoLoop {
+            core: self.core,
+            phase: Stopped { _input: None },
+        }
+    }
+}
+
+impl<B, S> EndpointIoLoop<B, S, Settling>
+where
+    B: Buf + Clone + Send + 'static,
+{
+    async fn settle(mut self) -> EndpointIoLoop<B, S, Stopped<B>> {
+        while let Some(task_result) = self.core.in_flight.tasks.join_next().await {
+            self.core.complete(task_result).await;
+        }
+        EndpointIoLoop {
+            core: self.core,
+            phase: Stopped { _input: None },
+        }
+    }
+}
+
+impl<B, S> EndpointIoLoop<B, S, Stopped<B>>
+where
+    B: Buf + Clone + Send + 'static,
+{
+    /// Flushes the pending transactions, which persists them if disk storage is enabled.
+    async fn finish(self) {
+        let Self { core, phase } = self;
+        core.finish().await;
+        drop(phase);
+    }
+}
+
+/// The state that every phase of an endpoint I/O loop shares.
+struct EndpointCore<B, S>
+where
+    B: Buf + Clone,
+{
+    in_flight: InFlight<B>,
+    service: S,
+    queue: EndpointQueue<B>,
+}
+
+impl<B, S> EndpointCore<B, S>
+where
+    B: Buf + Clone + Send + 'static,
+{
+    async fn complete(&mut self, task_result: InFlightTaskResult<B>) {
+        self.in_flight.record();
+        self.queue.complete(task_result).await;
+    }
+
+    fn report_readiness_error(&self, error: EndpointError<B>) {
+        match error {
+            RetryCircuitBreakerError::Service(e) => {
+                self.queue.telemetry.track_sent_request_error();
+                error!(
+                    endpoint_url = self.queue.endpoint_url.as_str(),
+                    error = %e,
+                    error_source = ?e.source(),
+                    "Unexpected error when querying service for readiness."
+                );
+            }
+            RetryCircuitBreakerError::Retry(_)
+            | RetryCircuitBreakerError::Open(_)
+            | RetryCircuitBreakerError::Cancelled(_) => {
+                unreachable!("should not get retry, open, or cancelled error when querying service for readiness")
+            }
+        }
+    }
+
+    async fn finish(self) {
+        let Self { in_flight, queue, .. } = self;
+        let EndpointQueue {
+            pending,
+            telemetry,
+            endpoint_url,
+            endpoint_domain,
+            ..
+        } = queue;
+
+        match pending.flush().await {
+            Ok(flush_result) => {
+                debug!(
+                    items_dropped = flush_result.items_dropped,
+                    events_dropped = flush_result.events_dropped,
+                    "Flushed pending transactions prior to shutdown."
+                );
+                track_queue_drops(&telemetry, &endpoint_domain, flush_result);
+            }
+            Err(e) => {
+                error!(endpoint_url, error = %e, "Failed to flush pending transactions. Events may be permanently lost.")
+            }
+        }
+
+        // Any request still in flight here is aborted, so none remain once this task stops.
+        in_flight.abort();
+
+        debug!(endpoint_url, "Endpoint I/O task stopped.");
+    }
+}
+
+impl<B, S> EndpointCore<B, S>
+where
+    B: Buf + Clone + Send + 'static,
+    S: EndpointService<B>,
+{
+    /// Collects finished requests, and then sends `next`.
+    ///
+    /// Call this once the service is ready, and take `next` from the queue before calling it.
+    async fn dispatch(&mut self, next: Option<PendingTransaction<Transaction<B>>>, cancel: &CancellationToken) {
+        // A finished request releases its concurrency permit before its task is joined, so collect finished tasks
+        // before dispatching, or the in-flight count would include them. The count is recorded once, after the send.
+        while let Some(task_result) = self.in_flight.tasks.try_join_next() {
+            self.queue.complete(task_result).await;
+        }
+
+        if let Some(next) = next {
+            let (metadata, request, retry_counters) = self.queue.prepare(next);
+            let body_size = request.body().remaining() as u64;
+            // The task also reads the response, so that a stalled body cannot block the loop. It stops reading when the
+            // request's token is cancelled.
+            let cancel = cancel.clone();
+            let call = self.service.call(request);
+            self.in_flight.tasks.spawn(async move {
+                let result = match call.await {
+                    Ok(response) => Ok(read_endpoint_response(response, &cancel).await),
+                    Err(e) => Err(e),
+                };
+                InFlightTransaction {
+                    metadata,
+                    body_size,
+                    retry_counters,
+                    result,
+                }
+            });
+
+            debug!(endpoint_url = self.queue.endpoint_url.as_str(), "Request sent.");
+        }
+        self.in_flight.record();
+    }
+}
+
+/// The requests of one endpoint that are in flight, and the gauge that counts them.
+struct InFlight<B> {
+    tasks: JoinSet<InFlightTransactionResult<B>>,
+    telemetry: TransactionQueueTelemetry,
+    domain: MetaString,
+}
+
+impl<B> InFlight<B> {
+    /// Creates an empty set.
+    ///
+    /// `telemetry` must be a clone of the queue telemetry of the same endpoint, so that both report under one endpoint.
+    fn new(telemetry: TransactionQueueTelemetry, domain: MetaString) -> Self {
+        let in_flight = Self {
+            tasks: JoinSet::new(),
+            telemetry,
+            domain,
+        };
+        in_flight.record();
+        in_flight
+    }
+
+    fn len(&self) -> usize {
+        self.tasks.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+
+    fn record(&self) {
+        self.telemetry.record_in_flight_requests(&self.domain, self.tasks.len());
+    }
+
+    fn abort(self) {
+        drop(self.tasks);
+        self.telemetry.record_in_flight_requests(&self.domain, 0);
+    }
+}
+
+/// The pending transactions of one endpoint, and the accounting of what happens to each one.
+struct EndpointQueue<B>
+where
+    B: Buf + Clone,
+{
+    pending: PendingTransactions<Transaction<B>>,
+    telemetry: ComponentTelemetry,
+    retry_telemetry: TransactionRetryTelemetry,
+    endpoint_name: Arc<EndpointNameFn>,
+    endpoint_url: String,
+    endpoint_domain: String,
+}
+
+impl<B> EndpointQueue<B>
+where
+    B: Buf + Clone,
+{
+    /// Queues a transaction for its first attempt.
+    async fn enqueue(
+        &mut self, txn: Transaction<B>, input_telemetry: &mut FastHashMap<MetaString, TransactionInputTelemetry>,
+    ) {
+        let transaction_size = txn.size_bytes();
+        let resolved = (self.endpoint_name)(txn.request_uri());
+        let logical = resolved.as_deref().unwrap_or_else(|| txn.request_uri().path());
+        track_transaction_input_for_endpoint(
+            input_telemetry,
+            &self.telemetry,
+            &self.endpoint_domain,
+            logical,
+            transaction_size,
+        );
+
+        match self.pending.push_high_priority(txn).await {
+            Ok(push_result) => track_queue_drops(&self.telemetry, &self.endpoint_domain, push_result),
+            Err(e) => error!(
+                endpoint_url = self.endpoint_url.as_str(),
+                error = %e,
+                "Failed to enqueue transaction. Events may be permanently lost."
+            ),
+        }
+    }
+
+    /// Splits a transaction taken from the queue into the parts that a request task needs.
+    fn prepare(
+        &mut self, pending_txn: PendingTransaction<Transaction<B>>,
+    ) -> (Metadata, Request<TransactionBody<B>>, Option<TransactionRetryCounters>) {
+        let (txn, retry_counters) = match pending_txn {
+            PendingTransaction::HighPriority(txn) => (txn, None),
+            PendingTransaction::LowPriority(txn) => {
+                // Low-priority provenance drives Core Agent-compatible retry accounting, including input overflow.
+                let resolved = (self.endpoint_name)(txn.request_uri());
+                let logical = resolved.as_deref().unwrap_or_else(|| txn.request_uri().path());
+                let counters = self.retry_telemetry.counters_for(logical);
+                (txn, Some(counters))
+            }
+        };
+        let (metadata, request) = txn.into_parts();
+
+        (metadata, request, retry_counters)
+    }
+
+    /// Handles the result of a request task.
+    async fn complete(&mut self, task_result: InFlightTaskResult<B>) {
+        let InFlightTransaction {
+            metadata,
+            body_size,
+            retry_counters,
+            result,
+        } = match task_result {
+            Ok(in_flight_txn) => in_flight_txn,
+            Err(e) => {
+                error!(endpoint_url = self.endpoint_url.as_str(), error = %e, error_source = ?e.source(), "Request task failed to run to completion.");
+                return;
+            }
+        };
+
+        // Any low-priority transaction that reached the inner service counts as a retry on success,
+        // final Service error, Cancelled, or Retry; Open means no dispatch.
+        let reached_inner_service = !matches!(&result, Err(RetryCircuitBreakerError::Open(_)));
+        if reached_inner_service {
+            if let Some(counters) = retry_counters.as_ref() {
+                counters.increment_retries();
+            }
+        }
+
+        match result {
+            // We got a response -- maybe successful, maybe not -- so just process that. A rejected API key (HTTP 403) is
+            // surfaced by the inspection layer in the service stack rather than here, since a retriable 403 becomes a
+            // `Retry` result and never reaches this arm.
+            Ok(response) => self.record_response(response, metadata, body_size),
+
+            // The service itself encountered an error while sending the request or receiving the response:
+            // connection reset by peer, I/O error, etc.
+            Err(RetryCircuitBreakerError::Service(e)) => {
+                self.telemetry
+                    .track_permanently_failed_transaction(&metadata, None, &self.endpoint_domain);
+                error!(endpoint_url = self.endpoint_url.as_str(), error = %e, error_source = ?e.source(), "Failed to send request.");
+            }
+
+            // The request completed and needs to be retried, so re-enqueue it to the low-priority queue.
+            Err(RetryCircuitBreakerError::Retry(req)) => self.requeue("failed", metadata, req, None).await,
+
+            // The request was rejected before inward dispatch, so re-enqueue it without counting another retry.
+            Err(RetryCircuitBreakerError::Open(req)) => {
+                self.requeue("failed", metadata, req, retry_counters.as_ref()).await
+            }
+
+            // The request was aborted by shutdown before it completed. The remote endpoint may already have
+            // received it, but we can't know, so requeue it to have it persisted with the rest.
+            Err(RetryCircuitBreakerError::Cancelled(req)) => {
+                self.requeue("aborted", metadata, req, retry_counters.as_ref()).await
+            }
+        }
+    }
+
+    async fn requeue(
+        &mut self, status: &str, metadata: Metadata, request: Request<TransactionBody<B>>,
+        requeued_counters: Option<&TransactionRetryCounters>,
+    ) {
+        match self
+            .pending
+            .push_low_priority(Transaction::reassemble(metadata, request))
+            .await
+        {
+            Ok(push_result) => {
+                if let Some(counters) = requeued_counters {
+                    counters.increment_requeued();
+                }
+                track_queue_drops(&self.telemetry, &self.endpoint_domain, push_result);
+            }
+            Err(e) => {
+                error!(endpoint_url = self.endpoint_url.as_str(), error = %e, "Failed to re-enqueue {} transaction. Events may be permanently lost.", status)
+            }
+        }
+    }
+
+    /// Updates telemetry and logs for the response to a request.
+    fn record_response(&self, response: EndpointResponse, metadata: Metadata, body_size: u64) {
+        let endpoint_url = self.endpoint_url.as_str();
+        let domain = self.endpoint_domain.as_str();
+        match response {
+            EndpointResponse::Success(status) => {
+                debug!(endpoint_url, %status, "Request completed.");
+
+                // Reaching a successful intake response means the whole pipeline
+                // ran. This is a useful signal for process health but also
+                // acts as a checkpoint anchor for Antithesis replay: at this point
+                // there is a nominally functional system.
+                //
+                // No-op outside the `antithesis` feature build.
+                saluki_antithesis::sometimes!(
+                    true,
+                    "ADP forwarded a payload to the intake",
+                    { "domain": domain }
+                );
+
+                self.telemetry
+                    .track_successful_transaction(&metadata, body_size, domain);
+            }
+            EndpointResponse::Failure(status, error_body) => {
+                self.telemetry
+                    .track_permanently_failed_transaction(&metadata, Some(status), domain);
+
+                match error_body {
+                    ErrorBody::Received(body) => {
+                        let body_str = String::from_utf8_lossy(&body[..]);
+                        error!(endpoint_url, %status, "Received non-success response. Body: {}", body_str);
+                    }
+                    ErrorBody::Unreadable(e) => {
+                        error!(endpoint_url, %status, error = %e, "Failed to read response body of non-success response.");
+                    }
+                    ErrorBody::Abandoned => {
+                        error!(endpoint_url, %status, "Received non-success response. Stopped reading its body at shutdown.");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Builds the service stack that sends the requests of one endpoint.
@@ -1241,12 +1617,7 @@ async fn run_endpoint_io_loop<B>(
 fn build_endpoint_service<B>(
     io: &ForwarderIo<B>, config: &ForwarderConfiguration, retry_policy: SecretsHttpRetryPolicy<Incoming>,
     endpoint_request_mapper: EndpointRequestMapper<B>, endpoint_url: String, breaker: RetryCircuitBreakerControl,
-) -> impl Service<
-    Request<TransactionBody<B>>,
-    Response = Response<Incoming>,
-    Error = RetryCircuitBreakerError<BoxError, Request<TransactionBody<B>>>,
-    Future: Send + 'static,
->
+) -> impl EndpointService<B>
 where
     B: Body + Buf + Clone + Send + Sync + 'static,
     B::Data: Send,
@@ -1344,48 +1715,6 @@ fn track_queue_drops(telemetry: &ComponentTelemetry, domain: &str, push_result: 
     telemetry.track_dropped_events(push_result.events_dropped);
     telemetry.track_data_points_dropped(domain, push_result.data_points_dropped);
     telemetry.track_dropped_bytes(domain, push_result.bytes_dropped);
-}
-
-/// Processes an HTTP response to a forwarded intake request, updating telemetry and logging as appropriate.
-fn process_http_response(
-    response: EndpointResponse, metadata: Metadata, body_size: u64, telemetry: &ComponentTelemetry, endpoint_url: &str,
-    domain: &str,
-) {
-    match response {
-        EndpointResponse::Success(status) => {
-            debug!(endpoint_url, %status, "Request completed.");
-
-            // Reaching a successful intake response means the whole pipeline
-            // ran. This is a useful signal for process health but also
-            // acts as a checkpoint anchor for Antithesis replay: at this point
-            // there is a nominally functional system.
-            //
-            // No-op outside the `antithesis` feature build.
-            saluki_antithesis::sometimes!(
-                true,
-                "ADP forwarded a payload to the intake",
-                { "domain": domain }
-            );
-
-            telemetry.track_successful_transaction(&metadata, body_size, domain);
-        }
-        EndpointResponse::Failure(status, error_body) => {
-            telemetry.track_permanently_failed_transaction(&metadata, Some(status), domain);
-
-            match error_body {
-                ErrorBody::Received(body) => {
-                    let body_str = String::from_utf8_lossy(&body[..]);
-                    error!(endpoint_url, %status, "Received non-success response. Body: {}", body_str);
-                }
-                ErrorBody::Unreadable(e) => {
-                    error!(endpoint_url, %status, error = %e, "Failed to read response body of non-success response.");
-                }
-                ErrorBody::Abandoned => {
-                    error!(endpoint_url, %status, "Received non-success response. Stopped reading its body at shutdown.");
-                }
-            }
-        }
-    }
 }
 
 fn build_diagnostics_layer(emitter: DiagnosticsEmitter, endpoint_url: String) -> HttpInspectionLayer {
@@ -2038,6 +2367,19 @@ mod tests {
         (uri.path() == "/api/v2/series").then(|| MetaString::from_static("series_v2"))
     }
 
+    fn test_endpoint_queue(domain: &str) -> EndpointQueue<FrozenChunkedBytesBuffer> {
+        let (queue_telemetry, queue_domain) = transaction_queue_telemetry();
+        let retry_queue = RetryQueue::new("test".to_string(), 1024);
+        EndpointQueue {
+            pending: PendingTransactions::new(1, retry_queue, queue_telemetry, queue_domain, 900),
+            telemetry: ComponentTelemetry::from_builder(&MetricsBuilder::default()),
+            retry_telemetry: transaction_retry_telemetry(domain),
+            endpoint_name: Arc::new(test_logical_endpoint),
+            endpoint_url: domain.to_owned(),
+            endpoint_domain: domain.to_owned(),
+        }
+    }
+
     fn retry_metric_tags(domain: &str) -> [(&str, &str); 2] {
         [("domain", domain), ("endpoint", "series_v2")]
     }
@@ -2087,68 +2429,59 @@ mod tests {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let domain = "https://example.com";
-        let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
-        let mut retry_telemetry = transaction_retry_telemetry(domain);
-        let (queue_telemetry, queue_domain) = transaction_queue_telemetry();
-        let retry_queue = RetryQueue::new("test".to_string(), 1024);
-        let mut pending_txns = PendingTransactions::new(1, retry_queue, queue_telemetry, queue_domain, 900);
-        let push_result = pending_txns
+        let mut queue = test_endpoint_queue(domain);
+        let push_result = queue
+            .pending
             .push_high_priority(build_test_transaction())
             .await
             .expect("first push should succeed");
         assert!(!push_result.had_drops());
-        let push_result = pending_txns
+        let push_result = queue
+            .pending
             .push_high_priority(build_test_transaction())
             .await
             .expect("overflow push should succeed");
         assert!(!push_result.had_drops());
 
-        let first = pending_txns
+        let first = queue
+            .pending
             .pop()
             .await
             .expect("high-priority transaction should be queued");
-        let (metadata, _request, retry_counters) =
-            prepare_transaction_for_dispatch(first, &mut retry_telemetry, &test_logical_endpoint);
+        let (metadata, _request, retry_counters) = queue.prepare(first);
         assert!(retry_counters.is_none());
-        handle_in_flight_transaction_result::<FrozenChunkedBytesBuffer>(
-            Ok(InFlightTransaction {
+        queue
+            .complete(Ok(InFlightTransaction {
                 metadata,
                 body_size: 0,
                 retry_counters,
                 result: Err(RetryCircuitBreakerError::Service(
                     Box::new(std::io::Error::other("request failed")) as BoxError,
                 )),
-            }),
-            &mut pending_txns,
-            &telemetry,
-            domain,
-            domain,
-        )
-        .await;
+            }))
+            .await;
         assert_eq!(
             recorder.counter(("network_http_requests_retries_total", &retry_metric_tags(domain))),
             None
         );
 
-        let overflow = pending_txns.pop().await.expect("overflow transaction should be queued");
-        let (metadata, _request, retry_counters) =
-            prepare_transaction_for_dispatch(overflow, &mut retry_telemetry, &test_logical_endpoint);
+        let overflow = queue
+            .pending
+            .pop()
+            .await
+            .expect("overflow transaction should be queued");
+        let (metadata, _request, retry_counters) = queue.prepare(overflow);
         assert!(retry_counters.is_some());
-        handle_in_flight_transaction_result::<FrozenChunkedBytesBuffer>(
-            Ok(InFlightTransaction {
+        queue
+            .complete(Ok(InFlightTransaction {
                 metadata,
                 body_size: 0,
                 retry_counters,
                 result: Err(RetryCircuitBreakerError::Service(
                     Box::new(std::io::Error::other("request failed")) as BoxError,
                 )),
-            }),
-            &mut pending_txns,
-            &telemetry,
-            domain,
-            domain,
-        )
-        .await;
+            }))
+            .await;
         assert_eq!(
             recorder.counter(("network_http_requests_retries_total", &retry_metric_tags(domain))),
             Some(1)
@@ -2182,11 +2515,7 @@ mod tests {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let domain = "https://example.com";
-        let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
-        let mut retry_telemetry = transaction_retry_telemetry(domain);
-        let (queue_telemetry, queue_domain) = transaction_queue_telemetry();
-        let retry_queue = RetryQueue::new("test".to_string(), 1024);
-        let mut pending_txns = PendingTransactions::new(1, retry_queue, queue_telemetry, queue_domain, 900);
+        let mut queue = test_endpoint_queue(domain);
         let inner_calls = Arc::new(AtomicUsize::new(0));
         let mut service = ServiceBuilder::new()
             .layer(RetryCircuitBreakerLayer::new(OpenOnErrorPolicy))
@@ -2208,36 +2537,31 @@ mod tests {
         let inner_calls_before_blocked_retry = inner_calls.load(Ordering::SeqCst);
         assert_eq!(inner_calls_before_blocked_retry, 1);
 
-        let push_result = pending_txns
+        let push_result = queue
+            .pending
             .push_low_priority(build_test_transaction())
             .await
             .expect("retry queue push should succeed");
         assert!(!push_result.had_drops());
-        let pending_txn = pending_txns.pop().await.expect("retry should be queued");
-        let (metadata, request, retry_counters) =
-            prepare_transaction_for_dispatch(pending_txn, &mut retry_telemetry, &test_logical_endpoint);
+        let pending_txn = queue.pending.pop().await.expect("retry should be queued");
+        let (metadata, request, retry_counters) = queue.prepare(pending_txn);
         let result = service
             .call(request)
             .await
             .map(|_| EndpointResponse::Success(StatusCode::OK));
         assert!(matches!(&result, Err(RetryCircuitBreakerError::Open(_))));
 
-        handle_in_flight_transaction_result::<FrozenChunkedBytesBuffer>(
-            Ok(InFlightTransaction {
+        queue
+            .complete(Ok(InFlightTransaction {
                 metadata,
                 body_size: 0,
                 retry_counters,
                 result,
-            }),
-            &mut pending_txns,
-            &telemetry,
-            domain,
-            domain,
-        )
-        .await;
+            }))
+            .await;
 
         assert_eq!(inner_calls.load(Ordering::SeqCst), inner_calls_before_blocked_retry);
-        assert_eq!(pending_txns.low_priority.len(), 1);
+        assert_eq!(queue.pending.low_priority.len(), 1);
         assert_eq!(
             recorder.counter(("network_http_requests_retries_total", &retry_metric_tags(domain))),
             Some(0)
@@ -2253,36 +2577,27 @@ mod tests {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let domain = "https://example.com";
-        let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
-        let mut retry_telemetry = transaction_retry_telemetry(domain);
-        let (queue_telemetry, queue_domain) = transaction_queue_telemetry();
-        let retry_queue = RetryQueue::new("test".to_string(), 1024);
-        let mut pending_txns = PendingTransactions::new(1, retry_queue, queue_telemetry, queue_domain, 900);
-        let push_result = pending_txns
+        let mut queue = test_endpoint_queue(domain);
+        let push_result = queue
+            .pending
             .push_low_priority(build_test_transaction())
             .await
             .expect("retry queue push should succeed");
         assert!(!push_result.had_drops());
-        let pending_txn = pending_txns.pop().await.expect("retry should be queued");
-        let (metadata, _request, retry_counters) =
-            prepare_transaction_for_dispatch(pending_txn, &mut retry_telemetry, &test_logical_endpoint);
+        let pending_txn = queue.pending.pop().await.expect("retry should be queued");
+        let (metadata, _request, retry_counters) = queue.prepare(pending_txn);
 
-        handle_in_flight_transaction_result::<FrozenChunkedBytesBuffer>(
-            Ok(InFlightTransaction {
+        queue
+            .complete(Ok(InFlightTransaction {
                 metadata,
                 body_size: 0,
                 retry_counters,
                 result: Err(RetryCircuitBreakerError::Service(
                     Box::new(std::io::Error::other("request failed")) as BoxError,
                 )),
-            }),
-            &mut pending_txns,
-            &telemetry,
-            domain,
-            domain,
-        )
-        .await;
-        assert!(pending_txns.is_empty());
+            }))
+            .await;
+        assert!(queue.pending.is_empty());
         assert_eq!(
             recorder.counter(("network_http_requests_retries_total", &retry_metric_tags(domain))),
             Some(1)
@@ -3702,15 +4017,16 @@ mod tests {
                 &shared_telemetry,
             );
             let (tx, rx) = mpsc::channel(ENDPOINT_CHANNEL_CAPACITY);
-            let run = run_endpoint_io_loop(
-                rx,
-                forwarder.io,
-                SecretsGate::new_fixed(false),
-                forwarder.config,
+            let run = EndpointWorker {
+                input: rx,
+                io: forwarder.io,
+                secrets: SecretsGate::new_fixed(false),
+                config: forwarder.config,
                 telemetry,
                 route,
                 endpoint,
-            );
+            }
+            .run();
 
             Self {
                 tx: Some(tx),
