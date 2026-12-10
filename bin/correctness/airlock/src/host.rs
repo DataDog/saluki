@@ -69,7 +69,8 @@ pub type ExitWatch = watch::Receiver<Option<Result<HostExit, String>>>;
 ///
 /// - A descendant can leave the group, for example with `setsid`. Signals no longer reach it.
 /// - `Drop` does not run if the owning process is killed with SIGKILL, so a program may outlive it.
-/// - The OS may reuse the ID of an empty group before it is signalled, which would signal an unrelated group.
+/// - The OS may reuse the ID of an empty group before it is signalled, which would signal an unrelated group. Stopping
+///   signals the group again only right after it finds a live member, which holds the ID, so the race is narrow.
 #[derive(Debug)]
 pub struct HostProcess {
     name: String,
@@ -355,7 +356,7 @@ mod tests {
             dir: std::env::temp_dir(),
             stdin: None,
         };
-        let (process, mut output, _exit) = HostProcess::spawn(command).unwrap();
+        let (process, mut output, exit) = HostProcess::spawn(command).unwrap();
 
         let mut text = String::new();
         tokio::time::timeout(WAIT, async {
@@ -381,6 +382,6 @@ mod tests {
         })
         .await
         .expect("a process still holds the output pipes");
-        assert!(text.contains("got-term"), "{text} EXIT={:?}", _exit.borrow().clone());
+        assert!(text.contains("got-term"), "output: {text}, exit: {:?}", *exit.borrow());
     }
 }
