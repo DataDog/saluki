@@ -828,23 +828,27 @@ fn describe_held(criteria: &MetricCriteria, series: &NormalizedMetrics) -> Strin
 fn describe_keys(criteria: &MetricCriteria, series: &NormalizedMetrics) -> String {
     let key_of = |tag: &str| tag.split_once(':').map_or(tag, |(key, _)| key).to_string();
     let keys = criteria.tags().iter().map(|tag| key_of(tag)).collect::<BTreeSet<_>>();
+    let candidates = criteria.candidates(series).collect::<Vec<_>>();
     let described = keys
         .iter()
         .map(|key| {
-            let held = series
-                .metrics()
+            let held = candidates
                 .iter()
                 .flat_map(|metric| metric.context().tags())
                 .filter(|tag| key_of(tag) == *key)
                 .map(|tag| abbreviate(tag))
                 .collect::<BTreeSet<_>>();
             if held.is_empty() {
-                return format!("none of the {} series has a tag with the key '{}'", series.len(), key);
+                return format!(
+                    "none of the {} series has a tag with the key '{}'",
+                    candidates.len(),
+                    key
+                );
             }
             let listed = held.iter().take(MAX_LISTED).map(String::as_str).collect::<Vec<_>>();
             format!(
                 "the {} series hold {} tag(s) with the key '{}': {}{}",
-                series.len(),
+                candidates.len(),
                 held.len(),
                 key,
                 listed.join(", "),

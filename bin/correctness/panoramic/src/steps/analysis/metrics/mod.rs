@@ -645,9 +645,6 @@ fn is_internal_telemetry(metric: &NormalizedMetric) -> bool {
         || name.starts_with("system.")
         || name.starts_with("docker.")
         || name.starts_with("container.")
-        // The Agent's kubelet and containerd checks, which tag the pods that they read with `kube_container_name`.
-        || name.starts_with("kubernetes.")
-        || name.starts_with("containerd.")
         || name == "ntp.offset"
 }
 

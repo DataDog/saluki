@@ -771,7 +771,8 @@ mod tests {
 
     #[tokio::test]
     async fn sides_that_agree_without_the_tags_fail_and_list_the_tags_of_each_key() {
-        // Internal telemetry that holds the tags does not count: the internal-name filter removes it first.
+        // Neither internal telemetry nor the series of an Agent check that hold the tags count: the internal-name filter
+        // removes the first, and a criterion without a name ignores the second.
         let held = with_internal(&[
             metric_json(
                 "container.cpu.usage",

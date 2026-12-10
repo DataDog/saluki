@@ -25,6 +25,11 @@ pub enum Mismatch {
     Value,
 }
 
+/// Name prefixes of the series that the Agent's kubelet and containerd checks emit. These checks tag the containers
+/// that they read, so a series of them can hold the tags that a criterion without a name looks for. Such a criterion
+/// ignores them, so that a check cannot meet it in place of the tags that it is meant to check.
+const AGENT_CHECK_PREFIXES: [&str; 2] = ["kubernetes.", "containerd."];
+
 /// A name, tags, and optionally a type and a value, that one normalized metric context must meet by itself.
 ///
 /// Contexts are never combined: a criterion met by one context and another met by a second do not add up. Criteria
@@ -152,8 +157,21 @@ impl MetricCriteria {
     /// Returns whether one context in `metrics` has the expected name, if the criteria set one, and meets every other
     /// criterion.
     pub fn is_met_by(&self, metrics: &NormalizedMetrics) -> bool {
-        metrics.metrics().iter().any(|metric| {
-            self.name.as_deref().is_none_or(|name| metric.context().name() == name) && self.mismatch(metric).is_none()
+        self.candidates(metrics).any(|metric| self.mismatch(metric).is_none())
+    }
+
+    /// Returns the contexts in `metrics` that can meet the criteria: those with the expected name, if the criteria set
+    /// one, or else those that are not series of an Agent check.
+    pub fn candidates<'a>(&self, metrics: &'a NormalizedMetrics) -> impl Iterator<Item = &'a NormalizedMetric> {
+        let name = self.name.clone();
+        metrics.metrics().iter().filter(move |metric| {
+            let metric_name = metric.context().name();
+            match &name {
+                Some(name) => metric_name == name.as_str(),
+                None => !AGENT_CHECK_PREFIXES
+                    .iter()
+                    .any(|prefix| metric_name.starts_with(prefix)),
+            }
         })
     }
 
