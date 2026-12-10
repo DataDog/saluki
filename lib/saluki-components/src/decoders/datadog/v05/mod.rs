@@ -86,8 +86,8 @@ use stringtheory::MetaString;
 use super::error::DecodeError;
 use super::read::{self, ResolvedBytes};
 use super::v04::{
-    parse_unsigned, span_kind, ChunkPromoted, PayloadPromoted, RootPriority, TAG_APM_MODE,
-    TAG_CONVERTED_V1, TAG_GIT_COMMIT_SHA,
+    parse_unsigned, span_kind, ChunkPromoted, PayloadPromoted, RootPriority, TAG_APM_MODE, TAG_CONVERTED_V1,
+    TAG_GIT_COMMIT_SHA,
 };
 use super::DecodedV1;
 
