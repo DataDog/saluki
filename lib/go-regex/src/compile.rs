@@ -47,10 +47,9 @@ pub(crate) fn compile(parsed: ParsedRegexp, limits: Limits) -> Result<(Prog, Box
     simplify(&mut regexp, true);
     let mut prog =
         compile_program(regexp, slots, limits.compiled_bytes, false).map_err(|Limit| compiled_limit(pattern_len))?;
-    let budget = limits
+    prog.prefilter_budget = limits
         .compiled_bytes
         .saturating_sub(prog.memory_usage() + size_of::<Prefilter>());
-    prog.prefilter = Prefilter::new(&prog, budget).map(Box::new);
     if prog.start != 0 && !prog.prefix.complete {
         prog.dfa_id = next_dfa_id();
     }
@@ -98,7 +97,8 @@ pub(crate) fn literal(literal: Literal<'_>, pattern_len: usize, limits: Limits) 
         min_input_len: len,
         linear: true,
         cond: EmptyOp(0),
-        prefilter: None,
+        prefilter: Default::default(),
+        prefilter_budget: 0,
         dfa_id: 0,
     })
 }
@@ -198,7 +198,8 @@ fn compile_program(mut regexp: Regexp, slots: usize, mut budget: usize, go_shape
         prefix_end,
         min_input_len,
         cond,
-        prefilter: None,
+        prefilter: Default::default(),
+        prefilter_budget: 0,
         dfa_id: 0,
     })
 }
