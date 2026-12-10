@@ -9,25 +9,19 @@ use std::{collections::BTreeMap, future::pending, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use saluki_common::{sync::live::Live, time::get_unix_timestamp};
 use saluki_core::{
-    accounting::{MemoryBounds, MemoryBoundsBuilder, UsageExpr},
+    accounting::{MemoryBounds, MemoryBoundsBuilder},
     components::{
         transforms::{Transform, TransformBuilder, TransformContext},
         BuildContext,
     },
-    data_model::event::{
-        metric::{context::Context, Metric},
-        Event, EventType,
-    },
+    data_model::event::{metric::Metric, Event, EventType},
     topology::{EventsBuffer, EventsDispatcher, OutputDefinition, OutputName},
 };
 use saluki_error::{generic_error, GenericError};
 use saluki_metric_plan::{
     validate_plan, GenerationManager, InstallOutcome, MetricPlan, Op, RuntimeBindings, ValidatedPlan,
 };
-use saluki_transform_kernels::{
-    aggregate::{AggregateContextSnapshotEntry, AggregateCore},
-    routing_filter::MetricMirroring,
-};
+use saluki_transform_kernels::{aggregate::AggregateContextSnapshotEntry, routing_filter::MetricMirroring};
 use tokio::{
     select,
     time::{interval_at, sleep_until, Instant},
@@ -53,7 +47,7 @@ pub struct MetricRegionConfiguration {
     stream_classifier: Option<StreamClassifier>,
     flush_interval: Duration,
     initial_bindings: RuntimeBindings,
-    live_plans: Option<Live<MetricPlan>>,
+    live_plans: Option<Live<Result<MetricPlan, String>>>,
     live_mirroring: Option<(String, Live<MetricMirroring>)>,
     host_tags_expiry: Option<(String, Duration)>,
     context_snapshot_receiver: Option<AggregateContextSnapshotReceiver>,
@@ -121,7 +115,9 @@ impl MetricRegionConfiguration {
     }
 
     /// Attaches a live stream of whole [`MetricPlan`] updates for atomic generation reloads and bucket-boundary cuts.
-    pub fn with_live_plans(mut self, live_plans: Live<MetricPlan>) -> Self {
+    ///
+    /// `Err` updates are logged and ignored so the currently active generation remains intact.
+    pub fn with_live_plans(mut self, live_plans: Live<Result<MetricPlan, String>>) -> Self {
         self.live_plans = Some(live_plans);
         self
     }
@@ -240,7 +236,7 @@ struct MetricRegion {
     default_stream: String,
     stream_classifier: Option<StreamClassifier>,
     flush_interval: Duration,
-    live_plans: Option<Live<MetricPlan>>,
+    live_plans: Option<Live<Result<MetricPlan, String>>>,
     live_mirroring: Option<(String, Live<MetricMirroring>)>,
     host_tags_expiry: Option<(String, Duration)>,
     context_snapshot_requests: Option<AggregateContextSnapshotRequestReceiver>,
@@ -307,7 +303,15 @@ impl MetricRegion {
         }
     }
 
-    fn handle_plan_update(&mut self, candidate: MetricPlan, now: u64) {
+    fn handle_plan_update(&mut self, candidate: Result<MetricPlan, String>, now: u64) {
+        let candidate = match candidate {
+            Ok(plan) => plan,
+            Err(e) => {
+                error!(error = %e, "Failed to lower live metric plan update; keeping active generation.");
+                return;
+            }
+        };
+
         let validated = match validate_plan(&candidate) {
             Ok(validated) => validated,
             Err(errors) => {
@@ -319,6 +323,32 @@ impl MetricRegion {
                 return;
             }
         };
+
+        // Ensure the candidate plan is compatible with the static topology outputs and default stream declared at
+        // startup before installing it.
+        let has_default_stream = validated
+            .plan()
+            .nodes
+            .iter()
+            .any(|node| matches!(&node.op, Op::Source { stream } if stream == &self.default_stream));
+        if !has_default_stream {
+            error!(
+                default_stream = %self.default_stream,
+                "Rejected live metric plan update missing default stream; keeping active generation."
+            );
+            return;
+        }
+        for node in &validated.plan().nodes {
+            if let Op::Emit { target } = &node.op {
+                if !self.target_to_output.contains_key(target) {
+                    error!(
+                        target = %target,
+                        "Rejected live metric plan update with undeclared emit target; keeping active generation."
+                    );
+                    return;
+                }
+            }
+        }
 
         match self.generations.install(validated, now) {
             Ok(InstallOutcome::SwitchedImmediately {
@@ -460,7 +490,7 @@ async fn next_flush_tick(timer: &mut Option<tokio::time::Interval>) {
     }
 }
 
-async fn next_live_plan(plans: &mut Option<Live<MetricPlan>>) -> Option<MetricPlan> {
+async fn next_live_plan(plans: &mut Option<Live<Result<MetricPlan, String>>>) -> Option<Result<MetricPlan, String>> {
     match plans {
         Some(live) => Some(live.changed().await),
         None => pending().await,
@@ -792,19 +822,73 @@ mod tests {
 
     #[tokio::test]
     async fn live_plan_reload_preserves_state_and_live_mirroring_toggles_mrf() {
-        let base_config = NativePipelineConfig {
-            dogstatsd_enabled: true,
-            aggregate_flush_open_windows: true,
-            aggregate_counter_expiry_secs: 0,
-            mrf_branch_configured: true,
-            mrf_enabled: true,
-            mrf_mirroring: MetricMirroring {
-                enabled: false,
-                allowlist: vec![],
-            },
-            ..NativePipelineConfig::default()
+        use saluki_metric_plan::RouteFilterKind;
+        use saluki_transform_kernels::filterlist::MetricNameFilter;
+
+        const MIRROR_SIGNAL: &str = "mrf_mirroring";
+
+        let make_plan = |filter: MetricNameFilter| {
+            MetricPlan::builder()
+                .node(
+                    "src",
+                    Op::Source {
+                        stream: "ingress".to_string(),
+                    },
+                )
+                .node(
+                    "prefix",
+                    Op::PrefixFilter {
+                        metric_prefix: String::new(),
+                        metric_prefix_blocklist: vec![],
+                        filter,
+                    },
+                )
+                .node(
+                    "agg",
+                    Op::Aggregate {
+                        window_duration_secs: NonZeroU64::new(10).unwrap(),
+                        context_limit: 10_000,
+                        counter_expiry_secs: 0,
+                        flush_open_windows: true,
+                        histogram: HistogramConfiguration::default(),
+                    },
+                )
+                .node("fanout", Op::Tee)
+                .node(
+                    "primary_out",
+                    Op::Emit {
+                        target: DEFAULT_OUTPUT_TARGET.to_string(),
+                    },
+                )
+                .node(
+                    "mirror_filter",
+                    Op::RouteFilter {
+                        kind: RouteFilterKind::Mirroring {
+                            enabled: true,
+                            policy: MetricMirroring {
+                                enabled: false,
+                                allowlist: vec![],
+                            },
+                            signal_binding: Some(MIRROR_SIGNAL.to_string()),
+                        },
+                    },
+                )
+                .node(
+                    "mirror_out",
+                    Op::Emit {
+                        target: "mrf".to_string(),
+                    },
+                )
+                .edge("src", "prefix")
+                .edge("prefix", "agg")
+                .edge("agg", "fanout")
+                .edge("fanout", "primary_out")
+                .edge("fanout", "mirror_filter")
+                .edge("mirror_filter", "mirror_out")
+                .build()
         };
-        let initial_plan = lower_native_pipeline(&base_config);
+
+        let initial_plan = make_plan(MetricNameFilter::default());
         let validated = validate_plan(&initial_plan).unwrap();
 
         let (mut plan_publisher, plan_source) = live::channel(initial_plan);
@@ -813,9 +897,9 @@ mod tests {
             allowlist: vec![],
         });
 
-        let region_cfg = MetricRegionConfiguration::new(validated, STREAM_DOGSTATSD, Duration::from_secs(60))
-            .with_live_plans(plan_source.live(|p| p))
-            .with_live_mirroring(MRF_SIGNAL_BINDING, mrf_source.live(|m| m));
+        let region_cfg = MetricRegionConfiguration::new(validated, "ingress", Duration::from_secs(60))
+            .with_live_plans(plan_source.live(|p| p).map(|p| Ok(p.clone())))
+            .with_live_mirroring(MIRROR_SIGNAL, mrf_source.live(|m| m));
 
         let (control, mut outputs) = TestComponentDriver::options()
             .with_component_id("live_region")
@@ -827,14 +911,12 @@ mod tests {
         control.send(events_from(vec![Metric::counter("keep.me", 4.0)])).await;
         control.wait_until_input_drained().await;
 
-        // 2. Publish a live filterlist update dropping `block.me`, and enable live MRF mirroring!
-        let mut updated_config = base_config;
-        updated_config.metric_filter = MetricNameFilter {
+        // 2. Publish a live filterlist update dropping `block.me`, and enable live MRF mirroring.
+        plan_publisher.publish(make_plan(MetricNameFilter {
             values: vec!["block.me".to_string()],
             match_prefix: false,
             prefix_rules: vec![],
-        };
-        plan_publisher.publish(lower_native_pipeline(&updated_config));
+        }));
         mrf_publisher.publish(MetricMirroring {
             enabled: true,
             allowlist: vec!["keep.me".to_string()],
@@ -883,23 +965,56 @@ mod tests {
     #[tokio::test]
     async fn region_serves_context_snapshots_and_expires_host_tags() {
         use saluki_core::data_model::tags::{SharedTagSet, Tag};
-        use saluki_metric_plan::lowering::HOST_TAGS_BINDING;
+        use saluki_metric_plan::ir::{SPLIT_TIMESTAMPED_PORT, SPLIT_UNTIMESTAMPED_PORT};
 
         use crate::transforms::aggregate_context_snapshot_channel;
 
-        let config = NativePipelineConfig {
-            dogstatsd_enabled: true,
-            host_tags_enabled: true,
-            aggregate_flush_open_windows: true,
-            aggregate_counter_expiry_secs: 0,
-            ..NativePipelineConfig::default()
-        };
-        let validated = validate_plan(&lower_native_pipeline(&config)).unwrap();
+        const HOST_TAGS_BINDING: &str = "host_tags";
+
+        let plan = MetricPlan::builder()
+            .node(
+                "src",
+                Op::Source {
+                    stream: "ingress".to_string(),
+                },
+            )
+            .node("split", Op::TimestampSplit)
+            .node(
+                "agg",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(10).unwrap(),
+                    context_limit: 10_000,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node("rejoin", Op::Merge)
+            .node(
+                "host_tags",
+                Op::EnrichHostTags {
+                    binding: HOST_TAGS_BINDING.to_string(),
+                },
+            )
+            .node(
+                "out",
+                Op::Emit {
+                    target: DEFAULT_OUTPUT_TARGET.to_string(),
+                },
+            )
+            .edge("src", "split")
+            .edge_port("split", SPLIT_UNTIMESTAMPED_PORT, "agg")
+            .edge("agg", "rejoin")
+            .edge_port("split", SPLIT_TIMESTAMPED_PORT, "rejoin")
+            .edge("rejoin", "host_tags")
+            .edge("host_tags", "out")
+            .build();
+        let validated = validate_plan(&plan).unwrap();
         let (snapshot_handle, snapshot_rx) = aggregate_context_snapshot_channel();
         let bindings = RuntimeBindings::default()
             .with_host_tags(HOST_TAGS_BINDING, SharedTagSet::from_iter([Tag::from("host_tag:v1")]));
 
-        let region_cfg = MetricRegionConfiguration::new(validated, STREAM_DOGSTATSD, Duration::from_secs(60))
+        let region_cfg = MetricRegionConfiguration::new(validated, "ingress", Duration::from_secs(60))
             .with_bindings(bindings)
             .with_host_tags_expiry(HOST_TAGS_BINDING, Duration::from_millis(40))
             .with_context_snapshot_receiver(snapshot_rx);
@@ -950,5 +1065,75 @@ mod tests {
             .find(|m| m.context().name() == "after.expiry")
             .expect("after.expiry emitted");
         assert!(!after.context().tags().has_tag(Tag::from("host_tag:v1")));
+    }
+
+    #[tokio::test]
+    async fn live_plan_update_rejects_undeclared_target_and_keeps_active_generation() {
+        let initial_plan = MetricPlan::builder()
+            .node(
+                "src",
+                Op::Source {
+                    stream: "ingress".to_string(),
+                },
+            )
+            .node(
+                "out",
+                Op::Emit {
+                    target: DEFAULT_OUTPUT_TARGET.to_string(),
+                },
+            )
+            .edge("src", "out")
+            .build();
+        let validated = validate_plan(&initial_plan).unwrap();
+
+        let (mut plan_tx, plan_source) = live::channel(Ok(initial_plan.clone()));
+        let region_cfg = MetricRegionConfiguration::new(validated, "ingress", Duration::from_secs(60))
+            .with_live_plans(plan_source.live(|p| p));
+
+        let (control, mut outputs) = TestComponentDriver::options()
+            .with_component_id("incompatible_update_region")
+            .transform(region_cfg)
+            .await
+            .expect("region should build");
+
+        // Push a lowering error first; the active generation must stay intact.
+        plan_tx.publish(Err("simulated lowering failure".to_string()));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Push a valid plan with an undeclared emit target; it must be rejected cleanly.
+        let incompatible_plan = MetricPlan::builder()
+            .node(
+                "src",
+                Op::Source {
+                    stream: "ingress".to_string(),
+                },
+            )
+            .node(
+                "out",
+                Op::Emit {
+                    target: "undeclared_target".to_string(),
+                },
+            )
+            .edge("src", "out")
+            .build();
+        plan_tx.publish(Ok(incompatible_plan));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Metrics must still flow through the original active generation to the default output.
+        control
+            .send(events_from(vec![Metric::gauge("still.alive", 42.0)]))
+            .await;
+        control.wait_until_input_drained().await;
+        control.shutdown().await.expect("shutdown");
+
+        let emitted: Vec<Metric> = outputs
+            .default_output()
+            .collect_events()
+            .await
+            .into_iter()
+            .filter_map(Event::try_into_metric)
+            .collect();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].context().name(), "still.alive");
     }
 }
