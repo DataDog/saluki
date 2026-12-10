@@ -9,7 +9,7 @@ use std::sync::Arc;
 use base64::{engine::general_purpose, Engine as _};
 use datadog_agent_apm::semantics::{lookup_int64, lookup_string, lookup_value, Concept, LookupValue, Registry};
 use opentelemetry_semantic_conventions::resource::{
-    CONTAINER_ID, DEPLOYMENT_ENVIRONMENT_NAME, K8S_POD_UID, SERVICE_NAME, SERVICE_VERSION,
+    CONTAINER_ID, DEPLOYMENT_ENVIRONMENT_NAME, SERVICE_NAME, SERVICE_VERSION,
 };
 use otlp_protos::opentelemetry::proto::common::v1::{
     any_value::Value as OtlpValue, AnyValue, InstrumentationScope as OtlpInstrumentationScope, KeyValue,
@@ -27,7 +27,9 @@ use stringtheory::interning::{GenericMapInterner, Interner};
 use stringtheory::MetaString;
 use tracing::error;
 
-use crate::common::datadog::{OTEL_TRACE_ID_META_KEY, SAMPLING_PRIORITY_METRIC_KEY};
+use crate::common::datadog::{
+    MAX_HTTP_STATUS_CODE, MIN_HTTP_STATUS_CODE, OTEL_TRACE_ID_META_KEY, SAMPLING_PRIORITY_METRIC_KEY,
+};
 use crate::common::otlp::attributes::HTTP_MAPPINGS;
 use crate::common::otlp::semantics::{DdSpanAccessor, OtelSpanAccessor};
 use crate::common::otlp::traces::sampling::sample_rate_from_tracestate;
@@ -80,9 +82,6 @@ const FAAS_INVOKED_NAME_KEY: &str = "faas.invoked_name";
 const FAAS_TRIGGER_KEY: &str = "faas.trigger";
 const NETWORK_PROTOCOL_NAME_KEY: &str = "network.protocol.name";
 const HTTP_STATUS_CODE_KEY: &str = "http.status_code";
-const MIN_HTTP_STATUS_CODE: u64 = 100;
-// Exclusive upper bound.
-const MAX_HTTP_STATUS_CODE: u64 = 600;
 const HTTP_RESPONSE_STATUS_CODE_KEY: &str = "http.response.status_code";
 const SPAN_KIND_META_KEY: &str = "span.kind";
 const UNNAMED_OPERATION_NAME: &str = "unnamed_operation";
@@ -2298,6 +2297,16 @@ pub(crate) fn get_otel_env(
     MetaString::empty()
 }
 
+/// Returns a string attribute of a resource, normalized as a tag value.
+///
+/// An absent or empty attribute gives an empty string, and so does a value that normalizes to nothing.
+pub(crate) fn get_otel_resource_tag_value(
+    attributes: &[KeyValue], key: &str, interner: &GenericMapInterner,
+    string_builder: &mut StringBuilder<GenericMapInterner>,
+) -> MetaString {
+    use_both_maps(attributes, &[], true, key, interner, string_builder).unwrap_or_default()
+}
+
 // GetOTelVersion returns the version based on OTel span and resource attributes, with span taking precedence.
 pub(crate) fn get_otel_version(
     span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
@@ -2317,6 +2326,10 @@ pub(crate) fn get_otel_version(
     MetaString::empty()
 }
 
+/// Returns the container ID of an OTLP span, with the span's attributes taking precedence over the resource's.
+///
+/// Only `container.id` names a container. A `k8s.pod.uid` names a pod, which the workload provider doesn't know as a
+/// container, so it isn't a fallback.
 pub(crate) fn get_otel_container_id(
     span_attributes: &[KeyValue], resource_attributes: &[KeyValue], interner: &GenericMapInterner,
     string_builder: &mut StringBuilder<GenericMapInterner>,
@@ -2326,17 +2339,6 @@ pub(crate) fn get_otel_container_id(
         resource_attributes,
         true,
         CONTAINER_ID,
-        interner,
-        string_builder,
-    ) {
-        return value;
-    }
-
-    if let Some(value) = use_both_maps(
-        span_attributes,
-        resource_attributes,
-        true,
-        K8S_POD_UID,
         interner,
         string_builder,
     ) {
@@ -2823,6 +2825,21 @@ mod tests {
                 span_attrs: vec![kv_str(SEMCONV_CONTAINER_ID, "  CID ")],
                 resource_attrs: vec![],
                 expected: "_cid",
+            },
+            AttributeExtractionCase {
+                name: "a pod uid is not a container id",
+                span_attrs: vec![],
+                resource_attrs: vec![kv_str("k8s.pod.uid", "pod-uid")],
+                expected: "",
+            },
+            AttributeExtractionCase {
+                name: "the container id wins when a pod uid is also set",
+                span_attrs: vec![],
+                resource_attrs: vec![
+                    kv_str("k8s.pod.uid", "pod-uid"),
+                    kv_str(SEMCONV_CONTAINER_ID, "cid-res"),
+                ],
+                expected: "cid-res",
             },
             AttributeExtractionCase {
                 name: "datadog.container_id is ignored",
