@@ -660,6 +660,7 @@ mod tests {
     };
     use crate::common::datadog::test_util::init_crypto_provider;
     use crate::common::otlp::bad_request::BadRequestError;
+    use crate::common::otlp::infra_attributes::ContainerTagPromotion;
     use crate::common::otlp::origin::OtlpOriginTagResolver;
     use crate::common::otlp::proxy::OtlpProxyDestinations;
     use crate::common::otlp::receiver::receiver;
@@ -676,6 +677,7 @@ mod tests {
             histogram_mode: HistogramMode::Distributions,
             send_histogram_aggregations: false,
             resource_attributes_as_tags: false,
+            infra_attributes_as_tags: false,
             instrumentation_scope_metadata_as_tags: true,
             cumulative_monotonic_mode: CumulativeMonotonicMode::ToDelta,
             initial_cumulative_monotonic_value: InitialCumulativeMonotonicValue::Auto,
@@ -989,6 +991,25 @@ mod tests {
 
         assert_eq!(translator_config.tag_cardinality, OriginTagCardinality::High);
         assert!(translator_config.resource_attributes_as_tags);
+    }
+
+    #[test]
+    fn infra_attributes_as_tags_flows_to_metrics_translator() {
+        for (as_tags, expected) in [
+            (false, ContainerTagPromotion::Off),
+            (true, ContainerTagPromotion::Duplicate),
+        ] {
+            let config = config_with_metrics(OtlpMetricsSettings {
+                infra_attributes_as_tags: as_tags,
+                ..metrics_settings()
+            });
+
+            assert_eq!(
+                config.metrics_translator_config().container_tag_promotion,
+                expected,
+                "as_tags: {as_tags}"
+            );
+        }
     }
 
     #[test]
