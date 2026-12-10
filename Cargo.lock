@@ -1547,7 +1547,6 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "datadog-protos",
- "flate2",
  "http",
  "http-body-util",
  "prost",
@@ -1568,7 +1567,6 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
- "zstd",
 ]
 
 [[package]]

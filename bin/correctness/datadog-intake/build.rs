@@ -8,7 +8,7 @@
 //! it in a module of its own.
 
 /// The `.proto` files of the protocols.
-const PROTOS: &[&str] = &["src/grpc/stateful_metrics/proto/datadog/stateful/stateful_metrics.proto"];
+const PROTOS: &[&str] = &["src/grpc/stateful_metrics/proto/datadog/stateful/stateful_envelope.proto"];
 
 /// The folders that the paths of the `import` lines of those files start from.
 const INCLUDES: &[&str] = &["src/grpc/stateful_metrics/proto"];
@@ -19,11 +19,12 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
 
-    // The server is not generated: the intake is a server that is written by hand, because it has to see the calls to
-    // methods that no protocol handles. The client is what the tests of a protocol call it with, as a sender does.
+    // Only the messages are generated. The intake is a server that is written by hand, because it has to see the calls to
+    // methods that no protocol handles, and a protocol's own `.proto` file may not have a service at all. The tests of
+    // a protocol call it with a generic client and the generated messages, as a sender does.
     tonic_prost_build::configure()
         .build_server(false)
-        .build_client(true)
+        .build_client(false)
         .compile_protos(PROTOS, INCLUDES)
         .expect("Failed to build the gRPC types of the protocols of the mock intake.");
 }

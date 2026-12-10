@@ -14,7 +14,6 @@ axum = { workspace = true, features = ["http1", "json", "tokio", "tracing"] }
 base64 = { workspace = true }
 bytes = { workspace = true }
 datadog-protos = { workspace = true }
-flate2 = { workspace = true }
 http = { workspace = true }
 prost = { workspace = true, features = ["derive", "std"] }
 protobuf = { workspace = true }
@@ -34,7 +33,6 @@ tokio = { workspace = true, features = [
 ] }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["codegen", "gzip", "router", "transport", "zstd"] }
-tonic-prost = { workspace = true }
 tower-http = { workspace = true, features = [
   "compression-zstd",
   "decompression-deflate",
@@ -50,16 +48,12 @@ tracing-subscriber = { workspace = true, features = [
   "std",
   "tracing-log",
 ] }
-zstd = { workspace = true }
 
 [build-dependencies]
 tonic-prost-build = { workspace = true }
 
-# The generated code uses `tonic-prost`, which `cargo-machete` cannot see into.
-[package.metadata.cargo-machete]
-ignored = ["tonic-prost"]
-
 [dev-dependencies]
 async-compression = { workspace = true, features = ["tokio"] }
 http-body-util = { workspace = true }
+tonic-prost = { workspace = true }
 tower = { workspace = true, features = ["util"] }
