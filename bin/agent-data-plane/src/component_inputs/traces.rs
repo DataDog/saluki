@@ -27,6 +27,7 @@ use crate::components::ottl::ErrorMode;
 /// Builds the trace encoder settings, without a default hostname or workload provider.
 pub(crate) fn trace_configuration(
     traces: &traces::Domain, shared: &SharedConfiguration, agent_env: AgentEnv,
+    remote_sampling: TraceSamplingSubscription,
 ) -> DatadogTraceConfiguration {
     let compression = &shared.endpoints.compression;
 
@@ -37,6 +38,8 @@ pub(crate) fn trace_configuration(
         agent_env,
         target_traces_per_second: traces.target_traces_per_second,
         errors_per_second: traces.errors_per_second,
+        rare_sampler_enabled: traces.enable_rare_sampler,
+        remote_sampling,
         error_tracking_standalone: traces.error_tracking_standalone_enabled,
         otel_gateway: traces.otel_gateway_mode,
         default_hostname: None,
@@ -280,7 +283,12 @@ mod tests {
             },
             ..Default::default()
         };
-        let config = trace_configuration(&distinct_traces(), &shared, agent_env());
+        let config = trace_configuration(
+            &distinct_traces(),
+            &shared,
+            agent_env(),
+            TraceSamplingSubscription::default(),
+        );
 
         assert_eq!("gzip", config.compressor_kind);
         // ADP's own level wins over the Agent's when both are explicit.
@@ -289,6 +297,7 @@ mod tests {
         assert_eq!("prod", config.agent_env.as_str());
         assert_eq!(2.5, config.target_traces_per_second);
         assert_eq!(1.5, config.errors_per_second);
+        assert!(config.rare_sampler_enabled);
         assert!(config.error_tracking_standalone);
         assert!(config.otel_gateway);
         assert_eq!(None, config.default_hostname);

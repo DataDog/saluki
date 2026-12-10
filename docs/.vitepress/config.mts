@@ -86,7 +86,7 @@ export default defineConfig({
         socialLinks: [{ icon: "github", link: "https://github.com/DataDog/saluki" }],
     },
 
-    srcExclude: ["reference/adrs/_template.md", "reference/proposals/_template.md", "development/plans/**"],
+    srcExclude: ["reference/adrs/_template.md", "reference/proposals/_template.md", "development/plans/**", "**/codereview_guideline.md"],
 
     vite: {
         server: {

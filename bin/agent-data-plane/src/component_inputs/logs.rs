@@ -1,7 +1,8 @@
 //! Inputs of the logs pipeline.
 
-use agent_data_plane_config::domains::logs::ProcessingRule;
-use saluki_components::transforms::LogsProcessingRule;
+use agent_data_plane_config::domains::logs::{self, ProcessingRule};
+use saluki_components::{encoders::LogsTagFilters, transforms::LogsProcessingRule};
+use tracing::warn;
 
 /// Builds the validated logs processing rules that apply to check and OTLP logs, in their configured order.
 ///
@@ -32,6 +33,33 @@ pub(crate) fn logs_processing_rules(rules: &[ProcessingRule]) -> Vec<LogsProcess
             | ProcessingRule::MultiLine { .. } => None,
         })
         .collect()
+}
+
+/// Builds the filters on the tags of check and OTLP logs, as the Agent's `configureTagFilters` does
+/// (`comp/logs/agent/impl/agent_core_init.go`).
+///
+/// Like the Agent, this never fails, and logs a warning for each problem. A value that doesn't decode gives filters
+/// that remove no tags. A pattern that isn't valid is left out.
+pub(crate) fn logs_tag_filters(logs: &logs::Domain) -> LogsTagFilters {
+    let patterns = match logs.validate_tag_filters() {
+        Ok(patterns) => patterns,
+        Err(error) => {
+            warn!(%error, "Invalid `logs_config.tag_filters` setting. Filtering no log tags.");
+            return LogsTagFilters::default();
+        }
+    };
+    let (filters, report) = LogsTagFilters::compile(&patterns.include, &patterns.exclude);
+    for warning in &report.warnings {
+        warn!(%warning, "Log tag filter pattern targets a field that stays in the log.");
+    }
+    for rejected in &report.rejected {
+        warn!(
+            pattern = %rejected.pattern,
+            reason = %rejected.reason,
+            "Skipping invalid log tag filter pattern."
+        );
+    }
+    filters
 }
 
 #[cfg(test)]
@@ -93,5 +121,31 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn logs_tag_filters_compile_the_valid_patterns() {
+        let domain = logs::Domain {
+            tag_filters: serde_json::json!({ "include": ["env:prod"], "exclude": ["env:*", "no-colon"] }),
+            ..Default::default()
+        };
+
+        let filters = logs_tag_filters(&domain);
+
+        assert!(filters.retains("env:prod"));
+        assert!(!filters.retains("env:dev"));
+    }
+
+    #[test]
+    fn logs_tag_filters_that_do_not_decode_remove_no_tags() {
+        let domain = logs::Domain {
+            tag_filters: serde_json::json!({ "exclude": ["env:*"], "bogus": 1 }),
+            ..Default::default()
+        };
+
+        let filters = logs_tag_filters(&domain);
+
+        assert!(filters.is_empty());
+        assert!(filters.retains("env:dev"));
     }
 }

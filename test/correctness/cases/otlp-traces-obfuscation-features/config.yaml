@@ -68,164 +68,158 @@ procedure:
   - {step: log_contains, on: adp, pattern: "Ignoring the `table_names` feature", timeout: 60s}
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up.
+  # Both sides flush what they received while the load stays up. The delivery checks wait for some spans at ADP only. The
+  # wait gives the other spans, and the spans of the Agent, the time to arrive.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the spans itself, and does not proxy the traces to the Agent.
-  - parallel:
-      - step: compare
-        telemetry: traces
-        comparison: intake-adp
-        baseline: intake-agent
-        # The step compares the spans only, not the APM stats. A group of stats is keyed by the name, the resource and the
-        # env, and the span checks below hold each of them on each side. The stats would show the same differences
-        # again, and the case would need a root for the Single Step Instrumentation check.
-        otlp_direct_analysis_mode: true
-        traces:
-          # The fixture holds 23 spans, one in each trace. Both sides keep them all.
-          min_traces: 23
-          max_traces: 23
-          min_spans: 23
-          max_spans: 23
-          spans:
-            # SQL, with `keep_sql_alias`, `replace_sql_digits` and `dollar_quoted_func`: the alias stays, the digit of a
-            # table name becomes `?`, and the body of a dollar-quoted function is obfuscated as a query. Both sides
-            # send the obfuscated query as the resource. The Agent obfuscates `db.statement` too, and ADP leaves it as
-            # it was sent and adds `sql.query`. With `table_names`, the Agent sends the tables of the query.
-            - {service: probe-feat-sql, name: feat.sql.alias, resource: "SELECT username AS person FROM users WHERE id = ?"}
-            - {side: baseline, service: probe-feat-sql, name: feat.sql.alias, meta: {db.statement: "SELECT username AS person FROM users WHERE id = ?", sql.tables: users}}
-            - {side: comparison, service: probe-feat-sql, name: feat.sql.alias, meta: {sql.query: "SELECT username AS person FROM users WHERE id = ?"}}
-            - {service: probe-feat-sql, name: feat.sql.digits, resource: "SELECT host, status FROM ec?_status WHERE org_id = ?"}
-            - {side: baseline, service: probe-feat-sql, name: feat.sql.digits, meta: {db.statement: "SELECT host, status FROM ec?_status WHERE org_id = ?", sql.tables: "ec?_status"}}
-            - {side: comparison, service: probe-feat-sql, name: feat.sql.digits, meta: {sql.query: "SELECT host, status FROM ec?_status WHERE org_id = ?"}}
-            - {service: probe-feat-sql, name: feat.sql.dollar, resource: "SELECT $func$INSERT INTO table VALUES ( ? )$func$ FROM users"}
-            - {side: baseline, service: probe-feat-sql, name: feat.sql.dollar, meta: {db.statement: "SELECT $func$INSERT INTO table VALUES ( ? )$func$ FROM users", sql.tables: users}}
-            - {side: comparison, service: probe-feat-sql, name: feat.sql.dollar, meta: {sql.query: "SELECT $func$INSERT INTO table VALUES ( ? )$func$ FROM users"}}
-            - {service: probe-feat-sql, name: feat.sql.tables, resource: "select * from users where id = ?"}
-            - {side: baseline, service: probe-feat-sql, name: feat.sql.tables, meta: {db.statement: "select * from users where id = ?", sql.tables: users}}
-            - {side: comparison, service: probe-feat-sql, name: feat.sql.tables, meta: {sql.query: "select * from users where id = ?"}}
+  - step: intake_from
+    on: intake-adp
+    telemetry: spans
+    select: {service: probe-feat-sql}
+    sender: adp
+    count: 4
+    timeout: 1m
+  # `compare` reads each intake once, so it runs only after the intake of ADP holds the spans of `probe-feat-sql`.
+  - step: compare
+    telemetry: traces
+    comparison: intake-adp
+    baseline: intake-agent
+    # The step compares the spans only, not the APM stats. A group of stats is keyed by the name, the resource and the
+    # env, and the span checks below hold each of them on each side. The stats would show the same differences
+    # again, and the case would need a root for the Single Step Instrumentation check.
+    otlp_direct_analysis_mode: true
+    traces:
+      # The fixture holds 23 spans, one in each trace. Both sides keep them all.
+      min_traces: 23
+      max_traces: 23
+      min_spans: 23
+      max_spans: 23
+      spans:
+        # SQL, with `keep_sql_alias`, `replace_sql_digits` and `dollar_quoted_func`: the alias stays, the digit of a
+        # table name becomes `?`, and the body of a dollar-quoted function is obfuscated as a query. Both sides
+        # send the obfuscated query as the resource. The Agent obfuscates `db.statement` too, and ADP leaves it as
+        # it was sent and adds `sql.query`. With `table_names`, the Agent sends the tables of the query.
+        - {service: probe-feat-sql, name: feat.sql.alias, resource: "SELECT username AS person FROM users WHERE id = ?"}
+        - {side: baseline, service: probe-feat-sql, name: feat.sql.alias, meta: {db.statement: "SELECT username AS person FROM users WHERE id = ?", sql.tables: users}}
+        - {side: comparison, service: probe-feat-sql, name: feat.sql.alias, meta: {sql.query: "SELECT username AS person FROM users WHERE id = ?"}}
+        - {service: probe-feat-sql, name: feat.sql.digits, resource: "SELECT host, status FROM ec?_status WHERE org_id = ?"}
+        - {side: baseline, service: probe-feat-sql, name: feat.sql.digits, meta: {db.statement: "SELECT host, status FROM ec?_status WHERE org_id = ?", sql.tables: "ec?_status"}}
+        - {side: comparison, service: probe-feat-sql, name: feat.sql.digits, meta: {sql.query: "SELECT host, status FROM ec?_status WHERE org_id = ?"}}
+        - {service: probe-feat-sql, name: feat.sql.dollar, resource: "SELECT $func$INSERT INTO table VALUES ( ? )$func$ FROM users"}
+        - {side: baseline, service: probe-feat-sql, name: feat.sql.dollar, meta: {db.statement: "SELECT $func$INSERT INTO table VALUES ( ? )$func$ FROM users", sql.tables: users}}
+        - {side: comparison, service: probe-feat-sql, name: feat.sql.dollar, meta: {sql.query: "SELECT $func$INSERT INTO table VALUES ( ? )$func$ FROM users"}}
+        - {service: probe-feat-sql, name: feat.sql.tables, resource: "select * from users where id = ?"}
+        - {side: baseline, service: probe-feat-sql, name: feat.sql.tables, meta: {db.statement: "select * from users where id = ?", sql.tables: users}}
+        - {side: comparison, service: probe-feat-sql, name: feat.sql.tables, meta: {sql.query: "select * from users where id = ?"}}
 
-            # URLs, with the query string and the digits of the path removed. The percent-escape of a letter in a path with
-            # no digit stays as it is in the Agent, and a control with the letter in place shows what both sides write.
-            - {service: probe-feat-http, name: feat.http.query, meta: {http.url: "https://example.com/feat/query?"}}
-            - {service: probe-feat-http, name: feat.http.digits, meta: {http.url: "https://example.com/feat/?/items"}}
-            - {service: probe-feat-http, name: feat.http.plain, meta: {http.url: "https://example.com/feat/aAb/items"}}
-            - {side: baseline, service: probe-feat-http, name: feat.http.escaped, meta: {http.url: "https://example.com/feat/a%41b/items"}}
+        # URLs, with the query string and the digits of the path removed. The percent-escape of a letter in a path with
+        # no digit stays as it is in the Agent, and a control with the letter in place shows what both sides write.
+        - {service: probe-feat-http, name: feat.http.query, meta: {http.url: "https://example.com/feat/query?"}}
+        - {service: probe-feat-http, name: feat.http.digits, meta: {http.url: "https://example.com/feat/?/items"}}
+        - {service: probe-feat-http, name: feat.http.plain, meta: {http.url: "https://example.com/feat/aAb/items"}}
+        - {side: baseline, service: probe-feat-http, name: feat.http.escaped, meta: {http.url: "https://example.com/feat/a%41b/items"}}
 
-            # Cache commands, with `remove_all_args` for Redis and Valkey, and `keep_command` for memcached.
-            - {service: probe-feat-cache, name: feat.cache.redis, meta: {redis.raw_command: "SET ?"}}
-            - {service: probe-feat-cache, name: feat.cache.valkey, meta: {valkey.raw_command: "SET ?"}}
-            - {service: probe-feat-cache, name: feat.cache.memcached, meta: {memcached.command: "set mykey 0 60 5"}}
+        # Cache commands, with `remove_all_args` for Redis and Valkey, and `keep_command` for memcached.
+        - {service: probe-feat-cache, name: feat.cache.redis, meta: {redis.raw_command: "SET ?"}}
+        - {service: probe-feat-cache, name: feat.cache.valkey, meta: {valkey.raw_command: "SET ?"}}
+        - {service: probe-feat-cache, name: feat.cache.memcached, meta: {memcached.command: "set mykey 0 60 5"}}
 
-            # JSON bodies, with `n` kept and the value of `q` obfuscated as SQL. ADP's JSON obfuscation runs no SQL
-            # transform, so it writes `?` for the value of `q`; the known difference covers that, and each side holds
-            # its own output.
-            - {side: baseline, service: probe-feat-json, name: feat.json.mongodb, meta: {mongodb.query: '{"q":"select * from table where id = ?","n":"world","hi":"?"}'}}
-            - {side: comparison, service: probe-feat-json, name: feat.json.mongodb, meta: {mongodb.query: '{"q":"?","n":"world","hi":"?"}'}}
-            - {side: baseline, service: probe-feat-json, name: feat.json.elasticsearch, meta: {elasticsearch.body: '{"q":"select * from table where id = ?","n":"world","hi":"?"}'}}
-            - {side: comparison, service: probe-feat-json, name: feat.json.elasticsearch, meta: {elasticsearch.body: '{"q":"?","n":"world","hi":"?"}'}}
+        # JSON bodies, with `n` kept and the value of `q` obfuscated as SQL. ADP's JSON obfuscation runs no SQL
+        # transform, so it writes `?` for the value of `q`; the known difference covers that, and each side holds
+        # its own output.
+        - {side: baseline, service: probe-feat-json, name: feat.json.mongodb, meta: {mongodb.query: '{"q":"select * from table where id = ?","n":"world","hi":"?"}'}}
+        - {side: comparison, service: probe-feat-json, name: feat.json.mongodb, meta: {mongodb.query: '{"q":"?","n":"world","hi":"?"}'}}
+        - {side: baseline, service: probe-feat-json, name: feat.json.elasticsearch, meta: {elasticsearch.body: '{"q":"select * from table where id = ?","n":"world","hi":"?"}'}}
+        - {side: comparison, service: probe-feat-json, name: feat.json.elasticsearch, meta: {elasticsearch.body: '{"q":"?","n":"world","hi":"?"}'}}
 
-            # Values that look like a card number, with the Luhn sum checked and `payment.kept` kept.
-            - {service: probe-feat-card, name: feat.card.valid, meta: {payment.card: "?"}}
-            - {service: probe-feat-card, name: feat.card.invalid, meta: {payment.card: "4111111111111112"}}
-            - {service: probe-feat-card, name: feat.card.kept, meta: {payment.kept: "4111111111111111"}}
+        # Values that look like a card number, with the Luhn sum checked and `payment.kept` kept.
+        - {service: probe-feat-card, name: feat.card.valid, meta: {payment.card: "?"}}
+        - {service: probe-feat-card, name: feat.card.invalid, meta: {payment.card: "4111111111111112"}}
+        - {service: probe-feat-card, name: feat.card.kept, meta: {payment.kept: "4111111111111111"}}
 
-            # A stack trace, with `remove_stack_traces`.
-            - {service: probe-feat-stack, name: feat.stack.trace, meta: {error.stack: "?"}}
+        # A stack trace, with `remove_stack_traces`.
+        - {service: probe-feat-stack, name: feat.stack.trace, meta: {error.stack: "?"}}
 
-            # With `component2name`, the Agent names the span after its component, with the `-` of the name replaced.
-            - {side: baseline, service: probe-feat-component, name: probe_http_lib}
-            - {side: comparison, service: probe-feat-component, name: feat.component}
+        # With `component2name`, the Agent names the span after its component, with the `-` of the name replaced.
+        - {side: baseline, service: probe-feat-component, name: probe_http_lib}
+        - {side: comparison, service: probe-feat-component, name: feat.component}
 
-            # The Agent cuts the resource of the probe at the 5000 bytes of the default: its OTLP path does not read
-            # the `big_resource` feature, which raises the cap only on its classic path. ADP cuts at 5000 too, so the two
-            # resources match.
-            - {service: probe-feat-big, name: feat.big}
+        # The Agent cuts the resource of the probe at the 5000 bytes of the default: its OTLP path does not read
+        # the `big_resource` feature, which raises the cap only on its classic path. ADP cuts at 5000 too, so the two
+        # resources match.
+        - {service: probe-feat-big, name: feat.big}
 
-            # The rare sampler marks the first top-level span of a trace with a new signature, whatever the decision of
-            # the receiver. It keeps the priority and the decision maker that the receiver gave the trace: the priority
-            # 1 and the decision maker `-9` for a trace that the receiver keeps, and the priority 0 for one that it
-            # drops. The priority 0 shows that the receiver applied its rate of 50 %.
-            - {service: probe-feat-rare, name: feat.rare.keep, metrics: {_dd.rare: 1}, priority: 1, dropped_trace: false, meta: {_dd.p.dm: "-9"}, chunk_tags: {_dd.p.dm: "-9"}}
-            - {service: probe-feat-rare, name: feat.rare.drop, metrics: {_dd.rare: 1}, priority: 0, dropped_trace: false}
-            - {service: probe-feat-rare, name: feat.rare.status, metrics: {_dd.rare: 1}, priority: 0, dropped_trace: false}
-            # The tagger holds `provider_kind`, and the infra attributes copy it to the span.
-            - {service: probe-feat-rare, name: feat.rare.keep, meta: {provider_kind: gke-autopilot}}
-            # The spans hold no environment, so the Agent payload takes `apm_config.env`. Two sides that ignore the
-            # key would send the same spans under another env.
-            - {service: probe-feat-rare, name: feat.rare.keep, env: staging}
-          # The baseline is the Agent, and the comparison is ADP.
-          known_differences:
-            # The SQL query attributes. ADP adds `sql.query`, and leaves `db.statement` as the tracer sent it.
-            - gap: gap/otlp-sql-query-tag
-              issue: 3388
-              paths: [span.meta.sql.query]
-              kinds: [extra]
-              when: {service: [probe-feat-sql]}
-              reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
-            - gap: gap/otlp-sql-query-attributes
-              issue: 3388
-              paths: [span.meta.db.statement]
-              kinds: [value]
-              when: {service: [probe-feat-sql]}
-              reason: ADP keeps `db.statement` as the tracer sent it, with its literals. The Agent obfuscates it.
-            - gap: gap/otlp-sql-table-names
-              issue: 3579
-              paths: [span.meta.sql.tables]
-              kinds: [missing]
-              when: {service: [probe-feat-sql]}
-              reason: With the `table_names` feature, the Agent sends the tables of a query in `sql.tables`. ADP ignores the feature.
-            # The JSON query bodies.
-            - gap: gap/otlp-json-query-sql-values
-              issue: 3624
-              paths: [span.meta.mongodb.query, span.meta.elasticsearch.body]
-              kinds: [value]
-              when: {service: [probe-feat-json]}
-              reason: With `obfuscate_sql_values`, the Agent obfuscates the value of each listed key of a JSON query as SQL. ADP's JSON obfuscation runs no SQL transform, and writes `?`.
-            # The features of `apm_config.features` that ADP does not read.
-            - gap: gap/otlp-component-to-name
-              issue: 2427
-              paths: [span.name]
-              kinds: [value]
-              when: {service: [probe-feat-component]}
-              reason: With the `component2name` feature, the Agent names a span after its `component`. ADP does not read the feature, and keeps the operation name.
-            # The percent-escape of a letter in a URL path.
-            - gap: gap/otlp-http-url-percent-escape
-              issue: 3580
-              paths: [span.meta.http.url]
-              kinds: [value]
-              when: {name: [feat.http.escaped]}
-              reason: The Agent leaves the percent-escape of a letter in a URL path as it was sent. ADP writes the letter.
-            # The string HTTP status code of an OTLP span.
-            - gap: gap/otlp-http-status-code-tag
-              issue: 3433
-              paths: [span.meta.http.status_code]
-              kinds: [missing]
-              when: {name: [feat.rare.status]}
-              reason: For an OTLP span with an HTTP status code, the Agent writes the code as a number and as the string tag `http.status_code`. ADP holds the number only, so the tag is missing.
-            # The rare sampler.
-            - gap: gap/otlp-rare-sampler-enabled-payload-flag
-              issue: 3570
-              paths: [span.agent_metadata.rare_sampler_enabled]
-              kinds: [value]
-              when: {service: [probe-feat-sql, probe-feat-http, probe-feat-cache, probe-feat-json, probe-feat-card, probe-feat-stack, probe-feat-component, probe-feat-big, probe-feat-rare]}
-              reason: The Agent says in each payload that its rare sampler is on. ADP never sets that flag.
-            # The tags of the payload and the chunk.
-            - gap: gap/otlp-apm-mode-payload-tag
-              issue: 2428
-              paths: [span.agent_metadata.tags._dd.apm_mode]
-              kinds: [missing]
-              when: {service: [probe-feat-sql, probe-feat-http, probe-feat-cache, probe-feat-json, probe-feat-card, probe-feat-stack, probe-feat-component, probe-feat-big, probe-feat-rare]}
-              reason: With `apm_config.mode`, the Agent writes the payload tag `_dd.apm_mode`. ADP does not read the key.
-            - gap: gap/otlp-ecs-origin
-              issue: 2398
-              paths: [span.trace_chunk_metadata.origin]
-              kinds: [value]
-              when: {service: [probe-feat-sql, probe-feat-http, probe-feat-cache, probe-feat-json, probe-feat-card, probe-feat-stack, probe-feat-component, probe-feat-big, probe-feat-rare]}
-              reason: In an ECS managed-instances sidecar, the Agent gives each chunk the origin `ecs_managed_instances`. ADP computes no global tags.
-      - step: intake_from
-        on: intake-adp
-        telemetry: spans
-        select: {service: probe-feat-sql}
-        sender: adp
-        count: 4
-        timeout: 1m
+        # The rare sampler marks the first top-level span of a trace with a new signature, whatever the decision of
+        # the receiver. It keeps the priority and the decision maker that the receiver gave the trace: the priority
+        # 1 and the decision maker `-9` for a trace that the receiver keeps, and the priority 0 for one that it
+        # drops. The priority 0 shows that the receiver applied its rate of 50 %.
+        - {service: probe-feat-rare, name: feat.rare.keep, metrics: {_dd.rare: 1}, priority: 1, dropped_trace: false, meta: {_dd.p.dm: "-9"}, chunk_tags: {_dd.p.dm: "-9"}}
+        - {service: probe-feat-rare, name: feat.rare.drop, metrics: {_dd.rare: 1}, priority: 0, dropped_trace: false}
+        - {service: probe-feat-rare, name: feat.rare.status, metrics: {_dd.rare: 1}, priority: 0, dropped_trace: false}
+        # The tagger holds `provider_kind`, and the infra attributes copy it to the span.
+        - {service: probe-feat-rare, name: feat.rare.keep, meta: {provider_kind: gke-autopilot}}
+        # The spans hold no environment, so the Agent payload takes `apm_config.env`. Two sides that ignore the
+        # key would send the same spans under another env.
+        - {service: probe-feat-rare, name: feat.rare.keep, env: staging}
+      # The baseline is the Agent, and the comparison is ADP.
+      known_differences:
+        # The SQL query attributes. ADP adds `sql.query`, and leaves `db.statement` as the tracer sent it.
+        - gap: gap/otlp-sql-query-tag
+          issue: 3388
+          paths: [span.meta.sql.query]
+          kinds: [extra]
+          when: {service: [probe-feat-sql]}
+          reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
+        - gap: gap/otlp-sql-query-attributes
+          issue: 3388
+          paths: [span.meta.db.statement]
+          kinds: [value]
+          when: {service: [probe-feat-sql]}
+          reason: ADP keeps `db.statement` as the tracer sent it, with its literals. The Agent obfuscates it.
+        - gap: gap/otlp-sql-table-names
+          issue: 3579
+          paths: [span.meta.sql.tables]
+          kinds: [missing]
+          when: {service: [probe-feat-sql]}
+          reason: With the `table_names` feature, the Agent sends the tables of a query in `sql.tables`. ADP ignores the feature.
+        # The JSON query bodies.
+        - gap: gap/otlp-json-query-sql-values
+          issue: 3624
+          paths: [span.meta.mongodb.query, span.meta.elasticsearch.body]
+          kinds: [value]
+          when: {service: [probe-feat-json]}
+          reason: With `obfuscate_sql_values`, the Agent obfuscates the value of each listed key of a JSON query as SQL. ADP's JSON obfuscation runs no SQL transform, and writes `?`.
+        # The features of `apm_config.features` that ADP does not read.
+        - gap: gap/otlp-component-to-name
+          issue: 2427
+          paths: [span.name]
+          kinds: [value]
+          when: {service: [probe-feat-component]}
+          reason: With the `component2name` feature, the Agent names a span after its `component`. ADP does not read the feature, and keeps the operation name.
+        # The percent-escape of a letter in a URL path.
+        - gap: gap/otlp-http-url-percent-escape
+          issue: 3580
+          paths: [span.meta.http.url]
+          kinds: [value]
+          when: {name: [feat.http.escaped]}
+          reason: The Agent leaves the percent-escape of a letter in a URL path as it was sent. ADP writes the letter.
+        # The string HTTP status code of an OTLP span.
+        - gap: gap/otlp-http-status-code-tag
+          issue: 3433
+          paths: [span.meta.http.status_code]
+          kinds: [missing]
+          when: {name: [feat.rare.status]}
+          reason: For an OTLP span with an HTTP status code, the Agent writes the code as a number and as the string tag `http.status_code`. ADP holds the number only, so the tag is missing.
+        # The tags of the payload and the chunk.
+        - gap: gap/otlp-apm-mode-payload-tag
+          issue: 2428
+          paths: [span.agent_metadata.tags._dd.apm_mode]
+          kinds: [missing]
+          when: {service: [probe-feat-sql, probe-feat-http, probe-feat-cache, probe-feat-json, probe-feat-card, probe-feat-stack, probe-feat-component, probe-feat-big, probe-feat-rare]}
+          reason: With `apm_config.mode`, the Agent writes the payload tag `_dd.apm_mode`. ADP does not read the key.
+        - gap: gap/otlp-ecs-origin
+          issue: 2398
+          paths: [span.trace_chunk_metadata.origin]
+          kinds: [value]
+          when: {service: [probe-feat-sql, probe-feat-http, probe-feat-cache, probe-feat-json, probe-feat-card, probe-feat-stack, probe-feat-component, probe-feat-big, probe-feat-rare]}
+          reason: In an ECS managed-instances sidecar, the Agent gives each chunk the origin `ecs_managed_instances`. ADP computes no global tags.
