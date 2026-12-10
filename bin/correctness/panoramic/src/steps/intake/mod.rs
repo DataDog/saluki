@@ -1,5 +1,7 @@
 //! Telemetry received by a `datadog-intake` server and the steps that assert on it.
 
+mod claims;
+
 mod collected;
 pub use self::collected::CollectedData;
 

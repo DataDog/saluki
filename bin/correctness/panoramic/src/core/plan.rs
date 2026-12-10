@@ -29,6 +29,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::case::{is_name, CaseError, CaseInfo, LoadedCase, LoadedParticipant, Source, NAME_RULE};
+use super::claim::Claim;
 use super::participant::{Enclosure, Os, Realization, SpecContext};
 use super::reference::Later;
 use super::registry::Registry;
@@ -189,8 +190,24 @@ pub(crate) struct PlannedStep {
     /// `<participant>.<endpoint>`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) reach: BTreeMap<String, Reach>,
+    /// What the step shows when it passes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) establishes: Vec<Claim>,
+    /// What the step takes for granted, each with the step that shows it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) presumes: Vec<Presumption>,
+    #[serde(skip)]
+    pub(crate) purpose: StepPurpose,
     #[serde(skip)]
     pub(crate) step: Box<dyn Step>,
+}
+
+/// A claim that a step presumes, with the step of an earlier procedure entry that shows it.
+#[derive(Debug, Serialize)]
+pub(crate) struct Presumption {
+    pub(crate) claim: Claim,
+    /// The label of the first step that shows the claim, such as `3.1`. `None` if the plan finds no such step.
+    pub(crate) shown_by: Option<String>,
 }
 
 /// Plans `case` for every OS in its `subject_os`. `set` holds the run's replacements: each image written as a key runs
@@ -418,11 +435,19 @@ fn build_procedure(
                     problems.push(Some(at.clone()), format!("{}: {}", entry.step, message));
                 }
             }
+            let presumes = step
+                .presumes()
+                .into_iter()
+                .map(|claim| Presumption { claim, shown_by: None })
+                .collect();
             steps.push(PlannedStep {
                 name: entry.step.clone(),
                 fields: entry.fields.clone(),
                 needs: step.needs(),
                 reach,
+                establishes: step.establishes(),
+                presumes,
+                purpose: factory.purpose(),
                 step,
             });
         }
@@ -437,38 +462,64 @@ fn build_procedure(
     // A step that did not build cannot establish what a later step presumes, so the check would report a mistake that
     // the case does not make.
     if !skipped {
-        check_presumptions(&procedure, problems);
+        check_presumptions(&mut procedure, problems);
     }
     procedure
 }
 
 /// Where the step at `member` of the procedure entry at `index` is, as the problems of the plan name it.
 fn location(index: usize, member: usize, parallel: bool) -> String {
+    format!("step {}", label(index, member, parallel))
+}
+
+/// The label of the step at `member` of the procedure entry at `index`, such as `3` or `3.1`.
+pub(super) fn label(index: usize, member: usize, parallel: bool) -> String {
     if parallel {
-        format!("step {}.{}", index + 1, member + 1)
+        format!("{}.{}", index + 1, member + 1)
     } else {
-        format!("step {}", index + 1)
+        (index + 1).to_string()
     }
 }
 
-/// Checks that an earlier procedure entry establishes what each step presumes.
-fn check_presumptions(procedure: &[ProcedureNode<PlannedStep>], problems: &mut Problems<'_>) {
-    let mut established = BTreeSet::new();
-    for (index, node) in procedure.iter().enumerate() {
+/// Checks that an earlier procedure entry establishes what each step presumes, and records the step that shows each
+/// presumption.
+///
+/// The claims of an entry hold for the entries after it. An entry that holds an action ends every settled claim of the
+/// entries before it.
+fn check_presumptions(procedure: &mut [ProcedureNode<PlannedStep>], problems: &mut Problems<'_>) {
+    // Each established claim, with the label of the step that established it.
+    let mut established: Vec<(String, Claim)> = Vec::new();
+    for (index, node) in procedure.iter_mut().enumerate() {
         let parallel = matches!(node, ProcedureNode::Parallel(_));
-        for (member, planned) in node.steps().iter().enumerate() {
-            let Some(claim) = planned.step.presumes().filter(|claim| !established.contains(claim)) else {
-                continue;
-            };
-            problems.push(
-                Some(location(index, member, parallel)),
-                format!(
-                    "{}: the step presumes that {}, and no step in an earlier procedure entry shows it",
-                    planned.name, claim
-                ),
-            );
+        for (member, planned) in node.steps_mut().iter_mut().enumerate() {
+            for presumption in &mut planned.presumes {
+                presumption.shown_by = established
+                    .iter()
+                    .find(|(_, claim)| claim.shows(&presumption.claim))
+                    .map(|(at, _)| at.clone());
+                if presumption.shown_by.is_none() {
+                    problems.push(
+                        Some(location(index, member, parallel)),
+                        format!(
+                            "{}: the step presumes that {}, and no step in an earlier procedure entry shows it",
+                            planned.name,
+                            presumption.claim.describe()
+                        ),
+                    );
+                }
+            }
         }
-        established.extend(node.steps().iter().flat_map(|planned| planned.step.establishes()));
+        if node
+            .steps()
+            .iter()
+            .any(|planned| planned.purpose == StepPurpose::Action)
+        {
+            established.retain(|(_, claim)| !matches!(claim, Claim::Settled { .. }));
+        }
+        for (member, planned) in node.steps().iter().enumerate() {
+            let at = label(index, member, parallel);
+            established.extend(planned.establishes.iter().map(|claim| (at.clone(), claim.clone())));
+        }
     }
 }
 
@@ -1432,9 +1483,173 @@ fn is_at_or_under(path: &str, reserved: &str, separator: char) -> bool {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use serde::Deserialize;
 
     use super::*;
     use crate::core::case::{self, CASE_FILE};
+    use crate::core::claim::{Items, Names, Where};
+    use crate::core::step::{StepContext, StepFactory, StepReport};
+
+    /// A step for the tests of the claims: it establishes and presumes what its fields say, about every metric. A claim
+    /// is written as `reached <participant>` or `settled <participant>`.
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Claims {
+        #[serde(default)]
+        establishes: Vec<String>,
+        #[serde(default)]
+        presumes: Vec<String>,
+    }
+
+    fn claims(written: &[String]) -> Vec<Claim> {
+        let items = || Items {
+            kind: "metrics",
+            name: Names::All,
+            class: Vec::new(),
+        };
+        written
+            .iter()
+            .map(|claim| match claim.split_once(' ') {
+                Some(("reached", at)) => Claim::Reached {
+                    at: Where::Participant(at.to_string()),
+                    items: items(),
+                },
+                Some(("settled", at)) => Claim::Settled {
+                    at: at.to_string(),
+                    items: items(),
+                },
+                _ => panic!("'{}' is not a claim", claim),
+            })
+            .collect()
+    }
+
+    #[async_trait]
+    impl Step for Claims {
+        fn name(&self) -> &'static str {
+            "claims"
+        }
+
+        fn needs(&self) -> Vec<Need> {
+            Vec::new()
+        }
+
+        fn budget(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn establishes(&self) -> Vec<Claim> {
+            claims(&self.establishes)
+        }
+
+        fn presumes(&self) -> Vec<Claim> {
+            claims(&self.presumes)
+        }
+
+        async fn run(&self, _: &StepContext<'_>) -> StepReport {
+            unreachable!("the tests of the claims only plan")
+        }
+    }
+
+    /// Builds [`Claims`] as the step `name`, with `purpose`.
+    struct ClaimsFactory {
+        name: &'static str,
+        purpose: StepPurpose,
+    }
+
+    impl StepFactory for ClaimsFactory {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn purpose(&self) -> StepPurpose {
+            self.purpose
+        }
+
+        fn build(&self, fields: &StepFields) -> Result<Box<dyn Step>, String> {
+            Ok(Box::new(fields.decode::<Claims>()?))
+        }
+    }
+
+    /// Plans a case whose procedure is `procedure`, with the assertion `claims` and the action `act`, both [`Claims`].
+    fn plan_claims(procedure: &str) -> Result<CasePlan, Vec<String>> {
+        let mut registry = Registry::default();
+        for (name, purpose) in [("claims", StepPurpose::Assertion), ("act", StepPurpose::Action)] {
+            registry.add_step(Box::new(ClaimsFactory { name, purpose }));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(CASE_FILE),
+            format!(
+                "timeout: 1m\nsubject_os: [linux]\nparticipants:\n  here: {{image: 'alpine:3.20', subject: \
+                 true}}\nprocedure:\n{}",
+                procedure
+            ),
+        )
+        .unwrap();
+        let errors = |errors: Vec<CaseError>| errors.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let case = case::load(dir.path(), &registry).map_err(errors)?;
+        plan(&case, Os::Linux, &registry, &BTreeMap::new()).map_err(errors)
+    }
+
+    /// The error of the step `claims` at `at` that presumes `claim`.
+    fn unshown(at: &str, claim: &str) -> String {
+        format!(
+            ", {}: claims: the step presumes that metrics {}, and no step in an earlier procedure entry shows it",
+            at, claim
+        )
+    }
+
+    #[test]
+    fn an_action_ends_the_settled_claims_of_earlier_entries_and_leaves_the_reached_ones() {
+        let established = "  - {step: claims, establishes: [reached here, settled here]}\n";
+        for presumed in ["reached here", "settled here"] {
+            let procedure = format!("{}  - {{step: claims, presumes: [{}]}}\n", established, presumed);
+            if let Err(errors) = plan_claims(&procedure) {
+                panic!("{}: {}", presumed, errors.join("\n"));
+            }
+        }
+
+        let after_action = format!(
+            "{}  - {{step: act}}\n  - {{step: claims, presumes: [reached here, settled here]}}\n",
+            established
+        );
+        let errors = plan_claims(&after_action).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(&unshown("step 3", "settled at 'here'"))),
+            "{:#?}",
+            errors
+        );
+        assert!(!errors.iter().any(|error| error.contains("reached")), "{:#?}", errors);
+    }
+
+    #[test]
+    fn the_claims_of_a_parallel_entry_hold_for_later_entries_and_not_within_it() {
+        let within = "  - parallel:\n      - {step: claims, establishes: [settled here]}\n      - {step: claims, \
+                      presumes: [settled here]}\n";
+        let errors = plan_claims(within).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(&unshown("step 1.2", "settled at 'here'"))),
+            "{:#?}",
+            errors
+        );
+
+        let later = "  - parallel:\n      - {step: claims, establishes: [reached here]}\n      - {step: claims, \
+                     establishes: [settled here]}\n  - {step: claims, presumes: [settled here, reached here]}\n";
+        let plan = plan_claims(later).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+        let shown_by: Vec<Option<&str>> = plan.procedure[1].steps()[0]
+            .presumes
+            .iter()
+            .map(|presumption| presumption.shown_by.as_deref())
+            .collect();
+        assert_eq!(shown_by, [Some("1.2"), Some("1.1")]);
+    }
 
     #[test]
     fn a_plan_outlives_its_case_directory_and_loaded_case() {

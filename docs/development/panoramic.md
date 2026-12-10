@@ -105,8 +105,9 @@ case with its `suite`, its `runtime` and its `timeout`. The `runtime` is `linux`
 
 `panoramic plan <case> --subject-os <os>` prints what the case does on that OS as JSON, and starts nothing. `--text`
 prints the same for people. It shows each participant's realization, image, command, environment and files, each
-endpoint and connection with its address, and the order in which participants start. It plans the case for every OS in
-`subject_os`, so a field that fails on any of them is an error on any host.
+endpoint and connection with its address, and the order in which participants start. Under a step, it shows what
+the step establishes when it passes and what it presumes of earlier steps, with the step that shows each presumption.
+It plans the case for every OS in `subject_os`, so a field that fails on any of them is an error on any host.
 
 ### Checks before the first case
 
@@ -559,9 +560,10 @@ case from `test/integration/cases` that uses the same steps.
   `panoramic plan` and the `plan.json` of a failed case do show it, so use only synthetic keys.
 - To check that telemetry does not reach an intake, use `intake_from` with `count: 0` and an explicit `settle`. Let
   `settle` cover the time that a wrong delivery needs to arrive. The plan rejects the step unless an earlier entry of
-  the procedure has a step that expects the same items from a sender, at any intake. Both steps need the same
-  `telemetry` and `select`, so an absence cannot pass because the payload went nowhere, or because of a typo in
-  `select`. A step in the same `parallel` entry does not count.
+  the procedure has a step that expects some of the same items from a sender, at any intake. Both steps need the same
+  `telemetry`, and the earlier step selects the same items or a part of them, such as the prefix `fx.a` for an absence
+  of `fx.`. So an absence cannot pass because the payload went nowhere, or because of a typo in `select`. A step in the
+  same `parallel` entry does not count.
 - List only the OSes in `subject_os` where the case passes. On macOS and Windows, write a destination for each file.
   See [Files](#files).
 

@@ -112,12 +112,16 @@ impl Points {
         }
     }
 
-    /// The other classes that hold every point of this class.
-    pub(crate) fn wider(self) -> &'static [Points] {
+    /// The names of the classes that hold every point of this class, from wide to narrow, ending with this class.
+    pub(crate) fn class_path(self) -> &'static [&'static str] {
         match self {
-            Self::Nan | Self::PositiveInfinity | Self::NegativeInfinity => &[Self::NonFinite],
-            Self::ZeroCountSketch => &[Self::Sketch],
-            Self::Finite | Self::NonFinite | Self::Sketch => &[],
+            Self::Finite => &["finite"],
+            Self::NonFinite => &["non_finite"],
+            Self::Nan => &["non_finite", "nan"],
+            Self::PositiveInfinity => &["non_finite", "positive_infinity"],
+            Self::NegativeInfinity => &["non_finite", "negative_infinity"],
+            Self::Sketch => &["sketch"],
+            Self::ZeroCountSketch => &["sketch", "zero_count_sketch"],
         }
     }
 

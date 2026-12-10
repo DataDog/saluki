@@ -10,6 +10,7 @@
 
 pub(crate) mod backend;
 pub(crate) mod case;
+pub(crate) mod claim;
 pub(crate) mod container;
 pub(crate) mod courier;
 pub(crate) mod deadline;

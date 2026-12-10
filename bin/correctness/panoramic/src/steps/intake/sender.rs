@@ -113,9 +113,10 @@
 //! time that a wrong delivery has to arrive.
 //!
 //! An absence that follows no delivery proves nothing, because the payload may have gone nowhere. The plan therefore
-//! rejects the step unless an earlier procedure entry has a step that expects the same items from a sender. That step
-//! can be at any intake. Both steps need the same `telemetry` and the same `select`. The earlier step must not use
-//! `count: 0`. A step in the same `parallel` entry does not count, because those steps run together. So a typo in
+//! rejects the step unless an earlier procedure entry has a step that expects some of the same items from a sender.
+//! That step can be at any intake. Both steps need the same `telemetry`, and the earlier step selects the same items or
+//! a part of them: a delivery of metrics with the prefix `fx.a` satisfies an absence of metrics with the prefix `fx.`.
+//! The earlier step must not use `count: 0`. A step in the same `parallel` entry does not count, because those steps run together. So a typo in
 //! `select`, or an absence in the first entry, fails the plan. With `points`, the earlier step needs the same class or a
 //! class that it holds, because an absence of non-finite points follows only a delivery of them. A delivery of NaN
 //! points satisfies an absence of `non_finite` points, and a delivery of zero-count sketches satisfies an absence of
@@ -164,8 +165,10 @@ use serde::Deserialize;
 use stele::{ClientStatisticsAggregator, IntakeRequest, LogsRequest, Metric, Span};
 use tokio::time::{sleep_until, Instant};
 
+use super::claims;
 use super::points::{first_non_finite, Points};
 use crate::core::case::Timeout;
+use crate::core::claim::{Claim, Items, Where};
 use crate::core::handle::{Handle, HandleError};
 use crate::core::probe::{POLL_INTERVAL, PROBE_TIMEOUT};
 use crate::core::record::StepStatus;
@@ -464,15 +467,12 @@ impl Target {
     }
 
     fn describe(&self) -> String {
-        self.describe_class(self.points)
-    }
-
-    /// Describes the selection as one that counts the points of `class` only, or every point if it is `None`.
-    fn describe_class(&self, class: Option<Points>) -> String {
         let selector = &self.selector;
         match self.telemetry {
             Telemetry::Metrics => {
-                let class = class.map_or_else(String::new, |class| format!("{} ", class.label()));
+                let class = self
+                    .points
+                    .map_or_else(String::new, |class| format!("{} ", class.label()));
                 format!(
                     "{}metric data points with a name that starts with '{}'",
                     class, selector
@@ -484,23 +484,14 @@ impl Target {
         }
     }
 
-    /// The claim that the selected items reach an intake. Steps compare claims by their text, so two steps share a claim
-    /// if they have the same telemetry, the same selector and the same class of points.
-    fn reach_claim(&self) -> String {
-        format!("{} reach an intake", self.describe())
-    }
-
-    /// The claims that a delivery of the selected items shows: that they reach an intake, and, if the selection counts
-    /// one class of points, that the points of each class that holds it do, and that points of any class do.
-    fn reach_claims(&self) -> Vec<String> {
-        let mut claims = vec![self.reach_claim()];
-        if let Some(points) = self.points {
-            for wider in points.wider() {
-                claims.push(format!("{} reach an intake", self.describe_class(Some(*wider))));
-            }
-            claims.push(format!("{} reach an intake", self.describe_class(None)));
+    /// The selected items, as a claim names them.
+    fn items(&self) -> Items {
+        match self.telemetry {
+            Telemetry::Metrics => claims::metrics(&self.selector, self.points),
+            Telemetry::Spans => claims::of_service(claims::SPANS, &self.selector),
+            Telemetry::TraceStats => claims::of_service(claims::TRACE_STATS, &self.selector),
+            Telemetry::Logs => claims::of_service(claims::LOGS, &self.selector),
         }
-        claims
     }
 
     /// A file name that is safe on every host. Two steps share it if they have the same telemetry, expected sender,
@@ -1240,18 +1231,35 @@ impl Step for IntakeFrom {
         self.timeout.duration + self.settle.duration + PROBE_TIMEOUT * 2
     }
 
-    /// That the selected items reach an intake, if the step saw them arrive from a sender.
-    fn establishes(&self) -> Vec<String> {
-        match self.expect {
-            Expect::From { .. } => self.target.reach_claims(),
-            Expect::Nothing => Vec::new(),
+    /// That the selected items reached the intake, if the step saw them arrive from a sender. With an exact count of
+    /// each key, also that the intake settled them: the step fails on any later item from any sender.
+    fn establishes(&self) -> Vec<Claim> {
+        if self.expect == Expect::Nothing {
+            return Vec::new();
         }
+        let mut claims = vec![Claim::Reached {
+            at: Where::Participant(self.on.clone()),
+            items: self.target.items(),
+        }];
+        if self.bounds.iter().all(|bound| bound.count.is_some()) {
+            claims.push(Claim::Settled {
+                at: self.on.clone(),
+                items: self.target.items(),
+            });
+        }
+        claims
     }
 
-    /// That the selected items reach an intake, if the step expects them at none. Without it, the absence holds when the
-    /// items went nowhere.
-    fn presumes(&self) -> Option<String> {
-        (self.expect == Expect::Nothing).then(|| self.target.reach_claim())
+    /// That the selected items reached some intake, if the step expects them at none. Without it, the absence holds when
+    /// the items went nowhere.
+    fn presumes(&self) -> Vec<Claim> {
+        match self.expect {
+            Expect::Nothing => vec![Claim::Reached {
+                at: Where::Anywhere,
+                items: self.target.items(),
+            }],
+            Expect::From { .. } => Vec::new(),
+        }
     }
 
     async fn run(&self, cx: &StepContext<'_>) -> StepReport {
@@ -2925,7 +2933,7 @@ procedure:
     }
 
     #[test]
-    fn an_absence_plans_after_a_delivery_of_the_same_items_in_an_earlier_entry() {
+    fn an_absence_plans_after_a_delivery_of_the_same_or_narrower_items_in_an_earlier_entry() {
         for telemetry in TELEMETRIES {
             let (delivered, absent) = (delivery("here", telemetry), absence("there", telemetry));
             let procedures = [
@@ -2942,6 +2950,13 @@ procedure:
                 }
             }
         }
+
+        // A delivery of a part of the absent items shows that the payload went somewhere.
+        let narrower = delivery("here", Telemetry::Metrics).replace("'fx.'", "'fx.a.'");
+        let procedure = format!("  - {}\n  - {}\n", narrower, absence("there", Telemetry::Metrics));
+        if let Err(errors) = plan_case(&presumption_case(&procedure)) {
+            panic!("{}", errors.join("\n"));
+        }
     }
 
     #[test]
@@ -2950,33 +2965,33 @@ procedure:
         let typo = absence("there", Telemetry::Spans).replace("service: fx", "service: fx-typo");
         let prefix = absence("there", Telemetry::Metrics).replace("'fx.'", "'fx.a.'");
         let cases = [
-            // The select differs.
+            // The delivery selects other items, or a wider set than the absence.
             (
                 format!("  - {}\n  - {}\n", spans, typo),
                 "step 2",
-                "spans of service 'fx-typo' reach an intake",
+                "spans 'fx-typo' reached some participant",
             ),
             (
                 format!("  - {}\n  - {}\n", delivery("here", Telemetry::Metrics), prefix),
                 "step 2",
-                "metric data points with a name that starts with 'fx.a.' reach an intake",
+                "metrics 'fx.a.*' reached some participant",
             ),
             // The telemetry differs.
             (
                 format!("  - {}\n  - {}\n", spans, absence("there", Telemetry::Logs)),
                 "step 2",
-                "logs of service 'fx' reach an intake",
+                "logs 'fx' reached some participant",
             ),
             (
                 format!("  - {}\n  - {}\n", spans, absence("there", Telemetry::TraceStats)),
                 "step 2",
-                "groups of trace statistics of service 'fx' reach an intake",
+                "trace_stats 'fx' reached some participant",
             ),
             // No step comes before it.
             (
                 format!("  - {}\n  - {}\n", absence("there", Telemetry::Spans), spans),
                 "step 1",
-                "spans of service 'fx' reach an intake",
+                "spans 'fx' reached some participant",
             ),
             // The steps of one entry run together, so the delivery does not come before the absence.
             (
@@ -2986,7 +3001,7 @@ procedure:
                     absence("there", Telemetry::Spans)
                 ),
                 "step 1.2",
-                "spans of service 'fx' reach an intake",
+                "spans 'fx' reached some participant",
             ),
             (
                 format!(
@@ -2995,7 +3010,7 @@ procedure:
                     spans
                 ),
                 "step 1.1",
-                "spans of service 'fx' reach an intake",
+                "spans 'fx' reached some participant",
             ),
             // An absence shows no delivery.
             (
@@ -3005,7 +3020,7 @@ procedure:
                     absence("there", Telemetry::Spans)
                 ),
                 "step 1",
-                "spans of service 'fx' reach an intake",
+                "spans 'fx' reached some participant",
             ),
         ];
         for (procedure, at, claim) in cases {
@@ -3092,16 +3107,12 @@ procedure:
     #[test]
     fn an_absence_of_a_class_does_not_plan_after_a_delivery_of_another_class_or_of_no_class() {
         let unqualified = delivery("here", Telemetry::Metrics);
-        for (delivered, absent, claim) in [
-            ("finite", "non_finite", "non-finite metric data points"),
-            ("non_finite", "finite", "finite metric data points"),
-            ("non_finite", "nan", "NaN metric data points"),
-            ("nan", "positive_infinity", "positive-infinity metric data points"),
-            (
-                "positive_infinity",
-                "negative_infinity",
-                "negative-infinity metric data points",
-            ),
+        for (delivered, absent) in [
+            ("finite", "non_finite"),
+            ("non_finite", "finite"),
+            ("non_finite", "nan"),
+            ("nan", "positive_infinity"),
+            ("positive_infinity", "negative_infinity"),
         ] {
             let procedure = format!(
                 "  - {}\n  - {}\n",
@@ -3110,9 +3121,9 @@ procedure:
             );
             let errors = plan_case(&presumption_case(&procedure)).unwrap_err();
             let message = format!(
-                "intake_from: the step presumes that {} with a name that starts with 'fx.' reach an intake, and no step \
-                 in an earlier procedure entry shows it",
-                claim
+                "intake_from: the step presumes that metrics 'fx.*' of class '{}' reached some participant, and no \
+                 step in an earlier procedure entry shows it",
+                absent
             );
             assert!(
                 errors.iter().any(|error| error.contains(&message)),
@@ -3143,17 +3154,14 @@ procedure:
                 panic!("{}: {}", delivered, errors.join("\n"));
             }
         }
-        for (delivered, absent, claim) in [
-            ("finite", "sketch", "sketch metric data points"),
-            ("sketch", "zero_count_sketch", "zero-count sketch metric data points"),
-        ] {
+        for (delivered, absent) in [("finite", "sketch"), ("sketch", "zero_count_sketch")] {
             let procedure = format!(
                 "  - {}\n  - {}\n",
                 class_delivery("here", delivered),
                 class_absence("there", absent)
             );
             let errors = plan_case(&presumption_case(&procedure)).unwrap_err();
-            let message = format!("the step presumes that {} with a name that starts with 'fx.'", claim);
+            let message = format!("the step presumes that metrics 'fx.*' of class '{}' reached", absent);
             assert!(
                 errors.iter().any(|error| error.contains(&message)),
                 "'{}' is not in:\n{}",

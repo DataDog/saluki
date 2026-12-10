@@ -15,6 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::time::Instant;
 
+use super::claim::Claim;
 use super::handle::{Handle, HandleError};
 use super::observe::Kept;
 use super::record::StepStatus;
@@ -63,20 +64,22 @@ pub(crate) trait Step: fmt::Debug + Send + Sync {
 
     fn budget(&self) -> Duration;
 
-    /// What the step shows when it passes, as clauses such as `spans of service 'x' reach an intake`. A step of a later
-    /// procedure entry can presume any of them, see [`Step::presumes`]. Empty if no other step builds on this one.
-    fn establishes(&self) -> Vec<String> {
+    /// What the step shows when it passes. A step of a later procedure entry can presume any of them, see
+    /// [`Step::presumes`].
+    fn establishes(&self) -> Vec<Claim> {
         Vec::new()
     }
 
-    /// What the step takes for granted, as a clause that a step of an earlier procedure entry establishes, see
-    /// [`Step::establishes`]. `None` if the step stands alone.
+    /// What the step takes for granted. A step of an earlier procedure entry must establish each claim, see
+    /// [`Step::establishes`].
     ///
-    /// The plan rejects the step if no earlier entry establishes the clause. The step could otherwise pass for a reason
-    /// other than the one it names, such as an absence that holds because the payload went nowhere. Steps of one
-    /// `parallel` entry run together, so none of them establishes a clause for another.
-    fn presumes(&self) -> Option<String> {
-        None
+    /// A step presumes what it relies on if it reads the state of a participant once, or if its verdict means nothing
+    /// when what it reads is not there yet. Without the claim, the step could pass for a reason other than the one it
+    /// names, such as an absence that holds because the payload went nowhere. The plan rejects the step if no earlier
+    /// entry establishes the claim. Steps of one `parallel` entry run together, so none of them establishes a claim for
+    /// another. An action ends every settled claim of the entries before it.
+    fn presumes(&self) -> Vec<Claim> {
+        Vec::new()
     }
 
     /// Runs the step. The driver may drop this future on cancellation or when the budget runs out.
@@ -235,6 +238,14 @@ impl<T> ProcedureNode<T> {
     pub(crate) fn steps(&self) -> &[T] {
         match self {
             Self::Step(step) => std::slice::from_ref(step),
+            Self::Parallel(steps) => steps,
+        }
+    }
+
+    /// The steps of this entry, in order, to change.
+    pub(crate) fn steps_mut(&mut self) -> &mut [T] {
+        match self {
+            Self::Step(step) => std::slice::from_mut(step),
             Self::Parallel(steps) => steps,
         }
     }

@@ -2,7 +2,8 @@
 
 use std::fmt::{self, Write as _};
 
-use super::plan::{CasePlan, Launch, PlannedParticipant};
+use super::claim::Claim;
+use super::plan::{label, CasePlan, Launch, PlannedParticipant, PlannedStep};
 use super::reference::Later;
 use super::spec::{CommandSpec, Contents, Evidence, ExitChannel, OutputChannel};
 use super::step::ProcedureNode;
@@ -40,16 +41,35 @@ impl fmt::Display for CasePlan {
             writeln!(f, "  (no steps)")?;
         }
         for (index, node) in self.procedure.iter().enumerate() {
+            let parallel = matches!(node, ProcedureNode::Parallel(_));
             for (member, step) in node.steps().iter().enumerate() {
-                let label = match node {
-                    ProcedureNode::Step(_) => (index + 1).to_string(),
-                    ProcedureNode::Parallel(_) => format!("{}.{}", index + 1, member + 1),
-                };
-                let mut line = format!("  {:<5}{}", label, step.name);
+                let mut line = format!("  {:<5}{}", label(index, member, parallel), step.name);
                 for (key, value) in &step.fields.values {
                     let _ = write!(line, "  {} {}", key, value);
                 }
                 writeln!(f, "{}", line)?;
+                step.print_claims(f)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PlannedStep {
+    /// Writes the claims the step establishes and presumes under it, with the step that shows each presumption.
+    fn print_claims(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let establishes: Vec<String> = self.establishes.iter().map(Claim::describe).collect();
+        let presumes: Vec<String> = self
+            .presumes
+            .iter()
+            .map(|presumption| match &presumption.shown_by {
+                Some(at) => format!("{} ({})", presumption.claim.describe(), at),
+                None => presumption.claim.describe(),
+            })
+            .collect();
+        for (name, claims) in [("establishes", establishes), ("presumes", presumes)] {
+            if !claims.is_empty() {
+                writeln!(f, "{:<9}{:<13}{}", "", name, claims.join(", "))?;
             }
         }
         Ok(())
