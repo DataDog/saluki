@@ -1146,7 +1146,7 @@ source, service, and hostname of a log are never filtered.
 Like the Agent, ADP only reads the filters when `logs_enabled` (or its deprecated spelling
 `log_enabled`) is `true`, and never fails to start on them. A pattern that isn't valid is
 logged and skipped. A value that doesn't decode, such as one with an unknown field, is logged
-and no tags are filtered. ADP's warnings differ in wording from the Agent's.
+and no tags are filtered.
 
 ADP decodes a string that holds a JSON object as the Agent decodes one from its configuration
 file: like a map, with weakly typed patterns, and with an error for an unknown field. The Agent
