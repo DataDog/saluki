@@ -121,11 +121,9 @@ struct OfflineReporter {
 }
 
 impl OfflineReporter {
-    /// Writes the current time to the heartbeat file, and logs a failure at most once per
-    /// [`WRITE_FAILURE_LOG_INTERVAL`].
-    async fn write_heartbeat(&self, last_failure_log: &mut Option<Instant>) {
-        let now = unix_seconds(self.clock.now());
-        let Err(error) = write_heartbeat_file(&self.heartbeat_path, now).await else {
+    /// Writes `now` to the heartbeat file, and logs a failure at most once per [`WRITE_FAILURE_LOG_INTERVAL`].
+    async fn write_heartbeat(&self, now: SystemTime, last_failure_log: &mut Option<Instant>) {
+        let Err(error) = write_heartbeat_file(&self.heartbeat_path, unix_seconds(now)).await else {
             return;
         };
 
@@ -136,12 +134,19 @@ impl OfflineReporter {
         }
     }
 
-    /// Returns the offline duration metric: the time from `previous` until now.
+    /// Returns the offline duration metric: the time from `previous` until `now`.
     ///
-    /// Returns `None` if `previous` is later than now, because the clock then moved backwards across the restart.
-    fn offline_duration_metric(&self, previous: u64) -> Option<Event> {
-        let now = self.clock.now();
-        let Ok(offline) = now.duration_since(UNIX_EPOCH + Duration::from_secs(previous)) else {
+    /// Returns `None` if `previous` is outside the range of the system clock, or later than `now`, because the clock
+    /// then moved backwards across the restart.
+    fn offline_duration_metric(&self, previous: u64, now: SystemTime) -> Option<Event> {
+        let Some(previous_time) = UNIX_EPOCH.checked_add(Duration::from_secs(previous)) else {
+            warn!(
+                previous,
+                "The previous heartbeat is outside the system clock range. The offline duration won't be reported."
+            );
+            return None;
+        };
+        let Ok(offline) = now.duration_since(previous_time) else {
             warn!(
                 previous,
                 "The previous heartbeat is later than now. The offline duration won't be reported."
@@ -186,9 +191,12 @@ impl Source for OfflineReporter {
             }
         }
 
+        // The gap ends when DogStatsD accepts traffic. The same time goes to the heartbeat file, so the time that the
+        // write takes doesn't count as offline time.
+        let listening_at = self.clock.now();
         let mut last_failure_log = None;
-        self.write_heartbeat(&mut last_failure_log).await;
-        if let Some(metric) = previous.and_then(|previous| self.offline_duration_metric(previous)) {
+        self.write_heartbeat(listening_at, &mut last_failure_log).await;
+        if let Some(metric) = previous.and_then(|previous| self.offline_duration_metric(previous, listening_at)) {
             debug!("DogStatsD accepts traffic. Reporting the offline duration.");
             if let Err(error) = context.dispatcher().dispatch_one(metric).await {
                 warn!(%error, "Failed to dispatch the offline duration metric.");
@@ -203,7 +211,7 @@ impl Source for OfflineReporter {
             select! {
                 _ = &mut global_shutdown => break,
                 _ = health.live() => continue,
-                _ = heartbeat_ticks.tick() => self.write_heartbeat(&mut last_failure_log).await,
+                _ = heartbeat_ticks.tick() => self.write_heartbeat(self.clock.now(), &mut last_failure_log).await,
             }
         }
 
@@ -380,8 +388,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn reports_nothing_without_a_usable_previous_heartbeat() {
-        // A first run, an unreadable value, and a value later than now.
-        for previous in [None, Some("not a timestamp"), Some("1700000100")] {
+        // A first run, an unreadable value, a value later than now, and a value outside the range of the system clock.
+        for previous in [
+            None,
+            Some("not a timestamp"),
+            Some("1700000100"),
+            Some("18446744073709551615"),
+        ] {
             let fixture = Fixture::new();
             if let Some(previous) = previous {
                 fixture.write_previous_heartbeat(previous);
@@ -394,6 +407,51 @@ mod tests {
             wait_for_heartbeat(&fixture.heartbeat_path(), "1700000000").await;
             assert!(shutdown_and_collect(control, outputs).await.is_empty(), "{previous:?}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reports_and_writes_the_time_dogstatsd_starts_accepting_traffic() {
+        /// Clock that moves forward one second at each read.
+        struct SteppingClock(std::sync::atomic::AtomicU64);
+
+        impl Clock for SteppingClock {
+            fn now(&self) -> SystemTime {
+                let seconds = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                UNIX_EPOCH + Duration::from_secs(seconds)
+            }
+        }
+
+        let fixture = Fixture::new();
+        fixture.write_previous_heartbeat("1700000000");
+        fixture.listening.mark_listening_for_test();
+
+        let clock = Arc::new(SteppingClock(1_700_000_010.into()));
+        let config = OfflineReporterConfiguration::new(
+            "host-a".into(),
+            fixture.run_path.path(),
+            INTERVAL,
+            fixture.listening.clone(),
+        )
+        .with_clock(clock);
+        let (control, mut outputs) = TestComponentDriver::source(config)
+            .await
+            .expect("the offline reporter should build");
+
+        // One clock read gives both the end of the gap and the new heartbeat.
+        let events = outputs
+            .default_output()
+            .next()
+            .await
+            .expect("the output should stay open");
+        let metric = events
+            .into_iter()
+            .next()
+            .and_then(|event| event.try_into_metric())
+            .expect("the output should carry the metric");
+        assert_eq!(metric.values(), &MetricValues::gauge((1_700_000_010, 10.0)));
+        assert_eq!(read(&fixture.heartbeat_path()).as_deref(), Some("1700000010"));
+
+        assert!(shutdown_and_collect(control, outputs).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
