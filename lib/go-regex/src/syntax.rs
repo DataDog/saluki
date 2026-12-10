@@ -184,7 +184,8 @@ pub(crate) struct ParsedRegexp {
 const MAX_RUNE: u32 = 0x10_FFFF;
 const MAX_RUNES: usize = (128 << 20) / 4;
 const MAX_SIZE: u32 = (128 << 20) / 40;
-const MAX_HEIGHT: u16 = 1000;
+pub(super) const MAX_HEIGHT: u16 = 1000;
+pub(super) const DEFAULT_AST_NODES: usize = 4 << 20;
 const MAX_REPEAT: u16 = 1000;
 type RuneRange = (u32, u32);
 
@@ -262,6 +263,7 @@ struct Parser<'a> {
     class_tmp: Vec<RuneRange>,
     pending_flags: Vec<FlagDirective>,
     prepared: usize,
+    empty: Option<NodeId>,
     normalized: usize,
     capture_bytes: usize,
     ast_nodes: usize,
@@ -307,6 +309,7 @@ pub(crate) fn parse_perl(pattern: &str, limits: Limits) -> Result<ParsedRegexp, 
         class_base: &[],
         class_tmp: Vec::new(),
         pending_flags: Vec::new(),
+        empty: None,
         prepared: 0,
         normalized: 0,
         capture_bytes: 0,
@@ -354,7 +357,7 @@ pub(crate) fn simple_literal(pattern: &str, limits: Limits) -> Option<Result<Lit
     let emitted = verbatim.len() + escaped.map_or(0, |b| literal_bytes(u32::from(b)));
     // On a possible error, use the full parser to report its original token span.
     (emitted <= limits.emitted_bytes
-        && literal.runes.saturating_add(usize::from(literal.runes != 1)) <= limits.ast_nodes
+        && literal_fits_ast_limit(literal.runes, limits)
         && limits.nesting >= if literal.runes > 1 { 2 } else { 1 }
         && literal.runes <= MAX_SIZE as usize)
         .then_some(Ok(literal))
@@ -370,7 +373,7 @@ fn check_ascii_literal(n: usize, limits: Limits) -> Result<(), Error> {
             limits.emitted_bytes + 1,
         ));
     }
-    if n.saturating_add(usize::from(n != 1)) > limits.ast_nodes {
+    if !literal_fits_ast_limit(n, limits) {
         return Err(limit_error("AST node count exceeds limit"));
     }
     if limits.nesting < if n > 1 { 2 } else { 1 } {
@@ -382,6 +385,10 @@ fn check_ascii_literal(n: usize, limits: Limits) -> Result<(), Error> {
     Ok(())
 }
 
+fn literal_fits_ast_limit(n: usize, limits: Limits) -> bool {
+    limits.ast_nodes >= DEFAULT_AST_NODES || n.saturating_add(usize::from(n != 1)) <= limits.ast_nodes
+}
+
 impl Parser<'_> {
     fn invalid(&self, message: &'static str, start: usize, end: usize) -> Error {
         error(ErrorKind::InvalidSyntax, message, start, end)
@@ -391,7 +398,11 @@ impl Parser<'_> {
         error(ErrorKind::ResourceLimit, message, 0, self.pattern.len())
     }
 
+    // Keep the pre-merge accounting for callers that explicitly tighten this cap.
     fn charge_ast(&mut self, n: usize) -> Result<(), Error> {
+        if self.limits.ast_nodes >= DEFAULT_AST_NODES {
+            return Ok(());
+        }
         self.ast_nodes = self.ast_nodes.saturating_add(n);
         if self.ast_nodes > self.limits.ast_nodes {
             return Err(self.resource("AST node count exceeds limit"));
@@ -408,7 +419,7 @@ impl Parser<'_> {
     }
 
     fn check_wrapper_height(&self, height: u32) -> Result<(), Error> {
-        if height > self.limits.nesting {
+        if self.limits.nesting < u32::from(MAX_HEIGHT) && height > self.limits.nesting {
             return Err(self.resource("expression nesting depth exceeds limit"));
         }
         Ok(())
@@ -463,6 +474,9 @@ impl Parser<'_> {
 
     fn add(&mut self, op: Op, flags: Flags, cost: Cost) -> Result<NodeId, Error> {
         self.check_cost(cost)?;
+        if self.costs.len() >= self.limits.ast_nodes && self.limits.ast_nodes >= DEFAULT_AST_NODES {
+            return Err(self.resource("AST node count exceeds limit"));
+        }
         self.costs.push(cost);
         Ok(self.regexp.add_node(op, flags))
     }
@@ -632,7 +646,14 @@ impl Parser<'_> {
         }
         self.check_wrapper_height(height)?;
         let id = match self.atoms.len() - base {
-            0 => self.leaf(Op::EmptyMatch, Flags(0))?,
+            0 => match self.empty {
+                Some(id) => id,
+                None => {
+                    let id = self.leaf(Op::EmptyMatch, Flags(0))?;
+                    self.empty = Some(id);
+                    id
+                }
+            },
             1 => self.atoms[base].id,
             _ => {
                 let start = self.regexp.child_pool.len();
@@ -653,6 +674,14 @@ impl Parser<'_> {
         Ok(Atom { id, height })
     }
 
+    fn push_alternative(&mut self, id: NodeId) {
+        // Go's factor pass keeps just one empty in each consecutive run. Do it
+        // before storing the branches; empties separated by other ops stay ordered.
+        if Some(id) != self.empty || self.alts.len() == self.frame.alt_base || self.alts.last() != Some(&id) {
+            self.alts.push(id);
+        }
+    }
+
     fn finish_scope(&mut self) -> Result<Atom, Error> {
         let last = self.finish_concat()?;
         let base = self.frame.alt_base;
@@ -665,7 +694,7 @@ impl Parser<'_> {
             self.charge_ast(1)?;
             let height = self.frame.alt_height.max(last.height).saturating_add(1);
             self.check_wrapper_height(height)?;
-            self.alts.push(last.id);
+            self.push_alternative(last.id);
             let id = self.factor_alternatives(base)?;
             Atom { id, height }
         };
@@ -729,7 +758,7 @@ impl Parser<'_> {
                     self.emit(1, at, self.pos)?;
                     let branch = self.finish_concat()?;
                     self.frame.alt_height = self.frame.alt_height.max(branch.height);
-                    self.alts.push(branch.id);
+                    self.push_alternative(branch.id);
                     self.frame.repeat_depth = 0;
                 }
                 b'^' | b'$' | b'.' => {

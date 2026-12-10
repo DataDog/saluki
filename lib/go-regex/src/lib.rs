@@ -117,7 +117,7 @@ const INLINE_SLOT_COUNT: usize = 32;
 /// exceeds a limit fails with [`ErrorKind::ResourceLimit`]. Go's fixed parser limits also apply:
 ///
 /// - A repeat count above 1,000 or a nested repeat product above 1,000 fails with [`ErrorKind::InvalidSyntax`].
-/// - An expression height above 1,000 or a Go size estimate above Go's maximum fails with
+/// - An expression above Go's height, estimated instruction count, or rune count limit fails with
 ///   [`ErrorKind::ResourceLimit`].
 ///
 /// # Examples
@@ -133,36 +133,37 @@ const INLINE_SLOT_COUNT: usize = 32;
 pub struct Limits {
     /// Maximum length in bytes of the input pattern.
     ///
-    /// Defaults to 1 MiB.
+    /// Defaults to 64 MiB.
     pub input_bytes: usize,
     /// Maximum length in bytes of the pattern text that the parser prepares and normalizes.
     ///
     /// The parser charges this budget for literals, escapes, classes, group openers, and expanded Unicode
-    /// properties. Defaults to 8 MiB.
+    /// properties. Defaults to 64 MiB.
     pub emitted_bytes: usize,
-    /// Maximum number of AST nodes allowed in the parsed pattern.
+    /// Maximum number of nodes allocated while parsing. Defaults to 4,194,304.
     ///
-    /// Defaults to 1,000,000.
+    /// A tighter budget counts the input structure before merging literals and alternatives.
     pub ast_nodes: usize,
     /// Maximum expression tree height.
     ///
-    /// Non-capturing groups add zero height, as in Go. Defaults to 250.
+    /// Defaults to Go's limit of 1,000, measured after merging literals and factoring alternatives. A tighter limit
+    /// measures the input structure before those transformations. Non-capturing groups add zero height.
     pub nesting: u32,
     /// Maximum compiled program size in bytes.
     ///
     /// The compiler charges 16 bytes for each instruction, the rune pool, and the literal prefix. The one-pass tables
-    /// use only the budget that remains; if they do not fit, the program uses another tier. Defaults to 10 MiB.
+    /// use only the budget that remains; if they do not fit, the program uses another tier. Defaults to 64 MiB.
     pub compiled_bytes: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            input_bytes: 1 << 20,
-            emitted_bytes: 8 << 20,
-            ast_nodes: 1_000_000,
-            nesting: 250,
-            compiled_bytes: 10 << 20,
+            input_bytes: 64 << 20,
+            emitted_bytes: 64 << 20,
+            ast_nodes: syntax::DEFAULT_AST_NODES,
+            nesting: u32::from(syntax::MAX_HEIGHT),
+            compiled_bytes: 64 << 20,
         }
     }
 }

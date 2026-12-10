@@ -10,51 +10,67 @@ use std::collections::HashSet;
 use go_regex::{ErrorKind, GoReplacement, Limits, Regex, RegexBuilder};
 
 #[test]
-fn default_nesting_and_bare_flag_concat_height_boundaries() {
-    // Default nesting limit (250) safely accepts 249 nested captures and 249 nested (?:)* on a 2 MiB stack.
+fn custom_nesting_and_bare_flag_concat_height_boundaries() {
+    let limits = Limits {
+        nesting: 250,
+        ..Limits::default()
+    };
+    let build = |pattern| RegexBuilder::new(pattern).limits(limits).build();
     let nest_249_cap = format!("{}{}", "(".repeat(249), ")".repeat(249));
-    let re = Regex::new(&nest_249_cap).expect("249 nested captures must compile under default limits");
+    let re = build(&nest_249_cap).expect("249 nested captures must compile with nesting = 250");
     assert_eq!(re.num_subexp(), 249);
     assert!(re.is_match(""));
 
     let nest_249_noncap_star = format!("{}{}", "(?:".repeat(249), ")*".repeat(249));
-    let re = Regex::new(&nest_249_noncap_star).expect("249 nested (?:)* must compile under default limits");
+    let re = build(&nest_249_noncap_star).expect("249 nested (?:)* must compile with nesting = 250");
     assert!(re.is_match(""));
 
     // Bare flags inside Concat must not add an extra height layer: 249 captures around (?i)a has height 250 (passes),
-    // while 250 captures around (?i)a has height 251 (exceeds default limit 250).
+    // while 250 captures around (?i)a has height 251 (exceeds the configured limit of 250).
     let nest_249_flag = format!("{}(?i)a{}", "(".repeat(249), ")".repeat(249));
-    let re = Regex::new(&nest_249_flag).expect("249 nested captures around (?i)a must compile under default limits");
+    let re = build(&nest_249_flag).expect("249 nested captures around (?i)a must compile with nesting = 250");
     assert!(re.is_match("A"));
 
     let nest_250_flag = format!("{}(?i)a{}", "(".repeat(250), ")".repeat(250));
-    let err = Regex::new(&nest_250_flag).expect_err("250 nested captures around (?i)a must exceed default limit 250");
+    let err = build(&nest_250_flag).expect_err("250 nested captures around (?i)a must exceed nesting = 250");
     assert_eq!(err.kind(), ErrorKind::ResourceLimit);
+}
 
-    std::thread::Builder::new()
-        .stack_size(8 * 1024 * 1024)
-        .spawn(|| {
-            let go_limits = Limits {
-                nesting: 1000,
-                ..Limits::default()
-            };
-            let nest_999_flag = format!("{}(?i)a{}", "(".repeat(999), ")".repeat(999));
-            let re = RegexBuilder::new(&nest_999_flag)
-                .limits(go_limits)
-                .build()
-                .expect("999 nested captures around (?i)a must compile with nesting = 1000");
-            assert!(re.is_match("A"));
+#[test]
+fn default_admission_at_go_height_boundary() {
+    for depth in [251, 999] {
+        let pattern = format!("{}(?i)ab{}", "(".repeat(depth), ")".repeat(depth));
+        let re = Regex::new(&pattern).expect("Go admits up to 999 captures around a merged literal");
+        assert_eq!(re.num_subexp(), depth);
+        assert!(re.is_match("AB"));
+    }
+    let pattern = format!("{}(?i)ab{}", "(".repeat(1000), ")".repeat(1000));
+    let err = Regex::new(&pattern).expect_err("1000 captures exceed Go's height limit");
+    assert_eq!(err.kind(), ErrorKind::ResourceLimit);
+}
 
-            let nest_1000_flag = format!("{}(?i)a{}", "(".repeat(1000), ")".repeat(1000));
-            let err = RegexBuilder::new(&nest_1000_flag)
-                .limits(go_limits)
-                .build()
-                .expect_err("1000 nested captures around (?i)a must exceed nesting = 1000");
-            assert_eq!(err.kind(), ErrorKind::ResourceLimit);
-        })
-        .expect("spawn 8 MiB stack thread")
-        .join()
-        .expect("8 MiB stack thread panicked");
+#[test]
+fn default_admission_of_large_go_patterns() {
+    let pattern = format!("(?:{}){{1000}}", "a".repeat(617));
+    let re = Regex::new(&pattern).expect("617,000 instructions fit below Go's size limit");
+    let text = "a".repeat(617_000);
+    assert_eq!(re.find(&text).map(|m| m.as_str()), Some(text.as_str()));
+    assert!(!re.is_match(&text[..text.len() - 1]));
+
+    let re = Regex::new(&"|".repeat(999_999)).expect("Go collapses adjacent empty alternatives");
+    assert_eq!(re.find("anything").map(|m| m.range()), Some(0..0));
+
+    let text = "a".repeat(1_000_000);
+    let re = Regex::new(&text).expect("Go admits a million adjacent runes as one literal node");
+    assert_eq!(re.find(&text).map(|m| m.as_str()), Some(text.as_str()));
+    assert!(!re.is_match(&text[..text.len() - 1]));
+}
+
+#[test]
+fn adjacent_empty_branches_keep_leftmost_first_priority() {
+    let re = Regex::new("a|||b").unwrap();
+    assert_eq!(re.find("a").map(|m| m.as_str()), Some("a"));
+    assert_eq!(re.find("b").map(|m| m.as_str()), Some(""));
 }
 
 #[test]

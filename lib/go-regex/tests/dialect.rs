@@ -389,28 +389,32 @@ fn enforces_resource_limits() {
     assert_eq!(err.kind(), ErrorKind::ResourceLimit);
 
     // Grouped separated repetition chain surrounding a large literal body (~600 KiB) must run in O(N + W log W)
-    // via deferred wrapper materialization (no quadratic buffer shifting) and reject cleanly under default nesting limits.
+    // via deferred wrapper materialization (no quadratic buffer shifting) and reject under a tighter nesting limit.
     let grouped_pathological = format!("{}{}{}", "(".repeat(400), "a".repeat(600_000), ")+(?i)?".repeat(400));
-    let err = Regex::new(&grouped_pathological).expect_err("deep grouped separated repetition chain must fail fast");
+    let tight_nesting = Limits {
+        nesting: 250,
+        ..Limits::default()
+    };
+    let err = RegexBuilder::new(&grouped_pathological)
+        .limits(tight_nesting)
+        .build()
+        .expect_err("deep grouped separated repetition chain must exceed the configured limit");
     assert_eq!(err.kind(), ErrorKind::ResourceLimit);
 
-    // Exact default nesting = 250 boundary (249 repetitions + leaf = height 250), run on an 8 MiB stack because
-    // regex-automata's recursive Thompson repetition compiler uses larger frames in unoptimized debug builds.
-    std::thread::Builder::new()
-        .stack_size(8 * 1024 * 1024)
-        .spawn(|| {
-            let default_ok_chain = format!("a*{}", "(?)*".repeat(248));
-            let re =
-                Regex::new(&default_ok_chain).expect("249 separated repetitions must succeed under default limits");
-            assert_eq!(re.find("aa").map(|m| m.as_str()), Some("aa"));
+    // Exact custom nesting boundary: 249 repetitions plus the leaf have height 250.
+    let ok_chain = format!("a*{}", "(?)*".repeat(248));
+    let re = RegexBuilder::new(&ok_chain)
+        .limits(tight_nesting)
+        .build()
+        .expect("249 separated repetitions must succeed with nesting = 250");
+    assert_eq!(re.find("aa").map(|m| m.as_str()), Some("aa"));
 
-            let default_too_deep = format!("a*{}", "(?)*".repeat(249));
-            let err = Regex::new(&default_too_deep).expect_err("250 separated repetitions must exceed default limit");
-            assert_eq!(err.kind(), ErrorKind::ResourceLimit);
-        })
-        .expect("spawn 8 MiB stack thread")
-        .join()
-        .expect("8 MiB stack thread panicked");
+    let too_deep = format!("a*{}", "(?)*".repeat(249));
+    let err = RegexBuilder::new(&too_deep)
+        .limits(tight_nesting)
+        .build()
+        .expect_err("250 separated repetitions must exceed the configured limit");
+    assert_eq!(err.kind(), ErrorKind::ResourceLimit);
 }
 
 #[test]
