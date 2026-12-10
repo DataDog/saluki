@@ -101,7 +101,6 @@ tracking.
 | `otlp_config.logs.batch.flush_timeout`                          | OTLP logs exporter batch flush timeout            | [#2973] |
 | `otlp_config.logs.batch.max_size`                               | OTLP logs exporter batch max size                 | [#2973] |
 | `otlp_config.logs.batch.min_size`                               | OTLP logs exporter batch min size                 | [#2973] |
-| `otlp_config.metrics.infra_attributes.as_tags`                  | Promote infrastructure attributes to tags         | [#2559] |
 | `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091] |
 | `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091] |
 | `vector.logs.dual_ship`                                         | Also send logs to OPW, keep Datadog primary       | [#2973] |
@@ -1683,6 +1682,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `otlp_config.metrics.enabled`                                                              | Accept OTLP metrics                                |
 | `otlp_config.metrics.histograms.mode`                                                      | OTLP histogram bucket reporting mode               |
 | `otlp_config.metrics.histograms.send_aggregation_metrics`                                  | Emit OTLP histogram aggregation metrics.           |
+| `otlp_config.metrics.infra_attributes.as_tags`                                             | Promote infrastructure attributes to tags          |
 | `otlp_config.metrics.instrumentation_scope_metadata_as_tags`                               | Add instrumentation scope metadata as metric tags. |
 | `otlp_config.metrics.resource_attributes_as_tags`                                          | Add scalar resource attributes as raw tags.        |
 | `otlp_config.metrics.summaries.mode`                                                       | OTLP summary quantile reporting mode.              |
@@ -2119,6 +2119,23 @@ Raise this for high-cardinality or low-frequency series that report infrequently
 trip spurious "initial value" resets; lower it to bound memory use when many short-lived
 series are seen.
 
+### `otlp_config.metrics.infra_attributes.as_tags`
+
+Controls whether custom infrastructure tags become tags on OTLP metrics. ADP writes the entity and global tags
+of each resource into its resource attributes, as the core Agent does. The default `false` keeps a custom tag,
+such as a Kubernetes label that the tagger adds, as a resource attribute only, so it isn't a metric tag. When
+`true`, custom tags also become metric tags. Unified service tags, convention keys, Kubernetes Datadog tag keys,
+and keys with the `datadog.container.tag.` prefix become metric tags in both cases.
+
+When `otlp_config.metrics.resource_attributes_as_tags` is `true`, ADP logs a warning and turns this setting
+off, as the core Agent does. Every resource attribute, including each custom tag, then becomes a metric tag.
+
+ADP resolves these tags at the cardinality that `otlp_config.metrics.tag_cardinality` sets. The core Agent's
+OTLP pipeline always uses low cardinality.
+
+This only matters when ADP handles OTLP metrics itself: in proxy mode, the core Agent processes the metrics and
+applies this key.
+
 ### `otlp_config.metrics.summaries.mode`
 
 Controls how summary quantiles are reported. The default `gauges` emits one gauge metric per quantile. Set this
@@ -2317,7 +2334,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#2425]: https://github.com/DataDog/saluki/issues/2425
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
-[#2559]: https://github.com/DataDog/saluki/issues/2559
 [#2969]: https://github.com/DataDog/saluki/issues/2969
 [#2973]: https://github.com/DataDog/saluki/issues/2973
 [#2974]: https://github.com/DataDog/saluki/issues/2974

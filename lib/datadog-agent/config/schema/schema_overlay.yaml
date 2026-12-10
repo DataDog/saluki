@@ -3579,15 +3579,24 @@ inventory:
     description: "Emit OTLP histogram aggregation metrics."
 
   otlp_config.metrics.infra_attributes.as_tags:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2559"
+    support: full
     pipelines: [otlp]
     description: "Promote infrastructure attributes to tags"
     documentation: |-
-      ADP always adds resolved workload and global tags to native OTLP metrics. It does not currently honor this
-      setting's control over custom tag promotion. In proxy mode, the downstream core Agent owns this processing.
+      Controls whether custom infrastructure tags become tags on OTLP metrics. ADP writes the entity and global tags
+      of each resource into its resource attributes, as the core Agent does. The default `false` keeps a custom tag,
+      such as a Kubernetes label that the tagger adds, as a resource attribute only, so it isn't a metric tag. When
+      `true`, custom tags also become metric tags. Unified service tags, convention keys, Kubernetes Datadog tag keys,
+      and keys with the `datadog.container.tag.` prefix become metric tags in both cases.
+
+      When `otlp_config.metrics.resource_attributes_as_tags` is `true`, ADP logs a warning and turns this setting
+      off, as the core Agent does. Every resource attribute, including each custom tag, then becomes a metric tag.
+
+      ADP resolves these tags at the cardinality that `otlp_config.metrics.tag_cardinality` sets. The core Agent's
+      OTLP pipeline always uses low cardinality.
+
+      This only matters when ADP handles OTLP metrics itself: in proxy mode, the core Agent processes the metrics and
+      applies this key.
 
   otlp_config.metrics.instrumentation_scope_metadata_as_tags:
     support: full
