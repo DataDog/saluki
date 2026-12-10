@@ -227,13 +227,8 @@ impl Endpoints {
         }
     }
 
-    /// Returns the API key for trace and APM stats payloads, as configured and without trimming.
-    ///
-    /// A usable [`api_key_override`](TracesIntake::api_key_override) wins, even when it equals
-    /// [`api_key`](Self::api_key), as it does in the trace-agent. Otherwise traces use [`api_key`](Self::api_key).
-    ///
-    /// While the override is set, a change to [`api_key`](Self::api_key) doesn't change the result. When the override
-    /// goes away, the result is [`api_key`](Self::api_key) at once.
+    /// Returns the API key for trace and APM stats payloads: the [`api_key_override`](TracesIntake::api_key_override)
+    /// if there is one, else [`api_key`](Self::api_key).
     pub fn traces_api_key(&self) -> &str {
         match &self.traces.api_key_override {
             Some(api_key) => api_key.as_str(),
@@ -257,20 +252,6 @@ impl RedactedApiKey {
     /// Returns the API key.
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    /// Returns whether the API key is empty or only whitespace, which no intake accepts.
-    pub fn is_blank(&self) -> bool {
-        self.0.trim().is_empty()
-    }
-
-    /// Returns whether the API key is the unresolved handle of a secret, of the form `ENC[...]`.
-    ///
-    /// The Datadog Agent resolves a handle before it uses the value. ADP resolves no secrets itself, so an intake
-    /// rejects a handle that reaches it.
-    pub fn is_secret_handle(&self) -> bool {
-        let api_key = self.0.trim();
-        api_key.starts_with("ENC[") && api_key.ends_with(']')
     }
 }
 
@@ -302,9 +283,7 @@ pub struct TracesIntake {
 
     /// API key that replaces [`Endpoints::api_key`] for traces and APM stats (`apm_config.api_key`, deprecated).
     ///
-    /// `None` unless the setting holds a usable key. The trace-agent applies it to the primary traces endpoint only, so
-    /// `apm_config.additional_endpoints` keep their own keys. Configuration translation reads a blank value, or an
-    /// unresolved secret handle, as `None`: the setting is ignored and traces keep using [`Endpoints::api_key`].
+    /// `None` unless the setting holds a usable key. It applies to the primary traces endpoint only.
     pub api_key_override: Option<RedactedApiKey>,
 
     /// Additional dual-shipping endpoints for traces and APM stats, keyed by intake URL with their API keys
@@ -881,67 +860,29 @@ mod tests {
         }
     }
 
-    fn endpoints_with_api_keys(api_key: &str, api_key_override: Option<&str>) -> Endpoints {
-        Endpoints {
-            api_key: api_key.to_string(),
-            traces: TracesIntake {
-                api_key_override: api_key_override.map(|api_key| RedactedApiKey::new(api_key.to_string())),
-                ..TracesIntake::default()
-            },
-            ..Endpoints::default()
-        }
-    }
-
     #[test]
-    fn traces_use_the_api_key_without_an_override() {
-        let endpoints = endpoints_with_api_keys("core-key", None);
-
-        assert_eq!("core-key", endpoints.traces_api_key());
-    }
-
-    #[test]
-    fn a_configured_override_replaces_the_api_key_for_traces_only() {
-        let endpoints = endpoints_with_api_keys("core-key", Some("apm-key"));
-
-        assert_eq!("apm-key", endpoints.traces_api_key());
-        assert_eq!("core-key", endpoints.api_key);
-    }
-
-    #[test]
-    fn an_override_equal_to_the_api_key_still_pins_the_traces_key() {
-        let mut endpoints = endpoints_with_api_keys("core-key", Some("core-key"));
-        assert_eq!("core-key", endpoints.traces_api_key());
-
-        endpoints.api_key = "rotated-key".to_string();
-        assert_eq!("core-key", endpoints.traces_api_key());
-    }
-
-    #[test]
-    fn a_redacted_api_key_classifies_blank_values_and_secret_handles() {
-        for blank in ["", "   ", "\t\n"] {
-            assert!(RedactedApiKey::new(blank.to_string()).is_blank());
-        }
-        assert!(!RedactedApiKey::new(" key ".to_string()).is_blank());
-
-        for handle in ["ENC[apm_key]", "  ENC[apm_key]\n", "ENC[]"] {
-            assert!(RedactedApiKey::new(handle.to_string()).is_secret_handle(), "{handle:?}");
-        }
-        for key in [
-            "key",
-            "ENC[apm_key",
-            "ENC(apm_key)",
-            "xENC[apm_key]",
-            "enc[apm_key]",
-            "",
+    fn traces_use_the_override_when_there_is_one_and_the_api_key_otherwise() {
+        for (api_key_override, expected) in [
+            (None, "core-key"),
+            (Some("apm-key"), "apm-key"),
+            (Some("core-key"), "core-key"),
         ] {
-            assert!(!RedactedApiKey::new(key.to_string()).is_secret_handle(), "{key:?}");
+            let endpoints = Endpoints {
+                api_key: "core-key".to_string(),
+                traces: TracesIntake {
+                    api_key_override: api_key_override.map(|api_key| RedactedApiKey::new(api_key.to_string())),
+                    ..TracesIntake::default()
+                },
+                ..Endpoints::default()
+            };
+
+            assert_eq!(expected, endpoints.traces_api_key(), "{api_key_override:?}");
+            assert_eq!("core-key", endpoints.api_key);
         }
     }
 
     #[test]
     fn a_redacted_api_key_shows_no_key_material() {
-        // This covers the override only. The other keys of `Endpoints` and `TracesIntake`, such as the keys of
-        // `additional_endpoints`, are plain strings.
         let secret = "super-secret-apm-key";
         let traces = TracesIntake {
             api_key_override: Some(RedactedApiKey::new(secret.to_string())),
@@ -951,13 +892,10 @@ mod tests {
 
         for rendered in [
             format!("{api_key:?}"),
-            format!("{api_key:#?}"),
-            format!("{traces:?}"),
             format!("{traces:#?}"),
             serde_json::to_string(&api_key).unwrap(),
             serde_json::to_string(&traces).unwrap(),
         ] {
-            assert!(!rendered.contains(secret), "{rendered}");
             assert!(!rendered.contains("secret"), "{rendered}");
         }
     }

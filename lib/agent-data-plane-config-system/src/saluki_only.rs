@@ -79,7 +79,7 @@ use saluki_config::DurationString;
 use serde::de::Visitor;
 use serde::{Deserialize, Deserializer};
 
-use crate::traces_api_key::TracesApiKeyOverride;
+use crate::traces_api_key::{deserialize_optional_api_key, TracesApiKey};
 
 // The environment path recorder recognizes this serde newtype marker and decodes the leaf as JSON.
 pub(crate) const JSON_SEQUENCE_MARKER: &str = "SalukiJsonSequence";
@@ -114,55 +114,6 @@ where
     }
 
     deserializer.deserialize_newtype_struct(JSON_ARRAY_OR_SINGLE_STRING_MARKER, ListVisitor)
-}
-
-/// Deserializes an optional API key that the Agent reads as a string, and casts a number to a string.
-///
-/// A null reads as no key. No error that this function returns shows the value, because the value can be a key.
-pub(crate) fn deserialize_optional_api_key<'de, D>(deserializer: D) -> Result<Option<RedactedApiKey>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    struct ApiKeyVisitor;
-
-    impl<'de> Visitor<'de> for ApiKeyVisitor {
-        type Value = ApiKey;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("an API key as a string or a number")
-        }
-
-        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<ApiKey, E> {
-            Ok(ApiKey(RedactedApiKey::new(value.to_string())))
-        }
-
-        fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<ApiKey, E> {
-            Ok(ApiKey(RedactedApiKey::new(value.to_string())))
-        }
-
-        fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<ApiKey, E> {
-            Ok(ApiKey(RedactedApiKey::new(value.to_string())))
-        }
-
-        fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<ApiKey, E> {
-            Ok(ApiKey(RedactedApiKey::new(value.to_string())))
-        }
-
-        // The default `visit_bool` puts the value in its error, so name only the type.
-        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<ApiKey, E> {
-            Err(E::invalid_type(serde::de::Unexpected::Other("a boolean"), &self))
-        }
-    }
-
-    struct ApiKey(RedactedApiKey);
-
-    impl<'de> Deserialize<'de> for ApiKey {
-        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            deserializer.deserialize_any(ApiKeyVisitor)
-        }
-    }
-
-    Ok(Option::<ApiKey>::deserialize(deserializer)?.map(|api_key| api_key.0))
 }
 
 /// Marks a structured sequence that environment configuration encodes as JSON rather than a string list.
@@ -373,11 +324,7 @@ pub struct DataPlaneChecks {
 pub struct ApmConfig {
     /// Deprecated API key for traces and APM stats (`apm_config.api_key`).
     ///
-    /// The vendored schema doesn't declare this key, but the trace-agent still reads it. It replaces `api_key` for
-    /// traces when it holds a usable key. A blank value or a secret handle is ignored: see [`TracesApiKeyOverride`].
-    /// A number reads as its decimal text, as the Agent casts it.
-    ///
-    /// Only the configuration file and the Agent stream supply it: see `NOT_READ_FROM_ENVIRONMENT`.
+    /// Only the configuration file supplies it, and ADP ignores a change after startup: see [`TracesApiKey`].
     #[serde(deserialize_with = "deserialize_optional_api_key")]
     pub api_key: Option<RedactedApiKey>,
     /// Maximum length of a span's resource name, in bytes (`apm_config.max_resource_len`).
@@ -640,7 +587,7 @@ impl SalukiOnly {
             config.shared.metrics_encoding.max_metrics_per_payload = v;
         }
         config.shared.endpoints.traces.api_key_override =
-            TracesApiKeyOverride::read(self.apm_config.api_key.as_ref()).into_effective();
+            TracesApiKey::classify(self.apm_config.api_key.as_ref()).into_override();
 
         // domains.dogstatsd
         let dsd = &mut config.domains.dogstatsd;

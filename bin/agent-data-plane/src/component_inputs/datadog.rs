@@ -80,20 +80,16 @@ pub(crate) fn forwarder_configuration(shared: &SharedConfiguration) -> Forwarder
 ///
 /// Traces and APM stats are routed independently of everything else the data plane sends: they go to
 /// the trace intake and the additional endpoints configured for traces, and the metrics
-/// alternate intakes don't apply to them. A configured `apm_config.api_key` replaces the primary traces endpoint's key
-/// here, and never reaches the shared forwarder.
+/// alternate intakes don't apply to them. A configured `apm_config.api_key` replaces the key of the primary traces
+/// endpoint, and never reaches the shared forwarder.
 pub(crate) fn traces_forwarder_configuration(shared: &SharedConfiguration) -> ForwarderConfiguration {
     let endpoints = &shared.endpoints;
 
-    let mut endpoint = EndpointConfiguration::new(
+    let endpoint = EndpointConfiguration::new(
         endpoints.traces_api_key().to_string(),
         endpoints.traces_primary_endpoint(),
         endpoints.traces.additional_endpoints.clone(),
     );
-    if endpoints.traces.api_key_override.is_some() {
-        // An invalid key then names the setting to fix.
-        endpoint = endpoint.with_api_key_setting("apm_config.api_key");
-    }
 
     let mut config = ForwarderConfiguration {
         endpoint: if endpoints.traces.skip_main_endpoint {
@@ -113,19 +109,18 @@ pub(crate) fn traces_forwarder_configuration(shared: &SharedConfiguration) -> Fo
     config
 }
 
-/// Returns the live key that traces and APM stats are sent under.
+/// Returns the key that traces and APM stats are sent under: a fixed view of the `apm_config.api_key` override when
+/// there is one, else the live `api_key`.
 ///
-/// The traces forwarder, and the APM source's tracer flare and org propagation marker, follow this view in place of
-/// `api_key`. While `apm_config.api_key` holds a usable key, the view holds that key, so a change to `api_key` doesn't
-/// reach it. When the override goes away, the view holds `api_key` again at once. The other forwarders keep following
-/// `api_key`.
+/// The traces forwarder and the APM source (org propagation marker, tracer flare) use it.
 pub(crate) fn traces_api_key(config: &LiveSource<SalukiConfiguration>) -> Live<String> {
-    config
-        .live(|config| &config.shared.endpoints)
-        .map(|endpoints| endpoints.traces_api_key().to_string())
+    match &config.load().shared.endpoints.traces.api_key_override {
+        Some(api_key) => Live::new_fixed(api_key.as_str().to_string()),
+        None => config.live(|config| &config.shared.endpoints.api_key),
+    }
 }
 
-/// Builds the traces forwarder from the live configuration: its settings, and the live views its keys follow.
+/// Builds the traces forwarder from the live configuration.
 pub(crate) fn traces_datadog_forwarder(config: &LiveSource<SalukiConfiguration>) -> DatadogForwarderConfiguration {
     DatadogForwarderConfiguration::new(
         traces_forwarder_configuration(&config.load().shared),
@@ -229,7 +224,7 @@ mod tests {
         },
         ConfigValue, SalukiConfiguration,
     };
-    use saluki_common::sync::live::{channel, LivePublisher, LiveSource};
+    use saluki_common::sync::live::channel;
 
     use super::*;
 
@@ -446,8 +441,7 @@ mod tests {
                     "https://apm-additional.example.com".to_string(),
                     vec!["apm-additional-key".to_string()],
                 )]),
-            )
-            .with_api_key_setting("apm_config.api_key"),
+            ),
             config.endpoint
         );
         // Alternate metrics intakes and sketch shadowing never apply to traces.
@@ -485,7 +479,6 @@ mod tests {
                 vec!["apm-additional-key".to_string()],
             )]),
         )
-        .with_api_key_setting("apm_config.api_key")
         .without_primary();
         assert_eq!(endpoint, traces_forwarder_configuration(&shared).endpoint);
         // The shared forwarder keeps sending to its primary endpoint.
@@ -509,58 +502,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn traces_use_the_api_key_when_no_override_is_configured() {
-        let mut shared = distinct_shared_configuration();
-        shared.endpoints.traces.api_key_override = None;
-
-        assert_eq!(
-            EndpointConfiguration::new(
-                "primary-key".to_string(),
-                "https://apm.example.com".to_string(),
-                HashMap::from([(
-                    "https://apm-additional.example.com".to_string(),
-                    vec!["apm-additional-key".to_string()],
-                )]),
-            ),
-            traces_forwarder_configuration(&shared).endpoint
-        );
-    }
-
-    #[test]
-    fn the_traces_override_leaves_the_shared_forwarder_and_additional_endpoints_alone() {
-        let shared = distinct_shared_configuration();
-        let shared_endpoint = forwarder_configuration(&shared).endpoint;
-        let traces_endpoint = traces_forwarder_configuration(&shared).endpoint;
-
-        // The key the metrics, logs, and events forwarder presents is still `api_key`.
-        assert_eq!(
-            EndpointConfiguration::new(
-                "primary-key".to_string(),
-                "https://app.datadoghq.eu".to_string(),
-                shared.endpoints.additional_endpoints.clone(),
-            ),
-            shared_endpoint
-        );
-        // The override replaces the key of the primary traces endpoint only. Additional endpoints keep their own keys.
-        assert_eq!(
-            EndpointConfiguration::new(
-                "apm-key".to_string(),
-                "https://apm.example.com".to_string(),
-                shared.endpoints.traces.additional_endpoints.clone(),
-            )
-            .with_api_key_setting("apm_config.api_key"),
-            traces_endpoint
-        );
-    }
-
-    /// Returns a live source of a configuration with the given keys, and the publisher that replaces it.
-    fn live_endpoints(
-        api_key: &str, api_key_override: Option<&str>,
-    ) -> (LivePublisher<SalukiConfiguration>, LiveSource<SalukiConfiguration>) {
-        channel(configuration_with_keys(api_key, api_key_override))
-    }
-
     fn configuration_with_keys(api_key: &str, api_key_override: Option<&str>) -> SalukiConfiguration {
         let mut config = SalukiConfiguration::default();
         config.shared.endpoints.api_key = api_key.to_string();
@@ -569,90 +510,28 @@ mod tests {
         config
     }
 
-    async fn is_pending<T>(view: &mut Live<T>) -> bool
-    where
-        T: Clone + PartialEq + 'static,
-    {
-        tokio::time::timeout(Duration::from_millis(50), view.changed())
-            .await
-            .is_err()
-    }
-
     #[tokio::test]
-    async fn a_live_api_key_change_does_not_reach_the_traces_key_while_the_override_is_configured() {
-        let (mut publisher, source) = live_endpoints("core-key", Some("apm-key"));
-        let mut traces = traces_api_key(&source);
-        let mut shared = source.live(|config| &config.shared.endpoints.api_key);
-        assert_eq!("apm-key", traces.as_str());
+    async fn the_traces_forwarder_key_is_the_override_when_there_is_one_and_follows_the_api_key_otherwise() {
+        for (api_key_override, rotated_traces_key) in [(Some("apm-key"), None), (None, Some("rotated-key"))] {
+            let (mut publisher, source) = channel(configuration_with_keys("core-key", api_key_override));
+            let mut traces_key = traces_datadog_forwarder(&source)
+                .primary_api_key_view()
+                .expect("the traces key is a required view");
+            let mut shared_key = source.live(|config| &config.shared.endpoints.api_key);
+            assert_eq!(api_key_override.unwrap_or("core-key"), traces_key.as_str());
 
-        publisher.publish(configuration_with_keys("rotated-key", Some("apm-key")));
+            publisher.publish(configuration_with_keys("rotated-key", api_key_override));
 
-        // The other forwarders still follow `api_key`, and the traces forwarder doesn't.
-        assert_eq!("rotated-key", shared.changed().await);
-        assert!(is_pending(&mut traces).await);
-        assert_eq!("apm-key", traces.as_str());
-    }
-
-    #[tokio::test]
-    async fn a_live_api_key_change_reaches_the_traces_key_without_an_override() {
-        let (mut publisher, source) = live_endpoints("core-key", None);
-        let mut traces = traces_api_key(&source);
-        assert_eq!("core-key", traces.as_str());
-
-        publisher.publish(configuration_with_keys("rotated-key", None));
-
-        assert_eq!("rotated-key", traces.changed().await);
-    }
-
-    #[tokio::test]
-    async fn the_traces_forwarder_follows_the_override_and_then_the_api_key() {
-        // This builds the traces forwarder as `run` does, so it fails if the forwarder follows `api_key` alone.
-        let (mut publisher, source) = live_endpoints("core-key", Some("apm-key"));
-        let forwarder = traces_datadog_forwarder(&source);
-        let mut key = forwarder
-            .primary_api_key_view()
-            .expect("the traces key is a required view");
-        assert_eq!("apm-key", key.as_str());
-
-        // A change to `api_key` doesn't reach traces while the override is set.
-        publisher.publish(configuration_with_keys("rotated-key", Some("apm-key")));
-        assert!(is_pending(&mut key).await);
-        assert_eq!("apm-key", key.as_str());
-
-        // A change to the override does.
-        publisher.publish(configuration_with_keys("rotated-key", Some("rotated-apm-key")));
-        assert_eq!("rotated-apm-key", key.changed().await);
-
-        // Without the override, the forwarder follows `api_key` again at once.
-        publisher.publish(configuration_with_keys("rotated-key", None));
-        assert_eq!("rotated-key", key.changed().await);
-        publisher.publish(configuration_with_keys("final-key", None));
-        assert_eq!("final-key", key.changed().await);
-
-        // The endpoint the forwarder starts with holds the effective key and the setting it came from.
-        let (_, source) = live_endpoints("core-key", Some("apm-key"));
-        assert_eq!(
-            traces_forwarder_configuration(&source.load().shared).endpoint,
-            EndpointConfiguration::new(
-                "apm-key".to_string(),
-                source.load().shared.endpoints.traces_primary_endpoint(),
-                HashMap::new(),
-            )
-            .with_api_key_setting("apm_config.api_key")
-        );
-    }
-
-    #[tokio::test]
-    async fn the_apm_source_key_follows_the_traces_key_and_the_shared_forwarder_keeps_the_api_key() {
-        let (mut publisher, source) = live_endpoints("core-key", Some("apm-key"));
-        let mut apm_source_key = traces_api_key(&source);
-        let mut shared = source.live(|config| &config.shared.endpoints.api_key);
-        assert_eq!("apm-key", apm_source_key.as_str());
-
-        publisher.publish(configuration_with_keys("rotated-key", Some("rotated-apm-key")));
-
-        assert_eq!("rotated-apm-key", apm_source_key.changed().await);
-        assert_eq!("rotated-key", shared.changed().await);
+            // The shared forwarder follows `api_key`. The traces forwarder follows it only without an override.
+            assert_eq!("rotated-key", shared_key.changed().await);
+            match rotated_traces_key {
+                Some(expected) => assert_eq!(expected, traces_key.changed().await),
+                None => {
+                    assert!(traces_key.is_fixed());
+                    assert_eq!("apm-key", traces_key.as_str());
+                }
+            }
+        }
     }
 
     #[test]

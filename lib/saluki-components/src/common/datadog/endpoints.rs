@@ -7,7 +7,7 @@ use std::{
 
 use http::uri::Authority;
 use regex::Regex;
-use saluki_error::{generic_error, ErrorContext as _, GenericError};
+use saluki_error::{ErrorContext as _, GenericError};
 use saluki_metadata;
 use snafu::{ResultExt, Snafu};
 use stringtheory::MetaString;
@@ -205,9 +205,6 @@ pub(crate) fn extract_datadog_site(url: &Url) -> Option<String> {
         .map(|site| site.as_str().to_owned())
 }
 
-/// The setting that supplies an endpoint's API key unless the caller names another.
-const DEFAULT_API_KEY_SETTING: &str = "api_key";
-
 /// Error type for invalid endpoints.
 #[derive(Debug, Snafu)]
 #[snafu(context(suffix(false)))]
@@ -304,9 +301,6 @@ pub struct EndpointConfiguration {
     /// The API key to use.
     api_key: String,
 
-    /// The setting that supplies `api_key`, to name in an error. It never holds the key.
-    api_key_setting: &'static str,
-
     /// The primary endpoint to send payloads to, as configured and not altered in any way.
     primary_endpoint: String,
 
@@ -325,19 +319,10 @@ impl EndpointConfiguration {
     pub fn new(api_key: String, primary_endpoint: String, additional_endpoints: HashMap<String, Vec<String>>) -> Self {
         Self {
             api_key,
-            api_key_setting: DEFAULT_API_KEY_SETTING,
             primary_endpoint,
             additional_endpoints,
             skip_primary: false,
         }
-    }
-
-    /// Names the setting that supplies the API key, so that an error about the key says where to fix it.
-    ///
-    /// The default is `api_key`. Pass a plain setting name, never the key.
-    pub fn with_api_key_setting(mut self, api_key_setting: &'static str) -> Self {
-        self.api_key_setting = api_key_setting;
-        self
     }
 
     /// Sends payloads only to the additional endpoints, skipping the primary endpoint.
@@ -359,7 +344,6 @@ impl EndpointConfiguration {
     pub(crate) fn for_single_destination(destination: &SingleDestination) -> Self {
         Self {
             api_key: destination.api_key.clone(),
-            api_key_setting: DEFAULT_API_KEY_SETTING,
             primary_endpoint: destination.url.clone(),
             additional_endpoints: HashMap::new(),
             skip_primary: false,
@@ -371,18 +355,10 @@ impl EndpointConfiguration {
     /// # Errors
     ///
     /// If the primary endpoint isn't a valid URL, or a valid URL couldn't be constructed after applying the
-    /// necessary normalization / modifications to the endpoint, an error will be returned. If the API key can't be
-    /// used as an HTTP header value, the error names the setting that supplies it, and never the key.
+    /// necessary normalization / modifications to the endpoint, an error will be returned.
     pub(crate) fn build_primary_endpoint(&self) -> Result<ResolvedEndpoint, GenericError> {
-        let endpoint = ResolvedEndpoint::from_raw_endpoint(&self.primary_endpoint, &self.api_key);
-        if let Err(EndpointError::InvalidApiKey) = endpoint {
-            return Err(generic_error!(
-                "Failed parsing/resolving the primary destination endpoint. The API key from `{}` contains \
-                 characters that are invalid in HTTP headers.",
-                self.api_key_setting
-            ));
-        }
-        endpoint.error_context("Failed parsing/resolving the primary destination endpoint.")
+        ResolvedEndpoint::from_raw_endpoint(&self.primary_endpoint, &self.api_key)
+            .error_context("Failed parsing/resolving the primary destination endpoint.")
     }
 
     /// Builds the resolved primary endpoint from a URL override.
@@ -736,36 +712,6 @@ mod tests {
                 )
             })
             .collect()
-    }
-
-    #[test]
-    fn an_invalid_primary_api_key_error_names_its_setting_and_never_the_key() {
-        let invalid = "bad\nkey-1234";
-        let endpoint = || {
-            EndpointConfiguration::new(
-                invalid.to_string(),
-                "https://app.datadoghq.com".to_string(),
-                HashMap::new(),
-            )
-        };
-
-        let default = endpoint()
-            .build_primary_endpoint()
-            .expect_err("a newline is invalid in a header");
-        let deprecated = endpoint()
-            .with_api_key_setting("apm_config.api_key")
-            .build_primary_endpoint()
-            .expect_err("a newline is invalid in a header");
-
-        let default = format!("{default:#} {default:?}");
-        let deprecated = format!("{deprecated:#} {deprecated:?}");
-        assert!(default.contains("`api_key`"), "{default}");
-        assert!(!default.contains("apm_config"), "{default}");
-        assert!(deprecated.contains("`apm_config.api_key`"), "{deprecated}");
-        for message in [&default, &deprecated] {
-            assert!(!message.contains("bad") && !message.contains("1234"), "{message}");
-            assert!(message.contains("invalid in HTTP headers"), "{message}");
-        }
     }
 
     #[test]

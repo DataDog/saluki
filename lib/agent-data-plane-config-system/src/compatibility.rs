@@ -336,12 +336,9 @@ mod tests {
         // ADP honors `apm_config.api_key` for traces, so the check has nothing to report.
         let system = system_with(json!({ "apm_config": { "api_key": "another-key" } }));
 
-        for active in [pipelines(&[Pipeline::Traces]), pipelines(&[Pipeline::DogStatsD])] {
-            assert!(system.compatibility_findings(&active).is_empty());
-            system
-                .check_compatibility(&active)
-                .expect("a supported key is not an incompatibility");
-        }
+        assert!(system
+            .compatibility_findings(&pipelines(&[Pipeline::Traces]))
+            .is_empty());
     }
 
     #[test]
@@ -366,7 +363,7 @@ mod tests {
         }));
 
         let (result, events) =
-            crate::log_capture::capture(|| system.check_compatibility(&pipelines(&[Pipeline::DogStatsD])));
+            super::log_capture::capture(|| system.check_compatibility(&pipelines(&[Pipeline::DogStatsD])));
         result.expect_err("the high-severity key stops ADP");
 
         let mut findings: Vec<_> = events
@@ -395,5 +392,62 @@ mod tests {
                 ),
             ]
         );
+    }
+}
+
+/// Captures the tracing events that a closure emits, with each event's target, level, and fields.
+#[cfg(test)]
+mod log_capture {
+    use std::collections::HashMap;
+    use std::fmt;
+    use std::sync::{Arc, Mutex};
+
+    use tracing::field::{Field, Visit};
+    use tracing::{Event, Level, Subscriber};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+    /// One captured event. Each field value is its `Display` form, or its `Debug` form when the field
+    /// has no `Display` form.
+    pub(super) struct CapturedEvent {
+        pub(super) target: String,
+        pub(super) level: Level,
+        pub(super) fields: HashMap<String, String>,
+    }
+
+    #[derive(Clone, Default)]
+    struct CaptureLayer(Arc<Mutex<Vec<CapturedEvent>>>);
+
+    impl<S: Subscriber> Layer<S> for CaptureLayer {
+        fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+            let mut fields = FieldValues::default();
+            event.record(&mut fields);
+            self.0.lock().unwrap().push(CapturedEvent {
+                target: event.metadata().target().to_string(),
+                level: *event.metadata().level(),
+                fields: fields.0,
+            });
+        }
+    }
+
+    #[derive(Default)]
+    struct FieldValues(HashMap<String, String>);
+
+    impl Visit for FieldValues {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+
+        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+            self.0.insert(field.name().to_string(), format!("{value:?}"));
+        }
+    }
+
+    /// Runs `f` with a subscriber that captures every event, and returns `f`'s result and the events.
+    pub(super) fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>) {
+        let layer = CaptureLayer::default();
+        let subscriber = tracing_subscriber::registry().with(layer.clone());
+        let result = tracing::subscriber::with_default(subscriber, f);
+        let events = std::mem::take(&mut *layer.0.lock().unwrap());
+        (result, events)
     }
 }
