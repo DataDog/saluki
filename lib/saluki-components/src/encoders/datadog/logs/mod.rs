@@ -27,6 +27,9 @@ use crate::common::datadog::{
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
 };
 
+mod tag_filter;
+pub use self::tag_filter::{LogsTagFilters, RejectedTagFilterPattern, TagFiltersReport};
+
 const MAX_LOGS_PER_PAYLOAD: usize = 1000;
 
 /// The most tags buffer capacity that the encoder keeps between logs.

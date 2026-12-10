@@ -159,3 +159,8 @@ files:
     title: GitHub workflow review checklist
     sections:
       - region: code-review.md#github
+
+  - path: docs/development/codereview_guideline.md
+    title: Review guideline checklist
+    sections:
+      - region: code-review.md#guideline-writing
