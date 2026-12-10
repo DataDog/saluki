@@ -12,6 +12,14 @@
 /lib/saluki-components/src/sources/otlp/ @DataDog/agent-apm @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 
 # Metrics: DogStatsD (incl. events and service checks)
+/bin/agent-data-plane/src/cli/dogstatsd/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/cli/dogstatsd.rs @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/dogstatsd_no_agg_split/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/dogstatsd_post_aggregate_filter/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/dogstatsd_prefix_filter/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/metric_filter/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/tag_filterlist/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/dogstatsd_contexts/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/datadog-agent/metrics-v3/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/ddsketch/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/saluki-components/src/common/otlp/ @DataDog/agent-apm @DataDog/agent-data-plane
@@ -28,6 +36,10 @@
 /lib/saluki-transform-kernels/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 
 # Tracing: APM
+/bin/agent-data-plane/src/components/apm_onboarding/ @DataDog/agent-apm @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/ottl_filter_processor/ @DataDog/agent-apm @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/ottl_transform_processor/ @DataDog/agent-apm @DataDog/agent-data-plane
+/bin/agent-data-plane/src/components/ottl.rs @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/datadog-agent/apm/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/ottl/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/saluki-components/src/common/traces/ @DataDog/agent-apm @DataDog/agent-data-plane
