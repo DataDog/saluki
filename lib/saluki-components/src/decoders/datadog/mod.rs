@@ -1,10 +1,11 @@
 //! Decoders for the Datadog APM trace wire formats.
 //!
-//! [`decode_v04_payload`](crate::decoders::datadog::decode_v04_payload) decodes the v0.4 MessagePack `[][]Span`
-//! format, and [`decode_v04_json`](crate::decoders::datadog::decode_v04_json) the same format in JSON, into the same
-//! output as the v1.0 decoder; see their modules for how they match the trace-agent. The JSON decoder converts the
-//! classic tracer payload model to the same output. The rest of this page covers the v1.0 format (also called the
-//! `idx`/`etp` format).
+//! [`decode_v04_payload`](crate::decoders::datadog::decode_v04_payload) decodes the v0.4 MessagePack `[][]Span` format,
+//! and [`decode_v04_json`](crate::decoders::datadog::decode_v04_json) the same format in JSON, and
+//! [`decode_v01_json`](crate::decoders::datadog::decode_v01_json) the v0.1 JSON `[]Span` format, into the same output
+//! as the v1.0 decoder; see their modules for how they match the trace-agent. The JSON decoders convert the classic
+//! tracer payload model to the same output. The rest of this page covers the v1.0 format (also called the `idx`/`etp`
+//! format).
 //!
 //! The v1.0 trace API (`Content-Type: application/msgpack`, endpoint `v1.0`) sends a tracer payload
 //! in a custom MessagePack layout rather than protobuf-over-msgpack. Its defining traits:
@@ -40,7 +41,7 @@ mod tests;
 
 pub use self::error::DecodeError;
 pub(crate) use self::json::decode_v04_any;
-pub use self::json::decode_v04_json;
+pub use self::json::{decode_v01_json, decode_v04_json};
 use self::string_table::StringTable;
 pub use self::v04::decode_v04_payload;
 use crate::common::traces::{attribute_as_string, TAG_PROCESS_TAGS, TAG_SDK_OTLP_EXPORT};
