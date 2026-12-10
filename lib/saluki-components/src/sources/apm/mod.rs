@@ -231,7 +231,7 @@ impl MemoryBounds for ApmConfiguration {
                 )
                 .with_array::<ddsketch::Bin>(
                     "receiver telemetry sketch bins",
-                    keys * receiver_telemetry::SERVE_SKETCHES_PER_KEY * receiver_telemetry::MAX_SKETCH_BINS,
+                    keys * receiver_telemetry::SKETCHES_PER_KEY * receiver_telemetry::MAX_SKETCH_BINS,
                 );
         }
     }
@@ -806,6 +806,7 @@ mod tests {
                     reject_with_too_many_requests: false,
                     histogram: crate::transforms::HistogramConfiguration::default(),
                     default_hostname: MetaString::empty(),
+                    service_rates: crate::transforms::ServiceRates::default(),
                 },
                 traces_tx,
             )),
@@ -1420,6 +1421,7 @@ mod tests {
             reject_with_too_many_requests: false,
             histogram: crate::transforms::HistogramConfiguration::default(),
             default_hostname: MetaString::from_static("apm-test-host"),
+            service_rates: crate::transforms::ServiceRates::default(),
         });
         // A full output blocks the dispatcher, so that accepted payloads wait in its queue.
         let (control, mut outputs) = TestComponentDriver::options()
@@ -1501,6 +1503,7 @@ mod tests {
             reject_with_too_many_requests: false,
             histogram: crate::transforms::HistogramConfiguration::default(),
             default_hostname: MetaString::empty(),
+            service_rates: crate::transforms::ServiceRates::default(),
         });
         assert!(has_metrics(&config));
     }

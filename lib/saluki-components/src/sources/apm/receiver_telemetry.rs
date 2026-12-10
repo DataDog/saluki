@@ -5,11 +5,11 @@
 //! window and are reported as metric events on the source's `metrics` output, so the metrics reach the backend under
 //! the trace-agent's names. Only the native intake counts: the trace-agent counts the payloads forwarded to it.
 //!
-//! `serve_traces_ms` is a histogram the trace-agent sends through DogStatsD, so it is reported as DogStatsD reports
-//! histograms: as the configured aggregates and percentiles (`histogram_aggregates`, `histogram_percentiles`), and as a
-//! distribution with `histogram_copy_to_distribution`. A window holds each histogram as a fixed-size sketch, so a
-//! blocked output can't grow it: count, sum, min, max and average stay exact, while median and percentiles carry the
-//! sketch's relative error of about 1%, where DogStatsD computes them from every sample.
+//! `serve_traces_ms` and `rate_response_bytes` are histograms the trace-agent sends through DogStatsD, so they are
+//! reported as DogStatsD reports histograms: as the configured aggregates and percentiles (`histogram_aggregates`,
+//! `histogram_percentiles`), and as a distribution with `histogram_copy_to_distribution`. A window holds each histogram
+//! as a fixed-size sketch, so a blocked output can't grow it: count, sum, min, max and average stay exact, while median
+//! and percentiles carry the sketch's relative error of about 1%, where DogStatsD computes them from every sample.
 //!
 //! Unlike the trace-agent, which keeps every tag combination it has seen and keeps publishing zeros for idle ones, a
 //! window only holds the combinations seen during it.
@@ -41,14 +41,15 @@ pub(super) const WINDOW: Duration = Duration::from_secs(10);
 /// keys. The trace-agent caps its map at 10,000 combinations, but over its lifetime rather than per window.
 pub(super) const MAX_TAG_KEYS: usize = 1_000;
 
-/// Number of serve time sketches a tag combination holds: one for each outcome.
-pub(super) const SERVE_SKETCHES_PER_KEY: usize = 2;
+/// Number of sketches a tag combination holds: serve times for each outcome, and rate response sizes.
+pub(super) const SKETCHES_PER_KEY: usize = 3;
 
 /// Most bins one sketch holds, which bounds the memory of a histogram however many samples it takes.
 pub(super) const MAX_SKETCH_BINS: usize = 4_096;
 
 const METRIC_TRACES_DROPPED: &str = "datadog.trace_agent.normalizer.traces_dropped";
 const METRIC_SERVE_TRACES_MS: &str = "datadog.trace_agent.receiver.serve_traces_ms";
+const METRIC_RATE_RESPONSE_BYTES: &str = "datadog.trace_agent.receiver.rate_response_bytes";
 const METRIC_ERROR: &str = "datadog.trace_agent.receiver.error";
 
 /// The tags receiver stats are kept under, as the trace-agent keys them.
@@ -155,6 +156,7 @@ pub(super) struct TagStats {
     traces_dropped: [i64; DropReason::ALL.len()],
     serve_ok: DDSketch,
     serve_failed: DDSketch,
+    rate_response_bytes: DDSketch,
 }
 
 impl TagStats {
@@ -170,6 +172,11 @@ impl TagStats {
             &mut self.serve_failed
         };
         sketch.insert(elapsed.as_secs_f64() * 1_000.0);
+    }
+
+    /// Records the size of the rates sent back to an accepted payload.
+    pub(super) fn rate_response_bytes(&mut self, bytes: usize) {
+        self.rate_response_bytes.insert(bytes as f64);
     }
 }
 
@@ -314,6 +321,16 @@ impl ReceiverTelemetry {
                     .with_host(self.hostname.clone());
                     self.push_histogram(&mut events, context, sketch, timestamp, interval);
                 }
+            }
+
+            if !stats.rate_response_bytes.is_empty() {
+                let endpoint = format!("endpoint:traces_{}", tags.endpoint_version);
+                let context = Context::from_parts(
+                    MetaString::from_static(METRIC_RATE_RESPONSE_BYTES),
+                    tags.tag_set(Some(&endpoint)),
+                )
+                .with_host(self.hostname.clone());
+                self.push_histogram(&mut events, context, stats.rate_response_bytes, timestamp, interval);
             }
         }
 
