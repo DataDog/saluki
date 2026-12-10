@@ -29,6 +29,13 @@ use crate::saluki_only::{SalukiOnly, JSON_ARRAY_OR_SINGLE_STRING_MARKER, JSON_SE
 // struct is therefore a leaf, which lands those types correctly without naming them.
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Saluki-only leaves that the environment never supplies.
+///
+/// The Agent doesn't bind these keys to an environment variable, so it ignores one set by name. ADP matches that:
+/// reading a variable the Agent ignores could change a setting that only ADP sees. The configuration file and the
+/// Agent stream still supply them.
+const NOT_READ_FROM_ENVIRONMENT: &[&str] = &["apm_config.api_key"];
+
 /// Reads Saluki-only settings from explicit environment variable name/value pairs.
 ///
 /// Names use `DD_` followed by the uppercase path joined with underscores. When `overwrite` is
@@ -47,6 +54,9 @@ pub(crate) fn apply_env_vars(base: &mut Value, vars: &[(String, String)], overwr
 /// every Saluki-only leaf, stopping at the first error.
 fn apply_each_leaf(mut apply: impl FnMut(&str, &[&str], EnvDecode) -> Result<(), String>) -> Result<(), String> {
     for (path, decode) in leaf_specs() {
+        if NOT_READ_FROM_ENVIRONMENT.contains(&path.join(".").as_str()) {
+            continue;
+        }
         let name = format!("DD_{}", path.join("_").to_uppercase());
         let segments: Vec<&str> = path.iter().map(String::as_str).collect();
         apply(&name, &segments, *decode)?;
@@ -458,6 +468,21 @@ mod tests {
         let parsed: SalukiOnly = serde_json::from_value(v).expect("deserializes");
         assert_eq!(parsed.data_plane.standalone_mode, Some(true));
         assert_eq!(parsed.data_plane.checks.enabled, Some(true));
+    }
+
+    #[test]
+    fn the_environment_does_not_supply_a_leaf_the_agent_ignores_there() {
+        let vars = vec![
+            ("DD_APM_CONFIG_API_KEY".to_string(), "env-apm-key".to_string()),
+            ("DD_APM_CONFIG_MAX_RESOURCE_LEN".to_string(), "1234".to_string()),
+        ];
+        let mut base = json!({});
+
+        apply_env_vars(&mut base, &vars, true).expect("the variables decode");
+
+        // The path stays a leaf, so the Agent stream and the file still reach it.
+        assert!(has_path(&["apm_config", "api_key"]));
+        assert_eq!(base, json!({ "apm_config": { "max_resource_len": 1234 } }));
     }
 
     /// Documented nested keys need a `SalukiOnly` leaf so environment path discovery can reach them.

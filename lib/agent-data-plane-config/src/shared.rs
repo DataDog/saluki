@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::defaults::{DEFAULT_ENCODER_FLUSH_TIMEOUT, DEFAULT_MAX_METRICS_PER_PAYLOAD, DEFAULT_ZSTD_COMPRESSOR_LEVEL};
 use crate::{ConfigValue, Error};
@@ -226,6 +226,58 @@ impl Endpoints {
             _ => self.primary_endpoint(),
         }
     }
+
+    /// Returns the API key for trace and APM stats payloads, as configured and without trimming.
+    ///
+    /// A configured [`api_key_override`](TracesIntake::api_key_override) wins, even when it equals
+    /// [`api_key`](Self::api_key) or is blank, as it does in the trace-agent. Otherwise traces use
+    /// [`api_key`](Self::api_key).
+    ///
+    /// While the override is configured, a change to [`api_key`](Self::api_key) doesn't change the result.
+    pub fn traces_api_key(&self) -> &str {
+        match &self.traces.api_key_override {
+            Some(api_key) => api_key.as_str(),
+            None => &self.api_key,
+        }
+    }
+}
+
+/// An API key whose `Debug` and `Serialize` forms never show its value.
+///
+/// Read the value with [`as_str`](Self::as_str).
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct RedactedApiKey(String);
+
+impl RedactedApiKey {
+    /// Wraps `api_key` as configured, without trimming it.
+    pub fn new(api_key: String) -> Self {
+        Self(api_key)
+    }
+
+    /// Returns the API key.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Returns whether the API key is empty or only whitespace, which no intake accepts.
+    pub fn is_blank(&self) -> bool {
+        self.0.trim().is_empty()
+    }
+}
+
+impl std::fmt::Debug for RedactedApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RedactedApiKey(<redacted>)")
+    }
+}
+
+impl Serialize for RedactedApiKey {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str("<redacted>")
+    }
 }
 
 /// Routing of trace and APM stats payloads.
@@ -238,6 +290,13 @@ pub struct TracesIntake {
     ///
     /// Empty when unset.
     pub apm_dd_url: String,
+
+    /// API key that replaces [`Endpoints::api_key`] for traces and APM stats (`apm_config.api_key`, deprecated).
+    ///
+    /// `None` unless the setting is configured. The trace-agent applies it to the primary traces endpoint only, so
+    /// `apm_config.additional_endpoints` keep their own keys. An explicit blank value is kept as `Some`: the trace-agent
+    /// refuses to start with it.
+    pub api_key_override: Option<RedactedApiKey>,
 
     /// Additional dual-shipping endpoints for traces and APM stats, keyed by intake URL with their API keys
     /// (`apm_config.additional_endpoints`).
@@ -792,7 +851,9 @@ pub struct AutoscalingFailover {
 
 #[cfg(test)]
 mod tests {
-    use super::{AltTracesIntake, Compression, Endpoints, Forwarder, Secrets, TracesIntake, V3SeriesMode};
+    use super::{
+        AltTracesIntake, Compression, Endpoints, Forwarder, RedactedApiKey, Secrets, TracesIntake, V3SeriesMode,
+    };
     use crate::defaults::DEFAULT_ZSTD_COMPRESSOR_LEVEL;
     use crate::ConfigValue;
 
@@ -808,6 +869,74 @@ mod tests {
             site: ConfigValue::explicit("datadoghq.eu".to_string()),
             traces,
             ..Endpoints::default()
+        }
+    }
+
+    fn endpoints_with_api_keys(api_key: &str, api_key_override: Option<&str>) -> Endpoints {
+        Endpoints {
+            api_key: api_key.to_string(),
+            traces: TracesIntake {
+                api_key_override: api_key_override.map(|api_key| RedactedApiKey::new(api_key.to_string())),
+                ..TracesIntake::default()
+            },
+            ..Endpoints::default()
+        }
+    }
+
+    #[test]
+    fn traces_use_the_api_key_without_an_override() {
+        let endpoints = endpoints_with_api_keys("core-key", None);
+
+        assert_eq!("core-key", endpoints.traces_api_key());
+    }
+
+    #[test]
+    fn a_configured_override_replaces_the_api_key_for_traces_only() {
+        let endpoints = endpoints_with_api_keys("core-key", Some("apm-key"));
+
+        assert_eq!("apm-key", endpoints.traces_api_key());
+        assert_eq!("core-key", endpoints.api_key);
+    }
+
+    #[test]
+    fn an_override_equal_to_the_api_key_still_pins_the_traces_key() {
+        let mut endpoints = endpoints_with_api_keys("core-key", Some("core-key"));
+        assert_eq!("core-key", endpoints.traces_api_key());
+
+        endpoints.api_key = "rotated-key".to_string();
+        assert_eq!("core-key", endpoints.traces_api_key());
+    }
+
+    #[test]
+    fn a_blank_override_is_kept_rather_than_falling_back_to_the_api_key() {
+        for blank in ["", "   ", "\t\n"] {
+            let endpoints = endpoints_with_api_keys("core-key", Some(blank));
+
+            assert_eq!(blank, endpoints.traces_api_key());
+            assert!(endpoints.traces.api_key_override.as_ref().unwrap().is_blank());
+        }
+        assert!(!RedactedApiKey::new(" key ".to_string()).is_blank());
+    }
+
+    #[test]
+    fn a_redacted_api_key_shows_no_key_material() {
+        let secret = "super-secret-apm-key";
+        let traces = TracesIntake {
+            api_key_override: Some(RedactedApiKey::new(secret.to_string())),
+            ..TracesIntake::default()
+        };
+        let api_key = RedactedApiKey::new(secret.to_string());
+
+        for rendered in [
+            format!("{api_key:?}"),
+            format!("{api_key:#?}"),
+            format!("{traces:?}"),
+            format!("{traces:#?}"),
+            serde_json::to_string(&api_key).unwrap(),
+            serde_json::to_string(&traces).unwrap(),
+        ] {
+            assert!(!rendered.contains(secret), "{rendered}");
+            assert!(!rendered.contains("secret"), "{rendered}");
         }
     }
 

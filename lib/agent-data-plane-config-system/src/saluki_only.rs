@@ -72,6 +72,7 @@ use agent_data_plane_config::defaults::{
 };
 use agent_data_plane_config::domains::dogstatsd::{validate_metric_tag_value_allowlists, MetricTagValueAllowlistEntry};
 use agent_data_plane_config::domains::traces::{OttlErrorMode, OttlFilter, OttlTransform};
+use agent_data_plane_config::shared::RedactedApiKey;
 use agent_data_plane_config::SalukiConfiguration;
 use bytesize::ByteSize;
 use saluki_config::DurationString;
@@ -319,6 +320,13 @@ pub struct DataPlaneChecks {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ApmConfig {
+    /// Deprecated API key for traces and APM stats (`apm_config.api_key`).
+    ///
+    /// The vendored schema doesn't declare this key, but the trace-agent still reads it. It replaces `api_key` for
+    /// traces only when it is configured. A blank value counts as configured.
+    ///
+    /// Only the configuration file and the Agent stream supply it: see `NOT_READ_FROM_ENVIRONMENT`.
+    pub api_key: Option<String>,
     /// Maximum length of a span's resource name, in bytes (`apm_config.max_resource_len`).
     ///
     /// Defaults to 5000 bytes. If set to `0`, all span resources are truncated to empty strings.
@@ -578,6 +586,7 @@ impl SalukiOnly {
         if let Some(v) = self.serializer_max_metrics_per_payload {
             config.shared.metrics_encoding.max_metrics_per_payload = v;
         }
+        config.shared.endpoints.traces.api_key_override = self.apm_config.api_key.clone().map(RedactedApiKey::new);
 
         // domains.dogstatsd
         let dsd = &mut config.domains.dogstatsd;
@@ -787,6 +796,7 @@ mod tests {
             },
             // nested: apm_config
             "apm_config": {
+                "api_key": "apm-override-key",
                 "max_resource_len": 1234,
                 "error_sampling_enabled": true,
                 "rare_sampler": { "cardinality": 9, "cooldown": 1.5, "tps": 3.0 },
@@ -831,6 +841,11 @@ mod tests {
         assert_eq!(config.shared.metrics_level, "debug");
         assert_eq!(config.shared.metrics_encoding.flush_timeout, Duration::from_secs(7));
         assert_eq!(config.shared.metrics_encoding.max_metrics_per_payload, 999);
+
+        assert_eq!(
+            config.shared.endpoints.traces.api_key_override,
+            Some(RedactedApiKey::new("apm-override-key".to_string()))
+        );
 
         // domains.dogstatsd
         let dsd = &config.domains.dogstatsd;
@@ -1180,6 +1195,9 @@ mod tests {
         assert_eq!(traces.rare_sampler.tps, DEFAULT_RARE_SAMPLER_TPS);
         assert_eq!(traces.rare_sampler.cooldown, DEFAULT_RARE_SAMPLER_COOLDOWN_SECS);
         assert_eq!(traces.rare_sampler.cardinality, DEFAULT_RARE_SAMPLER_CARDINALITY);
+
+        // Without `apm_config.api_key`, traces follow `api_key`.
+        assert_eq!(config.shared.endpoints.traces.api_key_override, None);
 
         assert!(!config.control.apm);
         assert_eq!(config.domains.apm.proxy_destination, DEFAULT_APM_PROXY_DESTINATION);

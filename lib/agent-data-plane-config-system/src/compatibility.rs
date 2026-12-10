@@ -332,20 +332,16 @@ mod tests {
     }
 
     #[test]
-    fn an_undeclared_key_is_reported() {
-        // No vendored schema declares `apm_config.api_key`, so the overlay can't classify it.
+    fn the_deprecated_traces_api_key_is_not_an_incompatibility() {
+        // ADP honors `apm_config.api_key` for traces, so the check has nothing to report.
         let system = system_with(json!({ "apm_config": { "api_key": "another-key" } }));
 
-        assert_eq!(
-            system.compatibility_findings(&pipelines(&[Pipeline::Traces])),
-            vec![(
-                "apm_config.api_key".to_string(),
-                SupportLevel::Incompatible(Severity::Medium)
-            )]
-        );
-        assert!(system
-            .compatibility_findings(&pipelines(&[Pipeline::DogStatsD]))
-            .is_empty());
+        for active in [pipelines(&[Pipeline::Traces]), pipelines(&[Pipeline::DogStatsD])] {
+            assert!(system.compatibility_findings(&active).is_empty());
+            system
+                .check_compatibility(&active)
+                .expect("a supported key is not an incompatibility");
+        }
     }
 
     #[test]

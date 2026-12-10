@@ -1345,6 +1345,7 @@ The following settings are specific to ADP and have no equivalent in the core ag
 | `aggregate_flush_interval`                                      | Aggregator flush period                                    |                       |
 | `aggregate_passthrough_idle_flush_timeout`                      | Passthrough buffer flush delay                             |                       |
 | `aggregate_window_duration_seconds`                             | Aggregation window size                                    |                       |
+| `apm_config.api_key`                                            | Deprecated API key for traces and APM stats                |                       |
 | `apm_config.obfuscation.sql.dbms`                               | SQL obfuscation DBMS dialect                               |                       |
 | `apm_config.obfuscation.sql.dollar_quoted_func`                 | Preserve dollar-quoted SQL functions                       |                       |
 | `apm_config.obfuscation.sql.keep_sql_alias`                     | Preserve SQL aliases in obfuscation                        |                       |
@@ -1438,6 +1439,12 @@ By default, ADP parses DogStatsD packets with the same leniency as the core agen
 ### `dogstatsd_string_interner_size_bytes`
 
 Accepts a bare integer number of bytes or a human-readable byte-size string such as `12MiB`. When unset, ADP derives the byte budget from `dogstatsd_string_interner_size`.
+
+### `apm_config.api_key`
+
+The trace-agent still reads this deprecated Agent 5 setting, but the Datadog Agent's schema doesn't declare it. ADP reads it from the configuration file and the Agent's configuration stream. ADP doesn't read it from an environment variable, as the Agent doesn't. When the setting is configured, ADP sends traces and APM stats with this key instead of `api_key`, and logs a warning at startup. The key replaces the key of the primary traces endpoint only: `apm_config.additional_endpoints` keep their keys, and metrics, logs, and events keep `api_key`.
+
+While the setting is configured, a change to `api_key` doesn't reach traces and APM stats. A blank value stops ADP at startup when the traces pipeline runs, as it stops the trace-agent. Use `api_key` instead of this setting.
 
 ### `apm_config.obfuscation.sql.dbms`
 

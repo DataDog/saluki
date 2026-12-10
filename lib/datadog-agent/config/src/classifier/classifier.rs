@@ -2,20 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::{ClassifierEntry, DefaultValue, Pipeline, PipelineAffinity, Severity, SupportLevel, CLASSIFIER_ENTRIES};
-
-/// Keys that the vendored schema doesn't declare.
-///
-/// The overlay rejects a key that the vendored schema lacks, so the generated entries can't hold these keys. Each
-/// entry here is written by hand.
-static UNDECLARED_ENTRIES: &[ClassifierEntry] = &[ClassifierEntry {
-    // ADP ignores this key and sends traces with `api_key`.
-    yaml_path: "apm_config.api_key",
-    support_level: SupportLevel::Incompatible(Severity::Medium),
-    pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
-    default: DefaultValue::Missing,
-    presence_matters: true,
-}];
+use super::{ClassifierEntry, DefaultValue, PipelineAffinity, SupportLevel, CLASSIFIER_ENTRIES};
 
 /// A key's support level, default-value comparison, and affected pipelines.
 pub struct Classification {
@@ -45,7 +32,7 @@ impl ConfigClassifier {
     pub fn new() -> Self {
         let mut lookup = HashMap::new();
 
-        for entry in CLASSIFIER_ENTRIES.iter().chain(UNDECLARED_ENTRIES) {
+        for entry in CLASSIFIER_ENTRIES {
             lookup.insert(entry.yaml_path, entry);
         }
 
@@ -110,29 +97,6 @@ mod tests {
 
     fn classifier() -> ConfigClassifier {
         ConfigClassifier::new()
-    }
-
-    #[test]
-    fn an_undeclared_key_is_classified_at_any_value() {
-        let c = classifier();
-        for value in [
-            Value::String("another-key".into()),
-            Value::String(String::new()),
-            Value::Null,
-        ] {
-            let classification = c
-                .classify("apm_config.api_key", &value)
-                .expect("apm_config.api_key is classified");
-            assert_eq!(
-                classification.support_level,
-                SupportLevel::Incompatible(Severity::Medium)
-            );
-            assert!(classification.presence_matters, "value: {value:?}");
-            assert_eq!(
-                classification.pipeline_affinity,
-                PipelineAffinity::Pipelines(&[Pipeline::Traces])
-            );
-        }
     }
 
     #[test]

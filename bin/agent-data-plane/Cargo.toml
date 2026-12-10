@@ -98,6 +98,7 @@ saluki-metrics = { workspace = true, features = ["test"] }
 saluki-tls = { workspace = true }
 tokio = { workspace = true, features = ["process", "test-util"] }
 tower = { workspace = true, features = ["util"] }
+tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [target.'cfg(not(windows))'.dev-dependencies]
 rcgen = { workspace = true, features = ["aws_lc_rs"] }

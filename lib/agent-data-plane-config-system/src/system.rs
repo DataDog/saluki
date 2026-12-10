@@ -1284,6 +1284,36 @@ mod tests {
     }
 
     #[test]
+    fn the_deprecated_traces_api_key_overrides_only_the_traces_key() {
+        for (apm_api_key, expected_traces_key) in [(json!(TEST_API_KEY), TEST_API_KEY), (json!("apm-key"), "apm-key")] {
+            let sources = SourceTree::all_explicit(json!({
+                "api_key": TEST_API_KEY,
+                "apm_config": { "api_key": apm_api_key },
+            }));
+
+            let config = translate_authoritative(&sources).expect("the configuration is valid");
+
+            assert_eq!(config.shared.endpoints.api_key, TEST_API_KEY);
+            assert_eq!(config.shared.endpoints.traces_api_key(), expected_traces_key);
+        }
+
+        let sources = SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY }));
+        let config = translate_authoritative(&sources).expect("the configuration is valid");
+        assert_eq!(config.shared.endpoints.traces_api_key(), TEST_API_KEY);
+    }
+
+    #[test]
+    fn a_blank_deprecated_traces_api_key_still_leaves_the_api_key_valid() {
+        // The gate only needs `api_key`. The traces pipeline refuses a blank override when ADP builds it, as the
+        // trace-agent does, so a configuration that never sends traces keeps working.
+        let sources = SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY, "apm_config": { "api_key": "  " } }));
+
+        let config = translate_authoritative(&sources).expect("the API key is valid");
+
+        assert_eq!(config.shared.endpoints.traces_api_key(), "  ");
+    }
+
+    #[test]
     fn a_blank_api_key_is_rejected() {
         // An explicitly blank key is as unusable as an absent one, and whitespace is a typo worth
         // reporting rather than submitting.
@@ -2062,6 +2092,49 @@ mod tests {
                 except_exact: vec!["service.keep.exact".to_string()],
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn a_streamed_api_key_update_leaves_the_deprecated_traces_api_key_in_charge() {
+        let (system, agent_tx) = connected_system(json!({ "apm_config": { "api_key": "apm-key" } })).await;
+        let mut shared = system.live(|c| &c.shared.endpoints.api_key);
+        let mut traces = system
+            .live(|c| &c.shared.endpoints)
+            .map(|e| e.traces_api_key().to_string());
+        assert_eq!(traces.as_str(), "apm-key");
+
+        agent_tx
+            .send(ConfigUpdate::Partial(ConfigSetting::explicit(
+                "api_key",
+                json!("rotated-key"),
+            )))
+            .await
+            .unwrap();
+
+        let updated = tokio::time::timeout(Duration::from_secs(2), shared.changed())
+            .await
+            .expect("the shared view observes the api_key update");
+        assert_eq!(updated, "rotated-key");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), traces.changed())
+                .await
+                .is_err(),
+            "the traces key stays the deprecated one"
+        );
+        assert_eq!(system.config().shared.endpoints.traces_api_key(), "apm-key");
+
+        // The Agent can stream the deprecated key too.
+        agent_tx
+            .send(ConfigUpdate::Partial(ConfigSetting::explicit(
+                "apm_config.api_key",
+                json!("streamed-apm-key"),
+            )))
+            .await
+            .unwrap();
+        let updated = tokio::time::timeout(Duration::from_secs(2), traces.changed())
+            .await
+            .expect("the traces view observes the streamed override");
+        assert_eq!(updated, "streamed-apm-key");
     }
 
     #[test]

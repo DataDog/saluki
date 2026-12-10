@@ -650,6 +650,90 @@ mod tests {
         assert!(loaded.local().control.standalone_mode);
     }
 
+    /// The configured `apm_config.api_key` of a local snapshot, as the model holds it.
+    fn traces_api_key_override(config: &SalukiConfiguration) -> Option<String> {
+        config
+            .shared
+            .endpoints
+            .traces
+            .api_key_override
+            .as_ref()
+            .map(|api_key| api_key.as_str().to_string())
+    }
+
+    #[tokio::test]
+    async fn the_deprecated_traces_api_key_from_the_file_is_an_override_only_when_configured() {
+        for (yaml, expected) in [
+            (
+                "api_key: core-key
+",
+                None,
+            ),
+            (
+                "api_key: core-key
+apm_config:
+  api_key: apm-key
+",
+                Some("apm-key"),
+            ),
+            // The value equals `api_key`, and is still configured.
+            (
+                "api_key: core-key
+apm_config:
+  api_key: core-key
+",
+                Some("core-key"),
+            ),
+            // A null is not configured, as in the Agent. An empty string is configured.
+            (
+                "api_key: core-key
+apm_config:
+  api_key:
+",
+                None,
+            ),
+            (
+                "api_key: core-key
+apm_config:
+  api_key: \"\"\n",
+                Some(""),
+            ),
+            (
+                "api_key: core-key
+apm_config:
+  api_key: \"  \"\n",
+                Some("  "),
+            ),
+        ] {
+            let loaded = load_from_file("traces_api_key_override", yaml).await;
+
+            assert_eq!(
+                traces_api_key_override(loaded.local()),
+                expected.map(str::to_string),
+                "{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_deprecated_traces_api_key_is_not_read_from_the_environment() {
+        // The Agent binds no environment variable to `apm_config.api_key`, so ADP doesn't read one either. The other
+        // `apm_config` keys that only ADP reads still come from the environment.
+        let _guard = test_env_lock();
+        let path = std::env::temp_dir().join(format!("adp_traces_api_key_env_{}.yaml", std::process::id()));
+        std::fs::write(&path, "{}\n").unwrap();
+        std::env::set_var("DD_APM_CONFIG_API_KEY", "env-apm-key");
+        std::env::set_var("DD_APM_CONFIG_MAX_RESOURCE_LEN", "1234");
+
+        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+
+        std::env::remove_var("DD_APM_CONFIG_API_KEY");
+        std::env::remove_var("DD_APM_CONFIG_MAX_RESOURCE_LEN");
+        std::fs::remove_file(&path).ok();
+        assert_eq!(None, traces_api_key_override(loaded.local()));
+        assert_eq!(1234, loaded.local().domains.traces.max_resource_len);
+    }
+
     #[test]
     fn an_empty_otlp_endpoint_disables_its_receiver_only_from_the_file() {
         // An empty variable is unset, as in the Agent, so it keeps the default endpoint. An empty file value
