@@ -1063,8 +1063,7 @@ async fn add_apm_pipeline_to_blueprint(
         &config,
         datadog_agent_config::is_containerized(),
         Some(workload),
-        // The org propagation marker and the tracer flare follow the key that traces are sent under, as in the
-        // trace-agent.
+        // The org propagation marker and the tracer flare follow the key that traces are sent under.
         traces_api_key(&config_system.current_handle()),
         agent_client.cloned(),
         semantic_registry,
