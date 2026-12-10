@@ -120,6 +120,16 @@ pub(crate) fn trace_tag_replacer_configuration(traces: &traces::Domain) -> Trace
     TraceTagReplacerConfiguration::new(rules, traces.obfuscation.remove_stack_traces)
 }
 
+/// Returns the span resource limit: 15,000 bytes with the `big_resource` feature, as in the trace-agent's
+/// `comp/trace/config` setup, and `max_resource_len` otherwise.
+pub(crate) fn effective_max_resource_len(traces: &traces::Domain) -> usize {
+    if traces.features.contains(&traces::ApmFeature::BigResource) {
+        15_000
+    } else {
+        traces.max_resource_len
+    }
+}
+
 /// Builds the obfuscation configuration from the resolved trace settings.
 ///
 /// The SQL options come from the `apm_config.obfuscation.sql` settings and from the beta feature flags in
@@ -576,5 +586,16 @@ mod tests {
         ] {
             assert_eq!(expected, ottl_error_mode(configured), "{configured:?}");
         }
+    }
+
+    #[test]
+    fn big_resource_raises_the_resource_limit() {
+        let mut traces = traces::Domain {
+            max_resource_len: 1234,
+            ..Default::default()
+        };
+        assert_eq!(effective_max_resource_len(&traces), 1234);
+        traces.features.push(traces::ApmFeature::BigResource);
+        assert_eq!(effective_max_resource_len(&traces), 15_000);
     }
 }
