@@ -287,13 +287,10 @@ fn encode_series_metric(
     let deduplicated_tags = tags_deduplicator.deduplicated(metric_tags(metric, additional_tags));
     write_series_tags(deduplicated_tags, output_stream, scratch_buf)?;
 
-    // Set the host resource.
-    write_resource(
-        output_stream,
-        scratch_buf,
-        "host",
-        metric.context().host().unwrap_or_default(),
-    )?;
+    // Set the host resource. The Agent leaves it out when the host is empty.
+    if let Some(host) = metric.context().host().filter(|host| !host.is_empty()) {
+        write_resource(output_stream, scratch_buf, "host", host)?;
+    }
 
     // Write the origin metadata, if it exists.
     if let Some(origin) = metric.metadata().origin() {
@@ -851,6 +848,40 @@ mod tests {
 
         let series = datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
         assert!(series.points.is_empty());
+    }
+
+    #[test]
+    fn series_writes_a_host_resource_only_for_a_non_empty_host() {
+        let cases = [(None, 0), (Some(""), 0), (Some("h"), 1)];
+
+        for (host, expected_resources) in cases {
+            let context = Context::from_static_parts("host.series", &[]).with_host(host.map(MetaString::from_static));
+            let metric = Metric::gauge(context, 1.0);
+            let host_tags = SharedTagSet::default();
+            let mut scratch_buf = Vec::new();
+            let mut tags_deduplicator = ReusableDeduplicator::new();
+            let mut payload = Vec::new();
+            {
+                let mut writer = CodedOutputStream::vec(&mut payload);
+                encode_series_metric(
+                    &metric,
+                    &host_tags,
+                    &mut writer,
+                    &mut scratch_buf,
+                    &mut tags_deduplicator,
+                )
+                .expect("series metric should encode");
+                writer.flush().expect("payload should flush");
+            }
+
+            let series =
+                datadog_protos::metrics::MetricSeries::parse_from_bytes(&payload).expect("payload should decode");
+            assert_eq!(series.resources.len(), expected_resources, "host {host:?}");
+            if let Some(resource) = series.resources.first() {
+                assert_eq!(resource.type_, "host");
+                assert_eq!(resource.name, "h");
+            }
+        }
     }
 
     #[test]
