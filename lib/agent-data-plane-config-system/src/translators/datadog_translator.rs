@@ -2310,6 +2310,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{DatadogTranslator, DEFAULT_SKETCH_SHADOW_SAMPLE_RATE};
+    use crate::compatibility::log_capture;
     use crate::saluki_only::SalukiOnly;
     use crate::source::SourceTree;
 
@@ -5061,7 +5062,7 @@ mod tests {
             (false, true, false),
             (true, true, false),
         ] {
-            let ((config, errors), events) = crate::compatibility::log_capture::capture(|| {
+            let ((config, errors), events) = log_capture::capture(|| {
                 translate_explicit(json!({
                     "otlp_config": { "metrics": {
                         "infra_attributes": { "as_tags": as_tags },

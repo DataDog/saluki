@@ -518,6 +518,9 @@ mod tests {
     use std::num::NonZeroU64;
     use std::sync::Arc;
 
+    use otlp_protos::opentelemetry::proto::common::v1::{
+        any_value::Value as OtlpAnyValueKind, AnyValue as OtlpAnyValue,
+    };
     use otlp_protos::opentelemetry::proto::metrics::v1::{
         number_data_point::Value as OtlpNumberDataPointValue, Gauge, HistogramDataPoint as OtlpHistogramDataPoint,
         NumberDataPoint as OtlpNumberDataPoint, ScopeMetrics, Sum,
@@ -1428,8 +1431,8 @@ mod tests {
     fn int_attribute(key: &str, value: i64) -> OtlpKeyValue {
         OtlpKeyValue {
             key: key.to_string(),
-            value: Some(otlp_protos::opentelemetry::proto::common::v1::AnyValue {
-                value: Some(otlp_protos::opentelemetry::proto::common::v1::any_value::Value::IntValue(value)),
+            value: Some(OtlpAnyValue {
+                value: Some(OtlpAnyValueKind::IntValue(value)),
             }),
         }
     }
