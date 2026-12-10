@@ -37,15 +37,12 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. The delivery checks take no count, and do not wait for the series of the Kafka
-  # and JVM names. Waiting slightly longer than an aggregation bucket, with the load running, lets the Agent and ADP flush
-  # every point that `compare` reads.
-  - {step: process_stable_for, on: load, duration: 32s}
-  # ADP uses the setting and the host tags that it gets from the Agent.
-  - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.metrics.sums.initial_cumulative_monotonic_value, value: Drop, timeout: 60s}
-  - {step: config_key_equals, on: adp, view: runtime, key: shared.tags.expected_tags_duration.secs, value: 900, timeout: 60s}
-  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
+  # Each intake holds everything once its side has sent no metrics for a few seconds. The delivery checks take no count,
+  # and do not wait for the series of the Kafka and JVM names. ADP sends the fixture's metrics itself, and does not
+  # proxy them to the Agent.
   - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: otlp_metrics, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: otlp_metrics, sender: agent, timeout: 2m}
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -58,6 +55,9 @@ procedure:
         select: {name_prefix: "otlpprobe.msum."}
         sender: agent
         timeout: 1m
+  # ADP uses the setting and the host tags that it gets from the Agent.
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.metrics.sums.initial_cumulative_monotonic_value, value: Drop, timeout: 60s}
+  - {step: config_key_equals, on: adp, view: runtime, key: shared.tags.expected_tags_duration.secs, value: 900, timeout: 60s}
   # `compare` reads each intake once, so it runs only after both intakes hold the probes.
   - step: compare
     telemetry: metrics
