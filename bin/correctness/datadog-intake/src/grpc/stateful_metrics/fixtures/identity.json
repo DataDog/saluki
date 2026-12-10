@@ -1,0 +1,26 @@
+{
+  "description": "A stream that is not compressed.",
+  "encoding": "identity",
+  "batches": [
+    {
+      "batch_id": 1,
+      "series": 1
+    }
+  ],
+  "series": [
+    {
+      "name": "via.identity",
+      "tags": [
+        "c:d"
+      ],
+      "kind": "gauge",
+      "interval": 0,
+      "points": [
+        [
+          2,
+          2.0
+        ]
+      ]
+    }
+  ]
+}

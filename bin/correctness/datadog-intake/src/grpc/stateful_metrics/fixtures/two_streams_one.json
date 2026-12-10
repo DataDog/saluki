@@ -1,0 +1,44 @@
+{
+  "description": "The first of two streams that number their definitions alike: the name 1 and the tag 1 are different strings.",
+  "encoding": "zstd",
+  "batches": [
+    {
+      "batch_id": 1,
+      "series": 1
+    },
+    {
+      "batch_id": 2,
+      "series": 1
+    }
+  ],
+  "series": [
+    {
+      "name": "from.one",
+      "tags": [
+        "stream:one"
+      ],
+      "kind": "gauge",
+      "interval": 0,
+      "points": [
+        [
+          1,
+          1.0
+        ]
+      ]
+    },
+    {
+      "name": "from.one",
+      "tags": [
+        "stream:one"
+      ],
+      "kind": "gauge",
+      "interval": 0,
+      "points": [
+        [
+          3,
+          3.0
+        ]
+      ]
+    }
+  ]
+}

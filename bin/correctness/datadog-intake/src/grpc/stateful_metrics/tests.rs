@@ -1,13 +1,27 @@
 //! Tests of the stateful metrics protocol.
 //!
-//! The batches here are built by hand, so that they can be invalid in every way a batch can be. The batches that a real
-//! client writes are in the fixtures.
+//! Two kinds of batch are tested.
+//!
+//! The batches of a real client are in `fixtures/`. They were written by `StatefulMetricsClient` of `foldspace-core`,
+//! the client that Agent Data Plane uses, for series that the generator in `fixtures/generator/` gave it, and the
+//! generator also wrote what the intake has to read from each, from the series that it gave and not from anything the
+//! intake does. They travel over a real gRPC connection to the real listener, with the headers that Agent Data Plane sets.
+//! So what is checked is that this intake reads what that client writes, and not that the decoder agrees with a test
+//! that was written by the same hand. The fixtures are files because the client is in a private repository that CI
+//! cannot fetch: see `fixtures/README.md`.
+//!
+//! The batches that are built here, by hand, are the ones that a real client never makes: they are invalid in every way
+//! a batch can be.
 
-use std::{io::Write as _, net::SocketAddr};
+use std::{
+    io::{Read as _, Write as _},
+    net::SocketAddr,
+};
 
 use datadog_protos::metrics::v3::MetricData;
 use prost::Message as _;
 use protobuf::Message as _;
+use serde::Deserialize;
 use stele::{Metric, MetricValue};
 use tokio::{net::TcpListener, sync::mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -16,10 +30,11 @@ use tonic::{transport::Channel, Request, Streaming};
 use super::{
     decode::{Encoding, StreamDecoder},
     proto::{
-        metric_datum::Data, stateful_intake_client::StatefulIntakeClient, BatchStatus, MetricDatum,
-        MetricDatumSequence, MetricNameDefine, MetricResourceDefine, MetricResourceStringDefine, MetricSeriesBatch,
-        MetricTagStringDefine, MetricTagsetDefine, StatefulBatch,
+        batch_status::Status as BatchState, metric_datum::Data, stateful_intake_client::StatefulIntakeClient,
+        BatchStatus, MetricDatum, MetricDatumSequence, MetricNameDefine, MetricResourceDefine,
+        MetricResourceStringDefine, MetricSeriesBatch, MetricTagStringDefine, MetricTagsetDefine, StatefulBatch,
     },
+    STATEFUL_STREAM_PATH,
 };
 use crate::{
     app::MetricsState,
@@ -85,6 +100,541 @@ fn with_sorted_tags(metric: Metric) -> Metric {
     let (name, mut tags) = metric.context().clone().into_parts();
     tags.sort();
     Metric::new(name, tags, values)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The batches of a real client, which are fixtures.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A stream that the real client wrote: its batches, how a call sends them, and what the intake has to read from them.
+struct Fixture {
+    name: &'static str,
+    manifest: Manifest,
+    batches: Vec<StatefulBatch>,
+}
+
+/// `<name>.json` of a fixture, which the generator writes from the series that it gave the client.
+#[derive(Deserialize)]
+struct Manifest {
+    /// What the call says in `dd-content-encoding`, or `None` when it names none.
+    encoding: Option<String>,
+    batches: Vec<BatchEntry>,
+    series: Vec<ExpectedSeries>,
+}
+
+#[derive(Deserialize)]
+struct BatchEntry {
+    batch_id: u32,
+    series: usize,
+}
+
+#[derive(Deserialize)]
+struct ExpectedSeries {
+    name: String,
+    tags: Vec<String>,
+    kind: String,
+    interval: u64,
+    points: Vec<(i64, f64)>,
+}
+
+/// Loads the fixture of that name from `fixtures/`, into the binary.
+macro_rules! fixture {
+    ($name:literal) => {
+        Fixture::load(
+            $name,
+            include_bytes!(concat!("fixtures/", $name, ".batches")),
+            include_str!(concat!("fixtures/", $name, ".json")),
+        )
+    };
+}
+
+impl Fixture {
+    fn load(name: &'static str, batches: &[u8], manifest: &str) -> Self {
+        let manifest: Manifest =
+            serde_json::from_str(manifest).unwrap_or_else(|e| panic!("fixtures/{name}.json is not a manifest: {e}"));
+
+        // The batches are protobuf messages with their length in front, one after the other.
+        let mut rest = batches;
+        let mut batches = Vec::new();
+        while !rest.is_empty() {
+            batches.push(
+                StatefulBatch::decode_length_delimited(&mut rest)
+                    .unwrap_or_else(|e| panic!("fixtures/{name}.batches is not a list of batches: {e}")),
+            );
+        }
+        Self {
+            name,
+            manifest,
+            batches,
+        }
+    }
+
+    /// What the call says in `dd-content-encoding`.
+    fn encoding(&self) -> Option<&str> {
+        self.manifest.encoding.as_deref()
+    }
+
+    /// What the intake has to hold once it has read the whole stream, in the order of the series.
+    fn expected(&self) -> Vec<Metric> {
+        self.manifest
+            .series
+            .iter()
+            .map(|series| {
+                let value = |value: f64| match series.kind.as_str() {
+                    "count" => MetricValue::Count { value },
+                    "rate" => MetricValue::Rate {
+                        interval: series.interval,
+                        value,
+                    },
+                    "gauge" => MetricValue::Gauge { value },
+                    kind => panic!("fixtures/{}.json has a series of the kind '{kind}'", self.name),
+                };
+                Metric::new(
+                    series.name.clone(),
+                    series.tags.clone(),
+                    series.points.iter().map(|(t, v)| (*t as u64, value(*v))).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// What a batch of this stream holds, which is compressed as the call says.
+    fn datums(&self, batch: &StatefulBatch) -> Vec<Data> {
+        let bytes = match self.encoding() {
+            None | Some("zstd") => zstd::stream::decode_all(batch.data.as_slice()).unwrap(),
+            Some("gzip") => {
+                let mut out = Vec::new();
+                flate2::read::GzDecoder::new(batch.data.as_slice())
+                    .read_to_end(&mut out)
+                    .unwrap();
+                out
+            }
+            Some("identity") => batch.data.clone(),
+            Some(other) => panic!("fixtures/{}.json names the encoding '{other}'", self.name),
+        };
+        MetricDatumSequence::decode(bytes.as_slice())
+            .unwrap()
+            .data
+            .into_iter()
+            .filter_map(|datum| datum.data)
+            .collect()
+    }
+}
+
+impl Raw {
+    /// Opens a stream with the headers that Agent Data Plane sets. `encoding` is what `dd-content-encoding` says, and
+    /// `None` leaves the header out.
+    async fn adp(intake: &Intake, encoding: Option<&str>) -> Self {
+        let mut headers = vec![("dd-api-key", "test-key"), ("dd-state-request-bytes", "5242880")];
+        if let Some(encoding) = encoding {
+            headers.push(("dd-content-encoding", encoding));
+        }
+        Self::open(intake, &headers).await
+    }
+
+    /// Sends the batches one at a time, and waits for the acknowledgement of each while the stream is still open, as
+    /// Agent Data Plane does.
+    async fn play(&mut self, batches: &[StatefulBatch]) {
+        for batch in batches {
+            self.send(batch.clone()).await;
+            let ack = self
+                .next()
+                .await
+                .expect("the stream failed")
+                .expect("the stream ended before the acknowledgement");
+            assert_eq!(ack.batch_id, batch.batch_id, "the acknowledgements come in order");
+            assert_eq!(ack.status, BatchState::Ok as i32);
+        }
+    }
+
+    /// Closes the stream from the client's side, and returns how it ended.
+    async fn close(mut self) -> Option<tonic::Status> {
+        self.batches = None;
+        loop {
+            match self.acks.message().await {
+                Ok(Some(_)) => {}
+                Ok(None) => return None,
+                Err(status) => return Some(status),
+            }
+        }
+    }
+}
+
+/// Plays a whole fixture on a stream of its own.
+async fn play(intake: &Intake, fixture: &Fixture) -> Raw {
+    let mut stream = Raw::adp(intake, fixture.encoding()).await;
+    stream.play(&fixture.batches).await;
+    stream
+}
+
+/// Every fixture that there is.
+fn all_fixtures() -> Vec<Fixture> {
+    vec![
+        fixture!("count_rate_gauge"),
+        fixture!("value_kinds"),
+        fixture!("metadata"),
+        fixture!("prefix_tagset"),
+        fixture!("reused_definitions"),
+        fixture!("two_streams_one"),
+        fixture!("two_streams_other"),
+        fixture!("oracle"),
+        fixture!("two_batches"),
+        fixture!("gzip"),
+        fixture!("identity"),
+        fixture!("default_encoding"),
+    ]
+}
+
+#[test]
+fn every_fixture_is_what_its_manifest_says() {
+    // A fixture that is stale, or that was written for another manifest, would fail the tests below in a way that
+    // looks like a mistake of the decoder. This is where it is told apart.
+    for fixture in all_fixtures() {
+        let name = fixture.name;
+        let ids: Vec<u32> = fixture.batches.iter().map(|batch| batch.batch_id).collect();
+        let manifest_ids: Vec<u32> = fixture.manifest.batches.iter().map(|batch| batch.batch_id).collect();
+        assert_eq!(
+            ids, manifest_ids,
+            "{name}: the batches are not the ones in the manifest"
+        );
+        assert!(!ids.is_empty(), "{name}: there are no batches");
+        assert!(
+            ids.windows(2).all(|pair| pair[0] < pair[1]),
+            "{name}: the batches are not numbered in order"
+        );
+
+        let series: usize = fixture.manifest.batches.iter().map(|batch| batch.series).sum();
+        assert_eq!(
+            series,
+            fixture.manifest.series.len(),
+            "{name}: the series do not add up"
+        );
+
+        // The data of each batch is compressed as the manifest says, and holds one batch of series.
+        for batch in &fixture.batches {
+            let series_batches = fixture
+                .datums(batch)
+                .iter()
+                .filter(|datum| matches!(datum, Data::MetricSeriesBatch(_)))
+                .count();
+            assert_eq!(
+                series_batches, 1,
+                "{name}: batch {} has no series batch",
+                batch.batch_id
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn reads_count_rate_and_gauge_series_of_a_real_client() {
+    let intake = Intake::start().await;
+    let fixture = fixture!("count_rate_gauge");
+
+    let stream = play(&intake, &fixture).await;
+
+    assert_eq!(intake.dump(), fixture.expected());
+    // The test does not only trust the manifest: the series that it names are the ones the fixture was written for.
+    let names: Vec<_> = intake.dump().iter().map(|m| m.context().name().to_string()).collect();
+    assert_eq!(names, ["app.requests", "app.rate", "app.temperature"]);
+    assert!(
+        matches!(intake.dump()[1].values(), [(_, MetricValue::Rate { interval: 10, .. })]),
+        "the rate has its interval"
+    );
+    assert!(stream.close().await.is_none(), "the stream ends well");
+}
+
+#[tokio::test]
+async fn reads_every_kind_of_value_that_the_client_writes() {
+    let intake = Intake::start().await;
+    let fixture = fixture!("value_kinds");
+
+    play(&intake, &fixture).await;
+
+    assert_eq!(intake.dump(), fixture.expected());
+    // Zero, a small integer, a large integer, a value that fits in 32 bits, and one that needs 64.
+    let values: Vec<f64> = fixture
+        .manifest
+        .series
+        .iter()
+        .map(|series| series.points[0].1)
+        .collect();
+    assert_eq!(values, [0.0, -42.0, 1_234_567_890_123.0, 0.5, 0.1]);
+}
+
+#[tokio::test]
+async fn gives_the_host_as_a_tag_and_accepts_the_rest_of_a_series_metadata() {
+    let intake = Intake::start().await;
+    let fixture = fixture!("metadata");
+
+    play(&intake, &fixture).await;
+
+    // The host is a tag, as it is in what the HTTP routes keep. The device, the unit, the source type and the origin are
+    // not part of what a metric is here, but the series that carries them has to be read.
+    assert_eq!(intake.dump(), fixture.expected());
+    assert_eq!(
+        intake.dump(),
+        vec![
+            metric(
+                "with.metadata",
+                &["env:prod", "host:web-1"],
+                vec![(1_700_000_000, gauge_value(1.0))],
+            ),
+            metric("hostless", &[], vec![(1_700_000_000, gauge_value(2.0))]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn reads_a_tagset_that_builds_on_a_prefix() {
+    let intake = Intake::start().await;
+    let fixture = fixture!("prefix_tagset");
+
+    // This is only a test of prefixes if the client really made one.
+    let has_prefix = fixture
+        .datums(&fixture.batches[0])
+        .iter()
+        .any(|datum| matches!(datum, Data::MetricTagsetDefine(define) if define.prefix_id != 0));
+    assert!(has_prefix, "the client should have defined a tagset with a prefix");
+
+    play(&intake, &fixture).await;
+
+    assert_eq!(
+        intake.dump(),
+        vec![metric(
+            "prefixed",
+            &["env:prod", "pod:a", "region:us"],
+            vec![(1_700_000_000, gauge_value(1.0))],
+        )]
+    );
+    assert_eq!(intake.dump(), fixture.expected());
+}
+
+#[tokio::test]
+async fn reuses_what_a_stream_defined_in_the_batches_after_it() {
+    let intake = Intake::start().await;
+    let fixture = fixture!("reused_definitions");
+
+    // The later batches say nothing about the name and the tags, so reading them depends on the first.
+    let definitions = |index: usize| {
+        fixture
+            .datums(&fixture.batches[index])
+            .iter()
+            .filter(|datum| !matches!(datum, Data::MetricSeriesBatch(_)))
+            .count()
+    };
+    assert!(definitions(0) > 0);
+    assert_eq!(definitions(1), 0);
+    assert_eq!(definitions(2), 0);
+    let ids: Vec<u32> = fixture.batches.iter().map(|batch| batch.batch_id).collect();
+    assert_eq!(ids, [1, 2, 3], "the batches of a stream are numbered in order");
+
+    play(&intake, &fixture).await;
+
+    assert_eq!(
+        intake.dump(),
+        (1..=3)
+            .map(|i| metric(
+                "reused",
+                &["env:prod", "region:us", "service:api"],
+                vec![(1_700_000_000 + (i - 1) * 10, gauge_value(i as f64))]
+            ))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(intake.dump(), fixture.expected());
+}
+
+#[tokio::test]
+async fn keeps_the_definitions_of_two_streams_apart() {
+    let intake = Intake::start().await;
+    let (one, other) = (fixture!("two_streams_one"), fixture!("two_streams_other"));
+    let mut first = Raw::adp(&intake, one.encoding()).await;
+    let mut second = Raw::adp(&intake, other.encoding()).await;
+
+    // Each client numbers its own definitions from the start, so both define the name 1 and the tag 1, as different
+    // strings. A decoder that shared them between streams would give one stream the other's names. The batches are
+    // sent in turns, as two clients on one intake would send them.
+    first.play(&one.batches[..1]).await;
+    second.play(&other.batches[..1]).await;
+    first.play(&one.batches[1..]).await;
+    second.play(&other.batches[1..]).await;
+
+    let dump = intake.dump();
+    let of = |name: &str| -> Vec<Metric> { dump.iter().filter(|m| m.context().name() == name).cloned().collect() };
+    assert_eq!(
+        of("from.one"),
+        vec![
+            metric("from.one", &["stream:one"], vec![(1, gauge_value(1.0))]),
+            metric("from.one", &["stream:one"], vec![(3, gauge_value(3.0))]),
+        ]
+    );
+    assert_eq!(
+        of("from.other"),
+        vec![
+            metric("from.other", &["stream:other"], vec![(2, gauge_value(2.0))]),
+            metric("from.other", &["stream:other"], vec![(4, gauge_value(4.0))]),
+        ]
+    );
+    assert_eq!(of("from.one"), one.expected());
+    assert_eq!(of("from.other"), other.expected());
+    assert_eq!(dump.len(), 4);
+}
+
+#[tokio::test]
+async fn reads_what_the_http_routes_would_make_of_the_same_series() {
+    use datadog_protos::metrics::{
+        metric_payload::{MetricPoint as ProtoPoint, MetricSeries, Resource},
+        MetricPayload, MetricType,
+    };
+
+    // The oracle is the reader of the V2 payload, which is written by someone else: if both agree, the series of a
+    // stateful stream and the series of an HTTP request come out the same.
+    let mut payload = MetricPayload::new();
+    let mut proto_series = MetricSeries::new();
+    proto_series.set_metric("oracle.requests".into());
+    proto_series.set_type(MetricType::RATE);
+    proto_series.interval = 10;
+    proto_series.tags = vec!["env:prod".into(), "service:api".into()];
+    let mut host = Resource::new();
+    host.set_type("host".into());
+    host.set_name("web-1".into());
+    proto_series.resources.push(host);
+    let mut point = ProtoPoint::new();
+    point.timestamp = 1_700_000_000;
+    point.value = 0.75;
+    proto_series.points.push(point);
+    payload.series.push(proto_series);
+    let mut expected = Metric::try_from_series_v2(payload).unwrap();
+
+    let intake = Intake::start().await;
+    let fixture = fixture!("oracle");
+    play(&intake, &fixture).await;
+
+    let actual = intake.dump();
+    assert_eq!(actual.len(), 1);
+    assert_eq!(expected.len(), 1);
+    assert_eq!(actual[0], with_sorted_tags(expected.remove(0)));
+    assert_eq!(actual, fixture.expected());
+}
+
+#[tokio::test]
+async fn records_each_batch_that_carried_series_as_a_request_to_the_method() {
+    let intake = Intake::start().await;
+    let fixture = fixture!("two_batches");
+
+    play(&intake, &fixture).await;
+
+    let requests = intake.metrics.dump_requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert_eq!(request.path(), STATEFUL_STREAM_PATH);
+        assert_eq!(request.header("dd-content-encoding"), Some("zstd"));
+        assert_eq!(request.header("dd-state-request-bytes"), Some("5242880"));
+        // The credentials of the call are not kept.
+        assert_eq!(request.header("dd-api-key"), Some("<redacted>"));
+    }
+    let names: Vec<_> = requests
+        .iter()
+        .map(|request| request.items()[0].context().name().to_string())
+        .collect();
+    assert_eq!(names, ["first", "second"]);
+}
+
+#[tokio::test]
+async fn reads_batches_that_are_compressed_with_gzip_or_not_at_all() {
+    let intake = Intake::start().await;
+    let (gzip, identity) = (fixture!("gzip"), fixture!("identity"));
+    assert_eq!((gzip.encoding(), identity.encoding()), (Some("gzip"), Some("identity")));
+
+    play(&intake, &gzip).await;
+    play(&intake, &identity).await;
+
+    assert_eq!(
+        intake.dump(),
+        vec![
+            metric("via.gzip", &["a:b"], vec![(1, gauge_value(1.0))]),
+            metric("via.identity", &["c:d"], vec![(2, gauge_value(2.0))]),
+        ]
+    );
+    assert_eq!(
+        intake.dump(),
+        [gzip.expected(), identity.expected()].concat(),
+        "the manifests say the same"
+    );
+}
+
+#[tokio::test]
+async fn reads_zstd_when_the_call_names_no_encoding() {
+    let intake = Intake::start().await;
+    let fixture = fixture!("default_encoding");
+    // This is only a test of the default if the call names nothing, and the batch really is compressed. The name is long
+    // and repeats, so that zstd really compresses the batch: a tiny batch is stored in a raw block, and protobuf skips
+    // the frame header as fields that it does not know, so reading it as if it were not compressed would work, and this
+    // test would not tell the default from none.
+    assert_eq!(fixture.encoding(), None);
+    assert!(
+        zstd::stream::decode_all(fixture.batches[0].data.as_slice())
+            .unwrap()
+            .len()
+            > fixture.batches[0].data.len(),
+        "the batch should be compressed"
+    );
+
+    play(&intake, &fixture).await;
+
+    assert_eq!(intake.dump(), fixture.expected());
+    assert!(intake.dump()[0].context().name().starts_with("by.default."));
+}
+
+#[test]
+fn a_decoder_reads_the_batch_of_a_real_client_on_its_own() {
+    // The same kind of batch, without a connection: it shows that the decoder is what reads it, and not the plumbing.
+    let fixture = fixture!("identity");
+
+    let batch = StreamDecoder::default()
+        .decode_batch(&fixture.batches[0].data, Encoding::Identity)
+        .unwrap();
+
+    assert!(batch.has_series_batch);
+    assert_eq!(
+        batch.metrics.into_iter().map(with_sorted_tags).collect::<Vec<_>>(),
+        fixture.expected()
+    );
+}
+
+#[tokio::test]
+async fn keeps_the_metrics_where_the_http_routes_serve_them() {
+    use axum::{body::Body, http::StatusCode};
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+
+    use crate::app::{initialize_app_router, DogStatsDForwardingState};
+
+    let intake = Intake::start().await;
+    // The router is the one that the intake serves, given the store that the protocol writes to.
+    let router = initialize_app_router(DogStatsDForwardingState::new(), intake.metrics.clone());
+    let fixture = fixture!("two_batches");
+    play(&intake, &fixture).await;
+
+    let get = |path: &'static str| {
+        let router = router.clone();
+        async move {
+            let response = router
+                .oneshot(http::Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            response.into_body().collect().await.unwrap().to_bytes()
+        }
+    };
+
+    let dump: Vec<Metric> = serde_json::from_slice(&get("/metrics/dump").await).unwrap();
+    assert_eq!(dump, fixture.expected());
+
+    let requests: serde_json::Value = serde_json::from_slice(&get("/metrics/dump_requests").await).unwrap();
+    assert_eq!(requests[0]["path"], STATEFUL_STREAM_PATH);
+    assert_eq!(requests[0]["headers"]["dd-api-key"], "<redacted>");
+    assert_eq!(requests[0]["items"][0]["context"]["name"], "first");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

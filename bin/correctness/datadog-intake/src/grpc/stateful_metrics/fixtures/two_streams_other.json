@@ -1,0 +1,44 @@
+{
+  "description": "The second of two streams that number their definitions alike.",
+  "encoding": "zstd",
+  "batches": [
+    {
+      "batch_id": 1,
+      "series": 1
+    },
+    {
+      "batch_id": 2,
+      "series": 1
+    }
+  ],
+  "series": [
+    {
+      "name": "from.other",
+      "tags": [
+        "stream:other"
+      ],
+      "kind": "gauge",
+      "interval": 0,
+      "points": [
+        [
+          2,
+          2.0
+        ]
+      ]
+    },
+    {
+      "name": "from.other",
+      "tags": [
+        "stream:other"
+      ],
+      "kind": "gauge",
+      "interval": 0,
+      "points": [
+        [
+          4,
+          4.0
+        ]
+      ]
+    }
+  ]
+}

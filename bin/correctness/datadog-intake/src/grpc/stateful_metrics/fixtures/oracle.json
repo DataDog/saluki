@@ -1,0 +1,28 @@
+{
+  "description": "A rate with a host and an interval, which a test also reads from a V2 payload with the reader of the HTTP routes.",
+  "encoding": "zstd",
+  "batches": [
+    {
+      "batch_id": 1,
+      "series": 1
+    }
+  ],
+  "series": [
+    {
+      "name": "oracle.requests",
+      "tags": [
+        "env:prod",
+        "host:web-1",
+        "service:api"
+      ],
+      "kind": "rate",
+      "interval": 10,
+      "points": [
+        [
+          1700000000,
+          0.75
+        ]
+      ]
+    }
+  ]
+}

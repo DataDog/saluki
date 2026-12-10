@@ -1,0 +1,19 @@
+[package]
+name = "stateful-metrics-fixtures"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Writes the fixtures of the stateful metrics protocol of the mock intake, with the Foldspace client."
+
+# This crate is its own workspace on purpose, and it is not a member of the Saluki workspace. It depends on
+# `foldspace-core`, which is in a private repository, and a git dependency on it in the Saluki workspace stops every CI
+# job that builds the workspace. Run it by hand: see `../README.md`.
+[workspace]
+
+[dependencies]
+# The revision that the Agent Data Plane stateful metrics sender is built on, and that `../../proto/` is copied from.
+foldspace-core = { git = "https://github.com/DataDog/foldspace", rev = "62daca7c4d7a097939bffcaa06bc746642ce0c10" }
+flate2 = "1"
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
