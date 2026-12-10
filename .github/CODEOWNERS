@@ -7,9 +7,14 @@
 # tests/antithesis is a shared SMP / ADP testing effort
 /test/antithesis @DataDog/single-machine-performance @DataDog/agent-data-plane
 
-# Metrics: OTLP, DogStatsD (incl. events and service checks)
+# OTLP (shared ownership)
+/lib/saluki-components/src/common/otlp/ @DataDog/agent-apm @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/sources/otlp/ @DataDog/agent-apm @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+
+# Metrics: DogStatsD (incl. events and service checks)
 /lib/datadog-agent/metrics-v3/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/ddsketch/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
+/lib/saluki-components/src/common/otlp/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/saluki-components/src/destinations/dsd_debug_log/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/saluki-components/src/destinations/dsd_stats/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/saluki-components/src/encoders/datadog/events/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
@@ -19,20 +24,17 @@
 /lib/saluki-components/src/transforms/aggregate/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/saluki-components/src/transforms/dogstatsd_mapper/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/saluki-components/src/transforms/metric_router/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
-/lib/saluki-components/src/transforms/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/saluki-metric-plan/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 /lib/saluki-transform-kernels/ @DataDog/agent-metric-pipelines @DataDog/agent-data-plane
 
-# Tracing: OTLP, APM
+# Tracing: APM
 /lib/datadog-agent/apm/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/ottl/ @DataDog/agent-apm @DataDog/agent-data-plane
-/lib/saluki-components/src/common/otlp/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/saluki-components/src/common/traces/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/saluki-components/src/decoders/datadog/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/saluki-components/src/encoders/datadog/traces/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/saluki-components/src/encoders/datadog/stats/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/saluki-components/src/sources/apm/ @DataDog/agent-apm @DataDog/agent-data-plane
-/lib/saluki-components/src/sources/otlp/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/saluki-components/src/transforms/apm_stats/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/saluki-components/src/transforms/dd_trace_normalizer/ @DataDog/agent-apm @DataDog/agent-data-plane
 /lib/saluki-components/src/transforms/trace_obfuscation/ @DataDog/agent-apm @DataDog/agent-data-plane
