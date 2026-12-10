@@ -279,15 +279,16 @@ impl MetricRegion {
                 by_stream.entry(stream_name).or_default().push(metric);
             }
             for (stream_name, batch) in by_stream {
-                let effective_stream = if self.generations.active_engine().stream_index(stream_name).is_some() {
-                    stream_name
-                } else {
-                    self.default_stream.as_str()
-                };
-                if let Err(e) = self.generations.ingest(effective_stream, now, batch, |target, metric| {
-                    emitted.entry(target.to_string()).or_default().push(metric);
-                }) {
-                    error!(stream = effective_stream, error = %e, "Failed to ingest metrics into region.");
+                if let Err(e) = self.generations.ingest_with_fallback(
+                    stream_name,
+                    Some(&self.default_stream),
+                    now,
+                    batch,
+                    |target, metric| {
+                        emitted.entry(target.to_string()).or_default().push(metric);
+                    },
+                ) {
+                    error!(stream = stream_name, error = %e, "Failed to ingest metrics into region.");
                 }
             }
         } else {
@@ -391,6 +392,8 @@ impl Transform for MetricRegion {
         let mut final_flush = false;
         let mut emitted: BTreeMap<String, Vec<Metric>> = BTreeMap::new();
 
+        let mut cut_deadline = self.generations.pending_cut_timestamp().map(cut_deadline_instant);
+
         health.mark_ready();
         debug!(
             generation = self.generations.active_generation().0,
@@ -403,6 +406,18 @@ impl Transform for MetricRegion {
         loop {
             select! {
                 _ = health.live() => continue,
+                _ = next_cut_deadline(&mut cut_deadline), if !final_flush => {
+                    if let Some(cut_ts) = self.generations.pending_cut_timestamp() {
+                        let now = get_unix_timestamp().max(cut_ts);
+                        self.generations.flush(now, false, |target, metric| {
+                            emitted.entry(target.to_string()).or_default().push(metric);
+                        });
+                        if let Err(e) = self.dispatch_emitted(&mut emitted, context.dispatcher()).await {
+                            error!(error = %e, "Failed to dispatch metrics drained at stateful cut boundary.");
+                        }
+                    }
+                    cut_deadline = self.generations.pending_cut_timestamp().map(cut_deadline_instant);
+                },
                 _ = next_flush_tick(&mut flush_timer) => {
                     if self.generations.has_buffered_state() || self.generations.pending_cut_timestamp().is_some() {
                         let now = get_unix_timestamp();
@@ -412,6 +427,7 @@ impl Transform for MetricRegion {
                         if let Err(e) = self.dispatch_emitted(&mut emitted, context.dispatcher()).await {
                             error!(error = %e, "Failed to dispatch flushed metrics from region.");
                         }
+                        cut_deadline = self.generations.pending_cut_timestamp().map(cut_deadline_instant);
                     }
 
                     if final_flush {
@@ -436,6 +452,7 @@ impl Transform for MetricRegion {
                 maybe_plan = next_live_plan(&mut self.live_plans), if !final_flush => {
                     if let Some(candidate) = maybe_plan {
                         self.handle_plan_update(candidate, get_unix_timestamp());
+                        cut_deadline = self.generations.pending_cut_timestamp().map(cut_deadline_instant);
                         if flush_timer.is_none() && self.generations.has_stateful_operators() {
                             flush_timer = Some(interval_at(
                                 tokio::time::Instant::now() + self.flush_interval,
@@ -478,6 +495,21 @@ impl Transform for MetricRegion {
 
         debug!("Metric region transform stopped.");
         Ok(())
+    }
+}
+
+fn cut_deadline_instant(cut_timestamp_secs: u64) -> Instant {
+    let now = get_unix_timestamp();
+    Instant::now() + Duration::from_secs(cut_timestamp_secs.saturating_sub(now))
+}
+
+async fn next_cut_deadline(deadline: &mut Option<Instant>) {
+    match deadline {
+        Some(at) => {
+            sleep_until(*at).await;
+            *deadline = None;
+        }
+        None => pending::<()>().await,
     }
 }
 
@@ -1135,5 +1167,121 @@ mod tests {
             .collect();
         assert_eq!(emitted.len(), 1);
         assert_eq!(emitted[0].context().name(), "still.alive");
+    }
+
+    #[test]
+    fn stream_classifier_cut_boundary_resolves_against_post_cut_generation() {
+        // Gen 1 declares both `"default"` and `"extra"` (with W=10); Gen 2 drops `"extra"` (with W=15).
+        // A boundary batch classified as `"extra"` arriving at `t >= t_cut` must fall back to `"default"` after
+        // completing the cut instead of failing stream lookup against the retiring generation.
+        let gen1 = validate_plan(
+            &MetricPlan::builder()
+                .node(
+                    "src_default",
+                    Op::Source {
+                        stream: "default".to_string(),
+                    },
+                )
+                .node(
+                    "src_extra",
+                    Op::Source {
+                        stream: "extra".to_string(),
+                    },
+                )
+                .node("merge", Op::Merge)
+                .node(
+                    "agg",
+                    Op::Aggregate {
+                        window_duration_secs: NonZeroU64::new(10).unwrap(),
+                        context_limit: 100,
+                        counter_expiry_secs: 0,
+                        flush_open_windows: true,
+                        histogram: HistogramConfiguration::default(),
+                    },
+                )
+                .node(
+                    "out",
+                    Op::Emit {
+                        target: DEFAULT_OUTPUT_TARGET.to_string(),
+                    },
+                )
+                .edge("src_default", "merge")
+                .edge("src_extra", "merge")
+                .edge("merge", "agg")
+                .edge("agg", "out")
+                .build(),
+        )
+        .unwrap();
+
+        let gen2 = validate_plan(
+            &MetricPlan::builder()
+                .node(
+                    "src_default",
+                    Op::Source {
+                        stream: "default".to_string(),
+                    },
+                )
+                .node(
+                    "agg",
+                    Op::Aggregate {
+                        window_duration_secs: NonZeroU64::new(15).unwrap(),
+                        context_limit: 100,
+                        counter_expiry_secs: 0,
+                        flush_open_windows: true,
+                        histogram: HistogramConfiguration::default(),
+                    },
+                )
+                .node(
+                    "out",
+                    Op::Emit {
+                        target: DEFAULT_OUTPUT_TARGET.to_string(),
+                    },
+                )
+                .edge("src_default", "agg")
+                .edge("agg", "out")
+                .build(),
+        )
+        .unwrap();
+
+        let mut mgr = GenerationManager::new(gen1, RuntimeBindings::default()).unwrap();
+        let mut emitted = Vec::new();
+        mgr.ingest_with_fallback(
+            "extra",
+            Some("default"),
+            12,
+            vec![Metric::counter("boundary.metric", 3.0)],
+            |_, m| emitted.push(m),
+        )
+        .unwrap();
+        let outcome = mgr.install(gen2, 14).unwrap();
+        assert!(matches!(
+            outcome,
+            InstallOutcome::ScheduledCut {
+                cut_timestamp_secs: 30,
+                ..
+            }
+        ));
+
+        // Boundary batch classified as `"extra"` arrives at `t = 30`: cut completes to Gen 2 (which dropped `"extra"`)
+        // and falls back cleanly to `"default"` with zero dropped metrics.
+        mgr.ingest_with_fallback(
+            "extra",
+            Some("default"),
+            30,
+            vec![Metric::counter("boundary.metric", 7.0)],
+            |_, m| emitted.push(m),
+        )
+        .unwrap();
+        mgr.flush(45, false, |_, m| emitted.push(m));
+
+        let total: f64 = emitted
+            .iter()
+            .filter(|m| m.context().name() == "boundary.metric")
+            .map(|m| match m.values() {
+                MetricValues::Rate(points, _) => points.into_iter().map(|(_, v)| v).sum::<f64>(),
+                _ => 0.0,
+            })
+            .sum();
+        assert_eq!(total, 10.0);
     }
 }
