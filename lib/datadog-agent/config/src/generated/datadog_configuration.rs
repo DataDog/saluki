@@ -1658,12 +1658,16 @@ impl Default for ExperimentalMetricsEndpointRouting {
 pub struct LogsConfig {
     #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
     pub processing_rules: ::serde_json::Value,
+
+    #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
+    pub tag_filters: ::serde_json::Value,
 }
 
 impl Default for LogsConfig {
     fn default() -> Self {
         Self {
             processing_rules: Default::default(),
+            tag_filters: Default::default(),
         }
     }
 }

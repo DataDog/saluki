@@ -16,8 +16,11 @@ fn main() {
 }
 
 /// Emits the SHA and dirty state of the repository this crate is being built from.
+///
+/// Without `fail_on_error`, `vergen` reports success when it cannot read the repository and leaves the
+/// variables unset.
 fn emit_revision() -> Result<(), Box<dyn std::error::Error>> {
     let gix = Gix::builder().sha(false).dirty(true).build();
-    Emitter::default().add_instructions(&gix)?.emit()?;
+    Emitter::default().fail_on_error().add_instructions(&gix)?.emit()?;
     Ok(())
 }

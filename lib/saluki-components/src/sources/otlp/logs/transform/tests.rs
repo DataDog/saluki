@@ -423,6 +423,15 @@ fn duplicate_reserved_keys_resolve_as_the_reference() {
             span_id: None,
         },
         Case {
+            name: "ddtags split on commas keep their whitespace",
+            attributes: &[("ddtags", Some("a:1, b:2 ,, ,c:3"))],
+            message: "body",
+            status: "notice",
+            tags: &[" b:2 ", "a:1", "c:3", "res:tag"],
+            trace_id: None,
+            span_id: None,
+        },
+        Case {
             name: "an empty last ddtags leaves only the resource tags",
             attributes: &[("ddtags", Some("a:1")), ("DDTAGS", Some(""))],
             message: "body",
