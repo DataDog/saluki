@@ -46,10 +46,17 @@ charon cargo --preset aeneas --error-on-warnings \
     --start-from crate::replace::reference_bounds \
     --start-from crate::replace::lookup_capture \
     --start-from crate::dfa::context \
+    --start-from crate::dfa::determinize_step \
+    --start-from crate::dfa::is_match_state \
+    --start-from crate::prefilter::extract_kernel \
     --dest-file "$work/go_regex.llbc" -- -p go-regex --lib
 aeneas -backend lean -namespace GoRegexMIR -warnings-as-errors -no-progress-bar \
     -dest "$work" "$work/go_regex.llbc"
 python3 "$proofs/normalize-fold.py" "$work/GoRegex.lean"
+# Normalized Unicode tables are kernel-only, including their extracted callers.
+if ! grep -qx 'noncomputable section' "$work/GoRegex.lean"; then
+    sed -i '/^namespace GoRegexMIR$/i noncomputable section' "$work/GoRegex.lean"
+fi
 
 output="$proofs/../GoRegexSpec/Aeneas/GoRegex.lean"
 if [[ ${1:-} == --check ]]; then

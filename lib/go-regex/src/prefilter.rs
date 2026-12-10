@@ -88,46 +88,37 @@ pub(super) fn folded_head(prog: &Prog) -> Option<(u8, u8)> {
     (second != first && second < 128 && simple_fold(second) == first).then_some((first as u8, second as u8))
 }
 
-/// Pure kernel: extracts ordered required-start literals from raw instructions and their rune pool.
+/// Pure kernel: extracts ordered required-start literals from raw instructions.
 ///
 /// `start` is the entry instruction. Returns `None` for an empty program, an empty literal, or a set that exceeds
 /// the caps. The kernel reads only its arguments and does not depend on the program's prefix or AhoCorasick.
 pub(super) fn extract_kernel(insts: &[Inst], start: u32) -> Option<LiteralSet> {
-    let mut steps = 0;
-    let mut pc = start;
-    let mut incomplete = false;
-    // Do not allocate just to discover that the entry has no alternatives.
-    loop {
-        if steps == MAX_STEPS {
-            return None;
-        }
-        steps += 1;
-        let inst = *insts.get(pc as usize)?;
-        match inst.op() {
-            InstOp::Alt => break,
-            InstOp::Nop => pc = inst.out(),
-            InstOp::Capture | InstOp::EmptyWidth => {
-                incomplete = true;
-                pc = inst.out();
-            }
-            _ => return None,
-        }
-    }
+    let Some((pc, steps, incomplete)) = entry_alt(insts, start) else {
+        return None;
+    };
+    let mut stack = Vec::with_capacity(1);
+    stack.push(Task {
+        pc,
+        len: 0,
+        rune: NO_RUNE,
+        incomplete,
+    });
     let mut search = Search {
-        stack: vec![Task {
-            pc,
-            len: 0,
-            rune: NO_RUNE,
-            incomplete,
-        }],
+        stack,
         buf: Vec::new(),
         steps: steps - 1,
         folded: false,
     };
     let mut literals: Vec<Box<[u8]>> = Vec::new();
     let mut exact = true;
-    while let Some(task) = search.stack.pop() {
-        search.buf.truncate(task.len as usize);
+    while !search.stack.is_empty() {
+        let last = search.stack.len() - 1;
+        let task = search.stack[last];
+        search.stack.resize(last, task);
+        let len = task.len as usize;
+        if len < search.buf.len() {
+            search.buf.resize(len, 0);
+        }
         let is_exact = match walk(insts, &mut search, task, literals.len()) {
             Walk::Pruned => continue,
             Walk::Emit(is_exact) => is_exact,
@@ -136,7 +127,9 @@ pub(super) fn extract_kernel(insts: &[Inst], start: u32) -> Option<LiteralSet> {
             return None;
         }
         debug_assert!(literals.len() < MAX_LITERALS);
-        literals.push(Box::from(search.buf.as_slice()));
+        let mut literal = Vec::with_capacity(search.buf.len());
+        literal.extend_from_slice(&search.buf);
+        literals.push(Box::from(literal));
         exact &= is_exact;
     }
     if literals.len() < 2 {
@@ -147,6 +140,29 @@ pub(super) fn extract_kernel(insts: &[Inst], start: u32) -> Option<LiteralSet> {
         complete: exact && !search.folded,
         ascii_case_insensitive: search.folded,
     })
+}
+
+// Do not allocate just to discover that the entry has no alternatives.
+fn entry_alt(insts: &[Inst], start: u32) -> Option<(u32, usize, bool)> {
+    let mut steps = 0;
+    let mut pc = start;
+    let mut incomplete = false;
+    while steps < MAX_STEPS {
+        steps += 1;
+        let Some(&inst) = insts.get(pc as usize) else {
+            break;
+        };
+        match inst.op() {
+            InstOp::Alt => return Some((pc, steps, incomplete)),
+            InstOp::Nop => pc = inst.out(),
+            InstOp::Capture | InstOp::EmptyWidth => {
+                incomplete = true;
+                pc = inst.out();
+            }
+            _ => break,
+        }
+    }
+    None
 }
 
 /// Walks one path until it emits, is pruned, or hands its continuations to the stack.
@@ -174,12 +190,12 @@ fn walk(insts: &[Inst], search: &mut Search, task: Task, literals: usize) -> Wal
     loop {
         *steps += 1;
         if *steps > MAX_STEPS {
-            return Walk::Emit(false);
+            break Walk::Emit(false);
         }
         let inst = insts[pc as usize];
         match inst.op() {
-            InstOp::Fail => return Walk::Pruned,
-            InstOp::Match => return Walk::Emit(!incomplete),
+            InstOp::Fail => break Walk::Pruned,
+            InstOp::Match => break Walk::Emit(!incomplete),
             InstOp::Nop => pc = inst.out(),
             InstOp::Capture | InstOp::EmptyWidth => {
                 // Captures and assertions do not change the literal bytes, but they make the set inexact.
@@ -190,7 +206,7 @@ fn walk(insts: &[Inst], search: &mut Search, task: Task, literals: usize) -> Wal
                 // Alternatives encountered after consuming input include
                 // counted repetitions and loops. Never enumerate their paths.
                 if !buf.is_empty() || literals + stack.len() + 2 > MAX_LITERALS {
-                    return Walk::Emit(false);
+                    break Walk::Emit(false);
                 }
                 stack.push(Task {
                     pc: inst.arg(),
@@ -202,14 +218,15 @@ fn walk(insts: &[Inst], search: &mut Search, task: Task, literals: usize) -> Wal
             }
             InstOp::Rune1 => {
                 if !append_rune(buf, inst.arg()) {
-                    return Walk::Emit(false);
+                    break Walk::Emit(false);
                 }
                 pc = inst.out();
             }
             InstOp::RuneFold => {
-                let arg = inst.arg();
-                let Some((orbit, count)) = fold_orbit(arg) else {
-                    return Walk::Emit(false);
+                let mut members = [0; FOLD_ORBIT_MAX];
+                let orbit: &mut [u32] = &mut members;
+                let Some(count) = fold_orbit(inst.arg(), orbit) else {
+                    break Walk::Emit(false);
                 };
                 let orbit = &orbit[..count];
                 let mut ascii = None;
@@ -232,7 +249,7 @@ fn walk(insts: &[Inst], search: &mut Search, task: Task, literals: usize) -> Wal
                         // would be quadratic, even without expanding classes.
                         if partners != 0 {
                             if partner_positions == 2 || literals + stack.len() + partners + 1 > MAX_LITERALS {
-                                return Walk::Emit(false);
+                                break Walk::Emit(false);
                             }
                             partner_positions += 1;
                         }
@@ -249,14 +266,14 @@ fn walk(insts: &[Inst], search: &mut Search, task: Task, literals: usize) -> Wal
                         }
                         *folded = true;
                         if !append_rune(buf, ascii) {
-                            return Walk::Emit(false);
+                            break Walk::Emit(false);
                         }
                         pc = inst.out();
                     }
-                    None => return Walk::Emit(false),
+                    None => break Walk::Emit(false),
                 }
             }
-            InstOp::Rune | InstOp::RuneAny | InstOp::RuneAnyNotNL => return Walk::Emit(false),
+            InstOp::Rune | InstOp::RuneAny | InstOp::RuneAnyNotNL => break Walk::Emit(false),
         }
     }
 }
@@ -293,21 +310,20 @@ fn append_rune(buf: &mut Vec<u8>, rune: u32) -> bool {
     true
 }
 
-/// Returns the simple-fold orbit of `rune` and its size, or `None` when the orbit exceeds [`FOLD_ORBIT_MAX`].
-fn fold_orbit(rune: u32) -> Option<([u32; FOLD_ORBIT_MAX], usize)> {
-    let mut orbit = [0u32; FOLD_ORBIT_MAX];
+/// Fills `orbit` in simple-fold order, or returns `None` if it would not fit.
+fn fold_orbit(rune: u32, orbit: &mut [u32]) -> Option<usize> {
     orbit[0] = rune;
     let mut count = 1;
     let mut variant = simple_fold(rune);
     while variant != rune {
-        if count == FOLD_ORBIT_MAX {
+        if count == orbit.len() {
             return None;
         }
         orbit[count] = variant;
         count += 1;
         variant = simple_fold(variant);
     }
-    Some((orbit, count))
+    Some(count)
 }
 
 // An exact byte substring in every required start is itself required, at any
@@ -466,7 +482,8 @@ fn terminal_guard(prog: &Prog) -> Option<Terminal> {
                 }
                 InstOp::Rune1 => char::from_u32(inst.arg()),
                 InstOp::RuneFold => {
-                    let (orbit, count) = fold_orbit(inst.arg())?;
+                    let mut orbit = [0; FOLD_ORBIT_MAX];
+                    let count = fold_orbit(inst.arg(), &mut orbit)?;
                     if orbit[..count].iter().all(|&r| r < 128) {
                         folded = true;
                         Some(char::from(inst.arg() as u8).to_ascii_lowercase())

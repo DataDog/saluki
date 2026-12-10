@@ -18,6 +18,7 @@ set_option maxHeartbeats 1000000
 /- You can set the `maxRecDepth` value with the `-max-recdepth` CLI option -/
 set_option maxRecDepth 2048
 
+noncomputable section
 namespace GoRegexMIR
 
 /-- [go_regex::compile::INST_BYTES]
@@ -1358,157 +1359,296 @@ def dfa.context (rune : Std.U32) : Result (Option Std.U8) := do
              else ok (some 32#u8)
         else ok (some 32#u8)
 
-/-- [go_regex::exec::UNMATCHED]
-    Source: 'lib/go-regex/src/exec.rs', lines 15:0-15:47 -/
-@[global_simps, irreducible]
-def exec.UNMATCHED : Std.Usize := core.num.Usize.MAX
+/-- [go_regex::dfa::pending_pc]:
+    Source: 'lib/go-regex/src/dfa.rs', lines 352:0-370:1 -/
+def dfa.pending_pc
+  (pc : Std.U16) (seeds : Slice Std.U16) (root : Std.U16) (restart : Bool)
+  (stack : Slice Std.U16) (stack_len : Std.Usize) (index : Std.Usize) :
+  Result ((Option Std.U16) × Std.Usize × Std.Usize)
+  := do
+  if pc != 0#u16
+  then ok (some pc, stack_len, index)
+  else
+    if stack_len != 0#usize
+    then
+      let stack_len1 ← stack_len - 1#usize
+      let i ← Slice.index_usize stack stack_len1
+      ok (some i, stack_len1, index)
+    else
+      let i := Slice.len seeds
+      if index < i
+      then
+        let seed ← Slice.index_usize seeds index
+        let index1 ← index + 1#usize
+        ok (some seed, stack_len, index1)
+      else
+        if restart
+        then
+          let i1 := Slice.len seeds
+          if index = i1
+          then let index1 ← index + 1#usize
+               ok (some root, stack_len, index1)
+          else ok (none, stack_len, index)
+        else ok (none, stack_len, index)
 
-/-- [go_regex::exec::select_literal_match]:
-    Source: 'lib/go-regex/src/exec.rs', lines 18:0-20:1 -/
-def exec.select_literal_match
-  {T0 : Type _} {T1 : Type _} (coreopsfunctionFnT0TupleBoolInst :
-  core.ops.function.Fn T0 Unit Bool) (coreopsfunctionFnT1TupleOptionUsizeInst :
-  core.ops.function.Fn T1 Unit (Option Std.Usize)) (latest : Std.Usize)
-  (whole : T0) (substring : T1) :
+/-- [go_regex::unicode_tables::{impl core::ops::function::Fn<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call]:
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
+    Visibility: public -/
+noncomputable def P.Insts.CoreOpsFunctionFnTupleU32U32.call
+  (state : Std.U32 → Result Std.U32) (args : Std.U32) : Result Std.U32 := do
+  unicode_tables.simple_fold args
+
+/-- [go_regex::unicode_tables::{impl core::ops::function::FnMut<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call_mut]:
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
+    Visibility: public -/
+noncomputable def P.Insts.CoreOpsFunctionFnMutTupleU32U32.call_mut
+  (state : Std.U32 → Result Std.U32) (args : Std.U32) :
+  Result (Std.U32 × (Std.U32 → Result Std.U32))
+  := do
+  let i ← unicode_tables.simple_fold args
+  ok (i, state)
+
+/-- [go_regex::unicode_tables::{impl core::ops::function::FnOnce<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call_once]:
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
+    Visibility: public -/
+noncomputable def P.Insts.CoreOpsFunctionFnOnceTupleU32U32.call_once
+  (state : Std.U32 → Result Std.U32) (args : Std.U32) : Result Std.U32 := do
+  unicode_tables.simple_fold args
+
+/-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::FnOnce<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
+@[reducible]
+noncomputable def P.Insts.CoreOpsFunctionFnOnceTupleU32U32 : core.ops.function.FnOnce
+  (Std.U32 → Result Std.U32) Std.U32 Std.U32 := {
+  call_once := P.Insts.CoreOpsFunctionFnOnceTupleU32U32.call_once
+}
+
+/-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::FnMut<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
+@[reducible]
+noncomputable def P.Insts.CoreOpsFunctionFnMutTupleU32U32 : core.ops.function.FnMut (Std.U32
+  → Result Std.U32) Std.U32 Std.U32 := {
+  FnOnceInst := P.Insts.CoreOpsFunctionFnOnceTupleU32U32
+  call_mut := P.Insts.CoreOpsFunctionFnMutTupleU32U32.call_mut
+}
+
+/-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::Fn<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
+@[reducible]
+noncomputable def P.Insts.CoreOpsFunctionFnTupleU32U32 : core.ops.function.Fn (Std.U32 →
+  Result Std.U32) Std.U32 Std.U32 := {
+  FnMutInst := P.Insts.CoreOpsFunctionFnMutTupleU32U32
+  call := P.Insts.CoreOpsFunctionFnTupleU32U32.call
+}
+
+/-- [go_regex::prog::matches_class]: loop body 0:
+    Source: 'lib/go-regex/src/prog.rs', lines 134:8-143:9 -/
+@[rust_loop_body]
+def prog.matches_class_loop0.body
+  (rune : Std.U32) (ranges : Slice Std.U32) («at» : Std.Usize) :
+  Result (ControlFlow Std.Usize Bool)
+  := do
+  let i ← «at» + 1#usize
+  let i1 := Slice.len ranges
+  if i < i1
+  then
+    let i2 ← Slice.index_usize ranges «at»
+    if rune < i2
+    then ok (done false)
+    else
+      let i3 ← Slice.index_usize ranges i
+      if rune <= i3
+      then ok (done true)
+      else let at1 ← «at» + 2#usize
+           ok (cont at1)
+  else ok (done false)
+
+/-- [go_regex::prog::matches_class]: loop 0:
+    Source: 'lib/go-regex/src/prog.rs', lines 134:8-143:9 -/
+@[rust_loop]
+def prog.matches_class_loop0
+  (rune : Std.U32) (ranges : Slice Std.U32) («at» : Std.Usize) :
   Result Bool
   := do
-  if latest = 0#usize
-  then coreopsfunctionFnT0TupleBoolInst.call whole ()
-  else
-    let o ← coreopsfunctionFnT1TupleOptionUsizeInst.call substring ()
-    ok (core.option.Option.is_some o)
+  loop
+    (fun at1 => prog.matches_class_loop0.body rune ranges at1)
+    «at»
 
-/-- [go_regex::exec::next_match_cursor]:
-    Source: 'lib/go-regex/src/exec.rs', lines 189:0-210:1 -/
-def exec.next_match_cursor
-  (bytes : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
-  (previous_end : Std.Usize) :
-  Result (Std.Usize × Bool)
+/-- [go_regex::prog::matches_class]: loop body 1:
+    Source: 'lib/go-regex/src/prog.rs', lines 154:8-165:9 -/
+@[rust_loop_body]
+def prog.matches_class_loop1.body
+  (rune : Std.U32) (ranges : Slice Std.U32) (low : Std.Usize)
+  (high : Std.Usize) :
+  Result (ControlFlow (Std.Usize × Std.Usize) Bool)
   := do
-  if start != «end»
-  then ok («end», true)
-  else
-    let i := Slice.len bytes
-    let width ←
-      if «end» < i
-      then
-        do
-        let b ← Slice.index_usize bytes «end»
-        if b < 128#u8
-        then ok 1#usize
-        else
-          if b < 224#u8
-          then ok 2#usize
-          else if b < 240#u8
-               then ok 3#usize
-               else ok 4#usize
-      else ok 1#usize
-    let i1 ← «end» + width
-    ok (i1, «end» != previous_end)
-
-/-- [go_regex::exec::record_match]:
-    Source: 'lib/go-regex/src/exec.rs', lines 600:0-605:1 -/
-def exec.record_match
-  (slots : Slice Std.Usize) (start : Std.Usize) («end» : Std.Usize) :
-  Result (Slice Std.Usize)
-  := do
-  let i := Slice.len slots
-  if i >= 2#usize
+  if low < high
   then
-    let slots1 ← Slice.update slots 0#usize start
-    Slice.update slots1 1#usize «end»
-  else ok slots
+    let i ← high - low
+    let i1 ← i / 2#usize
+    let mid ← low + i1
+    let «at» ← mid * 2#usize
+    let i2 ← Slice.index_usize ranges «at»
+    if rune < i2
+    then ok (cont (low, mid))
+    else
+      let i3 ← «at» + 1#usize
+      let i4 ← Slice.index_usize ranges i3
+      if rune > i4
+      then let low1 ← mid + 1#usize
+           ok (cont (low1, high))
+      else ok (done true)
+  else ok (done false)
 
-/-- [go_regex::exec::write_capture]:
-    Source: 'lib/go-regex/src/exec.rs', lines 612:0-619:1 -/
-def exec.write_capture
-  (slots : Slice Std.Usize) (index : Std.Usize) (pos : Std.Usize) :
-  Result ((Option Std.Usize) × (Slice Std.Usize))
+/-- [go_regex::prog::matches_class]: loop 1:
+    Source: 'lib/go-regex/src/prog.rs', lines 154:8-165:9 -/
+@[rust_loop]
+def prog.matches_class_loop1
+  (rune : Std.U32) (ranges : Slice Std.U32) (low : Std.Usize)
+  (high : Std.Usize) :
+  Result Bool
   := do
-  let (o, get_mut_back) ←
-    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice Std.Usize)
-      slots index
-  match o with
-  | none => let slots1 := get_mut_back none
-            ok (none, slots1)
-  | some _ => let slots1 := get_mut_back (some pos)
-              ok (o, slots1)
+  loop
+    (fun (low1, high1) => prog.matches_class_loop1.body rune ranges low1 high1)
+    (low, high)
 
-/-- [go_regex::exec::is_word]:
-    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
-def exec.is_word (b : Std.U8) : Result Bool := do
-  if 48#u8 <= b
-  then
-    if b <= 57#u8
+/-- [go_regex::prog::matches_class]:
+    Source: 'lib/go-regex/src/prog.rs', lines 130:0-168:1 -/
+def prog.matches_class
+  (rune : Std.U32) (ranges : Slice Std.U32) : Result Bool := do
+  let i := Slice.len ranges
+  if i <= 8#usize
+  then prog.matches_class_loop0 rune ranges 0#usize
+  else
+    let i1 ← Slice.index_usize ranges 3#usize
+    if rune <= i1
+    then
+      let i2 ← Slice.index_usize ranges 1#usize
+      if rune <= i2
+      then let i3 ← Slice.index_usize ranges 0#usize
+           ok (rune >= i3)
+      else let i3 ← Slice.index_usize ranges 2#usize
+           ok (rune >= i3)
+    else
+      let i2 := Slice.len ranges
+      let high ← i2 / 2#usize
+      prog.matches_class_loop1 rune ranges 2#usize high
+
+/-- [go_regex::prog::END_OF_INPUT]
+    Source: 'lib/go-regex/src/prog.rs', lines 5:0-5:46 -/
+@[global_simps, irreducible]
+def prog.END_OF_INPUT : Std.U32 := core.num.U32.MAX
+
+/-- [go_regex::prog::matches_basic]:
+    Source: 'lib/go-regex/src/prog.rs', lines 120:0-127:1 -/
+def prog.matches_basic
+  (op : prog.InstOp) (arg : Std.U32) (rune : Std.U32) : Result Bool := do
+  match op with
+  | prog.InstOp.Fail => ok false
+  | prog.InstOp.Match => ok false
+  | prog.InstOp.Nop => ok false
+  | prog.InstOp.Alt => ok false
+  | prog.InstOp.Capture => ok false
+  | prog.InstOp.EmptyWidth => ok false
+  | prog.InstOp.Rune => ok false
+  | prog.InstOp.Rune1 => ok (rune = arg)
+  | prog.InstOp.RuneFold => ok false
+  | prog.InstOp.RuneAny => ok (rune != prog.END_OF_INPUT)
+  | prog.InstOp.RuneAnyNotNL =>
+    let i ← lift (UScalar.cast .U32 10#u8)
+    if rune != i
+    then ok (rune != prog.END_OF_INPUT)
+    else ok false
+
+/-- [go_regex::prog::matches_fold]:
+    Source: 'lib/go-regex/src/prog.rs', lines 111:0-117:1 -/
+def prog.matches_fold
+  {T0 : Type _} (coreopsfunctionFnT0TupleU32U32Inst : core.ops.function.Fn T0
+  Std.U32 Std.U32) (first : Std.U32) (second : Std.U32)
+  (encoded_third : Std.U32) (rune : Std.U32) (fold : T0) :
+  Result Bool
+  := do
+  let i ← prog.LONG_FOLD
+  let i1 ← lift (~~~ i)
+  let third ← lift (encoded_third &&& i1)
+  if rune = first
+  then ok true
+  else
+    if rune = second
     then ok true
     else
-      if 65#u8 <= b
-      then
-        if b <= 90#u8
-        then ok true
-        else
-          if 97#u8 <= b
-          then
-            if b <= 122#u8
-            then ok true
-            else match b with
-                 | 95#uscalar => ok true
-                 | _ => ok false
-          else match b with
-               | 95#uscalar => ok true
-               | _ => ok false
-      else
-        if 97#u8 <= b
-        then
-          if b <= 122#u8
-          then ok true
-          else match b with
-               | 95#uscalar => ok true
-               | _ => ok false
-        else match b with
-             | 95#uscalar => ok true
-             | _ => ok false
-  else
-    if 65#u8 <= b
-    then
-      if b <= 90#u8
+      if rune = third
       then ok true
       else
-        if 97#u8 <= b
+        let i2 ← lift (encoded_third &&& i)
+        if i2 != 0#u32
         then
-          if b <= 122#u8
-          then ok true
-          else match b with
-               | 95#uscalar => ok true
-               | _ => ok false
-        else match b with
-             | 95#uscalar => ok true
-             | _ => ok false
-    else
-      if 97#u8 <= b
-      then
-        if b <= 122#u8
-        then ok true
-        else match b with
-             | 95#uscalar => ok true
-             | _ => ok false
-      else match b with
-           | 95#uscalar => ok true
-           | _ => ok false
+          if rune != prog.END_OF_INPUT
+          then
+            let i3 ← coreopsfunctionFnT0TupleU32U32Inst.call fold third
+            ok (i3 = rune)
+          else ok false
+        else ok false
 
-/-- [go_regex::exec::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::is_word}::call_once]:
-    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
-def P.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
-  (state : Std.U8 → Result Bool) (args : Std.U8) : Result Bool := do
-  exec.is_word args
+/-- [go_regex::prog::{go_regex::prog::Inst}::inline]:
+    Source: 'lib/go-regex/src/prog.rs', lines 92:4-97:5 -/
+def prog.Inst.impl.inline (self : prog.Inst) : Result Std.U32 := do
+  let a ← Array.index_usize self.inline 0#usize
+  let b ← Array.index_usize self.inline 1#usize
+  let c ← Array.index_usize self.inline 2#usize
+  ok (core.num.U32.from_le_bytes (Array.make 4#usize [ a, b, c, 0#u8 ]))
 
-/-- Trait implementation: [go_regex::exec::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::is_word}]
-    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
-@[reducible]
-def P.Insts.CoreOpsFunctionFnOnceTupleU8Bool : core.ops.function.FnOnce (Std.U8
-  → Result Bool) Std.U8 Bool := {
-  call_once := P.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
-}
+/-- [go_regex::prog::{go_regex::prog::Inst}::runes]:
+    Source: 'lib/go-regex/src/prog.rs', lines 85:4-89:5 -/
+def prog.Inst.runes
+  (self : prog.Inst) (pool : Slice Std.U32) : Result (Slice Std.U32) := do
+  let start ← lift (UScalar.cast .Usize self.rune_start)
+  let i ← prog.Inst.impl.inline self
+  let len ← lift (UScalar.cast .Usize i)
+  let i1 ← start + len
+  core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice
+    Std.U32) pool { start, «end» := i1 }
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::matches]:
+    Source: 'lib/go-regex/src/prog.rs', lines 100:4-107:5 -/
+noncomputable def prog.Inst.matches
+  (self : prog.Inst) (op : prog.InstOp) (rune : Std.U32) (pool : Slice Std.U32)
+  :
+  Result Bool
+  := do
+  match op with
+  | prog.InstOp.Fail => fail panic
+  | prog.InstOp.Match => fail panic
+  | prog.InstOp.Nop => fail panic
+  | prog.InstOp.Alt => fail panic
+  | prog.InstOp.Capture => fail panic
+  | prog.InstOp.EmptyWidth => fail panic
+  | prog.InstOp.Rune =>
+    let s ← prog.Inst.runes self pool
+    prog.matches_class rune s
+  | prog.InstOp.Rune1 => prog.matches_basic prog.InstOp.Rune1 self.arg rune
+  | prog.InstOp.RuneFold =>
+    let i ← prog.Inst.impl.inline self
+    prog.matches_fold P.Insts.CoreOpsFunctionFnTupleU32U32 self.arg
+      self.rune_start i rune (unicode_tables.simple_fold)
+  | prog.InstOp.RuneAny => prog.matches_basic prog.InstOp.RuneAny self.arg rune
+  | prog.InstOp.RuneAnyNotNL =>
+    prog.matches_basic prog.InstOp.RuneAnyNotNL self.arg rune
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::arg]:
+    Source: 'lib/go-regex/src/prog.rs', lines 64:4-66:5 -/
+def prog.Inst.impl.arg (self : prog.Inst) : Result Std.U32 := do
+  ok self.arg
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::out]:
+    Source: 'lib/go-regex/src/prog.rs', lines 59:4-61:5 -/
+def prog.Inst.impl.out (self : prog.Inst) : Result Std.U32 := do
+  ok self.out
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::op]:
+    Source: 'lib/go-regex/src/prog.rs', lines 54:4-56:5 -/
+def prog.Inst.impl.op (self : prog.Inst) : Result prog.InstOp := do
+  ok self.op
 
 /-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::NO_WORD_BOUNDARY]
     Source: 'lib/go-regex/src/syntax.rs', lines 74:4-74:51 -/
@@ -1584,6 +1724,82 @@ def exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
   core.ops.function.FnOnce exec.match_empty_width.closure Std.U8 Bool := {
   call_once :=
     exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
+}
+
+/-- [go_regex::exec::is_word]:
+    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
+def exec.is_word (b : Std.U8) : Result Bool := do
+  if 48#u8 <= b
+  then
+    if b <= 57#u8
+    then ok true
+    else
+      if 65#u8 <= b
+      then
+        if b <= 90#u8
+        then ok true
+        else
+          if 97#u8 <= b
+          then
+            if b <= 122#u8
+            then ok true
+            else match b with
+                 | 95#uscalar => ok true
+                 | _ => ok false
+          else match b with
+               | 95#uscalar => ok true
+               | _ => ok false
+      else
+        if 97#u8 <= b
+        then
+          if b <= 122#u8
+          then ok true
+          else match b with
+               | 95#uscalar => ok true
+               | _ => ok false
+        else match b with
+             | 95#uscalar => ok true
+             | _ => ok false
+  else
+    if 65#u8 <= b
+    then
+      if b <= 90#u8
+      then ok true
+      else
+        if 97#u8 <= b
+        then
+          if b <= 122#u8
+          then ok true
+          else match b with
+               | 95#uscalar => ok true
+               | _ => ok false
+        else match b with
+             | 95#uscalar => ok true
+             | _ => ok false
+    else
+      if 97#u8 <= b
+      then
+        if b <= 122#u8
+        then ok true
+        else match b with
+             | 95#uscalar => ok true
+             | _ => ok false
+      else match b with
+           | 95#uscalar => ok true
+           | _ => ok false
+
+/-- [go_regex::exec::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::is_word}::call_once]:
+    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
+def P.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
+  (state : Std.U8 → Result Bool) (args : Std.U8) : Result Bool := do
+  exec.is_word args
+
+/-- Trait implementation: [go_regex::exec::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::is_word}]
+    Source: 'lib/go-regex/src/exec.rs', lines 634:0-636:1 -/
+@[reducible]
+def P.Insts.CoreOpsFunctionFnOnceTupleU8Bool : core.ops.function.FnOnce (Std.U8
+  → Result Bool) Std.U8 Bool := {
+  call_once := P.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
 }
 
 /-- [go_regex::exec::match_empty_width]:
@@ -2042,6 +2258,440 @@ def exec.match_empty_width
             then ok (boundary = i8)
             else ok (boundary = i9)
 
+/-- [go_regex::dfa::determinize_step]: loop body 0:
+    Source: 'lib/go-regex/src/dfa.rs', lines 390:4-444:1 -/
+@[rust_loop_body]
+def dfa.determinize_step_loop.body
+  (insts : Slice prog.Inst) (runes : Slice Std.U32) (root : Std.U16)
+  (seeds : Slice Std.U16) (restart : Bool) (previous : Option Std.U8)
+  (next : Option Std.U8) (rune : Std.U32) (index : Std.Usize)
+  (output : Slice Std.U16) (seen : Slice Std.U64) (emitted : Slice Std.U64)
+  (stack : Slice Std.U16) (stack_len : Std.Usize) (len : Std.Usize)
+  (pc : Std.U16) :
+  Result (ControlFlow (Std.Usize × (Slice Std.U16) × (Slice Std.U64) ×
+    (Slice Std.U64) × (Slice Std.U16) × Std.Usize × Std.Usize × Std.U16)
+    ((Option (Std.Usize × Bool)) × (Slice Std.U16)))
+  := do
+  let (o, stack_len1, index1) ←
+    dfa.pending_pc pc seeds root restart stack stack_len index
+  match o with
+  | none => ok (done (some (len, false), output))
+  | some current =>
+    if current = 0#u16
+    then
+      ok (cont (index1, output, seen, emitted, stack, stack_len1, len,
+        current))
+    else
+      let «at» ← lift (core.convert.num.FromUsizeU16.from current)
+      let i ← «at» % 64#usize
+      let bit ← 1#u64 <<< i
+      let i1 ← «at» / 64#usize
+      let (word, index_mut_back) ← Slice.index_mut_usize seen i1
+      let i2 ← lift (word &&& bit)
+      if i2 != 0#u64
+      then
+        let s := index_mut_back word
+        ok (cont (index1, output, s, emitted, stack, stack_len1, len, 0#u16))
+      else
+        let word1 ← lift (word ||| bit)
+        let inst ← Slice.index_usize insts «at»
+        let op ← prog.Inst.impl.op inst
+        let i3 ← prog.Inst.impl.out inst
+        let pc1 ← lift (UScalar.cast .U16 i3)
+        match op with
+        | prog.InstOp.Fail =>
+          let s := index_mut_back word1
+          ok (cont (index1, output, s, emitted, stack, stack_len1, len, 0#u16))
+        | prog.InstOp.Match => ok (done (some (len, true), output))
+        | prog.InstOp.Nop =>
+          let s := index_mut_back word1
+          ok (cont (index1, output, s, emitted, stack, stack_len1, len, pc1))
+        | prog.InstOp.Alt =>
+          let i4 := Slice.len stack
+          if stack_len1 = i4
+          then ok (done (none, output))
+          else
+            let i5 ← prog.Inst.impl.arg inst
+            let i6 ← lift (UScalar.cast .U16 i5)
+            let s ← Slice.update stack stack_len1 i6
+            let stack_len2 ← stack_len1 + 1#usize
+            let s1 := index_mut_back word1
+            ok (cont (index1, output, s1, emitted, s, stack_len2, len, pc1))
+        | prog.InstOp.Capture =>
+          let s := index_mut_back word1
+          ok (cont (index1, output, s, emitted, stack, stack_len1, len, pc1))
+        | prog.InstOp.EmptyWidth =>
+          let i4 ← prog.Inst.impl.arg inst
+          let i5 ← lift (UScalar.cast .U8 i4)
+          let b ← exec.match_empty_width previous next i5
+          if b
+          then
+            let s := index_mut_back word1
+            ok (cont (index1, output, s, emitted, stack, stack_len1, len, pc1))
+          else
+            let s := index_mut_back word1
+            ok (cont (index1, output, s, emitted, stack, stack_len1, len,
+              0#u16))
+        | prog.InstOp.Rune =>
+          if rune != prog.END_OF_INPUT
+          then
+            let b ← prog.Inst.matches inst prog.InstOp.Rune rune runes
+            if b
+            then
+              let target ← lift (UScalar.cast .Usize i3)
+              let i4 ← target % 64#usize
+              let bit1 ← 1#u64 <<< i4
+              let i5 ← target / 64#usize
+              let (word2, index_mut_back1) ← Slice.index_mut_usize emitted i5
+              if target != 0#usize
+              then
+                let i6 ← lift (word2 &&& bit1)
+                if i6 = 0#u64
+                then
+                  let i7 := Slice.len output
+                  if len = i7
+                  then ok (done (none, output))
+                  else
+                    let word3 ← lift (word2 ||| bit1)
+                    let i8 ← lift (UScalar.cast .U16 target)
+                    let s ← Slice.update output len i8
+                    let len1 ← len + 1#usize
+                    let s1 := index_mut_back1 word3
+                    let s2 := index_mut_back word1
+                    ok (cont (index1, s, s2, s1, stack, stack_len1, len1,
+                      0#u16))
+                else
+                  let s := index_mut_back1 word2
+                  let s1 := index_mut_back word1
+                  ok (cont (index1, output, s1, s, stack, stack_len1, len,
+                    0#u16))
+              else
+                let s := index_mut_back1 word2
+                let s1 := index_mut_back word1
+                ok (cont (index1, output, s1, s, stack, stack_len1, len,
+                  0#u16))
+            else
+              let s := index_mut_back word1
+              ok (cont (index1, output, s, emitted, stack, stack_len1, len,
+                0#u16))
+          else
+            let s := index_mut_back word1
+            ok (cont (index1, output, s, emitted, stack, stack_len1, len,
+              0#u16))
+        | prog.InstOp.Rune1 =>
+          if rune != prog.END_OF_INPUT
+          then
+            let b ← prog.Inst.matches inst prog.InstOp.Rune1 rune runes
+            if b
+            then
+              let target ← lift (UScalar.cast .Usize i3)
+              let i4 ← target % 64#usize
+              let bit1 ← 1#u64 <<< i4
+              let i5 ← target / 64#usize
+              let (word2, index_mut_back1) ← Slice.index_mut_usize emitted i5
+              if target != 0#usize
+              then
+                let i6 ← lift (word2 &&& bit1)
+                if i6 = 0#u64
+                then
+                  let i7 := Slice.len output
+                  if len = i7
+                  then ok (done (none, output))
+                  else
+                    let word3 ← lift (word2 ||| bit1)
+                    let i8 ← lift (UScalar.cast .U16 target)
+                    let s ← Slice.update output len i8
+                    let len1 ← len + 1#usize
+                    let s1 := index_mut_back1 word3
+                    let s2 := index_mut_back word1
+                    ok (cont (index1, s, s2, s1, stack, stack_len1, len1,
+                      0#u16))
+                else
+                  let s := index_mut_back1 word2
+                  let s1 := index_mut_back word1
+                  ok (cont (index1, output, s1, s, stack, stack_len1, len,
+                    0#u16))
+              else
+                let s := index_mut_back1 word2
+                let s1 := index_mut_back word1
+                ok (cont (index1, output, s1, s, stack, stack_len1, len,
+                  0#u16))
+            else
+              let s := index_mut_back word1
+              ok (cont (index1, output, s, emitted, stack, stack_len1, len,
+                0#u16))
+          else
+            let s := index_mut_back word1
+            ok (cont (index1, output, s, emitted, stack, stack_len1, len,
+              0#u16))
+        | prog.InstOp.RuneFold =>
+          if rune != prog.END_OF_INPUT
+          then
+            let b ← prog.Inst.matches inst prog.InstOp.RuneFold rune runes
+            if b
+            then
+              let target ← lift (UScalar.cast .Usize i3)
+              let i4 ← target % 64#usize
+              let bit1 ← 1#u64 <<< i4
+              let i5 ← target / 64#usize
+              let (word2, index_mut_back1) ← Slice.index_mut_usize emitted i5
+              if target != 0#usize
+              then
+                let i6 ← lift (word2 &&& bit1)
+                if i6 = 0#u64
+                then
+                  let i7 := Slice.len output
+                  if len = i7
+                  then ok (done (none, output))
+                  else
+                    let word3 ← lift (word2 ||| bit1)
+                    let i8 ← lift (UScalar.cast .U16 target)
+                    let s ← Slice.update output len i8
+                    let len1 ← len + 1#usize
+                    let s1 := index_mut_back1 word3
+                    let s2 := index_mut_back word1
+                    ok (cont (index1, s, s2, s1, stack, stack_len1, len1,
+                      0#u16))
+                else
+                  let s := index_mut_back1 word2
+                  let s1 := index_mut_back word1
+                  ok (cont (index1, output, s1, s, stack, stack_len1, len,
+                    0#u16))
+              else
+                let s := index_mut_back1 word2
+                let s1 := index_mut_back word1
+                ok (cont (index1, output, s1, s, stack, stack_len1, len,
+                  0#u16))
+            else
+              let s := index_mut_back word1
+              ok (cont (index1, output, s, emitted, stack, stack_len1, len,
+                0#u16))
+          else
+            let s := index_mut_back word1
+            ok (cont (index1, output, s, emitted, stack, stack_len1, len,
+              0#u16))
+        | prog.InstOp.RuneAny =>
+          if rune != prog.END_OF_INPUT
+          then
+            let b ← prog.Inst.matches inst prog.InstOp.RuneAny rune runes
+            if b
+            then
+              let target ← lift (UScalar.cast .Usize i3)
+              let i4 ← target % 64#usize
+              let bit1 ← 1#u64 <<< i4
+              let i5 ← target / 64#usize
+              let (word2, index_mut_back1) ← Slice.index_mut_usize emitted i5
+              if target != 0#usize
+              then
+                let i6 ← lift (word2 &&& bit1)
+                if i6 = 0#u64
+                then
+                  let i7 := Slice.len output
+                  if len = i7
+                  then ok (done (none, output))
+                  else
+                    let word3 ← lift (word2 ||| bit1)
+                    let i8 ← lift (UScalar.cast .U16 target)
+                    let s ← Slice.update output len i8
+                    let len1 ← len + 1#usize
+                    let s1 := index_mut_back1 word3
+                    let s2 := index_mut_back word1
+                    ok (cont (index1, s, s2, s1, stack, stack_len1, len1,
+                      0#u16))
+                else
+                  let s := index_mut_back1 word2
+                  let s1 := index_mut_back word1
+                  ok (cont (index1, output, s1, s, stack, stack_len1, len,
+                    0#u16))
+              else
+                let s := index_mut_back1 word2
+                let s1 := index_mut_back word1
+                ok (cont (index1, output, s1, s, stack, stack_len1, len,
+                  0#u16))
+            else
+              let s := index_mut_back word1
+              ok (cont (index1, output, s, emitted, stack, stack_len1, len,
+                0#u16))
+          else
+            let s := index_mut_back word1
+            ok (cont (index1, output, s, emitted, stack, stack_len1, len,
+              0#u16))
+        | prog.InstOp.RuneAnyNotNL =>
+          if rune != prog.END_OF_INPUT
+          then
+            let b ←
+              prog.Inst.matches inst prog.InstOp.RuneAnyNotNL rune runes
+            if b
+            then
+              let target ← lift (UScalar.cast .Usize i3)
+              let i4 ← target % 64#usize
+              let bit1 ← 1#u64 <<< i4
+              let i5 ← target / 64#usize
+              let (word2, index_mut_back1) ← Slice.index_mut_usize emitted i5
+              if target != 0#usize
+              then
+                let i6 ← lift (word2 &&& bit1)
+                if i6 = 0#u64
+                then
+                  let i7 := Slice.len output
+                  if len = i7
+                  then ok (done (none, output))
+                  else
+                    let word3 ← lift (word2 ||| bit1)
+                    let i8 ← lift (UScalar.cast .U16 target)
+                    let s ← Slice.update output len i8
+                    let len1 ← len + 1#usize
+                    let s1 := index_mut_back1 word3
+                    let s2 := index_mut_back word1
+                    ok (cont (index1, s, s2, s1, stack, stack_len1, len1,
+                      0#u16))
+                else
+                  let s := index_mut_back1 word2
+                  let s1 := index_mut_back word1
+                  ok (cont (index1, output, s1, s, stack, stack_len1, len,
+                    0#u16))
+              else
+                let s := index_mut_back1 word2
+                let s1 := index_mut_back word1
+                ok (cont (index1, output, s1, s, stack, stack_len1, len,
+                  0#u16))
+            else
+              let s := index_mut_back word1
+              ok (cont (index1, output, s, emitted, stack, stack_len1, len,
+                0#u16))
+          else
+            let s := index_mut_back word1
+            ok (cont (index1, output, s, emitted, stack, stack_len1, len,
+              0#u16))
+
+/-- [go_regex::dfa::determinize_step]: loop 0:
+    Source: 'lib/go-regex/src/dfa.rs', lines 390:4-444:1 -/
+@[rust_loop]
+def dfa.determinize_step_loop
+  (index : Std.Usize) (insts : Slice prog.Inst) (runes : Slice Std.U32)
+  (root : Std.U16) (seeds : Slice Std.U16) (restart : Bool)
+  (previous : Option Std.U8) (next : Option Std.U8) (rune : Std.U32)
+  (output : Slice Std.U16) (seen : Slice Std.U64) (emitted : Slice Std.U64)
+  (stack : Slice Std.U16) (stack_len : Std.Usize) (len : Std.Usize)
+  (pc : Std.U16) :
+  Result ((Option (Std.Usize × Bool)) × (Slice Std.U16))
+  := do
+  loop
+    (fun (index1, output1, seen1, emitted1, stack1, stack_len1, len1, pc1) =>
+      dfa.determinize_step_loop.body insts runes root seeds restart previous
+      next rune index1 output1 seen1 emitted1 stack1 stack_len1 len1 pc1)
+    (index, output, seen, emitted, stack, stack_len, len, pc)
+
+/-- [go_regex::dfa::determinize_step]:
+    Source: 'lib/go-regex/src/dfa.rs', lines 376:0-444:1 -/
+def dfa.determinize_step
+  (insts : Slice prog.Inst) (runes : Slice Std.U32) (root : Std.U16)
+  (seeds : Slice Std.U16) (restart : Bool) (previous : Option Std.U8)
+  (next : Option Std.U8) (rune : Std.U32) (output : Slice Std.U16) :
+  Result ((Option (Std.Usize × Bool)) × (Slice Std.U16))
+  := do
+  let seen_bits := Array.repeat 256#usize 0#u64
+  let emitted_bits := Array.repeat 256#usize 0#u64
+  let pending := Array.repeat 256#usize 0#u16
+  let (seen, _) ← lift (Array.to_slice_mut seen_bits)
+  let (emitted, _) ← lift (Array.to_slice_mut emitted_bits)
+  let (stack, _) ← lift (Array.to_slice_mut pending)
+  dfa.determinize_step_loop 0#usize insts runes root seeds restart previous
+    next rune output seen emitted stack 0#usize 0#usize 0#u16
+
+/-- [go_regex::dfa::is_match_state]:
+    Source: 'lib/go-regex/src/dfa.rs', lines 446:0-455:1 -/
+def dfa.is_match_state
+  (insts : Slice prog.Inst) (root : Std.U16) (seeds : Slice Std.U16)
+  (restart : Bool) (previous : Option Std.U8) :
+  Result (Option Bool)
+  := do
+  let s ← lift (Array.to_slice (Std.Array.empty Std.U32))
+  let (s1, _) ← lift (Array.to_slice_mut (Std.Array.empty Std.U16))
+  let (o, _) ←
+    dfa.determinize_step insts s root seeds restart previous none
+      prog.END_OF_INPUT s1
+  match o with
+  | none => ok none
+  | some p => let (_, matched) := p
+              ok (some matched)
+
+/-- [go_regex::exec::UNMATCHED]
+    Source: 'lib/go-regex/src/exec.rs', lines 15:0-15:47 -/
+@[global_simps, irreducible]
+def exec.UNMATCHED : Std.Usize := core.num.Usize.MAX
+
+/-- [go_regex::exec::select_literal_match]:
+    Source: 'lib/go-regex/src/exec.rs', lines 18:0-20:1 -/
+def exec.select_literal_match
+  {T0 : Type _} {T1 : Type _} (coreopsfunctionFnT0TupleBoolInst :
+  core.ops.function.Fn T0 Unit Bool) (coreopsfunctionFnT1TupleOptionUsizeInst :
+  core.ops.function.Fn T1 Unit (Option Std.Usize)) (latest : Std.Usize)
+  (whole : T0) (substring : T1) :
+  Result Bool
+  := do
+  if latest = 0#usize
+  then coreopsfunctionFnT0TupleBoolInst.call whole ()
+  else
+    let o ← coreopsfunctionFnT1TupleOptionUsizeInst.call substring ()
+    ok (core.option.Option.is_some o)
+
+/-- [go_regex::exec::next_match_cursor]:
+    Source: 'lib/go-regex/src/exec.rs', lines 189:0-210:1 -/
+def exec.next_match_cursor
+  (bytes : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
+  (previous_end : Std.Usize) :
+  Result (Std.Usize × Bool)
+  := do
+  if start != «end»
+  then ok («end», true)
+  else
+    let i := Slice.len bytes
+    let width ←
+      if «end» < i
+      then
+        do
+        let b ← Slice.index_usize bytes «end»
+        if b < 128#u8
+        then ok 1#usize
+        else
+          if b < 224#u8
+          then ok 2#usize
+          else if b < 240#u8
+               then ok 3#usize
+               else ok 4#usize
+      else ok 1#usize
+    let i1 ← «end» + width
+    ok (i1, «end» != previous_end)
+
+/-- [go_regex::exec::record_match]:
+    Source: 'lib/go-regex/src/exec.rs', lines 600:0-605:1 -/
+def exec.record_match
+  (slots : Slice Std.Usize) (start : Std.Usize) («end» : Std.Usize) :
+  Result (Slice Std.Usize)
+  := do
+  let i := Slice.len slots
+  if i >= 2#usize
+  then
+    let slots1 ← Slice.update slots 0#usize start
+    Slice.update slots1 1#usize «end»
+  else ok slots
+
+/-- [go_regex::exec::write_capture]:
+    Source: 'lib/go-regex/src/exec.rs', lines 612:0-619:1 -/
+def exec.write_capture
+  (slots : Slice Std.Usize) (index : Std.Usize) (pos : Std.Usize) :
+  Result ((Option Std.Usize) × (Slice Std.Usize))
+  := do
+  let (o, get_mut_back) ←
+    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice Std.Usize)
+      slots index
+  match o with
+  | none => let slots1 := get_mut_back none
+            ok (none, slots1)
+  | some _ => let slots1 := get_mut_back (some pos)
+              ok (o, slots1)
+
 /-- [go_regex::exec::visit_pc]:
     Source: 'lib/go-regex/src/exec.rs', lines 998:0-1005:1 -/
 def exec.visit_pc
@@ -2055,264 +2705,2864 @@ def exec.visit_pc
   else let stamps1 := index_mut_back stamp
        ok (true, stamps1)
 
-/-- [go_regex::prog::END_OF_INPUT]
-    Source: 'lib/go-regex/src/prog.rs', lines 5:0-5:46 -/
+/-- [go_regex::prefilter::MAX_STEPS]
+    Source: 'lib/go-regex/src/prefilter.rs', lines 20:0-20:29 -/
+@[global_simps, irreducible] def prefilter.MAX_STEPS : Std.Usize := 512#usize
+
+/-- [go_regex::prefilter::MAX_LITERAL_BYTES]
+    Source: 'lib/go-regex/src/prefilter.rs', lines 22:0-22:37 -/
 @[global_simps, irreducible]
-def prog.END_OF_INPUT : Std.U32 := core.num.U32.MAX
+def prefilter.MAX_LITERAL_BYTES : Std.Usize := 256#usize
 
-/-- [go_regex::prog::{go_regex::prog::Inst}::op]:
-    Source: 'lib/go-regex/src/prog.rs', lines 54:4-56:5 -/
-def prog.Inst.impl.op (self : prog.Inst) : Result prog.InstOp := do
-  ok self.op
+/-- [go_regex::prefilter::MAX_LITERALS]
+    Source: 'lib/go-regex/src/prefilter.rs', lines 24:0-24:42 -/
+@[global_simps, irreducible]
+def prefilter.MAX_LITERALS : Result Std.Usize := prefilter.MAX_STEPS / 2#usize
 
-/-- [go_regex::prog::{go_regex::prog::Inst}::out]:
-    Source: 'lib/go-regex/src/prog.rs', lines 59:4-61:5 -/
-def prog.Inst.impl.out (self : prog.Inst) : Result Std.U32 := do
-  ok self.out
+/-- [go_regex::prefilter::NO_RUNE]
+    Source: 'lib/go-regex/src/prefilter.rs', lines 30:0-30:30 -/
+@[global_simps, irreducible]
+def prefilter.NO_RUNE : Std.U32 := core.num.U32.MAX
 
-/-- [go_regex::prog::{go_regex::prog::Inst}::arg]:
-    Source: 'lib/go-regex/src/prog.rs', lines 64:4-66:5 -/
-def prog.Inst.impl.arg (self : prog.Inst) : Result Std.U32 := do
-  ok self.arg
+/-- [go_regex::prefilter::END_PC]
+    Source: 'lib/go-regex/src/prefilter.rs', lines 32:0-32:29 -/
+@[global_simps, irreducible] def prefilter.END_PC : Std.U32 := core.num.U32.MAX
 
-/-- [go_regex::prog::{go_regex::prog::Inst}::inline]:
-    Source: 'lib/go-regex/src/prog.rs', lines 92:4-97:5 -/
-def prog.Inst.impl.inline (self : prog.Inst) : Result Std.U32 := do
-  let a ← Array.index_usize self.inline 0#usize
-  let b ← Array.index_usize self.inline 1#usize
-  let c ← Array.index_usize self.inline 2#usize
-  ok (core.num.U32.from_le_bytes (Array.make 4#usize [ a, b, c, 0#u8 ]))
+/-- [go_regex::prefilter::LiteralSet]
+    Source: 'lib/go-regex/src/prefilter.rs', lines 36:0-40:1 -/
+structure prefilter.LiteralSet where
+  literals : alloc.vec.Vec (Slice Std.U8)
+  complete : Bool
+  ascii_case_insensitive : Bool
 
-/-- [go_regex::prog::{go_regex::prog::Inst}::runes]:
-    Source: 'lib/go-regex/src/prog.rs', lines 85:4-89:5 -/
-def prog.Inst.runes
-  (self : prog.Inst) (pool : Slice Std.U32) : Result (Slice Std.U32) := do
-  let start ← lift (UScalar.cast .Usize self.rune_start)
-  let i ← prog.Inst.impl.inline self
-  let len ← lift (UScalar.cast .Usize i)
-  let i1 ← start + len
-  core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice
-    Std.U32) pool { start, «end» := i1 }
+/-- [go_regex::prefilter::Task]
+    Source: 'lib/go-regex/src/prefilter.rs', lines 45:0-50:1 -/
+structure prefilter.Task where
+  pc : Std.U32
+  len : Std.U32
+  rune : Std.U32
+  incomplete : Bool
 
-/-- [go_regex::unicode_tables::{impl core::ops::function::Fn<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call]:
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
+/-- [go_regex::prefilter::{impl core::clone::Clone for go_regex::prefilter::Task}::clone]:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 44:9-44:14
     Visibility: public -/
-noncomputable def P.Insts.CoreOpsFunctionFnTupleU32U32.call
-  (state : Std.U32 → Result Std.U32) (args : Std.U32) : Result Std.U32 := do
-  unicode_tables.simple_fold args
+def prefilter.Task.Insts.CoreCloneClone.clone
+  (self : prefilter.Task) : Result prefilter.Task := do
+  ok self
 
-/-- [go_regex::unicode_tables::{impl core::ops::function::FnMut<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call_mut]:
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
-    Visibility: public -/
-noncomputable def P.Insts.CoreOpsFunctionFnMutTupleU32U32.call_mut
-  (state : Std.U32 → Result Std.U32) (args : Std.U32) :
-  Result (Std.U32 × (Std.U32 → Result Std.U32))
-  := do
-  let i ← unicode_tables.simple_fold args
-  ok (i, state)
-
-/-- [go_regex::unicode_tables::{impl core::ops::function::FnOnce<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call_once]:
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
-    Visibility: public -/
-noncomputable def P.Insts.CoreOpsFunctionFnOnceTupleU32U32.call_once
-  (state : Std.U32 → Result Std.U32) (args : Std.U32) : Result Std.U32 := do
-  unicode_tables.simple_fold args
-
-/-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::FnOnce<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
+/-- Trait implementation: [go_regex::prefilter::{impl core::clone::Clone for go_regex::prefilter::Task}]
+    Source: 'lib/go-regex/src/prefilter.rs', lines 44:9-44:14 -/
 @[reducible]
-noncomputable def P.Insts.CoreOpsFunctionFnOnceTupleU32U32 : core.ops.function.FnOnce
-  (Std.U32 → Result Std.U32) Std.U32 Std.U32 := {
-  call_once := P.Insts.CoreOpsFunctionFnOnceTupleU32U32.call_once
+def prefilter.Task.Insts.CoreCloneClone : core.clone.Clone prefilter.Task := {
+  clone := prefilter.Task.Insts.CoreCloneClone.clone
 }
 
-/-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::FnMut<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
-@[reducible]
-noncomputable def P.Insts.CoreOpsFunctionFnMutTupleU32U32 : core.ops.function.FnMut (Std.U32
-  → Result Std.U32) Std.U32 Std.U32 := {
-  FnOnceInst := P.Insts.CoreOpsFunctionFnOnceTupleU32U32
-  call_mut := P.Insts.CoreOpsFunctionFnMutTupleU32U32.call_mut
-}
+/-- [go_regex::prefilter::Walk]
+    Source: 'lib/go-regex/src/prefilter.rs', lines 53:0-58:1 -/
+@[discriminant isize]
+inductive prefilter.Walk where
+| Pruned : prefilter.Walk
+| Emit : Bool → prefilter.Walk
 
-/-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::Fn<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
-@[reducible]
-noncomputable def P.Insts.CoreOpsFunctionFnTupleU32U32 : core.ops.function.Fn (Std.U32 →
-  Result Std.U32) Std.U32 Std.U32 := {
-  FnMutInst := P.Insts.CoreOpsFunctionFnMutTupleU32U32
-  call := P.Insts.CoreOpsFunctionFnTupleU32U32.call
-}
+/-- [go_regex::prefilter::Search]
+    Source: 'lib/go-regex/src/prefilter.rs', lines 60:0-65:1 -/
+structure prefilter.Search where
+  stack : alloc.vec.Vec prefilter.Task
+  buf : alloc.vec.Vec Std.U8
+  steps : Std.Usize
+  folded : Bool
 
-/-- [go_regex::prog::matches_class]: loop body 0:
-    Source: 'lib/go-regex/src/prog.rs', lines 134:8-143:9 -/
+/-- [go_regex::prefilter::fold_orbit]: loop body 0:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 318:4-327:1 -/
 @[rust_loop_body]
-def prog.matches_class_loop0.body
-  (rune : Std.U32) (ranges : Slice Std.U32) («at» : Std.Usize) :
-  Result (ControlFlow Std.Usize Bool)
+def prefilter.fold_orbit_loop.body
+  (rune : Std.U32) (orbit : Slice Std.U32) (count : Std.Usize)
+  (variant : Std.U32) :
+  Result (ControlFlow ((Slice Std.U32) × Std.Usize × Std.U32) ((Option
+    Std.Usize) × (Slice Std.U32)))
   := do
-  let i ← «at» + 1#usize
-  let i1 := Slice.len ranges
-  if i < i1
+  if variant != rune
   then
-    let i2 ← Slice.index_usize ranges «at»
-    if rune < i2
-    then ok (done false)
+    let i := Slice.len orbit
+    if count = i
+    then ok (done (none, orbit))
     else
-      let i3 ← Slice.index_usize ranges i
-      if rune <= i3
-      then ok (done true)
-      else let at1 ← «at» + 2#usize
-           ok (cont at1)
-  else ok (done false)
+      let s ← Slice.update orbit count variant
+      let count1 ← count + 1#usize
+      let variant1 ← unicode_tables.simple_fold variant
+      ok (cont (s, count1, variant1))
+  else ok (done (some count, orbit))
 
-/-- [go_regex::prog::matches_class]: loop 0:
-    Source: 'lib/go-regex/src/prog.rs', lines 134:8-143:9 -/
+/-- [go_regex::prefilter::fold_orbit]: loop 0:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 318:4-327:1 -/
 @[rust_loop]
-def prog.matches_class_loop0
-  (rune : Std.U32) (ranges : Slice Std.U32) («at» : Std.Usize) :
-  Result Bool
+def prefilter.fold_orbit_loop
+  (rune : Std.U32) (orbit : Slice Std.U32) (count : Std.Usize)
+  (variant : Std.U32) :
+  Result ((Option Std.Usize) × (Slice Std.U32))
   := do
   loop
-    (fun at1 => prog.matches_class_loop0.body rune ranges at1)
-    «at»
+    (fun (orbit1, count1, variant1) => prefilter.fold_orbit_loop.body rune
+      orbit1 count1 variant1)
+    (orbit, count, variant)
 
-/-- [go_regex::prog::matches_class]: loop body 1:
-    Source: 'lib/go-regex/src/prog.rs', lines 154:8-165:9 -/
-@[rust_loop_body]
-def prog.matches_class_loop1.body
-  (rune : Std.U32) (ranges : Slice Std.U32) (low : Std.Usize)
-  (high : Std.Usize) :
-  Result (ControlFlow (Std.Usize × Std.Usize) Bool)
+/-- [go_regex::prefilter::fold_orbit]:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 314:0-327:1 -/
+def prefilter.fold_orbit
+  (rune : Std.U32) (orbit : Slice Std.U32) :
+  Result ((Option Std.Usize) × (Slice Std.U32))
   := do
-  if low < high
-  then
-    let i ← high - low
-    let i1 ← i / 2#usize
-    let mid ← low + i1
-    let «at» ← mid * 2#usize
-    let i2 ← Slice.index_usize ranges «at»
-    if rune < i2
-    then ok (cont (low, mid))
-    else
-      let i3 ← «at» + 1#usize
-      let i4 ← Slice.index_usize ranges i3
-      if rune > i4
-      then let low1 ← mid + 1#usize
-           ok (cont (low1, high))
-      else ok (done true)
-  else ok (done false)
+  let s ← Slice.update orbit 0#usize rune
+  let variant ← unicode_tables.simple_fold rune
+  prefilter.fold_orbit_loop rune s 1#usize variant
 
-/-- [go_regex::prog::matches_class]: loop 1:
-    Source: 'lib/go-regex/src/prog.rs', lines 154:8-165:9 -/
+/-- [go_regex::prefilter::append_rune]: loop body 0:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop0.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 0:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
 @[rust_loop]
-def prog.matches_class_loop1
-  (rune : Std.U32) (ranges : Slice Std.U32) (low : Std.Usize)
-  (high : Std.Usize) :
-  Result Bool
+def prefilter.append_rune_loop0
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
   := do
   loop
-    (fun (low1, high1) => prog.matches_class_loop1.body rune ranges low1 high1)
-    (low, high)
+    (fun (buf1, remain1) => prefilter.append_rune_loop0.body rune buf1 remain1)
+    (buf, remain)
 
-/-- [go_regex::prog::matches_class]:
-    Source: 'lib/go-regex/src/prog.rs', lines 130:0-168:1 -/
-def prog.matches_class
-  (rune : Std.U32) (ranges : Slice Std.U32) : Result Bool := do
-  let i := Slice.len ranges
-  if i <= 8#usize
-  then prog.matches_class_loop0 rune ranges 0#usize
-  else
-    let i1 ← Slice.index_usize ranges 3#usize
-    if rune <= i1
+/-- [go_regex::prefilter::append_rune]: loop body 1:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop1.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 1:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop1
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop1.body rune buf1 remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 2:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop2.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 2:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop2
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop2.body rune buf1 remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 3:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop3.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 3:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop3
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop3.body rune buf1 remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 4:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop4.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 4:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop4
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop4.body rune buf1 remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 5:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop5.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 5:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop5
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop5.body rune buf1 remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 6:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop6.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 6:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop6
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop6.body rune buf1 remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 7:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop7.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 7:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop7
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop7.body rune buf1 remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 8:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop8.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 8:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop8
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop8.body rune buf1 remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 9:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop9.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 9:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop9
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop9.body rune buf1 remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 10:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop10.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 10:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop10
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop10.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 11:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop11.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 11:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop11
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop11.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 12:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop12.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 12:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop12
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop12.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 13:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop13.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 13:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop13
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop13.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 14:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop14.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 14:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop14
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop14.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 15:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop15.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 15:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop15
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop15.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 16:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop16.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 16:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop16
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop16.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 17:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop17.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 17:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop17
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop17.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 18:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop18.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 18:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop18
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop18.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 19:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop19.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 19:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop19
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop19.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 20:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop20.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 20:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop20
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop20.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 21:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop21.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 21:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop21
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop21.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 22:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop22.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 22:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop22
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop22.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 23:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop23.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 23:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop23
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop23.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 24:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop24.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 24:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop24
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop24.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 25:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop25.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 25:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop25
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop25.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 26:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop26.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 26:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop26
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop26.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 27:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop27.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 27:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop27
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop27.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 28:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop28.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 28:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop28
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop28.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 29:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop29.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 29:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop29
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop29.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]: loop body 30:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop_body]
+def prefilter.append_rune_loop30.body
+  (rune : Std.U32) (buf : alloc.vec.Vec Std.U8) (remain : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if remain > 0#usize
+  then
+    let remain1 ← remain - 1#usize
+    let i ← remain1 * 6#usize
+    let i1 ← rune >>> i
+    let i2 ← lift (i1 &&& 63#u32)
+    let i3 ← lift (UScalar.cast .U8 i2)
+    let i4 ← lift (128#u8 ||| i3)
+    let buf1 ← alloc.vec.Vec.push buf i4
+    ok (cont (buf1, remain1))
+  else ok (done buf)
+
+/-- [go_regex::prefilter::append_rune]: loop 30:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 305:8-308:9 -/
+@[rust_loop]
+def prefilter.append_rune_loop30
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) (remain : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (buf1, remain1) => prefilter.append_rune_loop30.body rune buf1
+      remain1)
+    (buf, remain)
+
+/-- [go_regex::prefilter::append_rune]:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 282:0-311:1 -/
+def prefilter.append_rune
+  (buf : alloc.vec.Vec Std.U8) (rune : Std.U32) :
+  Result (Bool × (alloc.vec.Vec Std.U8))
+  := do
+  if 0#u32 <= rune
+  then
+    if rune <= 127#u32
     then
-      let i2 ← Slice.index_usize ranges 1#usize
-      if rune <= i2
-      then let i3 ← Slice.index_usize ranges 0#usize
-           ok (rune >= i3)
-      else let i3 ← Slice.index_usize ranges 2#usize
-           ok (rune >= i3)
-    else
-      let i2 := Slice.len ranges
-      let high ← i2 / 2#usize
-      prog.matches_class_loop1 rune ranges 2#usize high
-
-/-- [go_regex::prog::matches_basic]:
-    Source: 'lib/go-regex/src/prog.rs', lines 120:0-127:1 -/
-def prog.matches_basic
-  (op : prog.InstOp) (arg : Std.U32) (rune : Std.U32) : Result Bool := do
-  match op with
-  | prog.InstOp.Fail => ok false
-  | prog.InstOp.Match => ok false
-  | prog.InstOp.Nop => ok false
-  | prog.InstOp.Alt => ok false
-  | prog.InstOp.Capture => ok false
-  | prog.InstOp.EmptyWidth => ok false
-  | prog.InstOp.Rune => ok false
-  | prog.InstOp.Rune1 => ok (rune = arg)
-  | prog.InstOp.RuneFold => ok false
-  | prog.InstOp.RuneAny => ok (rune != prog.END_OF_INPUT)
-  | prog.InstOp.RuneAnyNotNL =>
-    let i ← lift (UScalar.cast .U32 10#u8)
-    if rune != i
-    then ok (rune != prog.END_OF_INPUT)
-    else ok false
-
-/-- [go_regex::prog::matches_fold]:
-    Source: 'lib/go-regex/src/prog.rs', lines 111:0-117:1 -/
-def prog.matches_fold
-  {T0 : Type _} (coreopsfunctionFnT0TupleU32U32Inst : core.ops.function.Fn T0
-  Std.U32 Std.U32) (first : Std.U32) (second : Std.U32)
-  (encoded_third : Std.U32) (rune : Std.U32) (fold : T0) :
-  Result Bool
-  := do
-  let i ← prog.LONG_FOLD
-  let i1 ← lift (~~~ i)
-  let third ← lift (encoded_third &&& i1)
-  if rune = first
-  then ok true
-  else
-    if rune = second
-    then ok true
-    else
-      if rune = third
-      then ok true
+      let i := alloc.vec.Vec.len buf
+      let i1 ← i + 1#usize
+      if i1 > prefilter.MAX_LITERAL_BYTES
+      then ok (false, buf)
       else
-        let i2 ← lift (encoded_third &&& i)
-        if i2 != 0#u32
+        if 1#usize = 1#usize
         then
-          if rune != prog.END_OF_INPUT
+          let i2 ← lift (UScalar.cast .U8 rune)
+          let buf1 ← alloc.vec.Vec.push buf i2
+          ok (true, buf1)
+        else
+          let first ←
+            if 1#usize = 2#usize
+            then ok 192#u8
+            else if 1#usize = 3#usize
+                 then ok 224#u8
+                 else ok 240#u8
+          let remain ← 1#usize - 1#usize
+          let i2 ← remain * 6#usize
+          let i3 ← rune >>> i2
+          let i4 ← lift (UScalar.cast .U8 i3)
+          let i5 ← lift (first ||| i4)
+          let buf1 ← alloc.vec.Vec.push buf i5
+          let buf2 ← prefilter.append_rune_loop0 buf1 rune remain
+          ok (true, buf2)
+    else
+      if 128#u32 <= rune
+      then
+        if rune <= 2047#u32
+        then
+          let i := alloc.vec.Vec.len buf
+          let i1 ← i + 2#usize
+          if i1 > prefilter.MAX_LITERAL_BYTES
+          then ok (false, buf)
+          else
+            if 2#usize = 1#usize
+            then
+              let i2 ← lift (UScalar.cast .U8 rune)
+              let buf1 ← alloc.vec.Vec.push buf i2
+              ok (true, buf1)
+            else
+              let first ←
+                if 2#usize = 2#usize
+                then ok 192#u8
+                else if 2#usize = 3#usize
+                     then ok 224#u8
+                     else ok 240#u8
+              let remain ← 2#usize - 1#usize
+              let i2 ← remain * 6#usize
+              let i3 ← rune >>> i2
+              let i4 ← lift (UScalar.cast .U8 i3)
+              let i5 ← lift (first ||| i4)
+              let buf1 ← alloc.vec.Vec.push buf i5
+              let buf2 ← prefilter.append_rune_loop1 buf1 rune remain
+              ok (true, buf2)
+        else
+          if 2048#u32 <= rune
           then
-            let i3 ← coreopsfunctionFnT0TupleU32U32Inst.call fold third
-            ok (i3 = rune)
-          else ok false
-        else ok false
+            if rune <= 55295#u32
+            then
+              let i := alloc.vec.Vec.len buf
+              let i1 ← i + 3#usize
+              if i1 > prefilter.MAX_LITERAL_BYTES
+              then ok (false, buf)
+              else
+                if 3#usize = 1#usize
+                then
+                  let i2 ← lift (UScalar.cast .U8 rune)
+                  let buf1 ← alloc.vec.Vec.push buf i2
+                  ok (true, buf1)
+                else
+                  let first ←
+                    if 3#usize = 2#usize
+                    then ok 192#u8
+                    else if 3#usize = 3#usize
+                         then ok 224#u8
+                         else ok 240#u8
+                  let remain ← 3#usize - 1#usize
+                  let i2 ← remain * 6#usize
+                  let i3 ← rune >>> i2
+                  let i4 ← lift (UScalar.cast .U8 i3)
+                  let i5 ← lift (first ||| i4)
+                  let buf1 ← alloc.vec.Vec.push buf i5
+                  let buf2 ← prefilter.append_rune_loop2 buf1 rune remain
+                  ok (true, buf2)
+            else
+              if 57344#u32 <= rune
+              then
+                if rune <= 65535#u32
+                then
+                  let i := alloc.vec.Vec.len buf
+                  let i1 ← i + 3#usize
+                  if i1 > prefilter.MAX_LITERAL_BYTES
+                  then ok (false, buf)
+                  else
+                    if 3#usize = 1#usize
+                    then
+                      let i2 ← lift (UScalar.cast .U8 rune)
+                      let buf1 ← alloc.vec.Vec.push buf i2
+                      ok (true, buf1)
+                    else
+                      let first ←
+                        if 3#usize = 2#usize
+                        then ok 192#u8
+                        else if 3#usize = 3#usize
+                             then ok 224#u8
+                             else ok 240#u8
+                      let remain ← 3#usize - 1#usize
+                      let i2 ← remain * 6#usize
+                      let i3 ← rune >>> i2
+                      let i4 ← lift (UScalar.cast .U8 i3)
+                      let i5 ← lift (first ||| i4)
+                      let buf1 ← alloc.vec.Vec.push buf i5
+                      let buf2 ← prefilter.append_rune_loop3 buf1 rune remain
+                      ok (true, buf2)
+                else
+                  if 65536#u32 <= rune
+                  then
+                    if rune <= 1114111#u32
+                    then
+                      let i := alloc.vec.Vec.len buf
+                      let i1 ← i + 4#usize
+                      if i1 > prefilter.MAX_LITERAL_BYTES
+                      then ok (false, buf)
+                      else
+                        if 4#usize = 1#usize
+                        then
+                          let i2 ← lift (UScalar.cast .U8 rune)
+                          let buf1 ← alloc.vec.Vec.push buf i2
+                          ok (true, buf1)
+                        else
+                          let first ←
+                            if 4#usize = 2#usize
+                            then ok 192#u8
+                            else
+                              if 4#usize = 3#usize
+                              then ok 224#u8
+                              else ok 240#u8
+                          let remain ← 4#usize - 1#usize
+                          let i2 ← remain * 6#usize
+                          let i3 ← rune >>> i2
+                          let i4 ← lift (UScalar.cast .U8 i3)
+                          let i5 ← lift (first ||| i4)
+                          let buf1 ← alloc.vec.Vec.push buf i5
+                          let buf2 ←
+                            prefilter.append_rune_loop4 buf1 rune remain
+                          ok (true, buf2)
+                    else ok (false, buf)
+                  else ok (false, buf)
+              else
+                if 65536#u32 <= rune
+                then
+                  if rune <= 1114111#u32
+                  then
+                    let i := alloc.vec.Vec.len buf
+                    let i1 ← i + 4#usize
+                    if i1 > prefilter.MAX_LITERAL_BYTES
+                    then ok (false, buf)
+                    else
+                      if 4#usize = 1#usize
+                      then
+                        let i2 ← lift (UScalar.cast .U8 rune)
+                        let buf1 ← alloc.vec.Vec.push buf i2
+                        ok (true, buf1)
+                      else
+                        let first ←
+                          if 4#usize = 2#usize
+                          then ok 192#u8
+                          else
+                            if 4#usize = 3#usize
+                            then ok 224#u8
+                            else ok 240#u8
+                        let remain ← 4#usize - 1#usize
+                        let i2 ← remain * 6#usize
+                        let i3 ← rune >>> i2
+                        let i4 ← lift (UScalar.cast .U8 i3)
+                        let i5 ← lift (first ||| i4)
+                        let buf1 ← alloc.vec.Vec.push buf i5
+                        let buf2 ←
+                          prefilter.append_rune_loop5 buf1 rune remain
+                        ok (true, buf2)
+                  else ok (false, buf)
+                else ok (false, buf)
+          else
+            if 57344#u32 <= rune
+            then
+              if rune <= 65535#u32
+              then
+                let i := alloc.vec.Vec.len buf
+                let i1 ← i + 3#usize
+                if i1 > prefilter.MAX_LITERAL_BYTES
+                then ok (false, buf)
+                else
+                  if 3#usize = 1#usize
+                  then
+                    let i2 ← lift (UScalar.cast .U8 rune)
+                    let buf1 ← alloc.vec.Vec.push buf i2
+                    ok (true, buf1)
+                  else
+                    let first ←
+                      if 3#usize = 2#usize
+                      then ok 192#u8
+                      else if 3#usize = 3#usize
+                           then ok 224#u8
+                           else ok 240#u8
+                    let remain ← 3#usize - 1#usize
+                    let i2 ← remain * 6#usize
+                    let i3 ← rune >>> i2
+                    let i4 ← lift (UScalar.cast .U8 i3)
+                    let i5 ← lift (first ||| i4)
+                    let buf1 ← alloc.vec.Vec.push buf i5
+                    let buf2 ← prefilter.append_rune_loop6 buf1 rune remain
+                    ok (true, buf2)
+              else
+                if 65536#u32 <= rune
+                then
+                  if rune <= 1114111#u32
+                  then
+                    let i := alloc.vec.Vec.len buf
+                    let i1 ← i + 4#usize
+                    if i1 > prefilter.MAX_LITERAL_BYTES
+                    then ok (false, buf)
+                    else
+                      if 4#usize = 1#usize
+                      then
+                        let i2 ← lift (UScalar.cast .U8 rune)
+                        let buf1 ← alloc.vec.Vec.push buf i2
+                        ok (true, buf1)
+                      else
+                        let first ←
+                          if 4#usize = 2#usize
+                          then ok 192#u8
+                          else
+                            if 4#usize = 3#usize
+                            then ok 224#u8
+                            else ok 240#u8
+                        let remain ← 4#usize - 1#usize
+                        let i2 ← remain * 6#usize
+                        let i3 ← rune >>> i2
+                        let i4 ← lift (UScalar.cast .U8 i3)
+                        let i5 ← lift (first ||| i4)
+                        let buf1 ← alloc.vec.Vec.push buf i5
+                        let buf2 ←
+                          prefilter.append_rune_loop7 buf1 rune remain
+                        ok (true, buf2)
+                  else ok (false, buf)
+                else ok (false, buf)
+            else
+              if 65536#u32 <= rune
+              then
+                if rune <= 1114111#u32
+                then
+                  let i := alloc.vec.Vec.len buf
+                  let i1 ← i + 4#usize
+                  if i1 > prefilter.MAX_LITERAL_BYTES
+                  then ok (false, buf)
+                  else
+                    if 4#usize = 1#usize
+                    then
+                      let i2 ← lift (UScalar.cast .U8 rune)
+                      let buf1 ← alloc.vec.Vec.push buf i2
+                      ok (true, buf1)
+                    else
+                      let first ←
+                        if 4#usize = 2#usize
+                        then ok 192#u8
+                        else if 4#usize = 3#usize
+                             then ok 224#u8
+                             else ok 240#u8
+                      let remain ← 4#usize - 1#usize
+                      let i2 ← remain * 6#usize
+                      let i3 ← rune >>> i2
+                      let i4 ← lift (UScalar.cast .U8 i3)
+                      let i5 ← lift (first ||| i4)
+                      let buf1 ← alloc.vec.Vec.push buf i5
+                      let buf2 ← prefilter.append_rune_loop8 buf1 rune remain
+                      ok (true, buf2)
+                else ok (false, buf)
+              else ok (false, buf)
+      else
+        if 2048#u32 <= rune
+        then
+          if rune <= 55295#u32
+          then
+            let i := alloc.vec.Vec.len buf
+            let i1 ← i + 3#usize
+            if i1 > prefilter.MAX_LITERAL_BYTES
+            then ok (false, buf)
+            else
+              if 3#usize = 1#usize
+              then
+                let i2 ← lift (UScalar.cast .U8 rune)
+                let buf1 ← alloc.vec.Vec.push buf i2
+                ok (true, buf1)
+              else
+                let first ←
+                  if 3#usize = 2#usize
+                  then ok 192#u8
+                  else if 3#usize = 3#usize
+                       then ok 224#u8
+                       else ok 240#u8
+                let remain ← 3#usize - 1#usize
+                let i2 ← remain * 6#usize
+                let i3 ← rune >>> i2
+                let i4 ← lift (UScalar.cast .U8 i3)
+                let i5 ← lift (first ||| i4)
+                let buf1 ← alloc.vec.Vec.push buf i5
+                let buf2 ← prefilter.append_rune_loop9 buf1 rune remain
+                ok (true, buf2)
+          else
+            if 57344#u32 <= rune
+            then
+              if rune <= 65535#u32
+              then
+                let i := alloc.vec.Vec.len buf
+                let i1 ← i + 3#usize
+                if i1 > prefilter.MAX_LITERAL_BYTES
+                then ok (false, buf)
+                else
+                  if 3#usize = 1#usize
+                  then
+                    let i2 ← lift (UScalar.cast .U8 rune)
+                    let buf1 ← alloc.vec.Vec.push buf i2
+                    ok (true, buf1)
+                  else
+                    let first ←
+                      if 3#usize = 2#usize
+                      then ok 192#u8
+                      else if 3#usize = 3#usize
+                           then ok 224#u8
+                           else ok 240#u8
+                    let remain ← 3#usize - 1#usize
+                    let i2 ← remain * 6#usize
+                    let i3 ← rune >>> i2
+                    let i4 ← lift (UScalar.cast .U8 i3)
+                    let i5 ← lift (first ||| i4)
+                    let buf1 ← alloc.vec.Vec.push buf i5
+                    let buf2 ← prefilter.append_rune_loop10 buf1 rune remain
+                    ok (true, buf2)
+              else
+                if 65536#u32 <= rune
+                then
+                  if rune <= 1114111#u32
+                  then
+                    let i := alloc.vec.Vec.len buf
+                    let i1 ← i + 4#usize
+                    if i1 > prefilter.MAX_LITERAL_BYTES
+                    then ok (false, buf)
+                    else
+                      if 4#usize = 1#usize
+                      then
+                        let i2 ← lift (UScalar.cast .U8 rune)
+                        let buf1 ← alloc.vec.Vec.push buf i2
+                        ok (true, buf1)
+                      else
+                        let first ←
+                          if 4#usize = 2#usize
+                          then ok 192#u8
+                          else
+                            if 4#usize = 3#usize
+                            then ok 224#u8
+                            else ok 240#u8
+                        let remain ← 4#usize - 1#usize
+                        let i2 ← remain * 6#usize
+                        let i3 ← rune >>> i2
+                        let i4 ← lift (UScalar.cast .U8 i3)
+                        let i5 ← lift (first ||| i4)
+                        let buf1 ← alloc.vec.Vec.push buf i5
+                        let buf2 ←
+                          prefilter.append_rune_loop11 buf1 rune remain
+                        ok (true, buf2)
+                  else ok (false, buf)
+                else ok (false, buf)
+            else
+              if 65536#u32 <= rune
+              then
+                if rune <= 1114111#u32
+                then
+                  let i := alloc.vec.Vec.len buf
+                  let i1 ← i + 4#usize
+                  if i1 > prefilter.MAX_LITERAL_BYTES
+                  then ok (false, buf)
+                  else
+                    if 4#usize = 1#usize
+                    then
+                      let i2 ← lift (UScalar.cast .U8 rune)
+                      let buf1 ← alloc.vec.Vec.push buf i2
+                      ok (true, buf1)
+                    else
+                      let first ←
+                        if 4#usize = 2#usize
+                        then ok 192#u8
+                        else if 4#usize = 3#usize
+                             then ok 224#u8
+                             else ok 240#u8
+                      let remain ← 4#usize - 1#usize
+                      let i2 ← remain * 6#usize
+                      let i3 ← rune >>> i2
+                      let i4 ← lift (UScalar.cast .U8 i3)
+                      let i5 ← lift (first ||| i4)
+                      let buf1 ← alloc.vec.Vec.push buf i5
+                      let buf2 ←
+                        prefilter.append_rune_loop12 buf1 rune remain
+                      ok (true, buf2)
+                else ok (false, buf)
+              else ok (false, buf)
+        else
+          if 57344#u32 <= rune
+          then
+            if rune <= 65535#u32
+            then
+              let i := alloc.vec.Vec.len buf
+              let i1 ← i + 3#usize
+              if i1 > prefilter.MAX_LITERAL_BYTES
+              then ok (false, buf)
+              else
+                if 3#usize = 1#usize
+                then
+                  let i2 ← lift (UScalar.cast .U8 rune)
+                  let buf1 ← alloc.vec.Vec.push buf i2
+                  ok (true, buf1)
+                else
+                  let first ←
+                    if 3#usize = 2#usize
+                    then ok 192#u8
+                    else if 3#usize = 3#usize
+                         then ok 224#u8
+                         else ok 240#u8
+                  let remain ← 3#usize - 1#usize
+                  let i2 ← remain * 6#usize
+                  let i3 ← rune >>> i2
+                  let i4 ← lift (UScalar.cast .U8 i3)
+                  let i5 ← lift (first ||| i4)
+                  let buf1 ← alloc.vec.Vec.push buf i5
+                  let buf2 ← prefilter.append_rune_loop13 buf1 rune remain
+                  ok (true, buf2)
+            else
+              if 65536#u32 <= rune
+              then
+                if rune <= 1114111#u32
+                then
+                  let i := alloc.vec.Vec.len buf
+                  let i1 ← i + 4#usize
+                  if i1 > prefilter.MAX_LITERAL_BYTES
+                  then ok (false, buf)
+                  else
+                    if 4#usize = 1#usize
+                    then
+                      let i2 ← lift (UScalar.cast .U8 rune)
+                      let buf1 ← alloc.vec.Vec.push buf i2
+                      ok (true, buf1)
+                    else
+                      let first ←
+                        if 4#usize = 2#usize
+                        then ok 192#u8
+                        else if 4#usize = 3#usize
+                             then ok 224#u8
+                             else ok 240#u8
+                      let remain ← 4#usize - 1#usize
+                      let i2 ← remain * 6#usize
+                      let i3 ← rune >>> i2
+                      let i4 ← lift (UScalar.cast .U8 i3)
+                      let i5 ← lift (first ||| i4)
+                      let buf1 ← alloc.vec.Vec.push buf i5
+                      let buf2 ←
+                        prefilter.append_rune_loop14 buf1 rune remain
+                      ok (true, buf2)
+                else ok (false, buf)
+              else ok (false, buf)
+          else
+            if 65536#u32 <= rune
+            then
+              if rune <= 1114111#u32
+              then
+                let i := alloc.vec.Vec.len buf
+                let i1 ← i + 4#usize
+                if i1 > prefilter.MAX_LITERAL_BYTES
+                then ok (false, buf)
+                else
+                  if 4#usize = 1#usize
+                  then
+                    let i2 ← lift (UScalar.cast .U8 rune)
+                    let buf1 ← alloc.vec.Vec.push buf i2
+                    ok (true, buf1)
+                  else
+                    let first ←
+                      if 4#usize = 2#usize
+                      then ok 192#u8
+                      else if 4#usize = 3#usize
+                           then ok 224#u8
+                           else ok 240#u8
+                    let remain ← 4#usize - 1#usize
+                    let i2 ← remain * 6#usize
+                    let i3 ← rune >>> i2
+                    let i4 ← lift (UScalar.cast .U8 i3)
+                    let i5 ← lift (first ||| i4)
+                    let buf1 ← alloc.vec.Vec.push buf i5
+                    let buf2 ← prefilter.append_rune_loop15 buf1 rune remain
+                    ok (true, buf2)
+              else ok (false, buf)
+            else ok (false, buf)
+  else
+    if 128#u32 <= rune
+    then
+      if rune <= 2047#u32
+      then
+        let i := alloc.vec.Vec.len buf
+        let i1 ← i + 2#usize
+        if i1 > prefilter.MAX_LITERAL_BYTES
+        then ok (false, buf)
+        else
+          if 2#usize = 1#usize
+          then
+            let i2 ← lift (UScalar.cast .U8 rune)
+            let buf1 ← alloc.vec.Vec.push buf i2
+            ok (true, buf1)
+          else
+            let first ←
+              if 2#usize = 2#usize
+              then ok 192#u8
+              else if 2#usize = 3#usize
+                   then ok 224#u8
+                   else ok 240#u8
+            let remain ← 2#usize - 1#usize
+            let i2 ← remain * 6#usize
+            let i3 ← rune >>> i2
+            let i4 ← lift (UScalar.cast .U8 i3)
+            let i5 ← lift (first ||| i4)
+            let buf1 ← alloc.vec.Vec.push buf i5
+            let buf2 ← prefilter.append_rune_loop16 buf1 rune remain
+            ok (true, buf2)
+      else
+        if 2048#u32 <= rune
+        then
+          if rune <= 55295#u32
+          then
+            let i := alloc.vec.Vec.len buf
+            let i1 ← i + 3#usize
+            if i1 > prefilter.MAX_LITERAL_BYTES
+            then ok (false, buf)
+            else
+              if 3#usize = 1#usize
+              then
+                let i2 ← lift (UScalar.cast .U8 rune)
+                let buf1 ← alloc.vec.Vec.push buf i2
+                ok (true, buf1)
+              else
+                let first ←
+                  if 3#usize = 2#usize
+                  then ok 192#u8
+                  else if 3#usize = 3#usize
+                       then ok 224#u8
+                       else ok 240#u8
+                let remain ← 3#usize - 1#usize
+                let i2 ← remain * 6#usize
+                let i3 ← rune >>> i2
+                let i4 ← lift (UScalar.cast .U8 i3)
+                let i5 ← lift (first ||| i4)
+                let buf1 ← alloc.vec.Vec.push buf i5
+                let buf2 ← prefilter.append_rune_loop17 buf1 rune remain
+                ok (true, buf2)
+          else
+            if 57344#u32 <= rune
+            then
+              if rune <= 65535#u32
+              then
+                let i := alloc.vec.Vec.len buf
+                let i1 ← i + 3#usize
+                if i1 > prefilter.MAX_LITERAL_BYTES
+                then ok (false, buf)
+                else
+                  if 3#usize = 1#usize
+                  then
+                    let i2 ← lift (UScalar.cast .U8 rune)
+                    let buf1 ← alloc.vec.Vec.push buf i2
+                    ok (true, buf1)
+                  else
+                    let first ←
+                      if 3#usize = 2#usize
+                      then ok 192#u8
+                      else if 3#usize = 3#usize
+                           then ok 224#u8
+                           else ok 240#u8
+                    let remain ← 3#usize - 1#usize
+                    let i2 ← remain * 6#usize
+                    let i3 ← rune >>> i2
+                    let i4 ← lift (UScalar.cast .U8 i3)
+                    let i5 ← lift (first ||| i4)
+                    let buf1 ← alloc.vec.Vec.push buf i5
+                    let buf2 ← prefilter.append_rune_loop18 buf1 rune remain
+                    ok (true, buf2)
+              else
+                if 65536#u32 <= rune
+                then
+                  if rune <= 1114111#u32
+                  then
+                    let i := alloc.vec.Vec.len buf
+                    let i1 ← i + 4#usize
+                    if i1 > prefilter.MAX_LITERAL_BYTES
+                    then ok (false, buf)
+                    else
+                      if 4#usize = 1#usize
+                      then
+                        let i2 ← lift (UScalar.cast .U8 rune)
+                        let buf1 ← alloc.vec.Vec.push buf i2
+                        ok (true, buf1)
+                      else
+                        let first ←
+                          if 4#usize = 2#usize
+                          then ok 192#u8
+                          else
+                            if 4#usize = 3#usize
+                            then ok 224#u8
+                            else ok 240#u8
+                        let remain ← 4#usize - 1#usize
+                        let i2 ← remain * 6#usize
+                        let i3 ← rune >>> i2
+                        let i4 ← lift (UScalar.cast .U8 i3)
+                        let i5 ← lift (first ||| i4)
+                        let buf1 ← alloc.vec.Vec.push buf i5
+                        let buf2 ←
+                          prefilter.append_rune_loop19 buf1 rune remain
+                        ok (true, buf2)
+                  else ok (false, buf)
+                else ok (false, buf)
+            else
+              if 65536#u32 <= rune
+              then
+                if rune <= 1114111#u32
+                then
+                  let i := alloc.vec.Vec.len buf
+                  let i1 ← i + 4#usize
+                  if i1 > prefilter.MAX_LITERAL_BYTES
+                  then ok (false, buf)
+                  else
+                    if 4#usize = 1#usize
+                    then
+                      let i2 ← lift (UScalar.cast .U8 rune)
+                      let buf1 ← alloc.vec.Vec.push buf i2
+                      ok (true, buf1)
+                    else
+                      let first ←
+                        if 4#usize = 2#usize
+                        then ok 192#u8
+                        else if 4#usize = 3#usize
+                             then ok 224#u8
+                             else ok 240#u8
+                      let remain ← 4#usize - 1#usize
+                      let i2 ← remain * 6#usize
+                      let i3 ← rune >>> i2
+                      let i4 ← lift (UScalar.cast .U8 i3)
+                      let i5 ← lift (first ||| i4)
+                      let buf1 ← alloc.vec.Vec.push buf i5
+                      let buf2 ←
+                        prefilter.append_rune_loop20 buf1 rune remain
+                      ok (true, buf2)
+                else ok (false, buf)
+              else ok (false, buf)
+        else
+          if 57344#u32 <= rune
+          then
+            if rune <= 65535#u32
+            then
+              let i := alloc.vec.Vec.len buf
+              let i1 ← i + 3#usize
+              if i1 > prefilter.MAX_LITERAL_BYTES
+              then ok (false, buf)
+              else
+                if 3#usize = 1#usize
+                then
+                  let i2 ← lift (UScalar.cast .U8 rune)
+                  let buf1 ← alloc.vec.Vec.push buf i2
+                  ok (true, buf1)
+                else
+                  let first ←
+                    if 3#usize = 2#usize
+                    then ok 192#u8
+                    else if 3#usize = 3#usize
+                         then ok 224#u8
+                         else ok 240#u8
+                  let remain ← 3#usize - 1#usize
+                  let i2 ← remain * 6#usize
+                  let i3 ← rune >>> i2
+                  let i4 ← lift (UScalar.cast .U8 i3)
+                  let i5 ← lift (first ||| i4)
+                  let buf1 ← alloc.vec.Vec.push buf i5
+                  let buf2 ← prefilter.append_rune_loop21 buf1 rune remain
+                  ok (true, buf2)
+            else
+              if 65536#u32 <= rune
+              then
+                if rune <= 1114111#u32
+                then
+                  let i := alloc.vec.Vec.len buf
+                  let i1 ← i + 4#usize
+                  if i1 > prefilter.MAX_LITERAL_BYTES
+                  then ok (false, buf)
+                  else
+                    if 4#usize = 1#usize
+                    then
+                      let i2 ← lift (UScalar.cast .U8 rune)
+                      let buf1 ← alloc.vec.Vec.push buf i2
+                      ok (true, buf1)
+                    else
+                      let first ←
+                        if 4#usize = 2#usize
+                        then ok 192#u8
+                        else if 4#usize = 3#usize
+                             then ok 224#u8
+                             else ok 240#u8
+                      let remain ← 4#usize - 1#usize
+                      let i2 ← remain * 6#usize
+                      let i3 ← rune >>> i2
+                      let i4 ← lift (UScalar.cast .U8 i3)
+                      let i5 ← lift (first ||| i4)
+                      let buf1 ← alloc.vec.Vec.push buf i5
+                      let buf2 ←
+                        prefilter.append_rune_loop22 buf1 rune remain
+                      ok (true, buf2)
+                else ok (false, buf)
+              else ok (false, buf)
+          else
+            if 65536#u32 <= rune
+            then
+              if rune <= 1114111#u32
+              then
+                let i := alloc.vec.Vec.len buf
+                let i1 ← i + 4#usize
+                if i1 > prefilter.MAX_LITERAL_BYTES
+                then ok (false, buf)
+                else
+                  if 4#usize = 1#usize
+                  then
+                    let i2 ← lift (UScalar.cast .U8 rune)
+                    let buf1 ← alloc.vec.Vec.push buf i2
+                    ok (true, buf1)
+                  else
+                    let first ←
+                      if 4#usize = 2#usize
+                      then ok 192#u8
+                      else if 4#usize = 3#usize
+                           then ok 224#u8
+                           else ok 240#u8
+                    let remain ← 4#usize - 1#usize
+                    let i2 ← remain * 6#usize
+                    let i3 ← rune >>> i2
+                    let i4 ← lift (UScalar.cast .U8 i3)
+                    let i5 ← lift (first ||| i4)
+                    let buf1 ← alloc.vec.Vec.push buf i5
+                    let buf2 ← prefilter.append_rune_loop23 buf1 rune remain
+                    ok (true, buf2)
+              else ok (false, buf)
+            else ok (false, buf)
+    else
+      if 2048#u32 <= rune
+      then
+        if rune <= 55295#u32
+        then
+          let i := alloc.vec.Vec.len buf
+          let i1 ← i + 3#usize
+          if i1 > prefilter.MAX_LITERAL_BYTES
+          then ok (false, buf)
+          else
+            if 3#usize = 1#usize
+            then
+              let i2 ← lift (UScalar.cast .U8 rune)
+              let buf1 ← alloc.vec.Vec.push buf i2
+              ok (true, buf1)
+            else
+              let first ←
+                if 3#usize = 2#usize
+                then ok 192#u8
+                else if 3#usize = 3#usize
+                     then ok 224#u8
+                     else ok 240#u8
+              let remain ← 3#usize - 1#usize
+              let i2 ← remain * 6#usize
+              let i3 ← rune >>> i2
+              let i4 ← lift (UScalar.cast .U8 i3)
+              let i5 ← lift (first ||| i4)
+              let buf1 ← alloc.vec.Vec.push buf i5
+              let buf2 ← prefilter.append_rune_loop24 buf1 rune remain
+              ok (true, buf2)
+        else
+          if 57344#u32 <= rune
+          then
+            if rune <= 65535#u32
+            then
+              let i := alloc.vec.Vec.len buf
+              let i1 ← i + 3#usize
+              if i1 > prefilter.MAX_LITERAL_BYTES
+              then ok (false, buf)
+              else
+                if 3#usize = 1#usize
+                then
+                  let i2 ← lift (UScalar.cast .U8 rune)
+                  let buf1 ← alloc.vec.Vec.push buf i2
+                  ok (true, buf1)
+                else
+                  let first ←
+                    if 3#usize = 2#usize
+                    then ok 192#u8
+                    else if 3#usize = 3#usize
+                         then ok 224#u8
+                         else ok 240#u8
+                  let remain ← 3#usize - 1#usize
+                  let i2 ← remain * 6#usize
+                  let i3 ← rune >>> i2
+                  let i4 ← lift (UScalar.cast .U8 i3)
+                  let i5 ← lift (first ||| i4)
+                  let buf1 ← alloc.vec.Vec.push buf i5
+                  let buf2 ← prefilter.append_rune_loop25 buf1 rune remain
+                  ok (true, buf2)
+            else
+              if 65536#u32 <= rune
+              then
+                if rune <= 1114111#u32
+                then
+                  let i := alloc.vec.Vec.len buf
+                  let i1 ← i + 4#usize
+                  if i1 > prefilter.MAX_LITERAL_BYTES
+                  then ok (false, buf)
+                  else
+                    if 4#usize = 1#usize
+                    then
+                      let i2 ← lift (UScalar.cast .U8 rune)
+                      let buf1 ← alloc.vec.Vec.push buf i2
+                      ok (true, buf1)
+                    else
+                      let first ←
+                        if 4#usize = 2#usize
+                        then ok 192#u8
+                        else if 4#usize = 3#usize
+                             then ok 224#u8
+                             else ok 240#u8
+                      let remain ← 4#usize - 1#usize
+                      let i2 ← remain * 6#usize
+                      let i3 ← rune >>> i2
+                      let i4 ← lift (UScalar.cast .U8 i3)
+                      let i5 ← lift (first ||| i4)
+                      let buf1 ← alloc.vec.Vec.push buf i5
+                      let buf2 ←
+                        prefilter.append_rune_loop26 buf1 rune remain
+                      ok (true, buf2)
+                else ok (false, buf)
+              else ok (false, buf)
+          else
+            if 65536#u32 <= rune
+            then
+              if rune <= 1114111#u32
+              then
+                let i := alloc.vec.Vec.len buf
+                let i1 ← i + 4#usize
+                if i1 > prefilter.MAX_LITERAL_BYTES
+                then ok (false, buf)
+                else
+                  if 4#usize = 1#usize
+                  then
+                    let i2 ← lift (UScalar.cast .U8 rune)
+                    let buf1 ← alloc.vec.Vec.push buf i2
+                    ok (true, buf1)
+                  else
+                    let first ←
+                      if 4#usize = 2#usize
+                      then ok 192#u8
+                      else if 4#usize = 3#usize
+                           then ok 224#u8
+                           else ok 240#u8
+                    let remain ← 4#usize - 1#usize
+                    let i2 ← remain * 6#usize
+                    let i3 ← rune >>> i2
+                    let i4 ← lift (UScalar.cast .U8 i3)
+                    let i5 ← lift (first ||| i4)
+                    let buf1 ← alloc.vec.Vec.push buf i5
+                    let buf2 ← prefilter.append_rune_loop27 buf1 rune remain
+                    ok (true, buf2)
+              else ok (false, buf)
+            else ok (false, buf)
+      else
+        if 57344#u32 <= rune
+        then
+          if rune <= 65535#u32
+          then
+            let i := alloc.vec.Vec.len buf
+            let i1 ← i + 3#usize
+            if i1 > prefilter.MAX_LITERAL_BYTES
+            then ok (false, buf)
+            else
+              if 3#usize = 1#usize
+              then
+                let i2 ← lift (UScalar.cast .U8 rune)
+                let buf1 ← alloc.vec.Vec.push buf i2
+                ok (true, buf1)
+              else
+                let first ←
+                  if 3#usize = 2#usize
+                  then ok 192#u8
+                  else if 3#usize = 3#usize
+                       then ok 224#u8
+                       else ok 240#u8
+                let remain ← 3#usize - 1#usize
+                let i2 ← remain * 6#usize
+                let i3 ← rune >>> i2
+                let i4 ← lift (UScalar.cast .U8 i3)
+                let i5 ← lift (first ||| i4)
+                let buf1 ← alloc.vec.Vec.push buf i5
+                let buf2 ← prefilter.append_rune_loop28 buf1 rune remain
+                ok (true, buf2)
+          else
+            if 65536#u32 <= rune
+            then
+              if rune <= 1114111#u32
+              then
+                let i := alloc.vec.Vec.len buf
+                let i1 ← i + 4#usize
+                if i1 > prefilter.MAX_LITERAL_BYTES
+                then ok (false, buf)
+                else
+                  if 4#usize = 1#usize
+                  then
+                    let i2 ← lift (UScalar.cast .U8 rune)
+                    let buf1 ← alloc.vec.Vec.push buf i2
+                    ok (true, buf1)
+                  else
+                    let first ←
+                      if 4#usize = 2#usize
+                      then ok 192#u8
+                      else if 4#usize = 3#usize
+                           then ok 224#u8
+                           else ok 240#u8
+                    let remain ← 4#usize - 1#usize
+                    let i2 ← remain * 6#usize
+                    let i3 ← rune >>> i2
+                    let i4 ← lift (UScalar.cast .U8 i3)
+                    let i5 ← lift (first ||| i4)
+                    let buf1 ← alloc.vec.Vec.push buf i5
+                    let buf2 ← prefilter.append_rune_loop29 buf1 rune remain
+                    ok (true, buf2)
+              else ok (false, buf)
+            else ok (false, buf)
+        else
+          if 65536#u32 <= rune
+          then
+            if rune <= 1114111#u32
+            then
+              let i := alloc.vec.Vec.len buf
+              let i1 ← i + 4#usize
+              if i1 > prefilter.MAX_LITERAL_BYTES
+              then ok (false, buf)
+              else
+                if 4#usize = 1#usize
+                then
+                  let i2 ← lift (UScalar.cast .U8 rune)
+                  let buf1 ← alloc.vec.Vec.push buf i2
+                  ok (true, buf1)
+                else
+                  let first ←
+                    if 4#usize = 2#usize
+                    then ok 192#u8
+                    else if 4#usize = 3#usize
+                         then ok 224#u8
+                         else ok 240#u8
+                  let remain ← 4#usize - 1#usize
+                  let i2 ← remain * 6#usize
+                  let i3 ← rune >>> i2
+                  let i4 ← lift (UScalar.cast .U8 i3)
+                  let i5 ← lift (first ||| i4)
+                  let buf1 ← alloc.vec.Vec.push buf i5
+                  let buf2 ← prefilter.append_rune_loop30 buf1 rune remain
+                  ok (true, buf2)
+            else ok (false, buf)
+          else ok (false, buf)
 
-/-- [go_regex::prog::{go_regex::prog::Inst}::matches]:
-    Source: 'lib/go-regex/src/prog.rs', lines 100:4-107:5 -/
-noncomputable def prog.Inst.matches
-  (self : prog.Inst) (op : prog.InstOp) (rune : Std.U32) (pool : Slice Std.U32)
-  :
-  Result Bool
+/-- [go_regex::prefilter::walk]: loop body 1:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 233:16-237:17 -/
+@[rust_loop_body]
+def prefilter.walk_loop0_loop0.body
+  (iter : core.slice.iter.Iter Std.U32) (ascii : Option Std.U32) :
+  Result (ControlFlow ((core.slice.iter.Iter Std.U32) × (Option Std.U32))
+    (Option Std.U32))
   := do
-  match op with
-  | prog.InstOp.Fail => fail panic
-  | prog.InstOp.Match => fail panic
-  | prog.InstOp.Nop => fail panic
-  | prog.InstOp.Alt => fail panic
-  | prog.InstOp.Capture => fail panic
-  | prog.InstOp.EmptyWidth => fail panic
-  | prog.InstOp.Rune =>
-    let s ← prog.Inst.runes self pool
-    prog.matches_class rune s
-  | prog.InstOp.Rune1 => prog.matches_basic prog.InstOp.Rune1 self.arg rune
-  | prog.InstOp.RuneFold =>
-    let i ← prog.Inst.impl.inline self
-    prog.matches_fold P.Insts.CoreOpsFunctionFnTupleU32U32 self.arg
-      self.rune_start i rune (unicode_tables.simple_fold)
-  | prog.InstOp.RuneAny => prog.matches_basic prog.InstOp.RuneAny self.arg rune
-  | prog.InstOp.RuneAnyNotNL =>
-    prog.matches_basic prog.InstOp.RuneAnyNotNL self.arg rune
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done ascii)
+  | some member =>
+    if member < 128#u32
+    then
+      let b := core.option.Option.is_none ascii
+      if b
+      then ok (cont (iter1, o))
+      else ok (cont (iter1, ascii))
+    else ok (cont (iter1, ascii))
+
+/-- [go_regex::prefilter::walk]: loop 1:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 233:16-237:17 -/
+@[rust_loop]
+def prefilter.walk_loop0_loop0
+  (iter : core.slice.iter.Iter Std.U32) (ascii : Option Std.U32) :
+  Result (Option Std.U32)
+  := do
+  loop
+    (fun (iter1, ascii1) => prefilter.walk_loop0_loop0.body iter1 ascii1)
+    (iter, ascii)
+
+/-- [go_regex::prefilter::walk]: loop body 2:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 243:24-247:25 -/
+@[rust_loop_body]
+def prefilter.walk_loop0_loop1.body
+  (iter : core.slice.iter.Iter Std.U32) (partners : Std.Usize) :
+  Result (ControlFlow ((core.slice.iter.Iter Std.U32) × Std.Usize) Std.Usize)
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done partners)
+  | some member =>
+    if member >= 128#u32
+    then let partners1 ← partners + 1#usize
+         ok (cont (iter1, partners1))
+    else ok (cont (iter1, partners))
+
+/-- [go_regex::prefilter::walk]: loop 2:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 243:24-247:25 -/
+@[rust_loop]
+def prefilter.walk_loop0_loop1
+  (iter : core.slice.iter.Iter Std.U32) (partners : Std.Usize) :
+  Result Std.Usize
+  := do
+  loop
+    (fun (iter1, partners1) => prefilter.walk_loop0_loop1.body iter1 partners1)
+    (iter, partners)
+
+/-- [go_regex::prefilter::walk]: loop body 3:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 257:24-266:25 -/
+@[rust_loop_body]
+def prefilter.walk_loop0_loop2.body
+  (incomplete : Bool) (len : Std.U32) (iter : core.slice.iter.Iter Std.U32)
+  (stack : alloc.vec.Vec prefilter.Task) :
+  Result (ControlFlow ((core.slice.iter.Iter Std.U32) × (alloc.vec.Vec
+    prefilter.Task)) (alloc.vec.Vec prefilter.Task))
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done stack)
+  | some member =>
+    if member >= 128#u32
+    then
+      let stack1 ←
+        alloc.vec.Vec.push stack
+          ({ pc := prefilter.END_PC, len, rune := member, incomplete } :
+          prefilter.Task)
+      ok (cont (iter1, stack1))
+    else ok (cont (iter1, stack))
+
+/-- [go_regex::prefilter::walk]: loop 3:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 257:24-266:25 -/
+@[rust_loop]
+def prefilter.walk_loop0_loop2
+  (iter : core.slice.iter.Iter Std.U32) (stack : alloc.vec.Vec prefilter.Task)
+  (incomplete : Bool) (len : Std.U32) :
+  Result (alloc.vec.Vec prefilter.Task)
+  := do
+  loop
+    (fun (iter1, stack1) => prefilter.walk_loop0_loop2.body incomplete len
+      iter1 stack1)
+    (iter, stack)
+
+/-- [go_regex::prefilter::walk]: loop body 4:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 257:24-266:25 -/
+@[rust_loop_body]
+def prefilter.walk_loop0_loop3.body
+  (incomplete : Bool) (len : Std.U32) (iter : core.slice.iter.Iter Std.U32)
+  (stack : alloc.vec.Vec prefilter.Task) :
+  Result (ControlFlow ((core.slice.iter.Iter Std.U32) × (alloc.vec.Vec
+    prefilter.Task)) (alloc.vec.Vec prefilter.Task))
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done stack)
+  | some member =>
+    if member >= 128#u32
+    then
+      let stack1 ←
+        alloc.vec.Vec.push stack
+          ({ pc := prefilter.END_PC, len, rune := member, incomplete } :
+          prefilter.Task)
+      ok (cont (iter1, stack1))
+    else ok (cont (iter1, stack))
+
+/-- [go_regex::prefilter::walk]: loop 4:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 257:24-266:25 -/
+@[rust_loop]
+def prefilter.walk_loop0_loop3
+  (iter : core.slice.iter.Iter Std.U32) (stack : alloc.vec.Vec prefilter.Task)
+  (incomplete : Bool) (len : Std.U32) :
+  Result (alloc.vec.Vec prefilter.Task)
+  := do
+  loop
+    (fun (iter1, stack1) => prefilter.walk_loop0_loop3.body incomplete len
+      iter1 stack1)
+    (iter, stack)
+
+/-- [go_regex::prefilter::walk]: loop body 0:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 190:4-278:5 -/
+@[rust_loop_body]
+def prefilter.walk_loop0.body
+  (insts : Slice prog.Inst) (literals : Std.Usize)
+  (stack : alloc.vec.Vec prefilter.Task) (buf : alloc.vec.Vec Std.U8)
+  (steps : Std.Usize) (folded : Bool) (pc : Std.U32) (incomplete : Bool)
+  (partner_positions : Std.I32) :
+  Result (ControlFlow ((alloc.vec.Vec prefilter.Task) × (alloc.vec.Vec Std.U8)
+    × Std.Usize × Bool × Std.U32 × Bool × Std.I32) (prefilter.Walk ×
+    (alloc.vec.Vec prefilter.Task) × (alloc.vec.Vec Std.U8) × Std.Usize ×
+    Bool))
+  := do
+  let steps1 ← steps + 1#usize
+  if steps1 > prefilter.MAX_STEPS
+  then ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+  else
+    let i ← lift (UScalar.cast .Usize pc)
+    let inst ← Slice.index_usize insts i
+    let io ← prog.Inst.impl.op inst
+    match io with
+    | prog.InstOp.Fail =>
+      ok (done (prefilter.Walk.Pruned, stack, buf, steps1, folded))
+    | prog.InstOp.Match =>
+      ok (done (prefilter.Walk.Emit (¬ incomplete), stack, buf, steps1,
+        folded))
+    | prog.InstOp.Nop =>
+      let pc1 ← prog.Inst.impl.out inst
+      ok (cont (stack, buf, steps1, folded, pc1, incomplete,
+        partner_positions))
+    | prog.InstOp.Alt =>
+      let b ← alloc.vec.Vec.is_empty buf
+      if b
+      then
+        let i1 := alloc.vec.Vec.len stack
+        let i2 ← literals + i1
+        let i3 ← i2 + 2#usize
+        let i4 ← prefilter.MAX_LITERALS
+        if i3 > i4
+        then ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+        else
+          let i5 ← prog.Inst.impl.arg inst
+          let i6 := alloc.vec.Vec.len buf
+          let i7 ← lift (UScalar.cast .U32 i6)
+          let stack1 ←
+            alloc.vec.Vec.push stack
+              ({ pc := i5, len := i7, rune := prefilter.NO_RUNE, incomplete } :
+              prefilter.Task)
+          let pc1 ← prog.Inst.impl.out inst
+          ok (cont (stack1, buf, steps1, folded, pc1, incomplete,
+            partner_positions))
+      else ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+    | prog.InstOp.Capture =>
+      let pc1 ← prog.Inst.impl.out inst
+      ok (cont (stack, buf, steps1, folded, pc1, true, partner_positions))
+    | prog.InstOp.EmptyWidth =>
+      let pc1 ← prog.Inst.impl.out inst
+      ok (cont (stack, buf, steps1, folded, pc1, true, partner_positions))
+    | prog.InstOp.Rune =>
+      ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+    | prog.InstOp.Rune1 =>
+      let i1 ← prog.Inst.impl.arg inst
+      let (b, buf1) ← prefilter.append_rune buf i1
+      if b
+      then
+        let pc1 ← prog.Inst.impl.out inst
+        ok (cont (stack, buf1, steps1, folded, pc1, incomplete,
+          partner_positions))
+      else ok (done (prefilter.Walk.Emit false, stack, buf1, steps1, folded))
+    | prog.InstOp.RuneFold =>
+      let members := Array.repeat 8#usize 0#u32
+      let (orbit, _) ← lift (Array.to_slice_mut members)
+      let i1 ← prog.Inst.impl.arg inst
+      let (o, orbit1) ← prefilter.fold_orbit i1 orbit
+      match o with
+      | none =>
+        ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+      | some count =>
+        let orbit2 ←
+          core.slice.index.Slice.index
+            (core.slice.index.SliceIndexRangeToUsizeSlice Std.U32) orbit1
+            { «end» := count }
+        let iter ←
+          SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+            orbit2
+        let ascii ← prefilter.walk_loop0_loop0 iter none
+        match ascii with
+        | none =>
+          ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+        | some ascii1 =>
+          let iter1 ←
+            SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+              orbit2
+          let partners ← prefilter.walk_loop0_loop1 iter1 0#usize
+          if partners != 0#usize
+          then
+            if partner_positions = 2#i32
+            then
+              ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+            else
+              let i2 := alloc.vec.Vec.len stack
+              let i3 ← literals + i2
+              let i4 ← i3 + partners
+              let i5 ← i4 + 1#usize
+              let i6 ← prefilter.MAX_LITERALS
+              if i5 > i6
+              then
+                ok (done (prefilter.Walk.Emit false, stack, buf, steps1,
+                  folded))
+              else
+                let partner_positions1 ← partner_positions + 1#i32
+                let i7 := alloc.vec.Vec.len buf
+                let len ← lift (UScalar.cast .U32 i7)
+                let iter2 ←
+                  SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+                    orbit2
+                let stack1 ←
+                  prefilter.walk_loop0_loop2 iter2 stack incomplete len
+                let (b, buf1) ← prefilter.append_rune buf ascii1
+                if b
+                then
+                  let pc1 ← prog.Inst.impl.out inst
+                  ok (cont (stack1, buf1, steps1, true, pc1, incomplete,
+                    partner_positions1))
+                else
+                  ok (done (prefilter.Walk.Emit false, stack1, buf1, steps1,
+                    true))
+          else
+            let i2 := alloc.vec.Vec.len buf
+            let len ← lift (UScalar.cast .U32 i2)
+            let iter2 ←
+              SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+                orbit2
+            let stack1 ←
+              prefilter.walk_loop0_loop3 iter2 stack incomplete len
+            let (b, buf1) ← prefilter.append_rune buf ascii1
+            if b
+            then
+              let pc1 ← prog.Inst.impl.out inst
+              ok (cont (stack1, buf1, steps1, true, pc1, incomplete,
+                partner_positions))
+            else
+              ok (done (prefilter.Walk.Emit false, stack1, buf1, steps1, true))
+    | prog.InstOp.RuneAny =>
+      ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+    | prog.InstOp.RuneAnyNotNL =>
+      ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+
+/-- [go_regex::prefilter::walk]: loop 0:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 190:4-278:5 -/
+@[rust_loop]
+def prefilter.walk_loop0
+  (insts : Slice prog.Inst) (literals : Std.Usize)
+  (stack : alloc.vec.Vec prefilter.Task) (buf : alloc.vec.Vec Std.U8)
+  (steps : Std.Usize) (folded : Bool) (pc : Std.U32) (incomplete : Bool)
+  (partner_positions : Std.I32) :
+  Result (prefilter.Walk × (alloc.vec.Vec prefilter.Task) × (alloc.vec.Vec
+    Std.U8) × Std.Usize × Bool)
+  := do
+  loop
+    (fun (stack1, buf1, steps1, folded1, pc1, incomplete1, partner_positions1)
+      => prefilter.walk_loop0.body insts literals stack1 buf1 steps1 folded1
+      pc1 incomplete1 partner_positions1)
+    (stack, buf, steps, folded, pc, incomplete, partner_positions)
+
+/-- [go_regex::prefilter::walk]: loop body 6:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 233:16-237:17 -/
+@[rust_loop_body]
+def prefilter.walk_loop1_loop0.body
+  (iter : core.slice.iter.Iter Std.U32) (ascii : Option Std.U32) :
+  Result (ControlFlow ((core.slice.iter.Iter Std.U32) × (Option Std.U32))
+    (Option Std.U32))
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done ascii)
+  | some member =>
+    if member < 128#u32
+    then
+      let b := core.option.Option.is_none ascii
+      if b
+      then ok (cont (iter1, o))
+      else ok (cont (iter1, ascii))
+    else ok (cont (iter1, ascii))
+
+/-- [go_regex::prefilter::walk]: loop 6:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 233:16-237:17 -/
+@[rust_loop]
+def prefilter.walk_loop1_loop0
+  (iter : core.slice.iter.Iter Std.U32) (ascii : Option Std.U32) :
+  Result (Option Std.U32)
+  := do
+  loop
+    (fun (iter1, ascii1) => prefilter.walk_loop1_loop0.body iter1 ascii1)
+    (iter, ascii)
+
+/-- [go_regex::prefilter::walk]: loop body 7:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 243:24-247:25 -/
+@[rust_loop_body]
+def prefilter.walk_loop1_loop1.body
+  (iter : core.slice.iter.Iter Std.U32) (partners : Std.Usize) :
+  Result (ControlFlow ((core.slice.iter.Iter Std.U32) × Std.Usize) Std.Usize)
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done partners)
+  | some member =>
+    if member >= 128#u32
+    then let partners1 ← partners + 1#usize
+         ok (cont (iter1, partners1))
+    else ok (cont (iter1, partners))
+
+/-- [go_regex::prefilter::walk]: loop 7:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 243:24-247:25 -/
+@[rust_loop]
+def prefilter.walk_loop1_loop1
+  (iter : core.slice.iter.Iter Std.U32) (partners : Std.Usize) :
+  Result Std.Usize
+  := do
+  loop
+    (fun (iter1, partners1) => prefilter.walk_loop1_loop1.body iter1 partners1)
+    (iter, partners)
+
+/-- [go_regex::prefilter::walk]: loop body 8:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 257:24-266:25 -/
+@[rust_loop_body]
+def prefilter.walk_loop1_loop2.body
+  (incomplete : Bool) (len : Std.U32) (iter : core.slice.iter.Iter Std.U32)
+  (stack : alloc.vec.Vec prefilter.Task) :
+  Result (ControlFlow ((core.slice.iter.Iter Std.U32) × (alloc.vec.Vec
+    prefilter.Task)) (alloc.vec.Vec prefilter.Task))
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done stack)
+  | some member =>
+    if member >= 128#u32
+    then
+      let stack1 ←
+        alloc.vec.Vec.push stack
+          ({ pc := prefilter.END_PC, len, rune := member, incomplete } :
+          prefilter.Task)
+      ok (cont (iter1, stack1))
+    else ok (cont (iter1, stack))
+
+/-- [go_regex::prefilter::walk]: loop 8:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 257:24-266:25 -/
+@[rust_loop]
+def prefilter.walk_loop1_loop2
+  (iter : core.slice.iter.Iter Std.U32) (stack : alloc.vec.Vec prefilter.Task)
+  (incomplete : Bool) (len : Std.U32) :
+  Result (alloc.vec.Vec prefilter.Task)
+  := do
+  loop
+    (fun (iter1, stack1) => prefilter.walk_loop1_loop2.body incomplete len
+      iter1 stack1)
+    (iter, stack)
+
+/-- [go_regex::prefilter::walk]: loop body 9:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 257:24-266:25 -/
+@[rust_loop_body]
+def prefilter.walk_loop1_loop3.body
+  (incomplete : Bool) (len : Std.U32) (iter : core.slice.iter.Iter Std.U32)
+  (stack : alloc.vec.Vec prefilter.Task) :
+  Result (ControlFlow ((core.slice.iter.Iter Std.U32) × (alloc.vec.Vec
+    prefilter.Task)) (alloc.vec.Vec prefilter.Task))
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done stack)
+  | some member =>
+    if member >= 128#u32
+    then
+      let stack1 ←
+        alloc.vec.Vec.push stack
+          ({ pc := prefilter.END_PC, len, rune := member, incomplete } :
+          prefilter.Task)
+      ok (cont (iter1, stack1))
+    else ok (cont (iter1, stack))
+
+/-- [go_regex::prefilter::walk]: loop 9:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 257:24-266:25 -/
+@[rust_loop]
+def prefilter.walk_loop1_loop3
+  (iter : core.slice.iter.Iter Std.U32) (stack : alloc.vec.Vec prefilter.Task)
+  (incomplete : Bool) (len : Std.U32) :
+  Result (alloc.vec.Vec prefilter.Task)
+  := do
+  loop
+    (fun (iter1, stack1) => prefilter.walk_loop1_loop3.body incomplete len
+      iter1 stack1)
+    (iter, stack)
+
+/-- [go_regex::prefilter::walk]: loop body 5:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 190:4-278:5 -/
+@[rust_loop_body]
+def prefilter.walk_loop1.body
+  (insts : Slice prog.Inst) (literals : Std.Usize)
+  (stack : alloc.vec.Vec prefilter.Task) (buf : alloc.vec.Vec Std.U8)
+  (steps : Std.Usize) (folded : Bool) (pc : Std.U32) (incomplete : Bool)
+  (partner_positions : Std.I32) :
+  Result (ControlFlow ((alloc.vec.Vec prefilter.Task) × (alloc.vec.Vec Std.U8)
+    × Std.Usize × Bool × Std.U32 × Bool × Std.I32) (prefilter.Walk ×
+    (alloc.vec.Vec prefilter.Task) × (alloc.vec.Vec Std.U8) × Std.Usize ×
+    Bool))
+  := do
+  let steps1 ← steps + 1#usize
+  if steps1 > prefilter.MAX_STEPS
+  then ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+  else
+    let i ← lift (UScalar.cast .Usize pc)
+    let inst ← Slice.index_usize insts i
+    let io ← prog.Inst.impl.op inst
+    match io with
+    | prog.InstOp.Fail =>
+      ok (done (prefilter.Walk.Pruned, stack, buf, steps1, folded))
+    | prog.InstOp.Match =>
+      ok (done (prefilter.Walk.Emit (¬ incomplete), stack, buf, steps1,
+        folded))
+    | prog.InstOp.Nop =>
+      let pc1 ← prog.Inst.impl.out inst
+      ok (cont (stack, buf, steps1, folded, pc1, incomplete,
+        partner_positions))
+    | prog.InstOp.Alt =>
+      let b ← alloc.vec.Vec.is_empty buf
+      if b
+      then
+        let i1 := alloc.vec.Vec.len stack
+        let i2 ← literals + i1
+        let i3 ← i2 + 2#usize
+        let i4 ← prefilter.MAX_LITERALS
+        if i3 > i4
+        then ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+        else
+          let i5 ← prog.Inst.impl.arg inst
+          let i6 := alloc.vec.Vec.len buf
+          let i7 ← lift (UScalar.cast .U32 i6)
+          let stack1 ←
+            alloc.vec.Vec.push stack
+              ({ pc := i5, len := i7, rune := prefilter.NO_RUNE, incomplete } :
+              prefilter.Task)
+          let pc1 ← prog.Inst.impl.out inst
+          ok (cont (stack1, buf, steps1, folded, pc1, incomplete,
+            partner_positions))
+      else ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+    | prog.InstOp.Capture =>
+      let pc1 ← prog.Inst.impl.out inst
+      ok (cont (stack, buf, steps1, folded, pc1, true, partner_positions))
+    | prog.InstOp.EmptyWidth =>
+      let pc1 ← prog.Inst.impl.out inst
+      ok (cont (stack, buf, steps1, folded, pc1, true, partner_positions))
+    | prog.InstOp.Rune =>
+      ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+    | prog.InstOp.Rune1 =>
+      let i1 ← prog.Inst.impl.arg inst
+      let (b, buf1) ← prefilter.append_rune buf i1
+      if b
+      then
+        let pc1 ← prog.Inst.impl.out inst
+        ok (cont (stack, buf1, steps1, folded, pc1, incomplete,
+          partner_positions))
+      else ok (done (prefilter.Walk.Emit false, stack, buf1, steps1, folded))
+    | prog.InstOp.RuneFold =>
+      let members := Array.repeat 8#usize 0#u32
+      let (orbit, _) ← lift (Array.to_slice_mut members)
+      let i1 ← prog.Inst.impl.arg inst
+      let (o, orbit1) ← prefilter.fold_orbit i1 orbit
+      match o with
+      | none =>
+        ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+      | some count =>
+        let orbit2 ←
+          core.slice.index.Slice.index
+            (core.slice.index.SliceIndexRangeToUsizeSlice Std.U32) orbit1
+            { «end» := count }
+        let iter ←
+          SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+            orbit2
+        let ascii ← prefilter.walk_loop1_loop0 iter none
+        match ascii with
+        | none =>
+          ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+        | some ascii1 =>
+          let iter1 ←
+            SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+              orbit2
+          let partners ← prefilter.walk_loop1_loop1 iter1 0#usize
+          if partners != 0#usize
+          then
+            if partner_positions = 2#i32
+            then
+              ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+            else
+              let i2 := alloc.vec.Vec.len stack
+              let i3 ← literals + i2
+              let i4 ← i3 + partners
+              let i5 ← i4 + 1#usize
+              let i6 ← prefilter.MAX_LITERALS
+              if i5 > i6
+              then
+                ok (done (prefilter.Walk.Emit false, stack, buf, steps1,
+                  folded))
+              else
+                let partner_positions1 ← partner_positions + 1#i32
+                let i7 := alloc.vec.Vec.len buf
+                let len ← lift (UScalar.cast .U32 i7)
+                let iter2 ←
+                  SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+                    orbit2
+                let stack1 ←
+                  prefilter.walk_loop1_loop2 iter2 stack incomplete len
+                let (b, buf1) ← prefilter.append_rune buf ascii1
+                if b
+                then
+                  let pc1 ← prog.Inst.impl.out inst
+                  ok (cont (stack1, buf1, steps1, true, pc1, incomplete,
+                    partner_positions1))
+                else
+                  ok (done (prefilter.Walk.Emit false, stack1, buf1, steps1,
+                    true))
+          else
+            let i2 := alloc.vec.Vec.len buf
+            let len ← lift (UScalar.cast .U32 i2)
+            let iter2 ←
+              SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+                orbit2
+            let stack1 ←
+              prefilter.walk_loop1_loop3 iter2 stack incomplete len
+            let (b, buf1) ← prefilter.append_rune buf ascii1
+            if b
+            then
+              let pc1 ← prog.Inst.impl.out inst
+              ok (cont (stack1, buf1, steps1, true, pc1, incomplete,
+                partner_positions))
+            else
+              ok (done (prefilter.Walk.Emit false, stack1, buf1, steps1, true))
+    | prog.InstOp.RuneAny =>
+      ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+    | prog.InstOp.RuneAnyNotNL =>
+      ok (done (prefilter.Walk.Emit false, stack, buf, steps1, folded))
+
+/-- [go_regex::prefilter::walk]: loop 5:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 190:4-278:5 -/
+@[rust_loop]
+def prefilter.walk_loop1
+  (insts : Slice prog.Inst) (literals : Std.Usize)
+  (stack : alloc.vec.Vec prefilter.Task) (buf : alloc.vec.Vec Std.U8)
+  (steps : Std.Usize) (folded : Bool) (pc : Std.U32) (incomplete : Bool)
+  (partner_positions : Std.I32) :
+  Result (prefilter.Walk × (alloc.vec.Vec prefilter.Task) × (alloc.vec.Vec
+    Std.U8) × Std.Usize × Bool)
+  := do
+  loop
+    (fun (stack1, buf1, steps1, folded1, pc1, incomplete1, partner_positions1)
+      => prefilter.walk_loop1.body insts literals stack1 buf1 steps1 folded1
+      pc1 incomplete1 partner_positions1)
+    (stack, buf, steps, folded, pc, incomplete, partner_positions)
+
+/-- [go_regex::prefilter::walk]:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 172:0-279:1 -/
+def prefilter.walk
+  (insts : Slice prog.Inst) (search : prefilter.Search) (task : prefilter.Task)
+  (literals : Std.Usize) :
+  Result (prefilter.Walk × prefilter.Search)
+  := do
+  if task.rune != prefilter.NO_RUNE
+  then
+    let (b, buf) ← prefilter.append_rune search.buf task.rune
+    if b
+    then
+      if task.pc = prefilter.END_PC
+      then ok (prefilter.Walk.Emit false, { search with buf })
+      else
+        let (w, stack, buf1, steps, folded) ←
+          prefilter.walk_loop0 insts literals search.stack buf search.steps
+            search.folded task.pc task.incomplete 0#i32
+        ok (w, { stack, buf := buf1, steps, folded })
+    else ok (prefilter.Walk.Emit false, { search with buf })
+  else
+    let (w, stack, buf, steps, folded) ←
+      prefilter.walk_loop1 insts literals search.stack search.buf search.steps
+        search.folded task.pc task.incomplete 0#i32
+    ok (w, { stack, buf, steps, folded })
+
+/-- [go_regex::prefilter::entry_alt]: loop body 0:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 150:4-166:1 -/
+@[rust_loop_body]
+def prefilter.entry_alt_loop.body
+  (insts : Slice prog.Inst) (steps : Std.Usize) (pc : Std.U32)
+  (incomplete : Bool) :
+  Result (ControlFlow (Std.Usize × Std.U32 × Bool) (Option (Std.U32 ×
+    Std.Usize × Bool)))
+  := do
+  if steps < prefilter.MAX_STEPS
+  then
+    let steps1 ← steps + 1#usize
+    let i ← lift (UScalar.cast .Usize pc)
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice prog.Inst)
+        insts i
+    match o with
+    | none => ok (done none)
+    | some inst =>
+      let io ← prog.Inst.impl.op inst
+      match io with
+      | prog.InstOp.Fail => ok (done none)
+      | prog.InstOp.Match => ok (done none)
+      | prog.InstOp.Nop =>
+        let pc1 ← prog.Inst.impl.out inst
+        ok (cont (steps1, pc1, incomplete))
+      | prog.InstOp.Alt => ok (done (some (pc, steps1, incomplete)))
+      | prog.InstOp.Capture =>
+        let pc1 ← prog.Inst.impl.out inst
+        ok (cont (steps1, pc1, true))
+      | prog.InstOp.EmptyWidth =>
+        let pc1 ← prog.Inst.impl.out inst
+        ok (cont (steps1, pc1, true))
+      | prog.InstOp.Rune => ok (done none)
+      | prog.InstOp.Rune1 => ok (done none)
+      | prog.InstOp.RuneFold => ok (done none)
+      | prog.InstOp.RuneAny => ok (done none)
+      | prog.InstOp.RuneAnyNotNL => ok (done none)
+  else ok (done none)
+
+/-- [go_regex::prefilter::entry_alt]: loop 0:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 150:4-166:1 -/
+@[rust_loop]
+def prefilter.entry_alt_loop
+  (insts : Slice prog.Inst) (steps : Std.Usize) (pc : Std.U32)
+  (incomplete : Bool) :
+  Result (Option (Std.U32 × Std.Usize × Bool))
+  := do
+  loop
+    (fun (steps1, pc1, incomplete1) => prefilter.entry_alt_loop.body insts
+      steps1 pc1 incomplete1)
+    (steps, pc, incomplete)
+
+/-- [go_regex::prefilter::entry_alt]:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 146:0-166:1 -/
+@[reducible]
+def prefilter.entry_alt
+  (insts : Slice prog.Inst) (start : Std.U32) :
+  Result (Option (Std.U32 × Std.Usize × Bool))
+  := do
+  prefilter.entry_alt_loop insts 0#usize start false
+
+/-- [go_regex::prefilter::extract_kernel]: loop body 0:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 114:4-143:1 -/
+@[rust_loop_body]
+def prefilter.extract_kernel_loop.body
+  (insts : Slice prog.Inst) (search : prefilter.Search)
+  (literals : alloc.vec.Vec (Slice Std.U8)) (exact : Bool) :
+  Result (ControlFlow (prefilter.Search × (alloc.vec.Vec (Slice Std.U8)) ×
+    Bool) (Option prefilter.LiteralSet))
+  := do
+  let b ← alloc.vec.Vec.is_empty search.stack
+  if b
+  then
+    let i := alloc.vec.Vec.len literals
+    if i < 2#usize
+    then ok (done none)
+    else
+      if exact
+      then
+        ok (done (some
+          {
+            literals,
+            complete := (¬ search.folded),
+            ascii_case_insensitive := search.folded
+          }))
+      else
+        ok (done (some
+          {
+            literals,
+            complete := false,
+            ascii_case_insensitive := search.folded
+          }))
+  else
+    let i := alloc.vec.Vec.len search.stack
+    let last ← i - 1#usize
+    let task ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        prefilter.Task) search.stack last
+    let v ←
+      alloc.vec.Vec.resize prefilter.Task.Insts.CoreCloneClone search.stack
+        last task
+    let len ← lift (UScalar.cast .Usize task.len)
+    let i1 := alloc.vec.Vec.len search.buf
+    let v1 ←
+      if len < i1
+      then alloc.vec.Vec.resize core.clone.CloneU8 search.buf len 0#u8
+      else ok search.buf
+    let i2 := alloc.vec.Vec.len literals
+    let (w, search1) ←
+      prefilter.walk insts { search with stack := v, buf := v1 } task i2
+    match w with
+    | prefilter.Walk.Pruned => ok (cont (search1, literals, exact))
+    | prefilter.Walk.Emit is_exact =>
+      let b1 ← alloc.vec.Vec.is_empty search1.buf
+      if b1
+      then ok (done none)
+      else
+        if search1.steps > prefilter.MAX_STEPS
+        then ok (done none)
+        else
+          let i3 := alloc.vec.Vec.len literals
+          let i4 ← prefilter.MAX_LITERALS
+          massert (i3 < i4)
+          let i5 := alloc.vec.Vec.len search1.buf
+          let literal := alloc.vec.Vec.with_capacity Std.U8 i5
+          let s := alloc.vec.Vec.deref search1.buf
+          let literal1 ←
+            alloc.vec.Vec.extend_from_slice core.clone.CloneU8 literal s
+          let s1 ← alloc.vec.FromBoxSliceVec.from literal1
+          let literals1 ← alloc.vec.Vec.push literals s1
+          ok (cont (search1, literals1, exact && is_exact))
+
+/-- [go_regex::prefilter::extract_kernel]: loop 0:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 114:4-143:1 -/
+@[rust_loop]
+def prefilter.extract_kernel_loop
+  (insts : Slice prog.Inst) (search : prefilter.Search)
+  (literals : alloc.vec.Vec (Slice Std.U8)) (exact : Bool) :
+  Result (Option prefilter.LiteralSet)
+  := do
+  loop
+    (fun (search1, literals1, exact1) => prefilter.extract_kernel_loop.body
+      insts search1 literals1 exact1)
+    (search, literals, exact)
+
+/-- [go_regex::prefilter::extract_kernel]:
+    Source: 'lib/go-regex/src/prefilter.rs', lines 95:0-143:1 -/
+def prefilter.extract_kernel
+  (insts : Slice prog.Inst) (start : Std.U32) :
+  Result (Option prefilter.LiteralSet)
+  := do
+  let o ← prefilter.entry_alt insts start
+  match o with
+  | none => ok none
+  | some t =>
+    let (pc, steps, incomplete) := t
+    let stack := alloc.vec.Vec.with_capacity prefilter.Task 1#usize
+    let stack1 ←
+      alloc.vec.Vec.push stack
+        ({ pc, len := 0#u32, rune := prefilter.NO_RUNE, incomplete } :
+        prefilter.Task)
+    let i ← steps - 1#usize
+    prefilter.extract_kernel_loop insts
+      {
+        stack := stack1,
+        buf := (alloc.vec.Vec.new Std.U8),
+        steps := i,
+        folded := false
+      } (alloc.vec.Vec.new (Slice Std.U8)) true
 
 /-- [go_regex::replace::MAX_GROUP_INDEX_PREFIX]
     Source: 'lib/go-regex/src/replace.rs', lines 15:0-15:50 -/

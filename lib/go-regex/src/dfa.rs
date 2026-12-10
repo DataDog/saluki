@@ -348,6 +348,27 @@ fn context(rune: u32) -> Option<u8> {
     }
 }
 
+#[inline]
+fn pending_pc(
+    pc: u16, seeds: &[u16], root: u16, restart: bool, stack: &[u16], stack_len: &mut usize, index: &mut usize,
+) -> Option<u16> {
+    if pc != 0 {
+        Some(pc)
+    } else if *stack_len != 0 {
+        *stack_len -= 1;
+        Some(stack[*stack_len])
+    } else if *index < seeds.len() {
+        let seed = seeds[*index];
+        *index += 1;
+        Some(seed)
+    } else if restart && *index == seeds.len() {
+        *index += 1;
+        Some(root)
+    } else {
+        None
+    }
+}
+
 /// Traverse an ordered epsilon closure and emit only the rune transitions
 /// before the first accept. Out is higher priority than Arg; deduplicate PCs
 /// at first visit, exactly as for capture-free Pike threads. Only a distinct
@@ -356,66 +377,67 @@ pub(super) fn determinize_step(
     insts: &[Inst], runes: &[u32], root: u16, seeds: &[u16], restart: bool, previous: Option<u8>, next: Option<u8>,
     rune: u32, output: &mut [u16],
 ) -> Option<(usize, bool)> {
-    let mut seen = [0_u64; MAX_INSTS / 64];
-    let mut emitted = [0_u64; MAX_INSTS / 64];
-    let mut stack = [0_u16; 256];
+    let mut seen_bits = [0_u64; MAX_INSTS / 64];
+    let mut emitted_bits = [0_u64; MAX_INSTS / 64];
+    let mut pending = [0_u16; 256];
+    let seen: &mut [u64] = &mut seen_bits;
+    let emitted: &mut [u64] = &mut emitted_bits;
+    let stack: &mut [u16] = &mut pending;
     let mut stack_len = 0;
     let mut len = 0;
     let mut index = 0;
-    while index < seeds.len() + usize::from(restart) {
-        let mut pc = if index < seeds.len() { seeds[index] } else { root };
-        index += 1;
-        loop {
-            while pc != 0 {
-                let at = usize::from(pc);
-                let bit = 1_u64 << (at % 64);
-                let word = &mut seen[at / 64];
-                if *word & bit != 0 {
-                    break;
+    let mut pc = 0;
+    loop {
+        let Some(current) = pending_pc(pc, seeds, root, restart, stack, &mut stack_len, &mut index) else {
+            break;
+        };
+        pc = current;
+        if pc == 0 {
+            continue;
+        }
+        let at = usize::from(pc);
+        let bit = 1_u64 << (at % 64);
+        let word = &mut seen[at / 64];
+        if *word & bit != 0 {
+            pc = 0;
+            continue;
+        }
+        *word |= bit;
+        let inst = insts[at];
+        let op = inst.op();
+        pc = inst.out() as u16;
+        match op {
+            InstOp::Fail => pc = 0,
+            InstOp::Match => return Some((len, true)),
+            InstOp::Nop | InstOp::Capture => {}
+            InstOp::Alt => {
+                if stack_len == stack.len() {
+                    return None;
                 }
-                *word |= bit;
-                let inst = insts[at];
-                let op = inst.op();
-                match op {
-                    InstOp::Fail => break,
-                    InstOp::Match => return Some((len, true)),
-                    InstOp::Nop | InstOp::Capture => {}
-                    InstOp::Alt => {
-                        if stack_len == stack.len() {
+                stack[stack_len] = inst.arg() as u16;
+                stack_len += 1;
+            }
+            InstOp::EmptyWidth => {
+                if !match_empty_width(previous, next, inst.arg() as u8) {
+                    pc = 0;
+                }
+            }
+            _ => {
+                if rune != END_OF_INPUT && inst.matches(op, rune, runes) {
+                    let target = inst.out() as usize;
+                    let bit = 1_u64 << (target % 64);
+                    let word = &mut emitted[target / 64];
+                    if target != 0 && *word & bit == 0 {
+                        if len == output.len() {
                             return None;
                         }
-                        stack[stack_len] = inst.arg() as u16;
-                        stack_len += 1;
-                    }
-                    InstOp::EmptyWidth => {
-                        if !match_empty_width(previous, next, inst.arg() as u8) {
-                            break;
-                        }
-                    }
-                    _ => {
-                        if rune != END_OF_INPUT && inst.matches(op, rune, runes) {
-                            let target = inst.out() as usize;
-                            let bit = 1_u64 << (target % 64);
-                            let word = &mut emitted[target / 64];
-                            if target != 0 && *word & bit == 0 {
-                                if len == output.len() {
-                                    return None;
-                                }
-                                *word |= bit;
-                                output[len] = target as u16;
-                                len += 1;
-                            }
-                        }
-                        break;
+                        *word |= bit;
+                        output[len] = target as u16;
+                        len += 1;
                     }
                 }
-                pc = inst.out() as u16;
+                pc = 0;
             }
-            if stack_len == 0 {
-                break;
-            }
-            stack_len -= 1;
-            pc = stack[stack_len];
         }
     }
     Some((len, false))
@@ -424,7 +446,8 @@ pub(super) fn determinize_step(
 pub(super) fn is_match_state(
     insts: &[Inst], root: u16, seeds: &[u16], restart: bool, previous: Option<u8>,
 ) -> Option<bool> {
-    let Some((_, matched)) = determinize_step(insts, &[], root, seeds, restart, previous, None, END_OF_INPUT, &mut [])
+    let mut output = [];
+    let Some((_, matched)) = determinize_step(insts, &[], root, seeds, restart, previous, None, END_OF_INPUT, &mut output)
     else {
         return None;
     };
