@@ -351,7 +351,10 @@ takes `intake`.
   one before it, ends the call with `INVALID_ARGUMENT`, with a message that says why. The call's `dd-content-encoding`
   header says how the batches are compressed (`zstd` when it is missing, `gzip` or `identity`), and its
   `dd-state-request-bytes` header says how much the stream may define, up to 5 MiB. A batch is at most 5 MiB once
-  decompressed. Only count, rate and gauge series are read, which are the ones that the sender makes.
+  decompressed. Only count, rate and gauge series are read, which are the ones that the sender makes. The messages of
+  the protocol are generated from a copy of its wire definition, in `proto/` of the protocol's folder, and its tests send
+  the batches of the real Foldspace client, which are kept as fixtures in `fixtures/`. Both are copies for now, because
+  the Foldspace repository is private and CI cannot fetch it: see `fixtures/README.md` for how they are written.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
@@ -384,7 +387,10 @@ payloads lives in it. Nothing outside the folder needs to know what the payloads
    responses to send back, and keeps whatever it must remember of its stream. The decoder that interprets the messages,
    its tests and its fixtures go in the same folder.
 2. The message types come from a crate that has them, or from `.proto` files in a `proto/` folder of the protocol.
-   Rust does not find `.proto` files by itself: list them in the `build.rs` of the intake.
+   Rust does not find `.proto` files by itself: list them in `PROTOS` of the `build.rs` of the intake, which generates
+   the Rust types, and include the generated file in a module of the protocol. A crate that CI cannot fetch cannot be a
+   dependency, because every job that builds the workspace stops when cargo cannot fetch it. In that case copy the
+   definition into `proto/`, and say in its header where it comes from.
 3. Declare the folder as a module of `grpc.rs`, and give it a `register` function that adds the method to the state. The
    function is given the stores of the intake, which are the places that the HTTP routes keep what they receive in, so a
    protocol that writes there is read by a case in the same way. Add `("<name>", <name>::register)` to the table in
@@ -393,7 +399,9 @@ payloads lives in it. Nothing outside the folder needs to know what the payloads
    gives the names to the intake in `INTAKE_GRPC_METHODS`.
 
 The intake starts a new call of the method for each gRPC call it gets, so a call keeps its own state. Its tests start a
-real gRPC client against the listener: follow the ones in `grpc.rs`.
+real gRPC client against the listener: follow the ones in `grpc.rs`. A protocol whose client is not a dependency keeps the
+batches that the client wrote as fixtures, with what the intake has to read from each, and a generator that writes them
+again: see `grpc/stateful_metrics/fixtures/` for one.
 
 ## Steps
 
