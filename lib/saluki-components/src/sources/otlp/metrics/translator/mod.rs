@@ -530,7 +530,8 @@ mod tests {
 
     use super::*;
     use crate::common::otlp::infra_attributes::ContainerTagPromotion;
-    use crate::sources::otlp::metrics::config::HistogramMode;
+    use crate::sources::otlp::metrics::config::{HistogramMode, OtlpMetricsSettings};
+    use crate::sources::otlp::tests::metrics_settings;
 
     // Fixtures shared with the submodules' own test modules.
     pub(super) fn nanos_from_seconds(s: u64) -> u64 {
@@ -1385,7 +1386,7 @@ mod tests {
         assert_eq!(namespaces, ["kube_namespace:ns"]);
     }
 
-    /// With `resource_attributes_as_tags`, the configuration turns container tag promotion off, as the Agent does. Each
+    /// With `resource_attributes_as_tags`, the translator ignores `infra_attributes_as_tags`, as the Agent does. Each
     /// custom tag then arrives as a raw tag, and no `datadog.container.tag.` copy exists to arrive with it.
     #[test]
     fn resource_attributes_as_tags_emits_custom_tags_raw() {
@@ -1394,7 +1395,12 @@ mod tests {
             .add_entity(EntityId::Container("c1".into()), &["team:platform"])
             .add_entity(EntityId::Global, &["owner:global"]);
         let mut translator = translator_with_provider(provider);
-        translator.config.resource_attributes_as_tags = true;
+        translator.config = OtlpMetricsTranslatorConfig::from_settings(&OtlpMetricsSettings {
+            resource_attributes_as_tags: true,
+            infra_attributes_as_tags: true,
+            instrumentation_scope_metadata_as_tags: false,
+            ..metrics_settings()
+        });
 
         let tags = gauge_tags(&mut translator, vec![string_attribute("container.id", "c1")]);
         assert!(tags.contains(&"team:platform".to_owned()), "{tags:?}");

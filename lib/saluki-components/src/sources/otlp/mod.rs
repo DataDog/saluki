@@ -671,7 +671,7 @@ mod tests {
     use crate::common::proxy::Destination;
 
     /// Returns metrics settings carrying the configuration defaults.
-    fn metrics_settings() -> OtlpMetricsSettings {
+    pub(super) fn metrics_settings() -> OtlpMetricsSettings {
         OtlpMetricsSettings {
             tag_cardinality: OriginTagCardinality::Low,
             histogram_mode: HistogramMode::Distributions,
@@ -995,19 +995,22 @@ mod tests {
 
     #[test]
     fn infra_attributes_as_tags_flows_to_metrics_translator() {
-        for (as_tags, expected) in [
-            (false, ContainerTagPromotion::Off),
-            (true, ContainerTagPromotion::Duplicate),
+        for (as_tags, resource_attributes_as_tags, expected) in [
+            (false, false, ContainerTagPromotion::Off),
+            (true, false, ContainerTagPromotion::Duplicate),
+            (false, true, ContainerTagPromotion::Off),
+            (true, true, ContainerTagPromotion::Off),
         ] {
             let config = config_with_metrics(OtlpMetricsSettings {
                 infra_attributes_as_tags: as_tags,
+                resource_attributes_as_tags,
                 ..metrics_settings()
             });
 
             assert_eq!(
                 config.metrics_translator_config().container_tag_promotion,
                 expected,
-                "as_tags: {as_tags}"
+                "as_tags: {as_tags}, resource_attributes_as_tags: {resource_attributes_as_tags}"
             );
         }
     }
