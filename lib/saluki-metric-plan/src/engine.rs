@@ -368,8 +368,8 @@ impl FusedMetricEngine {
                     None,
                     core.hist_config().clone(),
                 );
-                let live = std::mem::replace(core, replacement);
-                taken.insert(id.clone(), live);
+                let live = std::mem::replace(core, Box::new(replacement));
+                taken.insert(id.clone(), *live);
             }
         }
         taken
@@ -382,7 +382,7 @@ impl FusedMetricEngine {
             let id = &self.step_ids[idx];
             if let Some(live) = cores.remove(id) {
                 if let CompiledOp::Aggregate { core, .. } = &mut self.steps[idx] {
-                    *core = live;
+                    **core = live;
                     restored += 1;
                 }
             }

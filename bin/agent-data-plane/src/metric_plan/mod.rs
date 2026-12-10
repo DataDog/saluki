@@ -496,7 +496,9 @@ mod tests {
         let native_out = run_native_dogstatsd_chain(config, input.clone()).await;
 
         // 2. Lowered plan on deterministic `ReferenceInterpreter`.
-        let plan = lower_from_saluki_config(config).expect("lowering should succeed");
+        let dp = DataPlaneConfiguration::from_configuration(config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+        let plan = lower_from_saluki_config(config, &otlp).expect("lowering should succeed");
         let validated = validate_plan(&plan).expect("lowered plan must validate");
         let mut interp = ReferenceInterpreter::new(&validated, RuntimeBindings::default()).expect("interpreter init");
 
@@ -521,8 +523,11 @@ mod tests {
         // 3. Single-task `MetricRegionTransform` hosting compiled `FusedMetricEngine`.
         let mut standalone_config = config.clone();
         standalone_config.control.standalone_mode = true;
-        let (region_cfg, _) = build_metric_region_configuration(&standalone_config, RuntimeBindings::default())
-            .expect("metric region config");
+        let standalone_dp = DataPlaneConfiguration::from_configuration(&standalone_config);
+        let standalone_otlp = OtlpPlan::without_loop_check(&standalone_dp);
+        let (region_cfg, _) =
+            build_metric_region_configuration(&standalone_config, &standalone_otlp, RuntimeBindings::default())
+                .expect("metric region config");
         let (control, mut outputs) = TestComponentDriver::options()
             .with_component_id("metrics_region")
             .transform(region_cfg)
@@ -610,7 +615,7 @@ mod tests {
 
     #[tokio::test]
     async fn differential_matrix_covers_no_agg_disabled_histogram_copy_and_invalid_mapper() {
-        // Case 1: no_aggregation_pipeline disabled + copy_to_distribution + percentiles + unit clearing on `.count`.
+        // Case 1: `no_aggregation_pipeline` disabled + `copy_to_distribution` + percentiles + unit clearing on `.count`.
         let mut config = SalukiConfiguration::default();
         config.control.dogstatsd = true;
         config.domains.dogstatsd.aggregation.no_aggregation_pipeline = false;

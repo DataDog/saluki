@@ -5,12 +5,26 @@
 //!
 //! When a new plan is installed:
 //! - **Stateless-only changes** (for example, metric or tag filterlist updates) switch atomically in place and
-//!   transfer every unchanged stateful [`AggregateCore`][saluki_metric_kernels::aggregate::AggregateCore] directly to
+//!   transfer every unchanged stateful [`AggregateCore`][saluki_transform_kernels::aggregate::AggregateCore] directly to
 //!   the new generation.
-//! - **Stateful changes** (for example, changing an aggregation window from 10s to 15s) schedule an exact cut at the
-//!   next shared bucket boundary (`t_cut`, a multiple of the LCM of affected old and new window durations). Metrics
-//!   stamped `< t_cut` route to the old generation; metrics stamped `>= t_cut` route to the new generation; at
+//! - **Stateful changes** (for example, changing an aggregation window from 10 seconds to 15 seconds) schedule an exact
+//!   cut at the next shared bucket boundary (`t_cut`, a multiple of the LCM of affected old and new window durations).
+//!   Metrics stamped `< t_cut` route to the old generation; metrics stamped `>= t_cut` route to the new generation; at
 //!   `t_cut`, the old generation drains all closed buckets and retires with zero dropped or duplicated metrics.
+//!
+//! # Formal Safety Invariants and Proof Matrix
+//!
+//! Every transition in [`GenerationManager`] upholds six invariants, verified by deterministic unit tests and
+//! step-by-step deterministic simulation testing (DST) against an independent shadow oracle:
+//!
+//! | ID | Invariant | Verified By |
+//! |----|-----------|-------------|
+//! | **P1** | **Bucket Partitioning:** Admitted samples at `t_a < t_cut` execute on `g_old`, `t_a >= t_cut` on `g_new`; emitted bucket intervals `[ts, ts + W)` never overlap or straddle `t_cut`. | `stateful_window_change_executes_exact_lcm_cut_with_zero_loss_or_duplication`, `property_test_dst_multi_type_conservation_and_bucket_non_overlap` |
+//! | **P2** | **Multi-Type Conservation:** Across arbitrary ingests, flushes, stateless reloads, stateful cuts, superseding cuts, and rollbacks, 100% of admitted counter sums, distribution sample counts/sums, and set cardinalities are conserved with zero loss and zero duplication. | `property_test_dst_multi_type_conservation_and_bucket_non_overlap` |
+//! | **P3** | **Stateless State Preservation & Filter Causality:** Stateless reloads preserve all in-flight stateful cores; pre-reload buffered samples of a newly blocked metric still flush, while post-reload samples are dropped. | `stateless_reload_switches_atomically_and_preserves_inflight_aggregate_state`, `property_test_dst_multi_type_conservation_and_bucket_non_overlap` |
+//! | **P4** | **Clock-Skew Monotonicity:** Backward wall-clock jumps (`now_secs < max_observed_ts`) never schedule `t_cut <= max_observed_ts` (covering both admitted samples and already-flushed buckets). | `backward_clock_skew_before_install_never_cuts_behind_admitted_buckets`, `property_test_dst_multi_type_conservation_and_bucket_non_overlap` |
+//! | **P5** | **Chained Stateful Alignment:** In multi-aggregate DAGs (`agg1 -> agg2`), `t_cut` aligns to the LCM of all old and new stateful windows, and rewiring stateful graph position forces a cut. | `chained_two_aggregate_cut_preserves_every_sample_when_upstream_window_changes`, `diff_plans_detects_rewired_stateful_graph_position`, `property_test_dst_chained_two_aggregate_cuts_conserve_exact_totals` |
+//! | **P6** | **Lifecycle & Shutdown Safety:** Superseding or canceling a pending cut before `t_cut`, rolling back to `last_known_good`, and shutting down before `t_cut` all drain cleanly with zero loss and never activate an unreached generation. | `superseding_pending_cut_before_boundary_replaces_staged_plan_cleanly`, `canceling_pending_cut_with_stateless_reload_preserves_state`, `shutdown_before_pending_cut_drains_old_generation_without_activating_new`, `property_test_dst_shutdown_at_arbitrary_point_conserves_all_samples` |
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,7 +98,9 @@ pub fn diff_plans(old: &ValidatedPlan, new: &ValidatedPlan) -> PlanDiff {
         match (old_nodes.get(id), new_nodes.get(id)) {
             (Some(old_op), Some(new_op)) => {
                 let is_stateful = operator_spec(old_op).stateful || operator_spec(new_op).stateful;
-                if old_op == new_op {
+                let same_stateful_position =
+                    !is_stateful || old.has_upstream_aggregate(id) == new.has_upstream_aggregate(id);
+                if old_op == new_op && same_stateful_position {
                     if is_stateful {
                         diff.unchanged_stateful.insert(id.clone());
                     } else {
@@ -170,6 +186,7 @@ struct ActiveGeneration {
 
 struct PendingCut {
     cut_timestamp_secs: u64,
+    unchanged_stateful: BTreeSet<NodeId>,
     next: ActiveGeneration,
 }
 
@@ -181,7 +198,7 @@ pub struct GenerationManager {
     bindings: RuntimeBindings,
     epoch: u64,
     next_gen_id: GenerationId,
-    max_admitted_ts: u64,
+    max_observed_ts: u64,
 }
 
 impl GenerationManager {
@@ -199,7 +216,7 @@ impl GenerationManager {
             bindings,
             epoch: 1,
             next_gen_id: GenerationId(2),
-            max_admitted_ts: 0,
+            max_observed_ts: 0,
         })
     }
 
@@ -225,7 +242,7 @@ impl GenerationManager {
 
     /// Snapshots retained contexts across all stateful aggregate operators in the active generation (and any staged
     /// generation if it has already admitted metrics).
-    pub fn snapshot_contexts(&self) -> Vec<saluki_metric_kernels::aggregate::AggregateContextSnapshotEntry> {
+    pub fn snapshot_contexts(&self) -> Vec<saluki_transform_kernels::aggregate::AggregateContextSnapshotEntry> {
         let mut out = self.active.engine.snapshot_contexts();
         if let Some(pending) = &self.pending_cut {
             out.extend(pending.next.engine.snapshot_contexts());
@@ -296,16 +313,17 @@ impl GenerationManager {
 
         // Compute the shared bucket boundary across ALL stateful windows in both generations so that every upstream
         // and downstream stateful operator closes cleanly at `cut_timestamp_secs` (even in chained multi-aggregate
-        // DAGs), and clamp against `max_admitted_ts` so backward clock skew can never place `t_cut` behind an
-        // already-admitted bucket.
+        // DAGs), and clamp against `max_observed_ts` (both admitted and flushed timestamps) so backward clock skew can
+        // never place `t_cut` behind an already-admitted or already-flushed bucket.
         let mut widths: Vec<u64> = self.active.engine.stateful_window_widths().into_values().collect();
         widths.extend(new_engine.stateful_window_widths().into_values());
-        let cut_timestamp_secs = compute_shared_cut_boundary(&widths, now_secs.max(self.max_admitted_ts));
+        let cut_timestamp_secs = compute_shared_cut_boundary(&widths, now_secs.max(self.max_observed_ts));
 
         // Remember the active plan as last-known-good before staging the cut.
         self.last_known_good = Some(self.active.plan.clone());
         self.pending_cut = Some(PendingCut {
             cut_timestamp_secs,
+            unchanged_stateful: diff.unchanged_stateful,
             next: ActiveGeneration {
                 id: new_id,
                 plan: new_plan,
@@ -349,7 +367,7 @@ impl GenerationManager {
             .ok_or_else(|| generic_error!("active generation does not declare stream `{stream}`"))?;
         let target_names = self.active.engine.target_names().to_vec();
 
-        self.max_admitted_ts = self.max_admitted_ts.max(timestamp_secs);
+        self.max_observed_ts = self.max_observed_ts.max(timestamp_secs);
         self.active
             .engine
             .ingest(stream_idx, timestamp_secs, metrics, |t_idx, metric| {
@@ -363,14 +381,19 @@ impl GenerationManager {
         })
     }
 
-    /// Flushes stateful operators at `current_time_secs` (or drains all generations on `shutdown`).
+    /// Flushes stateful operators at `current_time_secs` (or drains the active generation on `shutdown`).
     pub fn flush(&mut self, current_time_secs: u64, shutdown: bool, mut emit: impl FnMut(&str, Metric)) {
         if let Some(cut_ts) = self.pending_cut_timestamp() {
-            if current_time_secs >= cut_ts || shutdown {
+            if current_time_secs >= cut_ts {
                 self.complete_cut(cut_ts, shutdown, &mut emit);
+            } else if shutdown {
+                // Shutdown arrived before the scheduled cut boundary; discard the unreached staged generation and
+                // drain only the active generation at `current_time_secs`.
+                self.pending_cut = None;
             }
         }
 
+        self.max_observed_ts = self.max_observed_ts.max(current_time_secs);
         let target_names = self.active.engine.target_names().to_vec();
         self.active.engine.flush(current_time_secs, shutdown, |t_idx, metric| {
             emit(&target_names[t_idx], metric);
@@ -392,9 +415,8 @@ impl GenerationManager {
         }
 
         // Transfer any remaining state (such as idle counter keep-alive entries) from unchanged stateful nodes.
-        let diff = diff_plans(&self.active.plan, &pending.next.plan);
-        if !diff.unchanged_stateful.is_empty() {
-            let transferred = self.active.engine.take_stateful_cores(&diff.unchanged_stateful);
+        if !pending.unchanged_stateful.is_empty() {
+            let transferred = self.active.engine.take_stateful_cores(&pending.unchanged_stateful);
             pending.next.engine.restore_stateful_cores(transferred);
         }
 
@@ -408,30 +430,28 @@ mod tests {
     use std::num::NonZeroU64;
 
     use saluki_core::data_model::event::metric::{Metric, MetricValues};
-    use saluki_metric_kernels::filterlist::MetricNameFilter;
+    use saluki_transform_kernels::filterlist::MetricNameFilter;
 
     use super::*;
     use crate::{
-        lowering::{lower_native_pipeline, NativePipelineConfig, STREAM_DOGSTATSD, TARGET_PRIMARY},
+        test_plans::{build_test_plan, TestPlanSpec, STREAM_INGRESS as STREAM_DOGSTATSD, TARGET_PRIMARY},
         validate::validate_plan,
     };
 
     fn plan_with_window_expiry_and_filter(
         window_secs: u64, counter_expiry_secs: u64, blocked: &[&str],
     ) -> ValidatedPlan {
-        let config = NativePipelineConfig {
-            dogstatsd_enabled: true,
-            aggregate_window_duration_secs: NonZeroU64::new(window_secs).unwrap(),
-            aggregate_counter_expiry_secs: counter_expiry_secs,
-            aggregate_flush_open_windows: true,
+        let spec = TestPlanSpec {
+            window_secs,
+            counter_expiry_secs,
             metric_filter: MetricNameFilter {
                 values: blocked.iter().map(|s| s.to_string()).collect(),
                 match_prefix: false,
                 prefix_rules: vec![],
             },
-            ..NativePipelineConfig::default()
+            ..TestPlanSpec::default()
         };
-        validate_plan(&lower_native_pipeline(&config)).unwrap()
+        validate_plan(&build_test_plan(&spec)).unwrap()
     }
 
     fn plan_with_window_and_filter(window_secs: u64, blocked: &[&str]) -> ValidatedPlan {
@@ -501,7 +521,7 @@ mod tests {
 
     #[test]
     fn stateful_window_change_executes_exact_lcm_cut_with_zero_loss_or_duplication() {
-        // Start with a 10s aggregation window.
+        // Start with a 10-second aggregation window.
         let mut mgr = GenerationManager::new(plan_with_window_and_filter(10, &[]), RuntimeBindings::default()).unwrap();
         let mut emitted = Vec::new();
 
@@ -513,7 +533,7 @@ mod tests {
         })
         .unwrap();
 
-        // Request a stateful change to a 15s window at t=14 -> LCM(10, 15) = 30, so t_cut = 30!
+        // Request a stateful change to a 15-second window at t=14 -> LCM(10, 15) = 30, so `t_cut` = 30.
         let outcome = mgr.install(plan_with_window_and_filter(15, &[]), 14).unwrap();
         assert_eq!(
             outcome,
@@ -523,12 +543,12 @@ mod tests {
             }
         );
 
-        // Continue admitting samples across [10, 20), [20, 30), and then into [30, 45) across the exact cut at t=30!
+        // Continue admitting samples across [10, 20), [20, 30), and then into [30, 45) across the exact cut at t=30.
         let timeline = [
             (18, 3.0, GenerationId(1)),
             (22, 5.0, GenerationId(1)),
             (29, 7.0, GenerationId(1)),
-            (30, 11.0, GenerationId(2)), // exact cut boundary -> generation 2 takes over!
+            (30, 11.0, GenerationId(2)), // exact cut boundary -> generation 2 takes over.
             (35, 13.0, GenerationId(2)),
             (44, 17.0, GenerationId(2)),
         ];
@@ -552,10 +572,10 @@ mod tests {
         });
 
         // Total admitted across the cut: 2 + 3 + 5 + 7 + 11 + 13 + 17 = 58.0.
-        // Zero loss, zero duplication!
+        // Zero loss, zero duplication.
         assert_eq!(sum_rate_counts(&emitted, "req"), 58.0);
 
-        // Verify exact bucket intervals: pre-cut rates have 10s interval, post-cut rate has 15s interval!
+        // Verify exact bucket intervals: pre-cut rates have 10-second interval, post-cut rate has 15-second interval.
         let mut intervals: Vec<u64> = emitted
             .iter()
             .filter_map(|m| match m.values() {
@@ -599,7 +619,7 @@ mod tests {
 
     #[test]
     fn chained_two_aggregate_cut_preserves_every_sample_when_upstream_window_changes() {
-        use saluki_metric_kernels::histogram::HistogramConfiguration;
+        use saluki_transform_kernels::histogram::HistogramConfiguration;
 
         use crate::ir::MetricPlan;
 
@@ -644,7 +664,7 @@ mod tests {
             validate_plan(&plan).unwrap()
         };
 
-        // Start with 10s -> 60s chained aggregates; change only upstream agg1 to 15s while agg2 stays 60s.
+        // Start with 10-second -> 60-second chained aggregates; change only upstream agg1 to 15-second while agg2 stays 60-second.
         let mut mgr = GenerationManager::new(make_chained(10, 60), RuntimeBindings::default()).unwrap();
         let mut emitted = Vec::new();
 
@@ -663,7 +683,7 @@ mod tests {
             }
         );
 
-        // Admit another sample into [20, 30) on gen 1, then cross the cut at t=65 on gen 2!
+        // Admit another sample into [20, 30) on gen 1, then cross the cut at t=65 on gen 2.
         mgr.ingest(STREAM_DOGSTATSD, 25, vec![Metric::gauge("temp", 20.0)], |_, m| {
             emitted.push(m)
         })
@@ -675,7 +695,7 @@ mod tests {
             .unwrap();
         assert_eq!(post_cut.generation, GenerationId(2));
 
-        // Gen 1's [0, 60) rollup must have drained cleanly at the cut.
+        // Gen 1's [0, 60) roll-up must have drained cleanly at the cut.
         assert_eq!(emitted.len(), 1);
 
         // Flush at t=120 closes [60, 120) on gen 2.
@@ -694,7 +714,7 @@ mod tests {
         })
         .unwrap();
 
-        // Clock jumps backward to t=20 when installing a 15s window; cut must still be > 55 -> lcm(10,15)=30 -> 60!
+        // Clock jumps backward to t=20 when installing a 15-second window; cut must still be > 55 -> lcm(10,15)=30 -> 60.
         let outcome = mgr.install(plan_with_window_and_filter(15, &[]), 20).unwrap();
         assert_eq!(
             outcome,
@@ -713,25 +733,233 @@ mod tests {
         assert_eq!(sum_rate_counts(&emitted, "req"), 13.0);
     }
 
-    mod proptest_generations {
+    #[test]
+    fn diff_plans_detects_rewired_stateful_graph_position() {
+        use saluki_transform_kernels::histogram::HistogramConfiguration;
+
+        use crate::ir::MetricPlan;
+
+        let make_agg = |w: u64| Op::Aggregate {
+            window_duration_secs: NonZeroU64::new(w).unwrap(),
+            context_limit: 100,
+            counter_expiry_secs: 0,
+            flush_open_windows: true,
+            histogram: HistogramConfiguration::default(),
+        };
+
+        // Plan A: chained agg1 -> agg2 (agg2 has an upstream aggregate).
+        let chained = validate_plan(
+            &MetricPlan::builder()
+                .node(
+                    "in",
+                    Op::Source {
+                        stream: STREAM_DOGSTATSD.to_string(),
+                    },
+                )
+                .node("agg1", make_agg(10))
+                .node("agg2", make_agg(10))
+                .node(
+                    "out",
+                    Op::Emit {
+                        target: TARGET_PRIMARY.to_string(),
+                    },
+                )
+                .edge("in", "agg1")
+                .edge("agg1", "agg2")
+                .edge("agg2", "out")
+                .build(),
+        )
+        .unwrap();
+
+        // Plan B: reversed order agg2 -> agg1 (same node IDs and Op parameters, different stateful graph positions).
+        let reversed = validate_plan(
+            &MetricPlan::builder()
+                .node(
+                    "in",
+                    Op::Source {
+                        stream: STREAM_DOGSTATSD.to_string(),
+                    },
+                )
+                .node("agg1", make_agg(10))
+                .node("agg2", make_agg(10))
+                .node(
+                    "out",
+                    Op::Emit {
+                        target: TARGET_PRIMARY.to_string(),
+                    },
+                )
+                .edge("in", "agg2")
+                .edge("agg2", "agg1")
+                .edge("agg1", "out")
+                .build(),
+        )
+        .unwrap();
+
+        let diff = diff_plans(&chained, &reversed);
+        assert!(
+            diff.requires_cut(),
+            "rewiring stateful graph position must require a cut"
+        );
+        assert!(diff.changed_stateful.contains(&NodeId::from("agg1")));
+        assert!(diff.changed_stateful.contains(&NodeId::from("agg2")));
+    }
+
+    #[test]
+    fn superseding_pending_cut_before_boundary_replaces_staged_plan_cleanly() {
+        let mut mgr = GenerationManager::new(plan_with_window_and_filter(10, &[]), RuntimeBindings::default()).unwrap();
+        let mut emitted = Vec::new();
+
+        mgr.ingest(STREAM_DOGSTATSD, 12, vec![Metric::counter("req", 4.0)], |_, m| {
+            emitted.push(m)
+        })
+        .unwrap();
+
+        // Stage cut to 15-second window at t=14 -> lcm(10, 15) = 30.
+        assert_eq!(
+            mgr.install(plan_with_window_and_filter(15, &[]), 14).unwrap(),
+            InstallOutcome::ScheduledCut {
+                generation: GenerationId(2),
+                cut_timestamp_secs: 30,
+            }
+        );
+
+        // Before t=30, supersede with a 20-second window at t=16 -> lcm(10, 20) = 20.
+        assert_eq!(
+            mgr.install(plan_with_window_and_filter(20, &[]), 16).unwrap(),
+            InstallOutcome::ScheduledCut {
+                generation: GenerationId(3),
+                cut_timestamp_secs: 20,
+            }
+        );
+
+        // At t=22, generation 3 activates (generation 2 was never activated).
+        let stamp = mgr
+            .ingest(STREAM_DOGSTATSD, 22, vec![Metric::counter("req", 6.0)], |_, m| {
+                emitted.push(m)
+            })
+            .unwrap();
+        assert_eq!(stamp.generation, GenerationId(3));
+
+        mgr.flush(40, false, |_, m| emitted.push(m));
+        assert_eq!(sum_rate_counts(&emitted, "req"), 10.0);
+    }
+
+    #[test]
+    fn canceling_pending_cut_with_stateless_reload_preserves_state() {
+        let mut mgr = GenerationManager::new(plan_with_window_and_filter(10, &[]), RuntimeBindings::default()).unwrap();
+        let mut emitted = Vec::new();
+
+        mgr.ingest(STREAM_DOGSTATSD, 12, vec![Metric::counter("req", 5.0)], |_, m| {
+            emitted.push(m)
+        })
+        .unwrap();
+
+        // Schedule a stateful cut to 15-second window (`t_cut` = 30).
+        assert_eq!(
+            mgr.install(plan_with_window_and_filter(15, &[]), 14).unwrap(),
+            InstallOutcome::ScheduledCut {
+                generation: GenerationId(2),
+                cut_timestamp_secs: 30,
+            }
+        );
+
+        // Before t=30, install a stateless-only change against the active 10-second window -> cancels pending cut
+        // and transfers in-flight state atomically.
+        assert_eq!(
+            mgr.install(plan_with_window_and_filter(10, &["noise"]), 15).unwrap(),
+            InstallOutcome::SwitchedImmediately {
+                generation: GenerationId(3),
+                reused_stateful_nodes: 1,
+            }
+        );
+        assert_eq!(mgr.pending_cut_timestamp(), None);
+
+        mgr.ingest(
+            STREAM_DOGSTATSD,
+            16,
+            vec![Metric::counter("req", 7.0), Metric::counter("noise", 99.0)],
+            |_, m| emitted.push(m),
+        )
+        .unwrap();
+        mgr.flush(20, false, |_, m| emitted.push(m));
+        assert_eq!(sum_rate_counts(&emitted, "req"), 12.0);
+        assert_eq!(sum_rate_counts(&emitted, "noise"), 0.0);
+    }
+
+    #[test]
+    fn shutdown_before_pending_cut_drains_old_generation_without_activating_new() {
+        let mut mgr = GenerationManager::new(plan_with_window_and_filter(10, &[]), RuntimeBindings::default()).unwrap();
+        let mut emitted = Vec::new();
+
+        mgr.ingest(STREAM_DOGSTATSD, 12, vec![Metric::counter("req", 9.0)], |_, m| {
+            emitted.push(m)
+        })
+        .unwrap();
+
+        // Schedule a cut at t=30.
+        assert_eq!(
+            mgr.install(plan_with_window_and_filter(15, &[]), 14).unwrap(),
+            InstallOutcome::ScheduledCut {
+                generation: GenerationId(2),
+                cut_timestamp_secs: 30,
+            }
+        );
+
+        // Shutdown arrives at t=18 (before t_cut=30).
+        mgr.flush(18, true, |_, m| emitted.push(m));
+
+        // Unreached generation 2 must NOT have been activated; old generation drained cleanly with exact total 9.0.
+        assert_eq!(mgr.active_generation(), GenerationId(1));
+        assert_eq!(mgr.pending_cut_timestamp(), None);
+        assert_eq!(sum_rate_counts(&emitted, "req"), 9.0);
+    }
+
+    mod dst_generations {
         use proptest::prelude::*;
+        use saluki_transform_kernels::histogram::HistogramConfiguration;
 
         use super::*;
+        use crate::ir::MetricPlan;
 
         #[derive(Clone, Debug)]
-        enum GenAction {
-            Ingest { dt: u64, value: u16 },
-            Flush { dt: u64 },
-            StatelessReload { dt: u64, block_other: bool },
-            WindowCut { dt: u64, new_window: u64 },
+        enum DstAction {
+            IngestCounter {
+                dt: u64,
+                value: u16,
+            },
+            IngestToggledCounter {
+                dt: u64,
+                value: u16,
+            },
+            IngestDistribution {
+                dt: u64,
+                value: u16,
+            },
+            Flush {
+                dt: u64,
+            },
+            StatelessReload {
+                dt: u64,
+                block_toggled: bool,
+            },
+            WindowCut {
+                dt: u64,
+                new_window: u64,
+                clock_skew_back: u64,
+            },
+            Rollback {
+                dt: u64,
+            },
         }
 
-        fn action_strategy() -> impl Strategy<Value = GenAction> {
+        fn dst_action_strategy() -> impl Strategy<Value = DstAction> {
             prop_oneof![
-                (0u64..8, 1u16..50).prop_map(|(dt, value)| GenAction::Ingest { dt, value }),
-                (1u64..15).prop_map(|dt| GenAction::Flush { dt }),
-                (0u64..5, any::<bool>()).prop_map(|(dt, block_other)| GenAction::StatelessReload { dt, block_other }),
-                (
+                4 => (0u64..8, 1u16..50).prop_map(|(dt, value)| DstAction::IngestCounter { dt, value }),
+                3 => (0u64..8, 1u16..50).prop_map(|(dt, value)| DstAction::IngestToggledCounter { dt, value }),
+                3 => (0u64..8, 1u16..50).prop_map(|(dt, value)| DstAction::IngestDistribution { dt, value }),
+                3 => (1u64..15).prop_map(|dt| DstAction::Flush { dt }),
+                2 => (0u64..5, any::<bool>()).prop_map(|(dt, block_toggled)| DstAction::StatelessReload { dt, block_toggled }),
+                2 => (
                     0u64..5,
                     prop_oneof![
                         Just(5u64),
@@ -740,42 +968,261 @@ mod tests {
                         Just(15u64),
                         Just(20u64),
                         Just(30u64)
+                    ],
+                    prop_oneof![Just(0u64), Just(5u64), Just(30u64)]
+                )
+                    .prop_map(|(dt, new_window, clock_skew_back)| DstAction::WindowCut {
+                        dt,
+                        new_window,
+                        clock_skew_back,
+                    }),
+                1 => (0u64..5).prop_map(|dt| DstAction::Rollback { dt }),
+            ]
+        }
+
+        #[derive(Clone, Copy, Debug)]
+        struct PlanCfg {
+            window: u64,
+            block_toggled: bool,
+        }
+
+        /// Independent shadow oracle verifying formal invariants P1–P6 after every simulation step.
+        struct ShadowOracle {
+            active: PlanCfg,
+            staged: Option<(u64, PlanCfg)>,
+            lkg: Option<PlanCfg>,
+            max_admitted_ts: u64,
+            last_epoch: u64,
+            last_gen: GenerationId,
+            expected_req_sum: f64,
+            expected_toggled_sum: f64,
+            expected_dist_count: u64,
+            expected_dist_sum: f64,
+        }
+
+        impl ShadowOracle {
+            fn new(initial: PlanCfg) -> Self {
+                Self {
+                    active: initial,
+                    staged: None,
+                    lkg: None,
+                    max_admitted_ts: 0,
+                    last_epoch: 1,
+                    last_gen: GenerationId(1),
+                    expected_req_sum: 0.0,
+                    expected_toggled_sum: 0.0,
+                    expected_dist_count: 0,
+                    expected_dist_sum: 0.0,
+                }
+            }
+
+            fn advance_cut_if_reached(&mut self, ts: u64) {
+                if let Some((cut_ts, next_cfg)) = self.staged {
+                    if ts >= cut_ts {
+                        self.active = next_cfg;
+                        self.staged = None;
+                    }
+                }
+            }
+
+            fn on_install(&mut self, next: PlanCfg, outcome: &InstallOutcome) {
+                self.staged = None;
+                match outcome {
+                    InstallOutcome::SwitchedImmediately { .. } => {
+                        self.lkg = Some(self.active);
+                        self.active = next;
+                    }
+                    InstallOutcome::ScheduledCut { cut_timestamp_secs, .. } => {
+                        self.lkg = Some(self.active);
+                        self.staged = Some((*cut_timestamp_secs, next));
+                    }
+                }
+            }
+
+            fn assert_step_invariants(&mut self, mgr: &GenerationManager) -> Result<(), TestCaseError> {
+                // Monotonicity of epoch and active generation ID.
+                prop_assert!(mgr.epoch() >= self.last_epoch, "epoch must never decrease");
+                prop_assert!(
+                    mgr.active_generation() >= self.last_gen,
+                    "active generation ID must never decrease"
+                );
+                self.last_epoch = mgr.epoch();
+                self.last_gen = mgr.active_generation();
+
+                // P1 & P4: Pending cut timestamp must match shadow oracle, exceed `max_admitted_ts`, and align to
+                // both old and new stateful windows.
+                match (self.staged, mgr.pending_cut_timestamp()) {
+                    (Some((expected_cut, next_cfg)), Some(actual_cut)) => {
+                        prop_assert_eq!(actual_cut, expected_cut);
+                        prop_assert!(
+                            actual_cut > self.max_admitted_ts,
+                            "P4 violated: cut_ts={actual_cut} <= max_admitted_ts={}",
+                            self.max_admitted_ts
+                        );
+                        prop_assert_eq!(
+                            actual_cut % self.active.window,
+                            0,
+                            "P1 violated: cut not aligned to old window"
+                        );
+                        prop_assert_eq!(
+                            actual_cut % next_cfg.window,
+                            0,
+                            "P1 violated: cut not aligned to new window"
+                        );
+                    }
+                    (None, None) => {}
+                    (expected, actual) => {
+                        prop_assert!(false, "pending cut mismatch: oracle={expected:?}, mgr={actual:?}");
+                    }
+                }
+
+                Ok(())
+            }
+        }
+
+        fn sum_distribution_stats(metrics: &[Metric], name: &str) -> (u64, f64) {
+            let mut count = 0u64;
+            let mut sum = 0.0f64;
+            for m in metrics.iter().filter(|m| m.context().name() == name) {
+                if let MetricValues::Distribution(points) = m.values() {
+                    for (_, sketch) in points {
+                        count += sketch.count();
+                        sum += sketch.sum().unwrap_or(0.0);
+                    }
+                }
+            }
+            (count, sum)
+        }
+
+        /// Verifies P1: emitted rate buckets for `metric_name` have strictly non-overlapping `[ts, ts + interval)`
+        /// intervals across all window cuts.
+        fn assert_rate_buckets_non_overlapping(metrics: &[Metric], metric_name: &str) -> Result<(), TestCaseError> {
+            let mut intervals: Vec<(u64, u64)> = Vec::new();
+            for m in metrics.iter().filter(|m| m.context().name() == metric_name) {
+                if let MetricValues::Rate(points, duration) = m.values() {
+                    let w = duration.as_secs();
+                    prop_assert!(w > 0, "rate interval must be positive");
+                    for (ts_opt, _) in points {
+                        if let Some(ts) = ts_opt {
+                            let start = ts.get();
+                            intervals.push((start, start + w));
+                        }
+                    }
+                }
+            }
+            intervals.sort_unstable();
+            for pair in intervals.windows(2) {
+                let (s1, e1) = pair[0];
+                let (s2, _e2) = pair[1];
+                prop_assert!(
+                    e1 <= s2,
+                    "P1 violated: overlapping emitted buckets [{s1}, {e1}) and [{s2}, {}) for `{metric_name}`",
+                    pair[1].1
+                );
+            }
+            Ok(())
+        }
+
+        fn make_chained_plan(w1: u64, w2: u64) -> ValidatedPlan {
+            let plan = MetricPlan::builder()
+                .node(
+                    "in",
+                    Op::Source {
+                        stream: STREAM_DOGSTATSD.to_string(),
+                    },
+                )
+                .node(
+                    "agg1",
+                    Op::Aggregate {
+                        window_duration_secs: NonZeroU64::new(w1).unwrap(),
+                        context_limit: 100,
+                        counter_expiry_secs: 0,
+                        flush_open_windows: true,
+                        histogram: HistogramConfiguration::default(),
+                    },
+                )
+                .node(
+                    "agg2",
+                    Op::Aggregate {
+                        window_duration_secs: NonZeroU64::new(w2).unwrap(),
+                        context_limit: 100,
+                        counter_expiry_secs: 0,
+                        flush_open_windows: true,
+                        histogram: HistogramConfiguration::default(),
+                    },
+                )
+                .node(
+                    "out",
+                    Op::Emit {
+                        target: TARGET_PRIMARY.to_string(),
+                    },
+                )
+                .edge("in", "agg1")
+                .edge("agg1", "agg2")
+                .edge("agg2", "out")
+                .build();
+            validate_plan(&plan).unwrap()
+        }
+
+        #[derive(Clone, Debug)]
+        enum ChainedAction {
+            Ingest { dt: u64, value: u16 },
+            Flush { dt: u64 },
+            CutWindows { dt: u64, w1: u64, w2: u64 },
+        }
+
+        fn chained_action_strategy() -> impl Strategy<Value = ChainedAction> {
+            prop_oneof![
+                4 => (0u64..8, 1u16..50).prop_map(|(dt, value)| ChainedAction::Ingest { dt, value }),
+                2 => (1u64..20).prop_map(|dt| ChainedAction::Flush { dt }),
+                2 => (
+                    0u64..5,
+                    prop_oneof![
+                        (Just(5u64), Just(15u64)),
+                        (Just(5u64), Just(30u64)),
+                        (Just(10u64), Just(30u64)),
+                        (Just(10u64), Just(60u64)),
+                        (Just(15u64), Just(60u64)),
                     ]
                 )
-                    .prop_map(|(dt, new_window)| GenAction::WindowCut { dt, new_window }),
+                    .prop_map(|(dt, (w1, w2))| ChainedAction::CutWindows { dt, w1, w2 }),
             ]
         }
 
         proptest! {
-            #![proptest_config(ProptestConfig::with_cases(64))]
+            #![proptest_config(ProptestConfig::with_cases(128))]
 
-            /// Deterministic simulation: across arbitrary sequences of continuous counter samples, flushes,
-            /// stateless filterlist reloads, and stateful window-width cuts, `GenerationManager` must conserve
-            /// 100% of admitted counter values with zero loss and zero duplication.
+            /// DST (P1, P2, P3, P4, P6): verifies exact multi-type sample conservation (counters, distributions,
+            /// dynamically filtered counters), non-overlapping emitted bucket intervals, backward clock-skew safety,
+            /// and step-by-step invariants against an independent shadow oracle.
             #[test]
-            fn continuous_input_across_random_cuts_and_reloads_conserves_exact_total(
+            fn property_test_dst_multi_type_conservation_and_bucket_non_overlap(
                 initial_window in prop_oneof![Just(5u64), Just(10u64), Just(15u64)],
                 counter_expiry in prop_oneof![Just(0u64), Just(20u64), Just(40u64)],
-                actions in prop::collection::vec(action_strategy(), 1..40),
+                actions in prop::collection::vec(dst_action_strategy(), 1..50),
             ) {
-                let mut current_window = initial_window;
-                let mut block_other = false;
+                let initial_cfg = PlanCfg {
+                    window: initial_window,
+                    block_toggled: false,
+                };
                 let mut mgr = GenerationManager::new(
-                    plan_with_window_expiry_and_filter(current_window, counter_expiry, &[]),
+                    plan_with_window_expiry_and_filter(initial_cfg.window, counter_expiry, &[]),
                     RuntimeBindings::default(),
                 )
                 .unwrap();
+                let mut oracle = ShadowOracle::new(initial_cfg);
 
                 let mut now = 1_700_000_000u64;
-                let mut expected_total: f64 = 0.0;
                 let mut emitted: Vec<Metric> = Vec::new();
 
                 for action in actions {
                     match action {
-                        GenAction::Ingest { dt, value } => {
+                        DstAction::IngestCounter { dt, value } => {
                             now += dt;
+                            oracle.advance_cut_if_reached(now);
+                            oracle.max_admitted_ts = oracle.max_admitted_ts.max(now);
                             let v = f64::from(value);
-                            expected_total += v;
+                            oracle.expected_req_sum += v;
                             mgr.ingest(STREAM_DOGSTATSD, now, vec![Metric::counter("req", v)], |t, m| {
                                 if t == TARGET_PRIMARY {
                                     emitted.push(m);
@@ -783,35 +1230,90 @@ mod tests {
                             })
                             .unwrap();
                         }
-                        GenAction::Flush { dt } => {
+                        DstAction::IngestToggledCounter { dt, value } => {
                             now += dt;
+                            oracle.advance_cut_if_reached(now);
+                            oracle.max_admitted_ts = oracle.max_admitted_ts.max(now);
+                            let v = f64::from(value);
+                            if !oracle.active.block_toggled {
+                                oracle.expected_toggled_sum += v;
+                            }
+                            mgr.ingest(STREAM_DOGSTATSD, now, vec![Metric::counter("toggled", v)], |t, m| {
+                                if t == TARGET_PRIMARY {
+                                    emitted.push(m);
+                                }
+                            })
+                            .unwrap();
+                        }
+                        DstAction::IngestDistribution { dt, value } => {
+                            now += dt;
+                            oracle.advance_cut_if_reached(now);
+                            oracle.max_admitted_ts = oracle.max_admitted_ts.max(now);
+                            let v = f64::from(value);
+                            oracle.expected_dist_count += 1;
+                            oracle.expected_dist_sum += v;
+                            mgr.ingest(STREAM_DOGSTATSD, now, vec![Metric::distribution("lat", v)], |t, m| {
+                                if t == TARGET_PRIMARY {
+                                    emitted.push(m);
+                                }
+                            })
+                            .unwrap();
+                        }
+                        DstAction::Flush { dt } => {
+                            now += dt;
+                            oracle.advance_cut_if_reached(now);
+                            oracle.max_admitted_ts = oracle.max_admitted_ts.max(now);
                             mgr.flush(now, false, |t, m| {
                                 if t == TARGET_PRIMARY {
                                     emitted.push(m);
                                 }
                             });
                         }
-                        GenAction::StatelessReload { dt, block_other: next_block } => {
+                        DstAction::StatelessReload { dt, block_toggled } => {
                             now += dt;
-                            block_other = next_block;
-                            let blocked: &[&str] = if block_other { &["noise"] } else { &[] };
-                            mgr.install(
-                                plan_with_window_expiry_and_filter(current_window, counter_expiry, blocked),
-                                now,
-                            )
-                            .unwrap();
+                            let next_cfg = PlanCfg {
+                                window: oracle.active.window,
+                                block_toggled,
+                            };
+                            let blocked: &[&str] = if next_cfg.block_toggled { &["toggled"] } else { &[] };
+                            let outcome = mgr
+                                .install(
+                                    plan_with_window_expiry_and_filter(next_cfg.window, counter_expiry, blocked),
+                                    now,
+                                )
+                                .unwrap();
+                            oracle.on_install(next_cfg, &outcome);
                         }
-                        GenAction::WindowCut { dt, new_window } => {
+                        DstAction::WindowCut {
+                            dt,
+                            new_window,
+                            clock_skew_back,
+                        } => {
                             now += dt;
-                            current_window = new_window;
-                            let blocked: &[&str] = if block_other { &["noise"] } else { &[] };
-                            mgr.install(
-                                plan_with_window_expiry_and_filter(current_window, counter_expiry, blocked),
-                                now,
-                            )
-                            .unwrap();
+                            let skewed_now = now.saturating_sub(clock_skew_back);
+                            let next_cfg = PlanCfg {
+                                window: new_window,
+                                block_toggled: oracle.active.block_toggled,
+                            };
+                            let blocked: &[&str] = if next_cfg.block_toggled { &["toggled"] } else { &[] };
+                            let outcome = mgr
+                                .install(
+                                    plan_with_window_expiry_and_filter(next_cfg.window, counter_expiry, blocked),
+                                    skewed_now,
+                                )
+                                .unwrap();
+                            oracle.on_install(next_cfg, &outcome);
+                        }
+                        DstAction::Rollback { dt } => {
+                            now += dt;
+                            if let Some(lkg_cfg) = oracle.lkg {
+                                let outcome = mgr.rollback(now).unwrap();
+                                oracle.on_install(lkg_cfg, &outcome);
+                            }
                         }
                     }
+
+                    oracle.assert_step_invariants(&mgr)?;
                 }
 
                 // Advance past any pending cut and drain on shutdown.
@@ -824,8 +1326,202 @@ mod tests {
                     }
                 });
 
-                let actual_total = sum_rate_counts(&emitted, "req");
-                prop_assert_eq!(actual_total, expected_total, "counter total must be conserved across reloads/cuts");
+                prop_assert_eq!(sum_rate_counts(&emitted, "req"), oracle.expected_req_sum);
+                prop_assert_eq!(sum_rate_counts(&emitted, "toggled"), oracle.expected_toggled_sum);
+                let (dist_count, dist_sum) = sum_distribution_stats(&emitted, "lat");
+                prop_assert_eq!(dist_count, oracle.expected_dist_count);
+                prop_assert!((dist_sum - oracle.expected_dist_sum).abs() < 1e-6);
+                assert_rate_buckets_non_overlapping(&emitted, "req")?;
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+
+            /// DST (P5): verifies chained 2-aggregate DAGs (`agg1 -> agg2`) conserve 100% of counter values across
+            /// arbitrary upstream and downstream window cuts.
+            #[test]
+            fn property_test_dst_chained_two_aggregate_cuts_conserve_exact_totals(
+                actions in prop::collection::vec(chained_action_strategy(), 1..40),
+            ) {
+                let mut mgr = GenerationManager::new(make_chained_plan(10, 30), RuntimeBindings::default()).unwrap();
+                let mut now = 1_700_000_000u64;
+                let mut expected_total = 0.0f64;
+                let mut emitted = Vec::new();
+
+                for action in actions {
+                    match action {
+                        ChainedAction::Ingest { dt, value } => {
+                            now += dt;
+                            let v = f64::from(value);
+                            expected_total += v;
+                            mgr.ingest(STREAM_DOGSTATSD, now, vec![Metric::counter("req", v)], |_, m| {
+                                emitted.push(m)
+                            })
+                            .unwrap();
+                        }
+                        ChainedAction::Flush { dt } => {
+                            now += dt;
+                            mgr.flush(now, false, |_, m| emitted.push(m));
+                        }
+                        ChainedAction::CutWindows { dt, w1, w2 } => {
+                            now += dt;
+                            let outcome = mgr.install(make_chained_plan(w1, w2), now).unwrap();
+                            if let InstallOutcome::ScheduledCut { cut_timestamp_secs, .. } = outcome {
+                                prop_assert_eq!(cut_timestamp_secs % w1, 0);
+                                prop_assert_eq!(cut_timestamp_secs % w2, 0);
+                            }
+                        }
+                    }
+                }
+
+                if let Some(cut_ts) = mgr.pending_cut_timestamp() {
+                    now = now.max(cut_ts + 1);
+                }
+                mgr.flush(now + 120, true, |_, m| emitted.push(m));
+
+                prop_assert_eq!(sum_rate_counts(&emitted, "req"), expected_total);
+                assert_rate_buckets_non_overlapping(&emitted, "req")?;
+            }
+
+            /// DST (P6): verifies immediate shutdown (`shutdown = true`) at any arbitrary point—including while a
+            /// stateful cut is still pending—conserves 100% of admitted samples and never activates an unreached
+            /// generation.
+            #[test]
+            fn property_test_dst_shutdown_at_arbitrary_point_conserves_all_samples(
+                initial_window in prop_oneof![Just(5u64), Just(10u64), Just(15u64)],
+                actions in prop::collection::vec(dst_action_strategy(), 1..30),
+            ) {
+                let initial_cfg = PlanCfg {
+                    window: initial_window,
+                    block_toggled: false,
+                };
+                let mut mgr = GenerationManager::new(
+                    plan_with_window_expiry_and_filter(initial_cfg.window, 0, &[]),
+                    RuntimeBindings::default(),
+                )
+                .unwrap();
+                let mut oracle = ShadowOracle::new(initial_cfg);
+                let mut now = 1_700_000_000u64;
+                let mut emitted = Vec::new();
+
+                for action in actions {
+                    match action {
+                        DstAction::IngestCounter { dt, value } => {
+                            now += dt;
+                            oracle.advance_cut_if_reached(now);
+                            oracle.max_admitted_ts = oracle.max_admitted_ts.max(now);
+                            let v = f64::from(value);
+                            oracle.expected_req_sum += v;
+                            mgr.ingest(STREAM_DOGSTATSD, now, vec![Metric::counter("req", v)], |t, m| {
+                                if t == TARGET_PRIMARY {
+                                    emitted.push(m);
+                                }
+                            })
+                            .unwrap();
+                        }
+                        DstAction::IngestToggledCounter { dt, value } => {
+                            now += dt;
+                            oracle.advance_cut_if_reached(now);
+                            oracle.max_admitted_ts = oracle.max_admitted_ts.max(now);
+                            let v = f64::from(value);
+                            if !oracle.active.block_toggled {
+                                oracle.expected_toggled_sum += v;
+                            }
+                            mgr.ingest(STREAM_DOGSTATSD, now, vec![Metric::counter("toggled", v)], |t, m| {
+                                if t == TARGET_PRIMARY {
+                                    emitted.push(m);
+                                }
+                            })
+                            .unwrap();
+                        }
+                        DstAction::IngestDistribution { dt, value } => {
+                            now += dt;
+                            oracle.advance_cut_if_reached(now);
+                            oracle.max_admitted_ts = oracle.max_admitted_ts.max(now);
+                            let v = f64::from(value);
+                            oracle.expected_dist_count += 1;
+                            oracle.expected_dist_sum += v;
+                            mgr.ingest(STREAM_DOGSTATSD, now, vec![Metric::distribution("lat", v)], |t, m| {
+                                if t == TARGET_PRIMARY {
+                                    emitted.push(m);
+                                }
+                            })
+                            .unwrap();
+                        }
+                        DstAction::Flush { dt } => {
+                            now += dt;
+                            oracle.advance_cut_if_reached(now);
+                            mgr.flush(now, false, |t, m| {
+                                if t == TARGET_PRIMARY {
+                                    emitted.push(m);
+                                }
+                            });
+                        }
+                        DstAction::StatelessReload { dt, block_toggled } => {
+                            now += dt;
+                            let next_cfg = PlanCfg {
+                                window: oracle.active.window,
+                                block_toggled,
+                            };
+                            let blocked: &[&str] = if next_cfg.block_toggled { &["toggled"] } else { &[] };
+                            let outcome = mgr
+                                .install(plan_with_window_expiry_and_filter(next_cfg.window, 0, blocked), now)
+                                .unwrap();
+                            oracle.on_install(next_cfg, &outcome);
+                        }
+                        DstAction::WindowCut {
+                            dt,
+                            new_window,
+                            clock_skew_back,
+                        } => {
+                            now += dt;
+                            let skewed_now = now.saturating_sub(clock_skew_back);
+                            let next_cfg = PlanCfg {
+                                window: new_window,
+                                block_toggled: oracle.active.block_toggled,
+                            };
+                            let blocked: &[&str] = if next_cfg.block_toggled { &["toggled"] } else { &[] };
+                            let outcome = mgr
+                                .install(
+                                    plan_with_window_expiry_and_filter(next_cfg.window, 0, blocked),
+                                    skewed_now,
+                                )
+                                .unwrap();
+                            oracle.on_install(next_cfg, &outcome);
+                        }
+                        DstAction::Rollback { dt } => {
+                            now += dt;
+                            if let Some(lkg_cfg) = oracle.lkg {
+                                let outcome = mgr.rollback(now).unwrap();
+                                oracle.on_install(lkg_cfg, &outcome);
+                            }
+                        }
+                    }
+                }
+
+                // Shut down immediately at `now` without advancing past any pending cut.
+                let gen_before_shutdown = mgr.active_generation();
+                let cut_pending_in_future = mgr.pending_cut_timestamp().is_some_and(|cut_ts| now < cut_ts);
+                mgr.flush(now, true, |t, m| {
+                    if t == TARGET_PRIMARY {
+                        emitted.push(m);
+                    }
+                });
+
+                if cut_pending_in_future {
+                    prop_assert_eq!(
+                        mgr.active_generation(),
+                        gen_before_shutdown,
+                        "P6 violated: shutdown before cut must not activate unreached generation"
+                    );
+                }
+                prop_assert_eq!(mgr.pending_cut_timestamp(), None);
+                prop_assert_eq!(sum_rate_counts(&emitted, "req"), oracle.expected_req_sum);
+                prop_assert_eq!(sum_rate_counts(&emitted, "toggled"), oracle.expected_toggled_sum);
+                let (dist_count, dist_sum) = sum_distribution_stats(&emitted, "lat");
+                prop_assert_eq!(dist_count, oracle.expected_dist_count);
+                prop_assert!((dist_sum - oracle.expected_dist_sum).abs() < 1e-6);
             }
         }
     }

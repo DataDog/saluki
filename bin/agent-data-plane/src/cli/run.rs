@@ -471,7 +471,7 @@ async fn add_programmable_metrics_pipeline_to_blueprint(
         None
     };
 
-    let (mut region_config, initial_plan) = build_metric_region_configuration(&config, otlp, bindings)?;
+    let (mut region_config, _initial_plan) = build_metric_region_configuration(&config, otlp, bindings)?;
     if let Some(duration) = host_tags_expiry {
         region_config = region_config.with_host_tags_expiry(HOST_TAGS_BINDING, duration);
     }
@@ -479,12 +479,10 @@ async fn add_programmable_metrics_pipeline_to_blueprint(
         region_config = region_config.with_context_snapshot_receiver(receiver);
     }
 
-    let fallback_plan = initial_plan;
-    let live_plans = config_system.live(|cfg| cfg).map(move |cfg| {
-        let dp = DataPlaneConfiguration::from_configuration(cfg);
-        let live_otlp = OtlpPlan::without_loop_check(&dp);
-        lower_from_saluki_config(cfg, &live_otlp).unwrap_or_else(|_| fallback_plan.clone())
-    });
+    let live_otlp = otlp.clone();
+    let live_plans = config_system
+        .live(|cfg| cfg)
+        .map(move |cfg| lower_from_saluki_config(cfg, &live_otlp).map_err(|e| e.to_string()));
     let live_mirroring = config_system
         .live(|cfg| &cfg.domains.multi_region_failover.metric_mirroring)
         .map(metric_mirroring);
