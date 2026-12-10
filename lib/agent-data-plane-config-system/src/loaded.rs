@@ -905,15 +905,22 @@ mod tests {
             if let Some(value) = file {
                 contents.push_str(&format!("apm_config:\n  bucket_size_seconds: {value}\n"));
             }
+            // An explicit snapshot, so that variables inherited from the process can't change the inputs.
             let vars: Vec<_> = environment
-                .map(|value| ("DD_APM_CONFIG_BUCKET_SIZE_SECONDS", value))
+                .map(|value| ("DD_APM_CONFIG_BUCKET_SIZE_SECONDS".to_owned(), value.to_owned()))
                 .into_iter()
                 .collect();
 
-            let loaded = load_with_environment("bucket_size", &contents, &vars)
-                .unwrap_or_else(|e| panic!("{file:?} {environment:?} should load: {e}"));
+            let local = read_local(
+                &contents,
+                Path::new("bucket_size.yaml"),
+                &vars,
+                EnvPrecedence::AfterFile,
+                datadog_renamed_keys(),
+            )
+            .and_then(|reading| reading.local)
+            .unwrap_or_else(|e| panic!("{file:?} {environment:?} should load: {e}"));
 
-            let local = loaded.local();
             assert_eq!(
                 local.domains.traces.stats_bucket_duration,
                 std::time::Duration::from_secs(10)
