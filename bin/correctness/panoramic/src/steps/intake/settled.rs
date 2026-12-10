@@ -26,7 +26,8 @@
 //!   follows the last bucket. Then the step waits until the sender has sent no metrics, events or service checks
 //!   request for [`AFTER_FLUSH`]. If no flush comes within [`NO_FLUSH`] of the mark, the last bucket went out before
 //!   the mark, and the step ends. A request that carries only internal telemetry, such as the liveness metric of ADP,
-//!   is not a flush.
+//!   is not a flush. This path also covers a flush that is later than [`NO_FLUSH`] allows, so a slow side can pass
+//!   it with a partial snapshot, and `compare` then fails.
 //! - `otlp_metrics`, `logs` and `spans`: neither side aggregates these. The step waits until the sender has sent no
 //!   request on the route for a quiet window. `spans` is for a case whose `compare` reads no trace statistics.
 //! - `traces`: spans and trace statistics. Neither side sends anything that shows that its last statistics bucket has
@@ -37,7 +38,7 @@
 //! A quiet window starts at the start of its wait, and starts again whenever a read shows a new request of the sender.
 //! Every request of the sender counts, also one that carries only internal telemetry. A heartbeat comes every 15
 //! seconds at most, which is longer than every window, so it can make the wait longer, and never shorter. A side that is
-//! slow keeps sending, and the step waits for it until `timeout`.
+//! slow keeps sending, and the step waits for it until `timeout`, except for a late DogStatsD flush as above.
 //!
 //! When the wait ends, the step fails unless the intake holds at least one request of the sender on the routes of the
 //! rule, and for `traces` on both routes. This catches a wrong `sender`, which would otherwise end a quiet window at
@@ -107,8 +108,12 @@ const OTLP_METRICS_QUIET: Duration = Duration::from_secs(8);
 const SPANS_AND_LOGS_QUIET: Duration = Duration::from_secs(8);
 
 /// When the last trace statistics bucket has gone out, from the start of the step: 30 seconds for the bucket to flush
-/// (`lib/saluki-components/src/transforms/apm_stats/span_concentrator.rs`), 2 seconds for the stats encoder of ADP, and 3
-/// seconds to spare.
+/// (`lib/saluki-components/src/transforms/apm_stats/span_concentrator.rs` for ADP), 2 seconds for the stats encoder of
+/// ADP, and 3 seconds to spare. The trace-agent keeps 2 buckets of 10 seconds and flushes on a 10 second ticker, so a
+/// bucket goes out up to 30 seconds after it opens, and its stats writer sends it at once
+/// (<https://github.com/DataDog/datadog-agent/blob/b2a1cccd135a38a470a0247f4b29995361ce4432/pkg/trace/stats/span_concentrator.go#L641>,
+/// <https://github.com/DataDog/datadog-agent/blob/b2a1cccd135a38a470a0247f4b29995361ce4432/pkg/trace/stats/concentrator.go#L126>,
+/// <https://github.com/DataDog/datadog-agent/blob/b2a1cccd135a38a470a0247f4b29995361ce4432/pkg/trace/writer/stats.go#L161-L174>).
 const TRACE_STATS_WAIT: Duration = Duration::from_secs(35);
 
 /// The quiet window of trace statistics after [`TRACE_STATS_WAIT`], for a payload that is still on its way.
@@ -537,7 +542,7 @@ impl IntakeSettled {
             return Ok(Settled {
                 message: format!(
                     "'{}' got no flush from '{}' in the {}s after the step looked for one, so its last flush had \
-                     already come.",
+                     already come, or is later than the step allows.",
                     on,
                     sender,
                     NO_FLUSH.as_secs()
