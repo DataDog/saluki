@@ -699,17 +699,19 @@ fn flush_steps(
                 let started = Instant::now();
                 let mut batch_series: u64 = 0;
                 let mut batch_sketches: u64 = 0;
+                let mut record_closed = |values: &MetricValues| {
+                    if values.is_serie() {
+                        batch_series += 1;
+                    } else if values.is_sketch() {
+                        batch_sketches += 1;
+                    }
+                };
                 if let Some(next_idx) = *next {
                     let base = idx + 1;
                     let rel_next = next_idx - base;
                     if *sort_flushed_output {
                         let start = tail_inboxes[rel_next].len();
-                        core.flush_into(current_time_secs, flush_open, |metric| {
-                            if matches!(metric.values(), MetricValues::Distribution(_)) {
-                                batch_sketches += 1;
-                            } else {
-                                batch_series += 1;
-                            }
+                        core.flush_into_with_closed(current_time_secs, flush_open, &mut record_closed, |metric| {
                             tail_inboxes[rel_next].push(metric);
                         });
                         crate::interpreter::sort_metrics_canonically(&mut tail_inboxes[rel_next][start..]);
@@ -717,12 +719,7 @@ fn flush_steps(
                             run_steps_from_offset(tail, tail_inboxes, scratch, base, next_idx, current_time_secs, emit);
                         }
                     } else {
-                        core.flush_into(current_time_secs, flush_open, |metric| {
-                            if matches!(metric.values(), MetricValues::Distribution(_)) {
-                                batch_sketches += 1;
-                            } else {
-                                batch_series += 1;
-                            }
+                        core.flush_into_with_closed(current_time_secs, flush_open, &mut record_closed, |metric| {
                             tail_inboxes[rel_next].push(metric);
                             if tail_inboxes[rel_next].len() >= FLUSH_CHUNK_SIZE {
                                 run_steps_from_offset(
@@ -741,13 +738,7 @@ fn flush_steps(
                         }
                     }
                 } else {
-                    core.flush_into(current_time_secs, flush_open, |metric| {
-                        if matches!(metric.values(), MetricValues::Distribution(_)) {
-                            batch_sketches += 1;
-                        } else {
-                            batch_series += 1;
-                        }
-                    });
+                    core.flush_into_with_closed(current_time_secs, flush_open, &mut record_closed, |_| {});
                 }
                 let elapsed_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 *flushes += 1;

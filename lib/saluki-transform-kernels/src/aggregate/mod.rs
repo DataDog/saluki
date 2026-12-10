@@ -207,10 +207,19 @@ impl AggregateCore<()> {
     }
 
     /// Flushes all closed buckets (or all buckets when `flush_open_buckets` is `true`) into `on_metric`.
-    pub fn flush_into(&mut self, current_time: u64, flush_open_buckets: bool, mut on_metric: impl FnMut(Metric)) {
+    pub fn flush_into(&mut self, current_time: u64, flush_open_buckets: bool, on_metric: impl FnMut(Metric)) {
+        self.flush_into_with_closed(current_time, flush_open_buckets, |_| {}, on_metric);
+    }
+
+    /// Flushes all closed buckets (or open buckets when `flush_open_buckets` is `true`), invoking `on_closed` on each
+    /// pre-expansion closed `MetricValues` and `on_metric` for every emitted metric.
+    pub fn flush_into_with_closed(
+        &mut self, current_time: u64, flush_open_buckets: bool, mut on_closed: impl FnMut(&MetricValues),
+        mut on_metric: impl FnMut(Metric),
+    ) {
         let mut cursor = self.begin_flush(current_time, flush_open_buckets);
         while let Some(slot) = cursor.next_slot() {
-            if let Some(metric) = self.close_slot(&mut cursor, slot, |_| {}, |_, _, _| {}).1 {
+            if let Some(metric) = self.close_slot(&mut cursor, slot, &mut on_closed, |_, _, _| {}).1 {
                 let (context, values, metadata) = metric.into_parts();
                 expand_flushed_metric(
                     context,
