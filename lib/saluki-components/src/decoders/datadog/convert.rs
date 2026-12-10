@@ -40,6 +40,7 @@ use saluki_core::data_model::event::trace::{
 };
 use stringtheory::MetaString;
 
+use super::read::shared;
 use super::v04::{
     span_kind, ChunkPromoted, PayloadPromoted, RootPriority, PRIORITY_NONE, TAG_APM_MODE, TAG_CONVERTED_V1,
     TAG_GIT_COMMIT_SHA,
@@ -66,13 +67,14 @@ pub(crate) fn convert_tracer_payload(payload: TracerPayload, converted_from: &'s
     }
 
     // As in the trace-agent, the payload's own fields win, the promoted attributes don't.
-    let or_promoted = |own: String, promoted: MetaString| if own.is_empty() { promoted } else { meta(own) };
+    // Every trace carries these, so each is shared rather than copied per trace.
+    let or_promoted = |own: String, promoted: MetaString| shared(if own.is_empty() { &promoted } else { own.as_str() });
     let fields = PayloadFields {
-        container_id: meta(payload.containerID),
-        language_name: meta(payload.languageName),
-        language_version: meta(payload.languageVersion),
-        tracer_version: meta(payload.tracerVersion),
-        runtime_id: meta(payload.runtimeID),
+        container_id: shared(&payload.containerID),
+        language_name: shared(&payload.languageName),
+        language_version: shared(&payload.languageVersion),
+        tracer_version: shared(&payload.tracerVersion),
+        runtime_id: shared(&payload.runtimeID),
         env: or_promoted(payload.env, promoted.env),
         hostname: or_promoted(payload.hostname, promoted.hostname),
         app_version: or_promoted(payload.appVersion, promoted.app_version),

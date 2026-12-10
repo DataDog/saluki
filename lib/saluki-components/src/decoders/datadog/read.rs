@@ -13,8 +13,10 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::hash::{BuildHasher, Hash};
+use std::sync::Arc;
 
 use rmp::decode::{bytes::BytesReadError, DecodeStringError, NumValueReadError, ValueReadError};
+use stringtheory::MetaString;
 
 use super::error::DecodeError;
 
@@ -62,10 +64,16 @@ pub struct ResolvedBytes {
     limit: usize,
 }
 
+/// Returns the bound on the strings a payload of `payload_len` bytes may resolve to: `per_payload_byte` times its
+/// length, and at least 1 MiB.
+pub(crate) fn resolved_limit(payload_len: usize, per_payload_byte: usize) -> usize {
+    payload_len.saturating_mul(per_payload_byte).max(MIN_RESOLVED_BYTES)
+}
+
 impl ResolvedBytes {
     /// Creates the budget of a payload of `payload_len` bytes, with `per_payload_byte` resolved bytes for each byte.
     pub fn for_payload(payload_len: usize, per_payload_byte: usize) -> Self {
-        let limit = payload_len.saturating_mul(per_payload_byte).max(MIN_RESOLVED_BYTES);
+        let limit = resolved_limit(payload_len, per_payload_byte);
         Self {
             remaining: Cell::new(limit),
             limit,
@@ -86,6 +94,13 @@ impl ResolvedBytes {
             None => Err(DecodeError::ResolvedStringsTooLarge { limit: self.limit }),
         }
     }
+}
+
+/// Converts a string, inlining it when it is short enough and sharing one allocation otherwise.
+///
+/// Cloning an owned [`MetaString`] copies it, so a string that many values reference needs the shared form.
+pub(crate) fn shared(value: &str) -> MetaString {
+    MetaString::try_inline(value).unwrap_or_else(|| MetaString::from(Arc::<str>::from(value)))
 }
 
 /// Releases the capacity a map reserved with [`preallocation`] when far fewer entries decoded.
@@ -710,4 +725,72 @@ pub fn repair_utf8(mut bytes: &[u8]) -> String {
             }
         }
     }
+}
+
+/// Element-count limit of the trace-agent's generated `msgp` decoders for the classic tracer payload model.
+pub const MSGP_MAX_COLLECTION_SIZE: u32 = 500_000;
+
+/// Reads an array header as a generated `msgp` decoder does: `msgp.ReadArrayHeaderBytes`, then `ErrLimitExceeded`
+/// over `max`. `nil` is a type error. The count isn't checked against the remaining bytes: the elements run out.
+pub fn msgp_read_array_len(r: &mut &[u8], max: u32, context: &'static str) -> Result<u32, DecodeError> {
+    let len = rmp::decode::read_array_len(r).map_err(mp(context))?;
+    if len > max {
+        return Err(DecodeError::OversizeHeader { context, len, max });
+    }
+    Ok(len)
+}
+
+/// Reads a map header as a generated `msgp` decoder does: `msgp.ReadMapHeaderBytes`, then `ErrLimitExceeded` over
+/// `max`. `nil` is a type error.
+pub fn msgp_read_map_len(r: &mut &[u8], max: u32, context: &'static str) -> Result<u32, DecodeError> {
+    let len = rmp::decode::read_map_len(r).map_err(mp(context))?;
+    if len > max {
+        return Err(DecodeError::OversizeHeader { context, len, max });
+    }
+    Ok(len)
+}
+
+/// Reads a string's raw bytes as `msgp.ReadStringBytes`: only a `str` value, not `nil` or `bin`. The bytes may not be
+/// valid UTF-8.
+pub fn msgp_read_str_bytes<'a>(r: &mut &'a [u8], context: &'static str) -> Result<&'a [u8], DecodeError> {
+    let width = match r.first() {
+        None => return Err(DecodeError::ShortBytes { context }),
+        Some(&b) if is_fixstr(b) => {
+            *r = &r[1..];
+            return take(r, usize::from(b & 0x1f), context);
+        }
+        Some(0xd9) => 1,
+        Some(0xda) => 2,
+        Some(0xdb) => 4,
+        Some(&b) => return Err(invalid(context, format!("expected a str, found marker {b:#04x}"))),
+    };
+    *r = &r[1..];
+    let len = read_len(r, width, context)?;
+    take(r, len, context)
+}
+
+/// Reads a `bin` value's raw bytes as `msgp.ReadBytesHeader` and then the bytes, with `ErrLimitExceeded` over `max`.
+pub fn msgp_read_bin_bytes<'a>(r: &mut &'a [u8], max: u32, context: &'static str) -> Result<&'a [u8], DecodeError> {
+    let width = match r.first() {
+        None => return Err(DecodeError::ShortBytes { context }),
+        Some(0xc4) => 1,
+        Some(0xc5) => 2,
+        Some(0xc6) => 4,
+        Some(&b) => return Err(invalid(context, format!("expected a bin, found marker {b:#04x}"))),
+    };
+    *r = &r[1..];
+    let len = read_len(r, width, context)?;
+    if len > max as usize {
+        return Err(DecodeError::OversizeHeader {
+            context,
+            len: len as u32,
+            max,
+        });
+    }
+    take(r, len, context)
+}
+
+/// Reads an `int32` as `msgp.ReadInt32Bytes`: an integer of any width in the `int32` range.
+pub fn v0_read_i32(r: &mut &[u8], context: &'static str) -> Result<i32, DecodeError> {
+    i32::try_from(v0_read_i64(r, context)?).map_err(|_| invalid(context, "integer overflows int32"))
 }

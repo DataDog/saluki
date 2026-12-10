@@ -46,6 +46,8 @@
 //! set by the caller, with a floor of 1 MiB. Without it, a small payload that references one large string from many
 //! spans causes work far out of proportion to its size. The trace-agent has no such bound, so this is a deliberate
 //! deviation.
+//! Every trace carries the payload's env, hostname, app version and attributes, so the decoder charges them once per
+//! trace.
 //!
 //! # Promoted fields
 //!
@@ -89,7 +91,7 @@ use super::v04::{
     parse_unsigned, span_kind, ChunkPromoted, PayloadPromoted, RootPriority, TAG_APM_MODE, TAG_CONVERTED_V1,
     TAG_GIT_COMMIT_SHA,
 };
-use super::DecodedV1;
+use super::{charge_per_trace, DecodedV1};
 
 #[cfg(test)]
 mod tests;
@@ -133,9 +135,6 @@ pub fn decode_v05_payload(bytes: &[u8], resolved_bytes_per_payload_byte: usize) 
         app_version: dictionary.get(promoted.app_version)?,
         ..PayloadFields::default()
     };
-    for trace in &mut traces {
-        trace.payload = payload.clone();
-    }
 
     // As in the trace-agent, a set reference makes an attribute, even to an empty string.
     let mut payload_attributes = FastHashMap::default();
@@ -147,6 +146,12 @@ pub fn decode_v05_payload(bytes: &[u8], resolved_bytes_per_payload_byte: usize) 
     }
     if promoted.apm_mode != 0 {
         payload_attributes.insert(TAG_APM_MODE, AttributeValue::String(dictionary.get(promoted.apm_mode)?));
+    }
+    let fields = [&payload.env, &payload.hostname, &payload.app_version];
+    charge_per_trace(&dictionary.resolved, &fields, &payload_attributes, traces.len())?;
+
+    for trace in &mut traces {
+        trace.payload = payload.clone();
     }
 
     Ok(DecodedV1 {
@@ -231,7 +236,7 @@ impl Dictionary {
 /// one shared allocation.
 fn meta_string(bytes: &[u8]) -> MetaString {
     match simdutf8::basic::from_utf8(bytes) {
-        Ok(s) => MetaString::try_inline(s).unwrap_or_else(|| MetaString::from(Arc::<str>::from(s))),
+        Ok(s) => read::shared(s),
         Err(_) => MetaString::from(Arc::<str>::from(read::repair_utf8(bytes))),
     }
 }
