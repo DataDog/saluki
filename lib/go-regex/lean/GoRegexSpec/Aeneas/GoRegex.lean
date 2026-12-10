@@ -5569,123 +5569,225 @@ def prefilter.extract_kernel
 @[global_simps, irreducible]
 def replace.MAX_GROUP_INDEX_PREFIX : Std.Usize := 100000000#usize
 
-/-- [go_regex::replace::capture_range]:
-    Source: 'lib/go-regex/src/replace.rs', lines 94:0-104:1 -/
-def replace.capture_range
-  (slots : Slice Std.Usize) (index : Std.Usize) :
-  Result (Option (Std.Usize × Std.Usize))
-  := do
-  let i := Slice.len slots
-  let i1 ← i / 2#usize
-  if index >= i1
-  then ok none
-  else
-    let offset ← 2#usize * index
-    let start ← Slice.index_usize slots offset
-    if start = exec.UNMATCHED
-    then ok none
-    else
-      let i2 ← offset + 1#usize
-      let i3 ← Slice.index_usize slots i2
-      ok (some (start, i3))
+/-- [go_regex::replace::Piece]
+    Source: 'lib/go-regex/src/replace.rs', lines 83:0-87:1 -/
+@[discriminant isize]
+inductive replace.Piece where
+| Literal : Std.Usize → Std.Usize → replace.Piece
+| Capture : Std.Usize → Std.Usize → replace.Piece
+| Absent : replace.Piece
 
-/-- [go_regex::replace::lookup_capture]: loop body 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 115:4-124:1 -/
+/-- [go_regex::replace::parse_group_index]: loop body 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 432:4-440:5 -/
 @[rust_loop_body]
-def replace.lookup_capture_loop.body
-  {T0 : Type _} (coreopsfunctionFnT0TupleSharedStringBoolInst :
-  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
-  (names : Slice String) (name_matches : T0) (i : Std.Usize) :
-  Result (ControlFlow Std.Usize (Option (Std.Usize × Std.Usize)))
+def replace.parse_group_index_loop0.body
+  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
+  Result (ControlFlow (Std.Usize × Std.Usize) (Std.Usize × Bool))
   := do
-  let i1 := Slice.len names
+  let i1 := Slice.len «name»
   if i < i1
   then
-    let s ← Slice.index_usize names i
-    let b ← coreopsfunctionFnT0TupleSharedStringBoolInst.call name_matches s
-    if b
-    then
-      let o ← replace.capture_range slots i
-      match o with
-      | none => let i2 ← i + 1#usize
-                ok (cont i2)
-      | some _ => ok (done o)
-    else let i2 ← i + 1#usize
-         ok (cont i2)
-  else ok (done none)
+    let i2 ← Slice.index_usize «name» i
+    let digit ← lift (core.num.U8.wrapping_sub i2 48#u8)
+    if digit > 9#u8
+    then ok (done (num, false))
+    else
+      if num >= replace.MAX_GROUP_INDEX_PREFIX
+      then ok (done (num, false))
+      else
+        let i3 ← num * 10#usize
+        let i4 ← lift (core.convert.num.FromUsizeU8.from digit)
+        let num1 ← i3 + i4
+        let i5 ← i + 1#usize
+        ok (cont (num1, i5))
+  else ok (done (num, true))
 
-/-- [go_regex::replace::lookup_capture]: loop 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 115:4-124:1 -/
+/-- [go_regex::replace::parse_group_index]: loop 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 432:4-440:5 -/
 @[rust_loop]
-def replace.lookup_capture_loop
-  {T0 : Type _} (coreopsfunctionFnT0TupleSharedStringBoolInst :
-  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
-  (names : Slice String) (name_matches : T0) (i : Std.Usize) :
-  Result (Option (Std.Usize × Std.Usize))
+def replace.parse_group_index_loop0
+  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
+  Result (Std.Usize × Bool)
   := do
   loop
-    (fun i1 => replace.lookup_capture_loop.body
-      coreopsfunctionFnT0TupleSharedStringBoolInst slots names name_matches i1)
-    i
+    (fun (num1, i1) => replace.parse_group_index_loop0.body «name» num1 i1)
+    (num, i)
 
-/-- [go_regex::replace::lookup_capture]:
-    Source: 'lib/go-regex/src/replace.rs', lines 107:0-124:1 -/
-def replace.lookup_capture
-  {T0 : Type _} (coreopsfunctionFnT0TupleShared0StringBoolInst :
-  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
-  (names : Slice String) (index : Option Std.Usize) (name_matches : T0) :
+/-- [go_regex::replace::parse_group_index]: loop body 1:
+    Source: 'lib/go-regex/src/replace.rs', lines 432:4-440:5 -/
+@[rust_loop_body]
+def replace.parse_group_index_loop1.body
+  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
+  Result (ControlFlow (Std.Usize × Std.Usize) (Std.Usize × Bool))
+  := do
+  let i1 := Slice.len «name»
+  if i < i1
+  then
+    let i2 ← Slice.index_usize «name» i
+    let digit ← lift (core.num.U8.wrapping_sub i2 48#u8)
+    if digit > 9#u8
+    then ok (done (num, false))
+    else
+      if num >= replace.MAX_GROUP_INDEX_PREFIX
+      then ok (done (num, false))
+      else
+        let i3 ← num * 10#usize
+        let i4 ← lift (core.convert.num.FromUsizeU8.from digit)
+        let num1 ← i3 + i4
+        let i5 ← i + 1#usize
+        ok (cont (num1, i5))
+  else ok (done (num, true))
+
+/-- [go_regex::replace::parse_group_index]: loop 1:
+    Source: 'lib/go-regex/src/replace.rs', lines 432:4-440:5 -/
+@[rust_loop]
+def replace.parse_group_index_loop1
+  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
+  Result (Std.Usize × Bool)
+  := do
+  loop
+    (fun (num1, i1) => replace.parse_group_index_loop1.body «name» num1 i1)
+    (num, i)
+
+/-- [go_regex::replace::parse_group_index]:
+    Source: 'lib/go-regex/src/replace.rs', lines 424:0-443:1 -/
+def replace.parse_group_index
+  («name» : Slice Std.U8) : Result (Option Std.Usize) := do
+  let i := Slice.len «name»
+  if i > 1#usize
+  then
+    let i1 ← Slice.index_usize «name» 0#usize
+    if i1 = 48#u8
+    then ok none
+    else
+      let (num, valid) ←
+        replace.parse_group_index_loop0 «name» 0#usize 0#usize
+      if valid
+      then ok (some num)
+      else ok none
+  else
+    let (num, valid) ←
+      replace.parse_group_index_loop1 «name» 0#usize 0#usize
+    if valid
+    then ok (some num)
+    else ok none
+
+/-- [go_regex::replace::reference_bounds]: loop body 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 409:4-411:5 -/
+@[rust_loop_body]
+def replace.reference_bounds_loop.body
+  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
+  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
+  (chars : T0) («end» : Std.Usize) :
+  Result (ControlFlow (T0 × Std.Usize) Std.Usize)
+  := do
+  let (o, chars1) ←
+    coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst.next chars
+  match o with
+  | none => ok (done «end»)
+  | some o1 =>
+    match o1 with
+    | none => ok (done «end»)
+    | some p =>
+      let (idx, width) := p
+      let end1 ← idx + width
+      ok (cont (chars1, end1))
+
+/-- [go_regex::replace::reference_bounds]: loop 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 409:4-411:5 -/
+@[rust_loop]
+def replace.reference_bounds_loop
+  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
+  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
+  (chars : T0) («end» : Std.Usize) :
+  Result Std.Usize
+  := do
+  loop
+    (fun (chars1, end1) => replace.reference_bounds_loop.body
+      coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst chars1 end1)
+    (chars, «end»)
+
+/-- [go_regex::replace::reference_bounds]:
+    Source: 'lib/go-regex/src/replace.rs', lines 405:0-422:1 -/
+def replace.reference_bounds
+  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
+  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
+  (bytes : Slice Std.U8) (chars : T0) (braced : Bool) :
   Result (Option (Std.Usize × Std.Usize))
   := do
-  match index with
-  | none =>
-    replace.lookup_capture_loop coreopsfunctionFnT0TupleShared0StringBoolInst
-      slots names name_matches 1#usize
-  | some index1 => replace.capture_range slots index1
+  let «end» ←
+    replace.reference_bounds_loop
+      coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst chars 0#usize
+  if «end» = 0#usize
+  then ok none
+  else
+    if braced
+    then
+      let o ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
+          bytes «end»
+      match o with
+      | none => ok none
+      | some i =>
+        match i with
+        | 125#uscalar => let i1 ← «end» + 1#usize
+                         ok (some («end», i1))
+        | _ => ok none
+    else ok (some («end», «end»))
 
-/-- [go_regex::replace::should_expand_template]:
-    Source: 'lib/go-regex/src/replace.rs', lines 127:0-132:1 -/
-def replace.should_expand_template
-  (dollar : Option Std.Usize) : Result Bool := do
-  match dollar with
-  | none => ok false
-  | some _ => ok true
-
-/-- [go_regex::replace::DollarPrefix]
-    Source: 'lib/go-regex/src/replace.rs', lines 285:0-289:1 -/
-@[discriminant isize]
-inductive replace.DollarPrefix where
-| Escaped : replace.DollarPrefix
-| Braced : replace.DollarPrefix
-| Bare : replace.DollarPrefix
-
-/-- [go_regex::replace::dollar_prefix]:
-    Source: 'lib/go-regex/src/replace.rs', lines 292:0-298:1 -/
-def replace.dollar_prefix
-  (next : Option Std.U8) : Result replace.DollarPrefix := do
-  match next with
-  | none => ok replace.DollarPrefix.Bare
-  | some i =>
-    match i with
-    | 36#uscalar => ok replace.DollarPrefix.Escaped
-    | 123#uscalar => ok replace.DollarPrefix.Braced
-    | _ => ok replace.DollarPrefix.Bare
-
-/-- [go_regex::replace::after_dollar]:
-    Source: 'lib/go-regex/src/replace.rs', lines 301:0-305:1 -/
-def replace.after_dollar
-  (bytes : Slice Std.U8) (dollar : Std.Usize) :
-  Result (Std.Usize × replace.DollarPrefix)
+/-- [go_regex::replace::decode_rune]:
+    Source: 'lib/go-regex/src/replace.rs', lines 386:0-401:1 -/
+def replace.decode_rune
+  (bytes : Slice Std.U8) («at» : Std.Usize) :
+  Result (Std.U32 × Std.Usize)
   := do
-  let next ← dollar + 1#usize
-  let i := Slice.len bytes
-  let byte ←
-    if next < i
-    then do
-         let i1 ← Slice.index_usize bytes next
-         ok (some i1)
-    else ok none
-  let dp ← replace.dollar_prefix byte
-  ok (next, dp)
+  let i ← Slice.index_usize bytes «at»
+  let b ← lift (core.convert.num.FromU32U8.from i)
+  if b < 128#u32
+  then ok (b, 1#usize)
+  else
+    let i1 ← «at» + 1#usize
+    let i2 ← Slice.index_usize bytes i1
+    let i3 ← lift (core.convert.num.FromU32U8.from i2)
+    let c ← lift (i3 &&& 63#u32)
+    if b < 224#u32
+    then
+      let i4 ← lift (b &&& 31#u32)
+      let i5 ← i4 <<< 6#i32
+      let i6 ← lift (i5 ||| c)
+      ok (i6, 2#usize)
+    else
+      let i4 ← «at» + 2#usize
+      let i5 ← Slice.index_usize bytes i4
+      let i6 ← lift (core.convert.num.FromU32U8.from i5)
+      let d ← lift (i6 &&& 63#u32)
+      if b < 240#u32
+      then
+        let i7 ← lift (b &&& 15#u32)
+        let i8 ← i7 <<< 12#i32
+        let i9 ← c <<< 6#i32
+        let i10 ← lift (i8 ||| i9)
+        let i11 ← lift (i10 ||| d)
+        ok (i11, 3#usize)
+      else
+        let i7 ← «at» + 3#usize
+        let i8 ← Slice.index_usize bytes i7
+        let i9 ← lift (core.convert.num.FromU32U8.from i8)
+        let e ← lift (i9 &&& 63#u32)
+        let i10 ← lift (b &&& 7#u32)
+        let i11 ← i10 <<< 18#i32
+        let i12 ← c <<< 12#i32
+        let i13 ← lift (i11 ||| i12)
+        let i14 ← d <<< 6#i32
+        let i15 ← lift (i13 ||| i14)
+        let i16 ← lift (i15 ||| e)
+        ok (i16, 4#usize)
+
+/-- [go_regex::replace::ReferenceChars]
+    Source: 'lib/go-regex/src/replace.rs', lines 364:0-367:1 -/
+structure replace.ReferenceChars where
+  bytes : Slice Std.U8
+  pos : Std.Usize
 
 /-- [go_regex::unicode_tables::LETTER_OR_DIGIT]
     Source: 'lib/go-regex/src/unicode_tables.rs', lines 2185:0-2327:2 -/
@@ -5989,170 +6091,432 @@ noncomputable def unicode_tables.is_unicode_letter_or_digit
     unicode_tables.letter_or_digit_search rune 0#usize i
 
 /-- [go_regex::replace::is_name_rune]:
-    Source: 'lib/go-regex/src/replace.rs', lines 308:0-310:1 -/
+    Source: 'lib/go-regex/src/replace.rs', lines 360:0-362:1 -/
 noncomputable def replace.is_name_rune (rune : Std.U32) : Result Bool := do
   let i ← lift (core.convert.num.FromU32U8.from 95#u8)
   if rune = i
   then ok true
   else unicode_tables.is_unicode_letter_or_digit rune
 
-/-- [go_regex::replace::reference_bounds]: loop body 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 347:4-349:5 -/
-@[rust_loop_body]
-def replace.reference_bounds_loop.body
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
-  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
-  (chars : T0) («end» : Std.Usize) :
-  Result (ControlFlow (T0 × Std.Usize) Std.Usize)
+/-- [go_regex::replace::{impl core::iter::traits::iterator::Iterator<core::option::Option<(usize, usize)>> for go_regex::replace::ReferenceChars<'_0>}::next]:
+    Source: 'lib/go-regex/src/replace.rs', lines 373:4-381:5
+    Visibility: public -/
+def
+  replace.ReferenceChars.Insts.CoreIterTraitsIteratorIteratorOptionPairUsizeUsize.next
+  (self : replace.ReferenceChars) :
+  Result ((Option (Option (Std.Usize × Std.Usize))) × replace.ReferenceChars)
   := do
-  let (o, chars1) ←
-    coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst.next chars
-  match o with
-  | none => ok (done «end»)
-  | some o1 =>
-    match o1 with
-    | none => ok (done «end»)
-    | some p =>
-      let (idx, width) := p
-      let end1 ← idx + width
-      ok (cont (chars1, end1))
+  let i := Slice.len self.bytes
+  if self.pos = i
+  then ok (none, self)
+  else
+    let (rune, width) ← replace.decode_rune self.bytes self.pos
+    let i1 ← self.pos + width
+    let b ← replace.is_name_rune rune
+    if b
+    then ok (some (some (self.pos, width)), { self with pos := i1 })
+    else ok (some none, { self with pos := i1 })
 
-/-- [go_regex::replace::reference_bounds]: loop 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 347:4-349:5 -/
-@[rust_loop]
-def replace.reference_bounds_loop
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
-  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
-  (chars : T0) («end» : Std.Usize) :
-  Result Std.Usize
+/-- Trait implementation: [go_regex::replace::{impl core::iter::traits::iterator::Iterator<core::option::Option<(usize, usize)>> for go_regex::replace::ReferenceChars<'_0>}]
+    Source: 'lib/go-regex/src/replace.rs', lines 369:0-382:1 -/
+@[reducible]
+def
+  replace.ReferenceChars.Insts.CoreIterTraitsIteratorIteratorOptionPairUsizeUsize
+  : core.iter.traits.iterator.Iterator replace.ReferenceChars (Option
+  (Std.Usize × Std.Usize)) := {
+  next :=
+    replace.ReferenceChars.Insts.CoreIterTraitsIteratorIteratorOptionPairUsizeUsize.next
+}
+
+/-- [go_regex::replace::DollarPrefix]
+    Source: 'lib/go-regex/src/replace.rs', lines 337:0-341:1 -/
+@[discriminant isize]
+inductive replace.DollarPrefix where
+| Escaped : replace.DollarPrefix
+| Braced : replace.DollarPrefix
+| Bare : replace.DollarPrefix
+
+/-- [go_regex::replace::dollar_prefix]:
+    Source: 'lib/go-regex/src/replace.rs', lines 344:0-350:1 -/
+def replace.dollar_prefix
+  (next : Option Std.U8) : Result replace.DollarPrefix := do
+  match next with
+  | none => ok replace.DollarPrefix.Bare
+  | some i =>
+    match i with
+    | 36#uscalar => ok replace.DollarPrefix.Escaped
+    | 123#uscalar => ok replace.DollarPrefix.Braced
+    | _ => ok replace.DollarPrefix.Bare
+
+/-- [go_regex::replace::after_dollar]:
+    Source: 'lib/go-regex/src/replace.rs', lines 353:0-357:1 -/
+def replace.after_dollar
+  (bytes : Slice Std.U8) (dollar : Std.Usize) :
+  Result (Std.Usize × replace.DollarPrefix)
   := do
-  loop
-    (fun (chars1, end1) => replace.reference_bounds_loop.body
-      coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst chars1 end1)
-    (chars, «end»)
+  let next ← dollar + 1#usize
+  let i := Slice.len bytes
+  let byte ←
+    if next < i
+    then do
+         let i1 ← Slice.index_usize bytes next
+         ok (some i1)
+    else ok none
+  let dp ← replace.dollar_prefix byte
+  ok (next, dp)
 
-/-- [go_regex::replace::reference_bounds]:
-    Source: 'lib/go-regex/src/replace.rs', lines 343:0-360:1 -/
-def replace.reference_bounds
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst :
-  core.iter.traits.iterator.Iterator T0 (Option (Std.Usize × Std.Usize)))
-  (bytes : Slice Std.U8) (chars : T0) (braced : Bool) :
+/-- [go_regex::replace::capture_range]:
+    Source: 'lib/go-regex/src/replace.rs', lines 146:0-156:1 -/
+def replace.capture_range
+  (slots : Slice Std.Usize) (index : Std.Usize) :
   Result (Option (Std.Usize × Std.Usize))
   := do
-  let «end» ←
-    replace.reference_bounds_loop
-      coreitertraitsiteratorIteratorT0OptionPairUsizeUsizeInst chars 0#usize
-  if «end» = 0#usize
+  let i := Slice.len slots
+  let i1 ← i / 2#usize
+  if index >= i1
   then ok none
   else
-    if braced
-    then
-      let o ←
-        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
-          bytes «end»
-      match o with
-      | none => ok none
-      | some i =>
-        match i with
-        | 125#uscalar => let i1 ← «end» + 1#usize
-                         ok (some («end», i1))
-        | _ => ok none
-    else ok (some («end», «end»))
-
-/-- [go_regex::replace::parse_group_index]: loop body 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 370:4-378:5 -/
-@[rust_loop_body]
-def replace.parse_group_index_loop0.body
-  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
-  Result (ControlFlow (Std.Usize × Std.Usize) (Std.Usize × Bool))
-  := do
-  let i1 := Slice.len «name»
-  if i < i1
-  then
-    let i2 ← Slice.index_usize «name» i
-    let digit ← lift (core.num.U8.wrapping_sub i2 48#u8)
-    if digit > 9#u8
-    then ok (done (num, false))
-    else
-      if num >= replace.MAX_GROUP_INDEX_PREFIX
-      then ok (done (num, false))
-      else
-        let i3 ← num * 10#usize
-        let i4 ← lift (core.convert.num.FromUsizeU8.from digit)
-        let num1 ← i3 + i4
-        let i5 ← i + 1#usize
-        ok (cont (num1, i5))
-  else ok (done (num, true))
-
-/-- [go_regex::replace::parse_group_index]: loop 0:
-    Source: 'lib/go-regex/src/replace.rs', lines 370:4-378:5 -/
-@[rust_loop]
-def replace.parse_group_index_loop0
-  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
-  Result (Std.Usize × Bool)
-  := do
-  loop
-    (fun (num1, i1) => replace.parse_group_index_loop0.body «name» num1 i1)
-    (num, i)
-
-/-- [go_regex::replace::parse_group_index]: loop body 1:
-    Source: 'lib/go-regex/src/replace.rs', lines 370:4-378:5 -/
-@[rust_loop_body]
-def replace.parse_group_index_loop1.body
-  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
-  Result (ControlFlow (Std.Usize × Std.Usize) (Std.Usize × Bool))
-  := do
-  let i1 := Slice.len «name»
-  if i < i1
-  then
-    let i2 ← Slice.index_usize «name» i
-    let digit ← lift (core.num.U8.wrapping_sub i2 48#u8)
-    if digit > 9#u8
-    then ok (done (num, false))
-    else
-      if num >= replace.MAX_GROUP_INDEX_PREFIX
-      then ok (done (num, false))
-      else
-        let i3 ← num * 10#usize
-        let i4 ← lift (core.convert.num.FromUsizeU8.from digit)
-        let num1 ← i3 + i4
-        let i5 ← i + 1#usize
-        ok (cont (num1, i5))
-  else ok (done (num, true))
-
-/-- [go_regex::replace::parse_group_index]: loop 1:
-    Source: 'lib/go-regex/src/replace.rs', lines 370:4-378:5 -/
-@[rust_loop]
-def replace.parse_group_index_loop1
-  («name» : Slice Std.U8) (num : Std.Usize) (i : Std.Usize) :
-  Result (Std.Usize × Bool)
-  := do
-  loop
-    (fun (num1, i1) => replace.parse_group_index_loop1.body «name» num1 i1)
-    (num, i)
-
-/-- [go_regex::replace::parse_group_index]:
-    Source: 'lib/go-regex/src/replace.rs', lines 362:0-381:1 -/
-def replace.parse_group_index
-  («name» : Slice Std.U8) : Result (Option Std.Usize) := do
-  let i := Slice.len «name»
-  if i > 1#usize
-  then
-    let i1 ← Slice.index_usize «name» 0#usize
-    if i1 = 48#u8
+    let offset ← 2#usize * index
+    let start ← Slice.index_usize slots offset
+    if start = exec.UNMATCHED
     then ok none
     else
-      let (num, valid) ←
-        replace.parse_group_index_loop0 «name» 0#usize 0#usize
-      if valid
-      then ok (some num)
-      else ok none
+      let i2 ← offset + 1#usize
+      let i3 ← Slice.index_usize slots i2
+      ok (some (start, i3))
+
+/-- [go_regex::replace::lookup_capture]: loop body 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 167:4-176:1 -/
+@[rust_loop_body]
+def replace.lookup_capture_loop.body
+  {T0 : Type _} (coreopsfunctionFnT0TupleSharedStringBoolInst :
+  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
+  (names : Slice String) (name_matches : T0) (i : Std.Usize) :
+  Result (ControlFlow Std.Usize (Option (Std.Usize × Std.Usize)))
+  := do
+  let i1 := Slice.len names
+  if i < i1
+  then
+    let s ← Slice.index_usize names i
+    let b ← coreopsfunctionFnT0TupleSharedStringBoolInst.call name_matches s
+    if b
+    then
+      let o ← replace.capture_range slots i
+      match o with
+      | none => let i2 ← i + 1#usize
+                ok (cont i2)
+      | some _ => ok (done o)
+    else let i2 ← i + 1#usize
+         ok (cont i2)
+  else ok (done none)
+
+/-- [go_regex::replace::lookup_capture]: loop 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 167:4-176:1 -/
+@[rust_loop]
+def replace.lookup_capture_loop
+  {T0 : Type _} (coreopsfunctionFnT0TupleSharedStringBoolInst :
+  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
+  (names : Slice String) (name_matches : T0) (i : Std.Usize) :
+  Result (Option (Std.Usize × Std.Usize))
+  := do
+  loop
+    (fun i1 => replace.lookup_capture_loop.body
+      coreopsfunctionFnT0TupleSharedStringBoolInst slots names name_matches i1)
+    i
+
+/-- [go_regex::replace::lookup_capture]:
+    Source: 'lib/go-regex/src/replace.rs', lines 159:0-176:1 -/
+def replace.lookup_capture
+  {T0 : Type _} (coreopsfunctionFnT0TupleShared0StringBoolInst :
+  core.ops.function.Fn T0 String Bool) (slots : Slice Std.Usize)
+  (names : Slice String) (index : Option Std.Usize) (name_matches : T0) :
+  Result (Option (Std.Usize × Std.Usize))
+  := do
+  match index with
+  | none =>
+    replace.lookup_capture_loop coreopsfunctionFnT0TupleShared0StringBoolInst
+      slots names name_matches 1#usize
+  | some index1 => replace.capture_range slots index1
+
+/-- [go_regex::replace::is_utf8_boundary]:
+    Source: 'lib/go-regex/src/replace.rs', lines 141:0-143:1 -/
+def replace.is_utf8_boundary
+  (bytes : Slice Std.U8) («at» : Std.Usize) : Result Bool := do
+  let i := Slice.len bytes
+  if «at» = i
+  then ok true
   else
-    let (num, valid) ←
-      replace.parse_group_index_loop1 «name» 0#usize 0#usize
-    if valid
-    then ok (some num)
-    else ok none
+    let i1 := Slice.len bytes
+    if «at» < i1
+    then
+      let i2 ← Slice.index_usize bytes «at»
+      let i3 ← lift (i2 &&& 192#u8)
+      ok (i3 != 128#u8)
+    else ok false
+
+/-- [go_regex::replace::expansion_piece::{closure}]
+    Source: 'lib/go-regex/src/replace.rs', lines 127:62-127:103 -/
+def replace.expansion_piece.closure (T0 : Type _) := T0 × Slice Std.U8
+
+/-- [go_regex::replace::expansion_piece::{impl core::ops::function::Fn<(&'_2 alloc::string::String,), bool> for go_regex::replace::expansion_piece::{closure}<'_0, '_1, T0>}::call]:
+    Source: 'lib/go-regex/src/replace.rs', lines 127:62-127:103 -/
+def
+  replace.expansion_piece.closure.Insts.CoreOpsFunctionFnTupleShared2StringBool.call
+  {T0 : Type _} (coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst :
+  core.ops.function.Fn T0 (String × (Slice Std.U8)) Bool)
+  (c : replace.expansion_piece.closure T0) (tupled_args : String) :
+  Result Bool
+  := do
+  let (t, s) := c
+  coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst.call t
+    (tupled_args, s)
+
+/-- [go_regex::replace::expansion_piece::{impl core::ops::function::FnMut<(&'_2 alloc::string::String,), bool> for go_regex::replace::expansion_piece::{closure}<'_0, '_1, T0>}::call_mut]:
+    Source: 'lib/go-regex/src/replace.rs', lines 127:62-127:103 -/
+def
+  replace.expansion_piece.closure.Insts.CoreOpsFunctionFnMutTupleShared2StringBool.call_mut
+  {T0 : Type _} (coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst :
+  core.ops.function.Fn T0 (String × (Slice Std.U8)) Bool)
+  (state : replace.expansion_piece.closure T0) (args : String) :
+  Result (Bool × (replace.expansion_piece.closure T0))
+  := do
+  let b ←
+    replace.expansion_piece.closure.Insts.CoreOpsFunctionFnTupleShared2StringBool.call
+      coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst state args
+  ok (b, state)
+
+/-- [go_regex::replace::expansion_piece::{impl core::ops::function::FnOnce<(&'_2 alloc::string::String,), bool> for go_regex::replace::expansion_piece::{closure}<'_0, '_1, T0>}::call_once]:
+    Source: 'lib/go-regex/src/replace.rs', lines 127:62-127:103 -/
+def
+  replace.expansion_piece.closure.Insts.CoreOpsFunctionFnOnceTupleShared2StringBool.call_once
+  {T0 : Type _} (coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst :
+  core.ops.function.Fn T0 (String × (Slice Std.U8)) Bool)
+  (c : replace.expansion_piece.closure T0) (s : String) :
+  Result Bool
+  := do
+  let (b, _) ←
+    replace.expansion_piece.closure.Insts.CoreOpsFunctionFnMutTupleShared2StringBool.call_mut
+      coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst c s
+  ok b
+
+/-- Trait implementation: [go_regex::replace::expansion_piece::{impl core::ops::function::FnOnce<(&'_2 alloc::string::String,), bool> for go_regex::replace::expansion_piece::{closure}<'_0, '_1, T0>}]
+    Source: 'lib/go-regex/src/replace.rs', lines 127:62-127:103 -/
+@[reducible]
+def
+  replace.expansion_piece.closure.Insts.CoreOpsFunctionFnOnceTupleShared2StringBool
+  {T0 : Type _} (coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst :
+  core.ops.function.Fn T0 (String × (Slice Std.U8)) Bool) :
+  core.ops.function.FnOnce (replace.expansion_piece.closure T0) String Bool
+  := {
+  call_once :=
+    replace.expansion_piece.closure.Insts.CoreOpsFunctionFnOnceTupleShared2StringBool.call_once
+    coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst
+}
+
+/-- Trait implementation: [go_regex::replace::expansion_piece::{impl core::ops::function::FnMut<(&'_2 alloc::string::String,), bool> for go_regex::replace::expansion_piece::{closure}<'_0, '_1, T0>}]
+    Source: 'lib/go-regex/src/replace.rs', lines 127:62-127:103 -/
+@[reducible]
+def
+  replace.expansion_piece.closure.Insts.CoreOpsFunctionFnMutTupleShared2StringBool
+  {T0 : Type _} (coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst :
+  core.ops.function.Fn T0 (String × (Slice Std.U8)) Bool) :
+  core.ops.function.FnMut (replace.expansion_piece.closure T0) String Bool := {
+  FnOnceInst :=
+    replace.expansion_piece.closure.Insts.CoreOpsFunctionFnOnceTupleShared2StringBool
+    coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst
+  call_mut :=
+    replace.expansion_piece.closure.Insts.CoreOpsFunctionFnMutTupleShared2StringBool.call_mut
+    coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst
+}
+
+/-- Trait implementation: [go_regex::replace::expansion_piece::{impl core::ops::function::Fn<(&'_2 alloc::string::String,), bool> for go_regex::replace::expansion_piece::{closure}<'_0, '_1, T0>}]
+    Source: 'lib/go-regex/src/replace.rs', lines 127:62-127:103 -/
+@[reducible]
+def
+  replace.expansion_piece.closure.Insts.CoreOpsFunctionFnTupleShared2StringBool
+  {T0 : Type _} (coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst :
+  core.ops.function.Fn T0 (String × (Slice Std.U8)) Bool) :
+  core.ops.function.Fn (replace.expansion_piece.closure T0) String Bool := {
+  FnMutInst :=
+    replace.expansion_piece.closure.Insts.CoreOpsFunctionFnMutTupleShared2StringBool
+    coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst
+  call :=
+    replace.expansion_piece.closure.Insts.CoreOpsFunctionFnTupleShared2StringBool.call
+    coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst
+}
+
+/-- [go_regex::replace::expansion_piece]: loop body 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 111:8-113:9 -/
+@[rust_loop_body]
+def replace.expansion_piece_loop.body
+  (template : Slice Std.U8) («end» : Std.Usize) :
+  Result (ControlFlow Std.Usize Std.Usize)
+  := do
+  let i := Slice.len template
+  if «end» < i
+  then
+    let i1 ← Slice.index_usize template «end»
+    if i1 != 36#u8
+    then let end1 ← «end» + 1#usize
+         ok (cont end1)
+    else ok (done «end»)
+  else ok (done «end»)
+
+/-- [go_regex::replace::expansion_piece]: loop 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 111:8-113:9 -/
+@[rust_loop]
+def replace.expansion_piece_loop
+  (template : Slice Std.U8) («end» : Std.Usize) : Result Std.Usize := do
+  loop
+    (fun end1 => replace.expansion_piece_loop.body template end1)
+    «end»
+
+/-- [go_regex::replace::expansion_piece]:
+    Source: 'lib/go-regex/src/replace.rs', lines 105:0-138:1 -/
+def replace.expansion_piece
+  {T0 : Type _} (coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst :
+  core.ops.function.Fn T0 (String × (Slice Std.U8)) Bool)
+  (template : Slice Std.U8) (source : Slice Std.U8) (slots : Slice Std.Usize)
+  (names : Slice String) (compare_name : T0) (pos : Std.Usize) :
+  Result (Std.Usize × replace.Piece)
+  := do
+  let i ← Slice.index_usize template pos
+  if i != 36#u8
+  then
+    let «end» ← pos + 1#usize
+    let end1 ← replace.expansion_piece_loop template «end»
+    ok (end1, replace.Piece.Literal pos end1)
+  else
+    let (next, «prefix») ← replace.after_dollar template pos
+    let b ←
+      match «prefix» with
+      | replace.DollarPrefix.Escaped => ok true
+      | replace.DollarPrefix.Braced => ok false
+      | replace.DollarPrefix.Bare => ok false
+    if b
+    then let i1 ← next + 1#usize
+         ok (i1, replace.Piece.Literal pos next)
+    else
+      let braced ←
+        match «prefix» with
+        | replace.DollarPrefix.Escaped => ok false
+        | replace.DollarPrefix.Braced => ok true
+        | replace.DollarPrefix.Bare => ok false
+      let start ← if braced
+                    then next + 1#usize
+                    else ok next
+      let body ←
+        core.slice.index.Slice.index
+          (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8) template
+          { start }
+      let o ←
+        replace.reference_bounds
+          replace.ReferenceChars.Insts.CoreIterTraitsIteratorIteratorOptionPairUsizeUsize
+          body { bytes := body, pos := 0#usize } braced
+      match o with
+      | none => ok (next, replace.Piece.Literal pos next)
+      | some p =>
+        let (name_end, rest_start) := p
+        let «name» ←
+          core.slice.index.Slice.index
+            (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) body
+            { «end» := name_end }
+        let index ← replace.parse_group_index «name»
+        let o1 ←
+          replace.lookup_capture
+            (replace.expansion_piece.closure.Insts.CoreOpsFunctionFnTupleShared2StringBool
+            coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst) slots
+            names index (compare_name, «name»)
+        let piece ←
+          match o1 with
+          | none => ok replace.Piece.Absent
+          | some p1 =>
+            do
+            let (start1, «end») := p1
+            massert (start1 <= «end»)
+            let b1 ← replace.is_utf8_boundary source start1
+            massert b1
+            let b2 ← replace.is_utf8_boundary source «end»
+            massert b2
+            ok (replace.Piece.Capture start1 «end»)
+        let i1 ← start + rest_start
+        ok (i1, piece)
+
+/-- [go_regex::replace::expand_bytes_kernel]: loop body 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 94:4-102:5 -/
+@[rust_loop_body]
+def replace.expand_bytes_kernel_loop.body
+  {T0 : Type _} (coreopsfunctionFnT0PairSharedStringSharedSliceU8BoolInst :
+  core.ops.function.Fn T0 (String × (Slice Std.U8)) Bool)
+  (template : Slice Std.U8) (source : Slice Std.U8) (slots : Slice Std.Usize)
+  (names : Slice String) (compare_name : T0) (dst : alloc.vec.Vec Std.U8)
+  (pos : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  let i := Slice.len template
+  if pos < i
+  then
+    let (next, piece) ←
+      replace.expansion_piece
+        coreopsfunctionFnT0PairSharedStringSharedSliceU8BoolInst template
+        source slots names compare_name pos
+    match piece with
+    | replace.Piece.Literal start «end» =>
+      let s ←
+        core.slice.index.Slice.index
+          (core.slice.index.SliceIndexRangeUsizeSlice Std.U8) template
+          { start, «end» }
+      let dst1 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 dst s
+      ok (cont (dst1, next))
+    | replace.Piece.Capture start «end» =>
+      let s ←
+        core.slice.index.Slice.index
+          (core.slice.index.SliceIndexRangeUsizeSlice Std.U8) source
+          { start, «end» }
+      let dst1 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 dst s
+      ok (cont (dst1, next))
+    | replace.Piece.Absent => ok (cont (dst, next))
+  else ok (done dst)
+
+/-- [go_regex::replace::expand_bytes_kernel]: loop 0:
+    Source: 'lib/go-regex/src/replace.rs', lines 94:4-102:5 -/
+@[rust_loop]
+def replace.expand_bytes_kernel_loop
+  {T0 : Type _} (coreopsfunctionFnT0PairSharedStringSharedSliceU8BoolInst :
+  core.ops.function.Fn T0 (String × (Slice Std.U8)) Bool)
+  (template : Slice Std.U8) (source : Slice Std.U8) (slots : Slice Std.Usize)
+  (names : Slice String) (compare_name : T0) (dst : alloc.vec.Vec Std.U8)
+  (pos : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (dst1, pos1) => replace.expand_bytes_kernel_loop.body
+      coreopsfunctionFnT0PairSharedStringSharedSliceU8BoolInst template source
+      slots names compare_name dst1 pos1)
+    (dst, pos)
+
+/-- [go_regex::replace::expand_bytes_kernel]:
+    Source: 'lib/go-regex/src/replace.rs', lines 89:0-103:1 -/
+@[reducible]
+def replace.expand_bytes_kernel
+  {T0 : Type _} (coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst :
+  core.ops.function.Fn T0 (String × (Slice Std.U8)) Bool)
+  (template : Slice Std.U8) (source : Slice Std.U8) (slots : Slice Std.Usize)
+  (names : Slice String) (compare_name : T0) (dst : alloc.vec.Vec Std.U8) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  replace.expand_bytes_kernel_loop
+    coreopsfunctionFnT0PairShared0StringShared1SliceU8BoolInst template source
+    slots names compare_name dst 0#usize
+
+/-- [go_regex::replace::should_expand_template]:
+    Source: 'lib/go-regex/src/replace.rs', lines 179:0-184:1 -/
+def replace.should_expand_template
+  (dollar : Option Std.Usize) : Result Bool := do
+  match dollar with
+  | none => ok false
+  | some _ => ok true
 
 /-- [go_regex::syntax::PoolSpan]
     Source: 'lib/go-regex/src/syntax.rs', lines 13:0-16:1 -/

@@ -47,6 +47,7 @@ charon cargo --preset aeneas --error-on-warnings \
     --start-from crate::replace::is_name_rune \
     --start-from crate::replace::reference_bounds \
     --start-from crate::replace::lookup_capture \
+    --start-from crate::replace::expand_bytes_kernel \
     --start-from crate::dfa::context \
     --start-from crate::dfa::determinize_step \
     --start-from crate::dfa::is_match_state \
