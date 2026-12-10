@@ -105,7 +105,7 @@ async fn async_main(started: Instant) -> Result<(), GenericError> {
     // This initializes logging, metrics, allocator telemetry, TLS, and more. We get handled a guard that we need to
     // hold until the application is about to exit, which ensures things like flushing any buffered logs, and so on.
     let bootstrapper = AppBootstrapper::new()
-        .with_metrics_prefix("adp")
+        .with_metrics_prefix("data_plane")
         .with_metrics_default_level(metrics_default_level)
         .with_metrics_minimum_level(MINIMUM_METRICS_LEVEL)
         .with_logging_configuration(bootstrap_logging_config);

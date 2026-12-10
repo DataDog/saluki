@@ -254,6 +254,29 @@ inventory:
       rare sampler on, set `apm_config.enable_rare_sampler`.
     issue: "#2425"
 
+  apm_config.enable_container_tags_buffer:
+    support: partial
+    pipelines: [traces]
+    description: "Hold traces and stats for container tags"
+    documentation: |-
+      The buffer is active only in Kubernetes, including EKS Fargate. ADP detects Kubernetes from the
+      `KUBERNETES_SERVICE_PORT` or `KUBERNETES` environment variable. The buffer looks up high
+      cardinality container tags, and a container with a `kube_` tag is complete. It retries each
+      second, and releases pending items on the first tick after their 12-second wait. A timed-out
+      container stays denied for two minutes after the last lookup. Pending items use at most 10% of
+      `apm_config.max_memory`, or 7 MB when that limit is `0`. When the buffer is on, the tags of the
+      container replace the container tags of a trace. The buffer flushes pending traces and stats
+      when their components stop.
+
+      ADP differs from the trace-agent in these ways:
+
+      - ADP has one 12-second limit. The trace-agent has a 12-second limit and a hard limit one second
+        later.
+      - ADP decides that a container is complete from its `kube_` tags only. It doesn't use the
+        completeness flag of the tagger.
+      - ADP doesn't set the container debug fields of a payload.
+      - ADP names the buffer metrics by its own conventions.
+
   apm_config.enable_rare_sampler:
     support: full
     pipelines: [traces]
@@ -4900,7 +4923,6 @@ excluded:
   apm_config.debugger_diagnostics_api_key: "ignored in initial audit 2026-04-23"
   apm_config.debugger_diagnostics_dd_url: "ignored in initial audit 2026-04-23"
   apm_config.debugger_logs_enabled_override: "2026-06-10 APM trace/profiling pipeline feature (comp/trace); ADP does not run the trace agent."
-  apm_config.enable_container_tags_buffer: "ignored in initial audit 2026-04-23"
   apm_config.enabled: "ignored in initial audit 2026-04-23"
   apm_config.install_id: "ignored in initial audit 2026-04-23"
   apm_config.install_time: "ignored in initial audit 2026-04-23"
