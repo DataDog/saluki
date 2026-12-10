@@ -1728,7 +1728,7 @@ fn write_metric_to_v3(
         .chain(additional_tags.into_iter().map(|tag| (tag.as_str(), false)))
         .chain(context.origin_tags().into_iter().map(|tag| (tag.as_str(), true)));
     builder.set_unique_tags(tags.filter_map(|(tag, is_origin)| {
-        if !is_sketch && !matches!(SeriesTagKind::from_tag(tag), SeriesTagKind::Plain) {
+        if !is_sketch && SeriesResources::is_reserved_tag(tag) {
             promoted_tags.push((tag, is_origin));
             None
         } else {
@@ -1742,7 +1742,9 @@ fn write_metric_to_v3(
         // Tags use instrumented/additional/origin order, but resources give origin tags first position.
         let (other, origin) = promoted_tags.split_at(promoted_tags.partition_point(|(_, is_origin)| !is_origin));
         let tags = origin.iter().chain(other).map(|(tag, _)| *tag);
-        let SeriesResources { device, mut resources } = SeriesResources::from_tags(tags, promoted_tags_deduplicator);
+        let SeriesResources {
+            device, mut resources, ..
+        } = SeriesResources::from_tags(tags, promoted_tags_deduplicator);
         if let Some(device) = device {
             resources.insert(0, ("device", device));
         }
@@ -1901,8 +1903,8 @@ impl<'a> SeriesTagKind<'a> {
 
 /// The resources of a series that come from its tags.
 ///
-/// Each series encoder removes from the tag list every tag that is not a [`SeriesTagKind::Plain`] tag. Sketches keep
-/// these tags, and have no resources other than the host.
+/// Series encoders remove reserved tags from the tag list, even if a tag adds no resource. Sketches keep every tag
+/// and have no resources other than the host.
 #[derive(Debug, Default, Eq, PartialEq)]
 struct SeriesResources<'a> {
     /// The value of the last `device:` tag, or `None` if there is no such tag or its value is empty.
@@ -1910,6 +1912,12 @@ struct SeriesResources<'a> {
 
     /// The type and name of each valid `dd.internal.resource:` tag, in tag order.
     resources: SmallVec<[(&'a str, &'a str); 4]>,
+
+    /// `false` when no tag is a `device:` or `dd.internal.resource:` tag, so every tag stays.
+    ///
+    /// This is separate from `device` and `resources` because a malformed `dd.internal.resource:` tag adds no resource
+    /// but still leaves the tag list.
+    removes_tags: bool,
 }
 
 impl<'a> SeriesResources<'a> {
@@ -1940,13 +1948,14 @@ impl<'a> SeriesResources<'a> {
 
         // Most series have no `device:` or `dd.internal.resource:` tag. This check skips the deduplicator, which hashes
         // each tag.
-        if tags().all(|tag| matches!(SeriesTagKind::from_tag(tag), SeriesTagKind::Plain)) {
+        if !tags().any(Self::is_reserved_tag) {
             return Self::default();
         }
 
         Self::from_tags(tags(), tags_deduplicator)
     }
 
+    /// Reads resources from tags in precedence order. At least one tag must be reserved.
     fn from_tags(tags: impl Iterator<Item = &'a str>, tags_deduplicator: &mut ReusableDeduplicator<str>) -> Self {
         let mut device = None;
         let mut resources = SmallVec::new();
@@ -1961,7 +1970,18 @@ impl<'a> SeriesResources<'a> {
         Self {
             device: device.filter(|device| !device.is_empty()),
             resources,
+            removes_tags: true,
         }
+    }
+
+    /// Returns `true` if the series keeps `tag` in its tag list.
+    fn keeps_tag(&self, tag: &str) -> bool {
+        !self.removes_tags || !Self::is_reserved_tag(tag)
+    }
+
+    /// Returns `true` if a series removes `tag` from its tag list.
+    fn is_reserved_tag(tag: &str) -> bool {
+        !matches!(SeriesTagKind::from_tag(tag), SeriesTagKind::Plain)
     }
 }
 
@@ -3544,12 +3564,13 @@ mod tests {
             additional: &'static [&'static str],
             device: Option<&'static str>,
             resources: &'static [(&'static str, &'static str)],
+            removes_tags: bool,
         }
 
         fn case(
             origin: &'static [&'static str], instrumented: &'static [&'static str],
             additional: &'static [&'static str], device: Option<&'static str>,
-            resources: &'static [(&'static str, &'static str)],
+            resources: &'static [(&'static str, &'static str)], removes_tags: bool,
         ) -> Case {
             Case {
                 origin,
@@ -3557,24 +3578,32 @@ mod tests {
                 additional,
                 device,
                 resources,
+                removes_tags,
             }
         }
 
         let cases = [
-            case(&[], &["env:prod"], &[], None, &[]),
-            case(&[], &["device:eth0"], &[], Some("eth0"), &[]),
-            case(&[], &["device:eth0", "device:eth1"], &[], Some("eth1"), &[]),
-            case(&[], &["device:"], &[], None, &[]),
-            case(&[], &["device:", "device:eth0"], &[], Some("eth0"), &[]),
-            case(&[], &["device:eth0", "device:"], &[], None, &[]),
-            case(&[], &["device", "dd.internal.resource"], &[], None, &[]),
+            case(&[], &["env:prod"], &[], None, &[], false),
+            case(&[], &["device:eth0"], &[], Some("eth0"), &[], true),
+            case(&[], &["device:eth0", "device:eth1"], &[], Some("eth1"), &[], true),
+            case(&[], &["device:"], &[], None, &[], true),
+            case(&[], &["device:", "device:eth0"], &[], Some("eth0"), &[], true),
+            case(&[], &["device:eth0", "device:"], &[], None, &[], true),
+            case(&[], &["device", "dd.internal.resource"], &[], None, &[], false),
             // Origin tags come first, so an instrumented tag wins over an origin tag, and an additional tag wins over
             // both.
-            case(&["device:origin"], &["device:metric"], &[], Some("metric"), &[]),
-            case(&[], &["device:metric"], &["device:endpoint"], Some("endpoint"), &[]),
-            case(&["device:origin"], &[], &[], Some("origin"), &[]),
+            case(&["device:origin"], &["device:metric"], &[], Some("metric"), &[], true),
+            case(
+                &[],
+                &["device:metric"],
+                &["device:endpoint"],
+                Some("endpoint"),
+                &[],
+                true,
+            ),
+            case(&["device:origin"], &[], &[], Some("origin"), &[], true),
             // The Agent keeps `a`, the last of its three tags. The encoder removes the second `device:a` first.
-            case(&[], &["device:a", "device:b"], &["device:a"], Some("b"), &[]),
+            case(&[], &["device:a", "device:b"], &["device:a"], Some("b"), &[], true),
             case(
                 &["dd.internal.resource:pod:pod-a"],
                 &[
@@ -3587,6 +3616,7 @@ mod tests {
                 &["dd.internal.resource:t:n:with:colons"],
                 None,
                 &[("pod", "pod-a"), ("container", "container-a"), ("t", "n:with:colons")],
+                true,
             ),
         ];
 
@@ -3608,6 +3638,7 @@ mod tests {
             let expected = SeriesResources {
                 device: case.device,
                 resources: SmallVec::from_slice(case.resources),
+                removes_tags: case.removes_tags,
             };
             assert_eq!(
                 actual, expected,

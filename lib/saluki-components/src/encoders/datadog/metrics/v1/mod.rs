@@ -6,7 +6,7 @@ use saluki_core::data_model::{
 };
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 
-use super::{metric_tags, SeriesResources, SeriesTagKind};
+use super::{metric_tags, SeriesResources};
 
 pub(super) const SERIES_COMPRESSED_SIZE_LIMIT: usize = 2_000_000; // ~2 MiB
 pub(super) const SERIES_UNCOMPRESSED_SIZE_LIMIT: usize = 4_000_000; // ~4 MiB
@@ -67,7 +67,7 @@ pub(super) fn encode_series_metric(
     let series_resources = SeriesResources::from_metric(metric, additional_tags, tags_deduplicator);
     let tags_out = tags_deduplicator
         .deduplicated(metric_tags(metric, additional_tags))
-        .filter(|tag| matches!(SeriesTagKind::from_tag(tag), SeriesTagKind::Plain))
+        .filter(|tag| series_resources.keeps_tag(tag))
         .map(|tag| JsonValue::String(tag.to_string()))
         .collect();
     obj.insert("tags".into(), JsonValue::Array(tags_out));

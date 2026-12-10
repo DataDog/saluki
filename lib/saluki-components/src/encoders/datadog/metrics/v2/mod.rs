@@ -14,7 +14,7 @@ use tracing::warn;
 
 use super::{
     endpoint::{EndpointConfiguration, MetricsEndpoint},
-    metric_has_emittable_values, metric_tags, sketch_has_emittable_values, v1, SeriesResources, SeriesTagKind,
+    metric_has_emittable_values, metric_tags, sketch_has_emittable_values, v1, SeriesResources,
 };
 use crate::common::datadog::{
     io::RB_BUFFER_CHUNK_SIZE,
@@ -287,7 +287,7 @@ fn encode_series_metric(
     let series_resources = SeriesResources::from_metric(metric, additional_tags, tags_deduplicator);
     let deduplicated_tags = tags_deduplicator
         .deduplicated(metric_tags(metric, additional_tags))
-        .filter(|tag| matches!(SeriesTagKind::from_tag(tag), SeriesTagKind::Plain));
+        .filter(|tag| series_resources.keeps_tag(tag));
     write_tags(output_stream, constants::SERIES_TAGS_FIELD_NUMBER, deduplicated_tags)?;
 
     // Write the host resource, then the resources from the tags. The Agent leaves the host out when it is empty.
