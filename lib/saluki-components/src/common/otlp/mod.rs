@@ -81,12 +81,11 @@ pub struct Metrics {
     spans_received: ClientSpanCounters,
     traces_dropped_span_id_zero: Counter,
     spans_dropped_span_id_zero: Counter,
-    metrics_errors_decode: Counter,
     metrics_errors_channel: Counter,
     metrics_errors_dispatch: Counter,
     metrics_errors_flush: Counter,
-    traces_errors_bad_request: Counter,
-    spans_dropped_foreign_trace: Counter,
+    errors_bad_request: Counter,
+    spans_dropped_invalid_trace_id: Counter,
     spans_malformed_peer_service_truncate: Counter,
     spans_malformed_peer_service_invalid: Counter,
     spans_malformed_base_service_truncate: Counter,
@@ -129,10 +128,6 @@ impl Metrics {
         &self.bytes_received
     }
 
-    pub fn metrics_errors_decode(&self) -> &Counter {
-        &self.metrics_errors_decode
-    }
-
     pub fn metrics_errors_channel(&self) -> &Counter {
         &self.metrics_errors_channel
     }
@@ -145,15 +140,14 @@ impl Metrics {
         &self.metrics_errors_flush
     }
 
-    /// Counter for traces requests rejected because the request itself is invalid.
-    pub fn traces_errors_bad_request(&self) -> &Counter {
-        &self.traces_errors_bad_request
+    /// Counter for requests of any signal rejected because the request itself is invalid.
+    pub fn errors_bad_request(&self) -> &Counter {
+        &self.errors_bad_request
     }
 
-    /// Spans dropped because their trace group mixed spans from different full trace IDs (two
-    /// traces sharing a low 64-bit half).
-    pub fn spans_dropped_foreign_trace(&self) -> &Counter {
-        &self.spans_dropped_foreign_trace
+    /// Spans dropped because their trace has an invalid trace ID: a length other than 0 or 16 bytes, or a zero low half.
+    pub fn spans_dropped_invalid_trace_id(&self) -> &Counter {
+        &self.spans_dropped_invalid_trace_id
     }
 
     pub fn spans_malformed_peer_service_truncate(&self) -> &Counter {
@@ -188,12 +182,11 @@ impl Metrics {
             spans_received: ClientSpanCounters::new(MetricsBuilder::default()),
             traces_dropped_span_id_zero: Counter::noop(),
             spans_dropped_span_id_zero: Counter::noop(),
-            metrics_errors_decode: Counter::noop(),
             metrics_errors_channel: Counter::noop(),
             metrics_errors_dispatch: Counter::noop(),
             metrics_errors_flush: Counter::noop(),
-            traces_errors_bad_request: Counter::noop(),
-            spans_dropped_foreign_trace: Counter::noop(),
+            errors_bad_request: Counter::noop(),
+            spans_dropped_invalid_trace_id: Counter::noop(),
             spans_malformed_peer_service_truncate: Counter::noop(),
             spans_malformed_peer_service_invalid: Counter::noop(),
             spans_malformed_base_service_truncate: Counter::noop(),
@@ -234,15 +227,13 @@ pub fn build_metrics(component_context: &ComponentContext) -> Metrics {
                 "message_type:otlp_spans",
             ],
         ),
-        metrics_errors_decode: builder.register_counter_with_tags("component_errors_total", [("reason", "decode")]),
         metrics_errors_channel: builder.register_counter_with_tags("component_errors_total", [("reason", "channel")]),
         metrics_errors_dispatch: builder.register_counter_with_tags("component_errors_total", [("reason", "dispatch")]),
         metrics_errors_flush: builder.register_counter_with_tags("component_errors_total", [("reason", "flush")]),
-        traces_errors_bad_request: builder
-            .register_counter_with_tags("component_errors_total", [("reason", "bad_request")]),
-        spans_dropped_foreign_trace: builder.register_counter_with_tags(
+        errors_bad_request: builder.register_counter_with_tags("component_errors_total", [("reason", "bad_request")]),
+        spans_dropped_invalid_trace_id: builder.register_counter_with_tags(
             "component_events_dropped_total",
-            [("message_type", "otlp_spans"), ("reason", "foreign_span")],
+            [("message_type", "otlp_spans"), ("reason", "invalid_trace_id")],
         ),
         spans_malformed_peer_service_truncate: builder.register_counter_with_tags(
             "component_spans_malformed_total",
@@ -803,10 +794,7 @@ async fn http_metrics_handler<H: OtlpHandler>(
 
     match handler.handle_metrics(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => {
-            error!(error = %e, "Failed to handle OTLP metrics.");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
-        }
+        Err(e) => http_failure("metrics", &e),
     }
 }
 
@@ -820,10 +808,7 @@ async fn http_logs_handler<H: OtlpHandler>(
 
     match handler.handle_logs(body).await {
         Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => {
-            error!(error = %e, "Failed to handle OTLP logs.");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
-        }
+        Err(e) => http_failure("logs", &e),
     }
 }
 
@@ -845,11 +830,19 @@ async fn http_traces_handler<H: OtlpHandler>(
 ///
 /// A request that is at fault gets `400`. Every other failure gets `500`.
 fn http_traces_failure(error: &GenericError) -> (StatusCode, &'static str) {
+    http_failure("traces", error)
+}
+
+/// Returns the HTTP answer for a request of the given signal that failed.
+///
+/// A request that is at fault gets `400`, as the OpenTelemetry Collector's OTLP receiver answers it. Every other
+/// failure gets `500`.
+fn http_failure(signal: &str, error: &GenericError) -> (StatusCode, &'static str) {
     if error.downcast_ref::<BadRequestError>().is_some() {
-        warn!(error = %error, "Rejected invalid OTLP traces request.");
+        warn!(error = %error, "Rejected invalid OTLP {signal} request.");
         (StatusCode::BAD_REQUEST, "Invalid request")
     } else {
-        error!(error = %error, "Failed to handle OTLP traces.");
+        error!(error = %error, "Failed to handle OTLP {signal}.");
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
     }
 }
@@ -1109,23 +1102,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_metrics_and_logs_requests_fail_a_bad_request_with_500() {
-        let servers = TestServers::start(
-            "metrics-logs-failure",
-            TestServers::configuration(),
-            FailingHandler { bad_request: true },
-        )
-        .await;
+    async fn http_metrics_and_logs_request_status_follows_the_error() {
+        for (bad_request, expected) in [
+            (true, StatusCode::BAD_REQUEST),
+            (false, StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            let servers = TestServers::start(
+                &format!("metrics-logs-failure-{bad_request}"),
+                TestServers::configuration(),
+                FailingHandler { bad_request },
+            )
+            .await;
 
-        for signal in [Signal::Metrics, Signal::Logs] {
-            assert_eq!(
-                http_export_status(servers.http_port, signal, Vec::new()).await,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "{signal:?}"
-            );
+            for signal in [Signal::Metrics, Signal::Logs] {
+                assert_eq!(
+                    http_export_status(servers.http_port, signal, Vec::new()).await,
+                    expected,
+                    "{signal:?}, bad request: {bad_request}"
+                );
+            }
+
+            servers.shutdown().await;
         }
-
-        servers.shutdown().await;
     }
 
     fn assert_bytes_received(recorder: &TestRecorder, expected_size: u64) {
@@ -1607,6 +1605,139 @@ mod tests {
 
         // A successful response has an empty partial_success (None).
         assert_eq!(response.into_inner().partial_success, None);
+
+        supervisor
+            .shutdown()
+            .await
+            .expect("supervisor should shut down cleanly");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn http_metrics_export_reaches_the_handler_over_unix_socket() {
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        use otlp_protos::opentelemetry::proto::metrics::v1::{
+            metric::Data, number_data_point::Value, Gauge, Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics,
+        };
+        use saluki_core::runtime::state::DataspaceUpdate;
+        use tokio::net::UnixStream;
+
+        /// Records the name of each metric that the receiver hands to the handler.
+        #[derive(Clone, Default)]
+        struct MetricNameHandler {
+            names: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait]
+        impl OtlpHandler for MetricNameHandler {
+            async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError> {
+                let request = ExportMetricsServiceRequest::decode(body)?;
+                let names = request
+                    .resource_metrics
+                    .into_iter()
+                    .flat_map(|resource| resource.scope_metrics)
+                    .flat_map(|scope| scope.metrics)
+                    .map(|metric| metric.name);
+                self.names.lock().expect("lock should not be poisoned").extend(names);
+                Ok(())
+            }
+
+            async fn handle_logs(&self, _body: Bytes) -> Result<(), GenericError> {
+                Err(generic_error!("Unexpected logs request."))
+            }
+
+            async fn handle_traces(&self, _body: Bytes) -> Result<(), GenericError> {
+                Err(generic_error!("Unexpected traces request."))
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir should be created");
+        let http_socket = dir.path().join("http.sock");
+        let http_server_id = "http-metrics-export-over-unix-socket";
+        let handler = MetricNameHandler::default();
+
+        let supervisor = TestSupervisor::start("otlp-test").await;
+
+        // Only the HTTP receiver runs, so a response can only come from it.
+        supervisor
+            .scope(
+                OtlpServerConfiguration::new(Some(ListenAddress::Unix(http_socket.clone())), None, 4 * 1024 * 1024)
+                    .with_server_ids(http_server_id, "grpc-metrics-export-over-unix-socket")
+                    .build(
+                        handler.clone(),
+                        MemoryLimiter::noop(),
+                        Metrics::for_tests(),
+                        &tokio::runtime::Handle::current(),
+                    ),
+            )
+            .await
+            .expect("build should succeed");
+
+        // The receiver asserts its address once the listener is bound, so the connection below doesn't race the bind.
+        let mut bound = supervisor
+            .dataspace()
+            .subscribe::<BoundListenAddress>(IdentifierFilter::exact(format!("http-server-{http_server_id}")));
+        match tokio::time::timeout(Duration::from_secs(5), bound.recv()).await {
+            Ok(Some(DataspaceUpdate::Asserted(_, BoundListenAddress::Unix(path)))) => assert_eq!(path, http_socket),
+            update => panic!("expected the HTTP receiver to bind the Unix socket, got {update:?}"),
+        }
+
+        let metric_name = "otlp.http.unix.requests";
+        let request = ExportMetricsServiceRequest {
+            resource_metrics: vec![ResourceMetrics {
+                scope_metrics: vec![ScopeMetrics {
+                    metrics: vec![Metric {
+                        name: metric_name.to_string(),
+                        data: Some(Data::Gauge(Gauge {
+                            data_points: vec![NumberDataPoint {
+                                value: Some(Value::AsDouble(1.0)),
+                                ..Default::default()
+                            }],
+                        })),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let body = request.encode_to_vec();
+
+        // POST the export as protobuf, the way an OTLP HTTP exporter does.
+        let mut stream = UnixStream::connect(&http_socket)
+            .await
+            .expect("should connect to the HTTP receiver over the Unix socket");
+        let head = format!(
+            "POST /v1/metrics HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream
+            .write_all(head.as_bytes())
+            .await
+            .expect("request head should be written");
+        stream.write_all(&body).await.expect("request body should be written");
+        stream.flush().await.expect("request should be flushed");
+
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+            .await
+            .expect("response should arrive in time")
+            .expect("response should be read");
+        let response_str = String::from_utf8_lossy(&response);
+        assert!(
+            response_str.starts_with("HTTP/1.1 200"),
+            "expected 200 OK, got: {}",
+            response_str.lines().next().unwrap_or("<empty>")
+        );
+
+        // The receiver answers after the handler returns, so the handler has already seen the metric. A bound socket
+        // or a 200 alone doesn't show that the export got through.
+        assert_eq!(
+            *handler.names.lock().expect("lock should not be poisoned"),
+            [metric_name]
+        );
 
         supervisor
             .shutdown()

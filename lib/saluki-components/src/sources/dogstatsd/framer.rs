@@ -33,17 +33,12 @@ pub struct DsdFramer {
 
 impl DsdFramer {
     /// Returns the frames at the front of the cursor's buffer.
-    ///
-    /// If `capture_outer_frames` is set, each outer frame's payload is yielded as [`Frame::Outer`] before the messages
-    /// it holds. It has no effect on non-stream listeners, which have no outer frames.
-    pub fn frames<'a>(&self, cursor: ReadCursor<'a>, is_eof: bool, capture_outer_frames: bool) -> Frames<'a> {
+    pub fn frames<'a>(&self, cursor: ReadCursor<'a>, is_eof: bool) -> Frames<'a> {
         Frames {
             cursor,
             framer: *self,
             is_eof,
-            capture_outer_frames,
             outer_payload: None,
-            completed_outer_frames: 0,
             failed: false,
         }
     }
@@ -55,7 +50,9 @@ pub enum Frame<'a> {
     /// A DogStatsD message.
     Message(&'a [u8]),
 
-    /// The payload of an outer frame, yielded before the messages it holds when outer frame capture is on.
+    /// The payload of an outer frame, yielded when the frame is taken from the buffer, before the messages it holds.
+    ///
+    /// Only length-prefixed framing has outer frames, which is TCP and UDS stream.
     Outer(&'a [u8]),
 }
 
@@ -70,19 +67,12 @@ pub struct Frames<'a> {
     cursor: ReadCursor<'a>,
     framer: DsdFramer,
     is_eof: bool,
-    capture_outer_frames: bool,
     /// What's left of the current outer frame's payload, already taken from the buffer.
     outer_payload: Option<&'a [u8]>,
-    completed_outer_frames: usize,
     failed: bool,
 }
 
 impl<'a> Frames<'a> {
-    /// Returns how many outer frames were fully consumed since the last call.
-    pub fn take_completed_outer_frames(&mut self) -> usize {
-        std::mem::take(&mut self.completed_outer_frames)
-    }
-
     /// Fuses `Frames` and returns the error.
     #[cold]
     fn fail<T>(&mut self, error: FramingError) -> Option<Result<T, FramingError>> {
@@ -106,11 +96,7 @@ impl<'a> Frames<'a> {
     }
 
     fn next_nested(&mut self) -> Option<Result<Frame<'a>, FramingError>> {
-        let payload = loop {
-            if let Some(payload) = self.outer_payload {
-                break payload;
-            }
-
+        let Some(payload) = self.outer_payload else {
             let payload_len = match outer_frame_len(self.cursor.unread(), self.cursor.capacity(), self.is_eof) {
                 Ok(Some(len)) => len,
                 Ok(None) => return None,
@@ -119,14 +105,8 @@ impl<'a> Frames<'a> {
             let payload = &self.cursor.take(4 + payload_len)[4..];
             trace!(payload_len = payload.len(), payload = %payload.escape_ascii(), "Extracted outer frame.");
 
-            if payload.is_empty() {
-                self.completed_outer_frames += 1;
-            } else {
-                self.outer_payload = Some(payload);
-            }
-            if self.capture_outer_frames {
-                return Some(Ok(Frame::Outer(payload)));
-            }
+            self.outer_payload = (!payload.is_empty()).then_some(payload);
+            return Some(Ok(Frame::Outer(payload)));
         };
 
         let (message, rest) = match memchr::memchr(b'\n', payload) {
@@ -135,12 +115,7 @@ impl<'a> Frames<'a> {
             None => (payload, &payload[payload.len()..]),
         };
 
-        if rest.is_empty() {
-            self.outer_payload = None;
-            self.completed_outer_frames += 1;
-        } else {
-            self.outer_payload = Some(rest);
-        }
+        self.outer_payload = (!rest.is_empty()).then_some(rest);
         Some(Ok(Frame::Message(message)))
     }
 }
@@ -242,7 +217,6 @@ mod tests {
     enum Got {
         Message(Vec<u8>),
         Outer(Vec<u8>),
-        Completed(usize),
         Error(FramingError),
     }
 
@@ -279,35 +253,25 @@ mod tests {
         }
     }
 
-    /// Drains up to `limit` frames, recording completed counts as the DogStatsD decode loop sees them.
+    /// Drains every frame at the front of `buf`.
     ///
     /// Stops at the first error, after checking that `Frames` is fused.
-    fn drain(framer: DsdFramer, buf: &mut BytesBuffer, is_eof: bool, capture: bool, limit: usize) -> Vec<Got> {
+    fn drain_all(framer: DsdFramer, buf: &mut BytesBuffer, is_eof: bool) -> Vec<Got> {
         let mut got = Vec::new();
-        let mut frames = framer.frames(buf.cursor(), is_eof, capture);
-        for _ in 0..limit {
-            let frame = frames.next();
-            let completed = frames.take_completed_outer_frames();
-            if completed > 0 {
-                got.push(Got::Completed(completed));
-            }
-            match frame {
+        let mut frames = framer.frames(buf.cursor(), is_eof);
+        loop {
+            match frames.next() {
                 Some(Ok(Frame::Message(message))) => got.push(Got::Message(message.to_vec())),
                 Some(Ok(Frame::Outer(outer))) => got.push(Got::Outer(outer.to_vec())),
                 Some(Err(e)) => {
                     got.push(Got::Error(e));
                     assert_eq!(frames.next(), None, "fused after an error");
-                    assert_eq!(frames.take_completed_outer_frames(), 0);
                     break;
                 }
                 None => break,
             }
         }
         got
-    }
-
-    fn drain_all(framer: DsdFramer, buf: &mut BytesBuffer, is_eof: bool, capture: bool) -> Vec<Got> {
-        drain(framer, buf, is_eof, capture, usize::MAX)
     }
 
     fn message(data: &[u8]) -> Got {
@@ -323,120 +287,52 @@ mod tests {
     }
 
     #[test]
-    fn stream_single_outer_frame_multiple_messages() {
-        let mut buf = stream(&[b"frame1\nframe2\nframe3\n"]);
-        assert_eq!(
-            drain_all(nested(false), &mut buf, false, false),
-            [
-                message(b"frame1"),
-                message(b"frame2"),
-                Got::Completed(1),
-                message(b"frame3")
-            ],
-            "completion waits for the last message"
-        );
-        assert!(buf.chunk().is_empty());
+    fn stream_outer_frames_come_before_their_messages() {
+        let cases: [(&[&[u8]], Vec<Got>); 3] = [
+            (
+                &[b"frame1\nframe2\nframe3\n"],
+                vec![
+                    outer(b"frame1\nframe2\nframe3\n"),
+                    message(b"frame1"),
+                    message(b"frame2"),
+                    message(b"frame3"),
+                ],
+            ),
+            (
+                &[b"frame1\n", b"frame2\n"],
+                vec![
+                    outer(b"frame1\n"),
+                    message(b"frame1"),
+                    outer(b"frame2\n"),
+                    message(b"frame2"),
+                ],
+            ),
+            (
+                &[b"frame1\nframe2\n", b"frame3\nframe4\n"],
+                vec![
+                    outer(b"frame1\nframe2\n"),
+                    message(b"frame1"),
+                    message(b"frame2"),
+                    outer(b"frame3\nframe4\n"),
+                    message(b"frame3"),
+                    message(b"frame4"),
+                ],
+            ),
+        ];
+
+        for (payloads, expected) in cases {
+            let mut buf = stream(payloads);
+            assert_eq!(drain_all(nested(false), &mut buf, false), expected, "{payloads:?}");
+            assert!(buf.chunk().is_empty());
+        }
     }
 
     #[test]
-    fn stream_multiple_outer_frames_single_message() {
-        let mut buf = stream(&[b"frame1\n", b"frame2\n", b"frame3\n"]);
-        assert_eq!(
-            drain_all(nested(false), &mut buf, false, false),
-            [
-                Got::Completed(1),
-                message(b"frame1"),
-                Got::Completed(1),
-                message(b"frame2"),
-                Got::Completed(1),
-                message(b"frame3")
-            ]
-        );
-        assert!(buf.chunk().is_empty());
-    }
-
-    #[test]
-    fn stream_multiple_outer_frames_multiple_messages() {
-        let mut buf = stream(&[b"frame1\nframe2\n", b"frame3\nframe4\n", b"frame5\nframe6\n"]);
-        assert_eq!(
-            drain_all(nested(false), &mut buf, false, false),
-            [
-                message(b"frame1"),
-                Got::Completed(1),
-                message(b"frame2"),
-                message(b"frame3"),
-                Got::Completed(1),
-                message(b"frame4"),
-                message(b"frame5"),
-                Got::Completed(1),
-                message(b"frame6")
-            ]
-        );
-        assert!(buf.chunk().is_empty());
-    }
-
-    #[test]
-    fn stream_outer_frames_reported_only_when_capture_is_on() {
-        let mut buf = stream(&[b"frame1\nframe2\n", b"frame3\n"]);
-        assert_eq!(
-            drain_all(nested(false), &mut buf, false, false),
-            [
-                message(b"frame1"),
-                Got::Completed(1),
-                message(b"frame2"),
-                Got::Completed(1),
-                message(b"frame3")
-            ]
-        );
-
-        let mut buf = stream(&[b"frame1\nframe2\n", b"frame3\n"]);
-        assert_eq!(
-            drain_all(nested(false), &mut buf, false, true),
-            [
-                outer(b"frame1\nframe2\n"),
-                message(b"frame1"),
-                Got::Completed(1),
-                message(b"frame2"),
-                outer(b"frame3\n"),
-                Got::Completed(1),
-                message(b"frame3")
-            ],
-            "outer frames come before their messages"
-        );
-    }
-
-    #[test]
-    fn stream_capture_is_chosen_per_drain() {
-        let mut buf = stream(&[b"a\nb\n", b"c\n"]);
-        assert_eq!(
-            drain(nested(false), &mut buf, false, false, 2),
-            [message(b"a"), Got::Completed(1), message(b"b")]
-        );
-        assert_eq!(
-            drain_all(nested(false), &mut buf, false, true),
-            [outer(b"c\n"), Got::Completed(1), message(b"c")]
-        );
-    }
-
-    #[test]
-    fn stream_zero_length_outer_frames() {
-        let mut buf = stream(&[b"", b"a\n"]);
-        assert_eq!(
-            drain_all(nested(false), &mut buf, false, true),
-            [
-                Got::Completed(1),
-                outer(b""),
-                outer(b"a\n"),
-                Got::Completed(1),
-                message(b"a")
-            ],
-            "with capture on, a zero-length outer frame reports its completion, then itself"
-        );
-
+    fn stream_zero_length_outer_frames_hold_no_messages() {
         let mut buf = stream(&[b"", b"", b"a\n"]);
         assert_eq!(
-            drain_all(nested(false), &mut buf, false, false),
-            [Got::Completed(3), message(b"a")]
+            drain_all(nested(false), &mut buf, false),
+            [outer(b""), outer(b""), outer(b"a\n"), message(b"a")]
         );
     }
 
@@ -446,7 +342,7 @@ mod tests {
         buf.put_slice(&[4, 0, 0, 0, b'e']);
 
         let held = {
-            let mut frames = nested(false).frames(buf.cursor(), false, true);
+            let mut frames = nested(false).frames(buf.cursor(), false);
             assert_eq!(frames.next(), Some(Ok(Frame::Outer(b"aa\nbb\n"))));
             frames.next()
         };
@@ -454,8 +350,8 @@ mod tests {
         assert_eq!(buf.chunk()[..4], [0, 0, 0, 0], "front is at the next outer frame");
 
         assert_eq!(
-            drain_all(nested(false), &mut buf, false, false),
-            [Got::Completed(1), message(b"cc"), Got::Completed(1), message(b"dd")]
+            drain_all(nested(false), &mut buf, false),
+            [outer(b""), outer(b"cc\ndd"), message(b"cc"), message(b"dd")]
         );
         assert_eq!(
             buf.chunk(),
@@ -469,18 +365,18 @@ mod tests {
         let mut buf = stream(&[b"a\n"]);
         buf.put_slice(&[6, 0, 0, 0, b'b']);
         assert_eq!(
-            drain_all(nested(false), &mut buf, false, false),
-            [Got::Completed(1), message(b"a")]
+            drain_all(nested(false), &mut buf, false),
+            [outer(b"a\n"), message(b"a")]
         );
         assert_eq!(buf.chunk(), [6, 0, 0, 0, b'b']);
 
         assert_eq!(
-            drain_all(nested(false), &mut buf, true, false),
+            drain_all(nested(false), &mut buf, true),
             [Got::Error(FramingError::PartialFrame {
                 needed: 10,
                 remaining: 5
             })],
-            "a partial outer frame at EOF is an error"
+            "a partial outer frame at EOF is an error, and is never yielded"
         );
         assert_eq!(buf.chunk(), [6, 0, 0, 0, b'b']);
     }
@@ -491,26 +387,24 @@ mod tests {
         let mut payload = vec![b'a'; CAPACITY - 5];
         payload.push(b'\n');
         let mut buf = stream(&[&payload]);
-        let got = drain_all(nested(false), &mut buf, false, false);
-        assert_eq!(got, [Got::Completed(1), message(&payload[..payload.len() - 1])]);
+        let got = drain_all(nested(false), &mut buf, false);
+        assert_eq!(got, [outer(&payload), message(&payload[..payload.len() - 1])]);
 
         // One byte more can never fit, so it's invalid, and it's reported on every drain.
         let mut buf = stream(&[b"a\n"]);
         buf.put_u32_le((CAPACITY - 3) as u32);
-        let oversized = Got::Error(FramingError::InvalidFrame {
-            frame_len: CAPACITY - 3,
-            reason: "frame length exceeds buffer capacity",
-        });
-        assert_eq!(
-            drain_all(nested(false), &mut buf, false, false),
-            [Got::Completed(1), message(b"a"), oversized]
-        );
-        for _ in 0..2 {
-            let oversized = Got::Error(FramingError::InvalidFrame {
+        let oversized = || {
+            Got::Error(FramingError::InvalidFrame {
                 frame_len: CAPACITY - 3,
                 reason: "frame length exceeds buffer capacity",
-            });
-            assert_eq!(drain_all(nested(false), &mut buf, false, false), [oversized]);
+            })
+        };
+        assert_eq!(
+            drain_all(nested(false), &mut buf, false),
+            [outer(b"a\n"), message(b"a"), oversized()]
+        );
+        for _ in 0..2 {
+            assert_eq!(drain_all(nested(false), &mut buf, false), [oversized()]);
             assert_eq!(buf.remaining(), 4, "the oversized length prefix stays in the buffer");
         }
     }
@@ -518,11 +412,11 @@ mod tests {
     #[test]
     fn stream_partial_length_prefix_waits_for_more_data() {
         let mut buf = bytes(&[1, 0, 0]);
-        assert_eq!(drain_all(nested(false), &mut buf, false, false), []);
+        assert_eq!(drain_all(nested(false), &mut buf, false), []);
         assert_eq!(buf.chunk(), [1, 0, 0]);
 
         assert_eq!(
-            drain_all(nested(false), &mut buf, true, false),
+            drain_all(nested(false), &mut buf, true),
             [Got::Error(FramingError::PartialFrame {
                 needed: 4,
                 remaining: 3
@@ -533,14 +427,16 @@ mod tests {
 
     #[test]
     fn stream_error_drops_rest_of_outer_frame() {
+        // The outer frame is yielded when it's taken, so a frame whose last message lacks a newline is reported before
+        // the error.
         let mut buf = stream(&[b"aa\nbb", b"cc\n"]);
         assert_eq!(
-            drain_all(nested(true), &mut buf, false, false),
-            [message(b"aa"), missing_newline(2)]
+            drain_all(nested(true), &mut buf, false),
+            [outer(b"aa\nbb"), message(b"aa"), missing_newline(2)]
         );
         assert_eq!(
-            drain_all(nested(true), &mut buf, false, false),
-            [Got::Completed(1), message(b"cc")],
+            drain_all(nested(true), &mut buf, false),
+            [outer(b"cc\n"), message(b"cc")],
             "a new drain continues at the next outer frame"
         );
     }
@@ -549,7 +445,7 @@ mod tests {
     fn non_stream_partial_line_waits_for_more_data() {
         let mut buf = bytes(b"a:1|c\nb:1|c\nc:1");
         assert_eq!(
-            drain_all(direct(false), &mut buf, false, false),
+            drain_all(direct(false), &mut buf, false),
             [message(b"a:1|c"), message(b"b:1|c")]
         );
         assert_eq!(buf.chunk(), b"c:1", "the partial line stays in the buffer");
@@ -558,7 +454,7 @@ mod tests {
     #[test]
     fn non_stream_error_consumes_nothing() {
         let mut buf = bytes(b"a:1|c");
-        assert_eq!(drain_all(direct(true), &mut buf, true, false), [missing_newline(5)]);
+        assert_eq!(drain_all(direct(true), &mut buf, true), [missing_newline(5)]);
         assert_eq!(buf.chunk(), b"a:1|c");
     }
 
@@ -566,7 +462,7 @@ mod tests {
     fn non_stream_keeps_carriage_returns() {
         let mut buf = bytes(b"a:1|c\r\nb:1|c\r\n");
         assert_eq!(
-            drain_all(direct(false), &mut buf, false, false),
+            drain_all(direct(false), &mut buf, false),
             [message(b"a:1|c\r"), message(b"b:1|c\r")]
         );
     }
@@ -575,7 +471,7 @@ mod tests {
     fn non_stream_empty_lines_are_empty_messages() {
         let mut buf = bytes(b"\na:1|c\n\n");
         assert_eq!(
-            drain_all(direct(false), &mut buf, true, false),
+            drain_all(direct(false), &mut buf, true),
             [message(b""), message(b"a:1|c"), message(b"")]
         );
     }
@@ -606,7 +502,7 @@ mod tests {
     fn udp_missing_newline_is_accepted_by_default() {
         let mut buf = bytes(b"test.metric:1|c");
         assert_eq!(
-            drain_all(get_framer(&udp_address(), false), &mut buf, true, false),
+            drain_all(get_framer(&udp_address(), false), &mut buf, true),
             [message(b"test.metric:1|c")]
         );
         assert!(buf.chunk().is_empty());
@@ -616,7 +512,7 @@ mod tests {
     fn udp_missing_newline_is_rejected_when_required() {
         let mut buf = bytes(b"test.metric:1|c");
         assert_eq!(
-            drain_all(get_framer(&udp_address(), true), &mut buf, true, false),
+            drain_all(get_framer(&udp_address(), true), &mut buf, true),
             [missing_newline(15)]
         );
     }
@@ -626,7 +522,10 @@ mod tests {
     fn uds_stream_missing_newline_is_rejected_when_required() {
         let mut buf = stream(&[b"test.metric:1|c"]);
         let framer = get_framer(&ListenAddress::Unix("/tmp/dsd-stream.sock".into()), true);
-        assert_eq!(drain_all(framer, &mut buf, true, false), [missing_newline(15)]);
+        assert_eq!(
+            drain_all(framer, &mut buf, true),
+            [outer(b"test.metric:1|c"), missing_newline(15)]
+        );
         assert!(buf.chunk().is_empty(), "the outer frame was taken whole");
     }
 
@@ -637,7 +536,7 @@ mod tests {
             &ListenAddress::named_pipe("datadog-dogstatsd", "D:AI(A;;GA;;;WD)"),
             true,
         );
-        assert_eq!(drain_all(framer, &mut buf, false, false), [message(b"test.metric:1|c")]);
+        assert_eq!(drain_all(framer, &mut buf, false), [message(b"test.metric:1|c")]);
         assert!(buf.chunk().is_empty());
     }
 
@@ -648,7 +547,7 @@ mod tests {
             &ListenAddress::named_pipe("datadog-dogstatsd", "D:AI(A;;GA;;;WD)"),
             true,
         );
-        assert_eq!(drain_all(framer, &mut buf, false, false), []);
+        assert_eq!(drain_all(framer, &mut buf, false), []);
         assert_eq!(buf.chunk(), b"test.metric:1|c");
     }
 }
