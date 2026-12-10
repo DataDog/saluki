@@ -96,6 +96,9 @@ cargo nextest run -p saluki-components -E 'test(/decoders::datadog::/)'
 The trace-agent groups v0.1 spans into chunks through a map, so their order is random: the test compares them in any
 order.
 
+The v1.0 decoder's other fixtures, `testdata/v1_decoder_cases.json`, were produced by the reference Go encoder when that
+decoder was added.
+
 ## Correctness tests (panoramic)
 
 These tests serve to answer the question: *Does ADP produce the same output as the Datadog Agent for a given workload?*

@@ -93,11 +93,8 @@ pub struct DecodedV1 {
 /// [`DecodeError::ResolvedStringsTooLarge`] if its string references resolve to more than
 /// `resolved_bytes_per_payload_byte` bytes for each of its bytes.
 pub fn decode_v1_payload(bytes: &[u8], resolved_bytes_per_payload_byte: usize) -> Result<DecodedV1, DecodeError> {
-    let mut reader = bytes;
-    let payload = decode_tracer_payload(&mut reader, resolved_bytes_per_payload_byte)?;
-    if !reader.is_empty() {
-        return Err(DecodeError::TrailingBytes { len: reader.len() });
-    }
+    // As in the trace-agent, what follows the payload is ignored.
+    let payload = decode_tracer_payload(&mut &bytes[..], resolved_bytes_per_payload_byte)?;
 
     let payload_fields = PayloadFields {
         container_id: payload.container_id,
@@ -193,7 +190,7 @@ struct DecodedPayload {
 
 /// Intermediate representation of a decoded trace chunk.
 struct DecodedChunk {
-    /// Zero when the payload omits it, as the reference's chunk keeps its zero value.
+    /// Zero when the payload omits it, as the trace-agent's chunk keeps its zero value.
     priority: i32,
     origin: MetaString,
     attributes: FastHashMap<MetaString, AttributeValue>,
@@ -310,16 +307,15 @@ pub(crate) fn attribute_string_bytes(value: &AttributeValue) -> usize {
 
 /// Decodes the string table array (field 1 of the tracer payload).
 ///
-/// Empty strings are skipped: index 0 is always the pre-seeded empty string, matching the reference
-/// encoder which never emits duplicate or additional empty strings.
+/// As in the trace-agent, each entry takes its own index, and duplicates do too. The empty string takes no
+/// index, because index 0 already holds it.
 fn decode_string_table(r: &mut &[u8], strings: &mut StringTable) -> Result<(), DecodeError> {
-    let num_strings = read::read_array_len(r, "string table")?;
+    let num_strings = read::v0_read_dictionary_len(r, "string table")?;
     for _ in 0..num_strings {
-        let s = read::read_str(r, "string table entry")?;
-        if s.is_empty() {
-            continue;
+        let raw = read::read_str_bytes(r, "string table entry")?;
+        if !raw.is_empty() {
+            strings.add_unchecked(raw);
         }
-        strings.add(s);
     }
     Ok(())
 }
