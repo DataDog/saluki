@@ -264,7 +264,7 @@ impl ApmStats {
         })
     }
 
-    fn process_trace(&mut self, trace: &Trace) {
+    fn process_trace(&mut self, trace: &Trace, now: u64) {
         // The client already sent stats for this payload.
         if trace.payload.receiver().client_computed_stats {
             return;
@@ -296,7 +296,6 @@ impl ApmStats {
                 .unwrap_or(""),
         };
 
-        let now = now_nanos();
         for span in trace.spans() {
             if let Some(stat_span) = self.concentrator.new_stat_span_from_span(span, trace.ingest_info()) {
                 self.concentrator
@@ -382,8 +381,8 @@ impl ApmStats {
         };
         let hostname = tracer_hostname.cloned().unwrap_or_else(|| self.agent_hostname.clone());
 
-        // Datadog traces read the version, git commit SHA and language from the tracer payload alone, as
-        // `processedTraceV1` does (agent.go): the `version` and `_dd.git.commit.sha` attributes a v0.x payload's spans
+        // Datadog traces read the version, git commit SHA and language from the tracer payload alone, as the
+        // trace-agent does: the `version` and `_dd.git.commit.sha` attributes a v0.x payload's spans
         // keep are ignored. The container's tags fill in what the payload leaves empty.
         let is_datadog = trace.ingest_info() == TraceIngestInfo::Datadog;
 
@@ -417,7 +416,7 @@ impl ApmStats {
 
         // For OTLP traces, the commit SHA set on the tracer payload wins over the root span's. Datadog traces carry their
         // tracer payload attributes on the receiver metadata, and a payload SHA that's present wins even when empty, as
-        // in `processedTraceV1` (agent.go). The container's tag comes last.
+        // in the trace-agent. The container's tag comes last.
         let git_commit_sha = if is_datadog {
             trace
                 .payload
@@ -640,10 +639,11 @@ impl Transform for ApmStats {
                 maybe_events = context.events().next(), if !final_flush => {
                     match maybe_events {
                         Some(events) => {
-                            // Use one peer tag key set for the whole buffer.
+                            // Use one peer tag key set and one clock reading for the whole buffer.
                             self.concentrator.refresh_registry();
+                            let now = now_nanos();
                             for trace in events.into_events::<Trace>() {
-                                self.process_trace(&trace);
+                                self.process_trace(&trace, now);
                             }
                         },
                         None => {
@@ -937,7 +937,7 @@ mod tests {
         let span = make_test_span("test-service", "test-operation", "test-resource");
         let trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
 
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         // Flush and verify we got stats
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
@@ -971,7 +971,7 @@ mod tests {
             ..ReceiverMetadata::default()
         }));
 
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
         assert!(stats.is_empty(), "client-computed stats must not be recomputed");
@@ -987,7 +987,7 @@ mod tests {
         let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
         trace.origin = MetaString::from("synthetics-browser");
 
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         let payloads = transform.concentrator.flush(now + BUCKET_DURATION_NS * 3, true);
         let synthetics: Vec<bool> = payloads
@@ -1066,7 +1066,7 @@ mod tests {
         .with_attributes(attrs);
 
         let trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
         assert!(!stats.is_empty());
@@ -2240,8 +2240,8 @@ mod tests {
     #[test]
     fn datadog_payload_git_commit_sha_wins_over_container_tags_even_when_empty() {
         let transform = transform_with_workload_provider(None);
-        // `processedTraceV1` (agent.go) lets a payload attribute that's present override the container's SHA, even an
-        // empty one; only an absent attribute falls back to the container's tag.
+        // As in the trace-agent, a payload attribute that's present overrides the container's SHA, even an empty one;
+        // only an absent attribute falls back to the container's tag.
         let git_commit_sha = |payload_sha: Option<&str>| {
             let mut trace = Trace::new(vec![make_test_span("svc", "op", "res")], TraceIngestInfo::Datadog);
             let mut receiver = ReceiverMetadata::new();
@@ -2317,7 +2317,7 @@ mod tests {
         let span = Span::new("svc", "op", "res", "web", 1, 0, now, 100_000_000, 0).with_attributes(attrs);
         let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from("cid-1");
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
         assert_eq!(stats.len(), 1);
@@ -2460,7 +2460,7 @@ mod tests {
 
         assert_eq!(key.version, "payload-version");
         assert_eq!(key.git_commit_sha, "payload-sha");
-        // No `Datadog-Meta-Lang` header: the language stays empty, as `TracerPayload.LanguageName()` would be.
+        // No `Datadog-Meta-Lang` header: the language stays empty, as in the trace-agent.
         assert_eq!(key.lang, "");
     }
 
@@ -2638,7 +2638,7 @@ mod tests {
         let span = make_top_level_span(at, 1, 100, 0, "svc", "resource", 0, None);
         let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from(container_id);
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
     }
 
     #[test]
