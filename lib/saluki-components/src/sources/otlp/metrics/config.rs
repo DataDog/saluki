@@ -70,8 +70,8 @@ pub struct OtlpMetricsSettings {
 
     /// Whether custom entity and global tags become tags, in addition to resource attributes.
     ///
-    /// Set this to `false` when `resource_attributes_as_tags` is `true`. Otherwise each custom tag also arrives as a raw
-    /// tag with the `datadog.container.tag.` prefix.
+    /// The translator ignores this setting when `resource_attributes_as_tags` is `true`. Every resource attribute, and so
+    /// each custom tag, then becomes a tag. Promotion would add a second copy with the `datadog.container.tag.` prefix.
     pub infra_attributes_as_tags: bool,
 
     /// Whether instrumentation scope metadata is added as tags.
@@ -136,7 +136,7 @@ impl OtlpMetricsTranslatorConfig {
             instrumentation_scope_metadata_as_tags: settings.instrumentation_scope_metadata_as_tags,
             instrumentation_library_metadata_as_tags: false,
             resource_attributes_as_tags: settings.resource_attributes_as_tags,
-            container_tag_promotion: if settings.infra_attributes_as_tags {
+            container_tag_promotion: if settings.infra_attributes_as_tags && !settings.resource_attributes_as_tags {
                 ContainerTagPromotion::Duplicate
             } else {
                 ContainerTagPromotion::Off
