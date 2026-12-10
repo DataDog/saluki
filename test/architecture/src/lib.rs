@@ -20,6 +20,9 @@
 //! Module guards restrict which modules of a crate code may name. [`symbols::SourceTree::module_mentions`] matches
 //! only paths that start at `crate`, `self` or `super`, so a variable that shares a module's name doesn't match.
 //!
+//! The OS thread guard checks production code under `lib/`. It reports thread-spawning paths and imports outside
+//! the allowlist. It also fails if an allowlisted file no longer names a thread-spawning API.
+//!
 //! # Limits
 //!
 //! Symbol guards don't resolve names. Unrelated items sharing a guarded identifier cause false positives.
@@ -364,5 +367,38 @@ mod tests {
             workspace.root(),
             &tree.mentions(&names),
         );
+    }
+
+    #[test]
+    fn only_allowlisted_lib_files_spawn_os_threads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let lib = root.join("lib");
+        let allowed = BTreeSet::from([
+            Path::new("lib/saluki-common/src/time.rs"),
+            Path::new("lib/saluki-components/src/sources/dogstatsd/replay/writer.rs"),
+            Path::new("lib/saluki-core/src/accounting/limiter.rs"),
+            Path::new("lib/saluki-core/src/runtime/dedicated.rs"),
+            Path::new("lib/saluki-core/src/topology/built.rs"),
+        ]);
+
+        let mentions = crate::symbols::production_os_thread_mentions(&lib).unwrap_or_else(|error| panic!("{error}"));
+        let used: BTreeSet<_> = mentions
+            .iter()
+            .map(|mention| mention.path.strip_prefix(&root).unwrap())
+            .collect();
+        let stale: Vec<_> = allowed.difference(&used).collect();
+        let unexpected: Vec<_> = mentions
+            .iter()
+            .filter(|mention| !allowed.contains(mention.path.strip_prefix(&root).unwrap()))
+            .cloned()
+            .collect();
+        assert_no_mentions(
+            "only allowlisted lib files may name OS thread spawn APIs. OS thread count and lifecycle are centrally \
+             managed in Saluki. Use the existing async or dedicated runtime or background workers instead, or add the \
+             file to this allowlist if a new OS thread is explicitly justified in review",
+            &root,
+            &unexpected,
+        );
+        assert!(stale.is_empty(), "remove stale OS thread allowlist entries: {stale:?}");
     }
 }

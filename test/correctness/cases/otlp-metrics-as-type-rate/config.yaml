@@ -37,36 +37,12 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
-  # lets the Agent and ADP flush.
+  # Both sides flush what they aggregated. The delivery checks take no count, and do not wait for the rate sum at the
+  # Agent. Waiting slightly longer than an aggregation bucket, with the load running, lets the Agent and ADP flush every
+  # point that `compare` reads.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
   - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        # The fixture has one sum that is a rate, and 9 probes: 1 + 9 = 10 series. A receiver does not divide the value
-        # of a rate by an interval, so each series holds the 5 of its point.
-        metrics:
-          min_series: 10
-          series:
-            - {name: otlp.rate.sum, metric_type: rate, value: 5}
-            # The value of the attribute is not case-sensitive.
-            - {name: otlpprobe.astype.rate_mixed_case, metric_type: rate, value: 5}
-            # The values `count` and `gauge` ask for no change, so a delta sum stays a count. An unknown value, or a
-            # value that is not a string, changes nothing.
-            - {name: otlpprobe.astype.count, metric_type: count, value: 5}
-            - {name: otlpprobe.astype.gauge, metric_type: count, value: 5}
-            - {name: otlpprobe.astype.unknown, metric_type: count, value: 5}
-            - {name: otlpprobe.astype.non_string, metric_type: count, value: 5}
-            # The value `rate` applies only to a delta sum. A gauge, a cumulative sum and a non-monotonic sum keep their
-            # types. The cumulative sum counts the difference of its two points.
-            - {name: otlpprobe.astype.on_gauge, metric_type: gauge, value: 5}
-            - {name: otlpprobe.astype.on_cumulative, metric_type: count, value: 5}
-            - {name: otlpprobe.astype.on_nonmono, metric_type: gauge, value: 5}
-            # The attribute of a resource asks for nothing.
-            - {name: otlpprobe.astype.resource_level, metric_type: count, value: 5}
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -87,3 +63,29 @@ procedure:
         select: {name_prefix: "otlpprobe.astype."}
         sender: agent
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the probes.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # The fixture has one sum that is a rate, and 9 probes: 1 + 9 = 10 series. A receiver does not divide the value
+    # of a rate by an interval, so each series holds the 5 of its point.
+    metrics:
+      min_series: 10
+      series:
+        - {name: otlp.rate.sum, metric_type: rate, value: 5}
+        # The value of the attribute is not case-sensitive.
+        - {name: otlpprobe.astype.rate_mixed_case, metric_type: rate, value: 5}
+        # The values `count` and `gauge` ask for no change, so a delta sum stays a count. An unknown value, or a
+        # value that is not a string, changes nothing.
+        - {name: otlpprobe.astype.count, metric_type: count, value: 5}
+        - {name: otlpprobe.astype.gauge, metric_type: count, value: 5}
+        - {name: otlpprobe.astype.unknown, metric_type: count, value: 5}
+        - {name: otlpprobe.astype.non_string, metric_type: count, value: 5}
+        # The value `rate` applies only to a delta sum. A gauge, a cumulative sum and a non-monotonic sum keep their
+        # types. The cumulative sum counts the difference of its two points.
+        - {name: otlpprobe.astype.on_gauge, metric_type: gauge, value: 5}
+        - {name: otlpprobe.astype.on_cumulative, metric_type: count, value: 5}
+        - {name: otlpprobe.astype.on_nonmono, metric_type: gauge, value: 5}
+        # The attribute of a resource asks for nothing.
+        - {name: otlpprobe.astype.resource_level, metric_type: count, value: 5}

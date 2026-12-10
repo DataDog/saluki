@@ -71,119 +71,11 @@ procedure:
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: probes, process: comparison, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: probes, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up.
+  # Both sides flush what they received while the load stays up. The delivery checks wait for some spans at ADP only. The
+  # wait gives the other spans, and the spans of the Agent, the time to arrive.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the spans itself, and does not proxy the traces to the Agent.
   - parallel:
-      - step: compare
-        telemetry: traces
-        comparison: intake-adp
-        baseline: intake-agent
-        # Baseline is OTel-based (DDOT); use OTLP-direct analysis (skip stats comparison, do not require baseline SSI).
-        otlp_direct_analysis_mode: true
-        # The transform sets attributes and drops no span. Every span of the load holds `test_attr`.
-        traces:
-          min_traces: 2000
-          min_spans: 4000
-          spans:
-            - {service: api-gateway, resource: "GET /api/v1/products/{id}", meta: {test_attr: test-val}}
-            - {service: api-gateway, resource: "GET /api/v1/products", meta: {test_attr: test-val}}
-            - {service: product-service, resource: ProductService/GetProduct, meta: {test_attr: test-val}}
-            - {service: product-service, resource: ProductService/ListProducts, meta: {test_attr: test-val}}
-            # A string: both sides write the tag.
-            - {service: probe-ottl-transform, name: ottl.str, meta: {probe.s: five, test_attr: test-val}}
-            # A number. The collector sets an integer or a double, which it sends in `metrics`. ADP sets its text, and sends it
-            # in `meta`. Each side must hold the value where it sends it, and nothing at the other place.
-            - {service: probe-ottl-transform, name: ottl.int}
-            - {side: baseline, service: probe-ottl-transform, name: ottl.int, metrics: {probe.n: 5}, meta: {probe.n: {absent: true}}}
-            - {side: comparison, service: probe-ottl-transform, name: ottl.int, meta: {probe.n: "5"}, metrics: {probe.n: {absent: true}}}
-            - {service: probe-ottl-transform, name: ottl.double}
-            - {side: baseline, service: probe-ottl-transform, name: ottl.double, metrics: {probe.x: 1.5}, meta: {probe.x: {absent: true}}}
-            - {side: comparison, service: probe-ottl-transform, name: ottl.double, meta: {probe.x: "1.5"}, metrics: {probe.x: {absent: true}}}
-            # The sampling priority. The collector sets it before the OTLP receiver decides the sampling of the trace, so the
-            # receiver takes it as a decision of the user, with the decision maker `-4`. ADP sets a tag after its receiver has
-            # decided, so the trace keeps the receiver's priority 1 and the decision maker `-9`.
-            - {service: probe-ottl-transform, name: ottl.priority}
-            - side: baseline
-              service: probe-ottl-transform
-              name: ottl.priority
-              priority: 2
-              meta: {_dd.p.dm: "-4", sampling.priority: {absent: true}}
-              metrics: {_sampling_priority_v1: 2}
-            - side: comparison
-              service: probe-ottl-transform
-              name: ottl.priority
-              priority: 1
-              meta: {sampling.priority: "2", _dd.p.dm: "-9"}
-              metrics: {_sampling_priority_v1: {absent: true}}
-            # The operation name. The collector names the span `ottl.renamed`. The resource is the name that the span came
-            # with. ADP keeps the name, and sets a tag.
-            - {service: probe-ottl-transform, resource: ottl.timing}
-            - {side: baseline, service: probe-ottl-transform, name: ottl.renamed, resource: ottl.timing}
-            - {side: comparison, service: probe-ottl-transform, name: ottl.timing, resource: ottl.timing, meta: {operation.name: ottl.renamed}}
-          # One entry for each probe and kind of difference, so that each goes stale on its own.
-          known_differences:
-            - gap: gap/otlp-ottl-typed-values
-              issue: 3566
-              paths: [span.metrics.probe.n]
-              kinds: [missing]
-              when: {name: [ottl.int]}
-              reason: The collector sets the integer `probe.n`, which it sends in `metrics`. ADP sets the text of the number and sends no metric.
-            - gap: gap/otlp-ottl-typed-values
-              issue: 3566
-              paths: [span.meta.probe.n]
-              kinds: [extra]
-              when: {name: [ottl.int]}
-              reason: ADP sets the text of the integer `probe.n` as a tag. The collector sends no such tag.
-            - gap: gap/otlp-ottl-typed-values
-              issue: 3566
-              paths: [span.metrics.probe.x]
-              kinds: [missing]
-              when: {name: [ottl.double]}
-              reason: The collector sets the double `probe.x`, which it sends in `metrics`. ADP sets the text of the number and sends no metric.
-            - gap: gap/otlp-ottl-typed-values
-              issue: 3566
-              paths: [span.meta.probe.x]
-              kinds: [extra]
-              when: {name: [ottl.double]}
-              reason: ADP sets the text of the double `probe.x` as a tag. The collector sends no such tag.
-            - gap: gap/otlp-ottl-after-conversion
-              issue: 3567
-              paths: [span.trace_chunk_metadata.priority, span.meta._dd.p.dm, span.trace_chunk_metadata.tags._dd.p.dm]
-              kinds: [value]
-              when: {name: [ottl.priority]}
-              reason: The collector converts the span after it sets `sampling.priority`, so the trace has the priority 2 and the decision maker `-4`. ADP has decided the sampling of the trace before it sets the tag, so the trace has the priority 1 and the decision maker `-9`.
-            - gap: gap/otlp-ottl-after-conversion
-              issue: 3567
-              paths: [span.metrics._sampling_priority_v1]
-              kinds: [missing]
-              when: {name: [ottl.priority]}
-              reason: The converter of the collector writes `sampling.priority` to the metric `_sampling_priority_v1`. ADP sets a tag after conversion, and sends no metric.
-            - gap: gap/otlp-ottl-after-conversion
-              issue: 3567
-              paths: [span.meta.sampling.priority]
-              kinds: [extra]
-              when: {name: [ottl.priority]}
-              reason: ADP sets `sampling.priority` as a tag, after it has read the priority of the trace. The collector turns the attribute into the metric.
-            - gap: gap/otlp-ottl-after-conversion
-              issue: 3567
-              paths: [span.name]
-              kinds: [value]
-              when: {resource: [ottl.timing]}
-              reason: The converter of the collector names the span after `operation.name`, which the statement set. ADP has named the span before the statement, and keeps the name.
-            - gap: gap/otlp-ottl-after-conversion
-              issue: 3567
-              paths: [span.meta.operation.name]
-              kinds: [extra]
-              when: {resource: [ottl.timing]}
-              reason: ADP sets `operation.name` as a tag, after the span has its name. The converter of the collector reads the attribute as the name and sends no tag.
-        # OTel baseline vs ADP: load/agent and pipeline add fields that differ or are absent in the other.
-        additional_span_ignore_fields:
-          - agent_metadata.target_tps
-          - metrics._top_level
-          - metrics._dd.measured
-          - meta.http.status_code
-          - meta.error.msg
       - step: intake_from
         on: intake-adp
         telemetry: spans
@@ -197,3 +89,113 @@ procedure:
         sender: adp
         count: 5
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after the intake of ADP holds the spans of the load and the probes.
+  - step: compare
+    telemetry: traces
+    comparison: intake-adp
+    baseline: intake-agent
+    # Baseline is OTel-based (DDOT); use OTLP-direct analysis (skip stats comparison, do not require baseline SSI).
+    otlp_direct_analysis_mode: true
+    # The transform sets attributes and drops no span. Every span of the load holds `test_attr`.
+    traces:
+      min_traces: 2000
+      min_spans: 4000
+      spans:
+        - {service: api-gateway, resource: "GET /api/v1/products/{id}", meta: {test_attr: test-val}}
+        - {service: api-gateway, resource: "GET /api/v1/products", meta: {test_attr: test-val}}
+        - {service: product-service, resource: ProductService/GetProduct, meta: {test_attr: test-val}}
+        - {service: product-service, resource: ProductService/ListProducts, meta: {test_attr: test-val}}
+        # A string: both sides write the tag.
+        - {service: probe-ottl-transform, name: ottl.str, meta: {probe.s: five, test_attr: test-val}}
+        # A number. The collector sets an integer or a double, which it sends in `metrics`. ADP sets its text, and sends it
+        # in `meta`. Each side must hold the value where it sends it, and nothing at the other place.
+        - {service: probe-ottl-transform, name: ottl.int}
+        - {side: baseline, service: probe-ottl-transform, name: ottl.int, metrics: {probe.n: 5}, meta: {probe.n: {absent: true}}}
+        - {side: comparison, service: probe-ottl-transform, name: ottl.int, meta: {probe.n: "5"}, metrics: {probe.n: {absent: true}}}
+        - {service: probe-ottl-transform, name: ottl.double}
+        - {side: baseline, service: probe-ottl-transform, name: ottl.double, metrics: {probe.x: 1.5}, meta: {probe.x: {absent: true}}}
+        - {side: comparison, service: probe-ottl-transform, name: ottl.double, meta: {probe.x: "1.5"}, metrics: {probe.x: {absent: true}}}
+        # The sampling priority. The collector sets it before the OTLP receiver decides the sampling of the trace, so the
+        # receiver takes it as a decision of the user, with the decision maker `-4`. ADP sets a tag after its receiver has
+        # decided, so the trace keeps the receiver's priority 1 and the decision maker `-9`.
+        - {service: probe-ottl-transform, name: ottl.priority}
+        - side: baseline
+          service: probe-ottl-transform
+          name: ottl.priority
+          priority: 2
+          meta: {_dd.p.dm: "-4", sampling.priority: {absent: true}}
+          metrics: {_sampling_priority_v1: 2}
+        - side: comparison
+          service: probe-ottl-transform
+          name: ottl.priority
+          priority: 1
+          meta: {sampling.priority: "2", _dd.p.dm: "-9"}
+          metrics: {_sampling_priority_v1: {absent: true}}
+        # The operation name. The collector names the span `ottl.renamed`. The resource is the name that the span came
+        # with. ADP keeps the name, and sets a tag.
+        - {service: probe-ottl-transform, resource: ottl.timing}
+        - {side: baseline, service: probe-ottl-transform, name: ottl.renamed, resource: ottl.timing}
+        - {side: comparison, service: probe-ottl-transform, name: ottl.timing, resource: ottl.timing, meta: {operation.name: ottl.renamed}}
+      # One entry for each probe and kind of difference, so that each goes stale on its own.
+      known_differences:
+        - gap: gap/otlp-ottl-typed-values
+          issue: 3566
+          paths: [span.metrics.probe.n]
+          kinds: [missing]
+          when: {name: [ottl.int]}
+          reason: The collector sets the integer `probe.n`, which it sends in `metrics`. ADP sets the text of the number and sends no metric.
+        - gap: gap/otlp-ottl-typed-values
+          issue: 3566
+          paths: [span.meta.probe.n]
+          kinds: [extra]
+          when: {name: [ottl.int]}
+          reason: ADP sets the text of the integer `probe.n` as a tag. The collector sends no such tag.
+        - gap: gap/otlp-ottl-typed-values
+          issue: 3566
+          paths: [span.metrics.probe.x]
+          kinds: [missing]
+          when: {name: [ottl.double]}
+          reason: The collector sets the double `probe.x`, which it sends in `metrics`. ADP sets the text of the number and sends no metric.
+        - gap: gap/otlp-ottl-typed-values
+          issue: 3566
+          paths: [span.meta.probe.x]
+          kinds: [extra]
+          when: {name: [ottl.double]}
+          reason: ADP sets the text of the double `probe.x` as a tag. The collector sends no such tag.
+        - gap: gap/otlp-ottl-after-conversion
+          issue: 3567
+          paths: [span.trace_chunk_metadata.priority, span.meta._dd.p.dm, span.trace_chunk_metadata.tags._dd.p.dm]
+          kinds: [value]
+          when: {name: [ottl.priority]}
+          reason: The collector converts the span after it sets `sampling.priority`, so the trace has the priority 2 and the decision maker `-4`. ADP has decided the sampling of the trace before it sets the tag, so the trace has the priority 1 and the decision maker `-9`.
+        - gap: gap/otlp-ottl-after-conversion
+          issue: 3567
+          paths: [span.metrics._sampling_priority_v1]
+          kinds: [missing]
+          when: {name: [ottl.priority]}
+          reason: The converter of the collector writes `sampling.priority` to the metric `_sampling_priority_v1`. ADP sets a tag after conversion, and sends no metric.
+        - gap: gap/otlp-ottl-after-conversion
+          issue: 3567
+          paths: [span.meta.sampling.priority]
+          kinds: [extra]
+          when: {name: [ottl.priority]}
+          reason: ADP sets `sampling.priority` as a tag, after it has read the priority of the trace. The collector turns the attribute into the metric.
+        - gap: gap/otlp-ottl-after-conversion
+          issue: 3567
+          paths: [span.name]
+          kinds: [value]
+          when: {resource: [ottl.timing]}
+          reason: The converter of the collector names the span after `operation.name`, which the statement set. ADP has named the span before the statement, and keeps the name.
+        - gap: gap/otlp-ottl-after-conversion
+          issue: 3567
+          paths: [span.meta.operation.name]
+          kinds: [extra]
+          when: {resource: [ottl.timing]}
+          reason: ADP sets `operation.name` as a tag, after the span has its name. The converter of the collector reads the attribute as the name and sends no tag.
+    # OTel baseline vs ADP: load/agent and pipeline add fields that differ or are absent in the other.
+    additional_span_ignore_fields:
+      - agent_metadata.target_tps
+      - metrics._top_level
+      - metrics._dd.measured
+      - meta.http.status_code
+      - meta.error.msg

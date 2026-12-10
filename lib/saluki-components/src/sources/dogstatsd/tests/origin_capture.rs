@@ -6,8 +6,7 @@ use saluki_metrics::test::TestRecorder;
 use super::*;
 use crate::sources::dogstatsd::{build_capture_record, REPLAY_CREDENTIALS_GID};
 use crate::sources::dogstatsd::{
-    capture_named_pipe_frame, origin_detection_error_for_telemetry, resolve_process_origin,
-    resolve_process_origin_if_needed, BufferDecodeMode, DecodeOutcome, ProcessOrigin,
+    origin_detection_error_for_telemetry, resolve_process_origin, DecodeOutcome, ProcessOrigin,
 };
 
 /// Starts a capture written to a fresh temporary directory, returned alongside it to keep it alive.
@@ -20,12 +19,20 @@ fn start_capture() -> (tempfile::TempDir, TrafficCapture, PathBuf) {
     (capture_directory, capture, capture_path)
 }
 
-#[test]
-fn named_pipe_frames_are_written_to_an_active_capture() {
+#[tokio::test]
+async fn named_pipe_messages_are_written_to_an_active_capture() {
     let (_capture_directory, capture, capture_path) = start_capture();
+    let listener = capturing_listener_state(named_pipe_listen_address(), &capture);
+    let mut fixture = DecoderFixture::for_listener(&listener);
+    let peer_addr = ConnectionAddress::ProcessLike(ProcessIdentity::Unavailable);
 
-    capture_named_pipe_frame(&capture, b"captured.named_pipe.one:1|c");
-    capture_named_pipe_frame(&capture, b"captured.named_pipe.two:1|c");
+    // Each message is one capture record, and empty messages are skipped.
+    let payload = b"captured.named_pipe.one:1|c\n\ncaptured.named_pipe.two:1|c\n";
+    let io_buffer = test_io_buffer(payload, TEST_BUFFER_SIZE);
+    let (outcome, _) = fixture
+        .decode_once(&mut listener.decode_context(), io_buffer, payload.len(), &peer_addr)
+        .await;
+    assert_eq!(outcome, DecodeOutcome::Continue);
     stop_capture(&capture);
 
     assert_eq!(
@@ -37,10 +44,78 @@ fn named_pipe_frames_are_written_to_an_active_capture() {
     );
 }
 
-fn length_delimited(payload: &[u8]) -> Vec<u8> {
-    let mut frame = (payload.len() as u32).to_le_bytes().to_vec();
-    frame.extend_from_slice(payload);
-    frame
+#[tokio::test]
+async fn each_listener_counts_and_captures_packets_at_its_own_unit() {
+    let messages: [&[u8]; 4] = [b"unit.one:1|c", b"unit.two:1|c", b"unit.three:1|c", b"unit.four:1|c"];
+    let newline_delimited = messages.join(&b'\n');
+    let newline_terminated = [&newline_delimited[..], b"\n"].concat();
+    // Two outer frames of two messages each.
+    let outer_frames = [&messages[..2], &messages[2..]]
+        .iter()
+        .map(|pair| pair.join(&b'\n'))
+        .collect::<Vec<_>>();
+    let length_prefixed = outer_frames
+        .iter()
+        .flat_map(|frame| length_delimited(frame))
+        .collect::<Vec<_>>();
+
+    let messages_as_records = messages.iter().map(|message| message.to_vec()).collect::<Vec<_>>();
+    let tcp_addr = ListenAddress::Tcp(([127, 0, 0, 1], 8125).into());
+    let udp_addr = ListenAddress::Udp(([127, 0, 0, 1], 8125).into());
+    // Each case is a listener, what it reads, how many packets that counts as, and the records it captures.
+    let cases = [
+        (udp_addr, &newline_delimited, 1, vec![]),
+        (
+            ListenAddress::Unixgram("/tmp/dsd.sock".into()),
+            &newline_delimited,
+            1,
+            vec![newline_delimited.clone()],
+        ),
+        (tcp_addr, &length_prefixed, 2, vec![]),
+        (
+            ListenAddress::Unix("/tmp/dsd.socket".into()),
+            &length_prefixed,
+            2,
+            outer_frames.clone(),
+        ),
+        (named_pipe_listen_address(), &newline_terminated, 4, messages_as_records),
+    ];
+
+    for (listen_addr, payload, expected_packets, expected_records) in cases {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let (_capture_directory, capture, capture_path) = start_capture();
+        let listener_type = listen_addr.listener_type();
+        let listener = capturing_listener_state(listen_addr, &capture);
+        let mut fixture = DecoderFixture::for_listener(&listener);
+
+        let io_buffer = test_io_buffer(payload, TEST_BUFFER_SIZE);
+        let (outcome, io_buffer) = fixture
+            .decode_once(
+                &mut listener.decode_context(),
+                io_buffer,
+                payload.len(),
+                &creds_peer(TEST_PID),
+            )
+            .await;
+        assert_eq!(outcome, DecodeOutcome::Continue, "{listener_type}");
+        assert_eq!(io_buffer.remaining(), 0, "{listener_type}");
+        stop_capture(&capture);
+
+        assert_eq!(
+            recorder.counter(source_counter(
+                "component_packets_received_total",
+                &[("listener_type", listener_type), ("state", "ok")],
+            )),
+            Some(expected_packets),
+            "packets counted by {listener_type}"
+        );
+        let records = read_capture_records(&capture_path)
+            .into_iter()
+            .map(|(payload, _)| payload)
+            .collect::<Vec<_>>();
+        assert_eq!(records, expected_records, "records captured by {listener_type}");
+    }
 }
 
 /// Feeds `data` through the decoder the same way the connected stream reader does: each read fills whatever
@@ -64,14 +139,22 @@ async fn feed_connected_stream(
     io_buffer
 }
 
+/// The state of a listener on `listen_addr` that writes to `capture`.
+fn capturing_listener_state(listen_addr: ListenAddress, capture: &TrafficCapture) -> ListenerState {
+    ListenerState {
+        decoder_context: DecoderContext {
+            traffic_capture: capture.clone(),
+            ..test_decoder_context(false)
+        },
+        ..test_listener_state(listen_addr)
+    }
+}
+
 /// A decoder for a UDS stream listener that writes to `capture`.
-fn capturing_stream_decoder(capture: &TrafficCapture) -> (TestListener, DecoderFixture) {
-    let listener = TestListener::new(ListenAddress::Unix("/tmp/dsd.socket".into()));
+fn capturing_stream_decoder(capture: &TrafficCapture) -> (ListenerState, DecoderFixture) {
+    let listener = capturing_listener_state(ListenAddress::Unix("/tmp/dsd.socket".into()), capture);
     // The metrics output holds more buffers than the test dispatches, so nothing needs to drain it.
-    let fixture = DecoderFixture::new(DecoderContext {
-        traffic_capture: capture.clone(),
-        ..test_decoder_context(false)
-    });
+    let fixture = DecoderFixture::for_listener(&listener);
     (listener, fixture)
 }
 
@@ -85,7 +168,7 @@ async fn uds_stream_capture_records_every_outer_frame_across_reads() {
     let peer_addr = creds_peer(TEST_PID);
     let (_capture_directory, capture, capture_path) = start_capture();
     let (listener, mut fixture) = capturing_stream_decoder(&capture);
-    let mut context = listener.decode_context(false, None, BufferDecodeMode::Connected);
+    let mut context = listener.decode_context();
 
     let payloads = stream_test_payloads(40);
     let stream = payloads
@@ -111,7 +194,7 @@ async fn uds_stream_capture_starting_mid_frame_captures_from_next_whole_frame_an
     let capture_directory = tempfile::tempdir().expect("temporary capture directory should be created");
     let capture = TrafficCapture::new(capture_directory.path().to_path_buf(), 1);
     let (listener, mut fixture) = capturing_stream_decoder(&capture);
-    let mut context = listener.decode_context(false, None, BufferDecodeMode::Connected);
+    let mut context = listener.decode_context();
 
     let payloads = stream_test_payloads(20);
     let stream = payloads
@@ -145,10 +228,43 @@ async fn uds_stream_capture_starting_mid_frame_captures_from_next_whole_frame_an
 }
 
 #[tokio::test]
+async fn uds_stream_empty_outer_frames_count_as_packets_but_are_not_captured() {
+    let recorder = TestRecorder::default();
+    let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+    let (_capture_directory, capture, capture_path) = start_capture();
+    let (listener, mut fixture) = capturing_stream_decoder(&capture);
+
+    let stream = [length_delimited(b""), length_delimited(b"empty.neighbor:1|c\n")].concat();
+    let io_buffer = test_io_buffer(&stream, TEST_BUFFER_SIZE);
+    let (outcome, _) = fixture
+        .decode_once(
+            &mut listener.decode_context(),
+            io_buffer,
+            stream.len(),
+            &creds_peer(TEST_PID),
+        )
+        .await;
+    assert_eq!(outcome, DecodeOutcome::Continue);
+    stop_capture(&capture);
+
+    assert_eq!(
+        recorder.counter(source_counter(
+            "component_packets_received_total",
+            &[("listener_type", "unix"), ("state", "ok")],
+        )),
+        Some(2)
+    );
+    assert_eq!(
+        read_capture_records(&capture_path),
+        [(b"empty.neighbor:1|c\n".to_vec(), TEST_PID)]
+    );
+}
+
+#[tokio::test]
 async fn uds_stream_capture_keeps_last_pid_for_reads_without_credentials() {
     let (_capture_directory, capture, capture_path) = start_capture();
     let (listener, mut fixture) = capturing_stream_decoder(&capture);
-    let mut context = listener.decode_context(false, None, BufferDecodeMode::Connected);
+    let mut context = listener.decode_context();
 
     // The first read carries the sender's credentials, and the second carries none.
     let payloads = stream_test_payloads(2);
@@ -178,8 +294,10 @@ async fn origin_telemetry_records_resolved_origin_only_when_origin_detection_is_
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let listen_addr = ListenAddress::Unixgram("/tmp/dsd.sock".into());
         let metrics = build_metrics(&listen_addr, &test_component_context(), true);
-        let mut fixture = DecoderFixture::new(test_decoder_context(origin_detection_enabled));
-        let process_origin = resolve_process_origin(Some(&pid_container_provider()), &creds_peer(TEST_PID));
+        let decoder_ctx = test_decoder_context(origin_detection_enabled);
+        let mut fixture = DecoderFixture::new(decoder_ctx.clone());
+        let process_origin =
+            resolve_process_origin(&decoder_ctx, Some(&pid_container_provider()), &creds_peer(TEST_PID));
 
         let event = fixture
             .decoder
@@ -222,19 +340,27 @@ fn origin_detection_telemetry_errors_require_origin_detection_and_received_bytes
 
 #[test]
 fn resolve_process_origin_pins_live_entity() {
+    let (_capture_directory, traffic_capture, _) = start_capture();
+    let decoder_ctx = DecoderContext {
+        traffic_capture: traffic_capture.clone(),
+        ..test_decoder_context(true)
+    };
+
     assert_eq!(
-        resolve_process_origin(Some(&pid_container_provider()), &creds_peer(TEST_PID)),
+        resolve_process_origin(&decoder_ctx, Some(&pid_container_provider()), &creds_peer(TEST_PID)),
         Some(ProcessOrigin::Pinned(Some(pid_container_entity())))
     );
+
+    stop_capture(&traffic_capture);
 }
 
 #[test]
 fn resolve_process_origin_skips_live_lookup_when_unused() {
     let workload_provider = pid_container_provider();
-    let traffic_capture = TrafficCapture::new(PathBuf::new(), 1);
+    let decoder_ctx = test_decoder_context(false);
 
     assert_eq!(
-        resolve_process_origin_if_needed(false, &traffic_capture, Some(&workload_provider), &creds_peer(TEST_PID)),
+        resolve_process_origin(&decoder_ctx, Some(&workload_provider), &creds_peer(TEST_PID)),
         None
     );
     assert_eq!(workload_provider.resolution_count(), 0);
@@ -245,8 +371,13 @@ async fn resolve_process_origin_pins_live_entity_during_capture() {
     let workload_provider = pid_container_provider();
     let (_capture_directory, traffic_capture, _) = start_capture();
 
+    let decoder_ctx = DecoderContext {
+        traffic_capture: traffic_capture.clone(),
+        ..test_decoder_context(false)
+    };
+
     assert_eq!(
-        resolve_process_origin_if_needed(false, &traffic_capture, Some(&workload_provider), &creds_peer(TEST_PID)),
+        resolve_process_origin(&decoder_ctx, Some(&workload_provider), &creds_peer(TEST_PID)),
         Some(ProcessOrigin::Pinned(Some(pid_container_entity())))
     );
     assert_eq!(workload_provider.resolution_count(), 1);
@@ -269,8 +400,10 @@ fn resolve_process_origin_pins_nothing_without_workload_provider() {
         gid: 1000,
     }));
 
+    let decoder_ctx = test_decoder_context(true);
+
     assert_eq!(
-        resolve_process_origin(None, &peer_addr),
+        resolve_process_origin(&decoder_ctx, None, &peer_addr),
         Some(ProcessOrigin::Pinned(None))
     );
 }
@@ -284,8 +417,17 @@ fn resolve_process_origin_unpacks_captured_pid_when_replay_gid_present() {
         gid: REPLAY_CREDENTIALS_GID,
     }));
 
+    let (_capture_directory, traffic_capture, _) = start_capture();
+
+    let decoder_ctx = DecoderContext {
+        traffic_capture: traffic_capture.clone(),
+        ..test_decoder_context(true)
+    };
+
     assert_eq!(
-        resolve_process_origin(None, &peer_addr),
+        resolve_process_origin(&decoder_ctx, None, &peer_addr),
         Some(ProcessOrigin::Replay(captured_pid))
     );
+
+    stop_capture(&traffic_capture);
 }

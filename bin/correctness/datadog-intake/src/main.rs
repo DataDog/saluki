@@ -22,6 +22,9 @@ use tracing_subscriber::{
 mod app;
 use crate::app::{initialize_app_router, DogStatsDForwardingState};
 
+mod grpc;
+use crate::grpc::GrpcIntakeState;
+
 /// The address of the HTTP intake, and the variable that overrides it.
 const HTTP_LISTEN_ADDR: &str = "0.0.0.0:2049";
 const HTTP_LISTEN_ADDR_VAR: &str = "INTAKE_HTTP_LISTEN_ADDR";
@@ -30,6 +33,12 @@ const HTTP_LISTEN_ADDR_VAR: &str = "INTAKE_HTTP_LISTEN_ADDR";
 const DOGSTATSD_FORWARDING_LISTEN_ADDR: &str = "0.0.0.0:9125";
 const DOGSTATSD_FORWARDING_LISTEN_ADDR_VAR: &str = "INTAKE_DOGSTATSD_LISTEN_ADDR";
 const MAX_UDP_PACKET_SIZE: usize = 65535;
+
+/// The variable that gives the address of the gRPC listener. The intake serves no gRPC when it is unset.
+const GRPC_LISTEN_ADDR_VAR: &str = "INTAKE_GRPC_LISTEN_ADDR";
+
+/// The variable that names the gRPC protocols to decode, separated by commas. See `grpc::protocols`.
+const GRPC_METHODS_VAR: &str = "INTAKE_GRPC_METHODS";
 
 #[tokio::main]
 async fn main() {
@@ -80,12 +89,32 @@ async fn run() -> Result<(), GenericError> {
 
     info!("DogStatsD forwarding capture started: listening on {dogstatsd_forwarding_listen_addr}.");
 
+    let mut router = initialize_app_router(dogstatsd_forwarding_state);
+
+    if let Some(grpc_listen_addr) = optional_listen_addr(GRPC_LISTEN_ADDR_VAR)? {
+        let protocols = names(&env::var(GRPC_METHODS_VAR).unwrap_or_default());
+        let grpc_state = grpc::protocols::register(GrpcIntakeState::new(), &protocols)
+            .with_error_context(|| format!("Failed to turn on the gRPC protocols named in {GRPC_METHODS_VAR}."))?;
+        let grpc_listener = TcpListener::bind(&grpc_listen_addr).await.with_error_context(|| {
+            format!("Failed to bind gRPC intake listener on {grpc_listen_addr} ({GRPC_LISTEN_ADDR_VAR}).")
+        })?;
+        info!("datadog-intake gRPC started: listening on {grpc_listen_addr}.");
+
+        let serving_state = grpc_state.clone();
+        tokio::spawn(async move {
+            if let Err(e) = grpc::serve(grpc_listener, serving_state).await {
+                error!(error = %e, "The gRPC listener stopped.");
+            }
+        });
+        router = router.merge(grpc::build_dump_router(grpc_state));
+    }
+
     let listener = TcpListener::bind(&http_listen_addr).await.with_error_context(|| {
         format!("Failed to bind HTTP intake listener on {http_listen_addr} ({HTTP_LISTEN_ADDR_VAR}).")
     })?;
     info!("datadog-intake started: listening on {http_listen_addr}.");
 
-    axum::serve(listener, initialize_app_router(dogstatsd_forwarding_state))
+    axum::serve(listener, router)
         .with_graceful_shutdown(async move { shutdown_rx.recv().await.unwrap_or(()) })
         .await
         .map_err(Into::into)
@@ -96,6 +125,24 @@ fn listen_addr(var: &str, default: &str) -> Result<String, GenericError> {
     match env::var(var) {
         Ok(addr) => Ok(addr),
         Err(VarError::NotPresent) => Ok(default.to_string()),
+        Err(e) => Err(generic_error!("Failed to read {var}: {e}")),
+    }
+}
+
+/// Splits a list of names separated by commas, without the spaces around a name or the names that are empty.
+fn names(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Reads a listen address from the environment variable `var`, or returns `None` when it is unset.
+fn optional_listen_addr(var: &str) -> Result<Option<String>, GenericError> {
+    match env::var(var) {
+        Ok(addr) => Ok(Some(addr)),
+        Err(VarError::NotPresent) => Ok(None),
         Err(e) => Err(generic_error!("Failed to read {var}: {e}")),
     }
 }
@@ -152,5 +199,17 @@ async fn capture_dogstatsd_forwarded_packets(socket: UdpSocket, state: DogStatsD
             Ok((bytes_read, _peer_addr)) => state.record_packet(&buffer[..bytes_read]),
             Err(e) => warn!(error = %e, "Failed to receive DogStatsD forwarded packet."),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names;
+
+    #[test]
+    fn splits_a_list_of_names_and_ignores_the_blanks() {
+        assert_eq!(names("one, two ,,three,"), ["one", "two", "three"]);
+        assert!(names("").is_empty());
+        assert!(names(" , ").is_empty());
     }
 }

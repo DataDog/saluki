@@ -566,8 +566,10 @@ fn kind_traces() -> Vec<Vec<ProbeSpan>> {
 
 /// The traces whose spans have trace IDs that share their low half.
 ///
-/// A trace groups spans by the low half of their ID. The two spans of the first and second traces have the same low
-/// half and different high halves, and the spans of the third trace have the same ID.
+/// The low half of a trace ID identifies the trace, and a zero high half is absent, so spans that share a low half stay
+/// together. The two spans of the first trace have different non-zero high halves, those of the second have a zero and
+/// a non-zero high half, and those of the third have the same ID. Both sides keep every span of these traces, and the
+/// case pairs the spans on their span ID and the low half of the trace ID.
 fn high_traces() -> Vec<Vec<ProbeSpan>> {
     let span = |name| ProbeSpan::new(HIGH_SERVICE, name, SpanKind::Internal);
     vec![

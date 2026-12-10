@@ -98,6 +98,14 @@ impl MetricCriteria {
         self.expected.name()
     }
 
+    /// These criteria with `tags` as the expected tags, normalized like those of [`MetricCriteria::new`].
+    pub fn with_tags(&self, tags: Vec<String>) -> Self {
+        Self {
+            expected: NormalizedMetricContext::new(self.name().to_string(), tags),
+            ..self.clone()
+        }
+    }
+
     /// Returns whether one context in `metrics` has the expected name and meets every other criterion.
     pub fn is_met_by(&self, metrics: &NormalizedMetrics) -> bool {
         metrics
@@ -240,6 +248,26 @@ mod tests {
 
     fn exact(name: &str, tags: &[&str]) -> MetricCriteria {
         criteria(name, None, None, tags, TagMatch::Exact)
+    }
+
+    #[test]
+    fn other_tags_replace_the_expected_tags_and_nothing_else() {
+        let observed = normalized(&[metric("some.gauge", &["a:1", "b:2"], &[gauge(7.0)])]);
+        let expected = criteria(
+            "some.gauge",
+            Some(MetricType::Gauge),
+            Some(7.0),
+            &["a:1"],
+            TagMatch::Exact,
+        );
+
+        assert!(!expected.is_met_by(&observed));
+        let replaced = expected.with_tags(vec!["b:2".to_string(), "a:1".to_string(), "a:1".to_string()]);
+        assert!(replaced.is_met_by(&observed));
+        assert_eq!(
+            replaced.describe(),
+            expected.describe().replace("tags=[a:1]", "tags=[a:1, b:2]")
+        );
     }
 
     #[test]

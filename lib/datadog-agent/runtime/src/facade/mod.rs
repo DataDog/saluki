@@ -22,10 +22,7 @@ use std::{
 
 use datadog_agent_commons::ipc::{config::RemoteAgentClientConfiguration, session::SessionIdHandle};
 use datadog_agent_remote_config::RemoteConfigurationClient;
-use saluki_app::{
-    accounting::initialize_memory_bounds, bootstrap::BootstrapGuard, metrics::emit_startup_metrics,
-    util::wait_for_shutdown_signal,
-};
+use saluki_app::{accounting::initialize_memory_bounds, bootstrap::BootstrapGuard, util::wait_for_shutdown_signal};
 use saluki_core::{
     accounting::ComponentRegistry,
     health::HealthRegistry,
@@ -486,8 +483,6 @@ fn spawn_topology_healthy_check(blueprint: &mut TopologyBlueprint, started: Inst
                 topology_ready_ms = started.elapsed().as_millis(),
                 "Topology healthy. Waiting for interrupt..."
             );
-
-            emit_startup_metrics();
         }
     });
 }
