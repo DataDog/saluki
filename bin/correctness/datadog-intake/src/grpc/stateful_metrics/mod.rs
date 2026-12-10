@@ -234,7 +234,11 @@ mod tests {
             client.ready().await.unwrap();
             let path = http::uri::PathAndQuery::from_static(STATEFUL_STREAM_PATH);
             let codec = ProstCodec::<StatefulBatch, BatchStatus>::default();
-            let acks = client.streaming(request, path, codec).await.unwrap().into_inner();
+            let acks = tokio::time::timeout(Duration::from_secs(5), client.streaming(request, path, codec))
+                .await
+                .expect("the stream did not open")
+                .unwrap()
+                .into_inner();
             Self {
                 batches: Some(batches),
                 acks,
