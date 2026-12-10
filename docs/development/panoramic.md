@@ -565,6 +565,10 @@ case from `test/integration/cases` that uses the same steps.
   confirm a UDP listener, so `port_listening` is not a readiness gate for it.
 - Use `config_key_equals`, `config_set` or an `exec` of the `adp` command for the privileged API of ADP.
   `http_check` and `http_request` cannot reach it.
+- To check many keys of one configuration view, give one `config_key_equals` step a `keys` map from each key to its
+  value, in place of `key` and `value`. The step passes when one answer holds every value. It runs the `adp` command
+  once for each attempt, not once for each key. A failure names each key that differs, with its last value.
+  `adp-config-otlp` does this.
 - To check which intake each kind of telemetry reaches, give each destination its own `datadog-intake` and send one
   fixture for each signal. The `intake` connection sets `DD_DD_URL` and `DD_APM_DD_URL`, and environment masks
   `datadog.yaml`, so a case that sets other intake URLs in `datadog.yaml` does not use it. Give each connection a name

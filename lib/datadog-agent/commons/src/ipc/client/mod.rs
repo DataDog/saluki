@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use backon::{ConstantBuilder, Retryable as _};
+use backon::{Backoff, BackoffBuilder as _, ExponentialBuilder, Retryable as _};
 use datadog_protos::agent::v1::{
     RefreshRemoteAgentRequest, RegisterRemoteAgentRequest, RegisterRemoteAgentResponse, ReportRemoteAgentEventRequest,
     ReportRemoteAgentEventResponse,
@@ -35,8 +35,17 @@ use self::bearer_auth::BearerAuthInterceptor;
 mod streaming;
 pub use self::streaming::StreamingResponse;
 
-const CONNECT_RETRY_ATTEMPTS: usize = 10;
-const CONNECT_RETRY_BACKOFF: Duration = Duration::from_secs(2);
+// The Core Agent can start its IPC server just after this process starts, so the first retries come quickly. The
+// retries wait at least 20 seconds in total, so a slow Core Agent has time to start.
+fn connect_retry_backoff() -> impl Backoff {
+    ExponentialBuilder::new()
+        .with_min_delay(Duration::from_millis(100))
+        .with_max_delay(Duration::from_secs(2))
+        .with_max_times(14)
+        .build()
+        // The backoff multiplies delays as `f32`, which puts a few stray nanoseconds in the retry log.
+        .map(|delay| Duration::from_millis((delay.as_secs_f64() * 1000.0).round() as u64))
+}
 
 /// Formats an application name for the Agent's configuration-update stream and Remote Configuration requests.
 ///
@@ -106,11 +115,7 @@ impl RemoteAgentClient {
         };
 
         let service = service_builder
-            .retry(
-                ConstantBuilder::default()
-                    .with_delay(CONNECT_RETRY_BACKOFF)
-                    .with_max_times(CONNECT_RETRY_ATTEMPTS),
-            )
+            .retry(connect_retry_backoff())
             .notify(|e, delay| {
                 warn!(error = %e, "Failed to create Datadog Agent API client. Retrying in {:?}...", delay);
             })
@@ -321,13 +326,36 @@ async fn try_query_agent_api(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use saluki_metadata::{AppDetails, Version};
 
-    use super::client_name;
+    use super::{client_name, connect_retry_backoff};
 
     #[test]
     fn client_name_is_the_lowercased_hyphenated_full_name() {
         let details = AppDetails::new("Agent Data_Plane", "data-plane", "adp", Version::new("1.0.0", 1, 0, 0));
         assert_eq!(client_name(&details), "agent-data-plane");
+    }
+
+    #[test]
+    fn connect_retry_delays_double_from_100ms_up_to_2s() {
+        let mut expected = [100, 200, 400, 800, 1600].map(Duration::from_millis).to_vec();
+        expected.extend([Duration::from_secs(2); 9]);
+        assert_eq!(connect_retry_backoff().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn connect_retry_delays_wait_at_least_20s_in_total() {
+        let delays = connect_retry_backoff().collect::<Vec<_>>();
+        let total = delays.iter().sum::<Duration>();
+        let last = *delays.last().expect("should have at least one retry");
+
+        assert!(total >= Duration::from_secs(20), "total retry delay is {total:?}");
+        assert!(
+            total - last < Duration::from_secs(20),
+            "one retry fewer still waits {:?}",
+            total - last
+        );
     }
 }

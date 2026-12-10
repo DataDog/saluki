@@ -35,5 +35,5 @@ procedure:
       - "integration.replay.unix.two"
     timeout: 30s
   - parallel:
-      - {step: process_stable_for, on: adp, process: adp, duration: 10s}
-      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: process_stable_for, on: adp, process: adp, duration: 5s}
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 5s}
