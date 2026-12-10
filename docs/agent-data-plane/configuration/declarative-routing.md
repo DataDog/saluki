@@ -287,7 +287,7 @@ ADP logs a warning once at startup when:
 - a filter set or destination is not used by any route;
 - an endpoint in `additional_endpoints` receives no metrics;
 - the `default` route has a filter, or an `exclusive` route has none;
-- `primary` would not receive the `datadog.agent_data_plane.running` liveness metric.
+- `primary` would not receive the `datadog.agent.data_plane.running` liveness metric.
 
 It also logs one line per filtered stream, naming the endpoints it serves and the filter they share. Warnings and the
 summary name API keys but never include them.

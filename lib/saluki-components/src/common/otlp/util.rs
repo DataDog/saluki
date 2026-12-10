@@ -57,30 +57,6 @@ pub struct Source {
     pub identifier: String,
 }
 
-impl Source {
-    /// Returns a tag representation of this source.
-    pub fn tag(&self) -> String {
-        format!("{}:{}", self.kind.as_str(), self.identifier)
-    }
-}
-
-impl SourceKind {
-    fn as_str(&self) -> &'static str {
-        match self {
-            SourceKind::Hostname => "host",
-            SourceKind::AwsEcsFargate => "task_arn",
-            SourceKind::AwsLambda => "aws_lambda",
-            SourceKind::AzureContainerApps => "azure_container_apps",
-            SourceKind::AzureAppService => "azure_app_service",
-            SourceKind::AzureFunctions => "azure_functions",
-            SourceKind::GcpCloudRun => "gcp_cloud_run",
-            SourceKind::GcpCloudFunctions => "gcp_cloud_functions",
-            SourceKind::GcpCloudRunJobs => "gcp_cloud_run_jobs",
-            SourceKind::GkeAutopilot => "gke_autopilot",
-        }
-    }
-}
-
 pub(crate) const CUSTOM_CONTAINER_TAG_PREFIX: &str = "datadog.container.tag.";
 
 static CONTAINER_MAPPINGS: LazyLock<FastHashMap<&'static str, &'static str>> = LazyLock::new(|| {
@@ -634,41 +610,6 @@ fn unsanitized_hostname_from_attributes(attributes: &[otlp_common::KeyValue]) ->
 pub(super) fn hostname_from_attributes(attributes: &[otlp_common::KeyValue]) -> Option<Cow<'_, str>> {
     let hostname = unsanitized_hostname_from_attributes(attributes)?;
     (!INVALID_HOSTNAMES.contains(&hostname.as_ref())).then_some(hostname)
-}
-
-/// Resolves the source metadata from a typed attributes map.
-///
-/// The trace encoder only resolves AWS ECS Fargate tasks and `host.name` hosts.
-pub fn attributes_to_source(attributes: &FastHashMap<MetaString, AttributeValue>) -> Option<Source> {
-    let get = |key: &str| -> Option<&str> {
-        attributes
-            .get(key)
-            .and_then(AttributeValue::as_string)
-            .map(|s| s.as_ref())
-    };
-
-    // AWS ECS Fargate
-    if get(CLOUD_PROVIDER) == Some("aws")
-        && get(opentelemetry_semantic_conventions::resource::CLOUD_PLATFORM) == Some("aws_ecs")
-        && get(opentelemetry_semantic_conventions::resource::AWS_ECS_LAUNCHTYPE) == Some("fargate")
-    {
-        if let Some(task_arn) = get(AWS_ECS_TASK_ARN) {
-            return Some(Source {
-                kind: SourceKind::AwsEcsFargate,
-                identifier: task_arn.to_string(),
-            });
-        }
-    }
-
-    // Hostname from attributes
-    if let Some(host_name) = get(opentelemetry_semantic_conventions::resource::HOST_NAME) {
-        return Some(Source {
-            kind: SourceKind::Hostname,
-            identifier: host_name.to_string(),
-        });
-    }
-
-    None
 }
 
 #[cfg(test)]

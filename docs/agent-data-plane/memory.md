@@ -54,11 +54,11 @@ stops. Throttled calls include DogStatsD reads and OTLP requests. The `Memory Li
 of the Agent status page shows whether the limiter is enabled and currently throttling, and how
 much it has throttled since ADP started. These internal metrics report the same values:
 
-| Metric                                            | Description                                    |
-| ------------------------------------------------- | ---------------------------------------------- |
-| `adp.memory_limiter.current_backoff_secs`         | Delay currently applied to each throttled call |
-| `adp.memory_limiter.throttled_calls_total`        | Calls delayed by the memory limiter            |
-| `adp.memory_limiter.throttled_nanoseconds_total`  | Total time that calls were delayed             |
+| Metric                                                  | Description                                    |
+| ------------------------------------------------------- | ---------------------------------------------- |
+| `data_plane.memory_limiter.current_backoff_secs`        | Delay currently applied to each throttled call |
+| `data_plane.memory_limiter.throttled_calls_total`       | Calls delayed by the memory limiter            |
+| `data_plane.memory_limiter.throttled_nanoseconds_total` | Total time that calls were delayed             |
 
 If throttling is frequent, raise `memory_limit` or reduce the load on ADP.
 
