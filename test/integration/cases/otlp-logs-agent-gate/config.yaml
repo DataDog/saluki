@@ -25,6 +25,8 @@ participants:
     env:
       DD_API_KEY: "00000000000000000000000000000000"
       DD_HOSTNAME: "integration-test-otlp-logs-agent-gate-adp-native"
+      # The DogStatsD probe below arrives from outside the container.
+      DD_DOGSTATSD_NON_LOCAL_TRAFFIC: "true"
       DD_DATA_PLANE_ENABLED: "true"
       DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
@@ -43,6 +45,8 @@ participants:
     env:
       DD_API_KEY: "00000000000000000000000000000000"
       DD_HOSTNAME: "integration-test-otlp-logs-agent-gate-adp-proxy"
+      # The DogStatsD probe below arrives from outside the container.
+      DD_DOGSTATSD_NON_LOCAL_TRAFFIC: "true"
       DD_DATA_PLANE_ENABLED: "true"
       DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"

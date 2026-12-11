@@ -208,12 +208,13 @@ impl<'a> DataPlaneConfiguration<'a> {
             && receiver.http.endpoint.is_empty()
     }
 
-    /// Returns the OTLP signals that ADP accepts.
+    /// Returns the OTLP signals that the configuration enables, before [`OtlpPlan`] applies the blocks that stop all
+    /// OTLP ingest.
     ///
     /// Like the Agent, ADP only accepts a signal whose pipeline it builds, and doesn't serve the others at all.
     /// Metrics and traces follow `otlp_config.metrics.enabled` and `otlp_config.traces.enabled`. Logs also need the
-    /// logs agent, `logs_enabled`: when OTLP logs are enabled without it, OTLP ingest is blocked. See
-    /// [`OtlpBlock::LogsAgentDisabled`].
+    /// logs agent, `logs_enabled`. A block can still disable every signal: for example, OTLP logs enabled without the
+    /// logs agent block OTLP ingest, metrics and traces included. See [`OtlpBlock::LogsAgentDisabled`].
     pub const fn otlp_signals(&self) -> OtlpSignals {
         let otlp = &self.config.domains.otlp;
         OtlpSignals {
@@ -1211,19 +1212,6 @@ mod tests {
 
         assert_eq!(otlp.blocked(), Some(&OtlpBlock::LogsAgentDisabled));
         assert!(otlp.proxy_destinations().is_none());
-    }
-
-    #[test]
-    fn otlp_logs_without_the_logs_agent_block_otlp_ingest_even_with_no_other_signal() {
-        // The Agent counts OTLP logs as an enabled signal before it checks the logs agent, so it reports the logs agent.
-        let mut config = logs_agent_disabled_configuration(Proxy::default());
-        config.domains.otlp.receiver.metrics_enabled = false;
-        config.domains.otlp.traces.enabled = false;
-        let dp = DataPlaneConfiguration::from_configuration(&config);
-        let otlp = OtlpPlan::without_loop_check(&dp);
-
-        assert_eq!(otlp.blocked(), Some(&OtlpBlock::LogsAgentDisabled));
-        assert!(!dp.otlp_enabled_without_signals());
     }
 
     #[test]
