@@ -55,7 +55,8 @@ procedure:
       identity_fields: ["fixture_id"]
       min_count: 36
       # With `tags_as_ddtags`, the infra attributes processor adds the global tag `provider_kind` to the `ddtags` of
-      # each record, after the tags that the record already holds.
+      # each record. A record with a later `ddtags` attribute loses the tag, because the logs translator uses the later
+      # attribute, so no entry selects such a record.
       records:
         - {select: {fixture_id: enrich-no-service-tags}, tags: ["provider_kind:gke-autopilot"]}
         - {select: {fixture_id: enrich-record-ddtags}, tags: ["record:tag", "provider_kind:gke-autopilot"]}

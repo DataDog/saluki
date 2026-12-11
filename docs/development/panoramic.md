@@ -845,9 +845,11 @@ A comparison answers two questions:
 1. Did the fixture's output reach each intake? Two empty intakes can look equal. So can two intakes that hold only
    unrelated telemetry. Set expectations from the fixture, not from what ADP sends today. If the case samples or
    drops telemetry, choose output that should survive.
-2. Does ADP's output match the Agent's? For logs, metrics and traces, `compare` still compares the sides when an
-   expectation fails. The failure lists unmet expectations by side first, then differences from the comparison. A
-   [known difference](#known-differences) cannot excuse an unmet expectation.
+2. Does ADP's output match the Agent's? For metrics, traces and `logs.records`, `compare` still compares the sides
+   when an expectation fails. The failure lists unmet expectations by side first, then differences from the
+   comparison. When an intake holds fewer logs than `logs.min_count`, `compare` reports only that count: it does not
+   check `logs.records` and does not compare the sides. A [known difference](#known-differences) cannot excuse an
+   unmet expectation.
 
 `compare` does not see the encoding or the endpoint of a request. A side that falls back from V3 to V2 sends the same
 series and sketches, so `compare` passes it. A case about the encoding must assert the request path with `intake_from`
