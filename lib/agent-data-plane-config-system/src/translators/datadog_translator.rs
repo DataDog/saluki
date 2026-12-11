@@ -863,8 +863,21 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.traces.replace_tags = rules;
     }
 
-    fn consume_apm_config_span_derived_primary_tags(&mut self, value: Vec<String>) {
-        self.config.domains.traces.span_derived_primary_tags = value;
+    fn consume_apm_config_span_derived_primary_tags(&mut self, value: serde_json::Value) {
+        // The trace-agent reads this setting as a string list only in a serverless context, so a value that isn't a
+        // list of strings must not fail translation outside it. Like the Agent's string-slice cast, a string is a list
+        // of its whitespace-separated words, and any other value is an empty list.
+        self.config.domains.traces.span_derived_primary_tags = match value {
+            serde_json::Value::Array(items) => items
+                .into_iter()
+                .filter_map(|item| match item {
+                    serde_json::Value::String(tag) => Some(tag),
+                    _ => None,
+                })
+                .collect(),
+            serde_json::Value::String(tags) => tags.split_whitespace().map(str::to_owned).collect(),
+            _ => Vec::new(),
+        };
     }
 
     fn consume_apm_config_sql_obfuscation_mode(&mut self, value: String) {
@@ -2628,6 +2641,24 @@ mod tests {
         assert!(traces.span_derived_primary_tags.is_empty());
         assert!(!traces.serverless_enabled);
         assert!(traces.effective_span_derived_primary_tags(true).is_empty());
+    }
+
+    #[test]
+    fn span_derived_primary_tags_that_are_not_a_list_never_fail_translation() {
+        // A deployment outside a serverless context ignores the setting, so a value that the trace-agent wouldn't read
+        // as a list must translate. A string is a list of its words.
+        for (value, expected) in [
+            (json!(["a.tag", "b.tag"]), vec!["a.tag", "b.tag"]),
+            (json!("a.tag  b.tag"), vec!["a.tag", "b.tag"]),
+            (json!(r#"{"a": "b"}"#), vec![r#"{"a":"#, r#""b"}"#]),
+            (json!({ "a": "b" }), vec![]),
+            (json!(["a.tag", 1, null]), vec!["a.tag"]),
+            (json!(null), vec![]),
+        ] {
+            let (config, errors) = translate_explicit(json!({ "apm_config": { "span_derived_primary_tags": value } }));
+            assert!(errors.is_none(), "{value}: {errors:?}");
+            assert_eq!(config.domains.traces.span_derived_primary_tags, expected, "{value}");
+        }
     }
 
     #[test]

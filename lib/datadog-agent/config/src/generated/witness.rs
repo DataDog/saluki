@@ -78,7 +78,7 @@ pub trait DatadogConfigWitness {
     fn consume_apm_config_receiver_socket(&mut self, value: String);
     fn consume_apm_config_receiver_timeout(&mut self, value: i64);
     fn consume_apm_config_replace_tags(&mut self, value: Vec<HashMap<String, String>>);
-    fn consume_apm_config_span_derived_primary_tags(&mut self, value: Vec<String>);
+    fn consume_apm_config_span_derived_primary_tags(&mut self, value: ::serde_json::Value);
     fn consume_apm_config_sql_obfuscation_mode(&mut self, value: String);
     fn consume_apm_config_target_traces_per_second(&mut self, value: f64);
     fn consume_apm_config_telemetry_enabled(&mut self, value: bool);

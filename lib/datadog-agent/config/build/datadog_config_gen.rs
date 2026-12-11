@@ -344,9 +344,16 @@ fn durationize(file: &mut syn::File, durations: &BTreeMap<String, u64>) {
 ///   when it's a JSON array, and keeps any other value as a string.
 /// - `logs_config.tag_filters` has a map default and `env_parser: json`. The Agent decodes its
 ///   environment value as a JSON object, and reads any other value as an empty map.
+/// - `apm_config.span_derived_primary_tags` has a list default and `env_parser: json`. The trace-agent reads it as a
+///   string list only in a serverless context, so the Agent keeps a value that isn't a JSON array as a string, and a
+///   deployment outside that context runs with any value.
 pub(crate) const RAW_KEYS: &[(&str, &str)] = &[
     ("logs_config.processing_rules", "EnvDecode::JsonArrayOrRawString"),
     ("logs_config.tag_filters", "EnvDecode::JsonObjectOrEmpty"),
+    (
+        "apm_config.span_derived_primary_tags",
+        "EnvDecode::JsonArrayOrRawString",
+    ),
 ];
 
 /// Retype every key in [`RAW_KEYS`] to `serde_json::Value`, with no decoder.

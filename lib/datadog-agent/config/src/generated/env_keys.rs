@@ -335,7 +335,7 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_APM_SPAN_DERIVED_PRIMARY_TAGS"],
         path: &["apm_config", "span_derived_primary_tags"],
-        decode: EnvDecode::Json,
+        decode: EnvDecode::JsonArrayOrRawString,
     },
     EnvKey {
         env_vars: &["DD_APM_SQL_OBFUSCATION_MODE"],

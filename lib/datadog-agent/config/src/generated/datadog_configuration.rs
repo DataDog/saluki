@@ -941,9 +941,8 @@ pub struct ApmConfig {
     #[serde(deserialize_with = "crate::list_de::deserialize_json_array_or_string")]
     pub replace_tags: Vec<HashMap<String, String>>,
 
-    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
-    #[serde(deserialize_with = "crate::list_de::deserialize_space_separated_or_seq")]
-    pub span_derived_primary_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
+    pub span_derived_primary_tags: ::serde_json::Value,
 
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]

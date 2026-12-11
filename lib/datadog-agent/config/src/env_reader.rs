@@ -534,6 +534,27 @@ mod tests {
     }
 
     #[test]
+    fn span_derived_primary_tags_that_are_not_a_json_array_stay_a_string() {
+        // Like the Agent, keep a value that isn't a JSON array as a string, so that a deployment that ignores the setting
+        // starts with any value.
+        for raw in ["aas.site.name", "aas.site.name aas.resource.group", "[not json"] {
+            let base = apply_vars(&[("DD_APM_SPAN_DERIVED_PRIMARY_TAGS", raw)])
+                .unwrap_or_else(|error| panic!("`{raw}` should be kept: {error}"));
+            assert_eq!(
+                base,
+                json!({ "apm_config": { "span_derived_primary_tags": raw } }),
+                "{raw}"
+            );
+        }
+
+        let base = apply_vars(&[("DD_APM_SPAN_DERIVED_PRIMARY_TAGS", r#"["aas.site.name"]"#)]).unwrap();
+        assert_eq!(
+            base,
+            json!({ "apm_config": { "span_derived_primary_tags": ["aas.site.name"] } })
+        );
+    }
+
+    #[test]
     fn logs_processing_rules_that_are_not_a_json_array_stay_a_string() {
         // Like the Agent, keep the string, so that the rules are only rejected when the logs pipeline starts. A single
         // rule as a JSON object is a string too: unlike a single map in YAML, the Agent doesn't read it as a rule.
