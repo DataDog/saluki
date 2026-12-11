@@ -244,14 +244,15 @@ inventory:
 
   apm_config.disable_rare_sampler:
     support: none
-    severity: low
+    severity: medium
     planned: false
     presence_matters: true
     pipelines: [traces]
     description: "Disable the APM rare-span sampler"
     documentation: |-
       ADP ignores `apm_config.disable_rare_sampler`, because the rare sampler is off by default. To turn the
-      rare sampler on, set `apm_config.enable_rare_sampler`.
+      rare sampler on, set `apm_config.enable_rare_sampler`. When the key is set, ADP logs a deprecation
+      warning at startup that names `apm_config.enable_rare_sampler`, as the trace-agent does.
     issue: "#2425"
 
   apm_config.enable_container_tags_buffer:

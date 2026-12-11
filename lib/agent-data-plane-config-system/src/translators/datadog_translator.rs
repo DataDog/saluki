@@ -2276,6 +2276,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn disable_rare_sampler_never_changes_enable_rare_sampler() {
+        let enable = "apm_config.enable_rare_sampler";
+        let disable = "apm_config.disable_rare_sampler";
+        let setting = |key, value| (key, json!(value), StreamProvenance::Explicit);
+
+        for enabled in [true, false] {
+            for disabled in [true, false] {
+                let enable_setting = setting(enable, enabled);
+                let disable_setting = setting(disable, disabled);
+
+                // Settings from a file, which has no order.
+                let (config, errors) = translate_explicit(
+                    json!({ "apm_config": { "enable_rare_sampler": enabled, "disable_rare_sampler": disabled } }),
+                );
+                assert!(errors.is_none(), "{errors:?}");
+                assert_eq!(config.domains.traces.enable_rare_sampler, enabled);
+
+                // Settings from a stream, in either order.
+                for settings in [
+                    [enable_setting.clone(), disable_setting.clone()],
+                    [disable_setting, enable_setting],
+                ] {
+                    let (config, errors) = translate_stream(&settings);
+                    assert!(errors.is_none(), "{errors:?}");
+                    assert_eq!(
+                        config.domains.traces.enable_rare_sampler, enabled,
+                        "enable_rare_sampler: {enabled}, disable_rare_sampler: {disabled}"
+                    );
+                }
+            }
+        }
+
+        // Alone, the deprecated key leaves the sampler off.
+        for disabled in [true, false] {
+            let (config, errors) = translate_explicit(json!({ "apm_config": { "disable_rare_sampler": disabled } }));
+            assert!(errors.is_none(), "{errors:?}");
+            assert!(!config.domains.traces.enable_rare_sampler);
+        }
+    }
+
     /// Returns whether `config` records receiver TLS for the gRPC and HTTP protocols, in that order.
     fn receiver_tls_configured(config: &SalukiConfiguration) -> (bool, bool) {
         let receiver = &config.domains.otlp.receiver;

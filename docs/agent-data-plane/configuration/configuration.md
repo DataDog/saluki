@@ -267,7 +267,8 @@ so `apm_config.bucket_size_seconds` has no effect.
 ### `apm_config.disable_rare_sampler`
 
 ADP ignores `apm_config.disable_rare_sampler`, because the rare sampler is off by default. To turn the
-rare sampler on, set `apm_config.enable_rare_sampler`.
+rare sampler on, set `apm_config.enable_rare_sampler`. When the key is set, ADP logs a deprecation
+warning at startup that names `apm_config.enable_rare_sampler`, as the trace-agent does.
 
 ### `apm_config.max_sender_retries`
 
