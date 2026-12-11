@@ -57,12 +57,16 @@ never from `_version.txt` or Go build info, so the pin check compares two indepe
 `inputs_digest` ties the corpus to the recorder that made it, so an edit to a case or to the
 harness without regeneration fails a check that needs no Go. The inputs are the regular files
 under `lib/datadog-agent/config-recorder/` anywhere below `go/` and `cases/` (recursively), plus `agent_codegen.py` and
-`regenerate.sh` (which names the images and package pins), skipping any path with a component
+`pins.env` (which names the images and package pins), skipping any path with a component
 that starts with `.`. The listing has one line per file, sorted by relative path as bytes:
 `<sha256 hex of the file>  <relative path>\n` (two spaces; the `sha256sum` format; paths use `/`
 and are relative to `lib/datadog-agent/config-recorder/`). The digest is the SHA-256 of the
 listing. `regenerate.sh` computes it and passes it to the driver by a required flag; the Rust test
 (§9.5) recomputes it.
+
+When a change to the inputs leaves the corpus correct, `accepted_inputs_digests.txt` can accept it
+without a re-recording. Each line holds the current inputs digest, the header's `inputs_digest` and
+a reason. A line stops matching once the corpus is re-recorded.
 
 ## 3. Case line
 
@@ -380,8 +384,8 @@ string value, which `sanitizeValue` would not produce from a map (`configstream.
 4. The 5 s wait is accepted; it costs seconds only for updates that issued a notification whose
    event is dropped, since an update with `after == before` is not waited on (§4.2).
 5. Rust tests in `datadog-agent-config-corpus` check the size cap and the schema pin, so ordinary
-   CI checks them without Go. They recompute `inputs_digest` (§2) and fail when it differs,
-   naming `make build-agent-config-corpus`.
+   CI checks them without Go. They recompute `inputs_digest` (§2) and fail when it differs and
+   `accepted_inputs_digests.txt` does not accept it, naming `make build-agent-config-corpus`.
    They also check the corpus against itself and the vendored schema (case.md §3.2): the keys of
    the `breadth` case lines equal the keys the baseline case recorded, and the `unsupported`
    and `excluded` keys are not among them. The keys the baseline case recorded and each case's

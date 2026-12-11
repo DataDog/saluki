@@ -6,20 +6,15 @@
 # recorder. See README.md.
 set -euo pipefail
 
-# Multi-arch index of golang:1.26.11, the Go version the Agent pin's go.work requires.
-GO_IMAGE="golang@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62"
-# Multi-arch index of uv 0.9-python3.12-bookworm-slim (uv 0.9.30, Python 3.12.12).
-PYTHON_IMAGE="ghcr.io/astral-sh/uv@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58"
+RECORDER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# GO_IMAGE, PYTHON_IMAGE, REQUESTS_PIN and ZSTANDARD_PIN.
+# shellcheck source=pins.env
+. "$RECORDER_DIR/pins.env"
 GOMOD_VOLUME="saluki-config-recorder-gomod"
 GOBUILD_VOLUME="saluki-config-recorder-gobuild"
 UV_VOLUME="saluki-config-recorder-uv"
-# `requests` is imported on codegen's import path but is not in the Agent's dev requirements.
-REQUESTS_PIN="requests==2.32.5"
-# Compresses the schemas the Agent embeds for validation; the Agent's own path needs the zstd binary.
-ZSTANDARD_PIN="zstandard==0.23.0"
 AGENT_REPO_URL="${AGENT_REPO_URL:-https://github.com/DataDog/datadog-agent.git}"
 
-RECORDER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$RECORDER_DIR/../../.." && pwd)"
 STATE_DIR="$REPO_ROOT/target/config-recorder"
 AGENT_DIR="$STATE_DIR/datadog-agent"
@@ -154,7 +149,7 @@ INPUTS_DIGEST_HEX="$(docker run --rm ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \
     -w /recorder \
     "$GO_IMAGE" \
     bash -euo pipefail -c '
-        find go cases agent_codegen.py regenerate.sh -type f ! -path "*/.*" \
+        find go cases agent_codegen.py pins.env -type f ! -path "*/.*" \
             | LC_ALL=C sort \
             | xargs sha256sum \
             | sha256sum \

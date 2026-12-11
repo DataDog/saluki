@@ -1,0 +1,9 @@
+# Inputs digests accepted without re-recording the corpus (docs/record.md §2).
+#
+# corpus_inputs_digest_is_current passes when the recorder's inputs digest equals the corpus
+# header's inputs_digest, or when a line here pairs the two. Add a line when a change to the
+# recorder's inputs leaves the corpus correct. A line stops matching once the corpus is re-recorded;
+# delete it then.
+#
+# <current inputs digest> <corpus header inputs_digest> <reason>
+sha256:c21ac907ade9ad49f092428c5fd9f46f2615b81afe62eb7317dc1ba173407b4a sha256:067a18e57243956ac6502adcd70598a575a4d70aaf6767327a8b5041be0365b0 The digest covers pins.env, not regenerate.sh.

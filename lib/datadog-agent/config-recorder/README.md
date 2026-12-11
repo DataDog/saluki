@@ -217,8 +217,9 @@ When a check fails because the corpus is stale, regenerate it with `make build-a
   see `docs/case.md` §3.2.1 for which variants to cut.
 - `corpus_pin_matches_vendored_schema`: the header's `agent_commit` is not `_version.txt`, or
   `REVIEWED_AT_AGENT_COMMIT` (`lib/datadog-agent/config-corpus/src/lists.rs`) is not `_version.txt`.
-- `corpus_inputs_digest_is_current`: `go/`, `cases/`, `agent_codegen.py` or `regenerate.sh` changed
-  since the corpus was recorded.
+- `corpus_inputs_digest_is_current`: `go/`, `cases/`, `agent_codegen.py` or `pins.env` changed
+  since the corpus was recorded. If the corpus is still correct, add the line the failure names to
+  `accepted_inputs_digests.txt` instead of regenerating.
 - `corpus_groups_are_complete`: the case groups disagree with the keys the baseline case recorded
   or with the vendored schema, for example `breadth` lacks a baseline key, an `unsupported` or
   `excluded` key is a baseline key, or a group has no started case. It does not read

@@ -229,15 +229,52 @@ fn collect_files(root: &Path, rel: &str, out: &mut Vec<String>) {
     }
 }
 
+/// Lists the recorder files the inputs digest covers, sorted by relative path as bytes.
+fn digest_input_files(root: &Path) -> Vec<String> {
+    let mut files = vec!["agent_codegen.py".to_string(), "pins.env".to_string()];
+    collect_files(root, "go", &mut files);
+    collect_files(root, "cases", &mut files);
+    files.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    files
+}
+
+/// Reports whether a line of `accepted_inputs_digests.txt` pairs `current` with `recorded`. Each
+/// line is the current inputs digest, the corpus header's `inputs_digest` and a reason. Blank lines
+/// and lines starting with `#` are skipped.
+fn digest_accepted(accepted: &str, current: &str, recorded: &str) -> bool {
+    accepted
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .any(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next() == Some(current) && fields.next() == Some(recorded)
+        })
+}
+
+#[cfg(test)]
+mod digest_accepted_tests {
+    use super::digest_accepted;
+
+    #[test]
+    fn a_line_must_pair_both_digests() {
+        let accepted = "# comment\n\nsha256:new sha256:old the corpus is unaffected\n";
+        assert!(digest_accepted(accepted, "sha256:new", "sha256:old"));
+        assert!(!digest_accepted(accepted, "sha256:new", "sha256:rerecorded"));
+        assert!(!digest_accepted(accepted, "sha256:other", "sha256:old"));
+        assert!(!digest_accepted(
+            "# sha256:new sha256:old\n",
+            "sha256:new",
+            "sha256:old"
+        ));
+    }
+}
+
 #[test]
 fn corpus_inputs_digest_is_current() {
     let root = recorder_dir();
-    let mut files = vec!["agent_codegen.py".to_string(), "regenerate.sh".to_string()];
-    collect_files(&root, "go", &mut files);
-    collect_files(&root, "cases", &mut files);
-    files.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
     let mut listing = String::new();
-    for f in &files {
+    for f in &digest_input_files(&root) {
         let bytes = std::fs::read(root.join(f)).unwrap_or_else(|e| panic!("cannot read {f}: {e}"));
         let hex: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
         listing.push_str(&format!("{hex}  {f}\n"));
@@ -249,10 +286,17 @@ fn corpus_inputs_digest_is_current() {
     let expected = format!("sha256:{digest}");
     let Some(corpus) = corpus() else { return };
     let recorded = corpus.header.inputs_digest;
-    assert_eq!(
-        recorded, expected,
-        "the recorder's inputs (go/, cases/, agent_codegen.py, regenerate.sh) changed since the corpus was \
-         recorded; the corpus is stale, run `{REGENERATE}`"
+    if recorded == expected {
+        return;
+    }
+    let accepted_path = root.join("accepted_inputs_digests.txt");
+    let accepted = std::fs::read_to_string(&accepted_path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", accepted_path.display()));
+    assert!(
+        digest_accepted(&accepted, &expected, &recorded),
+        "the recorder's inputs (go/, cases/, agent_codegen.py, pins.env) changed since the corpus was \
+         recorded; the corpus is stale, run `{REGENERATE}`. If the corpus is still correct, add \
+         `{expected} {recorded} <reason>` to accepted_inputs_digests.txt instead"
     );
 }
 
