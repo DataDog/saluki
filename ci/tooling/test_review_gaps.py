@@ -5,13 +5,13 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import textwrap
-import unittest
+import unittest.mock
 from pathlib import Path
-from unittest import mock
 
 
 MODULE_PATH = Path(__file__).with_name("review_gaps.py")
@@ -36,6 +36,22 @@ def page(nodes: list, more: bool = False) -> dict:
 def review(author: dict, state: str, body: str, commit: str | None) -> dict:
     oid = {"oid": commit} if commit else None
     return {"author": author, "state": state, "body": body, "submittedAt": "t", "url": "u", "commit": oid}
+
+
+def git_setup(root: Path, *arguments: str) -> str:
+    """Run git in a test repository, without the user's config."""
+    environment = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", *arguments]
+    return subprocess.run(command, cwd=root, env=environment, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit_files(root: Path, files: dict[str, str], message: str) -> str:
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    git_setup(root, "add", "-A")
+    git_setup(root, "commit", "-q", "-m", message)
+    return git_setup(root, "rev-parse", "HEAD")
 
 
 def comment(author: dict, body: str, commit: str | None = None) -> dict:
@@ -129,6 +145,7 @@ class NormalizePrTest(unittest.TestCase):
                 ]
             ),
             "comments": page([{"author": bot("pr-commenter"), "body": "size report", "createdAt": "t", "url": "u"}]),
+            "timelineItems": {"nodes": [{}, {"createdAt": "t", "previousRefName": "a", "currentRefName": "main"}]},
         }
 
     def test_keeps_humans_and_ai_reviewers_and_drops_other_bots(self):
@@ -139,6 +156,7 @@ class NormalizePrTest(unittest.TestCase):
         self.assertEqual(record["comments"], [])
         self.assertEqual(record["truncated"], ["files"])
         self.assertEqual(record["body"], "")
+        self.assertEqual(record["base_changes"], [{"createdAt": "t", "previousRefName": "a", "currentRefName": "main"}])
 
         thread = record["threads"][0]
         self.assertEqual((thread["started_by"], thread["resolved"], thread["outdated"]), ("human", True, True))
@@ -155,8 +173,26 @@ class NormalizePrTest(unittest.TestCase):
         self.assertFalse(record["threads"][0]["comments"][1]["marked"])
         self.assertEqual(summary["marked"], 1)
         self.assertEqual(summary["human"], {"threads": 1, "review_bodies": 0})
-        self.assertEqual(summary["ai"], {"threads": 0, "review_bodies": 1})
+        self.assertEqual(summary["ai"], {"threads": 0, "review_bodies": 1, "answered": 0})
         self.assertEqual(summary["ai_reviewers"], ["dd-review"])
+
+    def test_counts_ai_threads_that_a_human_or_the_author_answered(self):
+        pr = self.pr()
+        def thread(*comments: dict) -> dict:
+            fields = {"isResolved": False, "isOutdated": False, "path": "a.rs", "line": 1, "originalLine": 1}
+            return {**fields, "comments": page(list(comments))}
+
+        finding = comment(bot("github-actions"), "finding")
+        pr["reviewThreads"] = page(
+            [
+                thread(finding, comment(user("alice"), "No.")),
+                thread(finding),
+                thread(comment(bot("datadog-x"), "finding"), comment(bot("github-actions"), "+1")),
+            ]
+        )
+        summary = subject.summarize(subject.normalize_pr(pr))
+
+        self.assertEqual(summary["ai"], {"threads": 3, "review_bodies": 1, "answered": 1})
 
 
 class DiscoverGuidelinesTest(unittest.TestCase):
@@ -237,6 +273,97 @@ class ValidLinesTest(unittest.TestCase):
         self.assertEqual(score, {"comments": 3, "valid": 1, "body_chars": 2})
 
 
+    def test_reads_added_lines_that_look_like_file_headers(self):
+        diff = textwrap.dedent(
+            """\
+            diff --git a/src/a.c b/src/a.c
+            --- a/src/a.c
+            +++ b/src/a.c
+            @@ -1,2 +1,4 @@
+             int x;
+            -- old
+            +++ counter;
+            +return;
+             }
+            """
+        )
+        self.assertEqual(subject.valid_lines(diff), {"src/a.c": {1, 2, 3, 4}})
+
+
+class ReplayDiffTest(unittest.TestCase):
+    def test_uses_the_default_prefixes_whatever_the_local_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git_setup(root, "init", "-q")
+            base = commit_files(root, {"src/a.rs": "one\n"}, "base")
+            commit = commit_files(root, {"src/a.rs": "one\ntwo\n"}, "change")
+            config = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "diff.noprefix", "GIT_CONFIG_VALUE_0": "true"}
+            with unittest.mock.patch.dict(os.environ, config):
+                diff = subject.replay_diff(root, base, commit)
+
+        self.assertIn("+++ b/src/a.rs", diff)
+        self.assertEqual(subject.valid_lines(diff), {"src/a.rs": {1, 2}})
+
+
+class ReviewGuidelinesTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        git_setup(self.root, "init", "-q")
+        guidelines = {"codereview_guideline.md": "root\n", "lib/x/codereview_guideline.md": "x\n"}
+        guidelines["docs/codereview_guideline.md"] = "docs\n"
+        self.base = commit_files(self.root, guidelines, "guidelines")
+        git_setup(self.root, "update-ref", "refs/remotes/origin/main", self.base)
+        self.first = commit_files(self.root, {"lib/x/a.rs": "a\n"}, "first")
+        self.last = commit_files(self.root, {"docs/b.md": "b\n"}, "last")
+
+    def guidelines(self, commit: str | None, base_changes: list[dict] | None = None) -> tuple:
+        record = {"number": 7, "base_sha": self.base, "base_changes": base_changes or []}
+        review = {"submitted_at": "2099-01-01T00:00:00Z", "commit": commit}
+        return subject.review_guidelines(self.root, record, review, {})
+
+    def test_reads_the_files_of_the_reviewed_commit(self):
+        self.assertEqual(
+            self.guidelines(self.first), (self.base, ["codereview_guideline.md", "lib/x/codereview_guideline.md"])
+        )
+        everything = ["codereview_guideline.md", "docs/codereview_guideline.md", "lib/x/codereview_guideline.md"]
+        self.assertEqual(self.guidelines(self.last), (self.base, everything))
+
+    def test_is_unknown_without_a_commit_or_after_a_base_change(self):
+        later = {"createdAt": "2099-02-01T00:00:00Z", "previousRefName": "a", "currentRefName": "main"}
+        earlier = {**later, "createdAt": "2098-01-01T00:00:00Z"}
+        self.assertEqual(self.guidelines(None), (None, None))
+        self.assertEqual(self.guidelines(self.first, [later]), (None, None))
+        self.assertEqual(self.guidelines(self.first, [earlier])[0], self.base)
+
+    def test_is_unknown_when_git_cant_get_the_commit(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(self.guidelines("f" * 40), (None, None))
+        self.assertIn("#7: can't read the files of the review at ffffffffffff", stderr.getvalue())
+
+
+class FetchTest(unittest.TestCase):
+    def test_warns_when_the_listing_reaches_the_limit(self):
+        listed = [{"number": n, "title": "chore: bump", "author": {"login": "app/renovate"}} for n in (1, 2)]
+        with tempfile.TemporaryDirectory() as directory:
+            arguments = argparse.Namespace(
+                repo_root=Path(directory), repo="o/r", out=Path(directory), pr=None, since="2026-12-01", until=None,
+                limit=2,
+            )
+            stderr = io.StringIO()
+            with (
+                unittest.mock.patch.object(subject, "gh_json", return_value=listed),
+                unittest.mock.patch.object(subject, "git", return_value=""),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(stderr),
+            ):
+                subject.fetch_command(arguments)
+
+        self.assertIn("reached --limit 2", stderr.getvalue())
+
+
 class LaterBaseChangesTest(unittest.TestCase):
     def test_keeps_only_changes_after_the_commit(self):
         events = [
@@ -295,13 +422,14 @@ class RunTest(unittest.TestCase):
             (target / "_prepare").mkdir(parents=True)
             (target / "_prepare" / "guidelines.md").write_text("rules\n")
             (target / "_prepare" / "meta.json").write_text(json.dumps({"pr": 7}))
-            (target / "runs" / "3").mkdir(parents=True)
-            (target / "runs" / "3" / "review.json").write_text(json.dumps(review))
+            runs = out / "7" / "runs" / "main"
+            (runs / "3").mkdir(parents=True)
+            (runs / "3" / "review.json").write_text(json.dumps(review))
             arguments = argparse.Namespace(out=out, pr=7, variant="main", repo="o/r", model=None, runs=2, timeout=5)
 
             stderr = io.StringIO()
             with (
-                mock.patch.object(subject.subprocess, "run", side_effect=[timed_out, finished]),
+                unittest.mock.patch.object(subject.subprocess, "run", side_effect=[timed_out, finished]),
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(stderr),
             ):
@@ -309,10 +437,11 @@ class RunTest(unittest.TestCase):
 
             self.assertEqual(status, 1)
             self.assertIn("run 1: stopped after 5 seconds", stderr.getvalue())
-            self.assertEqual((target / "runs" / "1" / "claude-output.json").read_text(), "partial")
-            self.assertFalse((target / "runs" / "1" / "review.json").exists())
-            self.assertEqual(json.loads((target / "runs" / "2" / "review.json").read_text()), review)
-            self.assertEqual(sorted(path.name for path in (target / "runs").iterdir()), ["1", "2"])
+            self.assertEqual((runs / "1" / "claude-output.json").read_text(), "partial")
+            self.assertFalse((runs / "1" / "review.json").exists())
+            self.assertEqual(json.loads((runs / "2" / "review.json").read_text()), review)
+            self.assertEqual(sorted(path.name for path in runs.iterdir()), ["1", "2"])
+            self.assertEqual(sorted(path.name for path in target.iterdir()), ["_prepare"])
 
 
 class ActionPinTest(unittest.TestCase):
