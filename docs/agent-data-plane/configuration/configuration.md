@@ -2132,9 +2132,6 @@ off. Every resource attribute, including each custom tag, then becomes a metric 
 
 ADP resolves these tags at the cardinality that `otlp_config.metrics.tag_cardinality` sets.
 
-This only matters when ADP handles OTLP metrics itself: in proxy mode, the core Agent processes the metrics and
-applies this key.
-
 ### `otlp_config.metrics.summaries.mode`
 
 Controls how summary quantiles are reported. The default `gauges` emits one gauge metric per quantile. Set this
