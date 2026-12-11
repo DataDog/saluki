@@ -23,8 +23,40 @@ const QUOTED: usize = 1024;
 /// How much longer the backend waits for a command than `run_adp` does, so that the expiry is ours to report.
 const BACKEND_SLACK: Duration = Duration::from_secs(5);
 
-/// Runs `adp` with `args`, and fails with the exit code and the end of the output if it exits nonzero. A command that
-/// outlives `limit` is a software failure, as it is ADP that did not answer.
+/// The most characters of a failed command's error line that the first line of its message quotes.
+const ERROR_LINE_CHARS: usize = 200;
+
+/// The line in which a failed command most likely reports why it failed: the last line that holds `ERROR`, else the
+/// last line of its standard error, else the last line of its standard output. ADP's log prefix, everything up to the
+/// last ` | `, is left out, and the line is cut at [`ERROR_LINE_CHARS`] characters.
+fn error_line(exited: &Exited) -> Option<String> {
+    let lines = |output: &[u8]| {
+        String::from_utf8_lossy(output)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let (stdout, stderr) = (lines(&exited.stdout), lines(&exited.stderr));
+    let line = stdout
+        .iter()
+        .chain(&stderr)
+        .rfind(|line| line.contains("ERROR"))
+        .or_else(|| stderr.last())
+        .or_else(|| stdout.last())?;
+    let message = line.rsplit(" | ").next().unwrap_or(line);
+    if message.chars().count() > ERROR_LINE_CHARS {
+        let cut: String = message.chars().take(ERROR_LINE_CHARS - 1).collect();
+        Some(format!("{}…", cut))
+    } else {
+        Some(message.to_string())
+    }
+}
+
+/// Runs `adp` with `args`, and fails if it exits nonzero. The first line of the error gives the exit code and the
+/// command's error line, so that a report cut at a few hundred characters still says why the command failed. The end
+/// of the output follows. A command that outlives `limit` is a software failure, as it is ADP that did not answer.
 async fn run_adp(on: &Handle<'_>, name: &str, args: &[String], limit: Duration) -> Result<Exited, HandleError> {
     let env = BTreeMap::new();
     let Ok(ended) = timeout(limit, on.command("adp", args, &env, limit + BACKEND_SLACK)).await else {
@@ -35,10 +67,11 @@ async fn run_adp(on: &Handle<'_>, name: &str, args: &[String], limit: Duration) 
     };
     let exited = ended?;
     if exited.code != 0 {
-        return Err(HandleError::Software(exited.with_output(format!(
-            "agent-data-plane dogstatsd {} exited with code {}",
-            name, exited.code
-        ))));
+        let mut message = format!("agent-data-plane dogstatsd {} exited with code {}", name, exited.code);
+        if let Some(line) = error_line(&exited) {
+            message.push_str(&format!(": {}", line));
+        }
+        return Err(HandleError::Software(exited.with_output(message)));
     }
     Ok(exited)
 }
@@ -261,12 +294,44 @@ procedure: []
         assert_eq!(
             error,
             HandleError::Software(
-                "agent-data-plane dogstatsd replay exited with code 1\n\
+                "agent-data-plane dogstatsd replay exited with code 1: \
+                 ERROR Failed to replay DogStatsD traffic: DogStatsD replay already in progress.\n\
                  standard output:\nPreparing DogStatsD replay from '/c'.\n\
                  standard error:\nERROR Failed to replay DogStatsD traffic: DogStatsD replay already in progress."
                     .to_string()
             )
         );
+    }
+
+    #[test]
+    fn error_line_prefers_the_last_error_and_drops_the_log_prefix() {
+        let exited = |stdout: &str, stderr: &str| Exited {
+            code: 1,
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+
+        // ADP's log line, with its prefix left out. It wins over a later line that is not an error.
+        let logged = exited(
+            "2026-12-11 14:12:15 UTC | DATAPLANE | ERROR | (bin/agent-data-plane/src/cli/dogstatsd.rs:203) | \
+             Failed to replay DogStatsD traffic: DogStatsD replay already in progress.\n\
+             Preparing DogStatsD replay from '/c'.\n",
+            "",
+        );
+        assert_eq!(
+            error_line(&logged).as_deref(),
+            Some("Failed to replay DogStatsD traffic: DogStatsD replay already in progress.")
+        );
+
+        // Without an error line, the last line of standard error, then of standard output.
+        assert_eq!(error_line(&exited("out\n", "err\n\n")).as_deref(), Some("err"));
+        assert_eq!(error_line(&exited("out\n", "")).as_deref(), Some("out"));
+        assert_eq!(error_line(&exited("", " \n")), None);
+
+        let long = exited(&"x".repeat(ERROR_LINE_CHARS + 10), "");
+        let line = error_line(&long).unwrap();
+        assert_eq!(line.chars().count(), ERROR_LINE_CHARS);
+        assert!(line.ends_with('…'));
     }
 
     #[test]

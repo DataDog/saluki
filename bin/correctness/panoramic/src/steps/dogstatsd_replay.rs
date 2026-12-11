@@ -121,17 +121,29 @@ impl Rounds {
         self.last_missing = Some((self.ended, missing));
     }
 
-    /// What the rounds found, one line or more for each kind of failure.
+    /// What the rounds found: one line for each kind of failure, then the output of the replays that failed.
+    ///
+    /// The one-line summaries come first, so that a report cut at a few hundred characters, such as the failure message
+    /// of a test report, still says why each replay failed. A replay error's first line holds its cause, and the lines after it
+    /// hold the command's output, which differs from round to round.
     fn findings(&self) -> String {
+        let headline = |error: &HandleError| error.to_string().lines().next().unwrap_or_default().to_string();
         let mut lines = Vec::new();
+        let mut errors = Vec::new();
         if let Some((first_round, first)) = &self.first_replay_error {
             lines.push(format!(
                 "Failed to replay DogStatsD capture in {} of {} round(s).",
                 self.failed_replays, self.ended
             ));
-            lines.push(format!("Round {}: {}", first_round, first));
-            if let Some((last_round, last)) = self.last_replay_error.as_ref().filter(|(_, last)| last != first) {
-                lines.push(format!("Round {}: {}", last_round, last));
+            lines.push(format!("Round {}: {}", first_round, headline(first)));
+            errors.push((first_round, first));
+            if let Some((last_round, last)) = self
+                .last_replay_error
+                .as_ref()
+                .filter(|(_, last)| headline(last) != headline(first))
+            {
+                lines.push(format!("Round {}: {}", last_round, headline(last)));
+                errors.push((last_round, last));
             }
         }
         if let Some((round, missing)) = &self.last_missing {
@@ -143,6 +155,12 @@ impl Rounds {
                 line.push_str(&format!(" (round {}, the last replay that exited 0)", round));
             }
             lines.push(line);
+        }
+        for (round, error) in errors {
+            let error = error.to_string();
+            if let Some((_, rest)) = error.split_once('\n') {
+                lines.push(format!("Round {} output:\n{}", round, rest));
+            }
         }
         lines.join("\n")
     }
@@ -370,6 +388,30 @@ mod tests {
              Round 1: exited with code 1: session failed\n\
              Round 5: the participant has exited\n\
              DogStatsD replay statistics did not contain expected metric(s): b (round 4, the last replay that exited 0)"
+        );
+    }
+
+    #[test]
+    fn the_report_summarizes_every_failure_before_any_output() {
+        let mut rounds = Rounds::default();
+        rounds.replay_failed(HandleError::Software(
+            "exited with code 1: session failed\nstandard output:\nround 1 progress".to_string(),
+        ));
+        rounds.replay_failed(HandleError::Software(
+            "exited with code 1: already in progress\nstandard output:\nround 2 progress".to_string(),
+        ));
+        rounds.replay_failed(HandleError::Software(
+            "exited with code 1: already in progress\nstandard output:\nround 3 progress".to_string(),
+        ));
+
+        // Round 3 fails like round 2, so its error is the last one, and its output is the one shown.
+        assert_eq!(
+            rounds.deadline_passed().message,
+            "Failed to replay DogStatsD capture in 3 of 3 round(s).\n\
+             Round 1: exited with code 1: session failed\n\
+             Round 3: exited with code 1: already in progress\n\
+             Round 1 output:\nstandard output:\nround 1 progress\n\
+             Round 3 output:\nstandard output:\nround 3 progress"
         );
     }
 
