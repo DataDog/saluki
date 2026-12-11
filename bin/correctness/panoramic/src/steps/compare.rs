@@ -822,6 +822,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_series_that_holds_an_absent_key_fails_though_another_lacks_it() {
+        const EXPECTING_NO_POD: &str = "{telemetry: metrics, comparison: app, baseline: peer, metrics: {series: \
+            [{name: tagfilter.exclude, absent_tag_keys: [pod]}]}}";
+        let filtered = with_internal(&[
+            metric_json("tagfilter.exclude", &["env:prod"], &[count(1.0)]),
+            metric_json("tagfilter.exclude", &["service:api"], &[count(1.0)]),
+        ]);
+        let unfiltered = with_internal(&[
+            metric_json("tagfilter.exclude", &["env:prod"], &[count(1.0)]),
+            metric_json("tagfilter.exclude", &["pod:pod-a", "service:api"], &[count(1.0)]),
+        ]);
+
+        let report = compare(EXPECTING_NO_POD, &filtered, &filtered).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        let report = compare(EXPECTING_NO_POD, &unfiltered, &filtered).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains(
+                "The comparison holds 1 series that meet `series[0]` (name=tagfilter.exclude, tags_match=subset, \
+                 absent_tag_keys=[pod]) but for `absent_tag_keys`: tagfilter.exclude[pod:pod-a, service:api] (count) \
+                 fails absent_tag_keys: holds [pod:pod-a]."
+            ),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("The baseline holds"), "{}", report.message);
+    }
+
+    #[tokio::test]
     async fn a_series_with_the_name_and_the_wrong_value_fails_and_says_why() {
         let wrong = vec![
             metric_json("fixture.requests", &["env:test"], &[count(5.0)]),
