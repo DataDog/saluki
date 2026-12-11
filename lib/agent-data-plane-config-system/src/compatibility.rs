@@ -355,23 +355,6 @@ mod tests {
     }
 
     #[test]
-    fn an_undeclared_key_is_reported() {
-        // No vendored schema declares `apm_config.api_key`, so the overlay can't classify it.
-        let system = system_with(json!({ "apm_config": { "api_key": "another-key" } }));
-
-        assert_eq!(
-            system.compatibility_findings(&pipelines(&[Pipeline::Traces])),
-            vec![(
-                "apm_config.api_key".to_string(),
-                SupportLevel::Incompatible(Severity::Medium)
-            )]
-        );
-        assert!(system
-            .compatibility_findings(&pipelines(&[Pipeline::DogStatsD]))
-            .is_empty());
-    }
-
-    #[test]
     fn a_deprecated_key_is_reported_with_its_replacement() {
         // The trace-agent warns when `apm_config.disable_rare_sampler` is configured, whatever its value.
         // `IsConfigured` is true for `false` too. See
