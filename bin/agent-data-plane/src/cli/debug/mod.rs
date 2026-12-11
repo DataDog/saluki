@@ -48,9 +48,13 @@ enum DebugSubcommand {
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "explain-metric-plan")]
 pub struct ExplainMetricPlanCommand {
-    /// emit the lowered metric plan as pretty-printed JSON instead of human-readable text
+    /// emit the metric plan as pretty-printed JSON instead of human-readable text
     #[argh(switch)]
     pub json: bool,
+
+    /// show the pre-optimization lowered plan instead of the optimized plan
+    #[argh(switch)]
+    pub raw: bool,
 }
 
 /// Resets the log level.
@@ -94,7 +98,7 @@ pub async fn handle_debug_command(local_config: LoadedConfiguration, cmd: DebugC
     if let DebugSubcommand::ExplainMetricPlan(explain_cmd) = cmd.subcommand {
         let dp = crate::config::DataPlaneConfiguration::from_configuration(local_config.local());
         let otlp = crate::config::OtlpPlan::resolve(&dp).await;
-        match render_plan_explanation(local_config.local(), &otlp, explain_cmd.json) {
+        match render_plan_explanation(local_config.local(), &otlp, explain_cmd.json, explain_cmd.raw) {
             Ok(rendered) => println!("{rendered}"),
             Err(e) => {
                 error!("Failed to explain metrics plan: {:#}", e);
