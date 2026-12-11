@@ -50,6 +50,7 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add_step(Box::new(http_check::HttpCheckFactory));
     registry.add_step(Box::new(http_request::HttpRequestFactory));
     registry.add_step(Box::new(intake::IntakeFromFactory));
+    registry.add_step(Box::new(intake::IntakeSettledFactory));
     registry.add_step(Box::new(intake_has_metric::IntakeHasMetricFactory));
     registry.add_step(Box::new(log::LogContainsFactory));
     registry.add_step(Box::new(log::LogNotContainsFactory));

@@ -46,15 +46,18 @@ use saluki_components::{
     transforms::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
         ChainedConfiguration, DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration,
-        DogStatsDMapperProfile, DogStatsDMetricMapping, HistogramConfiguration, HostEnrichmentConfiguration,
-        LogsProcessingRulesConfiguration, TraceObfuscationConfiguration,
+        HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration,
+        TraceObfuscationConfiguration,
     },
 };
 use saluki_core::{
     runtime::Supervisor,
     topology::{EdgeCondition, TopologyBlueprint},
 };
-use saluki_env::{features, EnvironmentProvider as _, HostProvider as _};
+use saluki_env::{
+    features::{self, Feature, FeatureDetector},
+    EnvironmentProvider as _, HostProvider as _,
+};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::net::ListenAddress;
 use stringtheory::MetaString;
@@ -63,11 +66,12 @@ use tracing::{debug, error, info, warn};
 use crate::{
     component_inputs::{
         apm_source_configuration, apm_stats_configuration, container_tags_buffer, datadog_metrics_configuration,
-        forwarder_configuration, logs_processing_rules, logs_tag_filters, metric_mirroring, metric_name_filter,
-        mrf_configuration, obfuscation_configuration, origin_tag_cardinality, otlp_context_settings,
-        otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_receiver, otlp_traces_settings,
-        ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist, trace_configuration,
-        trace_sampler_configuration, trace_tag_replacer_configuration, traces_forwarder_configuration,
+        dogstatsd_mapper_profiles, forwarder_configuration, logs_processing_rules, logs_tag_filters, metric_mirroring,
+        metric_name_filter, mrf_configuration, obfuscation_configuration, origin_tag_cardinality,
+        otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_receiver,
+        otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist,
+        trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
+        traces_forwarder_configuration,
     },
     components::{
         apm_onboarding::ApmOnboardingConfiguration, dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
@@ -648,11 +652,16 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     let workload_provider = Arc::new(env_provider.workload().clone());
     // The trace sampler and the trace encoder follow the same remote sampling configuration.
     let trace_sampling = trace_sampling.unwrap_or_default();
+    // The Azure App Services extension adds function tags to trace payloads, and makes the span-derived primary tags
+    // apply.
+    let azure_app_services_extension = FeatureDetector::for_feature(None, Feature::AzureAppServicesExtension)
+        .is_feature_available(Feature::AzureAppServicesExtension);
     let mut dd_traces_config = trace_configuration(
         &config.domains.traces,
         &config.shared,
         agent_env.clone(),
         trace_sampling.clone(),
+        azure_app_services_extension,
     )
     .with_environment_provider(env_provider.clone())
     .await?;
@@ -680,10 +689,14 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         .with_transform_builder("trace_tag_replacer", trace_tag_replacer_config);
     let apm_onboarding_config =
         ChainedConfiguration::default().with_transform_builder("apm_onboarding", ApmOnboardingConfiguration);
-    let mut apm_stats_transform_config =
-        apm_stats_configuration(&config.domains.traces, agent_env.clone(), semantic_registry)
-            .with_environment_provider(env_provider.clone())
-            .await?;
+    let mut apm_stats_transform_config = apm_stats_configuration(
+        &config.domains.traces,
+        agent_env.clone(),
+        semantic_registry,
+        azure_app_services_extension,
+    )
+    .with_environment_provider(env_provider.clone())
+    .await?;
     apm_stats_transform_config.workload_provider = Some(workload_provider);
     apm_stats_transform_config.container_tags_buffer = container_tags_buffer;
     let dd_apm_stats_encoder = DatadogApmStatsEncoderConfiguration::new(agent_env)
@@ -878,24 +891,7 @@ async fn add_dsd_pipeline_to_blueprint(
             .map(metric_name_filter),
     );
     let mapper = &typed.domains.dogstatsd.mapper;
-    let mapper_profiles = mapper
-        .profiles
-        .iter()
-        .map(|profile| DogStatsDMapperProfile {
-            name: profile.name.clone(),
-            prefix: profile.prefix.clone(),
-            mappings: profile
-                .mappings
-                .iter()
-                .map(|mapping| DogStatsDMetricMapping {
-                    metric_match: mapping.metric_match.clone(),
-                    match_type: mapping.match_type.clone(),
-                    name: mapping.name.clone(),
-                    tags: mapping.tags.clone(),
-                })
-                .collect(),
-        })
-        .collect();
+    let mapper_profiles = dogstatsd_mapper_profiles(mapper);
     let dsd_mapper_config =
         DogStatsDMapperConfiguration::new(mapper.string_interner_size_bytes, mapper.cache_size, mapper_profiles);
     let dsd_enrich_config =
