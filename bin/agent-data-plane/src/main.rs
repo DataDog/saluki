@@ -31,6 +31,7 @@ mod components;
 mod config;
 mod dogstatsd_contexts;
 mod internal;
+mod metric_plan;
 mod remote_config;
 
 pub(crate) mod state;
@@ -94,7 +95,9 @@ async fn async_main(started: Instant) -> Result<(), GenericError> {
     // log file key, never sharing a file with the Core Agent).
     let mut bootstrap_logging_config = get_translated_logging_config(&local_config.local().control.logging)
         .error_context("Failed to translate logging configuration during bootstrap phase.")?;
-    if matches!(&cli.action, Action::Config(command) if command.json) {
+    if matches!(&cli.action, Action::Config(command) if command.json)
+        || matches!(&cli.action, Action::Debug(command) if command.suppresses_console_logs())
+    {
         bootstrap_logging_config.log_to_console = false;
     }
 
