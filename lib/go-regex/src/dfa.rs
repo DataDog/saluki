@@ -6,12 +6,12 @@ use crate::{
     prog::{END_OF_INPUT, Inst, InstOp, Prog},
 };
 
-const MAX_INSTS: usize = 16_384;
+pub(super) const MAX_INSTS: usize = 16_384;
 const MAX_SEEDS: usize = 128;
 const SEED_POOL: usize = (39 * 1024) / size_of::<u16>();
 const MAX_STATES: usize = 1200;
 const HASH_SIZE: usize = 4096;
-const UNICODE_EDGES: usize = 128;
+const UNICODE_EDGES: usize = 512;
 const ACCEPTED: u16 = 1 << 15;
 const DEAD: u16 = ACCEPTED - 1;
 
@@ -28,16 +28,18 @@ struct State {
     // Starting new threads is disabled after accepting; only the surviving
     // higher-priority threads can replace the reported end.
     restart: bool,
+    eof: Eof,
+}
+
+#[derive(Clone, Copy)]
+enum Eof {
+    Unknown,
+    Rejected,
+    Accepted,
+    Bound,
 }
 
 impl State {
-    const EMPTY: Self = Self {
-        seed_start: 0,
-        len: 0,
-        previous: None,
-        restart: false,
-    };
-
     fn seeds(self, pool: &[u16]) -> &[u16] {
         let start = usize::from(self.seed_start);
         &pool[start..start + usize::from(self.len)]
@@ -59,16 +61,76 @@ struct Cache {
 
 const _: () = assert!(SEED_POOL <= u16::MAX as usize);
 const _: () = assert!(
-    size_of::<Cache>() + MAX_STATES * size_of::<State>() + SEED_POOL * size_of::<u16>()
-        + (MAX_STATES + 1) * 128 + 10 * 1024 <= 256 * 1024
+    size_of::<Cache>()
+        + MAX_STATES * size_of::<State>()
+        + SEED_POOL * size_of::<u16>()
+        + (MAX_STATES + 1) * 128
+        + 10 * 1024
+        <= 256 * 1024
 );
 
+const CACHE_SLOTS: usize = 4;
+
+struct CacheRing {
+    slots: [Option<Box<Cache>>; CACHE_SLOTS],
+    current: usize,
+    next: usize,
+}
+
 thread_local! {
-    static CACHE: RefCell<Cache> = const { RefCell::new(Cache {
-        program: 0, limit: 0, len: 0, cooldown: 0, evictions: 0,
-        states: Vec::new(), seeds: Vec::new(), ascii: Vec::new(),
-        hash: [0; HASH_SIZE], unicode: [0; UNICODE_EDGES],
+    static CACHE: RefCell<CacheRing> = const { RefCell::new(CacheRing {
+        slots: [const { None }; CACHE_SLOTS], current: 0, next: 0,
     }) };
+}
+
+impl CacheRing {
+    fn select(&mut self, program: u64, limit: usize) -> &mut Cache {
+        let matches = |slot: &Option<Box<Cache>>| slot.as_ref().is_some_and(|cache| cache.program == program);
+        if !matches(&self.slots[self.current]) {
+            self.current = self.slots.iter().position(matches).unwrap_or_else(|| {
+                let index = self.next;
+                self.next = (index + 1) % CACHE_SLOTS;
+                index
+            });
+        }
+        let cache = self.slots[self.current].get_or_insert_with(|| {
+            Box::new(Cache {
+                program,
+                limit,
+                len: 0,
+                cooldown: 0,
+                evictions: 0,
+                states: Vec::new(),
+                seeds: Vec::new(),
+                ascii: vec![[0; 128]],
+                hash: [0; HASH_SIZE],
+                unicode: [0; UNICODE_EDGES],
+            })
+        });
+        if cache.program != program || cache.limit != limit {
+            cache.program = program;
+            cache.limit = limit;
+            cache.cooldown = 0;
+            cache.clear();
+        }
+        cache.evictions = 0;
+        cache
+    }
+}
+
+// Warm caches grow with states actually reached, instead of reserving the full
+// DFA budget in every slot as soon as a program is searched.
+fn push_bounded<T>(items: &mut Vec<T>, item: T, limit: usize) {
+    reserve_bounded(items, 1, limit);
+    items.push(item);
+}
+
+fn reserve_bounded<T>(items: &mut Vec<T>, additional: usize, limit: usize) {
+    let required = items.len() + additional;
+    if required > items.capacity() {
+        let capacity = (items.capacity() * 2).max(8).max(required).min(limit);
+        items.reserve_exact(capacity - items.len());
+    }
 }
 
 impl Cache {
@@ -92,15 +154,22 @@ impl Cache {
                 if self.len == self.limit || self.seeds.len() + seeds.len() > SEED_POOL {
                     return None;
                 }
-                let state = &mut self.states[self.len];
-                *state = State {
+                let state = State {
                     seed_start: self.seeds.len() as u16,
                     len: seeds.len() as u8,
                     previous,
                     restart,
+                    eof: Eof::Unknown,
                 };
+                reserve_bounded(&mut self.seeds, seeds.len(), SEED_POOL);
                 self.seeds.extend_from_slice(seeds);
-                self.ascii[self.len + 1].fill(0);
+                if self.len == self.states.len() {
+                    push_bounded(&mut self.states, state, MAX_STATES);
+                    push_bounded(&mut self.ascii, [0; 128], MAX_STATES + 1);
+                } else {
+                    self.states[self.len] = state;
+                    self.ascii[self.len + 1].fill(0);
+                }
                 self.len += 1;
                 self.hash[slot] = self.len as u16;
                 return Some(self.len as u16);
@@ -153,6 +222,26 @@ impl Cache {
         Some((target | if accept { ACCEPTED } else { 0 }, evictions == self.evictions))
     }
 
+    // An EOF transition may itself exceed the closure bound. Cache that
+    // outcome too, but only after this state is actually reached at EOF.
+    #[cold]
+    fn compute_eof(&mut self, prog: &Prog, index: usize) -> Option<bool> {
+        let state = self.states[index];
+        let accepted = is_match_state(
+            &prog.insts,
+            prog.start as u16,
+            state.seeds(&self.seeds),
+            state.restart,
+            state.previous,
+        );
+        self.states[index].eof = match accepted {
+            Some(true) => Eof::Accepted,
+            Some(false) => Eof::Rejected,
+            None => Eof::Bound,
+        };
+        accepted
+    }
+
     fn run<const BOOLEAN: bool, const LINE: bool>(
         &mut self, prog: &Prog, haystack: &str, mut pos: usize, anchored: bool, mut guard: Option<&Prefilter>,
     ) -> Option<(Option<Span>, usize)> {
@@ -161,25 +250,31 @@ impl Cache {
             Some(_) => &all_bytes[..haystack.floor_char_boundary(64)],
             None => all_bytes,
         };
-        let previous = context(all_bytes.get(pos.wrapping_sub(1)).copied().map_or(END_OF_INPUT, u32::from));
+        let previous = context(
+            all_bytes
+                .get(pos.wrapping_sub(1))
+                .copied()
+                .map_or(END_OF_INPUT, u32::from),
+        );
         let root = [prog.start as u16];
         let mut id = self.intern_after_eviction(if anchored { &root } else { &[] }, previous, !anchored)?;
         let mut earliest = pos;
         let mut matched = None;
         loop {
-            let state = &self.states[usize::from(id - 1)];
-            if (!BOOLEAN || LINE) && state.restart && state.len == 0 {
-                // No older candidate survives, and a leading line anchor can
-                // only start after LF (or at the start of the input).
-                if LINE && state.previous.is_some_and(|p| p != b'\n') {
-                    let Some(next) = memchr::memchr(b'\n', &bytes[pos..]) else {
-                        return Some((matched, bytes.len()));
-                    };
-                    pos += next + 1;
-                    id = self.intern_after_eviction(&[], Some(b'\n'), true)?;
-                    continue;
+            if (!BOOLEAN || LINE) && !anchored {
+                let state = &self.states[usize::from(id - 1)];
+                if state.restart && state.len == 0 {
+                    // A leading line anchor can only start after LF or at text start.
+                    if LINE && state.previous.is_some_and(|p| p != b'\n') {
+                        let Some(next) = memchr::memchr(b'\n', &bytes[pos..]) else {
+                            return Some((matched, bytes.len()));
+                        };
+                        pos += next + 1;
+                        id = self.intern_after_eviction(&[], Some(b'\n'), true)?;
+                        continue;
+                    }
+                    earliest = pos;
                 }
-                earliest = pos;
             }
             let Some(&byte) = bytes.get(pos) else {
                 // A text anchor often rejects in a few bytes. Only scan the
@@ -191,13 +286,14 @@ impl Cache {
                     bytes = all_bytes;
                     continue;
                 }
-                if is_match_state(
-                    &prog.insts,
-                    prog.start as u16,
-                    state.seeds(&self.seeds),
-                    state.restart,
-                    state.previous,
-                )? {
+                let index = usize::from(id - 1);
+                let accepts = match self.states[index].eof {
+                    Eof::Rejected => false,
+                    Eof::Accepted => true,
+                    Eof::Bound => return None,
+                    Eof::Unknown => self.compute_eof(prog, index)?,
+                };
+                if accepts {
                     matched = Some(Span { earliest, end: pos });
                 }
                 return Some((matched, pos));
@@ -255,10 +351,22 @@ impl Cache {
 
     fn unicode_edge(&mut self, prog: &Prog, id: u16, rune: u32) -> Option<u16> {
         let key = ((u64::from(id) << 21) | u64::from(rune)) << 16;
-        let slot = (rune as usize ^ (rune as usize >> 7) ^ usize::from(id)) & (UNICODE_EDGES - 1);
+        let mut slot = (rune as usize ^ (rune as usize >> 7) ^ usize::from(id)) & (UNICODE_EDGES - 1);
         let entry = self.unicode[slot];
         if entry & !u64::from(u16::MAX) == key {
             return Some(entry as u16);
+        }
+        // Two ways keep a pair of hot Unicode transitions from evicting one
+        // another on every scan, without touching the second way on a hit.
+        if entry != 0 {
+            let other = slot ^ (UNICODE_EDGES / 2);
+            let alternate = self.unicode[other];
+            if alternate & !u64::from(u16::MAX) == key {
+                return Some(alternate as u16);
+            }
+            if alternate == 0 {
+                slot = other;
+            }
         }
         let (edge, store) = self.transition(prog, id, rune)?;
         if store {
@@ -275,11 +383,11 @@ pub(super) struct Span {
 }
 
 pub(super) fn cache_evictions() -> usize {
-    CACHE.with_borrow(|cache| cache.evictions)
+    CACHE.with_borrow(|ring| ring.slots[ring.current].as_ref().map_or(0, |cache| cache.evictions))
 }
 
-/// `None` means the DFA cannot decide within its resource bounds. A single
-/// cache is shared by all regexes on a thread, keyed by non-reused program IDs.
+/// `None` means the DFA cannot decide within its resource bounds. A thread
+/// keeps a small ring of caches keyed by non-reused program IDs.
 pub(super) fn search(
     prog: &Prog, haystack: &str, start: usize, anchored: bool, boolean: bool, tiny: bool, guard: Option<&Prefilter>,
 ) -> Option<Option<Span>> {
@@ -295,28 +403,20 @@ pub(super) fn probe(prog: &Prog, haystack: &str, start: usize, boolean: bool) ->
 fn search_inner(
     prog: &Prog, haystack: &str, start: usize, anchored: bool, boolean: bool, tiny: bool, guard: Option<&Prefilter>,
 ) -> Option<(Option<Span>, usize)> {
-    CACHE.with_borrow_mut(|cache| {
-        cache.evictions = 0;
-        if prog.dfa_id == 0 || prog.insts.len() > MAX_INSTS {
-            return None;
-        }
+    if prog.dfa_id == 0 || prog.insts.len() > MAX_INSTS {
+        CACHE.with_borrow_mut(|ring| {
+            if let Some(cache) = &mut ring.slots[ring.current] {
+                cache.evictions = 0;
+            }
+        });
+        return None;
+    }
+    CACHE.with_borrow_mut(|ring| {
         let limit = if tiny { 4 } else { MAX_STATES };
-        if cache.program != prog.dfa_id || cache.limit != limit {
-            cache.program = prog.dfa_id;
-            cache.limit = limit;
-            cache.cooldown = 0;
-            cache.clear();
-        }
+        let cache = ring.select(prog.dfa_id, limit);
         if cache.cooldown != 0 {
             cache.cooldown -= 1;
             return None;
-        }
-        if cache.seeds.capacity() == 0 {
-            cache.seeds = Vec::with_capacity(SEED_POOL);
-        }
-        if cache.states.len() < limit {
-            cache.states = vec![State::EMPTY; limit];
-            cache.ascii = vec![[0; 128]; limit + 1];
         }
         let line = !anchored && prog.cond.0 & crate::syntax::EmptyOp::BEGIN_LINE != 0;
         let result = match (boolean, line) {
@@ -511,25 +611,45 @@ mod reverse {
     }
 
     impl Cache {
-        fn reset(&mut self, prog: &Prog, limit: usize) {
-            self.id = prog.dfa_id;
+        fn reset(&mut self, prog: &Prog, limit: usize) -> Option<()> {
+            self.id = 0;
             self.limit = limit;
             self.len = 0;
             self.incoming.fill(0);
             self.matches = 0;
-            for (pc, inst) in prog.insts.iter().copied().enumerate() {
-                let bit = 1 << pc;
+            // Compiling an impossible concatenation can leave abandoned
+            // fragments with intrusive patch-list links instead of edges.
+            let incoming = &mut self.incoming[..prog.insts.len()];
+            let mut pending = 1_u128 << prog.start;
+            let mut seen = pending;
+            while pending != 0 {
+                let pc = pending.trailing_zeros() as usize;
+                let bit = 1_u128 << pc;
+                pending &= pending - 1;
+                let inst = prog.insts[pc];
+                let mut link = |target: u32| -> Option<()> {
+                    if target != 0 {
+                        let target = target as usize;
+                        *incoming.get_mut(target)? |= bit;
+                        let next = 1_u128 << target;
+                        pending |= next & !seen;
+                        seen |= next;
+                    }
+                    Some(())
+                };
                 match inst.op() {
                     InstOp::Fail => {}
                     InstOp::Match => self.matches |= bit,
                     op => {
-                        self.incoming[inst.out() as usize] |= bit;
+                        link(inst.out())?;
                         if op == InstOp::Alt {
-                            self.incoming[inst.arg() as usize] |= bit;
+                            link(inst.arg())?;
                         }
                     }
                 }
             }
+            self.id = prog.dfa_id;
+            Some(())
         }
 
         fn intern(&mut self, seeds: u128, next: Option<u8>) -> Option<usize> {
@@ -563,7 +683,7 @@ mod reverse {
             }
             let limit = if tiny { 4 } else { MAX_STATES };
             if self.id != prog.dfa_id || self.limit != limit {
-                self.reset(prog, limit);
+                self.reset(prog, limit)?;
             }
             let bytes = haystack.as_bytes();
             let mut at = end;
@@ -691,6 +811,34 @@ mod tests {
     }
 
     #[test]
+    fn four_programs_keep_their_eof_states_when_interleaved() {
+        let patterns = ["a+$", "b+$", "c+$", "d+$"];
+        let regexes = patterns.map(|pattern| Regex::new(pattern).unwrap());
+        let inputs = ["aa", "bb", "cc", "dd"];
+        for _ in 0..2 {
+            for (regex, input) in regexes.iter().zip(inputs) {
+                let result = search(&regex.inner.prog, input, 0, true, true, false, None);
+                assert!(matches!(result, Some(Some(span)) if span.end == input.len()));
+            }
+            CACHE.with_borrow(|ring| {
+                for regex in &regexes {
+                    let cache = ring
+                        .slots
+                        .iter()
+                        .flatten()
+                        .find(|cache| cache.program == regex.inner.prog.dfa_id)
+                        .unwrap();
+                    assert!(
+                        cache.states[..cache.len]
+                            .iter()
+                            .any(|state| matches!(state.eof, Eof::Accepted))
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
     fn multiline_skip_preserves_utf8_context_and_live_threads() {
         let regex = Regex::new(r"(?m)^\b(?:foo\nbar|tail)$").unwrap();
         let haystack = "éfoo\nfoo\nbar\nignored\n tail\ntail";
@@ -698,5 +846,29 @@ mod tests {
         assert!(matches!(result, Some(Some(span)) if &haystack[span.earliest..span.end] == "foo\nbar"));
         let result = search(&regex.inner.prog, haystack, 1 + "éfoo\nfoo\nbar".len(), false, false, false, None);
         assert!(matches!(result, Some(Some(span)) if &haystack[span.earliest..span.end] == "tail"));
+    }
+
+    #[test]
+    fn reverse_ignores_unpatched_links_from_dead_branches() {
+        use crate::{exec::find_with_tier, verify_tiers::Tier};
+
+        let regex = Regex::new(r"[a-z]{60}(?:foo|x(?:yz)?\Aq)").unwrap();
+        let prog = &regex.inner.prog;
+        let haystack = format!("!!!!!{}foo", "a".repeat(60));
+        assert!(prog.insts.len() <= reverse::MAX_INSTS);
+        // Reverse construction must be safe even when the long path later
+        // exhausts its state budget and falls back to Pike replay.
+        let _ = reverse_search(prog, &haystack, 0, haystack.len(), false);
+        for tier in [
+            Tier::Auto,
+            Tier::PrefilterLazyDfa,
+            Tier::LazyDfaOnly,
+            Tier::TinyCacheLazyDfa,
+            Tier::OnePass,
+            Tier::BitState,
+            Tier::PikeOnly,
+        ] {
+            assert_eq!(find_with_tier(prog, &haystack, 0, tier), Some((5, 68)), "{tier:?}");
+        }
     }
 }

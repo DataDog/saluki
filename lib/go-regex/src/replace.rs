@@ -13,6 +13,7 @@ use crate::{
 
 /// Maximum numeric group index prefix before Go treats the reference as a group name.
 const MAX_GROUP_INDEX_PREFIX: usize = 100_000_000;
+const SIMD_LITERAL_MIN: usize = 16;
 
 thread_local! {
     static REPLACEMENT_SLOTS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
@@ -46,6 +47,15 @@ impl<'a> GoReplacement<'a> {
     }
 
     fn append(self, caps: CaptureView<'_, '_>, dst: &mut String) {
+        if self.template.len() >= SIMD_LITERAL_MIN {
+            let mut pos = 0;
+            while pos < self.template.len() {
+                let (next, piece) = self.next_piece(&caps, pos);
+                dst.push_str(piece);
+                pos = next;
+            }
+            return;
+        }
         // SAFETY: literal spans begin and end at template rune boundaries.
         // The scanner checks both capture endpoints before appending any bytes.
         expand_bytes_kernel(
@@ -58,25 +68,64 @@ impl<'a> GoReplacement<'a> {
         );
     }
 
-    fn initial_capacity(self, caps: CaptureView<'_, '_>) -> usize {
-        // Reserve for the untouched input and the first expanded replacement.
-        // Capture text can be much longer than the reference that expands to it.
-        let mut capacity = caps.haystack.len() - (caps.slots[1] - caps.slots[0]);
-        let template = self.template.as_bytes();
+    fn next_piece<'h>(self, caps: &CaptureView<'_, 'h>, pos: usize) -> (usize, &'h str)
+    where
+        'a: 'h,
+    {
+        let bytes = self.template.as_bytes();
+        let rest = &bytes[pos..];
+        if rest[0] != b'$' && rest.len() >= SIMD_LITERAL_MIN {
+            let end = pos + memchr(b'$', rest).unwrap_or(rest.len());
+            return (end, &self.template[pos..end]);
+        }
+        let (next, piece) = expansion_piece(
+            bytes,
+            caps.haystack.as_bytes(),
+            caps.slots,
+            caps.names,
+            &|name: &String, query: &[u8]| name.as_bytes() == query,
+            pos,
+        );
+        let text = match piece {
+            Piece::Literal(start, end) => &self.template[start..end],
+            Piece::Capture(start, end) => &caps.haystack[start..end],
+            Piece::Absent => "",
+        };
+        (next, text)
+    }
+
+    fn first_expansion(self, caps: CaptureView<'_, '_>) -> String {
+        // Keep ordinary templates' first expansion pieces for the exact-size
+        // allocation. For longer piece sequences, rescan only the overflow.
+        let start = caps.slots[0];
+        let mut capacity = caps.haystack.len() - (caps.slots[1] - start);
+        let mut pieces = [""; 8];
         let mut pos = 0;
-        while pos < template.len() {
-            let (next, piece) = expansion_piece(
-                template, caps.haystack.as_bytes(), caps.slots, caps.names,
-                &|name: &String, query: &[u8]| name.as_bytes() == query, pos,
-            );
-            let len = match piece {
-                Piece::Literal(start, end) | Piece::Capture(start, end) => end - start,
-                Piece::Absent => 0,
-            };
-            capacity = capacity.saturating_add(len);
+        for part in &mut pieces {
+            if pos == self.template.len() {
+                break;
+            }
+            (pos, *part) = self.next_piece(&caps, pos);
+            capacity = capacity.saturating_add(part.len());
+        }
+        let overflow = pos;
+        while pos < self.template.len() {
+            let (next, part) = self.next_piece(&caps, pos);
+            capacity = capacity.saturating_add(part.len());
             pos = next;
         }
-        capacity
+        let mut dst = String::with_capacity(capacity);
+        dst.push_str(&caps.haystack[..start]);
+        for part in pieces {
+            dst.push_str(part);
+        }
+        pos = overflow;
+        while pos < self.template.len() {
+            let (next, part) = self.next_piece(&caps, pos);
+            dst.push_str(part);
+            pos = next;
+        }
+        dst
     }
 }
 
@@ -224,23 +273,13 @@ fn replace_matches<'h, const LITERAL: bool>(
         return Cow::Borrowed(haystack);
     };
 
-    let template = replacement.template;
-    let capacity = if LITERAL {
-        if template.len() < end - start {
-            start + template.len()
-        } else {
-            (haystack.len() - (end - start)).saturating_add(template.len())
-        }
-    } else {
-        replacement.initial_capacity(CaptureView {
-            haystack,
-            slots: &[start, end],
-            names: &[],
-        })
-    };
     let mut slots = [start, end];
     Cow::Owned(replace_all_kernel::<LITERAL>(
-        haystack, replacement, &[], &mut slots, capacity, |slots| {
+        haystack,
+        replacement,
+        &[],
+        &mut slots,
+        |slots| {
             if let Some((start, end)) = matches.next_match() {
                 slots[0] = start;
                 slots[1] = end;
@@ -260,20 +299,37 @@ fn replace_captures<'h>(
         return Cow::Borrowed(haystack);
     }
 
-    let capacity = replacement.initial_capacity(CaptureView { haystack, slots, names });
     Cow::Owned(replace_all_kernel::<false>(
-        haystack, replacement, names, slots, capacity, |slots| matches.next_captures(slots),
+        haystack,
+        replacement,
+        names,
+        slots,
+        |slots| matches.next_captures(slots),
     ))
 }
 
 // The caller supplies the first accepted row and reuses its storage for each successor.
 fn replace_all_kernel<const LITERAL: bool>(
-    haystack: &str, replacement: GoReplacement<'_>, names: &[String], slots: &mut [usize], capacity: usize,
+    haystack: &str, replacement: GoReplacement<'_>, names: &[String], slots: &mut [usize],
     mut next_row: impl FnMut(&mut [usize]) -> bool,
 ) -> String {
-    let mut dst = String::with_capacity(capacity);
-    let mut last_end = 0;
-    loop {
+    let mut dst = if LITERAL {
+        let (start, end) = (slots[0], slots[1]);
+        let template = replacement.template;
+        let capacity = if template.len() < end - start {
+            start + template.len()
+        } else {
+            (haystack.len() - (end - start)).saturating_add(template.len())
+        };
+        let mut dst = String::with_capacity(capacity);
+        dst.push_str(&haystack[..start]);
+        dst.push_str(template);
+        dst
+    } else {
+        replacement.first_expansion(CaptureView { haystack, slots, names })
+    };
+    let mut last_end = slots[1];
+    while next_row(slots) {
         dst.push_str(&haystack[last_end..slots[0]]);
         if LITERAL {
             dst.push_str(replacement.template);
@@ -281,9 +337,6 @@ fn replace_all_kernel<const LITERAL: bool>(
             replacement.append(CaptureView { haystack, slots, names }, &mut dst);
         }
         last_end = slots[1];
-        if !next_row(slots) {
-            break;
-        }
     }
     dst.push_str(&haystack[last_end..]);
     dst
@@ -479,6 +532,18 @@ mod tests {
             assert_eq!(output.capacity(), expected.len());
             assert!(matches!(regex.replace_all("still absent", replacement), Cow::Borrowed("still absent")));
         }
+    }
+
+    #[test]
+    fn long_replacements_preserve_utf8_literals_and_overflow_pieces() {
+        let regex = Regex::new("(?<name>é|β)").unwrap();
+        let literal = "前缀".repeat(16);
+        let template = format!("{literal}{}", "[${name}]$$".repeat(6));
+        let expected = |ch| format!("{literal}{}", format!("[{ch}]$").repeat(6));
+        assert_eq!(
+            regex.replace_all("é β", &template),
+            format!("{} {}", expected('é'), expected('β'))
+        );
     }
 
     #[test]

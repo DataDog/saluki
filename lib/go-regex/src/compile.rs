@@ -418,12 +418,22 @@ fn class_shape(ranges: &[(u32, u32)]) -> ClassShape {
 impl Compiler<'_> {
     fn lower(&mut self, id: NodeId) -> Result<Frag, Limit> {
         let (nodes, children, runes, classes) = self.regexp.lowering_pools();
-        let classes: Vec<_> = classes.iter().map(|ranges| class_shape(ranges)).collect();
+        let mut inline = [ClassShape::Empty; 8];
+        let heap;
+        let classes: &[ClassShape] = if let Some(shapes) = inline.get_mut(..classes.len()) {
+            for (shape, ranges) in shapes.iter_mut().zip(classes) {
+                *shape = class_shape(ranges);
+            }
+            shapes
+        } else {
+            heap = classes.iter().map(|ranges| class_shape(ranges)).collect::<Vec<_>>();
+            &heap
+        };
         lower_kernel(
             nodes,
             children,
             runes,
-            &classes,
+            classes,
             id,
             &mut self.insts,
             &mut self.class_ids,
@@ -440,18 +450,21 @@ enum LowerFrame {
     Capture(Frag, u32),
     Repeat(Repeat, Flags),
     Concat {
-        prior: Option<Frag>,
+        prior: Frag,
+        first: bool,
         current: Option<u8>,
         begins_text: bool,
-        next: usize,
-        end: usize,
+        next: u32,
+        end: u32,
     },
     Alternate {
         prior: Frag,
-        next: usize,
-        end: usize,
+        next: u32,
+        end: u32,
     },
 }
+
+const _: () = assert!(size_of::<LowerFrame>() == 28);
 
 #[derive(Clone, Copy)]
 enum Repeat {
@@ -569,28 +582,22 @@ fn lower_enter(
         }
         Op::Concat(span) => {
             if span.len != 0 {
-                let first = span.start as usize;
-                let child = children[first];
+                let child = children[span.start as usize];
                 let current = nodes[child as usize].op.empty_width();
                 frames.push(LowerFrame::Concat {
-                    prior: None,
+                    prior: Frag::FAIL,
+                    first: true,
                     current,
                     begins_text: false,
-                    next: first + 1,
-                    end: (span.start + span.len) as usize,
+                    next: span.start + 1,
+                    end: span.start + span.len,
                 });
                 return Ok(LowerStep::Enter(child));
             }
             emit_lower(insts, budget, go_shape, InstOp::Nop, 0, 0, 0, 0)?
         }
         Op::Alternate(span) => {
-            return lower_alternate_next(
-                children,
-                span.start as usize,
-                (span.start + span.len) as usize,
-                Frag::FAIL,
-                frames,
-            );
+            return lower_alternate_next(children, span.start, span.start + span.len, Frag::FAIL, frames);
         }
         _ => match node.op.empty_width() {
             Some(mask) => emit_lower(insts, budget, go_shape, InstOp::EmptyWidth, u32::from(mask), 0, 0, 0)?,
@@ -613,15 +620,18 @@ fn lower_resume(
         LowerFrame::Repeat(kind, flags) => lower_repeat(insts, budget, linear, go_shape, body, kind, flags)?,
         LowerFrame::Concat {
             prior,
+            first,
             current,
             begins_text,
             next,
             end,
         } => {
-            let frag = match prior {
-                None => body,
-                Some(prior) if !go_shape && prior.min_bytes != 0 && begins_text => Frag::FAIL,
-                Some(prior) => cat(insts, prior, body),
+            let frag = if first {
+                body
+            } else if !go_shape && prior.min_bytes != 0 && begins_text {
+                Frag::FAIL
+            } else {
+                cat(insts, prior, body)
             };
             return lower_concat_next(nodes, children, next, end, current, frag, frames, go_shape);
         }
@@ -634,7 +644,7 @@ fn lower_resume(
 }
 
 fn lower_alternate_next(
-    children: &[NodeId], next: usize, end: usize, prior: Frag, frames: &mut Vec<LowerFrame>,
+    children: &[NodeId], next: u32, end: u32, prior: Frag, frames: &mut Vec<LowerFrame>,
 ) -> Result<LowerStep, Limit> {
     if next == end {
         Ok(LowerStep::Resume(prior))
@@ -644,24 +654,25 @@ fn lower_alternate_next(
             next: next + 1,
             end,
         });
-        Ok(LowerStep::Enter(children[next]))
+        Ok(LowerStep::Enter(children[next as usize]))
     }
 }
 
 fn lower_concat_next(
-    nodes: &[Node], children: &[NodeId], mut next: usize, end: usize, previous: Option<u8>, prior: Frag,
+    nodes: &[Node], children: &[NodeId], mut next: u32, end: u32, previous: Option<u8>, prior: Frag,
     frames: &mut Vec<LowerFrame>, go_shape: bool,
 ) -> Result<LowerStep, Limit> {
     let mut step = LowerStep::Resume(prior);
     let mut found = false;
     while next < end && !found {
-        let child = children[next];
+        let child = children[next as usize];
         let op = nodes[child as usize].op;
         let current = op.empty_width();
         next += 1;
         if go_shape || !coalesce_empty_width(previous, current) {
             frames.push(LowerFrame::Concat {
-                prior: Some(prior),
+                prior,
+                first: false,
                 current,
                 begins_text: matches!(op, Op::BeginText),
                 next,
@@ -1213,6 +1224,12 @@ impl<'a> OnePassAnalysis<'a> {
             return None;
         }
         self.ranges.reserve(len);
+        // A directly nested Alt dispatches on this same rune. Copy its
+        // selected destination, but keep captures and assertions on the path.
+        let nested = std::array::from_fn::<_, 2, _>(|i| match runes[i] {
+            Runes::Merged { start, .. } if self.original[branches[i] as usize].op() == InstOp::Alt => Some(start),
+            _ => None,
+        });
         let mut min_lo = 0;
         for _ in 0..len {
             let side = usize::from(pairs[1].0 < pairs[0].0);
@@ -1220,7 +1237,8 @@ impl<'a> OnePassAnalysis<'a> {
             if lo < min_lo {
                 return None;
             }
-            self.ranges.push(Transition { lo, hi, pc: branches[side] });
+            let pc = nested[side].map_or(branches[side], |base| self.ranges[base + next[side]].pc);
+            self.ranges.push(Transition { lo, hi, pc });
             min_lo = hi + 1;
             next[side] += 1;
             pairs[side] = if next[side] == lengths[side] { END } else { input[side].get(&self.ranges, next[side]) };

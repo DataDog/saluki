@@ -78,7 +78,7 @@ fn anchored_linear_end(prog: &Prog, haystack: &str) -> Option<usize> {
     {
         return None;
     }
-    run_linear_at(prog, haystack, prog.prefix_end, literal.len(), &mut [])
+    run_linear_at::<false>(prog, haystack, prog.prefix_end, literal.len(), &mut [])
 }
 
 pub(crate) fn captures_read(prog: &Prog, haystack: &str, start: usize, slots: &mut [usize]) -> bool {
@@ -298,6 +298,11 @@ fn search_admitted(
     prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, start: usize, latest: usize, slots: &mut [usize],
     tier: Tier, mut report: Option<&mut TierOutcome>,
 ) -> bool {
+    // An admitted OnePass program can collect captures without a second
+    // replay pass. Span-only calls can still use the DFA's cached transitions.
+    if tier == Tier::Auto && slots.len() > 2 && prog.one_pass.is_some() {
+        return legacy_search(prog, finder, haystack, start, latest, slots, tier, report);
+    }
     let anchored = prog.cond.0 & EmptyOp::BEGIN_TEXT != 0;
     let prefilter = match tier {
         Tier::Auto if haystack.len() - start > SHORT_HAYSTACK => prog.prefilter(),
@@ -590,6 +595,16 @@ fn legacy_search(
         slots.fill(UNMATCHED);
         return false;
     }
+    // The first path of a large anchored program can often decide immediately.
+    // A successful all-Out path is already the highest-priority match; a
+    // failed or cyclic path leaves the full Pike search to decide.
+    if tier == Tier::Auto && anchored && slots.len() <= 2 && prog.insts.len() > dfa::MAX_INSTS {
+        if let Some(end) = run_linear_at::<true>(prog, haystack, prog.prefix_end, literal.len(), slots) {
+            mark_tier(report, Tier::PikeOnly);
+            record_match(slots, 0, end);
+            return true;
+        }
+    }
     let stride = haystack.len() + 1;
     let inst_count = prog.insts.len();
     SCRATCH.with(|scratch| {
@@ -695,7 +710,7 @@ fn entry(prog: &Prog, haystack: &str, start: usize, nslots: usize) -> (u32, usiz
 
 fn run_linear(prog: &Prog, haystack: &str, start: usize, slots: &mut [usize]) -> bool {
     let (pc, pos) = entry(prog, haystack, start, slots.len());
-    if let Some(end) = run_linear_at(prog, haystack, pc, pos, slots) {
+    if let Some(end) = run_linear_at::<false>(prog, haystack, pc, pos, slots) {
         record_match(slots, start, end);
         return true;
     }
@@ -703,7 +718,10 @@ fn run_linear(prog: &Prog, haystack: &str, start: usize, slots: &mut [usize]) ->
 }
 
 #[inline]
-fn run_linear_at(prog: &Prog, haystack: &str, mut pc: u32, mut pos: usize, slots: &mut [usize]) -> Option<usize> {
+fn run_linear_at<const PRIMARY: bool>(
+    prog: &Prog, haystack: &str, mut pc: u32, mut pos: usize, slots: &mut [usize],
+) -> Option<usize> {
+    let mut branches = prog.insts.len();
     let mut next = step(haystack, pos);
     loop {
         let inst = prog.insts[pc as usize];
@@ -721,6 +739,11 @@ fn run_linear_at(prog: &Prog, haystack: &str, mut pc: u32, mut pos: usize, slots
                 }
             }
             InstOp::Alt => {
+                if PRIMARY {
+                    branches = branches.checked_sub(1)?;
+                    pc = inst.out();
+                    continue;
+                }
                 pc = prog
                     .one_pass
                     .as_ref()
@@ -822,6 +845,36 @@ impl Scratch {
                         InstOp::Nop => {}
                         InstOp::Alt => {
                             let arg = inst.arg();
+                            if EXACT_SPAN {
+                                // A lazy wildcard self-loop need only try the preferred
+                                // literal at its first byte, never in a UTF-8 continuation.
+                                let preferred = prog.insts[inst.out() as usize];
+                                let retry = prog.insts[arg as usize];
+                                if preferred.op() == InstOp::Rune1
+                                    && preferred.arg() < 128
+                                    && retry.out() == pc
+                                    && matches!(retry.op(), InstOp::RuneAny | InstOp::RuneAnyNotNL)
+                                {
+                                    let needle = preferred.arg() as u8;
+                                    let bytes = &haystack.as_bytes()[pos..end];
+                                    if bytes.first() != Some(&needle) {
+                                        let candidate = if retry.op() == InstOp::RuneAny {
+                                            memchr(needle, bytes)
+                                        } else {
+                                            memchr::memchr2(needle, b'\n', bytes)
+                                        };
+                                        let inspected = candidate.unwrap_or(bytes.len());
+                                        if inspected > steps {
+                                            return false;
+                                        }
+                                        steps -= inspected;
+                                        if bytes.get(inspected) != Some(&needle) {
+                                            break;
+                                        }
+                                        pos += inspected;
+                                    }
+                                }
+                            }
                             if arg != 0 {
                                 if slots.is_empty() && prog.insts[arg as usize].op() == InstOp::Match {
                                     return true;
@@ -1476,6 +1529,8 @@ mod tests {
             (r"(a|ab)(b??)", "éababa\nab"),
             (r"(ab|a)(b?)", "éababa\nab"),
             (r"(a*?)(a+)", "é aaaa a\n"),
+            (r"(.*?foo)(.*?bar)", "discard foo\n🙂foo foo bar"),
+            (r"(?s)(.*?foo)(.*?bar)", "🙂\nfoo foo bar"),
             (r"a.*z|b", "---aa---b---za"),
             (r"a.*z|b", "---aa---b---éa"),
             (r"(a?)*", "aΒa"),
@@ -1520,6 +1575,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn large_anchored_search_accepts_the_first_branch_or_replays_lower_priority() {
+        let prog = program(&format!("^(?:quick|{})", "a{1000}".repeat(17)), Limits::default());
+        assert!(prog.insts.len() > dfa::MAX_INSTS);
+        assert_eq!(find(&prog, "quick and more", 0), Some((0, 5)));
+        let input = "a".repeat(17_000);
+        assert_eq!(find(&prog, &input, 0), Some((0, input.len())));
+    }
+
+    #[test]
+    fn auto_uses_one_pass_for_anchored_repeated_captures() {
+        let prog = program(r"\A(?:(a)|(b)|(c)|(d))*\z", Limits::default());
+        assert!(prog.one_pass.is_some());
+        let haystack = "aabbccdd".repeat(64);
+        let mut slots = [UNMATCHED; 10];
+        let mut report = TierOutcome::INITIAL;
+        assert!(read_captures(&prog, None, &haystack, 0, &mut slots, Tier::Auto, Some(&mut report)));
+        assert_eq!(report.executed_tier, Tier::OnePass);
+        assert_eq!(slots, [0, 512, 505, 506, 507, 508, 509, 510, 511, 512]);
     }
 
     #[test]
