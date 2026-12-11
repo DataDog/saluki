@@ -2139,8 +2139,7 @@ also become metric tags. Unified service tags, Kubernetes Datadog tag keys, and 
 When `otlp_config.metrics.resource_attributes_as_tags` is `true`, ADP logs a warning and turns this setting
 off. Every resource attribute, including each custom tag, then becomes a metric tag.
 
-ADP resolves these tags at the cardinality that `otlp_config.metrics.tag_cardinality` sets. The core Agent's
-OTLP pipeline always uses low cardinality.
+ADP resolves these tags at the cardinality that `otlp_config.metrics.tag_cardinality` sets.
 
 This only matters when ADP handles OTLP metrics itself: in proxy mode, the core Agent processes the metrics and
 applies this key.
