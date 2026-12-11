@@ -215,7 +215,7 @@ func generate(out io.Writer) error {
 	fmt.Fprint(w, "\n#[rustfmt::skip]\nstatic PROPERTIES: &[PropertyIndex] = &[\n")
 	for _, name := range keys {
 		t := properties[name]
-		fmt.Fprintf(w, "    (%s, (%d, %d), (%d, %d)),\n", strconv.Quote(name), t.base.start, t.base.end, t.fold.start, t.fold.end)
+		fmt.Fprintf(w, "    (b%s, (%d, %d), (%d, %d)),\n", strconv.Quote(name), t.base.start, t.base.end, t.fold.start, t.fold.end)
 	}
 	fmt.Fprintln(w, "];")
 	writePairs(w, "RANGES", p.ranges)
@@ -264,42 +264,74 @@ pub type RuneRange = (u32, u32);
 pub type PropertyTables = (&'static [RuneRange], Option<&'static [RuneRange]>);
 
 type Span = (u16, u16);
-type PropertyIndex = (&'static str, Span, Span);
+type PropertyIndex = (&'static [u8], Span, Span);
 
 #[inline]
 fn ranges((start, end): Span) -> &'static [RuneRange] {
     &RANGES[usize::from(start)..usize::from(end)]
 }
 
-fn property(name: &str) -> Option<&'static PropertyIndex> {
+fn property(name: &[u8]) -> Option<&'static PropertyIndex> {
     let mut key = [0; MAX_PROPERTY_NAME_LEN];
+    let key = &mut key[..];
     let mut len = 0;
-    for b in name.bytes() {
-        if matches!(b, b'_' | b'-' | b' ') {
-            continue;
+    let mut i = 0;
+    while i < name.len() {
+        let b = name[i];
+        i += 1;
+        if !matches!(b, b'_' | b'-' | b' ') {
+            if len == key.len() {
+                return None;
+            }
+            key[len] = if len == 0 { b.to_ascii_uppercase() } else { b.to_ascii_lowercase() };
+            len += 1;
         }
-        *key.get_mut(len)? = if len == 0 {
-            b.to_ascii_uppercase()
-        } else {
-            b.to_ascii_lowercase()
-        };
-        len += 1;
     }
-    let i = PROPERTIES
-        .binary_search_by(|entry| entry.0.as_bytes().cmp(&key[..len]))
-        .ok()?;
-    Some(&PROPERTIES[i])
+    property_search(&key[..len], 0, PROPERTIES.len())
+}
+
+fn property_search(key: &[u8], lo: usize, hi: usize) -> Option<&'static PropertyIndex> {
+    if lo >= hi {
+        return None;
+    }
+    let mid = lo + (hi - lo) / 2;
+    let entry = &PROPERTIES[mid];
+    match compare_property_keys(key, entry.0) {
+        -1 => property_search(key, lo, mid),
+        0 => Some(entry),
+        _ => property_search(key, mid + 1, hi),
+    }
+}
+
+fn compare_property_keys(left: &[u8], right: &[u8]) -> i8 {
+    let end = left.len().min(right.len());
+    let mut i = 0;
+    while i < end && left[i] == right[i] {
+        i += 1;
+    }
+    if i < end {
+        if left[i] < right[i] { -1 } else { 1 }
+    } else if left.len() < right.len() {
+        -1
+    } else if left.len() > right.len() {
+        1
+    } else {
+        0
+    }
 }
 
 /// Resolves a Go regexp Unicode property to sorted inclusive ranges.
-pub fn lookup_unicode_property(name: &str) -> Option<&'static [RuneRange]> {
-    property(name).map(|&(_, base, _)| ranges(base))
+pub fn lookup_unicode_property(name: &[u8]) -> Option<&'static [RuneRange]> {
+    match property(name) {
+        Some(&(_, base, _)) => Some(ranges(base)),
+        None => None,
+    }
 }
 
 /// Resolves a property and its optional Go case-fold table. Union the tables before negating a class.
-pub fn lookup_unicode_property_tables(name: &str) -> Option<PropertyTables> {
+pub fn lookup_unicode_property_tables(name: &[u8]) -> Option<PropertyTables> {
     let &(_, base, fold) = property(name)?;
-    Some((ranges(base), (fold.0 != fold.1).then(|| ranges(fold))))
+    Some((ranges(base), if fold.0 != fold.1 { Some(ranges(fold)) } else { None }))
 }
 
 /// Returns the next rune in a Go Unicode simple-case-fold cycle, or the input if there is no fold.
@@ -344,8 +376,9 @@ pub fn fold_range(out: &mut Vec<RuneRange>, lo: u32, hi: u32) {
     if lo <= SIMPLE_FOLD[0].0 && hi >= SIMPLE_FOLD[SIMPLE_FOLD.len() - 1].0 {
         return;
     }
-    let start = SIMPLE_FOLD.partition_point(|&(from, _)| from < lo);
-    for &(from, to) in &SIMPLE_FOLD[start..] {
+    let mut i = fold_range_start(lo, 0, SIMPLE_FOLD.len());
+    while i < SIMPLE_FOLD.len() {
+        let (from, to) = SIMPLE_FOLD[i];
         if from > hi {
             break;
         }
@@ -356,6 +389,19 @@ pub fn fold_range(out: &mut Vec<RuneRange>, lo: u32, hi: u32) {
             }
             next = simple_fold(next);
         }
+        i += 1;
+    }
+}
+
+fn fold_range_start(r: u32, lo: usize, hi: usize) -> usize {
+    if lo >= hi {
+        return lo;
+    }
+    let mid = lo + (hi - lo) / 2;
+    if SIMPLE_FOLD[mid].0 < r {
+        fold_range_start(r, mid + 1, hi)
+    } else {
+        fold_range_start(r, lo, mid)
     }
 }
 

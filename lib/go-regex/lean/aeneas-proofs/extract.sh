@@ -23,6 +23,9 @@ charon cargo --preset aeneas --error-on-warnings \
     --start-from crate::syntax::coalesce_concat \
     --start-from crate::syntax::escape_simple \
     --start-from crate::syntax::check_size \
+    --start-from crate::syntax::parse_input_admitted \
+    --start-from crate::syntax::repeat_count_admitted \
+    --start-from crate::syntax::counted \
     --start-from crate::prog::Inst::new \
     --start-from crate::prog::Inst::op \
     --start-from crate::prog::Inst::out \
