@@ -28,7 +28,7 @@ use saluki_core::{
 use saluki_env::{
     host::providers::BoxedHostProvider, workload::EntityId, EnvironmentProvider, HostProvider, WorkloadProvider,
 };
-use saluki_error::{ErrorContext as _, GenericError};
+use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_metrics::MetricsBuilder;
 use stringtheory::MetaString;
 use tokio::{
@@ -61,8 +61,9 @@ mod statsraw;
 mod weight;
 use self::weight::weight;
 
-/// Default flush interval for the APM stats transform.
-const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(10);
+/// Default bucket duration for tests, 10 seconds.
+#[cfg(test)]
+const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_nanos(self::aggregation::BUCKET_DURATION_NS);
 
 /// Attribute key for the Git commit SHA, set on the tracer payload or in span meta.
 const TAG_GIT_COMMIT_SHA: &str = "_dd.git.commit.sha";
@@ -80,6 +81,11 @@ const BYTES_PER_STATS_ENTRY: usize = 375;
 pub struct ApmStatsTransformConfiguration {
     /// Whether stats are computed separately per span kind.
     pub compute_stats_by_span_kind: bool,
+
+    /// Duration of a stats bucket, which is also the period between flushes.
+    ///
+    /// Building the transform fails unless this is between 1 and `u64::MAX` nanoseconds.
+    pub bucket_duration: Duration,
 
     /// Whether stats are aggregated by peer tags.
     pub peer_tags_aggregation: bool,
@@ -147,11 +153,21 @@ impl TransformBuilder for ApmStatsTransformConfiguration {
     async fn build(&self, context: BuildContext) -> Result<Box<dyn Transform + Send>, GenericError> {
         let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
         let agent_hostname = MetaString::from(self.default_hostname.clone().unwrap_or_default());
-        let concentrator = SpanConcentrator::new(
+        let bucket_duration_ns = u64::try_from(self.bucket_duration.as_nanos())
+            .ok()
+            .filter(|&nanos| nanos > 0)
+            .ok_or_else(|| {
+                generic_error!(
+                    "The APM stats bucket duration {:?} is not between 1 and 2^64 - 1 nanoseconds.",
+                    self.bucket_duration
+                )
+            })?;
+        let concentrator = SpanConcentrator::new_with_bucket_duration(
             self.compute_stats_by_span_kind,
             self.peer_tags_aggregation,
             &self.peer_tags,
             self.semantic_registry.clone(),
+            bucket_duration_ns,
             now_nanos(),
         );
 
@@ -163,7 +179,7 @@ impl TransformBuilder for ApmStatsTransformConfiguration {
 
         Ok(Box::new(ApmStats {
             concentrator,
-            flush_interval: DEFAULT_FLUSH_INTERVAL,
+            flush_interval: self.bucket_duration,
             agent_env: self.agent_env.clone().into(),
             agent_hostname,
             workload_provider: self.workload_provider.clone(),
@@ -796,6 +812,7 @@ mod tests {
     fn stats_configuration(agent_env: AgentEnv) -> ApmStatsTransformConfiguration {
         ApmStatsTransformConfiguration {
             compute_stats_by_span_kind: false,
+            bucket_duration: DEFAULT_FLUSH_INTERVAL,
             peer_tags_aggregation: false,
             peer_tags: Vec::new(),
             agent_env,
@@ -2363,11 +2380,11 @@ mod tests {
         assert_eq!(key.image_tag, "container-image");
     }
 
-    /// A measured span that ends at `now`, with the given string attributes.
-    fn measured_span_at(now: u64, span_id: u64, parent_id: u64, attributes: &[(&str, &str)]) -> Span {
+    /// A measured span that starts at `start` and lasts 100 milliseconds, with the given string attributes.
+    fn measured_span_at(start: u64, span_id: u64, parent_id: u64, attributes: &[(&str, &str)]) -> Span {
         let mut attrs = string_attributes(attributes);
         attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
-        Span::new("svc", "op", "res", "web", span_id, parent_id, now, 100_000_000, 0).with_attributes(attrs)
+        Span::new("svc", "op", "res", "web", span_id, parent_id, start, 100_000_000, 0).with_attributes(attrs)
     }
 
     /// Processes `traces`, and returns the stats payloads that a forced flush produces.
@@ -2942,5 +2959,91 @@ mod tests {
                 .map(|payload| (payload.container_id(), sorted_tags(payload)))
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// The `(start, duration)` of every bucket in the stats events.
+    fn bucket_bounds(events: Vec<Event>) -> Vec<(u64, u64)> {
+        let mut bounds = Vec::new();
+        for event in events {
+            let Event::TraceStats(stats) = event else {
+                panic!("unexpected event: {event:?}");
+            };
+            for payload in stats.stats() {
+                bounds.extend(payload.stats().iter().map(|bucket| (bucket.start(), bucket.duration())));
+            }
+        }
+        bounds
+    }
+
+    #[tokio::test]
+    async fn a_configured_bucket_duration_sets_the_start_and_duration_of_the_stats_buckets() {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        const THREE_SECONDS: u64 = 3_000_000_000;
+
+        let config = ApmStatsTransformConfiguration {
+            bucket_duration: Duration::from_nanos(THREE_SECONDS),
+            ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let (control, mut outputs) = TestComponentDriver::transform(config)
+            .await
+            .expect("the transform should start");
+        let trace = Trace::new(
+            vec![measured_span_at(now_nanos() - 100_000_000, 1, 0, &[])],
+            TraceIngestInfo::Datadog,
+        );
+        control.send_event(Event::Trace(trace)).await;
+        control.shutdown().await.expect("the transform should stop cleanly");
+
+        let bounds = bucket_bounds(outputs.default_output().collect_events().await);
+        assert_eq!(bounds.len(), 1);
+        assert_eq!(bounds[0].0 % THREE_SECONDS, 0);
+        assert_eq!(bounds[0].1, THREE_SECONDS);
+    }
+
+    #[tokio::test]
+    async fn the_stats_flush_interval_is_the_configured_bucket_duration() {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        // A bucket flushes on the tick once the clock is two buckets past its start. With the default of 10
+        // seconds, nothing would leave within the 5 second wait.
+        let config = ApmStatsTransformConfiguration {
+            bucket_duration: Duration::from_millis(200),
+            ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let (control, mut outputs) = TestComponentDriver::options()
+            .with_wait_timeout(Duration::from_secs(5))
+            .transform(config)
+            .await
+            .expect("the transform should start");
+        let trace = Trace::new(
+            vec![measured_span_at(now_nanos() - 100_000_000, 1, 0, &[])],
+            TraceIngestInfo::Datadog,
+        );
+        control.send_event(Event::Trace(trace)).await;
+
+        outputs
+            .default_output()
+            .next()
+            .await
+            .expect("the transform should flush the bucket on a tick, before it stops");
+
+        control.shutdown().await.expect("the transform should stop cleanly");
+    }
+
+    #[tokio::test]
+    async fn building_the_transform_rejects_a_bucket_duration_of_zero_or_beyond_64_bit_nanoseconds() {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        for bucket_duration in [Duration::ZERO, Duration::from_secs(u64::MAX)] {
+            let config = ApmStatsTransformConfiguration {
+                bucket_duration,
+                ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
+            };
+            assert!(
+                TestComponentDriver::transform(config).await.is_err(),
+                "{bucket_duration:?}"
+            );
+        }
     }
 }
