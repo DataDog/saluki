@@ -225,22 +225,12 @@ impl RemoteAgentWorkloadProvider {
 
 impl WorkloadProvider for RemoteAgentWorkloadProvider {
     fn get_tags_for_entity(&self, entity_id: &EntityId, cardinality: OriginTagCardinality) -> Option<SharedTagSet> {
-        // Query the tag store for the tags associated with the given entity ID.
-        match self.tags_querier.get_entity_tags(entity_id, cardinality) {
-            Some(tags) => Some(tags),
-            None => {
-                // If no tags came back, check if the entity ID is a PID. If it is, we can try to resolve it to a
-                // container ID first before trying again.
-                if let EntityId::ContainerPid(pid) = entity_id {
-                    if let Some(container_id) = self.on_demand_pid_resolver.resolve(*pid) {
-                        // If we successfully resolved the PID to a container ID, try again.
-                        return self.tags_querier.get_entity_tags(&container_id, cardinality);
-                    }
-                }
-
-                None
-            }
-        }
+        tags_for_entity(
+            &self.tags_querier,
+            |pid| self.on_demand_pid_resolver.resolve(pid),
+            entity_id,
+            cardinality,
+        )
     }
 
     fn get_self_container_tags(&self) -> Option<SharedTagSet> {
@@ -309,6 +299,29 @@ fn container_id_for_origin(
     container_id(Some(resolved_external_data.container_entity_id().clone()))
 }
 
+/// Gets the tags of an entity from the tag store.
+///
+/// When a process ID entity has no tags, `resolve_pid` resolves it to a container, and the container's tags are used.
+/// The `none` cardinality returns no tags, and doesn't resolve the process ID.
+fn tags_for_entity(
+    tags_querier: &TagStoreQuerier, resolve_pid: impl FnOnce(u32) -> Option<EntityId>, entity_id: &EntityId,
+    cardinality: OriginTagCardinality,
+) -> Option<SharedTagSet> {
+    if cardinality == OriginTagCardinality::None {
+        return None;
+    }
+
+    if let Some(tags) = tags_querier.get_entity_tags(entity_id, cardinality) {
+        return Some(tags);
+    }
+
+    let EntityId::ContainerPid(pid) = entity_id else {
+        return None;
+    };
+    let container_id = resolve_pid(*pid)?;
+    tags_querier.get_entity_tags(&container_id, cardinality)
+}
+
 async fn build_collector<F, Fut, O>(
     collectors_root: &SubsystemIdentifier, collector_name: &str, health_registry: &HealthRegistry,
     bounds_builder: &mut MemoryBoundsBuilder<'_>, build: F,
@@ -330,8 +343,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use saluki_core::data_model::origin::ExternalData;
-    use saluki_env::workload::{aggregator::MetadataStore as _, MetadataOperation};
+    use saluki_core::data_model::{origin::ExternalData, tags::TagSet};
+    use saluki_env::workload::{aggregator::MetadataStore as _, MetadataAction, MetadataOperation};
 
     use super::*;
 
@@ -341,9 +354,20 @@ mod tests {
         EntityId::Container(MetaString::from_static(id))
     }
 
-    /// Stores with a containerd alias for PID 10, a cgroups alias for inode 42, and External Data for a pod container.
+    /// Stores with a containerd alias for PID 10, a cgroups alias for inode 42, External Data for a pod container, and
+    /// low-cardinality tags for the `tagged` container.
     fn stores() -> (TagStoreQuerier, ExternalDataStoreResolver) {
         let mut tag_store = TagStore::with_entity_limit(ENTITY_LIMIT);
+        let mut tags = TagSet::default();
+        tags.insert_tag("service:tagged");
+        tag_store.process_operation(MetadataOperation {
+            entity_id: container("tagged"),
+            actions: MetadataAction::SetTags {
+                cardinality: OriginTagCardinality::Low,
+                tags,
+            }
+            .into(),
+        });
         tag_store.process_operation(MetadataOperation::add_alias(
             EntityId::ContainerPid(10),
             container("containerd"),
@@ -379,6 +403,30 @@ mod tests {
         }
         origin.set_external_data(external_data);
         origin
+    }
+
+    #[test]
+    fn process_id_resolves_to_container_tags() {
+        let (tags_querier, _) = stores();
+        let found = tags_for_entity(
+            &tags_querier,
+            |_| Some(container("tagged")),
+            &EntityId::ContainerPid(99),
+            OriginTagCardinality::Low,
+        );
+        assert!(found.is_some_and(|tags| !tags.is_empty()));
+    }
+
+    #[test]
+    fn none_cardinality_does_not_resolve_the_process_id() {
+        let (tags_querier, _) = stores();
+        let found = tags_for_entity(
+            &tags_querier,
+            |_| panic!("the process ID is resolved"),
+            &EntityId::ContainerPid(99),
+            OriginTagCardinality::None,
+        );
+        assert!(found.is_none());
     }
 
     #[test]

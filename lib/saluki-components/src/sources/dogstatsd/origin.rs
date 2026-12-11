@@ -291,13 +291,19 @@ pub fn origin_from_packet<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, num::NonZeroUsize};
 
     use saluki_core::data_model::{
         origin::RawLocalData,
         tags::{RawTags, TagSet},
     };
-    use saluki_env::workload::{origin::ResolvedExternalData, providers::TestWorkloadProvider, EntityId};
+    use saluki_env::workload::{
+        aggregator::MetadataStore,
+        origin::ResolvedExternalData,
+        providers::TestWorkloadProvider,
+        stores::{TagStore, TagStoreQuerier},
+        EntityId, MetadataAction, MetadataOperation,
+    };
     use stringtheory::MetaString;
 
     use super::*;
@@ -492,6 +498,67 @@ mod tests {
                 resolved_origin
             );
         }
+    }
+
+    /// A workload provider that reads tags from a real tag store.
+    struct TagStoreWorkloadProvider(TagStoreQuerier);
+
+    impl WorkloadProvider for TagStoreWorkloadProvider {
+        fn get_tags_for_entity(&self, entity_id: &EntityId, cardinality: OriginTagCardinality) -> Option<SharedTagSet> {
+            self.0.get_entity_tags(entity_id, cardinality)
+        }
+
+        fn get_resolved_origin(&self, _: RawOrigin<'_>) -> Option<ResolvedOrigin> {
+            None
+        }
+    }
+
+    #[test]
+    fn origin_detection_legacy_none_cardinality_without_optout() {
+        // With the opt-out off, the Agent still looks up the origin entities, but its tag store returns no tags for
+        // the `none` cardinality.
+        let mut store = TagStore::with_entity_limit(NonZeroUsize::new(16).unwrap());
+        for (entity_id, tag) in ENTITY_TAGS {
+            for cardinality in [
+                OriginTagCardinality::Low,
+                OriginTagCardinality::Orchestrator,
+                OriginTagCardinality::High,
+            ] {
+                let mut tags = TagSet::default();
+                tags.insert_tag(format!("{tag}-{}", cardinality.as_str()));
+                store.process_operation(MetadataOperation {
+                    entity_id: entity_id.clone(),
+                    actions: MetadataAction::SetTags { cardinality, tags }.into(),
+                });
+            }
+        }
+
+        let config = OriginEnrichmentConfiguration {
+            origin_detection_uds: true,
+            entity_id_precedence: false,
+            tag_cardinality: OriginTagCardinality::High,
+            origin_detection_unified: false,
+            origin_detection_optout: false,
+            origin_detection_client: false,
+        };
+        let workload_provider = TagStoreWorkloadProvider(store.querier());
+        let resolver =
+            DogStatsDOriginTagResolver::new(config, Arc::new(workload_provider), CapturedTaggerHandle::new());
+
+        let origin_with_cardinality = |cardinality| {
+            ResolvedOrigin::from_parts(
+                cardinality,
+                Some(EID_PID.clone()),
+                LocalData::from_raw(RawLocalData::parse("local-cid")),
+                Some(EID_LOCAL_POD.clone()),
+                None,
+            )
+        };
+
+        assert!(!resolver.collect_origin_tags(&origin_with_cardinality(None)).is_empty());
+
+        let actual_tags = resolver.collect_origin_tags(&origin_with_cardinality(Some(OriginTagCardinality::None)));
+        assert!(actual_tags.is_empty(), "unexpected tags: {actual_tags:?}");
     }
 
     #[test]
