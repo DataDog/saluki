@@ -7,7 +7,7 @@
     pub default_hostname: <a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>&gt;,
     pub workload_provider: <a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/sync/struct.Arc.html" title="struct alloc::sync::Arc">Arc</a>&lt;dyn <a class="trait" href="../../saluki_env/workload/trait.WorkloadProvider.html" title="trait saluki_env::workload::WorkloadProvider">WorkloadProvider</a> + <a class="trait" href="https://doc.rust-lang.org/nightly/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + <a class="trait" href="https://doc.rust-lang.org/nightly/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a>&gt;&gt;,
     pub container_tags_buffer: <a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="../config/struct.ContainerTagsBuffer.html" title="struct saluki_components::config::ContainerTagsBuffer">ContainerTagsBuffer</a>&gt;,
-    pub semantic_registry: SemanticRegistryProvider,
+    pub semantic_registry: <a class="struct" href="../../datadog_agent_apm/semantics/provider/struct.SemanticRegistryProvider.html" title="struct datadog_agent_apm::semantics::provider::SemanticRegistryProvider">SemanticRegistryProvider</a>,
 }</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>APM Stats transform configuration.</p>
 <p>Aggregates incoming <code>Trace</code> events into time-bucketed statistics, emitting
 <code>TraceStats</code> events.</p>
@@ -28,7 +28,7 @@ provider, a payload keeps the container ID and tags that its traces carried.</p>
 transform holds a flushed payload whose container has no <code>kube_</code> tag yet. It sends the payload when the
 container has one, or after 12 seconds. The buffer has no effect without a workload provider.</p>
 <p>The trace encoder shares this buffer and its cap, so the encoder declares the cap in its memory bounds.</p>
-</div><span id="structfield.semantic_registry" class="structfield section-header"><a href="#structfield.semantic_registry" class="anchor field">§</a><code>semantic_registry: SemanticRegistryProvider</code></span><div class="docblock"><p>Provider of semantic mappings used to choose peer tag names for stats grouping.</p>
+</div><span id="structfield.semantic_registry" class="structfield section-header"><a href="#structfield.semantic_registry" class="anchor field">§</a><code>semantic_registry: <a class="struct" href="../../datadog_agent_apm/semantics/provider/struct.SemanticRegistryProvider.html" title="struct datadog_agent_apm::semantics::provider::SemanticRegistryProvider">SemanticRegistryProvider</a></code></span><div class="docblock"><p>Provider of semantic mappings used to choose peer tag names for stats grouping.</p>
 <p>Peer tags describe the remote service or resource a span calls. The transform combines their names from the
 registry with configured custom peer tags. With a subscribed provider, it checks for changed mappings before
 each input event buffer; all spans in that buffer use the same key set.</p>
