@@ -146,6 +146,7 @@ pub(crate) fn otlp_metrics_settings(metrics: &otlp::Metrics) -> OtlpMetricsSetti
         },
         send_histogram_aggregations: metrics.send_histogram_aggregations,
         resource_attributes_as_tags: metrics.resource_attributes_as_tags,
+        infra_attributes_as_tags: metrics.infra_attributes_as_tags,
         instrumentation_scope_metadata_as_tags: metrics.instrumentation_scope_metadata_as_tags,
         cumulative_monotonic_mode: match metrics.sums.cumulative_monotonic_mode {
             otlp::CumulativeMonotonicMode::ToDelta => CumulativeMonotonicMode::ToDelta,
@@ -478,7 +479,8 @@ mod tests {
             tag_cardinality: ModelOriginTagCardinality::High,
             histogram_mode: otlp::HistogramMode::Counters,
             send_histogram_aggregations: true,
-            resource_attributes_as_tags: true,
+            resource_attributes_as_tags: false,
+            infra_attributes_as_tags: true,
             instrumentation_scope_metadata_as_tags: false,
             sums: otlp::Sums {
                 cumulative_monotonic_mode: otlp::CumulativeMonotonicMode::RawValue,
@@ -496,7 +498,8 @@ mod tests {
                 tag_cardinality: OriginTagCardinality::High,
                 histogram_mode: HistogramMode::Counters,
                 send_histogram_aggregations: true,
-                resource_attributes_as_tags: true,
+                resource_attributes_as_tags: false,
+                infra_attributes_as_tags: true,
                 instrumentation_scope_metadata_as_tags: false,
                 cumulative_monotonic_mode: CumulativeMonotonicMode::RawValue,
                 initial_cumulative_monotonic_value: InitialCumulativeMonotonicValue::Keep,

@@ -36,6 +36,7 @@ use super::runtime_metrics::{RUNTIME_METRICS_MAPPINGS, RUNTIME_METRIC_PREFIX_LAN
 use super::telemetry::OtlpMetricsTranslatorMetrics;
 use crate::common::otlp::attributes::translator::AttributeTranslator;
 use crate::common::otlp::attributes::ResourceAttributeTagMode;
+use crate::common::otlp::infra_attributes::{process_tags, CustomTags};
 use crate::common::otlp::origin::OtlpOriginTagResolver;
 use crate::common::otlp::source::{is_gcp_serverless, resolve_source_from_attributes};
 use crate::common::otlp::util::{Source, SourceKind};
@@ -78,7 +79,6 @@ pub struct OtlpMetricsTranslator {
     default_hostname: MetaString,
     context_resolver: ContextResolver,
     origin_tag_resolver: OtlpOriginTagResolver,
-    resolved_origin_tags: SharedTagSet,
     prev_pts: PointsCache,
     process_start_time_ns: u64, // Used for initial value consumption.
     attribute_translator: AttributeTranslator,
@@ -131,7 +131,6 @@ impl OtlpMetricsTranslator {
             default_hostname,
             context_resolver,
             origin_tag_resolver,
-            resolved_origin_tags: SharedTagSet::default(),
             prev_pts: PointsCache::from_config(config),
             process_start_time_ns,
             attribute_translator: AttributeTranslator::new(),
@@ -172,7 +171,15 @@ impl OtlpMetricsTranslator {
     ) -> Result<(IntoIter<Event>, FastHashSet<&'static str>), GenericError> {
         let mut events = Vec::new();
         let mut detected_languages = FastHashSet::default();
-        let resource = resource_metrics.resource.unwrap_or_default();
+        let mut resource = resource_metrics.resource.unwrap_or_default();
+        // The entity and global tags become resource attributes, as in the Agent's infra attributes processor. The
+        // attribute translation below then turns them into tags, together with the attributes of the sender.
+        process_tags(
+            &mut resource.attributes,
+            &self.origin_tag_resolver,
+            self.config.tag_cardinality,
+            CustomTags::Attributes(self.config.container_tag_promotion),
+        );
         let source = resolve_source_from_attributes(&resource.attributes);
 
         let resource_tag_mode = if self.config.resource_attributes_as_tags {
@@ -184,9 +191,6 @@ impl OtlpMetricsTranslator {
             .attribute_translator
             .tags_from_attributes(&resource.attributes, resource_tag_mode)
             .into_shared();
-        self.resolved_origin_tags = self
-            .origin_tag_resolver
-            .resolve_resource_tags(&resource.attributes, self.config.tag_cardinality);
 
         // Combine configured and resource-derived tags once per resource, then reuse them for every
         // instrumentation scope.
@@ -323,7 +327,6 @@ impl OtlpMetricsTranslator {
             origin_tag_resolver: OtlpOriginTagResolver::new(std::sync::Arc::new(
                 saluki_env::workload::providers::NoopWorkloadProvider,
             )),
-            resolved_origin_tags: SharedTagSet::default(),
             prev_pts: PointsCache::for_tests(),
             process_start_time_ns,
             attribute_translator: AttributeTranslator::new(),
@@ -448,12 +451,10 @@ impl OtlpMetricsTranslator {
     ) {
         context.metrics.metrics_received().increment(1);
 
-        match self.context_resolver.resolve_with_optional_host_and_origin_tags(
-            &dims.name,
-            dims.host.as_deref(),
-            &dims.tags,
-            self.resolved_origin_tags.clone(),
-        ) {
+        match self
+            .context_resolver
+            .resolve_with_optional_host(&dims.name, dims.host.as_deref(), &dims.tags, None)
+        {
             Some(resolved_context) => {
                 let timestamp_s = timestamp_ns / 1_000_000_000;
                 let values = match data_type {
@@ -476,12 +477,10 @@ impl OtlpMetricsTranslator {
         context: &TranslationContext, interval: i64,
     ) {
         context.metrics.metrics_received().increment(1);
-        match self.context_resolver.resolve_with_optional_host_and_origin_tags(
-            &dims.name,
-            dims.host.as_deref(),
-            &dims.tags,
-            self.resolved_origin_tags.clone(),
-        ) {
+        match self
+            .context_resolver
+            .resolve_with_optional_host(&dims.name, dims.host.as_deref(), &dims.tags, None)
+        {
             Some(resolved_context) => {
                 if interval != 0 {
                     trace!(
@@ -517,15 +516,24 @@ impl OtlpMetricsTranslator {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU64;
+    use std::sync::Arc;
 
+    use otlp_protos::opentelemetry::proto::common::v1::{
+        any_value::Value as OtlpAnyValueKind, AnyValue as OtlpAnyValue,
+    };
     use otlp_protos::opentelemetry::proto::metrics::v1::{
         number_data_point::Value as OtlpNumberDataPointValue, Gauge, HistogramDataPoint as OtlpHistogramDataPoint,
         NumberDataPoint as OtlpNumberDataPoint, ScopeMetrics, Sum,
     };
-    use saluki_core::data_model::{event::metric::context::ContextResolverBuilder, tags::BorrowedTag};
+    use saluki_core::data_model::{
+        event::metric::context::ContextResolverBuilder, origin::OriginTagCardinality, tags::BorrowedTag,
+    };
+    use saluki_env::workload::{providers::TestWorkloadProvider, EntityId};
 
     use super::*;
-    use crate::sources::otlp::metrics::config::HistogramMode;
+    use crate::common::otlp::infra_attributes::ContainerTagPromotion;
+    use crate::sources::otlp::metrics::config::{HistogramMode, OtlpMetricsSettings};
+    use crate::sources::otlp::tests::metrics_settings;
 
     // Fixtures shared with the submodules' own test modules.
     pub(super) fn nanos_from_seconds(s: u64) -> u64 {
@@ -1244,6 +1252,327 @@ mod tests {
             .map(|tag| tag.value().unwrap_or(""))
             .collect();
         assert_eq!(values, vec!["resource"]);
+    }
+
+    /// Returns a translator that resolves entity and global tags with `provider`, and adds no scope tags.
+    fn translator_with_provider(provider: TestWorkloadProvider) -> OtlpMetricsTranslator {
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.origin_tag_resolver = OtlpOriginTagResolver::new(Arc::new(provider));
+        translator.config.instrumentation_scope_metadata_as_tags = false;
+        translator
+    }
+
+    /// Translates one gauge with the resource `attributes`, and returns the sorted tags of its context.
+    fn gauge_tags(translator: &mut OtlpMetricsTranslator, attributes: Vec<OtlpKeyValue>) -> Vec<String> {
+        let metrics = Metrics::for_tests();
+        let (events, _) = translator
+            .translate_metrics(single_gauge_with_resource_attributes(attributes), &metrics)
+            .expect("translation should succeed");
+        let events = events.collect::<Vec<_>>();
+        assert_eq!(events.len(), 1);
+        let mut tags = events[0]
+            .try_as_metric()
+            .expect("metric event")
+            .context()
+            .tags()
+            .into_iter()
+            .map(|tag| tag.to_string())
+            .collect::<Vec<_>>();
+        tags.sort();
+        tags
+    }
+
+    /// Returns a provider that knows the container `c1` and global tags. Each tag key has a different kind:
+    ///
+    /// - `kube_namespace` is a known convention key.
+    /// - `kube_service` is a Kubernetes Datadog tag key, but not a known convention key.
+    /// - `team` is a custom key of the container, and `owner` is a custom global key.
+    /// - `datadog.container.tag.zone` has the prefix of custom container tags.
+    fn provider_with_each_kind_of_tag() -> TestWorkloadProvider {
+        let mut provider = TestWorkloadProvider::new();
+        provider
+            .add_entity(
+                EntityId::Container("c1".into()),
+                &[
+                    "kube_namespace:ns",
+                    "kube_service:svc",
+                    "team:platform",
+                    "datadog.container.tag.zone:a",
+                ],
+            )
+            .add_entity(EntityId::Global, &["owner:global"]);
+        provider
+    }
+
+    /// Ports `TestInfraAttributesMetricProcessorMetricsAttributesAsTags`
+    /// and checks the tags that the Agent's metrics translator then emits.
+    #[test]
+    fn infra_attributes_as_tags_controls_custom_tags() {
+        let cases = [
+            (
+                ContainerTagPromotion::Off,
+                vec!["container_id:c1", "kube_namespace:ns", "kube_service:svc", "zone:a"],
+            ),
+            (
+                ContainerTagPromotion::Duplicate,
+                vec![
+                    "container_id:c1",
+                    "kube_namespace:ns",
+                    "kube_service:svc",
+                    "owner:global",
+                    "team:platform",
+                    "zone:a",
+                ],
+            ),
+        ];
+        for (promotion, expected) in cases {
+            let mut translator = translator_with_provider(provider_with_each_kind_of_tag());
+            translator.config.container_tag_promotion = promotion;
+
+            let tags = gauge_tags(&mut translator, vec![string_attribute("container.id", "c1")]);
+            assert_eq!(tags, expected, "promotion: {promotion:?}");
+        }
+    }
+
+    /// A `datadog.container.tag.` attribute of the sender wins over the tagger's value of the custom key.
+    #[test]
+    fn sender_container_tag_wins_over_promoted_custom_tag() {
+        let mut translator = translator_with_provider(provider_with_each_kind_of_tag());
+        translator.config.container_tag_promotion = ContainerTagPromotion::Duplicate;
+
+        let tags = gauge_tags(
+            &mut translator,
+            vec![
+                string_attribute("container.id", "c1"),
+                string_attribute("datadog.container.tag.team", "sender"),
+            ],
+        );
+        assert!(tags.contains(&"team:sender".to_owned()), "{tags:?}");
+        assert!(!tags.contains(&"team:platform".to_owned()), "{tags:?}");
+    }
+
+    /// A tagger `service` fills `service.name` only when the sender has none, so the metric has one `service` tag.
+    #[test]
+    fn tagger_service_yields_to_the_sender_service_name() {
+        for (attributes, expected) in [
+            (vec![], "service:tagger"),
+            (vec![string_attribute("service.name", "sender")], "service:sender"),
+        ] {
+            let mut translator =
+                translator_with_provider(TestWorkloadProvider::with_entity(EntityId::Global, &["service:tagger"]));
+            let tags = gauge_tags(&mut translator, attributes);
+            let services = tags
+                .iter()
+                .filter(|tag| tag.starts_with("service:"))
+                .collect::<Vec<_>>();
+            assert_eq!(services, [expected]);
+        }
+    }
+
+    #[test]
+    fn tagger_value_overwrites_a_sender_attribute_of_a_known_key() {
+        let mut translator = translator_with_provider(provider_with_each_kind_of_tag());
+
+        let tags = gauge_tags(
+            &mut translator,
+            vec![
+                string_attribute("container.id", "c1"),
+                string_attribute("kube_namespace", "sender"),
+            ],
+        );
+        let namespaces = tags
+            .iter()
+            .filter(|tag| tag.starts_with("kube_namespace:"))
+            .collect::<Vec<_>>();
+        assert_eq!(namespaces, ["kube_namespace:ns"]);
+    }
+
+    /// A tagger tag whose key is the Datadog name of a container mapping, but not a Kubernetes Datadog tag key, gets no
+    /// prefixed copy and is not a metric tag, as in the Agent.
+    #[test]
+    fn known_convention_keys_outside_kubernetes_dd_tags_are_not_metric_tags() {
+        for promotion in [ContainerTagPromotion::Off, ContainerTagPromotion::Duplicate] {
+            let mut translator = translator_with_provider(TestWorkloadProvider::with_entity(
+                EntityId::Container("c1".into()),
+                &["kube_node:node-1", "eks_cluster_arn:arn"],
+            ));
+            translator.config.container_tag_promotion = promotion;
+
+            let tags = gauge_tags(&mut translator, vec![string_attribute("container.id", "c1")]);
+            assert_eq!(tags, ["container_id:c1"], "promotion: {promotion:?}");
+        }
+    }
+
+    /// With `resource_attributes_as_tags`, the translator ignores `infra_attributes_as_tags`, as the Agent does. Each
+    /// custom tag then arrives as a raw tag, and no `datadog.container.tag.` copy exists to arrive with it.
+    #[test]
+    fn resource_attributes_as_tags_emits_custom_tags_raw() {
+        let mut provider = TestWorkloadProvider::new();
+        provider
+            .add_entity(EntityId::Container("c1".into()), &["team:platform"])
+            .add_entity(EntityId::Global, &["owner:global"]);
+        let mut translator = translator_with_provider(provider);
+        translator.config = OtlpMetricsTranslatorConfig::from_settings(&OtlpMetricsSettings {
+            resource_attributes_as_tags: true,
+            infra_attributes_as_tags: true,
+            instrumentation_scope_metadata_as_tags: false,
+            ..metrics_settings()
+        });
+
+        let tags = gauge_tags(&mut translator, vec![string_attribute("container.id", "c1")]);
+        assert!(tags.contains(&"team:platform".to_owned()), "{tags:?}");
+        assert!(tags.contains(&"owner:global".to_owned()), "{tags:?}");
+        assert!(
+            !tags.iter().any(|tag| tag.starts_with("datadog.container.tag.")),
+            "{tags:?}"
+        );
+    }
+
+    fn int_attribute(key: &str, value: i64) -> OtlpKeyValue {
+        OtlpKeyValue {
+            key: key.to_string(),
+            value: Some(OtlpAnyValue {
+                value: Some(OtlpAnyValueKind::IntValue(value)),
+            }),
+        }
+    }
+
+    /// The configured cardinality selects the entity and global tags. The cardinality `none` adds none, but the
+    /// translator still detects the container.
+    #[test]
+    fn tag_cardinality_selects_the_enrichment_tags() {
+        let cases = [
+            (OriginTagCardinality::None, vec!["container_id:c1"]),
+            (OriginTagCardinality::Low, vec!["container_id:c1", "kube_namespace:ns"]),
+            (
+                OriginTagCardinality::Orchestrator,
+                vec!["container_id:c1", "kube_namespace:ns", "pod_name:pod"],
+            ),
+            (
+                OriginTagCardinality::High,
+                vec![
+                    "container_id:c1",
+                    "container_name:app",
+                    "kube_namespace:ns",
+                    "pod_name:pod",
+                ],
+            ),
+        ];
+        for (cardinality, expected) in cases {
+            let mut provider = TestWorkloadProvider::with_entity_cardinalities(
+                EntityId::Container("c1".into()),
+                &["kube_namespace:ns"],
+                &["pod_name:pod"],
+                &["container_name:app"],
+            );
+            provider.add_process_container(12345, "c1");
+            let mut translator = translator_with_provider(provider);
+            translator.config.tag_cardinality = cardinality;
+
+            let tags = gauge_tags(&mut translator, vec![int_attribute("process.pid", 12345)]);
+            assert_eq!(tags, expected, "cardinality: {cardinality:?}");
+        }
+    }
+
+    /// Ports the container detection cases of `standardTests`.
+    /// The detected container has no tags, and the metric still gets its `container_id` (#3638).
+    #[test]
+    fn detects_the_container_of_a_resource() {
+        let pod_uid = "01234567-89ab-cdef-0123-456789abcdef";
+        let cases = [
+            ("process ID", vec![int_attribute("process.pid", 12345)]),
+            (
+                "cgroup inode",
+                vec![int_attribute("datadog.container.cgroup_inode", 12345)],
+            ),
+            (
+                "pod UID and container name",
+                vec![
+                    string_attribute("k8s.pod.uid", pod_uid),
+                    string_attribute("k8s.container.name", "mycontainer"),
+                ],
+            ),
+        ];
+        for (name, attributes) in cases {
+            let mut provider = TestWorkloadProvider::new();
+            provider
+                .add_process_container(12345, "test")
+                .add_inode_container(12345, "test")
+                .add_external_data_container(pod_uid, "mycontainer", "test");
+            let mut translator = translator_with_provider(provider);
+
+            let tags = gauge_tags(&mut translator, attributes);
+            assert!(tags.contains(&"container_id:test".to_owned()), "{name}: {tags:?}");
+        }
+    }
+
+    /// Translates one point of the cumulative monotonic sum `detected.sum` from a resource with the process ID `pid`.
+    fn translate_cumulative_point(
+        translator: &mut OtlpMetricsTranslator, pid: i64, seconds: u64, value: i64,
+    ) -> Vec<(Vec<String>, f64)> {
+        let metrics = Metrics::for_tests();
+        let mut resource_metrics = resource_metrics_with_metric(OtlpMetric {
+            name: "detected.sum".to_string(),
+            data: Some(OtlpMetricData::Sum(Sum {
+                aggregation_temporality: AggregationTemporality::Cumulative as i32,
+                is_monotonic: true,
+                data_points: vec![OtlpNumberDataPoint {
+                    value: Some(OtlpNumberDataPointValue::AsInt(value)),
+                    time_unix_nano: nanos_from_seconds(seconds),
+                    ..Default::default()
+                }],
+            })),
+            ..Default::default()
+        });
+        resource_metrics.resource = Some(otlp_protos::opentelemetry::proto::resource::v1::Resource {
+            attributes: vec![int_attribute("process.pid", pid)],
+            ..Default::default()
+        });
+        let (events, _) = translator
+            .translate_metrics(resource_metrics, &metrics)
+            .expect("translation should succeed");
+        events
+            .map(|event| {
+                let metric = event.try_as_metric().expect("metric event");
+                let tags = metric.context().tags().into_iter().map(|tag| tag.to_string()).collect();
+                (tags, scalar_value(metric))
+            })
+            .collect()
+    }
+
+    /// Two resources of different containers keep separate cumulative state, even when the containers have no tags.
+    #[test]
+    fn detected_containers_have_independent_deltas() {
+        let mut provider = TestWorkloadProvider::new();
+        provider.add_process_container(1, "a").add_process_container(2, "b");
+        let mut translator = translator_with_provider(provider);
+
+        assert!(translate_cumulative_point(&mut translator, 1, 10, 10).is_empty());
+        assert!(translate_cumulative_point(&mut translator, 2, 10, 100).is_empty());
+        assert_eq!(
+            translate_cumulative_point(&mut translator, 1, 20, 15),
+            [(vec!["container_id:a".to_owned()], 5.0)]
+        );
+        assert_eq!(
+            translate_cumulative_point(&mut translator, 2, 20, 107),
+            [(vec!["container_id:b".to_owned()], 7.0)]
+        );
+    }
+
+    /// A container that the workload provider finds between two points starts a new series, with a new baseline.
+    #[test]
+    fn container_detection_between_points_starts_a_new_baseline() {
+        let mut translator = translator_with_provider(TestWorkloadProvider::new());
+        assert!(translate_cumulative_point(&mut translator, 1, 10, 10).is_empty());
+
+        let mut provider = TestWorkloadProvider::new();
+        provider.add_process_container(1, "a");
+        translator.origin_tag_resolver = OtlpOriginTagResolver::new(Arc::new(provider));
+        assert!(translate_cumulative_point(&mut translator, 1, 20, 15).is_empty());
+        assert_eq!(
+            translate_cumulative_point(&mut translator, 1, 30, 22),
+            [(vec!["container_id:a".to_owned()], 7.0)]
+        );
     }
 
     // Self-telemetry: error, dropped-point, and latency metrics.

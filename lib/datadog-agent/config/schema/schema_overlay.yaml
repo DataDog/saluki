@@ -3579,15 +3579,20 @@ inventory:
     description: "Emit OTLP histogram aggregation metrics."
 
   otlp_config.metrics.infra_attributes.as_tags:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2559"
+    support: full
     pipelines: [otlp]
     description: "Promote infrastructure attributes to tags"
     documentation: |-
-      ADP always adds resolved workload and global tags to native OTLP metrics. It does not currently honor this
-      setting's control over custom tag promotion. In proxy mode, the downstream core Agent owns this processing.
+      Controls whether custom infrastructure tags become tags on OTLP metrics. ADP writes the entity and global tags
+      of each resource into its resource attributes. The default `false` keeps a custom tag, such as a Kubernetes
+      label that the tagger adds, as a resource attribute only, so it isn't a metric tag. When `true`, custom tags
+      also become metric tags. Unified service tags, Kubernetes Datadog tag keys, and keys with the
+      `datadog.container.tag.` prefix become metric tags in both cases.
+
+      When `otlp_config.metrics.resource_attributes_as_tags` is `true`, ADP logs a warning and turns this setting
+      off. Every resource attribute, including each custom tag, then becomes a metric tag.
+
+      ADP resolves these tags at the cardinality that `otlp_config.metrics.tag_cardinality` sets.
 
   otlp_config.metrics.instrumentation_scope_metadata_as_tags:
     support: full
@@ -3629,9 +3634,10 @@ inventory:
     pipelines: [otlp]
     description: "Tag cardinality for OTLP metric entity enrichment."
     documentation: |-
-      Controls the cardinality of entity and global tags added to OTLP metrics. The default `low` adds
-      low-cardinality workload tags. Set this to `orchestrator` or `high` only when the resulting additional metric
-      series are acceptable. Set it to `none` to disable entity and global tag enrichment.
+      Controls the cardinality of the entity and global tags that ADP adds to OTLP metrics. The default `low` adds
+      low-cardinality workload tags. Set this to `orchestrator` or `high` only when the additional metric series are
+      acceptable. The value `none` adds no entity or global tags. A metric from a detected container still gets the
+      `container_id` tag, so each container still has its own series.
 
   otlp_config.metrics.tags:
     support: full
