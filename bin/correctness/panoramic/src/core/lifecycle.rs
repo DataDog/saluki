@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 
-use super::backend::{Backends, Created, Preparing, Running, Scope};
+use super::backends::{Backends, Created, Preparing, Running, Scope};
 use super::deadline::{Budget, Deadline};
 use super::handle::{Handle, HandleError};
 use super::ledger::ResourceLedger;

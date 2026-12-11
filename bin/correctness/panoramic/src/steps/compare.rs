@@ -4,8 +4,16 @@
 //! The comparison is what a case checks ADP against the Agent with: each sends to its own intake, and the step compares
 //! what the two intakes hold. Both dumps are kept, with the files collected from each intake, when the case fails.
 //!
+//! The step reads each intake once and does not retry. Run it after the steps that wait for each side to deliver, such
+//! as `intake_from`, and not in the same `parallel` block as them.
+//!
 //! Two intakes that hold nothing, or the same unrelated records, are equal. A case sets the `metrics` or `traces`
 //! section to say what each intake must hold, and the step checks each side against it before it compares the sides.
+//!
+//! A criterion of `metrics.series` can leave out `name`, so that a series of any name meets it, as with random load.
+//! It must then set `tags`, such as a tag that origin detection adds, which two sides that both leave it out agree on.
+//! A tag of a criterion may hold references to the endpoint or the identity of a participant, such as
+//! `container_id:{{ load.container_id }}`, which the step fills in when it runs. No other field holds references.
 //!
 //! The step reads metrics with finite values only: a NaN or an infinite point value in any metric of either dump makes
 //! it error, and the message names the metric. A case that expects non-finite values on both sides sets
@@ -49,6 +57,10 @@ pub(super) struct CompareFactory;
 impl StepFactory for CompareFactory {
     fn name(&self) -> &'static str {
         "compare"
+    }
+
+    fn template_fields(&self) -> &'static [&'static str] {
+        &["metrics.series.tags"]
     }
 
     fn build(&self, fields: &StepFields) -> Result<Box<dyn Step>, String> {
@@ -231,6 +243,10 @@ impl Step for Compare {
 
     async fn run(&self, cx: &StepContext<'_>) -> StepReport {
         let compared = async {
+            let mut metrics = self.metrics.clone();
+            if let Some(metrics) = &mut metrics {
+                metrics.fill(|tag| cx.fill(tag, false))?;
+            }
             let (comparison, baseline) =
                 tokio::try_join!(self.dump(cx, &self.comparison), self.dump(cx, &self.baseline))?;
             let traces = TracesAnalysisOptions {
@@ -242,7 +258,7 @@ impl Step for Compare {
             };
             let runner = AnalysisRunner::new(self.telemetry.mode(), baseline, comparison, Some(traces))
                 .with_logs_options(self.logs.clone())
-                .with_metrics_options(self.metrics.clone())
+                .with_metrics_options(metrics)
                 .with_dogstatsd_forwarding_requirement(self.require_dogstatsd_forwarded_packets);
             let report = match runner.run_analysis() {
                 Ok(()) => StepReport {
@@ -320,6 +336,8 @@ impl Compare {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use serde_json::json;
 
     use super::super::intake::fixtures::{count, gauge, metric_json};
@@ -734,6 +752,75 @@ mod tests {
         assert!(!report.message.contains("The baseline holds"), "{}", report.message);
     }
 
+    /// What a case with random load expects of each side: a series of any name with the tags of the sender, one of which
+    /// is a reference.
+    const EXPECTING_TAGS: &str = "{telemetry: metrics, comparison: app, baseline: peer, metrics: {series: \
+        [{tags: [kube_container_name:load, 'port:{{ app.endpoints.api.port }}']}]}}";
+
+    #[tokio::test]
+    async fn a_series_of_any_name_with_the_filled_tags_meets_a_criterion_without_a_name() {
+        let held = with_internal(&[metric_json(
+            "random.name",
+            &["kube_container_name:load", "port:8080"],
+            &[count(1.0)],
+        )]);
+
+        let report = compare(EXPECTING_TAGS, &held, &held).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+    }
+
+    #[tokio::test]
+    async fn sides_that_agree_without_the_tags_fail_and_list_the_tags_of_each_key() {
+        // Neither internal telemetry nor the series of an Agent check that hold the tags count: the internal-name filter
+        // removes the first, and a criterion without a name ignores the second.
+        let held = with_internal(&[
+            metric_json(
+                "container.cpu.usage",
+                &["kube_container_name:load", "port:8080"],
+                &[gauge(1.0)],
+            ),
+            metric_json(
+                "kubernetes.cpu.usage.total",
+                &["kube_container_name:load", "port:8080"],
+                &[gauge(1.0)],
+            ),
+            metric_json(
+                "containerd.cpu.total",
+                &["kube_container_name:load", "port:8080"],
+                &[gauge(1.0)],
+            ),
+            metric_json("random.a", &["kube_container_name:other", "port:8080"], &[count(1.0)]),
+            metric_json("random.b", &["kube_container_name:load"], &[count(1.0)]),
+        ]);
+
+        let report = compare(EXPECTING_TAGS, &held, &held).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        for side in ["baseline", "comparison"] {
+            assert!(
+                report.message.contains(&format!(
+                    "The {} holds no series that meets `series[0]` (tags=[kube_container_name:load, port:8080], \
+                     tags_match=subset): the 2 series hold 2 tag(s) with the key 'kube_container_name': \
+                     kube_container_name:load, kube_container_name:other; the 2 series hold 1 tag(s) with the key \
+                     'port': port:8080.",
+                    side
+                )),
+                "{}",
+                report.message
+            );
+        }
+
+        let untagged = with_internal(&unrelated(&["random.a"]));
+        let report = compare(EXPECTING_TAGS, &untagged, &untagged).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report
+                .message
+                .contains("none of the 1 series has a tag with the key 'kube_container_name'"),
+            "{}",
+            report.message
+        );
+    }
+
     #[tokio::test]
     async fn a_series_with_the_name_and_the_wrong_value_fails_and_says_why() {
         let wrong = vec![
@@ -776,8 +863,8 @@ mod tests {
                 "unknown field `min_traces`",
             ),
             (
-                "{telemetry: metrics, comparison: app, baseline: peer, metrics: {series: [{tags: [a]}]}}",
-                "missing field `name`",
+                "{telemetry: metrics, comparison: app, baseline: peer, metrics: {series: [{metric_type: gauge}]}}",
+                "a criterion without a `name` needs `tags`",
             ),
             (
                 "{telemetry: metrics, comparison: app, baseline: peer, \
@@ -2316,5 +2403,59 @@ mod tests {
                 .unwrap_err();
             assert!(error.contains(expected), "{}: {}", fields, error);
         }
+    }
+
+    /// Plans a case with the participants `load`, `intake-a` and `intake-b`, and one `compare` of the intakes whose
+    /// `metrics` section is `metrics`. Returns the problems the plan finds.
+    fn plan_with(metrics: &str) -> Result<(), Vec<String>> {
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("case");
+        std::fs::create_dir(&dir).unwrap();
+        let config = format!(
+            "
+timeout: 1m
+subject_os: [linux]
+participants:
+  load:
+    subject: true
+    image: alpine:3.20
+  intake-a:
+    type: datadog-intake
+  intake-b:
+    type: datadog-intake
+procedure:
+  - {{step: compare, telemetry: metrics, comparison: intake-a, baseline: intake-b, metrics: {}}}
+",
+            metrics
+        );
+        std::fs::write(dir.join(crate::core::case::CASE_FILE), config).unwrap();
+        crate::load_and_plan(&dir, &BTreeMap::new())
+            .map(|_| ())
+            .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_plan_checks_references_in_the_tags_of_a_series_and_rejects_them_elsewhere() {
+        assert_eq!(
+            plan_with(r#"{series: [{tags: ["container_id:{{ load.container_id }}"]}]}"#),
+            Ok(())
+        );
+
+        let errors = plan_with(r#"{series: [{tags: ["container_id:{{ nobody.container_id }}"]}]}"#).unwrap_err();
+        assert_eq!(errors.len(), 1, "{:#?}", errors);
+        assert!(
+            errors[0].contains("compare: metrics.series.tags: ")
+                && errors[0].contains("names participant 'nobody', which the case does not have"),
+            "{}",
+            errors[0]
+        );
+
+        let errors = plan_with(r#"{series: [{name: "app.{{ load.container_id }}"}]}"#).unwrap_err();
+        assert_eq!(errors.len(), 1, "{:#?}", errors);
+        assert!(
+            errors[0].contains("compare: 'metrics.series.name' holds no references, so it cannot contain '{{'"),
+            "{}",
+            errors[0]
+        );
     }
 }

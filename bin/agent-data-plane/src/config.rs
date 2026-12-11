@@ -346,7 +346,7 @@ impl OtlpPlan {
     /// ADP's own OTLP listeners.
     ///
     /// The plan has no proxy destinations.
-    fn without_loop_check(dp: &DataPlaneConfiguration<'_>) -> Self {
+    pub(crate) fn without_loop_check(dp: &DataPlaneConfiguration<'_>) -> Self {
         const fn route(accepted: bool, proxied: bool) -> OtlpRoute {
             match (accepted, proxied) {
                 (false, _) => OtlpRoute::Disabled,

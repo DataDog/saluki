@@ -51,6 +51,22 @@ logs_config:
       name: mask_bold_tags
       pattern: '\\u003cb\\u003e'
       replace_placeholder: "[tag]"
+  # Filters on the tags of every log. They only match tags of the `tf-*` records, which the fixture describes. `no-colon`
+  # and `*` are invalid patterns, which both sides log and skip.
+  tag_filters:
+    exclude:
+      - "team:*"
+      - "env:*"
+      - "service:tf-*"
+      - "url:http*"
+      - "glob:a*a"
+      - "pad:trailing"
+      - "kube_app_name:app-a"
+      - "no-colon"
+      - "*"
+    include:
+      - "env:prod"
+      - "team:keep*"
 
 otlp_config:
   receiver:

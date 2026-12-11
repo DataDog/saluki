@@ -27,6 +27,7 @@ mod ottl;
 mod sampling;
 pub mod telemetry;
 mod toplevel;
+mod v1;
 
 pub use self::conversion::conversion_fixture;
 pub use self::features::obfuscation_features_fixture;
@@ -36,6 +37,7 @@ pub use self::obfuscation::obfuscation_fixture;
 pub use self::ottl::{ottl_filtering_fixture, ottl_transform_fixture};
 pub use self::sampling::{ets_fixture, sampling_fixture};
 pub use self::toplevel::toplevel_off_fixture;
+pub use self::v1::v1_fixture;
 
 /// 2023-11-14T22:13:20Z, in nanoseconds.
 const BASE_TIME_NANOS: u64 = 1_700_000_000_000_000_000;

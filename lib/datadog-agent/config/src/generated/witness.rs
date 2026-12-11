@@ -23,6 +23,7 @@ pub trait DatadogConfigWitness {
     fn consume_apm_config_analyzed_spans(&mut self, value: ::serde_json::Map<String, ::serde_json::Value>);
     fn consume_apm_config_apm_dd_url(&mut self, value: String);
     fn consume_apm_config_apm_non_local_traffic(&mut self, value: bool);
+    fn consume_apm_config_bucket_size_seconds(&mut self, value: i64);
     fn consume_apm_config_compute_stats_by_span_kind(&mut self, value: bool);
     fn consume_apm_config_connection_limit(&mut self, value: i64);
     fn consume_apm_config_connection_reset_interval(&mut self, value: i64);
@@ -78,6 +79,7 @@ pub trait DatadogConfigWitness {
     fn consume_apm_config_receiver_socket(&mut self, value: String);
     fn consume_apm_config_receiver_timeout(&mut self, value: i64);
     fn consume_apm_config_replace_tags(&mut self, value: Vec<HashMap<String, String>>);
+    fn consume_apm_config_span_derived_primary_tags(&mut self, value: ::serde_json::Value);
     fn consume_apm_config_sql_obfuscation_mode(&mut self, value: String);
     fn consume_apm_config_target_traces_per_second(&mut self, value: f64);
     fn consume_apm_config_telemetry_enabled(&mut self, value: bool);
@@ -204,6 +206,7 @@ pub trait DatadogConfigWitness {
     fn consume_log_to_console(&mut self, value: bool);
     fn consume_log_to_syslog(&mut self, value: bool);
     fn consume_logs_config_processing_rules(&mut self, value: ::serde_json::Value);
+    fn consume_logs_config_tag_filters(&mut self, value: ::serde_json::Value);
     fn consume_logs_enabled(&mut self, value: bool);
     fn consume_metric_filterlist(&mut self, value: Vec<String>);
     fn consume_metric_filterlist_match_prefix(&mut self, value: bool);
@@ -297,6 +300,7 @@ pub trait DatadogConfigWitness {
     fn consume_serializer_max_series_uncompressed_payload_size(&mut self, value: i64);
     fn consume_serializer_max_uncompressed_payload_size(&mut self, value: i64);
     fn consume_serializer_zstd_compressor_level(&mut self, value: i64);
+    fn consume_serverless_enabled(&mut self, value: bool);
     fn consume_site(&mut self, value: String);
     fn consume_skip_ssl_validation(&mut self, value: bool);
     fn consume_sslkeylogfile(&mut self, value: String);
@@ -343,6 +347,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_apm_config_analyzed_spans(config.apm_config.analyzed_spans.clone());
     consumer.consume_apm_config_apm_dd_url(config.apm_config.apm_dd_url.clone());
     consumer.consume_apm_config_apm_non_local_traffic(config.apm_config.apm_non_local_traffic.clone());
+    consumer.consume_apm_config_bucket_size_seconds(config.apm_config.bucket_size_seconds.clone());
     consumer.consume_apm_config_compute_stats_by_span_kind(config.apm_config.compute_stats_by_span_kind.clone());
     consumer.consume_apm_config_connection_limit(config.apm_config.connection_limit.clone());
     consumer.consume_apm_config_connection_reset_interval(config.apm_config.connection_reset_interval.clone());
@@ -436,6 +441,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_apm_config_receiver_socket(config.apm_config.receiver_socket.clone());
     consumer.consume_apm_config_receiver_timeout(config.apm_config.receiver_timeout.clone());
     consumer.consume_apm_config_replace_tags(config.apm_config.replace_tags.clone());
+    consumer.consume_apm_config_span_derived_primary_tags(config.apm_config.span_derived_primary_tags.clone());
     consumer.consume_apm_config_sql_obfuscation_mode(config.apm_config.sql_obfuscation_mode.clone());
     consumer.consume_apm_config_target_traces_per_second(config.apm_config.target_traces_per_second.clone());
     consumer.consume_apm_config_telemetry_enabled(config.apm_config.telemetry.enabled.clone());
@@ -594,6 +600,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_log_to_console(config.log_to_console.clone());
     consumer.consume_log_to_syslog(config.log_to_syslog.clone());
     consumer.consume_logs_config_processing_rules(config.logs_config.processing_rules.clone());
+    consumer.consume_logs_config_tag_filters(config.logs_config.tag_filters.clone());
     consumer.consume_logs_enabled(config.logs_enabled.clone());
     consumer.consume_metric_filterlist(config.metric_filterlist.clone());
     consumer.consume_metric_filterlist_match_prefix(config.metric_filterlist_match_prefix.clone());
@@ -841,6 +848,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     );
     consumer.consume_serializer_max_uncompressed_payload_size(config.serializer_max_uncompressed_payload_size.clone());
     consumer.consume_serializer_zstd_compressor_level(config.serializer_zstd_compressor_level.clone());
+    consumer.consume_serverless_enabled(config.serverless.enabled.clone());
     consumer.consume_site(config.site.clone());
     consumer.consume_skip_ssl_validation(config.skip_ssl_validation.clone());
     consumer.consume_sslkeylogfile(config.sslkeylogfile.clone());

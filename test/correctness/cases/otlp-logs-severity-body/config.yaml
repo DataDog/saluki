@@ -1,6 +1,6 @@
 description: >-
-  ADP's OTLP receiver and the Agent's each receive OTLP logs with every severity and body shape over gRPC, and their
-  intakes must hold the same logs, apart from known differences.
+  ADP's OTLP receiver and the Agent's each receive OTLP logs with every severity and body shape over gRPC, with logs
+  processing rules and tag filters set, and their intakes must hold the same logs, apart from known differences.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -48,8 +48,9 @@ procedure:
     logs:
       # Every record carries a unique `fixture_id`, so records pair even when a gap changes their message or timestamp.
       identity_fields: ["fixture_id"]
-      # All 37 severity, timestamp, and body records and 8 of the 11 processing-rule records survive, sent 3 times.
-      min_count: 135
+      # All 37 severity, timestamp, and body records, 8 of the 11 processing-rule records, and the 8 tag filter records
+      # survive, sent 3 times.
+      min_count: 159
       # Every difference ADP shows today, tagged with its gap from the OTLP logs parity plan (DataDog/saluki#2966). Remove
       # an entry in the change that fixes its gap.
       known_differences:

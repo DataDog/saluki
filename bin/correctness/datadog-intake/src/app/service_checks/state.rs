@@ -1,11 +1,17 @@
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Deserializer};
-use stele::ServiceCheck;
+use stele::{IntakeRequest, RequestRoute, ServiceCheck};
+
+use crate::app::{
+    requests::{records_after, LatestRows, RequestSeq},
+    RequestHead,
+};
 
 #[derive(Clone)]
 pub struct ServiceChecksState {
-    checks: Arc<Mutex<Vec<ServiceCheck>>>,
+    requests: Arc<Mutex<Vec<IntakeRequest<Vec<ServiceCheck>>>>>,
+    seq: RequestSeq,
 }
 
 // DDA sends explicit `null` for optional string/array fields rather than omitting them.
@@ -35,17 +41,33 @@ pub struct CheckRunItem {
 }
 
 impl ServiceChecksState {
-    pub fn new() -> Self {
+    pub(crate) fn new(seq: RequestSeq) -> Self {
         Self {
-            checks: Arc::new(Mutex::new(Vec::new())),
+            requests: Arc::new(Mutex::new(Vec::new())),
+            seq,
         }
     }
 
+    /// Dumps the service checks of all requests, in the order that the requests arrived.
     pub fn dump_checks(&self) -> Vec<ServiceCheck> {
-        self.checks.lock().unwrap().clone()
+        let requests = self.requests.lock().unwrap();
+        requests
+            .iter()
+            .flat_map(|request| request.items().iter().cloned())
+            .collect()
     }
 
-    pub fn merge_check_run_payload(&self, items: Vec<CheckRunItem>) {
+    /// Dumps the requests that carried service checks, and have a number greater than `after`.
+    pub fn dump_requests_after(&self, after: u64) -> Vec<IntakeRequest<Vec<ServiceCheck>>> {
+        records_after(&self.requests.lock().unwrap(), after)
+    }
+
+    /// Adds a row to `rows` for each `User-Agent` that sent a request.
+    pub fn latest(&self, rows: &mut LatestRows) {
+        rows.add(RequestRoute::ServiceChecks, &self.requests.lock().unwrap());
+    }
+
+    pub fn merge_check_run_payload(&self, head: RequestHead, items: Vec<CheckRunItem>) {
         let new_checks: Vec<ServiceCheck> = items
             .into_iter()
             .map(|item| {
@@ -60,6 +82,7 @@ impl ServiceChecksState {
             })
             .collect();
 
-        self.checks.lock().unwrap().extend(new_checks);
+        let mut requests = self.requests.lock().unwrap();
+        requests.push(head.into_request(new_checks, self.seq.next()));
     }
 }

@@ -45,23 +45,12 @@ procedure:
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: control, process: comparison, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: control, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
-  # lets the Agent and ADP flush.
-  - {step: process_stable_for, on: load, duration: 32s}
-  # ADP sends the control gauges itself, and does not proxy them to the Agent.
+  # Both intakes hold everything once their side has sent no metrics for a while. `compare` reads the random load of
+  # both sides, which has no known names. ADP sends the control gauges and the load itself, and does not proxy them to
+  # the Agent.
   - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        # The random load has no known names, so `min_series` is a floor under the about 980 series that its seed gives. The
-        # control gauges have known names and values.
-        metrics:
-          min_series: 900
-          series:
-            - {name: otlpprobe.ctl.a, metric_type: gauge, value: 1}
-            - {name: otlpprobe.ctl.b, metric_type: gauge, value: 2}
-            - {name: otlpprobe.ctl.c, metric_type: gauge, value: 3}
+      - {step: intake_settled, on: intake-adp, telemetry: otlp_metrics, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: otlp_metrics, sender: agent, timeout: 2m}
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -69,3 +58,16 @@ procedure:
         sender: adp
         count: 3
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold everything.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # The random load has no known names, so `min_series` is a floor under the about 980 series that its seed gives. The
+    # control gauges have known names and values.
+    metrics:
+      min_series: 900
+      series:
+        - {name: otlpprobe.ctl.a, metric_type: gauge, value: 1}
+        - {name: otlpprobe.ctl.b, metric_type: gauge, value: 2}
+        - {name: otlpprobe.ctl.c, metric_type: gauge, value: 3}

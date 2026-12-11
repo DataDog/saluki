@@ -51,6 +51,12 @@ pub enum Feature {
 
     /// Containerd.
     Containerd,
+
+    /// Datadog Azure App Services extension.
+    ///
+    /// This implies that the application runs in the Datadog extension for Azure App Services, which sets
+    /// `DD_AZURE_APP_SERVICES` to `1`.
+    AzureAppServicesExtension,
 }
 
 fn get_env_var_or_empty(name: &str) -> String {
@@ -76,6 +82,23 @@ pub fn is_kubernetes() -> bool {
 
 fn is_kubernetes_with(is_present: impl Fn(&str) -> bool) -> bool {
     is_present("KUBERNETES_SERVICE_PORT") || is_present("KUBERNETES")
+}
+
+/// The environment variable that the Datadog Azure App Services extension sets to `1`.
+///
+/// This is not a Datadog configuration key: the schema has no setting for it, so the configuration system doesn't read
+/// it. The Agent reads it in the same way, in `serverlessenv.IsAzureAppServicesExtension`.
+const AZURE_APP_SERVICES_ENV_VAR: &str = "DD_AZURE_APP_SERVICES";
+
+/// Returns whether the process runs in the Datadog Azure App Services extension.
+///
+/// Mirrors the Agent's `serverlessenv.IsAzureAppServicesExtension`: the variable must be set to exactly `1`.
+fn has_azure_app_services_extension() -> bool {
+    azure_app_services_extension_from(std::env::var(AZURE_APP_SERVICES_ENV_VAR).ok().as_deref())
+}
+
+fn azure_app_services_extension_from(value: Option<&str>) -> bool {
+    value == Some("1")
 }
 
 fn file_exists<P>(path: P) -> bool
@@ -263,7 +286,7 @@ fn has_legacy_cgroupfs_root() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_kubernetes_with;
+    use super::{azure_app_services_extension_from, is_kubernetes_with};
 
     #[test]
     fn kubernetes_is_detected_from_either_environment_variable() {
@@ -279,6 +302,16 @@ mod tests {
                 is_kubernetes_with(|name| present.contains(&name)),
                 "{present:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_azure_app_services_extension_needs_the_variable_set_to_exactly_one() {
+        assert!(azure_app_services_extension_from(Some("1")));
+
+        assert!(!azure_app_services_extension_from(None));
+        for value in ["", "0", "true", "TRUE", " 1", "1 ", "11"] {
+            assert!(!azure_app_services_extension_from(Some(value)), "value {value:?}");
         }
     }
 }

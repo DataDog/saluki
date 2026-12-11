@@ -52,6 +52,7 @@ use tracing::{debug, info, warn};
 
 pub mod method;
 pub mod protocols;
+mod stateful_metrics;
 use self::method::{GrpcMethod, Headers, Method};
 
 /// The largest message that the listener accepts. A compressed batch of telemetry is well below this, and tonic's
@@ -98,7 +99,6 @@ impl GrpcIntakeState {
 
     /// Returns the state with `method` answering the calls to its path. A method of the same path that was there
     /// before is replaced.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn with_method<M: Method>(self, method: M) -> Self {
         let mut methods = (*self.methods).clone();
         methods.insert(M::PATH.to_string(), Arc::new(method));

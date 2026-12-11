@@ -323,7 +323,7 @@ fn send_grpc_payload(
             .notify(|status, delay| {
                 warn!(
                     delay_ms = delay.as_millis(),
-                    status = %status,
+                    %status,
                     "Retriable gRPC error, retrying after backoff."
                 );
             }),
@@ -381,7 +381,7 @@ fn create_grpc_client_with_backoff(
         .block_on(connect.retry(backoff).notify(|error, delay| {
             warn!(
                 delay_ms = delay.as_millis(),
-                error = %error,
+                %error,
                 "Failed to connect to gRPC endpoint. Retrying after backoff."
             );
         }))
@@ -565,7 +565,7 @@ fn send_http_payload(
                 .notify(|error, delay| {
                     warn!(
                         delay_ms = delay.as_millis(),
-                        error = %error,
+                        %error,
                         "Retriable HTTP error, retrying after backoff."
                     );
                 }),
