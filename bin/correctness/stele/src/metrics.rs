@@ -790,14 +790,8 @@ fn parse_resources(
 
         let mut resource_set = Vec::with_capacity(count);
         for (&type_idx, &name_idx) in type_indices.iter().zip(name_indices.iter()) {
-            let resource_type = resource_strings
-                .get(resource_index(type_idx)?)
-                .ok_or_else(|| generic_error!("Invalid resource type index {}", type_idx))?
-                .clone();
-            let resource_name = resource_strings
-                .get(resource_index(name_idx)?)
-                .ok_or_else(|| generic_error!("Invalid resource name index {}", name_idx))?
-                .clone();
+            let resource_type = resource_string(resource_strings, type_idx, "resource type index")?;
+            let resource_name = resource_string(resource_strings, name_idx, "resource name index")?;
             resource_set.push((resource_type, resource_name));
         }
 
@@ -808,10 +802,17 @@ fn parse_resources(
     Ok(resources)
 }
 
-fn resource_index(idx: i64) -> Result<usize, GenericError> {
-    let idx = usize::try_from(idx).map_err(|_| generic_error!("Invalid negative resource index: {}", idx))?;
-    idx.checked_sub(1)
-        .ok_or_else(|| generic_error!("Invalid zero resource index"))
+/// Resolves a 1-based index into the resource-string dictionary. Index 0 is the empty string, which ADP's V3 writer
+/// never stores in the dictionary.
+fn resource_string(resource_strings: &[String], idx: i64, field: &str) -> Result<String, GenericError> {
+    let idx = i64_to_usize(idx, field)?;
+    if idx == 0 {
+        return Ok(String::new());
+    }
+    resource_strings
+        .get(idx - 1)
+        .cloned()
+        .ok_or_else(|| generic_error!("Invalid {} {} (dict size {})", field, idx, resource_strings.len()))
 }
 
 /// Read the next f64 value from the appropriate value array based on `value_type`.
@@ -1206,16 +1207,17 @@ mod tests {
 
         let mut data = MetricData::new();
         data.dictNameStr = length_prefixed_strings(["my.metric"]);
+        // ADP's writer encodes an empty name as index 0. The Agent's writer stores it in the dictionary.
         data.dictResourceStr = length_prefixed_strings(["host", ""]);
-        data.dictResourceLen = vec![1];
-        data.dictResourceType = vec![1];
-        data.dictResourceName = vec![2];
-        data.types = vec![V3_METRIC_TYPE_GAUGE | V3_VALUE_TYPE_ZERO; 2];
-        data.nameRefs = vec![1, 0];
-        data.tagsetRefs = vec![0, 0];
-        data.resourcesRefs = vec![0, 1];
-        data.intervals = vec![0, 0];
-        data.numPoints = vec![0, 0];
+        data.dictResourceLen = vec![1, 1];
+        data.dictResourceType = vec![1, 1];
+        data.dictResourceName = vec![0, 2];
+        data.types = vec![V3_METRIC_TYPE_GAUGE | V3_VALUE_TYPE_ZERO; 3];
+        data.nameRefs = vec![1, 0, 0];
+        data.tagsetRefs = vec![0, 0, 0];
+        data.resourcesRefs = vec![0, 1, 1];
+        data.intervals = vec![0, 0, 0];
+        data.numPoints = vec![0, 0, 0];
 
         let mut payload = Payload::new();
         payload.metricData = Some(data).into();
@@ -1223,6 +1225,7 @@ mod tests {
         let metrics = Metric::try_from_v3(payload).expect("parse should succeed");
         assert!(metrics[0].context.tags.is_empty());
         assert_eq!(metrics[1].context.tags, vec!["host:".to_string()]);
+        assert_eq!(metrics[2].context.tags, vec!["host:".to_string()]);
     }
 
     #[test]
