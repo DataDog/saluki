@@ -639,7 +639,11 @@ fn filter_internal_telemetry_metrics(
 }
 
 fn is_internal_telemetry(metric: &NormalizedMetric) -> bool {
-    let name = metric.context().name();
+    is_internal_telemetry_name(metric.context().name())
+}
+
+/// Returns `true` if `name` is the name of a metric that a side sends about itself, which `compare` does not compare.
+pub(crate) fn is_internal_telemetry_name(name: &str) -> bool {
     name.starts_with("datadog.")
         || name.starts_with("n_o_i_n_d_e_x")
         || name.starts_with("system.")

@@ -824,10 +824,15 @@ A comparison case runs the Agent and ADP on the same load and compares what each
   Agent. Both senders send the same payloads.
 - Wait for the load to finish first. `log_contains` on `load`, with `process: comparison` and then `process: baseline`,
   waits for `Millstone finished sending`.
-- When `compare` reads items that no `intake_from` waits for with an exact `count`, wait for both sides to flush. A
-  `process_stable_for` on `load` for a little longer than an aggregation bucket gives them the time to flush. A
-  sender stays alive once it has sent everything, so the Agent and ADP can still resolve its identity. Random load,
-  statistics of traces, and series with points in more than one flush need this wait.
+- When `compare` reads items that no `intake_from` waits for with an exact `count`, wait until both intakes hold
+  everything with `intake_settled`, one step for each intake in one `parallel` block, before `compare`. Name the
+  sender of each side and what it sends: `dogstatsd` for a DogStatsD load, `otlp_metrics`, `logs`, `spans`, or
+  `traces` when `compare` reads trace stats. Put the case's `intake_from` steps in the same block. The step's module
+  doc says how long each one waits and why.
+- A sender stays alive once it has sent everything, so the Agent and ADP can still resolve its identity. A case whose
+  sides resolve the origin of the load checks the load after the block with `process_stable_for`, as
+  `dsd-origin-detection` does. The check fails on an exit at any time since the load started, so a short `duration`
+  covers the whole wait.
 - When the fixture has items with known names, wait for each side to deliver them with `intake_from`. Give each step
   an exact `count` when the fixture fixes the number of items.
 - End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. `compare`
