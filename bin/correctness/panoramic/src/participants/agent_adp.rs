@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use self::dogstatsd::{Capture, Replay, Stats};
 use super::datadog_agent::{
     self, ListenAt, Listener, With, DATADOG_YAML, DATADOG_YAML_PATH, DOGSTATSD_FORWARD, EVERY_OS, IMAGE, INTAKE,
-    NOT_WINDOWS, SHARED_ENV_INTAKE,
+    NOT_WINDOWS, SHARED_ENV_INTAKE, STATEFUL_INTAKE,
 };
 use crate::core::handle::{Handle, HandleError};
 use crate::core::participant::{Enclosure, Os, ParticipantType, SpecContext};
@@ -185,7 +185,11 @@ impl ParticipantType for AgentAdp {
             ready: BTreeMap::from([("dogstatsd_udp".to_string(), ready)]),
             processes: Some(processes),
             aliases: BTreeMap::from([(DATADOG_YAML, DATADOG_YAML_PATH)]),
-            consumes: BTreeMap::from([("intake", INTAKE), ("dogstatsd_forward", DOGSTATSD_FORWARD)]),
+            consumes: BTreeMap::from([
+                ("intake", INTAKE),
+                ("dogstatsd_forward", DOGSTATSD_FORWARD),
+                ("stateful_intake", STATEFUL_INTAKE),
+            ]),
             commands: BTreeMap::from([
                 ("adp".to_string(), program_command(ADP_COMMAND)?),
                 ("agent".to_string(), program_command(AGENT_COMMAND)?),
@@ -430,5 +434,74 @@ impl Operation for ConfigSet {
             )));
         }
         Ok(json!({}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::core::{case::CASE_FILE, plan::CasePlan};
+
+    const STATEFUL_ENDPOINT: &str = "DD_DATA_PLANE_EXPERIMENTAL_STATEFUL_METRICS_ENDPOINT";
+
+    /// Plans for Linux a case of a `datadog-intake` participant with a gRPC listener, and a `consumer` participant
+    /// with `extra` as more of its fields.
+    fn plan(consumer: &str, extra: &str) -> Result<CasePlan, Vec<String>> {
+        let config = format!(
+            "timeout: 1m\nsubject_os: [linux]\nparticipants:\n  intake:\n    type: datadog-intake\n    \
+             with: {{grpc: {{methods: [stateful_metrics]}}}}\n  adp:\n    type: {consumer}\n    subject: true\n{extra}\
+             procedure: []\n"
+        );
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("case");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(CASE_FILE), config).unwrap();
+        crate::load_and_plan(&dir, &BTreeMap::new())
+            .map(|mut plans| plans.remove(&Os::Linux).unwrap())
+            .map_err(|errors| errors.iter().map(ToString::to_string).collect())
+    }
+
+    #[test]
+    fn adp_sends_stateful_metrics_to_the_plain_http_origin_of_a_grpc_endpoint() {
+        for realization in ["{enclosure: linux-container}", "{enclosure: kubernetes-pod}"] {
+            let extra = format!("    realization: {realization}\n    connect: {{stateful_intake: intake.grpc}}\n");
+            let plan = plan("agent-adp", &extra).unwrap();
+            let adp = &plan.participants["adp"];
+
+            // The URL of a gRPC endpoint starts with `grpc://`, which ADP does not take.
+            let connection = &adp.connections["stateful_intake"];
+            assert!(connection.url.starts_with("grpc://"), "{}", connection.url);
+            let port = plan.participants["intake"].endpoints["grpc"].address.to_string();
+            let origin = adp.env[STATEFUL_ENDPOINT].to_string();
+            assert!(
+                origin == format!("http://intake:{port}") || origin == format!("http://127.0.0.1:{port}"),
+                "{realization}: {origin}"
+            );
+            assert_eq!(connection.delivers, [STATEFUL_ENDPOINT]);
+        }
+    }
+
+    #[test]
+    fn a_case_that_does_not_connect_stateful_intake_is_unaffected() {
+        let plan = plan("agent-adp", "    connect: {intake: intake.api}\n").unwrap();
+        let adp = &plan.participants["adp"];
+
+        assert!(!adp.env.contains_key(STATEFUL_ENDPOINT));
+        assert!(!adp.connections.contains_key("stateful_intake"));
+        assert!(adp.env.contains_key("DD_DD_URL"));
+    }
+
+    #[test]
+    fn stateful_intake_takes_a_grpc_endpoint_and_only_for_adp() {
+        let errors = plan("agent-adp", "    connect: {stateful_intake: intake.api}\n").unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.contains("takes grpc for 'stateful_intake'")),
+            "{errors:?}"
+        );
+
+        let errors = plan("agent", "    connect: {stateful_intake: intake.grpc}\n").unwrap_err();
+        assert!(errors.iter().any(|e| e.contains("stateful_intake")), "{errors:?}");
     }
 }
