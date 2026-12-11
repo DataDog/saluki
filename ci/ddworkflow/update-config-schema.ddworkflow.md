@@ -59,6 +59,11 @@ tells you. Make sure you actually see each command finish and get its exit statu
 it. Run them one at a time, because they share Cargo's build lock and slow each other down. Don't
 write the PR description until all three have finished.
 
+The sandbox can't pull images from Docker Hub or `ghcr.io`, but it can pull from
+`registry.ddbuild.io`, which mirrors the images the config recorder uses. When you re-record the
+config corpus, run `CONFIG_RECORDER_REGISTRY=registry.ddbuild.io/images/mirror make
+build-agent-config-corpus`. Re-recording can take a long time.
+
 ## Required Reading
 
 Before you start, read the following:
