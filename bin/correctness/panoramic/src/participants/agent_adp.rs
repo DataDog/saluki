@@ -449,8 +449,12 @@ mod tests {
     /// Plans for Linux a case of a `datadog-intake` participant with a gRPC listener, and a `consumer` participant
     /// with `extra` as more of its fields.
     fn plan(consumer: &str, extra: &str) -> Result<CasePlan, Vec<String>> {
+        plan_for(Os::Linux, consumer, extra)
+    }
+
+    fn plan_for(os: Os, consumer: &str, extra: &str) -> Result<CasePlan, Vec<String>> {
         let config = format!(
-            "timeout: 1m\nsubject_os: [linux]\nparticipants:\n  intake:\n    type: datadog-intake\n    \
+            "timeout: 1m\nsubject_os: [{os}]\nparticipants:\n  intake:\n    type: datadog-intake\n    \
              with: {{grpc: {{methods: [stateful_metrics]}}}}\n  adp:\n    type: {consumer}\n    subject: true\n{extra}\
              procedure: []\n"
         );
@@ -459,7 +463,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join(CASE_FILE), config).unwrap();
         crate::load_and_plan(&dir, &BTreeMap::new())
-            .map(|mut plans| plans.remove(&Os::Linux).unwrap())
+            .map(|mut plans| plans.remove(&os).unwrap())
             .map_err(|errors| errors.iter().map(ToString::to_string).collect())
     }
 
@@ -494,14 +498,34 @@ mod tests {
     }
 
     #[test]
-    fn stateful_intake_takes_a_grpc_endpoint_and_only_for_adp() {
+    fn stateful_intake_takes_a_grpc_endpoint() {
         let errors = plan("agent-adp", "    connect: {stateful_intake: intake.api}\n").unwrap_err();
         assert!(
             errors.iter().any(|e| e.contains("takes grpc for 'stateful_intake'")),
             "{errors:?}"
         );
+    }
 
+    #[test]
+    fn only_adp_and_not_the_agent_takes_stateful_intake() {
         let errors = plan("agent", "    connect: {stateful_intake: intake.grpc}\n").unwrap_err();
-        assert!(errors.iter().any(|e| e.contains("stateful_intake")), "{errors:?}");
+        assert!(
+            errors.iter().any(|e| e.contains(
+                "nothing uses this connection: participant type 'agent' knows 'dogstatsd_forward', 'intake',"
+            )),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_windows_container_does_not_take_stateful_intake() {
+        let extra = "    realization: {enclosure: windows-container}\n    connect: {stateful_intake: intake.grpc}\n";
+        let errors = plan_for(Os::Windows, "agent-adp", extra).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("nothing uses this connection: participant type 'agent-adp' knows 'intake', and")),
+            "{errors:?}"
+        );
     }
 }
