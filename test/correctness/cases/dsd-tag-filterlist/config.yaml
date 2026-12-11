@@ -47,9 +47,10 @@ procedure:
   # The sides resolved the origin of the load's senders while they flushed, so the load must not have exited before
   # now. An exit at any time since the load started fails this.
   - {step: process_stable_for, on: load, duration: 1s}
-  # Two sides that both ignore the filter send the same series, and agree. So each side must hold the filtered series
-  # without the tags that the filter removes. A series of `tagfilter.miss`, which no rule names, keeps `pod`, so the
-  # load reached the side with that tag.
+  # Two sides that both ignore the filter send the same series, and agree. So no series of a filtered name may hold a
+  # tag that the filter removes, and a tag that the filter keeps must survive. A series of `tagfilter.miss`, which no
+  # rule names, keeps `pod`, so the load reached the side with that tag. The absent keys have criteria of their own:
+  # `tags` would also narrow which series must lack the keys.
   - step: compare
     telemetry: metrics
     comparison: intake-adp
@@ -57,5 +58,7 @@ procedure:
     metrics:
       series:
         - {name: tagfilter.miss, tags: [pod:pod-a]}
-        - {name: tagfilter.exclude, tags: [env:prod], absent_tag_keys: [pod]}
-        - {name: tagfilter.include, tags: [env:prod], absent_tag_keys: [pod, service, version]}
+        - {name: tagfilter.exclude, absent_tag_keys: [pod]}
+        - {name: tagfilter.exclude, tags: [env:prod]}
+        - {name: tagfilter.include, absent_tag_keys: [pod, service, version]}
+        - {name: tagfilter.include, tags: [env:prod]}
