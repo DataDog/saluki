@@ -1,6 +1,8 @@
 //! Span concentrator for APM stats computation.
 
-use datadog_agent_apm::semantics::SemanticRegistryProvider;
+use std::sync::Arc;
+
+use datadog_agent_apm::semantics::{Registry, SemanticRegistryProvider};
 use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::event::trace::AttributeValueExt;
 use saluki_core::data_model::{
@@ -102,6 +104,9 @@ pub struct SpanConcentrator {
     /// Supplies embedded or remotely updated mappings from peer concepts to attribute names.
     registry: SemanticRegistryProvider,
 
+    /// The registry of the current input event buffer, which both the peer tag keys and the payload keys use.
+    registry_snapshot: Arc<Registry>,
+
     /// Bucket duration in nanoseconds
     bsize: u64,
 
@@ -152,7 +157,8 @@ impl SpanConcentrator {
         compute_stats_by_span_kind: bool, peer_tags_aggregation: bool, custom_peer_tags: &[MetaString],
         registry: SemanticRegistryProvider, bucket_duration_ns: u64, now: u64,
     ) -> Self {
-        let peer_tag_keys = PeerTagKeys::build(&registry.snapshot(), custom_peer_tags);
+        let registry_snapshot = registry.snapshot();
+        let peer_tag_keys = PeerTagKeys::build(&registry_snapshot, custom_peer_tags);
 
         Self {
             compute_stats_by_span_kind,
@@ -161,6 +167,7 @@ impl SpanConcentrator {
             custom_peer_tags: custom_peer_tags.to_vec(),
             additional_metric_tag_keys: Vec::new(),
             registry,
+            registry_snapshot,
             bsize: bucket_duration_ns,
             oldest_ts: align_ts(now, bucket_duration_ns),
             buffer_len: DEFAULT_BUFFER_LEN,
@@ -206,14 +213,21 @@ impl SpanConcentrator {
         std::mem::take(&mut self.future_clamps)
     }
 
-    /// Updates the peer tag names used to group subsequent spans when the provider's registry changes.
+    /// Takes the provider's current registry, and updates the peer tag names used to group subsequent spans when it
+    /// changed.
     ///
     /// Compares registry fingerprints and rebuilds the key set only when they differ, preserving custom peer tags.
-    /// Call before converting spans from each input event buffer, so all spans in the buffer use one key set.
-    /// Already aggregated stats are unchanged.
+    /// Call before converting spans from each input event buffer, so all spans in the buffer use one key set and one
+    /// registry (see [`Self::registry_snapshot`]). Already aggregated stats are unchanged.
     pub fn refresh_registry(&mut self) {
+        self.registry_snapshot = self.registry.snapshot();
         self.peer_tag_keys
-            .refresh(&self.registry.snapshot(), &self.custom_peer_tags);
+            .refresh(&self.registry_snapshot, &self.custom_peer_tags);
+    }
+
+    /// Returns the registry that [`Self::refresh_registry`] took for the current input event buffer.
+    pub fn registry_snapshot(&self) -> &Registry {
+        &self.registry_snapshot
     }
 
     pub fn flush(&mut self, now: u64, force: bool) -> Vec<ClientStatsPayload> {
@@ -313,7 +327,7 @@ impl SpanConcentrator {
             .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0);
         let matching_peer_tags = self.matching_peer_tags(span, &span_kind);
-        // The Agent reads `_dd.svc_src` from the span's meta, and uses an empty string when it is missing.
+        // A span without `_dd.svc_src` has an empty service source.
         let service_source = span
             .attributes
             .get(TAG_SERVICE_SOURCE)

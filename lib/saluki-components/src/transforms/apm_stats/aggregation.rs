@@ -359,8 +359,8 @@ pub struct PayloadAggregationKey {
     pub image_tag: MetaString,
     pub lang: MetaString,
     pub process_tags_hash: u64,
-    /// The root span's `_dd.base_service`. It separates payloads, and no payload carries it: the Datadog stats
-    /// protocol has no field for it. Empty when the root span has none.
+    /// The base service of the local root span. It separates payloads, and no payload carries it: the stats protocol
+    /// has no field for it. Empty when the root span has none.
     pub base_service: MetaString,
 }
 

@@ -141,10 +141,10 @@ fn get_field_serde_annotation(field: &FieldDescriptor, serde_custom_fn_suffix: O
     }
 }
 
-/// Returns the MessagePack key of a field whose Go struct tag sets one, instead of the field name.
+/// Returns the MessagePack key of a field that the stats protocol names differently from its field name.
 fn msgpack_key_override(field: &FieldDescriptor) -> Option<&'static str> {
     match field.full_name().as_str() {
-        // The Agent tags this field with `msg:"srv_src"` (`@inject_tag` in `stats.proto`).
+        // The stats protocol names this field `srv_src`.
         "datadog.trace.ClientGroupedStats.service_source" => Some("srv_src"),
         _ => None,
     }

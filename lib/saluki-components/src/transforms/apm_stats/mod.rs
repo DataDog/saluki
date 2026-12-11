@@ -9,7 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use datadog_agent_apm::semantics::SemanticRegistryProvider;
+use datadog_agent_apm::semantics::{lookup_string, Concept, SemanticRegistryProvider};
 use metrics::Counter;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
@@ -39,15 +39,15 @@ use tokio::{
 use tracing::{debug, error};
 
 use crate::common::datadog::container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL};
-use crate::common::datadog::get_tracer_hostname;
 use crate::common::datadog::version_data::ContainerVersionData;
+use crate::common::datadog::{get_root_span_index, get_tracer_hostname};
+use crate::common::otlp::semantics::DdSpanAccessor;
 use crate::common::otlp::util::extract_trace_container_tags;
 use crate::common::traces::normalize::normalized_tag_value;
 use crate::common::traces::TAG_PROCESS_TAGS;
 use crate::config::{AgentEnv, ContainerTagsBuffer};
 
 mod aggregation;
-use self::aggregation::TAG_BASE_SERVICE;
 pub(crate) use self::aggregation::{process_tags_hash, PayloadAggregationKey};
 
 mod peer_ip_quantize;
@@ -351,8 +351,8 @@ impl ApmStats {
     /// Clears the container ID and the process tags that the `disable_cid_stats` and `disable_process_stats` features
     /// turn off.
     ///
-    /// The trace-agent clears them before it builds the payload key, in `addNow`. The container tags stay, as they do
-    /// there: stats keep the tags of a container by its ID, so without an ID they go nowhere.
+    /// This runs on the payload key as well, so traces that differ only in a cleared dimension share a payload. The
+    /// container tags stay: stats keep the tags of a container by its ID, so without an ID they go nowhere.
     fn apply_disabled_stats_dimensions(&self, infra_tags: &mut InfraTags, payload_key: &mut PayloadAggregationKey) {
         if self.disable_cid_stats {
             infra_tags.container_id = MetaString::empty();
@@ -523,11 +523,18 @@ impl ApmStats {
                 .unwrap_or_default()
         };
 
-        // The trace-agent reads the base service from the root span alone. A trace without one has an empty base
-        // service.
-        let base_service = root_span
-            .and_then(|s| s.attributes.get(TAG_BASE_SERVICE).and_then(AttributeValue::as_string))
-            .cloned()
+        // The base service comes from the local root span alone, through the registry that peer tags use, so a
+        // remapped attribute counts. A trace without one has an empty base service.
+        let base_service = get_root_span_index(trace.spans())
+            .and_then(|idx| trace.spans().get(idx))
+            .and_then(|root| {
+                lookup_string(
+                    self.concentrator.registry_snapshot(),
+                    &DdSpanAccessor::new(root),
+                    Concept::DdBaseService,
+                )
+            })
+            .map(MetaString::from)
             .unwrap_or_default();
 
         PayloadAggregationKey {
@@ -2533,41 +2540,95 @@ mod tests {
     }
 
     #[test]
-    fn the_payload_key_carries_the_base_service_of_the_root_span() {
-        let transform = transform_with_workload_provider(None);
+    fn the_payload_key_carries_the_base_service_of_the_local_root_span() {
         let now = now_nanos();
-        let root = |attributes: &[(&str, &str)]| measured_span_at(now, 1, 0, attributes);
-        let child = |attributes: &[(&str, &str)]| measured_span_at(now, 2, 1, attributes);
-        let base_service = |trace: &Trace| {
-            transform
-                .build_payload_key(trace, "", ContainerVersionData::default())
-                .base_service
-        };
+        let span =
+            |span_id, parent_id, attributes: &[(&str, &str)]| measured_span_at(now, span_id, parent_id, attributes);
+        let default_transform = transform_with_workload_provider(None);
 
-        for ingest_info in [
-            TraceIngestInfo::Datadog,
-            TraceIngestInfo::Otlp {
-                receiver_sampling_rate: 1.0,
-            },
-        ] {
-            let with_base = Trace::new(vec![root(&[("_dd.base_service", "base")])], ingest_info);
-            assert_eq!(base_service(&with_base), "base");
+        // A registry update moves the base service to `custom.base`, and the next input buffer picks it up.
+        let (publisher, provider) = TestRegistryPublisher::new();
+        let mut remapped_transform = transform_with_workload_provider(None);
+        remapped_transform.concentrator = SpanConcentrator::new(true, true, &[], provider, now);
+        let remapped = registry_json(
+            r#"{"_dd.base_service": {"fallbacks": [
+                {"name": "custom.base", "provider": "datadog", "type": "string"}]}}"#,
+        );
+        publisher.accept_registry(
+            Registry::from_json(&remapped).expect("remapped registry should parse"),
+            "remapped",
+        );
+        remapped_transform.concentrator.refresh_registry();
 
-            // Only the root span counts, wherever it is in the trace.
-            let root_after_child = Trace::new(
+        // The `bool` says whether the registry maps the base service to `custom.base`.
+        let cases: [(&str, bool, Vec<Span>, &str); 8] = [
+            (
+                "literal tag on the root",
+                false,
+                vec![span(1, 0, &[("_dd.base_service", "base")])],
+                "base",
+            ),
+            (
+                "root listed after a child that has its own",
+                false,
                 vec![
-                    child(&[("_dd.base_service", "child")]),
-                    root(&[("_dd.base_service", "base")]),
+                    span(2, 1, &[("_dd.base_service", "child")]),
+                    span(1, 0, &[("_dd.base_service", "base")]),
                 ],
-                ingest_info,
-            );
-            assert_eq!(base_service(&root_after_child), "base");
-            let child_only = Trace::new(vec![root(&[]), child(&[("_dd.base_service", "child")])], ingest_info);
-            assert_eq!(base_service(&child_only), "");
+                "base",
+            ),
+            (
+                "root whose parent is outside the chunk, after a child",
+                false,
+                vec![
+                    span(2, 1, &[("_dd.base_service", "child")]),
+                    span(1, 99, &[("_dd.base_service", "base")]),
+                ],
+                "base",
+            ),
+            ("no tag", false, vec![span(1, 0, &[])], ""),
+            (
+                "tag on a child only",
+                false,
+                vec![span(1, 0, &[]), span(2, 1, &[("_dd.base_service", "child")])],
+                "",
+            ),
+            (
+                "remapped attribute on the root",
+                true,
+                vec![span(1, 0, &[("custom.base", "custom")])],
+                "custom",
+            ),
+            (
+                "literal tag once it is remapped away",
+                true,
+                vec![span(1, 0, &[("_dd.base_service", "base")])],
+                "",
+            ),
+            (
+                "remapped attribute on a child only",
+                true,
+                vec![span(1, 0, &[]), span(2, 1, &[("custom.base", "custom")])],
+                "",
+            ),
+        ];
 
-            // A root without one has an empty base service.
-            let without_base = Trace::new(vec![root(&[])], ingest_info);
-            assert_eq!(base_service(&without_base), "");
+        for (name, remapped, spans, expected) in cases {
+            let transform = if remapped {
+                &remapped_transform
+            } else {
+                &default_transform
+            };
+            for ingest_info in [
+                TraceIngestInfo::Datadog,
+                TraceIngestInfo::Otlp {
+                    receiver_sampling_rate: 1.0,
+                },
+            ] {
+                let trace = Trace::new(spans.clone(), ingest_info);
+                let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+                assert_eq!(key.base_service, expected, "{name}");
+            }
         }
     }
 

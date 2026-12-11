@@ -514,8 +514,8 @@ mod tests {
     }
 
     #[test]
-    fn grouped_stats_carry_the_service_source_and_additional_metric_tags_under_the_agents_msgpack_keys() {
-        // The Agent's `ClientGroupedStats` names the service source key `srv_src`, not `ServiceSource`.
+    fn grouped_stats_carry_the_service_source_and_additional_metric_tags_under_the_stats_wire_keys() {
+        // The stats protocol names the service source key `srv_src`, not `ServiceSource`.
         let grouped = ClientGroupedStats::new("svc", "op", "res")
             .with_service_source("m")
             .with_additional_metric_tags(vec![MetaString::from("aas.site.name:a"), MetaString::from("k:v")]);
