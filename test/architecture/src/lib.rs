@@ -375,7 +375,7 @@ mod tests {
         let lib = root.join("lib");
         let allowed = BTreeSet::from([
             Path::new("lib/saluki-common/src/time.rs"),
-            Path::new("lib/saluki-components/src/sources/dogstatsd/replay/writer.rs"),
+            Path::new("lib/saluki-components/src/common/datadog/dogstatsd/writer.rs"),
             Path::new("lib/saluki-core/src/accounting/limiter.rs"),
             Path::new("lib/saluki-core/src/runtime/dedicated.rs"),
             Path::new("lib/saluki-core/src/topology/built.rs"),
