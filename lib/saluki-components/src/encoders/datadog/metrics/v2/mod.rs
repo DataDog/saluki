@@ -7,14 +7,14 @@ use protobuf::{rt::WireType, CodedOutputStream, Enum};
 use saluki_common::iter::ReusableDeduplicator;
 use saluki_core::data_model::{
     event::metric::{Metric, MetricOrigin, MetricValues},
-    tags::{BorrowedTag, SharedTagSet},
+    tags::SharedTagSet,
 };
 use saluki_error::GenericError;
 use tracing::warn;
 
 use super::{
     endpoint::{EndpointConfiguration, MetricsEndpoint},
-    metric_has_emittable_values, metric_tags, sketch_has_emittable_values, v1,
+    metric_has_emittable_values, metric_tags, sketch_has_emittable_values, v1, SeriesResources,
 };
 use crate::common::datadog::{
     io::RB_BUFFER_CHUNK_SIZE,
@@ -284,12 +284,21 @@ fn encode_series_metric(
     // Write the metric name and tags.
     output_stream.write_string(constants::SERIES_METRIC_FIELD_NUMBER, metric.context().name())?;
 
-    let deduplicated_tags = tags_deduplicator.deduplicated(metric_tags(metric, additional_tags));
-    write_series_tags(deduplicated_tags, output_stream, scratch_buf)?;
+    let series_resources = SeriesResources::from_metric(metric, additional_tags, tags_deduplicator);
+    let deduplicated_tags = tags_deduplicator
+        .deduplicated(metric_tags(metric, additional_tags))
+        .filter(|tag| series_resources.keeps_tag(tag));
+    write_tags(output_stream, constants::SERIES_TAGS_FIELD_NUMBER, deduplicated_tags)?;
 
-    // Set the host resource. The Agent leaves it out when the host is empty.
+    // Write the host resource, then the resources from the tags. The Agent leaves the host out when it is empty.
     if let Some(host) = metric.context().host().filter(|host| !host.is_empty()) {
         write_resource(output_stream, scratch_buf, "host", host)?;
+    }
+    if let Some(device) = series_resources.device {
+        write_resource(output_stream, scratch_buf, "device", device)?;
+    }
+    for (resource_type, resource_name) in series_resources.resources {
+        write_resource(output_stream, scratch_buf, resource_type, resource_name)?;
     }
 
     // Write the origin metadata, if it exists.
@@ -365,8 +374,9 @@ fn encode_sketch_metric(
     // Write the metric name and tags.
     output_stream.write_string(constants::SKETCH_METRIC_FIELD_NUMBER, metric.context().name())?;
 
+    // A sketch keeps the `device:` and `dd.internal.resource:` tags as tags, as the Agent does.
     let deduplicated_tags = tags_deduplicator.deduplicated(metric_tags(metric, additional_tags));
-    write_sketch_tags(deduplicated_tags, output_stream, scratch_buf)?;
+    write_tags(output_stream, constants::SKETCH_TAGS_FIELD_NUMBER, deduplicated_tags)?;
 
     // Write the host.
     output_stream.write_string(
@@ -527,52 +537,17 @@ fn write_dogsketch(
     )
 }
 
-fn write_tags<'a, I, F>(
-    tags: I, output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>, tag_encoder: F,
+fn write_tags<'a, I>(
+    output_stream: &mut CodedOutputStream<'_>, field_number: u32, tags: I,
 ) -> Result<(), protobuf::Error>
 where
     I: Iterator<Item = &'a str>,
-    F: Fn(&str, &mut CodedOutputStream<'_>, &mut Vec<u8>) -> Result<(), protobuf::Error>,
 {
     for tag in tags {
-        tag_encoder(tag, output_stream, scratch_buf)?;
+        output_stream.write_string(field_number, tag)?;
     }
 
     Ok(())
-}
-
-fn write_series_tags<'a, I>(
-    tags: I, output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>,
-) -> Result<(), protobuf::Error>
-where
-    I: Iterator<Item = &'a str>,
-{
-    write_tags(tags, output_stream, scratch_buf, |tag, os, buf| {
-        // If this is a resource tag, we'll convert it directly to a resource entry.
-        match BorrowedTag::from(tag).name_and_value() {
-            ("dd.internal.resource", value) => {
-                if let Some((resource_type, resource_name)) = value.and_then(|value| value.split_once(':')) {
-                    write_resource(os, buf, resource_type, resource_name)
-                } else {
-                    Ok(())
-                }
-            }
-            // We're dealing with a normal tag.
-            _ => os.write_string(constants::SERIES_TAGS_FIELD_NUMBER, tag),
-        }
-    })
-}
-
-fn write_sketch_tags<'a, I>(
-    tags: I, output_stream: &mut CodedOutputStream<'_>, scratch_buf: &mut Vec<u8>,
-) -> Result<(), protobuf::Error>
-where
-    I: Iterator<Item = &'a str>,
-{
-    write_tags(tags, output_stream, scratch_buf, |tag, os, _buf| {
-        // We always write the tags as-is, without any special handling for resource tags.
-        os.write_string(constants::SKETCH_TAGS_FIELD_NUMBER, tag)
-    })
 }
 
 fn write_nested_message<F>(
@@ -632,18 +607,148 @@ where
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use datadog_protos::metrics::Sketch;
+    use datadog_protos::metrics::{MetricSeries, Sketch};
     use ddsketch::DDSketch;
     use protobuf::{CodedOutputStream, Message};
     use saluki_common::iter::ReusableDeduplicator;
     use saluki_core::data_model::{
         event::metric::{context::Context, Metric, MetricMetadata, MetricValues},
-        tags::SharedTagSet,
+        tags::{SharedTagSet, Tag, TagSet},
     };
     use stringtheory::MetaString;
 
     use super::{encode_series_metric, encode_sketch_metric, v1, MetricsEndpoint, MetricsEndpointEncoder};
     use crate::common::datadog::request_builder::EndpointEncoder as _;
+
+    fn tag_set(tags: &[&'static str]) -> TagSet {
+        tags.iter().copied().map(Tag::from_static).collect()
+    }
+
+    fn encode_series(metric: &Metric, additional_tags: &SharedTagSet) -> MetricSeries {
+        let mut scratch_buf = Vec::new();
+        let mut tags_deduplicator = ReusableDeduplicator::new();
+        let mut payload = Vec::new();
+        {
+            let mut writer = CodedOutputStream::vec(&mut payload);
+            encode_series_metric(
+                metric,
+                additional_tags,
+                &mut writer,
+                &mut scratch_buf,
+                &mut tags_deduplicator,
+            )
+            .expect("series metric should encode");
+            writer.flush().expect("payload should flush");
+        }
+
+        MetricSeries::parse_from_bytes(&payload).expect("payload should decode")
+    }
+
+    fn resources(series: &MetricSeries) -> Vec<(&str, &str)> {
+        series
+            .resources
+            .iter()
+            .map(|resource| (resource.type_.as_str(), resource.name.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn series_moves_device_and_internal_resource_tags_to_resources() {
+        let context = Context::from_static_parts(
+            "series.resources",
+            &[
+                "env:prod",
+                "device:eth0",
+                "dd.internal.resource:pod:pod-a",
+                "dd.internal.resource:malformed",
+                "dd.internal.resource:container:container-a",
+                "device",
+                "dd.internal.resource",
+            ],
+        )
+        .with_host(MetaString::from_static("host-a"));
+        let metric = Metric::gauge(context, 1.0);
+
+        let series = encode_series(&metric, &SharedTagSet::default());
+        assert_eq!(series.tags, ["env:prod", "device", "dd.internal.resource"]);
+        assert_eq!(
+            resources(&series),
+            [
+                ("host", "host-a"),
+                ("device", "eth0"),
+                ("pod", "pod-a"),
+                ("container", "container-a")
+            ]
+        );
+    }
+
+    #[test]
+    fn hostless_series_moves_device_tag_to_a_resource() {
+        let context = Context::from_static_parts("series.hostless", &["env:prod", "device:eth0"]);
+        let metric = Metric::gauge(context, 1.0);
+
+        let series = encode_series(&metric, &SharedTagSet::default());
+        assert_eq!(series.tags, ["env:prod"]);
+        assert_eq!(resources(&series), [("device", "eth0")]);
+    }
+
+    // DogStatsD origin enrichment adds the tags of the origin as origin tags of the context. The encoder reads them
+    // like the instrumented tags and the additional tags.
+    #[test]
+    fn series_moves_device_and_internal_resource_origin_and_additional_tags_to_resources() {
+        let context = Context::from_static_parts("series.origin", &["env:prod"])
+            .with_host(MetaString::from_static("host-a"))
+            .with_origin_tags(tag_set(&["team:core", "device:eth0", "dd.internal.resource:pod:pod-a"]));
+        let additional_tags = SharedTagSet::from(tag_set(&["dd.internal.resource:container:container-a"]));
+        let metric = Metric::gauge(context, 1.0);
+
+        let series = encode_series(&metric, &additional_tags);
+        assert_eq!(series.tags, ["env:prod", "team:core"]);
+        assert_eq!(
+            resources(&series),
+            [
+                ("host", "host-a"),
+                ("device", "eth0"),
+                ("pod", "pod-a"),
+                ("container", "container-a")
+            ]
+        );
+    }
+
+    #[test]
+    fn sketch_keeps_device_and_internal_resource_tags_as_tags() {
+        let context = Context::from_static_parts(
+            "sketch.resources",
+            &["env:prod", "device:eth0", "dd.internal.resource:pod:pod-a"],
+        )
+        .with_host(MetaString::from_static("host-a"));
+        let metric = Metric::distribution(context, [1.0, 2.0]);
+
+        let mut scratch_buf = Vec::new();
+        let mut packed_scratch_buf = Vec::new();
+        let mut tags_deduplicator = ReusableDeduplicator::new();
+        let mut payload = Vec::new();
+        {
+            let mut writer = CodedOutputStream::vec(&mut payload);
+            encode_sketch_metric(
+                &metric,
+                &SharedTagSet::default(),
+                &mut writer,
+                &mut scratch_buf,
+                &mut packed_scratch_buf,
+                &mut tags_deduplicator,
+            )
+            .expect("sketch metric should encode");
+            writer.flush().expect("payload should flush");
+        }
+
+        let sketch = Sketch::parse_from_bytes(&payload).expect("payload should decode");
+        assert_eq!(
+            sketch.tags,
+            ["env:prod", "device:eth0", "dd.internal.resource:pod:pod-a"]
+        );
+        assert_eq!(sketch.host, "host-a");
+    }
 
     #[test]
     fn histogram_vs_sketch_identical_payload() {
