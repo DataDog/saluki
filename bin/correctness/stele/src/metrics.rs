@@ -513,10 +513,9 @@ impl Metric {
                         resources_dict.len()
                     )
                 })?;
-                if let Some((_, host_name)) = resources
-                    .iter()
-                    .find(|(resource_type, resource_name)| resource_type == "host" && !resource_name.is_empty())
-                {
+                // The Datadog Agent writes no `host` resource for a metric without a hostname. A resource with an
+                // empty name becomes a bare `host:` tag, so the comparison reports it.
+                if let Some((_, host_name)) = resources.iter().find(|(resource_type, _)| resource_type == "host") {
                     tags.push(format!("host:{}", host_name));
                 }
             }
@@ -1199,6 +1198,31 @@ mod tests {
         assert!(metrics[0].context.tags.contains(&"env:prod".to_string()));
         assert!(metrics[0].context.tags.contains(&"host:server-1".to_string()));
         assert!(!metrics[0].context.tags.iter().any(|tag| tag.starts_with("device:")));
+    }
+
+    #[test]
+    fn try_from_v3_keeps_empty_host_resource() {
+        use datadog_protos::metrics::v3::{MetricData, Payload};
+
+        let mut data = MetricData::new();
+        data.dictNameStr = length_prefixed_strings(["my.metric"]);
+        data.dictResourceStr = length_prefixed_strings(["host", ""]);
+        data.dictResourceLen = vec![1];
+        data.dictResourceType = vec![1];
+        data.dictResourceName = vec![2];
+        data.types = vec![V3_METRIC_TYPE_GAUGE | V3_VALUE_TYPE_ZERO; 2];
+        data.nameRefs = vec![1, 0];
+        data.tagsetRefs = vec![0, 0];
+        data.resourcesRefs = vec![0, 1];
+        data.intervals = vec![0, 0];
+        data.numPoints = vec![0, 0];
+
+        let mut payload = Payload::new();
+        payload.metricData = Some(data).into();
+
+        let metrics = Metric::try_from_v3(payload).expect("parse should succeed");
+        assert!(metrics[0].context.tags.is_empty());
+        assert_eq!(metrics[1].context.tags, vec!["host:".to_string()]);
     }
 
     #[test]
