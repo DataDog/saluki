@@ -1,0 +1,7 @@
+# Configuration for ast-grep, which runs our custom lints.
+#
+# Run `make check-lints` to test the rules and scan the code.
+ruleDirs:
+  - .lints/rules
+testConfigs:
+  - testDir: .lints/tests
