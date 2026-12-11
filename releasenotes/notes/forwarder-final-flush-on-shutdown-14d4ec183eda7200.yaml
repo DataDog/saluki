@@ -1,0 +1,28 @@
+upgrade:
+  - |
+    Agent Data Plane now waits for forwarder requests in flight at shutdown
+    unless ``forwarder_stop_wait_for_inflight`` is set, while the core Agent
+    default is ``false``. With ``false``, the shutdown cancels a final flush that
+    is already in flight. Set ``forwarder_stop_wait_for_inflight: false`` to
+    cancel requests in flight at once.
+fixes:
+  - |
+    Agent Data Plane now tries to send the final metrics flush when it stops.
+    After the forwarder's input closes, each endpoint sends the payloads that
+    wait for a first attempt, for at most ``forwarder_stop_timeout`` (2 seconds
+    by default). It does not retry failed payloads or wait for a backoff.
+    Payloads that are not delivered stay in the retry queue, which is persisted
+    only when disk storage is enabled.
+  - |
+    With ``forwarder_stop_wait_for_inflight`` enabled, requests in flight when
+    the forwarder's input closes are now cancelled when
+    ``forwarder_stop_timeout`` elapses, instead of running until the request
+    timeout.
+  - |
+    The Datadog metrics and traces encoders now flush their last payloads as
+    soon as their input ends, instead of after their flush timeout.
+  - |
+    A forwarder endpoint no longer stops sending while it reads the body of an
+    error response. A body that never arrives no longer stalls the endpoint, and
+    it no longer delays persisting the retry queue past
+    ``forwarder_stop_timeout`` at shutdown.

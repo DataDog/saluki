@@ -61,6 +61,7 @@ pub(crate) fn forwarder_configuration(shared: &SharedConfiguration) -> Forwarder
         },
         connection_reset_interval_secs: forwarder.connection_reset_interval,
         stop_wait_for_inflight: forwarder.stop_wait_for_inflight,
+        stop_timeout: forwarder.stop_timeout,
         v3_api: v3_api(&shared.metrics_encoding.v3_api),
         use_v3_api: use_v3_api(&shared.metrics_encoding),
         serializer_compressor_kind: endpoints.compression.compressor_kind.clone(),
@@ -389,6 +390,7 @@ mod tests {
         assert_eq!(ForwarderHttpProtocol::Http1, config.http_protocol);
         assert_eq!(23, config.connection_reset_interval_secs);
         assert!(config.stop_wait_for_inflight);
+        assert_eq!(Duration::from_secs(32), config.stop_timeout);
         assert_eq!(expected_v3_api(), config.v3_api);
         assert_eq!(expected_use_v3_api(), config.use_v3_api);
         assert_eq!("gzip", config.serializer_compressor_kind);
