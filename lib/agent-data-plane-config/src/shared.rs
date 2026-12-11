@@ -138,8 +138,87 @@ pub struct StaticTagSettings {
 
     /// Kubernetes cluster name used for the EKS Fargate cluster tag.
     ///
+    /// The tag value replaces each `_` with `-`. A name that isn't valid adds no tag. See
+    /// [`StaticTagSettings::kube_cluster_name`].
+    ///
     /// Defaults to empty, which omits `kube_cluster_name` unless the configured global tags already provide one.
     pub cluster_name: String,
+
+    /// How the Agent is deployed on ECS.
+    ///
+    /// On ECS Managed Instances, only [`EcsDeploymentMode::Sidecar`] makes the deployment a sidecar, which gets the
+    /// static tags.
+    ///
+    /// Defaults to [`EcsDeploymentMode::Auto`].
+    pub ecs_deployment_mode: EcsDeploymentMode,
+}
+
+impl StaticTagSettings {
+    /// Returns the value of the `kube_cluster_name` tag for `cluster_name`, or `None` if the name isn't valid.
+    ///
+    /// A valid name is at most 254 bytes long, and is made of labels separated by `.`. Each label holds lowercase ASCII
+    /// letters, digits, `-` and `_`, and starts and ends with a letter or a digit. A label has no length limit of its
+    /// own. The value replaces each `_` with `-`, so that it complies with RFC 1123.
+    ///
+    /// The 254-byte limit assumes an empty hostname, as in a sidecar. The Agent rejects a name when
+    /// `<hostname>-<name>` is longer than 255 bytes, so this limit is wrong for a caller that has a hostname.
+    pub fn kube_cluster_name(&self) -> Option<String> {
+        const MAX_LEN: usize = 254;
+
+        fn is_valid_label(label: &str) -> bool {
+            let is_alphanumeric = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+            let bytes = label.as_bytes();
+            match (bytes.first(), bytes.last()) {
+                (Some(first), Some(last)) => {
+                    is_alphanumeric(first)
+                        && is_alphanumeric(last)
+                        && bytes
+                            .iter()
+                            .all(|byte| is_alphanumeric(byte) || *byte == b'-' || *byte == b'_')
+                }
+                _ => false,
+            }
+        }
+
+        let name = &self.cluster_name;
+        (name.len() <= MAX_LEN && name.split('.').all(is_valid_label)).then(|| name.replace('_', "-"))
+    }
+}
+
+/// How the Agent is deployed on ECS (`ecs_deployment_mode`).
+///
+/// Each variant serializes to the spelling [`FromStr`] reads, so a serialized mode round-trips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum EcsDeploymentMode {
+    /// Detect the mode from the launch type: a sidecar on ECS Fargate, a daemon elsewhere.
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+
+    /// One Agent monitors every task on the host.
+    #[serde(rename = "daemon")]
+    Daemon,
+
+    /// The Agent runs in the task it monitors.
+    #[serde(rename = "sidecar")]
+    Sidecar,
+}
+
+impl FromStr for EcsDeploymentMode {
+    type Err = Error;
+
+    /// Parses a mode. An empty value is `auto`. The spelling is case-sensitive, because the Agent compares the exact
+    /// spelling when it decides whether the deployment is a sidecar.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "auto" | "" => Ok(Self::Auto),
+            "daemon" => Ok(Self::Daemon),
+            "sidecar" => Ok(Self::Sidecar),
+            _ => Err(Error::new_without_source(format!(
+                "unknown ECS deployment mode `{value}`; expected `auto`, `daemon`, or `sidecar`"
+            ))),
+        }
+    }
 }
 
 /// Primary outbound endpoints plus the forwarder, proxy, TLS, and compression settings that apply
