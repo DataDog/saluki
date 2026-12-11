@@ -1058,8 +1058,8 @@ metrics:
     - {name: timestamp.probe.gauge, metric_type: gauge, timestamp: 1656582010, value: 7.0}
 ```
 
-If a side aggregates the sample, its point has the timestamp of a flush, and the criterion fails. The failure lists the
-timestamps that the series holds.
+If a side aggregates the sample, its point has the start time of its aggregation bucket, and the criterion fails. The
+failure lists the timestamps that the series holds.
 
 #### Check that a side drops a series
 

@@ -48,17 +48,21 @@ procedure:
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
       - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
+  # A timestamped point goes out at once, so the settle step can end before ADP's 60-second window closes. A side
+  # that wrongly aggregates the probe's distribution flushes it when the window closes, so the case waits for that
+  # flush before `compare` checks that the distribution is absent. The load keeps running while they flush.
+  - {step: process_stable_for, on: load, duration: 75s}
   - step: compare
     telemetry: metrics
     comparison: intake-adp
     baseline: intake-agent
     metrics:
       # Each of the load's 3000 contexts gives at least one series: the corpus holds more than 600,000 messages, and
-      # the seed fixes it. The count shows only that the load arrived.
-      min_series: 3000
+      # the seed fixes it. The probe adds two series. The count shows only that the load arrived.
+      min_series: 3002
       # The probe's points keep their `|T` timestamps, and the count is a rate of 20 over the Agent's fixed 10 seconds,
       # not reinflated by its sample rate. A side that aggregates the samples, or drops or shifts the timestamps, fails.
-      # A count that ADP aggregates over its 60-second window has a rate of 20 / 60, not 2.
+      # A count that ADP aggregates over its 60-second window has a rate of 40 / 60 after the sample rate, not 2.
       series:
         - {name: timestamp.probe.count, metric_type: rate, timestamp: 1656582000, value: 2.0}
         - {name: timestamp.probe.gauge, metric_type: gauge, timestamp: 1656582010, value: 7.0}

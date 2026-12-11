@@ -107,7 +107,7 @@ impl TryFrom<CriteriaFields> for WrittenCriteria {
             fields.value,
             fields.absent_tag_keys,
         )?
-        .at_timestamp(fields.timestamp);
+        .with_timestamp(fields.timestamp);
         Ok(Self {
             criteria,
             tags: fields.tags,
@@ -184,7 +184,7 @@ impl MetricCriteria {
 
     /// These criteria with `timestamp` as the timestamp of a point that a context must hold, in seconds since the Unix
     /// epoch.
-    pub fn at_timestamp(self, timestamp: Option<u64>) -> Self {
+    pub fn with_timestamp(self, timestamp: Option<u64>) -> Self {
         Self { timestamp, ..self }
     }
 
@@ -699,7 +699,7 @@ mod tests {
     }
 
     fn at(name: &str, timestamp: u64, value: Option<f64>) -> MetricCriteria {
-        subset(name, None, value, &[]).at_timestamp(Some(timestamp))
+        subset(name, None, value, &[]).with_timestamp(Some(timestamp))
     }
 
     #[test]

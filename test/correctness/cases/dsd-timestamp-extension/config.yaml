@@ -51,8 +51,8 @@ procedure:
     baseline: intake-agent
     metrics:
       # Each of the load's 3000 contexts gives at least one series: the corpus holds more than 600,000 messages, and
-      # the seed fixes it. The count shows only that the load arrived.
-      min_series: 3000
+      # the seed fixes it. The probe adds two series. The count shows only that the load arrived.
+      min_series: 3002
       # The probe's points keep their `|T` timestamps, and the count is a rate of 20 over the Agent's fixed 10 seconds,
       # not reinflated by its sample rate. A side that aggregates the samples, or drops or shifts the timestamps, fails.
       series:
