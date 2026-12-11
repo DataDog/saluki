@@ -311,7 +311,7 @@ impl SpanConcentrator {
             .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0);
         let matching_peer_tags = self.matching_peer_tags(span, &span_kind);
-        let matching_additional_metric_tags = self.matching_additional_metric_tags(span);
+        let matching_additional_metric_tags = self.matching_additional_metric_tags(span, &span_kind);
 
         Some(StatSpan {
             service: MetaString::from(span.service()),
@@ -359,15 +359,18 @@ impl SpanConcentrator {
     ///
     /// The trace-agent sorts these entries while it hashes them, so they reach the stats in sorted order. Sorting by
     /// the whole entry puts `a.b:1` before `a:1`, which sorting by key would not.
-    fn matching_additional_metric_tags(&self, span: &Span) -> Vec<MetaString> {
+    fn matching_additional_metric_tags(&self, span: &Span, span_kind: &MetaString) -> Vec<MetaString> {
         let mut tags = Vec::new();
         for key in &self.additional_metric_tag_keys {
-            // The v1 trace decoder stores `component`, `env` and `version` in dedicated span fields, which the
-            // trace-agent reads as attributes. Other payloads keep them in the attributes.
+            // The v1 trace decoder stores `component`, `env`, `version` and the span kind in dedicated span fields,
+            // which the trace-agent reads as attributes. Other payloads keep them in the attributes. `span_kind`
+            // already follows the ingest path, and is `unknown` for a v1 span of unspecified kind, as in the
+            // trace-agent.
             let promoted = match key.as_ref() {
                 "component" => Some(&span.component),
                 "env" => Some(&span.env),
                 "version" => Some(&span.version),
+                TAG_SPAN_KIND => Some(span_kind),
                 _ => None,
             };
             let Some(value) = promoted
@@ -770,6 +773,38 @@ mod tests {
                     (vec![format!("{key}:c")], 1),
                 ],
                 "{key}"
+            );
+        }
+
+        // The span kind is a dimension too. A v1 span reads its kind field, and `unknown` when unspecified, whatever
+        // the attribute says. An OTLP span reads the attribute.
+        let cases = [
+            (TraceIngestInfo::Datadog, 2, "", Some("span.kind:server")),
+            (TraceIngestInfo::Datadog, 2, "client", Some("span.kind:server")),
+            (TraceIngestInfo::Datadog, 0, "client", Some("span.kind:unknown")),
+            (TraceIngestInfo::Datadog, 0, "", Some("span.kind:unknown")),
+            (OTLP, 0, "client", Some("span.kind:client")),
+            (OTLP, 0, "", None),
+        ];
+        let concentrator = SpanConcentrator::new(true, true, &[], Default::default(), 0)
+            .with_additional_metric_tag_keys(&[MetaString::from(TAG_SPAN_KIND)]);
+        for (ingest_info, kind, attribute, expected) in cases {
+            let attributes = if attribute.is_empty() {
+                Vec::new()
+            } else {
+                vec![(TAG_SPAN_KIND, attribute)]
+            };
+            let span = span_with_attributes(&attributes).with_kind(kind);
+            let stat_span = concentrator.new_stat_span_from_span(&span, ingest_info).unwrap();
+
+            assert_eq!(
+                stat_span
+                    .matching_additional_metric_tags
+                    .iter()
+                    .map(|tag| tag.as_ref())
+                    .collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>(),
+                "{ingest_info:?} kind {kind} attribute {attribute:?}"
             );
         }
     }
