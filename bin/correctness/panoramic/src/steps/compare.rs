@@ -9,7 +9,8 @@
 //!
 //! Two intakes that hold nothing, or the same unrelated records, are equal. A case sets the `metrics` or `traces`
 //! section, or the `records` of the `logs` section, to say what each intake must hold, and the step checks each side
-//! against it before it compares the sides.
+//! against it before it compares the sides. A metrics comparison must set `metrics.min_series` or `metrics.series`, and
+//! a spans-only traces comparison must set `traces.min_traces`, `traces.min_spans` or `traces.spans`.
 //!
 //! A criterion of `metrics.series` can leave out `name`, so that a series of any name meets it, as with random load.
 //! It must then set `tags`, such as a tag that origin detection adds, which two sides that both leave it out agree on.
@@ -119,8 +120,12 @@ impl StepFactory for CompareFactory {
         let otlp_direct_analysis_mode = otlp_direct_analysis_mode.unwrap_or_default();
         let traces = traces.unwrap_or_default();
         traces.validate(otlp_direct_analysis_mode)?;
-        if let Some(metrics) = &metrics {
-            metrics.validate()?;
+        match &metrics {
+            Some(metrics) => metrics.validate()?,
+            None if telemetry == Telemetry::Metrics => {
+                return Err("a metrics comparison needs a 'metrics' section: set 'min_series' or 'series'".to_string())
+            }
+            None => {}
         }
         Ok(Box::new(Compare {
             telemetry,
@@ -346,7 +351,7 @@ mod tests {
     use super::*;
     use crate::core::step::StepFields;
 
-    const FIELDS: &str = "{telemetry: metrics, comparison: app, baseline: peer}";
+    const FIELDS: &str = "{telemetry: metrics, comparison: app, baseline: peer, metrics: {min_series: 1}}";
 
     /// An intake whose `dump` answers with `dump`.
     fn dumping(dump: Value) -> Scripted {
@@ -363,7 +368,8 @@ mod tests {
         }]}))
     }
 
-    const ALLOWING_NON_FINITE: &str = "{telemetry: metrics, comparison: app, baseline: peer, allow_non_finite: true}";
+    const ALLOWING_NON_FINITE: &str =
+        "{telemetry: metrics, comparison: app, baseline: peer, allow_non_finite: true, metrics: {min_series: 1}}";
 
     #[tokio::test]
     async fn a_non_finite_value_on_either_side_errors_without_allow_non_finite() {
@@ -466,23 +472,29 @@ mod tests {
 
     #[test]
     fn a_traces_known_difference_names_an_issue_and_covers_stats_and_named_spans() {
-        let build = |options: &str, entry: &str| {
+        // A spans-only step needs an expectation of its own.
+        let build = |direct: bool, entry: &str| {
+            let options = if direct {
+                "otlp_direct_analysis_mode: true, traces: {min_spans: 1,"
+            } else {
+                "traces: {"
+            };
             let fields = format!(
-                "{{telemetry: traces, comparison: app, baseline: peer, {} traces: {{known_differences: [{}]}}}}",
+                "{{telemetry: traces, comparison: app, baseline: peer, {} known_differences: [{}]}}}}",
                 options, entry
             );
             CompareFactory.build(&StepFields::of(serde_saphyr::from_str(&fields).unwrap()))
         };
 
-        assert!(build("", "{gap: gap/a, issue: 1, paths: [stats.hits], reason: r}").is_ok());
+        assert!(build(false, "{gap: gap/a, issue: 1, paths: [stats.hits], reason: r}").is_ok());
 
-        let error = build("", "{gap: gap/a, paths: [stats.hits], reason: r}").unwrap_err();
+        let error = build(false, "{gap: gap/a, paths: [stats.hits], reason: r}").unwrap_err();
         assert_eq!(error, "known difference 'gap/a' names no 'issue'");
 
-        let error = build("", "{gap: gap/a, issue: 1, paths: [meta.foo], reason: r}").unwrap_err();
+        let error = build(false, "{gap: gap/a, issue: 1, paths: [meta.foo], reason: r}").unwrap_err();
         assert!(error.contains("only 'stats.*' and 'span.*' paths"), "{}", error);
         let error = build(
-            "",
+            false,
             "{gap: gap/a, issue: 1, paths: [spans.foo], when: {resource: [r]}, reason: r}",
         )
         .unwrap_err();
@@ -493,10 +505,10 @@ mod tests {
         );
 
         let spans_entry = "{gap: gap/a, issue: 1, paths: [spans], kinds: [missing], when: {resource: [r]}, reason: r}";
-        assert!(build("", spans_entry).is_ok());
-        assert!(build("otlp_direct_analysis_mode: true,", spans_entry).is_ok());
+        assert!(build(false, spans_entry).is_ok());
+        assert!(build(true, spans_entry).is_ok());
         assert!(build(
-            "",
+            false,
             "{gap: gap/a, issue: 1, paths: [spans], kinds: [extra], when: {service: [s], name: [n]}, reason: r}"
         )
         .is_ok());
@@ -504,7 +516,7 @@ mod tests {
             "{gap: gap/a, issue: 1, paths: [spans], reason: r}",
             "{gap: gap/a, issue: 1, paths: [spans], when: {hits: [1]}, reason: r}",
         ] {
-            let error = build("", unscoped).unwrap_err();
+            let error = build(false, unscoped).unwrap_err();
             assert!(
                 error.contains("must name the spans by service, name, resource"),
                 "{}",
@@ -521,23 +533,23 @@ mod tests {
             "{gap: gap/a, issue: 1, paths: [spans], kinds: [value], when: {resource: [r]}, reason: r}",
             "{gap: gap/a, issue: 1, paths: [spans], kinds: [missing], when: {service: [s]}, reason: r}",
         ] {
-            let error = build("", loose).unwrap_err();
+            let error = build(false, loose).unwrap_err();
             assert!(error.contains("covers whole spans"), "{}", error);
         }
         // A `span.` path is not a whole span, so it needs neither.
         assert!(build(
-            "",
+            false,
             "{gap: gap/a, issue: 1, paths: [span.metrics._top_level], when: {service: [s]}, reason: r}"
         )
         .is_ok());
 
         let span_entry = "{gap: gap/a, issue: 1, paths: [span.metrics._top_level], when: {resource: [r]}, reason: r}";
-        assert!(build("", span_entry).is_ok());
+        assert!(build(false, span_entry).is_ok());
         for unscoped in [
             "{gap: gap/a, issue: 1, paths: [span.metrics._top_level], reason: r}",
             "{gap: gap/a, issue: 1, paths: [span.metrics._top_level], when: {hits: [1]}, reason: r}",
         ] {
-            let error = build("", unscoped).unwrap_err();
+            let error = build(false, unscoped).unwrap_err();
             assert!(
                 error.contains("must name the spans by service, name, resource"),
                 "{}",
@@ -546,13 +558,9 @@ mod tests {
         }
 
         // The mode skips the stats comparison, so a stats entry would be stale. It still compares spans.
-        let error = build(
-            "otlp_direct_analysis_mode: true,",
-            "{gap: gap/a, issue: 1, paths: [stats.hits], reason: r}",
-        )
-        .unwrap_err();
+        let error = build(true, "{gap: gap/a, issue: 1, paths: [stats.hits], reason: r}").unwrap_err();
         assert!(error.contains("can't cover a 'stats.*' path"), "{}", error);
-        assert!(build("otlp_direct_analysis_mode: true,", span_entry).is_ok());
+        assert!(build(true, span_entry).is_ok());
 
         let fields = "{telemetry: metrics, comparison: app, baseline: peer, traces: {}}";
         let error = CompareFactory
@@ -676,10 +684,6 @@ mod tests {
             report.message
         );
         assert!(!report.message.contains("Mismatch"), "{}", report.message);
-
-        // Without expectations, two sides that hold only internal telemetry are equal.
-        let report = compare(FIELDS, &withheld, &withheld).await;
-        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
     }
 
     #[tokio::test]
@@ -910,6 +914,14 @@ mod tests {
                 "'metrics' is an option for metrics, not logs",
             ),
             (
+                "{telemetry: metrics, comparison: app, baseline: peer}",
+                "a metrics comparison needs a 'metrics' section: set 'min_series' or 'series'",
+            ),
+            (
+                "{telemetry: metrics, comparison: app, baseline: peer, allow_non_finite: true}",
+                "a metrics comparison needs a 'metrics' section",
+            ),
+            (
                 "{telemetry: metrics, comparison: app, baseline: peer, metrics: {}}",
                 "'metrics' sets no expectation",
             ),
@@ -1078,15 +1090,6 @@ mod tests {
             )
             .await;
         }
-
-        // Without expectations, a spans-only comparison finds two sides that hold nothing equal.
-        let report = compare(
-            "{telemetry: traces, comparison: app, baseline: peer, otlp_direct_analysis_mode: true}",
-            &withheld,
-            &withheld,
-        )
-        .await;
-        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
     }
 
     #[tokio::test]
@@ -1280,7 +1283,8 @@ mod tests {
         let by_default = "{telemetry: traces, comparison: app, baseline: peer}";
         let opted_out =
             "{telemetry: traces, comparison: app, baseline: peer, traces: {require_ssi: false, min_stats_groups: 2}}";
-        let direct = "{telemetry: traces, comparison: app, baseline: peer, otlp_direct_analysis_mode: true}";
+        let direct =
+            "{telemetry: traces, comparison: app, baseline: peer, otlp_direct_analysis_mode: true, traces: {min_spans: 1}}";
 
         let report = compare(by_default, &without, &without).await;
         assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
@@ -2175,7 +2179,7 @@ mod tests {
     async fn a_known_span_difference_covers_a_span_on_one_side_only_by_name() {
         let entry = |kind: &str, resources: &str| {
             direct(&format!(
-                "known_differences: [{{gap: gap/lost, issue: 1, paths: [spans], kinds: [{}], \
+                "min_spans: 1, known_differences: [{{gap: gap/lost, issue: 1, paths: [spans], kinds: [{}], \
                  when: {{resource: [{}]}}, reason: a side drops the span}}]",
                 kind, resources
             ))
@@ -2223,7 +2227,7 @@ mod tests {
     #[tokio::test]
     async fn a_known_span_difference_for_a_span_on_one_side_only_is_stale_once_both_sides_hold_it() {
         let fields = direct(
-            "known_differences: [{gap: gap/lost, issue: 1, paths: [spans], kinds: [missing], \
+            "min_spans: 1, known_differences: [{gap: gap/lost, issue: 1, paths: [spans], kinds: [missing], \
              when: {resource: [SELECT 1, GET /x]}, reason: a side drops the span}]",
         );
         let baseline = tracing(fixture_spans(false), &[]);
@@ -2285,6 +2289,16 @@ mod tests {
                 "{telemetry: traces, comparison: app, baseline: peer, otlp_direct_analysis_mode: true, \
                  traces: {require_ssi: false}}",
                 "'traces.require_ssi' has no effect with 'otlp_direct_analysis_mode'",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, otlp_direct_analysis_mode: true}",
+                "'otlp_direct_analysis_mode' compares no stats and checks no Single Step Instrumentation \
+                 metadata, so 'traces' must set 'min_traces', 'min_spans' or 'spans'",
+            ),
+            (
+                "{telemetry: traces, comparison: app, baseline: peer, otlp_direct_analysis_mode: true, \
+                 traces: {max_spans: 4, absent: [{service: api, name: web.request}]}}",
+                "so 'traces' must set 'min_traces', 'min_spans' or 'spans'",
             ),
             (
                 "{telemetry: traces, comparison: app, baseline: peer, traces: {min_series: 1}}",
