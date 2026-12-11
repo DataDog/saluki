@@ -1639,6 +1639,10 @@ mod tests {
                 MetaString::from("db.system"),
                 AttributeValue::String(MetaString::from("postgres")),
             );
+            attrs.insert(
+                MetaString::from("db.system.name"),
+                AttributeValue::String(MetaString::from("postgres")),
+            );
             attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
             let client_span =
                 Span::new("myservice", "postgres.query", "SELECT ...", "db", 2, 1, now, 75, 0).with_attributes(attrs);
@@ -1667,15 +1671,11 @@ mod tests {
                     for grouped in bucket.stats() {
                         if grouped.resource() == "SELECT ..." {
                             assert!(!grouped.peer_tags().is_empty(), "Client span should have peer tags");
-                            // Check that peer tags contain db.instance and db.system
+                            // The exported order is the Agent's: sorted as `key:value` strings, so `.` precedes `:`.
                             let peer_tags: Vec<&str> = grouped.peer_tags().iter().map(|s| s.as_ref()).collect();
-                            assert!(
-                                peer_tags.iter().any(|t| t.starts_with("db.instance:")),
-                                "Should have db.instance peer tag"
-                            );
-                            assert!(
-                                peer_tags.iter().any(|t| t.starts_with("db.system:")),
-                                "Should have db.system peer tag"
+                            assert_eq!(
+                                peer_tags,
+                                ["db.instance:i-1234", "db.system.name:postgres", "db.system:postgres"]
                             );
                             found_client_with_peer_tags = true;
                         }
