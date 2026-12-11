@@ -1,9 +1,9 @@
-use std::{borrow::Cow, fmt::Write, future::Future, sync::Arc, time::Duration};
+use std::{borrow::Cow, collections::BTreeSet, fmt::Write, future::Future, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use datadog_agent_apm::sampling::{RemoteSampling, SamplerSettings, TraceSamplingSubscription};
 use datadog_protos::traces::builders::{idx::SpanKind, AgentPayloadBuilder};
-use http::{uri::PathAndQuery, HeaderName, HeaderValue, Method, Uri};
+use http::{uri::PathAndQuery, HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use piecemeal::{ScratchBuffer, ScratchWriter};
 use saluki_common::collections::{FastHashMap, FastIndexSet};
 use saluki_common::strings::StringBuilder;
@@ -65,6 +65,11 @@ const FUNCTION_TAGS_META_KEY: &str = "_dd.tags.function";
 
 const MAX_TRACES_PER_PAYLOAD: usize = 10000;
 static CONTENT_TYPE_PROTOBUF: HeaderValue = HeaderValue::from_static("application/x-protobuf");
+static REPORTED_LANGUAGES_HEADER: HeaderName = HeaderName::from_static("x-datadog-reported-languages");
+/// The longest language name that the reported-languages header lists. A tracer sets the name, and a longer one is skipped.
+const MAX_REPORTED_LANGUAGE_BYTES: usize = 64;
+/// The longest reported-languages header value. A longer value is omitted, so that the optional header never fails a request.
+const MAX_REPORTED_LANGUAGES_BYTES: usize = 1024;
 
 // Sampling metadata keys / values.
 const TAG_OTLP_SAMPLING_RATE: &str = "_dd.otlp_sr";
@@ -80,6 +85,23 @@ const TAG_ETS_STANDALONE_ERROR_VALUE: &str = "true";
 /// wire type 2), the length of the map entry (`0x18`, 24 bytes), and the entry: the key (`0x0a`, 16 bytes) and the
 /// value (`0x12`, 4 bytes).
 const OTEL_GATEWAY_PAYLOAD_PREFIX: &[u8] = b"\x32\x18\x0a\x10_dd.otel.gateway\x12\x04true";
+
+/// The `tags` entry `_dd.apm_mode: edge` of an `AgentPayload`, as protobuf bytes.
+///
+/// The layout is the one of [`OTEL_GATEWAY_PAYLOAD_PREFIX`]: the entry holds the key (12 bytes) and the value (4 bytes),
+/// so it is 20 bytes long (`0x14`).
+const APM_MODE_EDGE_PAYLOAD_PREFIX: &[u8] = b"\x32\x14\x0a\x0c_dd.apm_mode\x12\x04edge";
+
+/// Both tags. A map decodes the same with its entries in any order.
+const APM_MODE_EDGE_AND_OTEL_GATEWAY_PAYLOAD_PREFIX: &[u8] =
+    b"\x32\x14\x0a\x0c_dd.apm_mode\x12\x04edge\x32\x18\x0a\x10_dd.otel.gateway\x12\x04true";
+
+/// APM mode of the trace payloads (`apm_config.mode`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApmMode {
+    /// `edge`, written as the payload tag `_dd.apm_mode: edge`.
+    Edge,
+}
 
 /// String interning table for the ETP (Efficient Trace Payload) tracer payload format.
 ///
@@ -169,6 +191,11 @@ pub struct DatadogTraceConfiguration {
     /// When set, each request carries the payload tag `_dd.otel.gateway` with the value `true`.
     pub otel_gateway: bool,
 
+    /// APM mode of the trace payloads (`apm_config.mode`), if any.
+    ///
+    /// When set, each request carries the payload tag `_dd.apm_mode` with the name of the mode.
+    pub apm_mode: Option<ApmMode>,
+
     /// Default hostname of emitted payloads.
     ///
     /// If unset, payloads carry an empty hostname. See
@@ -226,6 +253,7 @@ impl DatadogTraceConfiguration {
             },
             self.remote_sampling.clone(),
             self.error_tracking_standalone,
+            self.apm_mode,
             self.otel_gateway,
         )
         .with_function_tags(self.function_tags.clone())
@@ -702,6 +730,7 @@ struct TraceEndpointEncoder {
     string_table: StringTable,
     error_tracking_standalone: bool,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
+    apm_mode: Option<ApmMode>,
     otel_gateway: bool,
     function_tags: Option<MetaString>,
 }
@@ -709,7 +738,8 @@ struct TraceEndpointEncoder {
 impl TraceEndpointEncoder {
     fn new(
         default_hostname: MetaString, version: String, env: String, static_settings: SamplerSettings,
-        remote_sampling: TraceSamplingSubscription, error_tracking_standalone: bool, otel_gateway: bool,
+        remote_sampling: TraceSamplingSubscription, error_tracking_standalone: bool, apm_mode: Option<ApmMode>,
+        otel_gateway: bool,
     ) -> Self {
         let extra_headers = if error_tracking_standalone {
             vec![(
@@ -734,6 +764,7 @@ impl TraceEndpointEncoder {
             string_table: StringTable::new(),
             error_tracking_standalone,
             extra_headers,
+            apm_mode,
             otel_gateway,
             function_tags: None,
         };
@@ -1135,9 +1166,14 @@ impl EndpointEncoder for TraceEndpointEncoder {
     /// Returns the payload tags of the request, which the core agent writes once on the outer `AgentPayload`.
     ///
     /// The request body is a concatenation of `AgentPayload` messages, which the receiver merges into one message. The
-    /// tag goes in the first message only, so a request carries it once, and not once for each trace.
+    /// tags go in the first message only, so a request carries each one once, and not once for each trace.
     fn get_payload_prefix(&self) -> Option<&'static [u8]> {
-        self.otel_gateway.then_some(OTEL_GATEWAY_PAYLOAD_PREFIX)
+        match (self.apm_mode, self.otel_gateway) {
+            (None, false) => None,
+            (None, true) => Some(OTEL_GATEWAY_PAYLOAD_PREFIX),
+            (Some(ApmMode::Edge), false) => Some(APM_MODE_EDGE_PAYLOAD_PREFIX),
+            (Some(ApmMode::Edge), true) => Some(APM_MODE_EDGE_AND_OTEL_GATEWAY_PAYLOAD_PREFIX),
+        }
     }
 
     fn encode(&mut self, trace: &Self::Input, buffer: &mut Vec<u8>) -> Result<(), Self::EncodeError> {
@@ -1158,6 +1194,25 @@ impl EndpointEncoder for TraceEndpointEncoder {
 
     fn additional_headers(&self) -> &[(HeaderName, HeaderValue)] {
         &self.extra_headers
+    }
+
+    /// Adds the languages of the traces in the request, sorted and joined with `|`, an empty language included.
+    ///
+    /// The header is present when the value is empty. A language name longer than [`MAX_REPORTED_LANGUAGE_BYTES`] is
+    /// skipped, and a value longer than [`MAX_REPORTED_LANGUAGES_BYTES`] is omitted.
+    fn add_input_headers(&self, inputs: &[Self::Input], headers: &mut HeaderMap) {
+        let languages = inputs
+            .iter()
+            .map(|trace| trace.payload.language_name.as_ref())
+            .filter(|language| language.len() <= MAX_REPORTED_LANGUAGE_BYTES)
+            .collect::<BTreeSet<_>>();
+        let languages = languages.into_iter().collect::<Vec<_>>().join("|");
+        if languages.len() > MAX_REPORTED_LANGUAGES_BYTES {
+            return;
+        }
+        if let Ok(value) = HeaderValue::from_str(&languages) {
+            headers.insert(REPORTED_LANGUAGES_HEADER.clone(), value);
+        }
     }
 }
 
@@ -1284,6 +1339,7 @@ fn trace_configuration(agent_env: AgentEnv) -> DatadogTraceConfiguration {
         remote_sampling: TraceSamplingSubscription::default(),
         error_tracking_standalone: false,
         otel_gateway: false,
+        apm_mode: None,
         default_hostname: None,
         workload_provider: None,
         container_tags_buffer: None,
@@ -1420,6 +1476,7 @@ mod tests {
             },
             TraceSamplingSubscription::default(),
             ets_enabled,
+            None,
             false,
         )
     }
@@ -1615,6 +1672,9 @@ mod tests {
     /// The size of the `_dd.otel.gateway` payload tag on the wire: the field key, the entry length and the entry.
     const OTEL_GATEWAY_TAG_LEN: usize = 26;
 
+    /// The size of the `_dd.apm_mode` payload tag on the wire.
+    const APM_MODE_TAG_LEN: usize = 22;
+
     /// Encodes `trace_count` identical traces into requests, and returns the body of each request.
     ///
     /// The request builder holds at most `max_traces_per_request` traces in a request, and does not compress.
@@ -1661,14 +1721,37 @@ mod tests {
     }
 
     #[test]
-    fn otel_gateway_payload_prefix_decodes_as_the_payload_tag() {
-        let payload = AgentPayload::parse_from_bytes(OTEL_GATEWAY_PAYLOAD_PREFIX).expect("AgentPayload should decode");
+    fn payload_prefix_decodes_as_the_payload_tags() {
+        let apm_mode = ("_dd.apm_mode".to_string(), "edge".to_string());
+        let otel_gateway = ("_dd.otel.gateway".to_string(), "true".to_string());
+        let cases = [
+            (None, false, HashMap::new()),
+            (None, true, HashMap::from([otel_gateway.clone()])),
+            (Some(ApmMode::Edge), false, HashMap::from([apm_mode.clone()])),
+            (Some(ApmMode::Edge), true, HashMap::from([apm_mode, otel_gateway])),
+        ];
+        for (apm_mode, otel_gateway, expected_tags) in cases {
+            let config = DatadogTraceConfiguration {
+                apm_mode,
+                otel_gateway,
+                ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+            };
+            let prefix = config.endpoint_encoder().get_payload_prefix().unwrap_or_default();
 
-        assert_eq!(
-            payload.tags,
-            HashMap::from([("_dd.otel.gateway".to_string(), "true".to_string())])
-        );
-        assert_eq!(OTEL_GATEWAY_PAYLOAD_PREFIX.len(), OTEL_GATEWAY_TAG_LEN);
+            let payload = AgentPayload::parse_from_bytes(prefix).expect("AgentPayload should decode");
+            assert_eq!(
+                payload.tags, expected_tags,
+                "for {apm_mode:?} and gateway {otel_gateway}"
+            );
+            // A map decodes the same with a duplicate entry, so the length shows that each tag is written once.
+            let expected_len =
+                (apm_mode.is_some() as usize) * APM_MODE_TAG_LEN + (otel_gateway as usize) * OTEL_GATEWAY_TAG_LEN;
+            assert_eq!(
+                prefix.len(),
+                expected_len,
+                "for {apm_mode:?} and gateway {otel_gateway}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1726,6 +1809,46 @@ mod tests {
         assert_eq!(headers.len(), 1);
         assert_eq!(headers[0].0.as_str(), "x-datadog-error-tracking-standalone");
         assert_eq!(headers[0].1, "true");
+    }
+
+    #[test]
+    fn reported_languages_header_lists_the_sorted_languages_of_the_request() {
+        let long_language = "x".repeat(MAX_REPORTED_LANGUAGE_BYTES + 1);
+        let max_language = "y".repeat(MAX_REPORTED_LANGUAGE_BYTES);
+        let many_languages = (0..MAX_REPORTED_LANGUAGES_BYTES / 4)
+            .map(|i| format!("l{i:03}"))
+            .collect::<Vec<_>>();
+        let many_languages = many_languages.iter().map(String::as_str).collect::<Vec<_>>();
+        let cases: [(&[&str], Option<&str>); 8] = [
+            (&[], Some("")),
+            (&["python"], Some("python")),
+            (&["python", "go", "python"], Some("go|python")),
+            (&["python", "", "go"], Some("|go|python")),
+            (&["python", &long_language, "go"], Some("go|python")),
+            (&[&long_language], Some("")),
+            (&[&max_language], Some(&max_language)),
+            (&many_languages, None),
+        ];
+        let encoder = make_encoder(false);
+        for (languages, expected) in cases {
+            let traces = languages
+                .iter()
+                .map(|language| {
+                    let mut trace = make_trace(TraceIngestInfo::Datadog);
+                    trace.payload.language_name = MetaString::from(*language);
+                    trace
+                })
+                .collect::<Vec<_>>();
+            let mut headers = HeaderMap::new();
+            encoder.add_input_headers(&traces, &mut headers);
+            assert_eq!(
+                headers
+                    .get("x-datadog-reported-languages")
+                    .map(|value| value.to_str().unwrap()),
+                expected,
+                "for {languages:?}"
+            );
+        }
     }
 
     #[test]

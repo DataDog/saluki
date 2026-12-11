@@ -117,6 +117,21 @@ impl Serialize for ApmFeature {
     }
 }
 
+/// APM mode of the trace payloads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApmMode {
+    /// `edge`, the only mode the core agent supports.
+    Edge,
+}
+
+impl ApmMode {
+    /// Parses a configured mode as the core agent does: case-insensitively, keeping only `edge`.
+    pub fn parse(value: &str) -> Option<Self> {
+        value.eq_ignore_ascii_case("edge").then_some(Self::Edge)
+    }
+}
+
 /// Resolved traces configuration.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Domain {
@@ -245,6 +260,12 @@ pub struct Domain {
     /// Whether the rare-span sampler is enabled.
     pub enable_rare_sampler: bool,
 
+    /// APM mode of the trace payloads (`apm_config.mode`).
+    ///
+    /// `None` when the key is empty, or holds a value other than `edge`. When set, each trace request carries the
+    /// payload tag `_dd.apm_mode`.
+    pub mode: Option<ApmMode>,
+
     /// Whether the trace payloads carry the `_dd.otel.gateway` tag (`otelcollector.gateway.mode`).
     ///
     /// ADP applies the key whether or not it runs an OpenTelemetry Collector. The core agent does the same: its
@@ -344,6 +365,7 @@ impl Default for Domain {
             features: Vec::new(),
             enable_container_tags_buffer: false,
             enable_rare_sampler: false,
+            mode: None,
             otel_gateway_mode: false,
             probabilistic_sampler: ProbabilisticSampler::default(),
             obfuscation: Obfuscation::default(),

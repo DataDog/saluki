@@ -554,6 +554,15 @@ mod tests {
     }
 
     #[test]
+    fn apm_mode_is_read_from_the_environment_as_a_string() {
+        for raw in ["edge", "[edge]", "{\"a\": \"b\"}", "1"] {
+            let base =
+                apply_vars(&[("DD_APM_MODE", raw)]).unwrap_or_else(|error| panic!("`{raw}` should be read: {error}"));
+            assert_eq!(base, json!({ "apm_config": { "mode": raw } }), "{raw}");
+        }
+    }
+
+    #[test]
     fn logs_processing_rules_that_are_not_a_json_array_stay_a_string() {
         // Like the Agent, keep the string, so that the rules are only rejected when the logs pipeline starts. A single
         // rule as a JSON object is a string too: unlike a single map in YAML, the Agent doesn't read it as a rule.

@@ -31,7 +31,7 @@ use agent_data_plane_config::domains::otlp::{
     InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_GRPC_KEEPALIVE_TIME, DEFAULT_GRPC_KEEPALIVE_TIMEOUT,
     DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
 };
-use agent_data_plane_config::domains::traces::{ApmFeature, ReplaceRule, SqlObfuscationMode, TagFilter};
+use agent_data_plane_config::domains::traces::{ApmFeature, ApmMode, ReplaceRule, SqlObfuscationMode, TagFilter};
 use agent_data_plane_config::shared::{ForwarderHttpProtocol, V3SeriesMode};
 use agent_data_plane_config::{ConfigValue, Provenance, SalukiConfiguration};
 use bytesize::ByteSize;
@@ -722,6 +722,23 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         // Applied to the target rate after the drive completes; see
         // `apply_deprecated_max_tps_alias`.
         self.max_traces_per_second = value;
+    }
+
+    fn consume_apm_config_mode(&mut self, value: serde_json::Value) {
+        // An empty value is the schema default, which an unset key can't be told from. A value that isn't a string must
+        // not fail the load, so the key is read as written and dropped here with the other unsupported values.
+        let mode = match &value {
+            serde_json::Value::String(mode) => ApmMode::parse(mode),
+            _ => None,
+        };
+        // The warning leaves out the value: it can be any structure, and a misplaced section could hold secrets.
+        if mode.is_none() && !matches!(value.as_str(), Some("")) && !value.is_null() {
+            warn!(
+                config_key = "apm_config.mode",
+                "Invalid value for `apm_config.mode`. Expected `edge`; dropping the value."
+            );
+        }
+        self.config.domains.traces.mode = mode;
     }
 
     fn consume_apm_config_obfuscation_credit_cards_enabled(&mut self, value: bool) {
@@ -2274,7 +2291,7 @@ mod tests {
             CumulativeMonotonicMode, DebugVerbosity, InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_DELTA_TTL,
             DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
         },
-        traces::{ApmFeature, SqlObfuscationMode, TagFilter},
+        traces::{ApmFeature, ApmMode, SqlObfuscationMode, TagFilter},
     };
     use agent_data_plane_config::shared::V3SeriesMode;
     use agent_data_plane_config::{ConfigValue, SalukiConfiguration};
@@ -2496,6 +2513,26 @@ mod tests {
             let (config, errors) = translate_explicit(json!({ "otelcollector": { "gateway": { "mode": mode } } }));
             assert!(errors.is_none(), "translation should succeed: {errors:?}");
             assert_eq!(config.domains.traces.otel_gateway_mode, mode);
+        }
+    }
+
+    #[test]
+    fn apm_config_mode_keeps_only_edge_in_any_case() {
+        let cases = [
+            (json!({}), None),
+            (json!({ "apm_config": { "mode": "" } }), None),
+            (json!({ "apm_config": { "mode": "edge" } }), Some(ApmMode::Edge)),
+            (json!({ "apm_config": { "mode": "EdGe" } }), Some(ApmMode::Edge)),
+            (json!({ "apm_config": { "mode": "core" } }), None),
+            (json!({ "apm_config": { "mode": ["edge"] } }), None),
+            (json!({ "apm_config": { "mode": { "a": "b" } } }), None),
+            (json!({ "apm_config": { "mode": 1 } }), None),
+            (json!({ "apm_config": { "mode": true } }), None),
+        ];
+        for (sources, expected) in cases {
+            let (config, errors) = translate_explicit(sources.clone());
+            assert!(errors.is_none(), "translation should succeed for {sources}: {errors:?}");
+            assert_eq!(config.domains.traces.mode, expected, "for {sources}");
         }
     }
 
