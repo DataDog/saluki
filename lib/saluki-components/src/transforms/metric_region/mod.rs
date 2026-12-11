@@ -247,6 +247,7 @@ impl MetricRegion {
     async fn dispatch_emitted(
         &self, emitted: &mut BTreeMap<String, Vec<Metric>>, dispatcher: &EventsDispatcher,
     ) -> Result<(), GenericError> {
+        let mut first_error = None;
         for (target, metrics) in emitted.iter_mut() {
             if metrics.is_empty() {
                 continue;
@@ -256,19 +257,27 @@ impl MetricRegion {
                 metrics.clear();
                 continue;
             };
-            let mut buffered = match output_name {
-                OutputName::Default => dispatcher.buffered()?,
-                OutputName::Given(name) => dispatcher.buffered_named(name.as_ref())?,
-            };
-            for metric in metrics.drain(..) {
-                buffered.push(Event::Metric(metric)).await?;
+            let result: Result<(), GenericError> = async {
+                let mut buffered = match output_name {
+                    OutputName::Default => dispatcher.buffered()?,
+                    OutputName::Given(name) => dispatcher.buffered_named(name.as_ref())?,
+                };
+                for metric in metrics.drain(..) {
+                    buffered.push(Event::Metric(metric)).await?;
+                }
+                buffered.flush().await?;
+                Ok(())
+            }
+            .await;
+            if let Err(error) = result {
+                metrics.clear();
+                first_error.get_or_insert(error);
             }
             if metrics.capacity() > MAX_RETAINED_DISPATCH_BUFFER_CAP {
                 metrics.shrink_to(MAX_RETAINED_DISPATCH_BUFFER_CAP);
             }
-            buffered.flush().await?;
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     fn ingest_buffer(&mut self, events: EventsBuffer, now: u64, emitted: &mut BTreeMap<String, Vec<Metric>>) {
