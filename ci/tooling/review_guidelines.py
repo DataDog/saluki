@@ -252,9 +252,14 @@ def backticked(text: str) -> set[str]:
 
 
 def load_regions(repo_root: Path) -> dict[str, Region]:
-    """Return every region in the docs pages, keyed by `page.md#name`."""
+    """Return every region in the docs pages, keyed by `page.md#name`.
+
+    A guideline file can live in the docs directory, but it is output, not a page, so it is skipped.
+    """
     regions: dict[str, Region] = {}
     for path in sorted((repo_root / DOCS_DIR).glob("*.md")):
+        if path.name == GUIDELINE_NAME:
+            continue
         for region in parse_regions(path.name, path.read_text(encoding="utf-8")):
             regions[region.key] = region
     return regions

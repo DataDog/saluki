@@ -9,10 +9,11 @@ use tracing::{error, info, warn};
 
 use super::expectations::MetricsExpectations;
 use super::join_failures;
+use crate::core::template::Template;
 use crate::steps::intake::metrics::{
     get_formatted_metric_value, MetricType, NormalizedMetric, NormalizedMetricContext, NormalizedMetrics,
 };
-use crate::steps::intake::{CollectedData, MetricCriteria};
+use crate::steps::intake::{CollectedData, WrittenCriteria};
 
 /// A metric context and type pair, used for comparing metrics between different sets.
 type ContextTypePair<'a> = (&'a NormalizedMetricContext, MetricType);
@@ -27,8 +28,9 @@ pub struct MetricsOptions {
     /// The minimum number of series that each side is expected to hold after the internal-name filter.
     pub min_series: Option<NonZeroUsize>,
 
-    /// Criteria that one series of each side must meet, one entry for each.
-    pub series: Vec<MetricCriteria>,
+    /// Criteria that one series of each side must meet, one entry for each. A tag of a criterion may hold references,
+    /// which [`MetricsOptions::fill`] fills in.
+    pub series: Vec<WrittenCriteria>,
 
     /// Differences between the series of the sides that are expected, each tagged with the gap and the issue that
     /// explain it.
@@ -65,11 +67,20 @@ impl MetricsOptions {
         Ok(())
     }
 
+    /// Fills in the references of the tags of `series` with `fill`.
+    ///
+    /// # Errors
+    ///
+    /// If `fill` fails for a tag, its error is returned.
+    pub fn fill<E>(&mut self, mut fill: impl FnMut(&Template) -> Result<String, E>) -> Result<(), E> {
+        self.series.iter_mut().try_for_each(|series| series.fill(&mut fill))
+    }
+
     /// Returns what each side must hold.
     pub fn expectations(&self) -> MetricsExpectations {
         MetricsExpectations {
             min_series: self.min_series,
-            series: self.series.clone(),
+            series: self.series.iter().map(|series| series.criteria.clone()).collect(),
         }
     }
 }
@@ -628,7 +639,11 @@ fn filter_internal_telemetry_metrics(
 }
 
 fn is_internal_telemetry(metric: &NormalizedMetric) -> bool {
-    let name = metric.context().name();
+    is_internal_telemetry_name(metric.context().name())
+}
+
+/// Returns `true` if `name` is the name of a metric that a side sends about itself, which `compare` does not compare.
+pub(crate) fn is_internal_telemetry_name(name: &str) -> bool {
     name.starts_with("datadog.")
         || name.starts_with("n_o_i_n_d_e_x")
         || name.starts_with("system.")

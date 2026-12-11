@@ -69,6 +69,7 @@ mod tests {
         super::method::{Headers, Method, TypedCall},
         *,
     };
+    use crate::app::RequestStates;
 
     #[derive(Clone, PartialEq, prost::Message)]
     struct Ping {}
@@ -127,7 +128,7 @@ mod tests {
             TABLE,
             GrpcIntakeState::new(),
             &names(&["second", "first"]),
-            &MetricsState::new(),
+            &RequestStates::new().metrics,
         )
         .unwrap();
 
@@ -136,14 +137,20 @@ mod tests {
 
     #[test]
     fn registers_only_the_protocols_that_are_named() {
-        let state = register_from(TABLE, GrpcIntakeState::new(), &names(&["second"]), &MetricsState::new()).unwrap();
+        let state = register_from(
+            TABLE,
+            GrpcIntakeState::new(),
+            &names(&["second"]),
+            &RequestStates::new().metrics,
+        )
+        .unwrap();
 
         assert_eq!(paths(&state), ["/example.Second/Call"]);
     }
 
     #[test]
     fn registers_nothing_when_no_protocol_is_named() {
-        let state = register_from(TABLE, GrpcIntakeState::new(), &[], &MetricsState::new()).unwrap();
+        let state = register_from(TABLE, GrpcIntakeState::new(), &[], &RequestStates::new().metrics).unwrap();
 
         assert!(paths(&state).is_empty());
     }
@@ -154,7 +161,7 @@ mod tests {
             TABLE,
             GrpcIntakeState::new(),
             &names(&["first", "frist"]),
-            &MetricsState::new(),
+            &RequestStates::new().metrics,
         )
         .err()
         .expect("a name that is not a protocol should be refused");
@@ -166,9 +173,14 @@ mod tests {
 
     #[test]
     fn says_so_when_there_are_no_protocols_at_all() {
-        let error = register_from(&[], GrpcIntakeState::new(), &names(&["anything"]), &MetricsState::new())
-            .err()
-            .expect("a name that is not a protocol should be refused");
+        let error = register_from(
+            &[],
+            GrpcIntakeState::new(),
+            &names(&["anything"]),
+            &RequestStates::new().metrics,
+        )
+        .err()
+        .expect("a name that is not a protocol should be refused");
 
         assert!(format!("{error}").contains("none yet"), "{error}");
     }
@@ -178,15 +190,19 @@ mod tests {
         let state = register(
             GrpcIntakeState::new(),
             &names(&["stateful_metrics"]),
-            &MetricsState::new(),
+            &RequestStates::new().metrics,
         )
         .expect("stateful_metrics is a protocol");
 
         assert_eq!(paths(&state), [stateful_metrics::STATEFUL_STREAM_PATH]);
 
-        let error = register(GrpcIntakeState::new(), &names(&["stateful"]), &MetricsState::new())
-            .err()
-            .expect("a name that is not a protocol should be refused");
+        let error = register(
+            GrpcIntakeState::new(),
+            &names(&["stateful"]),
+            &RequestStates::new().metrics,
+        )
+        .err()
+        .expect("a name that is not a protocol should be refused");
         assert!(format!("{error}").contains("stateful_metrics"), "{error}");
     }
 }

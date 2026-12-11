@@ -23,6 +23,10 @@
 # is set, so that the check reports it at its default too. Keys without a schema default are always
 # reported.
 #
+# Set `saturate_integer: true` on a full or partial key of schema type integer to read an integer outside the
+# signed 64-bit range as the nearest bound, instead of failing the load. Use it only for a key whose consumer
+# handles an out-of-range value.
+#
 # Documentation groups keys by support:
 # - full: "Fully Supported Settings"
 # - partial: "Behavioral Differences"
@@ -182,16 +186,17 @@ inventory:
     description: "Accept non-local traffic on the APM receiver"
 
   apm_config.bucket_size_seconds:
-    support: none
-    severity: low
-    planned: false
-    presence_matters: true
+    support: full
     pipelines: [traces]
     description: "APM stats bucket size in seconds"
     documentation: |-
-      ADP always uses 10-second stats buckets and flushes every 10 seconds. It has no equivalent setting,
-      so `apm_config.bucket_size_seconds` has no effect.
-    issue: "#2425"
+      ADP sets the duration of an APM stats bucket, and the period between stats flushes, from this key.
+      The default is 10 seconds.
+
+      The trace-agent stops on a value of `0` or less, and on a value above 9223372036, which overflows
+      its duration. ADP logs a warning for these values and uses the default of 10 seconds instead. A
+      value that doesn't fit in a signed 64-bit integer is clamped first, so it gets the same treatment.
+    saturate_integer: true
 
   apm_config.compute_stats_by_span_kind:
     support: full
@@ -244,14 +249,15 @@ inventory:
 
   apm_config.disable_rare_sampler:
     support: none
-    severity: low
+    severity: medium
     planned: false
     presence_matters: true
     pipelines: [traces]
     description: "Disable the APM rare-span sampler"
     documentation: |-
       ADP ignores `apm_config.disable_rare_sampler`, because the rare sampler is off by default. To turn the
-      rare sampler on, set `apm_config.enable_rare_sampler`.
+      rare sampler on, set `apm_config.enable_rare_sampler`. When the key is set, ADP logs a deprecation
+      warning at startup that names `apm_config.enable_rare_sampler`, as the trace-agent does.
     issue: "#2425"
 
   apm_config.enable_container_tags_buffer:
@@ -622,6 +628,26 @@ inventory:
     support: full
     pipelines: [traces]
     description: "Regex-based trace tag replacement rules"
+
+  apm_config.span_derived_primary_tags:
+    support: partial
+    pipelines: [traces]
+    description: "Span tags that become extra APM stats dimensions"
+    documentation: |-
+      As in the trace-agent, ADP honors `apm_config.span_derived_primary_tags` only when it runs in the
+      Datadog Azure App Services extension, which sets `DD_AZURE_APP_SERVICES=1`, or when `serverless.enabled`
+      is set. In any other context, ADP ignores the setting.
+
+      For each listed tag that a span has with a non-empty value, ADP adds a `key:value` entry to the
+      `additional_metric_tags` of the stats of the span, and spans with different values get separate stats.
+      A value longer than 200 bytes becomes `agent_blocked_value`.
+
+      ADP differs from the trace-agent in these ways:
+
+      - ADP reads only the string attributes of a span, so a numeric attribute never becomes a dimension.
+      - ADP doesn't count the values that it replaces with `agent_blocked_value`.
+      - The trace-agent sets `serverless.enabled` in code when it runs in serverless-init. ADP reads
+        `serverless.enabled` only from its configuration.
 
   apm_config.sql_obfuscation_mode:
     support: partial
@@ -2882,20 +2908,23 @@ inventory:
       proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.tag_filters:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#3228"
+    support: partial
     pipelines: [logs]
     description: "Include/exclude filters on log tags"
     documentation: |-
-      In the core Agent's OTLP logs path: compiled once at start. Malformed patterns only warn (never
-      block start). The processor lazily resolves the filter on the exporter's log source and the JSON
-      encoder emits `Origin.TransportTags()`, so `ddtags` of OTLP logs are filtered.
+      The core Agent removes the tags that these filters match from the `ddtags` of every log it
+      sends. ADP does the same for check logs and for OTLP logs it handles natively. The message,
+      source, service, and hostname of a log are never filtered.
 
-      ADP ignores this key and filters no tags on logs. This only matters for the logs ADP handles
-      itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and
-      applies this key.
+      Like the Agent, ADP only reads the filters when `logs_enabled` (or its deprecated spelling
+      `log_enabled`) is `true`, and never fails to start on them. A pattern that isn't valid is
+      logged and skipped. A value that doesn't decode, such as one with an unknown field, is logged
+      and no tags are filtered.
+
+      ADP decodes a string that holds a JSON object as the Agent decodes one from its configuration
+      file: like a map, with weakly typed patterns, and with an error for an unknown field. The Agent
+      decodes a string that a secret resolves to more strictly, with `encoding/json`: it ignores an
+      unknown field, and rejects a pattern that isn't a JSON string.
 
   logs_config.use_compression:
     support: none
@@ -4391,6 +4420,17 @@ inventory:
       when that is unset, ADP applies this value if you set it explicitly, and otherwise uses its own
       default of 3. Setting this key to the Agent's default of 1 therefore compresses at level 1.
 
+  serverless.enabled:
+    support: partial
+    pipelines: [traces]
+    description: "Run in a serverless context"
+    documentation: |-
+      ADP doesn't support serverless environments. It reads `serverless.enabled` only to decide whether
+      `apm_config.span_derived_primary_tags` applies. The setting has no other effect.
+
+      Like the Agent, ADP doesn't read `serverless.enabled` from the environment: `DD_SERVERLESS_ENABLED` has no
+      effect.
+
   site:
     support: full
     pipelines: [cross_cutting]
@@ -4957,7 +4997,6 @@ excluded:
   apm_config.send_all_internal_stats: "ignored in initial audit 2026-04-23"
   apm_config.socket_activation.enabled: "ignored in initial audit 2026-04-23"
   apm_config.socket_activation.handle_tcp_probe: "ignored in initial audit 2026-04-23"
-  apm_config.span_derived_primary_tags: "ignored in initial audit 2026-04-23"
   apm_config.symdb_additional_endpoints: "ignored in initial audit 2026-04-23"
   apm_config.symdb_api_key: "ignored in initial audit 2026-04-23"
   apm_config.symdb_dd_url: "ignored in initial audit 2026-04-23"
@@ -6431,7 +6470,6 @@ excluded:
   security_agent.log_level: "2026-11-05: ADP does not currently support per-Agent log level overrides; ADP logs at the global `log_level`."
   server_timeout: "ignored in initial audit 2026-04-23"
   serverless.aas_extension_metadata_enabled: "2026-11-13: ADP does not currently support serverless environments."
-  serverless.enabled: "ignored in initial audit 2026-04-23"
   serverless.logs_enabled: "ignored in initial audit 2026-04-23"
   serverless.metadata_enabled: "2026-11-05: ADP does not currently support serverless environments."
   serverless.metadata_runtime: "2026-11-05: ADP does not currently support serverless environments."

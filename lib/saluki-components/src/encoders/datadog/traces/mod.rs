@@ -1,6 +1,7 @@
 use std::{borrow::Cow, fmt::Write, future::Future, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
+use datadog_agent_apm::sampling::{RemoteSampling, SamplerSettings, TraceSamplingSubscription};
 use datadog_protos::traces::builders::{idx::SpanKind, AgentPayloadBuilder};
 use http::{uri::PathAndQuery, HeaderName, HeaderValue, Method, Uri};
 use piecemeal::{ScratchBuffer, ScratchWriter};
@@ -56,6 +57,11 @@ mod size;
 use self::size::estimated_size;
 
 const CONTAINER_TAGS_META_KEY: &str = "_dd.tags.container";
+
+/// The tracer payload attribute that holds the function tags of the payload.
+///
+/// The Azure App Services extension sets it, and the backend reads it to compute stats.
+const FUNCTION_TAGS_META_KEY: &str = "_dd.tags.function";
 
 const MAX_TRACES_PER_PAYLOAD: usize = 10000;
 static CONTENT_TYPE_PROTOBUF: HeaderValue = HeaderValue::from_static("application/x-protobuf");
@@ -128,11 +134,25 @@ pub struct DatadogTraceConfiguration {
     /// Agent environment of emitted payloads.
     pub agent_env: AgentEnv,
 
-    /// Target sampled traces per second, forwarded to the intake as `target_tps`.
+    /// Target sampled traces per second, forwarded to the intake as `target_tps` unless a remote `APM_SAMPLING`
+    /// configuration sets it.
     pub target_traces_per_second: f64,
 
-    /// Target sampled error traces per second, forwarded to the intake as `error_tps`.
+    /// Target sampled error traces per second, forwarded to the intake as `error_tps` unless a remote `APM_SAMPLING`
+    /// configuration sets it.
     pub errors_per_second: f64,
+
+    /// Whether the rare sampler is enabled by local configuration.
+    ///
+    /// The encoder forwards the effective value to the intake as `rare_sampler_enabled`. That value is this one, unless
+    /// a remote `APM_SAMPLING` configuration sets it.
+    pub rare_sampler_enabled: bool,
+
+    /// Remote `APM_SAMPLING` updates, or an inert subscription when remote sampling is not configured.
+    ///
+    /// The encoder resolves each update as the trace sampler does, so the payload reports the targets and the rare
+    /// sampler state that the sampler uses.
+    pub remote_sampling: TraceSamplingSubscription,
 
     /// Whether Error Tracking standalone mode is enabled.
     pub error_tracking_standalone: bool,
@@ -160,6 +180,13 @@ pub struct DatadogTraceConfiguration {
     /// The stats transform shares this buffer and its cap. This encoder declares the cap in its memory bounds, which
     /// bounds the pending bytes of both components.
     pub container_tags_buffer: Option<ContainerTagsBuffer>,
+
+    /// Function tags that the encoder writes to every tracer payload as `_dd.tags.function`, comma separated.
+    ///
+    /// `None` writes no function tags. The trace-agent sets them only in the Azure App Services extension. A payload
+    /// that already has a different `_dd.tags.function` gets this value instead, and the encoder logs the
+    /// replacement.
+    pub function_tags: Option<MetaString>,
 }
 
 impl DatadogTraceConfiguration {
@@ -180,10 +207,15 @@ impl DatadogTraceConfiguration {
             MetaString::from(self.default_hostname.clone().unwrap_or_default()),
             format!("agent-data-plane/{}", app_details.version().raw()),
             self.agent_env.as_str().to_owned(),
-            self.target_traces_per_second,
-            self.errors_per_second,
+            SamplerSettings {
+                target_traces_per_second: self.target_traces_per_second,
+                errors_per_second: self.errors_per_second,
+                rare_sampler_enabled: self.rare_sampler_enabled,
+            },
+            self.remote_sampling.clone(),
             self.error_tracking_standalone,
         )
+        .with_function_tags(self.function_tags.clone())
     }
 }
 
@@ -530,6 +562,7 @@ async fn run_request_builder(
     loop {
         select! {
             Some(traces) = events_rx.recv() => {
+                trace_request_builder.encoder_mut().refresh_remote_sampling();
                 for trace in traces {
                     // Encode the trace. If we get it back, that means the current request is full, and we need to
                     // flush it before we can try to encode the trace again.
@@ -639,19 +672,25 @@ struct TraceEndpointEncoder {
     agent_hostname: String,
     version: String,
     env: String,
-    target_traces_per_second: f64,
-    errors_per_second: f64,
+    /// Local sampling settings, which a remote configuration can override.
+    static_settings: SamplerSettings,
+    remote_sampling: TraceSamplingSubscription,
+    /// The remote configuration that `effective_settings` was last resolved from.
+    applied_sampling: Option<Arc<RemoteSampling>>,
+    /// The settings that the payloads report, as of the last call to `refresh_remote_sampling`.
+    effective_settings: SamplerSettings,
     string_builder: StringBuilder,
     env_builder: StringBuilder,
     string_table: StringTable,
     error_tracking_standalone: bool,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
+    function_tags: Option<MetaString>,
 }
 
 impl TraceEndpointEncoder {
     fn new(
-        default_hostname: MetaString, version: String, env: String, target_traces_per_second: f64,
-        errors_per_second: f64, error_tracking_standalone: bool,
+        default_hostname: MetaString, version: String, env: String, static_settings: SamplerSettings,
+        remote_sampling: TraceSamplingSubscription, error_tracking_standalone: bool,
     ) -> Self {
         let extra_headers = if error_tracking_standalone {
             vec![(
@@ -661,20 +700,55 @@ impl TraceEndpointEncoder {
         } else {
             Vec::new()
         };
-        Self {
+        let mut encoder = Self {
             scratch: ScratchWriter::new(Vec::with_capacity(8192)),
             agent_hostname: default_hostname.as_ref().to_string(),
             default_hostname,
             version,
             env,
-            target_traces_per_second,
-            errors_per_second,
+            effective_settings: static_settings,
+            static_settings,
+            remote_sampling,
+            applied_sampling: None,
             string_builder: StringBuilder::new(),
             env_builder: StringBuilder::new(),
             string_table: StringTable::new(),
             error_tracking_standalone,
             extra_headers,
+            function_tags: None,
+        };
+        encoder.refresh_remote_sampling();
+        encoder
+    }
+
+    /// Resolves the settings that the payloads report from the latest remote sampling configuration.
+    ///
+    /// The trace sampler resolves the latest remote configuration for the agent environment against its local settings,
+    /// once per batch of traces. This method does the same, and the request builder task calls it once per batch, so
+    /// encoding a trace reads no shared state. The local settings apply until the subscription accepts a concrete
+    /// configuration.
+    fn refresh_remote_sampling(&mut self) {
+        let Some(current) = self.remote_sampling.current() else {
+            return;
+        };
+        if self
+            .applied_sampling
+            .as_ref()
+            .is_some_and(|applied| Arc::ptr_eq(applied, &current))
+        {
+            return;
         }
+        self.effective_settings = match &*current {
+            RemoteSampling::Remote { config, .. } => config.resolve(&self.env, &self.static_settings),
+            RemoteSampling::Unassigned => self.static_settings,
+        };
+        self.applied_sampling = Some(current);
+    }
+
+    /// Sets the function tags that every tracer payload gets as `_dd.tags.function`.
+    fn with_function_tags(mut self, function_tags: Option<MetaString>) -> Self {
+        self.function_tags = function_tags;
+        self
     }
 
     fn encode_tracer_payload(&mut self, trace: &Trace, output_buffer: &mut Vec<u8>) -> std::io::Result<()> {
@@ -772,8 +846,9 @@ impl TraceEndpointEncoder {
             .host_name(&self.agent_hostname)?
             .env(&self.env)?
             .agent_version(&self.version)?
-            .target_tps(self.target_traces_per_second)?
-            .error_tps(self.errors_per_second)?;
+            .target_tps(self.effective_settings.target_traces_per_second)?
+            .error_tps(self.effective_settings.errors_per_second)?
+            .rare_sampler_enabled(self.effective_settings.rare_sampler_enabled)?;
 
         ap_builder.add_idx_tracer_payloads(|tp| {
             // Tracer payload metadata refs (skip default/empty values).
@@ -808,10 +883,15 @@ impl TraceEndpointEncoder {
             // the trace-agent sets it: a resolved value replaces a same-named attribute
             // rather than duplicating it, and an unresolved one leaves the tracer's attribute in place.
             let receiver = trace.payload.receiver();
+            let function_tags = self.function_tags.as_deref();
+            if let Some(function_tags) = function_tags {
+                log_replaced_function_tags(&receiver.payload_attributes, function_tags);
+            }
             let resolved = [
                 (CONTAINER_TAGS_META_KEY, container_tags),
                 (TAG_PROCESS_TAGS, non_empty(&receiver.process_tags)),
                 (TAG_SDK_OTLP_EXPORT, non_empty(&receiver.sdk_otlp_export)),
+                (FUNCTION_TAGS_META_KEY, function_tags),
             ];
             tp.attributes(|attrs| {
                 for (k, v) in &receiver.payload_attributes {
@@ -1130,6 +1210,22 @@ fn resolve_container_tags_from_attrs(
     (!flattened.is_empty()).then(|| MetaString::from(flattened))
 }
 
+/// Logs the replacement of a `_dd.tags.function` attribute that the tracer sent with another value.
+fn log_replaced_function_tags(payload_attributes: &[(MetaString, AttributeValue)], function_tags: &str) {
+    let existing = payload_attributes
+        .iter()
+        .find(|(key, _)| key.as_ref() == FUNCTION_TAGS_META_KEY);
+    if let Some((_, existing)) = existing {
+        if existing.as_string().map(AsRef::as_ref) != Some(function_tags) {
+            debug!(
+                ?existing,
+                replacement = function_tags,
+                "The trace payload already has function tags. Replacing them."
+            );
+        }
+    }
+}
+
 fn append_tags(target: &mut String, tags: &str) {
     if tags.is_empty() {
         return;
@@ -1156,10 +1252,13 @@ fn trace_configuration(agent_env: AgentEnv) -> DatadogTraceConfiguration {
         agent_env,
         target_traces_per_second: 10.0,
         errors_per_second: 10.0,
+        rare_sampler_enabled: false,
+        remote_sampling: TraceSamplingSubscription::default(),
         error_tracking_standalone: false,
         default_hostname: None,
         workload_provider: None,
         container_tags_buffer: None,
+        function_tags: None,
     }
 }
 
@@ -1167,6 +1266,7 @@ fn trace_configuration(agent_env: AgentEnv) -> DatadogTraceConfiguration {
 mod tests {
     use std::collections::{BTreeSet, HashMap};
 
+    use datadog_agent_apm::sampling::test_util::TestSamplingPublisher;
     use datadog_protos::traces::{idx, AgentPayload};
     use protobuf::Message as _;
     use saluki_core::data_model::event::{
@@ -1283,8 +1383,12 @@ mod tests {
             MetaString::from("test-host"),
             "0.0.0".to_string(),
             "none".to_string(),
-            DEFAULT_TARGET_TPS,
-            DEFAULT_ERRORS_PER_SECOND,
+            SamplerSettings {
+                target_traces_per_second: DEFAULT_TARGET_TPS,
+                errors_per_second: DEFAULT_ERRORS_PER_SECOND,
+                rare_sampler_enabled: false,
+            },
+            TraceSamplingSubscription::default(),
             ets_enabled,
         )
     }
@@ -1664,6 +1768,125 @@ mod tests {
         buf.clear();
         encoder.encode(&otlp, &mut buf).expect("encode should succeed");
         assert!(!decode_etp_chunk_attributes(&buf)[0].contains_key("chunk.key"));
+    }
+
+    const FUNCTION_TAGS: &str = "env:prod,team:apm";
+
+    fn make_function_tags_encoder() -> TraceEndpointEncoder {
+        make_encoder(false).with_function_tags(Some(MetaString::from(FUNCTION_TAGS)))
+    }
+
+    /// Returns a Datadog trace whose tracer sent `_dd.tags.function` with the given value.
+    fn trace_with_tracer_function_tags(value: &str) -> Trace {
+        let mut trace = make_trace(TraceIngestInfo::Datadog);
+        trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
+            payload_attributes: vec![(
+                MetaString::from("_dd.tags.function"),
+                AttributeValue::String(MetaString::from(value)),
+            )],
+            ..ReceiverMetadata::new()
+        }));
+        trace
+    }
+
+    #[test]
+    fn function_tags_are_written_to_every_payload_when_configured() {
+        let mut encoder = make_function_tags_encoder();
+        for trace in [
+            make_trace(TraceIngestInfo::Datadog),
+            make_trace(TraceIngestInfo::Otlp {
+                receiver_sampling_rate: 1.0,
+            }),
+        ] {
+            let mut buf = Vec::new();
+            encoder.encode(&trace, &mut buf).expect("encode should succeed");
+            let (_, attrs) = decode_etp_payload_metadata(&buf);
+            assert_eq!(
+                attrs,
+                HashMap::from([("_dd.tags.function".to_string(), FUNCTION_TAGS.to_string())])
+            );
+        }
+    }
+
+    #[test]
+    fn function_tags_are_absent_without_configuration() {
+        // Without function tags, a payload carries none, and a value that the tracer sent stays as it is.
+        let mut encoder = make_encoder(false);
+        let mut buf = Vec::new();
+        encoder
+            .encode(&make_trace(TraceIngestInfo::Datadog), &mut buf)
+            .expect("encode should succeed");
+        let (_, attrs) = decode_etp_payload_metadata(&buf);
+        assert!(!attrs.contains_key("_dd.tags.function"), "{attrs:?}");
+
+        buf.clear();
+        encoder
+            .encode(&trace_with_tracer_function_tags("from:tracer"), &mut buf)
+            .expect("encode should succeed");
+        let (_, attrs) = decode_etp_payload_metadata(&buf);
+        assert_eq!(
+            attrs,
+            HashMap::from([("_dd.tags.function".to_string(), "from:tracer".to_string())])
+        );
+    }
+
+    /// Runs `encode` with debug logs captured, and returns the number of times that the encoder logged a replacement.
+    fn count_function_tags_replacements(encode: impl FnOnce()) -> usize {
+        let logs = tempfile::NamedTempFile::new().expect("log file should be created");
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.reopen().expect("log file should reopen"))
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .without_time()
+            .finish();
+        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+
+        encode();
+
+        std::fs::read_to_string(logs.path())
+            .expect("logs should be readable")
+            .matches("The trace payload already has function tags. Replacing them.")
+            .count()
+    }
+
+    #[test]
+    fn function_tags_replace_a_different_value_from_the_tracer_and_log_it() {
+        let mut encoder = make_function_tags_encoder();
+        let trace = trace_with_tracer_function_tags("from:tracer");
+        let mut buf = Vec::new();
+
+        let replacements = count_function_tags_replacements(|| {
+            encoder.encode(&trace, &mut buf).expect("encode should succeed");
+        });
+
+        assert_eq!(replacements, 1);
+        let (_, attrs) = decode_etp_payload_metadata(&buf);
+        assert_eq!(
+            attrs,
+            HashMap::from([("_dd.tags.function".to_string(), FUNCTION_TAGS.to_string())])
+        );
+        // The tracer's value is replaced rather than written next to ours.
+        let payload = AgentPayload::parse_from_bytes(&buf).expect("AgentPayload should decode");
+        assert!(!payload.idxTracerPayloads[0]
+            .strings()
+            .iter()
+            .any(|s| s == "from:tracer"));
+    }
+
+    #[test]
+    fn function_tags_do_not_log_when_the_tracer_sent_the_same_value_or_none() {
+        let mut encoder = make_function_tags_encoder();
+        let same_value = trace_with_tracer_function_tags(FUNCTION_TAGS);
+        let no_value = make_trace(TraceIngestInfo::Datadog);
+        let mut buf = Vec::new();
+
+        let replacements = count_function_tags_replacements(|| {
+            encoder.encode(&same_value, &mut buf).expect("encode should succeed");
+            buf.clear();
+            encoder.encode(&no_value, &mut buf).expect("encode should succeed");
+        });
+
+        assert_eq!(replacements, 0);
     }
 
     #[test]
@@ -2148,6 +2371,127 @@ mod tests {
             let payload = AgentPayload::parse_from_bytes(&buf).expect("AgentPayload should decode");
             assert_eq!(payload.env, expected);
         }
+    }
+
+    /// Refreshes the remote sampling state as the request builder task does for each batch, encodes one trace, and
+    /// returns the decoded `AgentPayload`.
+    fn encoded_agent_payload(encoder: &mut TraceEndpointEncoder) -> AgentPayload {
+        encoder.refresh_remote_sampling();
+        let mut buf = Vec::new();
+        encoder
+            .encode(&make_trace(TraceIngestInfo::Datadog), &mut buf)
+            .expect("encode should succeed");
+        AgentPayload::parse_from_bytes(&buf).expect("AgentPayload should decode")
+    }
+
+    /// Encodes one trace and returns the `rareSamplerEnabled` flag of the `AgentPayload`.
+    fn encoded_rare_sampler_enabled(encoder: &mut TraceEndpointEncoder) -> bool {
+        encoded_agent_payload(encoder).rareSamplerEnabled
+    }
+
+    #[test]
+    fn agent_payload_rare_sampler_flag_is_the_local_setting() {
+        for enabled in [true, false] {
+            let config = DatadogTraceConfiguration {
+                rare_sampler_enabled: enabled,
+                ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+            };
+            assert_eq!(enabled, encoded_rare_sampler_enabled(&mut config.endpoint_encoder()));
+        }
+    }
+
+    /// The flag follows the remote configuration that the trace sampler applies: the entry of the agent environment,
+    /// then `all_envs`, then the local setting. Each batch reads the latest update.
+    #[test]
+    fn agent_payload_rare_sampler_flag_follows_remote_sampling() {
+        let (publisher, remote_sampling) = TestSamplingPublisher::new();
+        let config = DatadogTraceConfiguration {
+            rare_sampler_enabled: true,
+            remote_sampling,
+            ..trace_configuration(AgentEnv::resolve(None, Some("prod"), &[], &[]))
+        };
+        let mut encoder = config.endpoint_encoder();
+        let mut encoded_flag = || encoded_rare_sampler_enabled(&mut encoder);
+        assert!(encoded_flag(), "no update yet: the local setting applies");
+
+        publisher.assign(Vec::<(&str, &str)>::new());
+        assert!(encoded_flag(), "an unassigned configuration leaves the local setting");
+
+        publisher.assign([("sampling", r#"{"all_envs":{"rare_sampler_enabled":false}}"#)]);
+        assert!(!encoded_flag(), "`all_envs` turns the rare sampler off");
+
+        publisher.assign([(
+            "sampling",
+            r#"{"all_envs":{"rare_sampler_enabled":false},
+                "by_env":[{"env":"prod","config":{"rare_sampler_enabled":true}}]}"#,
+        )]);
+        assert!(
+            encoded_flag(),
+            "the entry of the agent environment wins over `all_envs`"
+        );
+
+        publisher.assign([(
+            "sampling",
+            r#"{"all_envs":{"rare_sampler_enabled":false},
+                "by_env":[{"env":"staging","config":{"rare_sampler_enabled":true}}]}"#,
+        )]);
+        assert!(!encoded_flag(), "an entry of another environment does not apply");
+
+        publisher.assign([("sampling", r#"{"all_envs":{"rare_sampler_enabled":null}}"#)]);
+        assert!(encoded_flag(), "an unset field reverts to the local setting");
+    }
+
+    #[test]
+    fn agent_payload_rare_sampler_flag_can_be_turned_on_remotely() {
+        let (publisher, remote_sampling) = TestSamplingPublisher::new();
+        let config = DatadogTraceConfiguration {
+            rare_sampler_enabled: false,
+            remote_sampling,
+            ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let mut encoder = config.endpoint_encoder();
+        assert!(!encoded_rare_sampler_enabled(&mut encoder));
+
+        publisher.assign([("sampling", r#"{"all_envs":{"rare_sampler_enabled":true}}"#)]);
+        assert!(encoded_rare_sampler_enabled(&mut encoder));
+    }
+
+    /// The targets follow the remote configuration like the rare sampler flag: the entry of the agent environment,
+    /// then `all_envs`, then the local setting, field by field.
+    #[test]
+    fn agent_payload_targets_follow_remote_sampling() {
+        let (publisher, remote_sampling) = TestSamplingPublisher::new();
+        let config = DatadogTraceConfiguration {
+            remote_sampling,
+            ..trace_configuration(AgentEnv::resolve(None, Some("prod"), &[], &[]))
+        };
+        let mut encoder = config.endpoint_encoder();
+        let payload = encoded_agent_payload(&mut encoder);
+        assert_eq!(
+            (DEFAULT_TARGET_TPS, DEFAULT_ERRORS_PER_SECOND),
+            (payload.targetTPS, payload.errorTPS),
+            "no update yet: the local settings apply"
+        );
+
+        publisher.assign([(
+            "sampling",
+            r#"{"all_envs":{"priority_sampler_target_tps":20,"errors_sampler_target_tps":5},
+                "by_env":[{"env":"prod","config":{"priority_sampler_target_tps":50}}]}"#,
+        )]);
+        let payload = encoded_agent_payload(&mut encoder);
+        assert_eq!(
+            (50.0, 5.0),
+            (payload.targetTPS, payload.errorTPS),
+            "the entry of the agent environment wins per field"
+        );
+
+        publisher.assign([("sampling", r#"{"all_envs":{"errors_sampler_target_tps":null}}"#)]);
+        let payload = encoded_agent_payload(&mut encoder);
+        assert_eq!(
+            (DEFAULT_TARGET_TPS, DEFAULT_ERRORS_PER_SECOND),
+            (payload.targetTPS, payload.errorTPS),
+            "unset fields revert to the local settings"
+        );
     }
 
     /// Only OTLP traces get the `otlp-` tracer version prefix and `_dd.otlp_sr`, as in the Go trace agent's OTLP

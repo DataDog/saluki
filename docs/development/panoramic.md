@@ -342,6 +342,16 @@ takes `intake`.
   know stops it at startup, with the names it does, so the case fails at once. A sender may compress its messages with
   gzip or zstd, and the intake keeps each message once decompressed. No participant type connects to the `grpc`
   endpoint yet.
+- *Request records.* The intake keeps a record of each HTTP request that it stores, on the routes
+  `/metrics/dump_requests`, `/traces/dump_span_requests`, `/traces/dump_stats_requests`, `/logs/dump`,
+  `/events/dump_requests` and `/service_checks/dump_requests`. A record has a `seq` and a `received_at`. One counter
+  gives the `seq`, starting at 1, so it is the order of the requests: the records of a route are in `seq` order, and the
+  numbers on a route have gaps. A request that the intake does not store gets no number. A trace stats request that the intake rejects with `400`
+  gets a number, because the intake stores it before it merges it. `received_at` is the
+  intake's own clock, in RFC 3339 UTC with milliseconds. It is for a person who reads a dump: do not compare it with any
+  other clock. `?after=<seq>` on each of these routes answers only the records with a greater `seq`. `/requests/latest`
+  answers one row for each route and `User-Agent`, with the number of records and the `seq` and `received_at` of the
+  latest, without any items. Use it to find out whether the intake got something new.
 - *Protocols.* `stateful_metrics` is the `StatefulStream` method of the `datadog.intake.stateful.StatefulIntake`
   service, which Agent Data Plane opens when it sends metrics with the stateful encoding. The intake acknowledges each
   batch with its id, in order, and a batch whose id does not come after the one before it ends the call with
@@ -349,7 +359,8 @@ takes `intake`.
   protocol makes when a call opens, from the call's headers. `dd-content-encoding` says how the batches are compressed,
   and `dd-state-request-bytes` says how much the stream may define. What a decoder returns is kept where the intake
   keeps the metrics that arrive over HTTP, so `/metrics/dump` shows them like any others, and `/metrics/dump_requests`
-  lists each batch that held some as a request to the method path. The protocol is registered with a decoder that reads
+  lists each batch that held some as a request to the method path, with a `seq` and a `received_at` like the HTTP
+  requests have, so `?after=` and `/requests/latest` see them too. The protocol is registered with a decoder that reads
   nothing, so for now the intake acknowledges a stateful stream and keeps nothing of it, and the batches show only in
   `/grpc/dump_requests`. A decoder has to read what the Foldspace client writes, so it is written where that library
   can be used, which is not here: the Foldspace repository is private, and CI cannot fetch it. The two messages of the
@@ -595,6 +606,14 @@ With the default `tags_match: subset`, the series can have more tags than the ca
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an
 exact match does not rule out other series. A mismatch message shows the series with that name, or other names it found.
 
+::: v-pre
+
+A tag can hold a [reference](#references), such as `container_id:{{ sender.container_id }}`. The step fills it in when
+it runs, so a tag can hold a value that exists only then, such as a container ID. Panoramic checks the reference when
+it plans the case. A reference in another field of the step is an error. The report shows the tags with the values in.
+
+:::
+
 ### Checking metrics with a value that is not a number
 
 The mock intake keeps a NaN or an infinity as a point value. JSON has no number for these values, so the intake writes
@@ -825,11 +844,20 @@ A comparison case runs the Agent and ADP on the same load and compares what each
   Agent. Both senders send the same payloads.
 - Wait for the load to finish first. `log_contains` on `load`, with `process: comparison` and then `process: baseline`,
   waits for `Millstone finished sending`.
-- Wait for both sides to flush. A sender stays alive once it has sent everything, so the Agent and ADP can still
-  resolve its identity. A `process_stable_for` on `load` for a little longer than an aggregation bucket gives them
-  the time to flush.
-- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. A case
-  that pins a non-finite value that only the Agent sends has no `compare` step. See
+- When `compare` reads items that no `intake_from` waits for with an exact `count`, wait until both intakes hold
+  everything with `intake_settled`, one step for each intake in one `parallel` block, before `compare`. Name the
+  sender of each side and what it sends: `dogstatsd` for a DogStatsD load, `otlp_metrics`, `logs`, `spans`, or
+  `traces` when `compare` reads trace stats. Put the case's `intake_from` steps in the same block. The step's module
+  doc says how long each one waits and why.
+- A sender stays alive once it has sent everything, so the Agent and ADP can still resolve its identity. A case whose
+  sides resolve the origin of the load checks the load after the block with `process_stable_for`, as
+  `dsd-origin-detection` does. The check fails on an exit at any time since the load started, so a short `duration`
+  covers the whole wait.
+- When the fixture has items with known names, wait for each side to deliver them with `intake_from`. Give each step
+  an exact `count` when the fixture fixes the number of items.
+- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. `compare`
+  reads each intake once and does not retry, so run it after the delivery steps, not in the same `parallel` block. A
+  case that pins a non-finite value that only the Agent sends has no `compare` step. See
   [Checking metrics with a value that is not a number](#checking-metrics-with-a-value-that-is-not-a-number).
 
 The correctness cases have 8 or 12 minutes to run. A case with pods runs on kind: panoramic creates a missing
@@ -857,7 +885,9 @@ For logs, `logs.min_count` sets the minimum number of records per intake. If you
   internal telemetry.
 - `series`: a list of criteria. One series of each side must meet each criterion. A criterion has a `name`, and
   optionally `tags`, `tags_match`, `metric_type` and `value`. See
-  [Checking a metric at the intake](#checking-a-metric-at-the-intake).
+  [Checking a metric at the intake](#checking-a-metric-at-the-intake). A criterion without a `name` needs `tags`, and
+  a series of any name can meet it. See
+  [Check a tag when the names are random](#check-a-tag-when-the-names-are-random).
 
 For traces, set expectations under `traces`:
 
@@ -900,6 +930,34 @@ This minimum counts the groups each intake holds. In spans-only mode (`otlp_dire
 For example, `test/correctness/cases/otlp-traces-stats/config.yaml` requires at least 37 stats groups in each intake.
 Its `spans` entries also check that the named probe spans arrived. Neither check proves that a span counted toward
 the right group. The [group comparison](#why-one-span-can-produce-two-group-differences) tests that separately.
+
+#### Check a tag when the names are random
+
+Random load has no metric name that a case can write. If both sides leave out a tag, such as a tag that origin
+detection adds, they still agree. A `series` criterion without a `name` checks such a tag: a series of any name that
+holds every tag of `tags` meets it, after the filter that removes internal telemetry. The `kubernetes.` and
+`containerd.` series of the Agent's kubelet and containerd checks do not meet it: they tag the load's container too, and
+only this criterion ignores them. The criterion needs at least one tag. If no series of a side meets it, the failure
+lists, for each expected tag, the tags with the same key that the other series of the side hold, so that a wrong value
+shows.
+
+::: v-pre
+
+A tag of a `series` criterion can hold a [reference](#references), such as `container_id:{{ load.container_id }}`.
+`compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in another field of
+the step is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks the tags of the load's container:
+
+```yaml
+- step: compare
+  telemetry: metrics
+  comparison: intake-adp
+  baseline: intake-agent
+  metrics:
+    series:
+      - {tags: [kube_container_name:load, "container_id:{{ load.container_id }}"]}
+```
+
+:::
 
 #### Check span tags at each intake
 

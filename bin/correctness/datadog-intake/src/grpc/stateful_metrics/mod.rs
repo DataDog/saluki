@@ -155,7 +155,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        app::{initialize_app_router, DogStatsDForwardingState},
+        app::{initialize_app_router, DogStatsDForwardingState, RequestStates},
         grpc::{build_dump_router, protocols, serve},
     };
 
@@ -165,36 +165,37 @@ mod tests {
     /// The intake serving on a free port, with the protocol turned on.
     struct Intake {
         addr: SocketAddr,
-        metrics: MetricsState,
+        states: RequestStates,
         grpc: GrpcIntakeState,
     }
 
     impl Intake {
         /// The protocol as a case turns it on, by name.
         async fn registered() -> Self {
-            let metrics = MetricsState::new();
+            let states = RequestStates::new();
             let names = ["stateful_metrics".to_string()];
-            let grpc = protocols::register(GrpcIntakeState::new(), &names, &metrics).expect("the protocol is known");
-            Self::start(grpc, metrics).await
+            let grpc =
+                protocols::register(GrpcIntakeState::new(), &names, &states.metrics).expect("the protocol is known");
+            Self::start(grpc, states).await
         }
 
         /// The method, with the decoders that a test gives it.
         async fn with(decoders: impl Fn(&Headers) -> Box<dyn BatchDecoder> + Send + Sync + 'static) -> Self {
-            let metrics = MetricsState::new();
-            let grpc = GrpcIntakeState::new().with_method(StatefulMetrics::new(metrics.clone(), decoders));
-            Self::start(grpc, metrics).await
+            let states = RequestStates::new();
+            let grpc = GrpcIntakeState::new().with_method(StatefulMetrics::new(states.metrics.clone(), decoders));
+            Self::start(grpc, states).await
         }
 
-        async fn start(grpc: GrpcIntakeState, metrics: MetricsState) -> Self {
+        async fn start(grpc: GrpcIntakeState, states: RequestStates) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             tokio::spawn(serve(listener, grpc.clone()));
-            Self { addr, metrics, grpc }
+            Self { addr, states, grpc }
         }
 
         /// The HTTP routes, which keep metrics in the store that the protocol writes to.
         fn router(&self) -> Router {
-            initialize_app_router(DogStatsDForwardingState::new(), self.metrics.clone())
+            initialize_app_router(DogStatsDForwardingState::new(), self.states.clone())
         }
     }
 
@@ -538,6 +539,62 @@ mod tests {
             .map(|m| m.context().name().to_string())
             .collect();
         assert_eq!(names, ["first", "third"]);
+    }
+
+    #[tokio::test]
+    async fn numbers_the_requests_of_a_call_in_the_order_of_the_http_ones() {
+        let (decoders, _) = fakes(vec![
+            (b"first", vec![gauge("first", &[], 100, 1.0)]),
+            (b"second", vec![gauge("second", &[], 200, 2.0)]),
+        ]);
+        let intake = Intake::with(decoders).await;
+        let router = intake.router();
+        let mut stream = Stream::adp(&intake).await;
+
+        stream.ack(1, b"first").await;
+        let body =
+            r#"{"series":[{"metric":"http","points":[[150,1.0]],"tags":[],"host":"h","type":"gauge","interval":0}]}"#;
+        let post = axum::http::Request::post("/api/v1/series")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        assert_eq!(
+            router.clone().oneshot(post).await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+        stream.ack(2, b"second").await;
+
+        let seqs = |requests: &serde_json::Value| -> Vec<u64> {
+            requests
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|request| {
+                    assert!(request["received_at"].is_string(), "{request}");
+                    request["seq"].as_u64().unwrap()
+                })
+                .collect()
+        };
+        assert_eq!(seqs(&get(&router, "/metrics/dump_requests").await), [1, 2, 3]);
+        assert_eq!(seqs(&get(&router, "/metrics/dump_requests?after=2").await), [3]);
+
+        // One row for each sender: the call, which has the user agent of its client, and the HTTP request, which has none.
+        let latest = get(&router, "/requests/latest").await;
+        let rows: Vec<_> = latest
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["user_agent"].as_str().map(|ua| ua.starts_with("tonic/")),
+                    row["requests"].as_u64().unwrap(),
+                    row["seq"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(rows.len(), 2, "{latest}");
+        assert!(rows.contains(&(Some(true), 2, 3)), "{latest}");
+        assert!(rows.contains(&(None, 1, 2)), "{latest}");
     }
 
     #[tokio::test]

@@ -40,15 +40,8 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
-        yaml_path: "apm_config.bucket_size_seconds",
-        support_level: SupportLevel::Incompatible(Severity::Low),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
-        default: DefaultValue::Json("10"),
-        presence_matters: true,
-    },
-    ClassifierEntry {
         yaml_path: "apm_config.disable_rare_sampler",
-        support_level: SupportLevel::Incompatible(Severity::Low),
+        support_level: SupportLevel::Incompatible(Severity::Medium),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
         default: DefaultValue::Json("false"),
         presence_matters: true,
@@ -702,13 +695,6 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
         default: DefaultValue::Json("30"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
-        yaml_path: "logs_config.tag_filters",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("{}"),
         presence_matters: false,
     },
     ClassifierEntry {

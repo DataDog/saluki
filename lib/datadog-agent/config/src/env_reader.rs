@@ -7,8 +7,9 @@
 use std::collections::HashMap;
 
 use serde_json::{Map, Value};
+use tracing::warn;
 
-use crate::env_decode::{decode, EnvDecode};
+use crate::env_decode::{decode, json_object_or_empty, EnvDecode};
 use crate::generated::env_keys::{DATADOG_ENV_KEYS, DATADOG_RENAMED_KEYS};
 
 /// One modeled configuration key and how to read it from the environment.
@@ -168,7 +169,20 @@ fn apply_one(
     let Some((name, raw)) = env.lookup(env_vars) else {
         return Ok(None);
     };
-    let value = decode(raw, how).map_err(|msg| format!("environment variable `{name}` ({}): {msg}", path.join(".")))?;
+    let value = match how {
+        // Like the Agent's `ParseEnvJSON`, a value that isn't a JSON object reads as an empty map, which still replaces
+        // a value from the configuration file.
+        EnvDecode::JsonObjectOrEmpty => json_object_or_empty(raw).unwrap_or_else(|error| {
+            warn!(
+                env_var = name,
+                key = %path.join("."),
+                %error,
+                "Environment variable isn't a JSON object. Reading it as an empty map, as the Datadog Agent does."
+            );
+            Value::Object(Map::new())
+        }),
+        _ => decode(raw, how).map_err(|msg| format!("environment variable `{name}` ({}): {msg}", path.join(".")))?,
+    };
     write_at_path(root, path, value, overwrite);
     Ok(Some(name.to_owned()))
 }
@@ -508,6 +522,38 @@ mod tests {
     }
 
     #[test]
+    fn serverless_enabled_has_no_environment_variable() {
+        // The Agent declares `serverless.enabled` with `SetDefault`, so it has no variable: a value, valid or not, is
+        // ignored, and never aborts the load.
+        for raw in ["true", "yes", "not-a-bool"] {
+            let mut base = json!({ "serverless": { "enabled": false } });
+            apply_datadog_env_vars(&mut base, vars(&[("DD_SERVERLESS_ENABLED", raw)]), true)
+                .unwrap_or_else(|error| panic!("`{raw}` should be ignored: {error}"));
+            assert_eq!(base, json!({ "serverless": { "enabled": false } }), "{raw}");
+        }
+    }
+
+    #[test]
+    fn span_derived_primary_tags_that_are_not_a_json_array_read_as_an_empty_list() {
+        // Like the Agent's `ParseEnvJSON`, a value that isn't a JSON array is an empty list, so that a deployment that
+        // ignores the setting starts with any value.
+        for (raw, expected) in [
+            (r#"["aas.site.name"]"#, json!(["aas.site.name"])),
+            ("aas.site.name", json!([])),
+            ("aas.site.name aas.resource.group", json!([])),
+            ("[not json", json!([])),
+        ] {
+            let base = apply_vars(&[("DD_APM_SPAN_DERIVED_PRIMARY_TAGS", raw)])
+                .unwrap_or_else(|error| panic!("`{raw}` should be read: {error}"));
+            assert_eq!(
+                base,
+                json!({ "apm_config": { "span_derived_primary_tags": expected } }),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
     fn logs_processing_rules_that_are_not_a_json_array_stay_a_string() {
         // Like the Agent, keep the string, so that the rules are only rejected when the logs pipeline starts. A single
         // rule as a JSON object is a string too: unlike a single map in YAML, the Agent doesn't read it as a rule.
@@ -531,6 +577,30 @@ mod tests {
         assert_eq!(
             base,
             json!({ "logs_config": { "processing_rules": [{ "type": "exclude_truncated" }] } })
+        );
+    }
+
+    #[test]
+    fn logs_tag_filters_that_are_not_a_json_object_replace_the_file_value_with_an_empty_map() {
+        // Like the Agent, a value that isn't a JSON object reads as an empty map, which replaces the filters from the
+        // configuration file.
+        for raw in ["not json", r#"["a:b"]"#, r#""a:b""#, "null"] {
+            let mut base = json!({ "logs_config": { "tag_filters": { "exclude": ["file:*"] } } });
+            apply_datadog_env_vars(&mut base, vars(&[("DD_LOGS_CONFIG_TAG_FILTERS", raw)]), true)
+                .expect("a value that isn't a JSON object is read as an empty map");
+            assert_eq!(base, json!({ "logs_config": { "tag_filters": {} } }), "{raw}");
+        }
+
+        let mut base = json!({ "logs_config": { "tag_filters": { "exclude": ["file:*"] } } });
+        apply_datadog_env_vars(
+            &mut base,
+            vars(&[("DD_LOGS_CONFIG_TAG_FILTERS", r#"{"include": "env:prod"}"#)]),
+            true,
+        )
+        .expect("a JSON object is decoded");
+        assert_eq!(
+            base,
+            json!({ "logs_config": { "tag_filters": { "include": "env:prod" } } })
         );
     }
 }

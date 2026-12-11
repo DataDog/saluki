@@ -81,6 +81,38 @@ use serde::{Deserialize, Deserializer};
 // The environment path recorder recognizes this serde newtype marker and decodes the leaf as JSON.
 pub(crate) const JSON_SEQUENCE_MARKER: &str = "SalukiJsonSequence";
 
+// The environment path recorder recognizes this serde newtype marker and decodes the leaf as a JSON array of
+// strings or, for any other value, as one string.
+pub(crate) const JSON_ARRAY_OR_SINGLE_STRING_MARKER: &str = "SalukiJsonArrayOrSingleString";
+
+/// Deserializes a string list that the environment writes as a JSON array or as one string.
+///
+/// Use it for a list whose items can contain spaces, such as OTTL conditions. The file and the Agent stream
+/// already give the list as a sequence, so only the environment form differs from a plain `Vec<String>`.
+fn deserialize_json_array_or_single_string<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct ListVisitor;
+
+    impl<'de> Visitor<'de> for ListVisitor {
+        type Value = Vec<String>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a list of strings")
+        }
+
+        fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            Vec::deserialize(deserializer)
+        }
+    }
+
+    deserializer.deserialize_newtype_struct(JSON_ARRAY_OR_SINGLE_STRING_MARKER, ListVisitor)
+}
+
 /// Marks a structured sequence that environment configuration encodes as JSON rather than a string list.
 #[derive(Clone, Debug)]
 struct JsonSequence<T>(Vec<T>);
@@ -439,6 +471,9 @@ pub struct OttlFilterConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct OttlFilterTraces {
     /// OTTL span-drop conditions (`ottl_filter_config.traces.span`).
+    ///
+    /// The environment form is a JSON array of strings, or any other value as one condition.
+    #[serde(deserialize_with = "deserialize_json_array_or_single_string")]
     pub span: Vec<String>,
 }
 
@@ -450,6 +485,9 @@ pub struct OttlTransformConfig {
     /// `propagate`). Defaults to `propagate`; an unrecognized value is a configuration error.
     pub error_mode: OttlErrorModeSource,
     /// OTTL span-mutating statements (`ottl_transform_config.trace_statements`).
+    ///
+    /// The environment form is a JSON array of strings, or any other value as one statement.
+    #[serde(deserialize_with = "deserialize_json_array_or_single_string")]
     pub trace_statements: Vec<String>,
 }
 

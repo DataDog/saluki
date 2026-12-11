@@ -78,6 +78,7 @@ export CARGO_TOOL_VERSION_cargo-machete ?= 0.9.2
 export CARGO_TOOL_VERSION_rustfilt ?= 0.2.2
 export CARGO_TOOL_VERSION_cargo-auditable ?= 0.7.7
 export CARGO_TOOL_VERSION_cargo-fuzz ?= 0.13.2
+export CARGO_TOOL_VERSION_ast-grep ?= 0.51.3
 # renovate: datasource=github-releases depName=DataDog/ddprof
 export DDPROF_VERSION ?= 0.27.1
 # renovate: datasource=github-releases depName=DataDog/lading
@@ -511,7 +512,7 @@ endif
 
 .PHONY: check-all
 check-all: ## Check everything
-check-all: check-fmt check-clippy check-docs check-review-guidelines check-deny check-fips-module check-licenses check-unused-deps generate-api-docs check-features check-aix-cross
+check-all: check-fmt check-clippy check-docs check-lints check-review-guidelines check-deny check-fips-module check-licenses check-unused-deps generate-api-docs check-features check-aix-cross
 
 .PHONY: generate-api-docs
 generate-api-docs: check-rust-build-tools ensure-rust-nightly
@@ -568,6 +569,14 @@ check-features: ## Checks that all packages with feature flags can be built with
 check-aix-cross: check-rust-build-tools ensure-rust-aix-nightly
 check-aix-cross: ## Checks that agent-data-plane compiles for AIX (type-checks only, from a non-AIX host)
 	@./ci/tooling/check-aix-cross.sh
+
+.PHONY: check-lints
+check-lints: check-rust-build-tools cargo-install-ast-grep
+check-lints: ## Checks Rust source code against our custom ast-grep lints
+	@echo "[*] Testing custom lint rules..."
+	@ast-grep test
+	@echo "[*] Checking custom lints..."
+	@ast-grep scan
 
 .PHONY: check-unused-deps
 check-unused-deps: check-rust-build-tools cargo-install-cargo-machete
@@ -943,6 +952,10 @@ endif
 fast-edit-test: fmt sync-licenses check-clippy check-deny check-licenses test-all
 fast-edit-test: ## Runs a lightweight format/lint/test pass
 
+.PHONY: sandbox-setup
+sandbox-setup: ## Prepares a Bits Code sandbox to build, check and test this repository
+	@ci/tooling/sandbox-setup.sh
+
 ##@ CI
 
 .PHONY: emit-adp-build-metadata
@@ -1123,7 +1136,7 @@ setup-hooks: ## Configure Git to use the committed hooks in .githooks/
 cargo-preinstall: cargo-install-dd-rust-license-tool cargo-install-cargo-deny cargo-install-cargo-hack
 cargo-preinstall: cargo-install-cargo-nextest cargo-install-cargo-autoinherit cargo-install-cargo-sort
 cargo-preinstall: cargo-install-dummyhttp cargo-install-cargo-machete cargo-install-rustfilt
-cargo-preinstall: cargo-install-cargo-auditable cargo-install-cargo-fuzz
+cargo-preinstall: cargo-install-cargo-auditable cargo-install-cargo-fuzz cargo-install-ast-grep
 cargo-preinstall: ## Pre-installs all necessary Cargo tools (used for CI)
 	@echo "[*] Pre-installed all necessary Cargo tools!"
 

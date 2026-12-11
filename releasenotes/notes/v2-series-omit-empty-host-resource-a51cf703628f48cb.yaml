@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    V2 series without a hostname no longer carry an empty ``host`` resource.

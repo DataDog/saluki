@@ -307,6 +307,10 @@ fn main() -> ExitCode {
             traces::toplevel_off_fixture,
         ),
         (
+            "test/correctness/cases/otlp-traces-v1/millstone.yaml",
+            traces::v1_fixture,
+        ),
+        (
             "test/integration/cases/otlp-metrics-edge-cases/millstone-collision-adp.yaml",
             metrics::edge_cases::collision_fixture,
         ),
@@ -464,6 +468,7 @@ fn main() -> ExitCode {
     let bodies = [
         body_targets(rcv_http::BODIES_DIR, rcv_http::bodies()),
         body_targets(rcv_gates::BODIES_DIR, rcv_gates::bodies()),
+        body_targets(metrics::container_tags::BODIES_DIR, metrics::container_tags::bodies()),
         body_targets(metrics::telemetry::BODIES_DIR, metrics::telemetry::bodies()),
         body_targets(traces::telemetry::BODIES_DIR, traces::telemetry::bodies()),
     ];

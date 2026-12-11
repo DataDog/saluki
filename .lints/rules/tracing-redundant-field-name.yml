@@ -1,0 +1,95 @@
+id: tracing-redundant-field-name
+language: Rust
+severity: error
+message: "The field name and the variable name are the same. Use the shorthand form."
+note: |
+  The `tracing` macros use the name of a variable as the field name when you give only the variable. This also works
+  with the `%` and `?` modifiers. Write `%error` instead of `error = %error`, `?elapsed` instead of
+  `elapsed = ?elapsed`, and `uptime` instead of `uptime = uptime`.
+utils:
+  # The field name: an identifier at the start of a macro argument. A dotted field name, such as `error.message`,
+  # doesn't match, because its last segment comes after a `.`.
+  field-name:
+    all:
+      - kind: identifier
+      - pattern: $NAME
+      - follows:
+          regex: '^[(,]$'
+  # Event macros take the fields before the message. The arguments after the message are format arguments, and
+  # `count = count` there can override `{count}` in the message.
+  tracing-event-macro-name:
+    regex: '^(tracing::)?(trace|debug|info|warn|error|event)$'
+  # Span macros take the fields after the span name, and have no message.
+  tracing-span-macro-name:
+    regex: '^(tracing::)?(span|(trace|debug|info|warn|error)_span)$'
+  # The argument token tree of a tracing macro. The parser leaves a macro inside the arguments of another macro, such
+  # as `select!`, as plain tokens: an identifier, a `!`, and a token tree.
+  tracing-event-macro-arguments:
+    any:
+      - inside:
+          kind: macro_invocation
+          has:
+            field: macro
+            matches: tracing-event-macro-name
+      - follows:
+          all:
+            - regex: '^!$'
+            - follows:
+                all:
+                  - kind: identifier
+                  - matches: tracing-event-macro-name
+  tracing-span-macro-arguments:
+    any:
+      - inside:
+          kind: macro_invocation
+          has:
+            field: macro
+            matches: tracing-span-macro-name
+      - follows:
+          all:
+            - regex: '^!$'
+            - follows:
+                all:
+                  - kind: identifier
+                  - matches: tracing-span-macro-name
+  # The message of an event macro: a string literal at the start of an argument. A field value, such as
+  # `kind = "x"`, or a `target: "x"` value, doesn't match.
+  event-message:
+    all:
+      - any:
+          - kind: string_literal
+          - kind: raw_string_literal
+      - follows:
+          regex: '^[(,]$'
+  field-assignment:
+    all:
+      - regex: '^=$'
+      - follows:
+          matches: field-name
+rule:
+  # Match the value identifier. The macro arguments are a flat token tree, so the rule looks at the sibling tokens.
+  all:
+    - kind: identifier
+    - pattern: $NAME
+    - any:
+        - inside:
+            kind: token_tree
+            matches: tracing-span-macro-arguments
+        - all:
+            - inside:
+                kind: token_tree
+                matches: tracing-event-macro-arguments
+            - not:
+                follows:
+                  stopBy: end
+                  matches: event-message
+    # The value is only the identifier, not an expression such as `error.kind()`.
+    - precedes:
+        regex: '^[,)\]}]$'
+    - follows:
+        any:
+          - matches: field-assignment
+          - all:
+              - regex: '^[%?]$'
+              - follows:
+                  matches: field-assignment

@@ -22,7 +22,7 @@ ADP workspaces come pre-setup with:
 - protoc v29.3
 - Cargo tools: cargo-binstall, cargo-deny, cargo-hack, cargo-nextest,
   cargo-autoinherit, cargo-sort, dd-rust-license-tool, dummyhttp,
-  cargo-machete, rustfilt
+  cargo-machete, rustfilt, ast-grep
 
 ## Maintainer's guide
 

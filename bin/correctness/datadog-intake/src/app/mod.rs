@@ -8,7 +8,7 @@ use axum::{
     routing::get,
     Router,
 };
-use stele::IntakeRequest;
+use stele::{IntakeRequest, Log, LogsRequest};
 use tower_http::{compression::CompressionLayer, decompression::RequestDecompressionLayer};
 use tracing::info;
 
@@ -17,31 +17,35 @@ mod events;
 mod logs;
 mod metrics;
 mod misc;
+mod requests;
 mod service_checks;
 #[cfg(test)]
 mod test_util;
 mod traces;
 
-pub use self::{dogstatsd_forwarding::DogStatsDForwardingState, metrics::MetricsState};
+use self::requests::{handle_requests_latest, Arrival};
+pub use self::{dogstatsd_forwarding::DogStatsDForwardingState, metrics::MetricsState, requests::RequestStates};
 
-pub fn initialize_app_router(
-    dogstatsd_forwarding_state: DogStatsDForwardingState, metrics_state: MetricsState,
-) -> Router {
-    let events_state = events::EventsState::new();
-    let logs_state = logs::LogsState::new();
-    let service_checks_state = service_checks::ServiceChecksState::new();
-
+/// Builds the routes of the intake, which keep what they receive in `states`.
+///
+/// The states are given, so that something that does not arrive through these routes, such as a gRPC protocol, can
+/// write to the same places that the dumps read from.
+pub fn initialize_app_router(dogstatsd_forwarding_state: DogStatsDForwardingState, states: RequestStates) -> Router {
     Router::new()
         .route("/ready", get(ready_handler))
+        .route(
+            "/requests/latest",
+            get(handle_requests_latest).with_state(states.clone()),
+        )
         .merge(dogstatsd_forwarding::build_dogstatsd_forwarding_router(
             dogstatsd_forwarding_state,
         ))
-        .merge(events::build_events_router(events_state.clone()))
-        .merge(logs::build_logs_router(logs_state))
-        .merge(metrics::build_metrics_router(metrics_state))
-        .merge(service_checks::build_service_checks_router(service_checks_state))
-        .merge(traces::build_traces_router())
-        .merge(misc::build_misc_router(events_state))
+        .merge(events::build_events_router(states.events.clone()))
+        .merge(logs::build_logs_router(states.logs))
+        .merge(metrics::build_metrics_router(states.metrics))
+        .merge(service_checks::build_service_checks_router(states.service_checks))
+        .merge(traces::build_traces_router(states.traces))
+        .merge(misc::build_misc_router(states.events))
         .fallback(debug_fallback_handler)
         // Ensure we can handle compressed requests.
         .route_layer(RequestDecompressionLayer::new().deflate(true).gzip(true).zstd(true))
@@ -64,13 +68,25 @@ pub struct RequestHead {
 
 impl RequestHead {
     /// Turns the head into a record of the request that carried `items`.
-    pub fn into_request<T>(self, items: T) -> IntakeRequest<T> {
-        let headers = self
-            .headers
-            .iter()
-            .filter_map(|(name, value)| value.to_str().ok().map(|value| (name.as_str(), value)));
+    pub fn into_request<T>(self, items: T, arrival: Arrival) -> IntakeRequest<T> {
+        IntakeRequest::new(self.path.as_str(), self.header_pairs(), items)
+            .with_arrival(arrival.seq, arrival.received_at)
+    }
 
-        IntakeRequest::new(self.path, headers, items)
+    /// Turns the head into a record of the request that carried `logs`.
+    pub fn into_logs_request(self, logs: Vec<Log>, arrival: Arrival) -> LogsRequest {
+        LogsRequest::new(self.path.as_str(), self.header_pairs(), logs).with_arrival(arrival.seq, arrival.received_at)
+    }
+
+    /// Returns the request path.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    fn header_pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.headers
+            .iter()
+            .filter_map(|(name, value)| value.to_str().ok().map(|value| (name.as_str(), value)))
     }
 }
 

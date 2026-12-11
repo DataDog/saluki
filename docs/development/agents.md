@@ -81,7 +81,7 @@ Use the `/panoramic` skill for correctness and integration testing.
 | [Common language](./common-language.md) | Interpreting requirement levels such as **MUST** and **SHOULD** |
 | [Contributing](./contributing.md) | Writing commits, opening pull requests, adding release notes, and addressing review feedback |
 | [How we review](./how-we-review.md) | Reviewing a change: what to look for, and how to write review comments |
-| [Code review](./code-review.md) | Checking a change against the review checklists, or changing the review guidelines |
+| [Code review](./code-review.md) | Checking a change against the review checklists, or writing and changing the review guidelines |
 | [Testing](./testing.md) | Choosing which kind of test to write, and running test suites |
 | [Panoramic cases](./panoramic.md) | Writing, running, or debugging a panoramic case; reading its results |
 | [Testing patterns](./testing-patterns.md) | Writing unit tests or property tests |

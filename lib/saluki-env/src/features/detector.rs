@@ -2,7 +2,10 @@ use std::path::PathBuf;
 
 use tracing::info;
 
-use super::{has_host_mapped_cgroupfs, has_host_mapped_procfs, has_legacy_cgroupfs_root, ContainerdDetector, Feature};
+use super::{
+    has_azure_app_services_extension, has_host_mapped_cgroupfs, has_host_mapped_procfs, has_legacy_cgroupfs_root,
+    ContainerdDetector, Feature,
+};
 
 /// Detects workload features.
 ///
@@ -67,6 +70,11 @@ impl FeatureDetector {
         {
             info!("Detected presence of containerd.");
             detected_features |= Feature::Containerd;
+        }
+
+        if feature_mask.contains(Feature::AzureAppServicesExtension) && has_azure_app_services_extension() {
+            info!("Detected presence of the Azure App Services extension.");
+            detected_features |= Feature::AzureAppServicesExtension;
         }
 
         detected_features

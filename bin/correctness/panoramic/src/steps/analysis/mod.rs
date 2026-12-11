@@ -3,6 +3,7 @@ use serde::Deserialize;
 
 pub use self::expectations::TracesExpectations;
 pub use self::logs::LogsAnalysisOptions;
+pub(crate) use self::metrics::is_internal_telemetry_name;
 pub use self::metrics::MetricsOptions;
 use self::ratchet::KnownDifference;
 pub use self::traces::{TracesOptions, TRACE_ID_FIELD};

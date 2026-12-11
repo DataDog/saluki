@@ -294,15 +294,12 @@ impl Metric {
         for series in payload.series {
             let name = series.metric().to_string();
             let mut tags: Vec<String> = series.tags().iter().map(|tag| tag.to_string()).collect();
-            // V2 protobuf encodes the hostname as a resource with type="host". The Datadog Agent's wire format
-            // contract requires at least one such resource per series, but we still tolerate its absence. The host
-            // is appended to the tag list (as `host:<value>`) to match the backend's representation and to keep
-            // comparison logic uniform with the V1 JSON path.
+            // V2 protobuf encodes the hostname as a resource with type="host". The host is appended to the tag list
+            // (as `host:<value>`) to match the backend's representation and to keep comparison logic uniform with the
+            // V1 JSON path. The Datadog Agent writes no such resource for a series without a hostname. A resource with
+            // an empty name becomes a bare `host:` tag, so the comparison reports it.
             if let Some(host) = series.resources.iter().find(|r| r.type_() == "host") {
-                let host_name = host.name();
-                if !host_name.is_empty() {
-                    tags.push(format!("host:{}", host_name));
-                }
+                tags.push(format!("host:{}", host.name()));
             }
             let mut values = Vec::new();
 
@@ -530,10 +527,9 @@ impl Metric {
                         resources_dict.len()
                     )
                 })?;
-                if let Some((_, host_name)) = resources
-                    .iter()
-                    .find(|(resource_type, resource_name)| resource_type == "host" && !resource_name.is_empty())
-                {
+                // The Datadog Agent writes no `host` resource for a metric without a hostname. A resource with an
+                // empty name becomes a bare `host:` tag, so the comparison reports it.
+                if let Some((_, host_name)) = resources.iter().find(|(resource_type, _)| resource_type == "host") {
                     tags.push(format!("host:{}", host_name));
                 }
             }
@@ -808,14 +804,8 @@ fn parse_resources(
 
         let mut resource_set = Vec::with_capacity(count);
         for (&type_idx, &name_idx) in type_indices.iter().zip(name_indices.iter()) {
-            let resource_type = resource_strings
-                .get(resource_index(type_idx)?)
-                .ok_or_else(|| generic_error!("Invalid resource type index {}", type_idx))?
-                .clone();
-            let resource_name = resource_strings
-                .get(resource_index(name_idx)?)
-                .ok_or_else(|| generic_error!("Invalid resource name index {}", name_idx))?
-                .clone();
+            let resource_type = resource_string(resource_strings, type_idx, "resource type index")?;
+            let resource_name = resource_string(resource_strings, name_idx, "resource name index")?;
             resource_set.push((resource_type, resource_name));
         }
 
@@ -826,10 +816,17 @@ fn parse_resources(
     Ok(resources)
 }
 
-fn resource_index(idx: i64) -> Result<usize, GenericError> {
-    let idx = usize::try_from(idx).map_err(|_| generic_error!("Invalid negative resource index: {}", idx))?;
-    idx.checked_sub(1)
-        .ok_or_else(|| generic_error!("Invalid zero resource index"))
+/// Resolves a 1-based index into the resource-string dictionary. Index 0 is the empty string, which ADP's V3 writer
+/// never stores in the dictionary.
+fn resource_string(resource_strings: &[String], idx: i64, field: &str) -> Result<String, GenericError> {
+    let idx = i64_to_usize(idx, field)?;
+    if idx == 0 {
+        return Ok(String::new());
+    }
+    resource_strings
+        .get(idx - 1)
+        .cloned()
+        .ok_or_else(|| generic_error!("Invalid {} {} (dict size {})", field, idx, resource_strings.len()))
 }
 
 /// Read the next f64 value from the appropriate value array based on `value_type`.
@@ -1148,6 +1145,29 @@ mod tests {
     }
 
     #[test]
+    fn try_from_series_v2_keeps_empty_host_resource() {
+        use datadog_protos::metrics::metric_payload::{MetricSeries, MetricType as ProtoMetricType, Resource};
+        use datadog_protos::metrics::MetricPayload;
+
+        let mut payload = MetricPayload::new();
+        for with_empty_host in [false, true] {
+            let mut series = MetricSeries::new();
+            series.set_metric("my.metric".into());
+            series.set_type(ProtoMetricType::GAUGE);
+            if with_empty_host {
+                let mut host_res = Resource::new();
+                host_res.set_type("host".into());
+                series.resources.push(host_res);
+            }
+            payload.series.push(series);
+        }
+
+        let metrics = Metric::try_from_series_v2(payload).expect("parse should succeed");
+        assert!(metrics[0].context.tags.is_empty());
+        assert_eq!(metrics[1].context.tags, vec!["host:".to_string()]);
+    }
+
+    #[test]
     fn try_from_sketch_folds_host_into_tags() {
         use datadog_protos::metrics::sketch_payload::Sketch;
         use datadog_protos::metrics::SketchPayload;
@@ -1193,6 +1213,33 @@ mod tests {
         assert!(metrics[0].context.tags.contains(&"env:prod".to_string()));
         assert!(metrics[0].context.tags.contains(&"host:server-1".to_string()));
         assert!(!metrics[0].context.tags.iter().any(|tag| tag.starts_with("device:")));
+    }
+
+    #[test]
+    fn try_from_v3_keeps_empty_host_resource() {
+        use datadog_protos::metrics::v3::{MetricData, Payload};
+
+        let mut data = MetricData::new();
+        data.dictNameStr = length_prefixed_strings(["my.metric"]);
+        // ADP's writer encodes an empty name as index 0. The Agent's writer stores it in the dictionary.
+        data.dictResourceStr = length_prefixed_strings(["host", ""]);
+        data.dictResourceLen = vec![1, 1];
+        data.dictResourceType = vec![1, 1];
+        data.dictResourceName = vec![0, 2];
+        data.types = vec![V3_METRIC_TYPE_GAUGE | V3_VALUE_TYPE_ZERO; 3];
+        data.nameRefs = vec![1, 0, 0];
+        data.tagsetRefs = vec![0, 0, 0];
+        data.resourcesRefs = vec![0, 1, 1];
+        data.intervals = vec![0, 0, 0];
+        data.numPoints = vec![0, 0, 0];
+
+        let mut payload = Payload::new();
+        payload.metricData = Some(data).into();
+
+        let metrics = Metric::try_from_v3(payload).expect("parse should succeed");
+        assert!(metrics[0].context.tags.is_empty());
+        assert_eq!(metrics[1].context.tags, vec!["host:".to_string()]);
+        assert_eq!(metrics[2].context.tags, vec!["host:".to_string()]);
     }
 
     #[test]

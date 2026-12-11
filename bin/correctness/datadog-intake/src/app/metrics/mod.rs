@@ -9,10 +9,6 @@ use self::handlers::*;
 mod state;
 pub use self::state::MetricsState;
 
-/// Builds the routes of the metrics intake, which keep what they receive in `state`.
-///
-/// The state is given and not made here, so that something that does not arrive through these routes, such as a gRPC
-/// protocol, can write to the same place that `/metrics/dump` reads from.
 pub fn build_metrics_router(state: MetricsState) -> Router {
     Router::new()
         .route("/metrics/dump", get(handle_metrics_dump))

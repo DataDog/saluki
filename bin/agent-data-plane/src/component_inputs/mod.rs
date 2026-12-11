@@ -22,8 +22,10 @@ pub(crate) use self::apm::apm_source_configuration;
 pub(crate) use self::datadog::{
     datadog_metrics_configuration, forwarder_configuration, mrf_configuration, traces_forwarder_configuration,
 };
-pub(crate) use self::dogstatsd::{metric_mirroring, metric_name_filter, tag_filter_entries, tag_value_allowlist};
-pub(crate) use self::logs::logs_processing_rules;
+pub(crate) use self::dogstatsd::{
+    dogstatsd_mapper_profiles, metric_mirroring, metric_name_filter, tag_filter_entries, tag_value_allowlist,
+};
+pub(crate) use self::logs::{logs_processing_rules, logs_tag_filters};
 pub(crate) use self::otlp::{
     otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_proxy_destinations,
     otlp_receiver, otlp_traces_settings,
