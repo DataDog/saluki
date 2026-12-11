@@ -1,0 +1,220 @@
+description: >-
+  OTLP logs enabled while the logs agent is disabled. The Agent then logs an error and starts no OTLP receiver at all, so
+  OTLP metrics and traces stop too, and it runs on. ADP must do the same in native mode, in proxy mode, and when checks
+  are its only other pipeline: it names the reason, opens no OTLP port, and stays up. No OTLP port means that no OTLP
+  logs can reach an intake. The control turns OTLP logs off as well: ADP then serves OTLP metrics and traces, and not
+  logs.
+timeout: 4m
+subject_os: [linux]
+
+participants:
+  # The baseline. Every arm enables OTLP metrics and traces, and the Agent defaults them on.
+  agent:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-logs-agent-gate-agent"
+      DD_DOGSTATSD_NON_LOCAL_TRAFFIC: "true"
+      DD_OTLP_CONFIG_LOGS_ENABLED: "true"
+      DD_LOGS_ENABLED: "false"
+    files:
+      /gate/refused.py: ../otlp-config-validation/refused.py
+    connect: {intake: intake-agent.api}
+  adp-native:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-logs-agent-gate-adp-native"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_LOGS_ENABLED: "true"
+      DD_LOGS_ENABLED: "false"
+      # ADP would listen here. The closed ports below are these.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      /gate/refused.py: ../otlp-config-validation/refused.py
+  # Every signal proxied. The core Agent of the container runs its own OTLP pipeline in proxy mode, so it logs the same
+  # error as the baseline.
+  adp-proxy:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-logs-agent-gate-adp-proxy"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_LOGS_ENABLED: "true"
+      DD_LOGS_ENABLED: "false"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_LOGS: "true"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_METRICS: "true"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_TRACES: "true"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_AGENT_RECEIVER_GRPC_ENDPOINT: "127.0.0.1:34319"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_AGENT_RECEIVER_HTTP_ENDPOINT: "127.0.0.1:34320"
+    files:
+      /gate/refused.py: ../otlp-config-validation/refused.py
+  # Checks are the only other pipeline. ADP must run on for them: without one, a blocked OTLP pipeline leaves ADP with
+  # nothing to run.
+  adp-checks:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-logs-agent-gate-adp-checks"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_DATA_PLANE_CHECKS_ENABLED: "true"
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "false"
+      DD_OTLP_CONFIG_LOGS_ENABLED: "true"
+      DD_LOGS_ENABLED: "false"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      /gate/refused.py: ../otlp-config-validation/refused.py
+  # The control: OTLP logs off too. Only disabling the logs agent must not block OTLP metrics and traces.
+  adp-logs-off:
+    type: agent-adp
+    subject: true
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-logs-agent-gate-adp-logs-off"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_LOGS_ENABLED: "false"
+      DD_LOGS_ENABLED: "false"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+  intake-agent: {type: datadog-intake}
+
+procedure:
+  # Each process names the reason before the case reads a closed port as evidence, because a closed port has many causes.
+  # The Agent's DogStatsD listener has nothing to do with OTLP, and shows that the baseline is up.
+  - parallel:
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: "Error creating the OTLP ingest pipeline: OTLP logs is enabled but logs agent is not enabled"
+        timeout: 120s
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: "dogstatsd-udp: starting to listen on"
+        timeout: 120s
+      - step: log_contains
+        on: adp-native
+        process: adp
+        pattern: "OTLP logs is enabled but logs agent is not enabled"
+        timeout: 120s
+      - step: log_contains
+        on: adp-native
+        process: adp
+        pattern: "ADP won't start OTLP ingest."
+        timeout: 120s
+      # In native mode, the core Agent leaves OTLP to ADP, so it never reaches its logs agent check.
+      - step: log_contains
+        on: adp-native
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 120s
+      - step: log_contains
+        on: adp-proxy
+        process: adp
+        pattern: "OTLP logs is enabled but logs agent is not enabled"
+        timeout: 120s
+      - step: log_contains
+        on: adp-proxy
+        process: agent
+        pattern: "Error creating the OTLP ingest pipeline: OTLP logs is enabled but logs agent is not enabled"
+        timeout: 120s
+      - step: log_contains
+        on: adp-checks
+        process: adp
+        pattern: "OTLP logs is enabled but logs agent is not enabled"
+        timeout: 120s
+      - step: log_contains
+        on: adp-logs-off
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-logs-off.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 120s
+
+  # No OTLP listener is left. The script first connects to the command port of the core Agent in the same container,
+  # which must accept, and then requires a refusal, not a timeout. The Agent starts its collector as a whole, so its HTTP
+  # port stands for both of its receivers.
+  - step: exec
+    on: agent
+    command:
+      - /opt/datadog-agent/embedded/bin/python3
+      - /gate/refused.py
+      - "{{ agent.endpoints.agent_otlp_http.port }}"
+      - "45001"
+    timeout: 30s
+  - step: exec
+    on: adp-native
+    command: [/opt/datadog-agent/embedded/bin/python3, /gate/refused.py, "{{ adp-native.endpoints.otlp_grpc.port }}", "45001"]
+    timeout: 60s
+  - step: exec
+    on: adp-native
+    command: [/opt/datadog-agent/embedded/bin/python3, /gate/refused.py, "{{ adp-native.endpoints.otlp_http.port }}", "45001"]
+    timeout: 60s
+  - step: exec
+    on: adp-proxy
+    command: [/opt/datadog-agent/embedded/bin/python3, /gate/refused.py, "{{ adp-proxy.endpoints.otlp_grpc.port }}", "45001"]
+    timeout: 60s
+  - step: exec
+    on: adp-proxy
+    command: [/opt/datadog-agent/embedded/bin/python3, /gate/refused.py, "{{ adp-proxy.endpoints.otlp_http.port }}", "45001"]
+    timeout: 60s
+  - step: exec
+    on: adp-checks
+    command: [/opt/datadog-agent/embedded/bin/python3, /gate/refused.py, "{{ adp-checks.endpoints.otlp_grpc.port }}", "45001"]
+    timeout: 60s
+  - step: exec
+    on: adp-checks
+    command: [/opt/datadog-agent/embedded/bin/python3, /gate/refused.py, "{{ adp-checks.endpoints.otlp_http.port }}", "45001"]
+    timeout: 60s
+
+  # The baseline runs on: its DogStatsD pipeline delivers a gauge.
+  - step: send
+    on: agent
+    endpoint: dogstatsd_udp
+    payload: "otlpprobe.logsgate.agent:1|g"
+    repeat: 5
+    timeout: 10s
+  - {step: intake_has_metric, on: intake-agent, name: otlpprobe.logsgate.agent, metric_type: gauge, value: 1, timeout: 120s}
+
+  # The control serves OTLP metrics and traces, and not logs. A GET is no OTLP request, so a 405 comes from a served
+  # route and carries no data, and a 404 from a route that is not served.
+  - step: http_request
+    on: adp-logs-off
+    endpoint: otlp_http
+    request: {method: GET, path: /v1/traces}
+    expect: {status: 405}
+    timeout: 10s
+  - step: http_request
+    on: adp-logs-off
+    endpoint: otlp_http
+    request: {method: GET, path: /v1/metrics}
+    expect: {status: 405}
+    timeout: 10s
+  - step: http_request
+    on: adp-logs-off
+    endpoint: otlp_http
+    request: {method: GET, path: /v1/logs}
+    expect: {status: 404}
+    timeout: 10s
+
+  # Every process stays up and does not panic. ADP runs on for DogStatsD, or for checks in `adp-checks`.
+  - parallel:
+      - {step: process_stable_for, on: agent, process: agent, duration: 10s}
+      - {step: process_stable_for, on: adp-native, process: adp, duration: 10s}
+      - {step: process_stable_for, on: adp-proxy, process: adp, duration: 10s}
+      - {step: process_stable_for, on: adp-checks, process: adp, duration: 10s}
+      - {step: process_stable_for, on: adp-logs-off, process: adp, duration: 10s}
+      - {step: log_not_contains, on: agent, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-native, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-proxy, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-checks, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-logs-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}

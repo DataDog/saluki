@@ -651,11 +651,9 @@ default values.
 | `log_enabled`                                                   | Deprecated name for `logs_enabled`              |
 | `log_level`                                                     | Log verbosity directives                        |
 | `logs_config.processing_rules`                                  | Global logs processing rules                    |
-| `logs_enabled`                                                  | Enable the logs agent                           |
 | `min_tls_version`                                               | Minimum TLS version for HTTPS connections       |
 | `multi_region_failover.enabled`                                 | Enable multi-region failover mode               |
 | `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                 |
-| `otlp_config.logs.enabled`                                      | Enable OTLP logs ingestion                      |
 | `secret_backend_command`                                        | Path to the Agent secret-fetch executable       |
 | `secret_refresh_on_api_key_failure_interval`                    | Minutes between secret refreshes after a 403    |
 | `serializer_zstd_compressor_level`                              | Zstd compression level (Agent)                  |
@@ -1063,10 +1061,6 @@ The core Agent treats `log_enabled` as a deprecated spelling of `logs_enabled`: 
 runs when either key is `true`, and the Agent logs a deprecation warning when `log_enabled` is
 `true`. ADP reads it the same way, but doesn't log the warning.
 
-Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. ADP doesn't yet
-apply the Agent's check that starts no OTLP receiver at all when `otlp_config.logs.enabled` is
-`true` but the logs agent isn't enabled: ADP still serves OTLP metrics and traces then.
-
 ### `log_level`
 
 ADP accepts `log_level` as the startup logging control. A plain level applies to
@@ -1115,17 +1109,6 @@ these ways:
 - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
   `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
   is, so a pattern that relies on those escapes doesn't match in ADP.
-
-### `logs_enabled`
-
-The core Agent runs its logs agent when `logs_enabled` (or its deprecated spelling
-`log_enabled`) is `true`. Its OTLP receiver needs the logs agent for OTLP logs: when
-`otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
-and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
-
-Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. It doesn't yet
-apply the check that starts no OTLP receiver at all: ADP still serves OTLP metrics and traces
-then.
 
 ### `min_tls_version`
 
@@ -1184,17 +1167,6 @@ The format of the lines is ADP's own. `detailed` prints trace and span IDs as li
 partial because of this format, and because ADP doesn't read the section's other settings, such as log sampling.
 ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
 signal. Issue #3281 tracks this.
-
-### `otlp_config.logs.enabled`
-
-The core Agent serves OTLP logs only when `otlp_config.logs.enabled` is `true`. Otherwise its
-OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented` or HTTP 404.
-When it's `true` but `logs_enabled` isn't, the Agent logs an error and starts no OTLP
-receiver at all.
-
-Like the core Agent, ADP serves OTLP logs only when `otlp_config.logs.enabled` and `logs_enabled`
-are both `true`. ADP doesn't yet apply the Agent's check that starts no OTLP receiver at all when
-`logs_enabled` isn't `true`: ADP still serves OTLP metrics and traces then.
 
 ### `secret_backend_command`
 
@@ -1595,6 +1567,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `log_payloads`                                                                             | Debug-log decoded payload contents before encoding |
 | `log_to_console`                                                                           | Write logs to the console                          |
 | `log_to_syslog`                                                                            | Write logs to syslog                               |
+| `logs_enabled`                                                                             | Enable the logs agent                              |
 | `metric_filterlist`                                                                        | Metric name blocklist                              |
 | `metric_filterlist_match_prefix`                                                           | Blocklist uses prefix matching                     |
 | `metric_filterlist_prefix`                                                                 | Per-entry metric prefix blocklist rules            |
@@ -1611,6 +1584,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `observability_pipelines_worker.traces.enabled`                                            | Route traces and stats to OPW                      |
 | `observability_pipelines_worker.traces.url`                                                | OPW traces intake URL                              |
 | `origin_detection_unified`                                                                 | Unified origin detection mode                      |
+| `otlp_config.logs.enabled`                                                                 | Enable OTLP logs ingestion                         |
 | `otlp_config.logs.infra_attributes.tags_as_ddtags`                                         | Write infra tags as `ddtags` on OTLP logs          |
 | `otlp_config.metrics.delta_ttl`                                                            | TTL (seconds) for cached delta-conversion points   |
 | `otlp_config.metrics.enabled`                                                              | Accept OTLP metrics                                |
@@ -1968,6 +1942,16 @@ empty while syslog logging is enabled, ADP uses the platform default local syslo
 `unixgram:///dev/log` on Linux and `unixgram:///var/run/syslog` on macOS. Set
 `syslog_rfc: true` when the receiving syslog daemon expects the Agent's RFC-style header.
 
+### `logs_enabled`
+
+The core Agent runs its logs agent when `logs_enabled` (or its deprecated spelling
+`log_enabled`) is `true`. Its OTLP receiver needs the logs agent for OTLP logs: when
+`otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
+and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
+
+ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+receiver, while its other pipelines keep running.
+
 ### DogStatsD metric blocklists
 
 The list defaults to empty, and the match-prefix setting defaults to `false`. Accepted runtime
@@ -2022,6 +2006,15 @@ Whitespace in a tag key is normalized like any other character, so `"env "` beco
 and no longer matches `env`. Tags that are kept are sent unchanged. See
 `SPEC.md` in the `datadog-agent-tag-normalization` crate (`lib/datadog-agent/tag-normalization/`)
 for the rules.
+
+### `otlp_config.logs.enabled`
+
+The core Agent serves OTLP logs only when `otlp_config.logs.enabled` is `true`. Otherwise its
+OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented` or HTTP 404.
+When it's `true` but `logs_enabled` isn't, the Agent logs an error and starts no OTLP
+receiver at all.
+
+ADP does the same, in native and proxy mode.
 
 ### `otlp_config.logs.infra_attributes.tags_as_ddtags`
 
@@ -2241,7 +2234,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
 [#2559]: https://github.com/DataDog/saluki/issues/2559
-[#2969]: https://github.com/DataDog/saluki/issues/2969
 [#2973]: https://github.com/DataDog/saluki/issues/2973
 [#2974]: https://github.com/DataDog/saluki/issues/2974
 [#2975]: https://github.com/DataDog/saluki/issues/2975

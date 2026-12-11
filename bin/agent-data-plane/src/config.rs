@@ -154,9 +154,12 @@ impl<'a> DataPlaneConfiguration<'a> {
     /// Returns `true` if the OTLP pipeline is enabled but no OTLP signal (metrics, logs, or traces) is accepted.
     ///
     /// Like the Agent, ADP then runs without OTLP ingest instead of failing startup. It is `false` when receiver TLS
-    /// blocks OTLP ingest, so a blocked pipeline gets one error.
+    /// or a disabled logs agent blocks OTLP ingest, so a blocked pipeline gets one error.
     pub const fn otlp_enabled_without_signals(&self) -> bool {
-        self.config.control.otlp && !self.otlp_tls_blocked() && !self.otlp_signals_enabled()
+        self.config.control.otlp
+            && !self.otlp_tls_blocked()
+            && !self.otlp_logs_agent_blocked()
+            && !self.otlp_signals_enabled()
     }
 
     /// Returns `true` if OTLP is enabled and any proxy flag is set, even for a signal that isn't accepted.
@@ -180,13 +183,26 @@ impl<'a> DataPlaneConfiguration<'a> {
         self.otlp_proxy_mode() && (receiver.grpc.tls_configured || receiver.http.tls_configured)
     }
 
+    /// Returns `true` if OTLP logs are enabled but the logs agent isn't.
+    ///
+    /// Like the Agent, ADP then starts no OTLP receiver at all, so OTLP metrics and traces stop too. The Agent checks
+    /// this after its receiver TLS check, so this is `false` when receiver TLS blocks OTLP ingest.
+    const fn otlp_logs_agent_blocked(&self) -> bool {
+        self.config.control.otlp
+            && !self.otlp_tls_blocked()
+            && self.config.domains.otlp.receiver.logs_enabled
+            && !self.config.control.logs_enabled
+    }
+
     /// Returns `true` if ADP accepts an OTLP signal, but the gRPC and HTTP receiver endpoints are both empty.
     ///
-    /// It is `false` when receiver TLS blocks OTLP ingest or no signal is accepted, so ADP logs one error.
+    /// It is `false` when receiver TLS or a disabled logs agent blocks OTLP ingest, or no signal is accepted, so ADP
+    /// logs one error.
     const fn otlp_without_endpoints(&self) -> bool {
         let receiver = &self.config.domains.otlp.receiver;
         self.config.control.otlp
             && !self.otlp_tls_blocked()
+            && !self.otlp_logs_agent_blocked()
             && self.otlp_signals_enabled()
             && receiver.grpc.endpoint.is_empty()
             && receiver.http.endpoint.is_empty()
@@ -196,7 +212,8 @@ impl<'a> DataPlaneConfiguration<'a> {
     ///
     /// Like the Agent, ADP only accepts a signal whose pipeline it builds, and doesn't serve the others at all.
     /// Metrics and traces follow `otlp_config.metrics.enabled` and `otlp_config.traces.enabled`. Logs also need the
-    /// logs agent, `logs_enabled`, as the Agent only builds its OTLP logs pipeline when the logs agent is enabled.
+    /// logs agent, `logs_enabled`: when OTLP logs are enabled without it, OTLP ingest is blocked. See
+    /// [`OtlpBlock::LogsAgentDisabled`].
     pub const fn otlp_signals(&self) -> OtlpSignals {
         let otlp = &self.config.domains.otlp;
         OtlpSignals {
@@ -356,8 +373,12 @@ impl OtlpPlan {
         }
 
         let otlp = &dp.config.domains.otlp;
+        // The Agent's order: receiver TLS fails its configuration, then the logs agent check fails its pipeline before
+        // the pipeline is built.
         let blocked = if dp.otlp_tls_blocked() {
             Some(OtlpBlock::tls(otlp))
+        } else if dp.otlp_logs_agent_blocked() {
+            Some(OtlpBlock::LogsAgentDisabled)
         } else if dp.otlp_without_endpoints() {
             Some(OtlpBlock::NoEndpoints)
         } else {
@@ -421,6 +442,12 @@ pub enum OtlpBlock {
         proxy_keys: Vec<&'static str>,
     },
 
+    /// OTLP logs are enabled, but the logs agent isn't.
+    ///
+    /// Like the Agent, ADP then starts no OTLP receiver at all, in native and proxy mode, so OTLP metrics and traces
+    /// stop too.
+    LogsAgentDisabled,
+
     /// The gRPC and HTTP receiver endpoints are both empty, so no OTLP server can start.
     ///
     /// The Agent also runs without OTLP ingest when its OTLP receiver has no protocol.
@@ -480,6 +507,12 @@ impl fmt::Display for OtlpBlock {
                 set {} to false",
                 receiver_keys.join(" and "),
                 proxy_keys.join(" and ")
+            ),
+            // Worded like the Agent's pipeline error.
+            Self::LogsAgentDisabled => write!(
+                f,
+                "OTLP logs is enabled but logs agent is not enabled: set `logs_enabled` to true, or set \
+                `otlp_config.logs.enabled` to false"
             ),
             Self::NoEndpoints => write!(
                 f,
@@ -773,7 +806,7 @@ mod tests {
             config.domains.otlp.traces.enabled = false;
             let dp = DataPlaneConfiguration::from_configuration(&config);
             let otlp = OtlpPlan::without_loop_check(&dp);
-            (dp.otlp_signals(), dp.logs_pipeline_required(&otlp))
+            (dp.otlp_signals(), dp.logs_pipeline_required(&otlp), otlp.enabled())
         };
         let signals = |logs| OtlpSignals {
             metrics: true,
@@ -781,34 +814,39 @@ mod tests {
             traces: false,
         };
 
-        assert_eq!(otlp_signals(true, true), (signals(true), true));
-        // Like the Datadog Agent, OTLP logs need the logs agent, and both default to off.
-        assert_eq!(otlp_signals(true, false), (signals(false), false));
-        assert_eq!(otlp_signals(false, true), (signals(false), false));
-        assert_eq!(otlp_signals(false, false), (signals(false), false));
+        assert_eq!(otlp_signals(true, true), (signals(true), true, true));
+        // Like the Datadog Agent, OTLP logs without the logs agent block OTLP ingest, metrics included.
+        assert_eq!(otlp_signals(true, false), (signals(false), false, false));
+        // Disabled OTLP logs leave the other signals alone. Both keys default to off.
+        assert_eq!(otlp_signals(false, true), (signals(false), false, true));
+        assert_eq!(otlp_signals(false, false), (signals(false), false, true));
     }
 
     #[test]
     fn each_otlp_signal_is_routed_on_its_own() {
-        // Every combination of the accepted signals, their proxy flags, OTLP ingest, and receiver TLS. Standalone mode
-        // keeps the liveness pipelines out of the predicates.
-        for row in 0..256u32 {
+        // Every combination of the enabled signals, their proxy flags, OTLP ingest, receiver TLS, and the logs agent.
+        // Standalone mode keeps the liveness pipelines out of the predicates.
+        for row in 0..512u32 {
             let bit = |n: u32| row & (1 << n) != 0;
-            let (accepted, flags) = ([bit(0), bit(1), bit(2)], [bit(3), bit(4), bit(5)]);
-            let (otlp_on, tls_configured) = (bit(6), bit(7));
+            let (enabled_signals, flags) = ([bit(0), bit(1), bit(2)], [bit(3), bit(4), bit(5)]);
+            let (otlp_on, tls_configured, logs_agent) = (bit(6), bit(7), bit(8));
 
             let mut config = pipeline_configuration(false, false, otlp_on, proxy(flags[1], flags[0], flags[2]));
             config.control.standalone_mode = true;
-            config.domains.otlp.receiver.metrics_enabled = accepted[0];
-            config.domains.otlp.receiver.logs_enabled = accepted[1];
-            config.control.logs_enabled = accepted[1];
-            config.domains.otlp.traces.enabled = accepted[2];
+            config.domains.otlp.receiver.metrics_enabled = enabled_signals[0];
+            config.domains.otlp.receiver.logs_enabled = enabled_signals[1];
+            config.control.logs_enabled = logs_agent;
+            config.domains.otlp.traces.enabled = enabled_signals[2];
             config.domains.otlp.receiver.http.tls_configured = tls_configured;
             let dp = DataPlaneConfiguration::from_configuration(&config);
             let otlp = OtlpPlan::without_loop_check(&dp);
 
-            // Any flag puts ADP in proxy mode, and proxy mode with TLS blocks OTLP ingest.
-            let blocked = otlp_on && flags.contains(&true) && tls_configured;
+            // Any flag puts ADP in proxy mode, and proxy mode with TLS blocks OTLP ingest. Otherwise, OTLP logs without
+            // the logs agent block it.
+            let tls_blocked = otlp_on && flags.contains(&true) && tls_configured;
+            let logs_agent_blocked = otlp_on && !tls_blocked && enabled_signals[1] && !logs_agent;
+            let blocked = tls_blocked || logs_agent_blocked;
+            let accepted = [enabled_signals[0], enabled_signals[1] && logs_agent, enabled_signals[2]];
             let enabled = otlp_on && !blocked && accepted.contains(&true);
             let route = |signal: usize| match (enabled && accepted[signal], flags[signal]) {
                 (false, _) => OtlpRoute::Disabled,
@@ -822,9 +860,22 @@ mod tests {
             };
             let internal = |route: OtlpRoute| route == OtlpRoute::Internal;
 
-            let row = format!("accepted {accepted:?}, flags {flags:?}, otlp {otlp_on}, tls {tls_configured}");
+            let row = format!(
+                "enabled {enabled_signals:?}, flags {flags:?}, otlp {otlp_on}, tls {tls_configured}, logs agent \
+                {logs_agent}"
+            );
             assert_eq!(otlp.routes(), expected, "{row}");
             assert_eq!(otlp.blocked().is_some(), blocked, "{row}");
+            assert_eq!(
+                otlp.blocked() == Some(&OtlpBlock::LogsAgentDisabled),
+                logs_agent_blocked,
+                "{row}"
+            );
+            assert_eq!(
+                dp.otlp_enabled_without_signals(),
+                otlp_on && !blocked && !accepted.contains(&true),
+                "{row}"
+            );
             assert_eq!(otlp.enabled(), enabled, "{row}");
             assert_eq!(dp.traces_pipeline_required(&otlp), internal(expected.traces), "{row}");
             assert_eq!(dp.logs_pipeline_required(&otlp), internal(expected.logs), "{row}");
@@ -865,7 +916,7 @@ mod tests {
     #[test]
     fn a_proxy_flag_for_a_signal_that_is_not_accepted_selects_proxy_mode_only() {
         let mut config = pipeline_configuration(false, false, true, proxy(true, false, false));
-        config.control.logs_enabled = false;
+        config.domains.otlp.receiver.logs_enabled = false;
         let dp = DataPlaneConfiguration::from_configuration(&config);
         let otlp = OtlpPlan::without_loop_check(&dp);
 
@@ -1124,6 +1175,119 @@ mod tests {
         assert!(!dp.events_pipeline_required());
         assert!(!dp.service_checks_pipeline_required(&otlp));
         assert!(!dp.traces_pipeline_required(&otlp));
+    }
+
+    /// Returns a configuration with OTLP logs enabled and the logs agent disabled, the other OTLP signals enabled, and
+    /// DogStatsD enabled.
+    fn logs_agent_disabled_configuration(otlp_proxy: Proxy) -> SalukiConfiguration {
+        let mut config = pipeline_configuration(false, true, true, otlp_proxy);
+        config.control.logs_enabled = false;
+        config
+    }
+
+    #[test]
+    fn otlp_logs_without_the_logs_agent_block_otlp_ingest() {
+        // Native mode, proxy mode for every signal, and proxy mode for a signal other than logs.
+        for otlp_proxy in [Proxy::default(), proxy(true, true, true), proxy(false, true, false)] {
+            let config = logs_agent_disabled_configuration(otlp_proxy.clone());
+            let dp = DataPlaneConfiguration::from_configuration(&config);
+            let otlp = OtlpPlan::without_loop_check(&dp);
+
+            assert_eq!(otlp.blocked(), Some(&OtlpBlock::LogsAgentDisabled), "{otlp_proxy:?}");
+            assert_eq!(otlp.routes(), OtlpRoutes::ALL_DISABLED, "{otlp_proxy:?}");
+            assert!(!dp.otlp_enabled_without_signals());
+            // DogStatsD is unaffected.
+            assert!(dp.data_pipelines_enabled(&otlp));
+            assert_eq!(dp.active_pipelines(&otlp), HashSet::from([Pipeline::DogStatsD]));
+        }
+    }
+
+    #[tokio::test]
+    async fn otlp_logs_without_the_logs_agent_block_otlp_ingest_before_the_proxy_destination_checks() {
+        let mut config = logs_agent_disabled_configuration(proxy(true, true, true));
+        config.domains.otlp.proxy.grpc_endpoint = "not-an-address".to_string();
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::resolve(&dp).await;
+
+        assert_eq!(otlp.blocked(), Some(&OtlpBlock::LogsAgentDisabled));
+        assert!(otlp.proxy_destinations().is_none());
+    }
+
+    #[test]
+    fn otlp_logs_without_the_logs_agent_block_otlp_ingest_even_with_no_other_signal() {
+        // The Agent counts OTLP logs as an enabled signal before it checks the logs agent, so it reports the logs agent.
+        let mut config = logs_agent_disabled_configuration(Proxy::default());
+        config.domains.otlp.receiver.metrics_enabled = false;
+        config.domains.otlp.traces.enabled = false;
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+
+        assert_eq!(otlp.blocked(), Some(&OtlpBlock::LogsAgentDisabled));
+        assert!(!dp.otlp_enabled_without_signals());
+    }
+
+    #[test]
+    fn receiver_tls_blocks_before_the_logs_agent() {
+        let mut config = logs_agent_disabled_configuration(proxy(false, true, false));
+        config.domains.otlp.receiver.grpc.tls_configured = true;
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+
+        assert!(matches!(otlp.blocked(), Some(OtlpBlock::Tls { .. })));
+    }
+
+    #[test]
+    fn the_logs_agent_blocks_before_missing_endpoints() {
+        let mut config = logs_agent_disabled_configuration(Proxy::default());
+        config.domains.otlp.receiver.grpc.endpoint.clear();
+        config.domains.otlp.receiver.http.endpoint.clear();
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+
+        assert_eq!(otlp.blocked(), Some(&OtlpBlock::LogsAgentDisabled));
+    }
+
+    #[test]
+    fn the_logs_agent_blocks_nothing_while_otlp_is_off() {
+        let mut config = logs_agent_disabled_configuration(Proxy::default());
+        config.control.otlp = false;
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+
+        assert!(otlp.blocked().is_none());
+        assert!(!otlp.enabled());
+    }
+
+    #[test]
+    fn disabled_otlp_logs_without_the_logs_agent_keep_metrics_and_traces() {
+        for (otlp_proxy, route) in [
+            (Proxy::default(), OtlpRoute::Internal),
+            (proxy(true, true, true), OtlpRoute::Proxied),
+        ] {
+            let mut config = logs_agent_disabled_configuration(otlp_proxy);
+            config.domains.otlp.receiver.logs_enabled = false;
+            let dp = DataPlaneConfiguration::from_configuration(&config);
+            let otlp = OtlpPlan::without_loop_check(&dp);
+
+            assert!(otlp.blocked().is_none());
+            assert_eq!(
+                otlp.routes(),
+                OtlpRoutes {
+                    metrics: route,
+                    logs: OtlpRoute::Disabled,
+                    traces: route,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn logs_agent_block_message_matches_the_agent() {
+        assert_eq!(
+            OtlpBlock::LogsAgentDisabled.to_string(),
+            "OTLP logs is enabled but logs agent is not enabled: set `logs_enabled` to true, or set \
+            `otlp_config.logs.enabled` to false"
+        );
     }
 
     /// Returns a configuration that enables OTLP and DogStatsD, accepts only OTLP metrics, proxies the given signals,
