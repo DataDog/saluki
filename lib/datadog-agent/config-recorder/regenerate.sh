@@ -10,6 +10,15 @@ RECORDER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # GO_IMAGE, PYTHON_IMAGE, REQUESTS_PIN and ZSTANDARD_PIN.
 # shellcheck source=pins.env
 . "$RECORDER_DIR/pins.env"
+# CONFIG_RECORDER_REGISTRY pulls both images from a mirror that keeps their repository paths, for
+# example registry.ddbuild.io/images/mirror. Images are pulled by digest, so a mirror can only serve
+# the pinned images, and the corpus still records the canonical GO_IMAGE.
+GO_PULL_IMAGE="$GO_IMAGE"
+PYTHON_PULL_IMAGE="$PYTHON_IMAGE"
+if [ -n "${CONFIG_RECORDER_REGISTRY:-}" ]; then
+    GO_PULL_IMAGE="${CONFIG_RECORDER_REGISTRY%/}/$GO_IMAGE"
+    PYTHON_PULL_IMAGE="${CONFIG_RECORDER_REGISTRY%/}/${PYTHON_IMAGE#ghcr.io/}"
+fi
 GOMOD_VOLUME="saluki-config-recorder-gomod"
 GOBUILD_VOLUME="saluki-config-recorder-gobuild"
 UV_VOLUME="saluki-config-recorder-uv"
@@ -128,7 +137,7 @@ docker run --rm ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \
     -v "$GOMOD_VOLUME":/vol/gomod \
     -v "$GOBUILD_VOLUME":/vol/gobuild \
     -v "$UV_VOLUME":/vol/uv \
-    "$GO_IMAGE" \
+    "$GO_PULL_IMAGE" \
     bash -euo pipefail -c '
         for d in /vol/gomod /vol/gobuild /vol/uv; do
             owner="$(stat -c "%u:%g" "$d")"
@@ -147,7 +156,7 @@ INPUTS_DIGEST_HEX="$(docker run --rm ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \
     --user "$HOST_UID:$HOST_GID" \
     -v "$RECORDER_DIR":/recorder:ro \
     -w /recorder \
-    "$GO_IMAGE" \
+    "$GO_PULL_IMAGE" \
     bash -euo pipefail -c '
         find go cases agent_codegen.py pins.env -type f ! -path "*/.*" \
             | LC_ALL=C sort \
@@ -175,7 +184,7 @@ docker run --rm ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \
     -e REQUESTS_PIN="$REQUESTS_PIN" \
     -e ZSTANDARD_PIN="$ZSTANDARD_PIN" \
     -w "$C_AGENT" \
-    "$PYTHON_IMAGE" \
+    "$PYTHON_PULL_IMAGE" \
     bash -euo pipefail -c '
         mkdir -p "$HOME"
         uv_run() {
@@ -223,7 +232,7 @@ run_go_step() {
         -e GOTOOLCHAIN=local \
         ${GOPROXY_ARGS[@]+"${GOPROXY_ARGS[@]}"} \
         -w "$C_AGENT" \
-        "$GO_IMAGE" \
+        "$GO_PULL_IMAGE" \
         bash -euo pipefail -c '
             mkdir -p "$HOME"
             echo "[*] checking workspace mode"

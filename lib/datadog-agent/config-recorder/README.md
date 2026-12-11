@@ -186,7 +186,10 @@ The target runs [`regenerate.sh`](regenerate.sh), which:
   - the Go module proxy (`GOPROXY`; when set on the host, the script passes it into the Go
     container with `-e GOPROXY`);
   - PyPI, for the Python packages `uv` installs;
-  - the image registries: Docker Hub (the Go image) and `ghcr.io` (the Python image).
+  - the image registries: Docker Hub (the Go image) and `ghcr.io` (the Python image). To pull
+    both from a mirror that keeps their repository paths, set `CONFIG_RECORDER_REGISTRY` (for
+    example `registry.ddbuild.io/images/mirror`). Images are pulled by digest, so the mirror must
+    serve the pinned images, and the corpus still records the canonical Go image.
 
 ### Caches
 
