@@ -4,17 +4,20 @@
 //! channels and reusable per-step scratch buffers. Supports 0, 1, or N stateful [`AggregateCore`] operators natively
 //! anywhere in the DAG.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
-use saluki_core::data_model::event::metric::Metric;
+use saluki_core::data_model::event::metric::{Metric, MetricValues};
 use saluki_error::GenericError;
 use saluki_transform_kernels::{
-    aggregate::{AggregateContextSnapshotEntry, AggregateCore},
+    aggregate::{AggregateContextSnapshotEntry, AggregateContextStats, AggregateCore},
     filterlist::{PostAggregateFilterKernel, PrefixFilterKernel},
     host_tags::HostTagsKernel,
     mapper::MapperKernel,
     routing_filter::MetricAllowlistKernel,
-    tag_filter::TagFilterKernel,
+    tag_filter::{FilterMetricTagsOutcome, TagFilterKernel},
     timestamp_split::split_for_no_aggregation,
 };
 
@@ -22,6 +25,7 @@ use crate::{
     interpreter::RuntimeBindings,
     ir::{NodeId, Op, RouteFilterKind, DEFAULT_OUT_PORT, SPLIT_TIMESTAMPED_PORT, SPLIT_UNTIMESTAMPED_PORT},
     optimize::{optimize_plan, OptimizationReport},
+    telemetry::OperatorTelemetry,
     validate::ValidatedPlan,
 };
 
@@ -39,14 +43,18 @@ enum CompiledOp {
     PrefixFilter {
         kernel: PrefixFilterKernel,
         next: Option<StepIdx>,
+        dropped_points: u64,
     },
     TimestampSplit {
         agg_next: Option<StepIdx>,
         passthrough_next: Option<StepIdx>,
+        passthrough_metrics: u64,
+        passthrough_flushes: u64,
     },
     TagFilter {
         kernel: TagFilterKernel,
         next: Option<StepIdx>,
+        tags_filtered: u64,
     },
     Aggregate {
         core: Box<AggregateCore<()>>,
@@ -57,10 +65,20 @@ enum CompiledOp {
         /// sorting overhead to single-aggregate pipelines).
         sort_flushed_output: bool,
         next: Option<StepIdx>,
+        events_received: u64,
+        events_dropped: u64,
+        flushes: u64,
+        flushed_series: u64,
+        flushed_sketches: u64,
+        last_flush_series: Option<u64>,
+        last_flush_sketches: Option<u64>,
+        last_flush_duration_ns: Option<u64>,
+        context_stats: Option<AggregateContextStats>,
     },
     HistogramSuffixFilter {
         kernel: PostAggregateFilterKernel,
         next: Option<StepIdx>,
+        filtered_metrics: u64,
     },
     EnrichHostTags {
         binding: String,
@@ -92,6 +110,7 @@ pub struct FusedMetricEngine {
     steps: Vec<CompiledOp>,
     step_ids: Vec<NodeId>,
     inboxes: Vec<Vec<Metric>>,
+    scratch: Vec<Metric>,
     stream_to_step: BTreeMap<String, StepIdx>,
     target_names: Vec<String>,
     stateful_steps: Vec<StepIdx>,
@@ -156,6 +175,7 @@ impl FusedMetricEngine {
                     CompiledOp::PrefixFilter {
                         kernel,
                         next: default_next,
+                        dropped_points: 0,
                     }
                 }
                 Op::TimestampSplit => {
@@ -168,6 +188,8 @@ impl FusedMetricEngine {
                     CompiledOp::TimestampSplit {
                         agg_next,
                         passthrough_next,
+                        passthrough_metrics: 0,
+                        passthrough_flushes: 0,
                     }
                 }
                 Op::TagFilter {
@@ -176,6 +198,7 @@ impl FusedMetricEngine {
                 } => CompiledOp::TagFilter {
                     kernel: TagFilterKernel::new(entries, value_allowlists),
                     next: default_next,
+                    tags_filtered: 0,
                 },
                 Op::Aggregate {
                     window_duration_secs,
@@ -197,6 +220,15 @@ impl FusedMetricEngine {
                         rebucket_timestamped: validated.has_upstream_aggregate(&node.id),
                         sort_flushed_output: false,
                         next: default_next,
+                        events_received: 0,
+                        events_dropped: 0,
+                        flushes: 0,
+                        flushed_series: 0,
+                        flushed_sketches: 0,
+                        last_flush_series: None,
+                        last_flush_sketches: None,
+                        last_flush_duration_ns: None,
+                        context_stats: None,
                     }
                 }
                 Op::HistogramSuffixFilter {
@@ -206,6 +238,7 @@ impl FusedMetricEngine {
                 } => CompiledOp::HistogramSuffixFilter {
                     kernel: PostAggregateFilterKernel::new(filter, histogram_aggregates, histogram_percentiles),
                     next: default_next,
+                    filtered_metrics: 0,
                 },
                 Op::EnrichHostTags { binding } => {
                     let host_tags = bindings.host_tags.get(binding).cloned();
@@ -256,6 +289,7 @@ impl FusedMetricEngine {
                 CompiledOp::TimestampSplit {
                     agg_next,
                     passthrough_next,
+                    ..
                 } => {
                     agg_next.is_some_and(|n| reaches_aggregate[n])
                         || passthrough_next.is_some_and(|n| reaches_aggregate[n])
@@ -281,6 +315,7 @@ impl FusedMetricEngine {
             steps,
             step_ids,
             inboxes,
+            scratch: Vec::new(),
             stream_to_step,
             target_names,
             stateful_steps,
@@ -368,8 +403,8 @@ impl FusedMetricEngine {
                     None,
                     core.hist_config().clone(),
                 );
-                let live = std::mem::replace(core, Box::new(replacement));
-                taken.insert(id.clone(), *live);
+                let live = std::mem::replace(core.as_mut(), replacement);
+                taken.insert(id.clone(), live);
             }
         }
         taken
@@ -425,162 +460,462 @@ impl FusedMetricEngine {
         mut emit: impl FnMut(TargetIdx, Metric),
     ) {
         self.inboxes[stream_idx].extend(metrics);
-        self.run_from(stream_idx, timestamp_secs, &mut emit);
+        run_steps_from(
+            &mut self.steps,
+            &mut self.inboxes,
+            &mut self.scratch,
+            stream_idx,
+            timestamp_secs,
+            &mut emit,
+        );
+    }
+
+    /// Executes one batch entering at `stream_idx` at `timestamp_secs`, passing resolved target names to `emit`.
+    pub fn ingest_named(
+        &mut self, stream_idx: StepIdx, timestamp_secs: u64, metrics: impl IntoIterator<Item = Metric>,
+        mut emit: impl FnMut(&str, Metric),
+    ) {
+        self.inboxes[stream_idx].extend(metrics);
+        let target_names = &self.target_names;
+        run_steps_from(
+            &mut self.steps,
+            &mut self.inboxes,
+            &mut self.scratch,
+            stream_idx,
+            timestamp_secs,
+            &mut |target_idx, metric| emit(&target_names[target_idx], metric),
+        );
     }
 
     /// Flushes every stateful `Aggregate` step in topological order at `current_time_secs`, propagating emitted metrics
     /// through all downstream operators (including any downstream chained `Aggregate`).
-    pub fn flush(&mut self, current_time_secs: u64, shutdown: bool, emit: impl FnMut(TargetIdx, Metric)) {
-        self.flush_inner(current_time_secs, shutdown, false, emit);
+    pub fn flush(&mut self, current_time_secs: u64, shutdown: bool, mut emit: impl FnMut(TargetIdx, Metric)) {
+        flush_steps(
+            &mut self.steps,
+            &mut self.inboxes,
+            &mut self.scratch,
+            current_time_secs,
+            shutdown,
+            false,
+            &mut emit,
+        );
     }
 
-    /// Unconditionally drains all remaining closed and open buckets across stateful operators (used when retiring an
-    /// old generation at a live cut boundary so forward-skewed timestamped points are never lost).
-    pub(crate) fn drain_all(&mut self, current_time_secs: u64, emit: impl FnMut(TargetIdx, Metric)) {
-        self.flush_inner(current_time_secs, true, true, emit);
+    /// Flushes every stateful `Aggregate` step in topological order, passing resolved target names to `emit`.
+    pub fn flush_named(&mut self, current_time_secs: u64, shutdown: bool, mut emit: impl FnMut(&str, Metric)) {
+        let target_names = &self.target_names;
+        flush_steps(
+            &mut self.steps,
+            &mut self.inboxes,
+            &mut self.scratch,
+            current_time_secs,
+            shutdown,
+            false,
+            &mut |target_idx, metric| emit(&target_names[target_idx], metric),
+        );
     }
 
-    fn flush_inner(
-        &mut self, current_time_secs: u64, shutdown: bool, force_open: bool, mut emit: impl FnMut(TargetIdx, Metric),
-    ) {
-        for idx in 0..self.steps.len() {
-            if !self.inboxes[idx].is_empty() {
-                let batch = std::mem::take(&mut self.inboxes[idx]);
-                self.execute_step(idx, current_time_secs, batch, &mut emit);
+    /// Unconditionally drains all remaining closed and open buckets across stateful operators, passing resolved target
+    /// names to `emit`.
+    pub(crate) fn drain_all_named(&mut self, current_time_secs: u64, mut emit: impl FnMut(&str, Metric)) {
+        let target_names = &self.target_names;
+        flush_steps(
+            &mut self.steps,
+            &mut self.inboxes,
+            &mut self.scratch,
+            current_time_secs,
+            true,
+            true,
+            &mut |target_idx, metric| emit(&target_names[target_idx], metric),
+        );
+    }
+
+    /// Drains accumulated per-operator telemetry deltas since the last call.
+    ///
+    /// When `include_gauges` is `true`, rule counts and active-context snapshots are included even for operators with
+    /// zero counter deltas since the last drain (useful on startup and after live reloads).
+    pub fn take_telemetry(&mut self, include_gauges: bool) -> Vec<(NodeId, OperatorTelemetry)> {
+        let mut out = Vec::new();
+        for (idx, step) in self.steps.iter_mut().enumerate() {
+            let node_id = &self.step_ids[idx];
+            match step {
+                CompiledOp::PrefixFilter {
+                    kernel, dropped_points, ..
+                } => {
+                    let dropped = std::mem::take(dropped_points);
+                    if dropped > 0 || include_gauges {
+                        out.push((
+                            node_id.clone(),
+                            OperatorTelemetry::PrefixFilter {
+                                dropped_points: dropped,
+                                rule_count: kernel.matcher().len(),
+                            },
+                        ));
+                    }
+                }
+                CompiledOp::TimestampSplit {
+                    passthrough_metrics,
+                    passthrough_flushes,
+                    ..
+                } => {
+                    let metrics = std::mem::take(passthrough_metrics);
+                    let flushes = std::mem::take(passthrough_flushes);
+                    if metrics > 0 || flushes > 0 {
+                        out.push((
+                            node_id.clone(),
+                            OperatorTelemetry::TimestampSplit {
+                                passthrough_metrics: metrics,
+                                passthrough_flushes: flushes,
+                            },
+                        ));
+                    }
+                }
+                CompiledOp::TagFilter {
+                    kernel, tags_filtered, ..
+                } => {
+                    let filtered = std::mem::take(tags_filtered);
+                    let cache = kernel.take_cache_stats();
+                    if filtered > 0 || cache.hits > 0 || cache.misses > 0 || cache.evictions > 0 || include_gauges {
+                        out.push((
+                            node_id.clone(),
+                            OperatorTelemetry::TagFilter {
+                                tags_filtered: filtered,
+                                cache_hits: cache.hits,
+                                cache_misses: cache.misses,
+                                cache_evictions: cache.evictions,
+                                rule_count: kernel.rule_count(),
+                            },
+                        ));
+                    }
+                }
+                CompiledOp::Aggregate {
+                    core,
+                    events_received,
+                    events_dropped,
+                    flushes,
+                    flushed_series,
+                    flushed_sketches,
+                    last_flush_series,
+                    last_flush_sketches,
+                    last_flush_duration_ns,
+                    context_stats,
+                    ..
+                } => {
+                    let received = std::mem::take(events_received);
+                    let dropped = std::mem::take(events_dropped);
+                    let flush_count = std::mem::take(flushes);
+                    let series = std::mem::take(flushed_series);
+                    let sketches = std::mem::take(flushed_sketches);
+                    let last_series = last_flush_series.take();
+                    let last_sketches = last_flush_sketches.take();
+                    let last_dur = last_flush_duration_ns.take();
+                    let stats = context_stats
+                        .take()
+                        .or_else(|| include_gauges.then(|| core.context_stats()));
+                    if received > 0 || dropped > 0 || flush_count > 0 || stats.is_some() {
+                        out.push((
+                            node_id.clone(),
+                            OperatorTelemetry::Aggregate {
+                                events_received: received,
+                                events_dropped: dropped,
+                                flushes: flush_count,
+                                flushed_series: series,
+                                flushed_sketches: sketches,
+                                last_flush_series: last_series,
+                                last_flush_sketches: last_sketches,
+                                last_flush_duration_ns: last_dur,
+                                context_stats: stats,
+                            },
+                        ));
+                    }
+                }
+                CompiledOp::HistogramSuffixFilter { filtered_metrics, .. } => {
+                    let filtered = std::mem::take(filtered_metrics);
+                    if filtered > 0 {
+                        out.push((
+                            node_id.clone(),
+                            OperatorTelemetry::PostAggregateFilter {
+                                filtered_metrics: filtered,
+                            },
+                        ));
+                    }
+                }
+                _ => {}
             }
+        }
+        out
+    }
+}
 
-            if let CompiledOp::Aggregate {
-                core,
-                flush_open_windows,
-                sort_flushed_output,
-                next,
-                ..
-            } = &mut self.steps[idx]
-            {
-                if !core.is_empty() {
-                    let flush_open = force_open || (shutdown && *flush_open_windows);
-                    if let Some(next_idx) = *next {
-                        let dest = &mut self.inboxes[next_idx];
-                        let start = dest.len();
-                        core.flush_into(current_time_secs, flush_open, |metric| dest.push(metric));
-                        if *sort_flushed_output {
-                            crate::interpreter::sort_metrics_canonically(&mut dest[start..]);
+const FLUSH_CHUNK_SIZE: usize = 1024;
+const MAX_RETAINED_BUFFER_CAP: usize = 256;
+
+#[inline]
+fn clear_and_cap(buf: &mut Vec<Metric>) {
+    buf.clear();
+    if buf.capacity() > MAX_RETAINED_BUFFER_CAP {
+        buf.shrink_to(MAX_RETAINED_BUFFER_CAP);
+    }
+}
+
+#[inline]
+fn move_batch(dest: &mut Vec<Metric>, batch: &mut Vec<Metric>) {
+    if dest.is_empty() {
+        std::mem::swap(dest, batch);
+    } else {
+        dest.append(batch);
+    }
+}
+
+fn flush_steps(
+    steps: &mut [CompiledOp], inboxes: &mut [Vec<Metric>], scratch: &mut Vec<Metric>, current_time_secs: u64,
+    shutdown: bool, force_open: bool, emit: &mut impl FnMut(TargetIdx, Metric),
+) {
+    for idx in 0..steps.len() {
+        if !inboxes[idx].is_empty() {
+            scratch.clear();
+            std::mem::swap(scratch, &mut inboxes[idx]);
+            execute_step(steps, inboxes, 0, idx, current_time_secs, scratch, emit);
+            clear_and_cap(scratch);
+            if inboxes[idx].capacity() > MAX_RETAINED_BUFFER_CAP {
+                inboxes[idx].shrink_to(MAX_RETAINED_BUFFER_CAP);
+            }
+        }
+
+        let (head, tail) = steps.split_at_mut(idx + 1);
+        let (_, tail_inboxes) = inboxes.split_at_mut(idx + 1);
+        if let CompiledOp::Aggregate {
+            core,
+            flush_open_windows,
+            sort_flushed_output,
+            next,
+            flushes,
+            flushed_series,
+            flushed_sketches,
+            last_flush_series,
+            last_flush_sketches,
+            last_flush_duration_ns,
+            context_stats,
+            ..
+        } = &mut head[idx]
+        {
+            if !core.is_empty() {
+                let flush_open = force_open || (shutdown && *flush_open_windows);
+                let started = Instant::now();
+                let mut batch_series: u64 = 0;
+                let mut batch_sketches: u64 = 0;
+                let mut record_closed = |values: &MetricValues| {
+                    if values.is_serie() {
+                        batch_series += 1;
+                    } else if values.is_sketch() {
+                        batch_sketches += 1;
+                    }
+                };
+                if let Some(next_idx) = *next {
+                    let base = idx + 1;
+                    let rel_next = next_idx - base;
+                    if *sort_flushed_output {
+                        let start = tail_inboxes[rel_next].len();
+                        core.flush_into_with_closed(current_time_secs, flush_open, &mut record_closed, |metric| {
+                            tail_inboxes[rel_next].push(metric);
+                        });
+                        crate::interpreter::sort_metrics_canonically(&mut tail_inboxes[rel_next][start..]);
+                        if !tail_inboxes[rel_next].is_empty() {
+                            run_steps_from_offset(tail, tail_inboxes, scratch, base, next_idx, current_time_secs, emit);
                         }
                     } else {
-                        core.flush_into(current_time_secs, flush_open, |_| {});
+                        core.flush_into_with_closed(current_time_secs, flush_open, &mut record_closed, |metric| {
+                            tail_inboxes[rel_next].push(metric);
+                            if tail_inboxes[rel_next].len() >= FLUSH_CHUNK_SIZE {
+                                run_steps_from_offset(
+                                    tail,
+                                    tail_inboxes,
+                                    scratch,
+                                    base,
+                                    next_idx,
+                                    current_time_secs,
+                                    emit,
+                                );
+                            }
+                        });
+                        if !tail_inboxes[rel_next].is_empty() {
+                            run_steps_from_offset(tail, tail_inboxes, scratch, base, next_idx, current_time_secs, emit);
+                        }
                     }
+                } else {
+                    core.flush_into_with_closed(current_time_secs, flush_open, &mut record_closed, |_| {});
                 }
+                let elapsed_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                *flushes += 1;
+                *flushed_series += batch_series;
+                *flushed_sketches += batch_sketches;
+                *last_flush_series = Some(batch_series);
+                *last_flush_sketches = Some(batch_sketches);
+                *last_flush_duration_ns = Some(elapsed_ns);
+                *context_stats = Some(core.context_stats());
             }
         }
     }
+}
 
-    fn run_from(&mut self, start_idx: StepIdx, timestamp_secs: u64, emit: &mut impl FnMut(TargetIdx, Metric)) {
-        for idx in start_idx..self.steps.len() {
-            if self.inboxes[idx].is_empty() {
-                continue;
-            }
-            let batch = std::mem::take(&mut self.inboxes[idx]);
-            self.execute_step(idx, timestamp_secs, batch, emit);
+fn run_steps_from(
+    steps: &mut [CompiledOp], inboxes: &mut [Vec<Metric>], scratch: &mut Vec<Metric>, start_idx: StepIdx,
+    timestamp_secs: u64, emit: &mut impl FnMut(TargetIdx, Metric),
+) {
+    run_steps_from_offset(steps, inboxes, scratch, 0, start_idx, timestamp_secs, emit);
+}
+
+fn run_steps_from_offset(
+    steps: &mut [CompiledOp], inboxes: &mut [Vec<Metric>], scratch: &mut Vec<Metric>, base_idx: StepIdx,
+    start_idx: StepIdx, timestamp_secs: u64, emit: &mut impl FnMut(TargetIdx, Metric),
+) {
+    let rel_start = start_idx.saturating_sub(base_idx);
+    for rel_idx in rel_start..steps.len() {
+        if inboxes[rel_idx].is_empty() {
+            continue;
+        }
+        scratch.clear();
+        std::mem::swap(scratch, &mut inboxes[rel_idx]);
+        execute_step(steps, inboxes, base_idx, rel_idx, timestamp_secs, scratch, emit);
+        clear_and_cap(scratch);
+        if inboxes[rel_idx].capacity() > MAX_RETAINED_BUFFER_CAP {
+            inboxes[rel_idx].shrink_to(MAX_RETAINED_BUFFER_CAP);
         }
     }
+}
 
-    fn execute_step(
-        &mut self, idx: StepIdx, timestamp_secs: u64, mut batch: Vec<Metric>, emit: &mut impl FnMut(TargetIdx, Metric),
-    ) {
-        match &mut self.steps[idx] {
-            CompiledOp::Source { next } | CompiledOp::Merge { next } => {
-                if let Some(next_idx) = *next {
-                    self.inboxes[next_idx].extend(batch);
-                }
+fn execute_step(
+    steps: &mut [CompiledOp], inboxes: &mut [Vec<Metric>], base_idx: StepIdx, rel_idx: StepIdx, timestamp_secs: u64,
+    batch: &mut Vec<Metric>, emit: &mut impl FnMut(TargetIdx, Metric),
+) {
+    match &mut steps[rel_idx] {
+        CompiledOp::Source { next } | CompiledOp::Merge { next } => {
+            if let Some(next_idx) = *next {
+                move_batch(&mut inboxes[next_idx - base_idx], batch);
             }
-            CompiledOp::Tee { targets } => {
-                if let Some((&last, rest)) = targets.split_last() {
-                    for &target in rest {
-                        self.inboxes[target].extend(batch.iter().cloned());
-                    }
-                    self.inboxes[last].extend(batch);
+        }
+        CompiledOp::Tee { targets } => {
+            if let Some((&last, rest)) = targets.split_last() {
+                for &target in rest {
+                    inboxes[target - base_idx].extend(batch.iter().cloned());
                 }
+                move_batch(&mut inboxes[last - base_idx], batch);
             }
-            CompiledOp::Map { kernel, next } => {
-                for metric in &mut batch {
-                    kernel.apply(metric);
-                }
-                if let Some(next_idx) = *next {
-                    self.inboxes[next_idx].extend(batch);
-                }
+        }
+        CompiledOp::Map { kernel, next } => {
+            for metric in batch.iter_mut() {
+                kernel.apply(metric);
             }
-            CompiledOp::PrefixFilter { kernel, next } => {
-                batch.retain_mut(|metric| kernel.apply(metric));
-                if let Some(next_idx) = *next {
-                    self.inboxes[next_idx].extend(batch);
-                }
+            if let Some(next_idx) = *next {
+                move_batch(&mut inboxes[next_idx - base_idx], batch);
             }
-            CompiledOp::TimestampSplit {
-                agg_next,
-                passthrough_next,
-            } => {
+        }
+        CompiledOp::PrefixFilter {
+            kernel,
+            next,
+            dropped_points,
+        } => {
+            let before = batch.len();
+            batch.retain_mut(|metric| kernel.apply(metric));
+            *dropped_points += (before - batch.len()) as u64;
+            if let Some(next_idx) = *next {
+                move_batch(&mut inboxes[next_idx - base_idx], batch);
+            }
+        }
+        CompiledOp::TimestampSplit {
+            agg_next,
+            passthrough_next,
+            passthrough_metrics,
+            passthrough_flushes,
+        } => {
+            if !batch.iter().any(|metric| metric.values().any_timestamped()) {
+                if let Some(next_idx) = *agg_next {
+                    move_batch(&mut inboxes[next_idx - base_idx], batch);
+                }
+            } else {
                 let mut timestamped = Vec::new();
-                for metric in batch {
+                for metric in batch.drain(..) {
                     let outcome = split_for_no_aggregation(metric);
                     if let (Some(m), Some(next_idx)) = (outcome.aggregate, *agg_next) {
-                        self.inboxes[next_idx].push(m);
+                        inboxes[next_idx - base_idx].push(m);
                     }
                     if let Some(m) = outcome.passthrough {
                         timestamped.push(m);
                     }
                 }
                 if let Some(next_idx) = *passthrough_next {
-                    self.inboxes[next_idx].extend(timestamped);
-                }
-            }
-            CompiledOp::TagFilter { kernel, next } => {
-                for metric in &mut batch {
-                    kernel.apply(metric);
-                }
-                if let Some(next_idx) = *next {
-                    self.inboxes[next_idx].extend(batch);
-                }
-            }
-            CompiledOp::Aggregate {
-                core,
-                rebucket_timestamped,
-                ..
-            } => {
-                for metric in batch {
-                    let _ =
-                        crate::interpreter::insert_into_aggregate(core, timestamp_secs, *rebucket_timestamped, metric);
-                }
-            }
-            CompiledOp::HistogramSuffixFilter { kernel, next } => {
-                batch.retain(|metric| kernel.should_keep(metric));
-                if let Some(next_idx) = *next {
-                    self.inboxes[next_idx].extend(batch);
-                }
-            }
-            CompiledOp::EnrichHostTags { kernel, next, .. } => {
-                if kernel.is_active() {
-                    for metric in &mut batch {
-                        kernel.apply(metric);
+                    let sent_passthrough = timestamped.len() as u64;
+                    inboxes[next_idx - base_idx].extend(timestamped);
+                    if sent_passthrough > 0 {
+                        *passthrough_metrics += sent_passthrough;
+                        *passthrough_flushes += 1;
                     }
                 }
-                if let Some(next_idx) = *next {
-                    self.inboxes[next_idx].extend(batch);
-                }
             }
-            CompiledOp::RouteFilter { kernel, next, .. } => {
-                batch.retain(|metric| kernel.should_forward(metric));
-                if let Some(next_idx) = *next {
-                    self.inboxes[next_idx].extend(batch);
-                }
-            }
-            CompiledOp::Emit { target_idx } => {
-                let target_idx = *target_idx;
-                for metric in batch {
-                    emit(target_idx, metric);
-                }
-            }
-            CompiledOp::Drop => {}
         }
+        CompiledOp::TagFilter {
+            kernel,
+            next,
+            tags_filtered,
+        } => {
+            for metric in batch.iter_mut() {
+                if let FilterMetricTagsOutcome::Modified { removed_tags } = kernel.apply(metric) {
+                    *tags_filtered += removed_tags as u64;
+                }
+            }
+            if let Some(next_idx) = *next {
+                move_batch(&mut inboxes[next_idx - base_idx], batch);
+            }
+        }
+        CompiledOp::Aggregate {
+            core,
+            rebucket_timestamped,
+            events_received,
+            events_dropped,
+            ..
+        } => {
+            *events_received += batch.len() as u64;
+            for metric in batch.drain(..) {
+                if !crate::interpreter::insert_into_aggregate(core, timestamp_secs, *rebucket_timestamped, metric) {
+                    *events_dropped += 1;
+                }
+            }
+        }
+        CompiledOp::HistogramSuffixFilter {
+            kernel,
+            next,
+            filtered_metrics,
+        } => {
+            let before = batch.len();
+            batch.retain(|metric| kernel.should_keep(metric));
+            *filtered_metrics += (before - batch.len()) as u64;
+            if let Some(next_idx) = *next {
+                move_batch(&mut inboxes[next_idx - base_idx], batch);
+            }
+        }
+        CompiledOp::EnrichHostTags { kernel, next, .. } => {
+            if kernel.is_active() {
+                for metric in batch.iter_mut() {
+                    kernel.apply(metric);
+                }
+            }
+            if let Some(next_idx) = *next {
+                move_batch(&mut inboxes[next_idx - base_idx], batch);
+            }
+        }
+        CompiledOp::RouteFilter { kernel, next, .. } => {
+            batch.retain(|metric| kernel.should_forward(metric));
+            if let Some(next_idx) = *next {
+                move_batch(&mut inboxes[next_idx - base_idx], batch);
+            }
+        }
+        CompiledOp::Emit { target_idx } => {
+            let target_idx = *target_idx;
+            for metric in batch.drain(..) {
+                emit(target_idx, metric);
+            }
+        }
+        CompiledOp::Drop => {}
     }
 }
 

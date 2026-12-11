@@ -742,4 +742,217 @@ mod tests {
         assert!(with_host_tags.contains(&format!("binding={HOST_TAGS_BINDING}")));
         let _ = MRF_SIGNAL_BINDING;
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn differential_rar_telemetry_matches_native_dogstatsd_chain() {
+        use std::{
+            collections::BTreeMap,
+            sync::{
+                atomic::{AtomicU64, Ordering},
+                Mutex,
+            },
+        };
+
+        use saluki_core::{
+            data_model::tags::TagSet,
+            observability::metrics::{AggregatedMetricsProcessor, MetricsSnapshot, Processor as _, TelemetryProcessor},
+        };
+
+        use crate::state::metrics::get_datadog_agent_remappings;
+
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        enum Kind {
+            Counter,
+            Gauge,
+        }
+
+        type RecordedEntry = (Kind, String, Vec<String>, Arc<AtomicU64>);
+
+        #[derive(Default)]
+        struct CapturingRecorder {
+            entries: Mutex<Vec<RecordedEntry>>,
+        }
+
+        struct AtomicCounter(Arc<AtomicU64>);
+        impl metrics::CounterFn for AtomicCounter {
+            fn increment(&self, value: u64) {
+                self.0.fetch_add(value, Ordering::Relaxed);
+            }
+            fn absolute(&self, value: u64) {
+                self.0.store(value, Ordering::Relaxed);
+            }
+        }
+
+        struct AtomicGauge(Arc<AtomicU64>);
+        impl metrics::GaugeFn for AtomicGauge {
+            fn increment(&self, value: f64) {
+                let prev = f64::from_bits(self.0.load(Ordering::Relaxed));
+                self.0.store((prev + value).to_bits(), Ordering::Relaxed);
+            }
+            fn decrement(&self, value: f64) {
+                let prev = f64::from_bits(self.0.load(Ordering::Relaxed));
+                self.0.store((prev - value).to_bits(), Ordering::Relaxed);
+            }
+            fn set(&self, value: f64) {
+                self.0.store(value.to_bits(), Ordering::Relaxed);
+            }
+        }
+
+        impl CapturingRecorder {
+            fn register(&self, kind: Kind, key: &metrics::Key) -> Arc<AtomicU64> {
+                let name = format!("data_plane.{}", key.name());
+                let mut labels: Vec<String> = key.labels().map(|l| format!("{}:{}", l.key(), l.value())).collect();
+                labels.sort();
+                let mut entries = self.entries.lock().unwrap();
+                if let Some((_, _, _, val)) = entries
+                    .iter()
+                    .find(|(k, n, l, _)| *k == kind && *n == name && *l == labels)
+                {
+                    return Arc::clone(val);
+                }
+                let val = Arc::new(AtomicU64::new(0));
+                entries.push((kind, name, labels, Arc::clone(&val)));
+                val
+            }
+
+            fn render_rar(&self) -> BTreeMap<String, f64> {
+                let entries = self.entries.lock().unwrap();
+                let mut events = Vec::new();
+                for (kind, name, labels, raw) in entries.iter() {
+                    let mut tags = TagSet::default();
+                    for label in labels {
+                        tags.insert_tag(label.as_str());
+                    }
+                    let ctx = Context::from_parts(name.clone(), tags);
+                    let metric = match kind {
+                        Kind::Counter => Metric::counter(ctx, raw.load(Ordering::Relaxed) as f64),
+                        Kind::Gauge => Metric::gauge(ctx, f64::from_bits(raw.load(Ordering::Relaxed))),
+                    };
+                    events.push(Event::Metric(metric));
+                }
+
+                let processor = AggregatedMetricsProcessor;
+                let state = processor.build_initial_state();
+                processor.process(
+                    MetricsSnapshot {
+                        upserts: events,
+                        evictions: Vec::new(),
+                    },
+                    &state,
+                );
+                let prom = TelemetryProcessor::new()
+                    .with_remapper_rules(get_datadog_agent_remappings())
+                    .process(&state);
+
+                let mut series = BTreeMap::new();
+                for line in prom.lines() {
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    if let Some((key, val_str)) = line.rsplit_once(' ') {
+                        if let Ok(val) = val_str.parse::<f64>() {
+                            series.insert(key.to_string(), val);
+                        }
+                    }
+                }
+                series
+            }
+        }
+
+        impl metrics::Recorder for CapturingRecorder {
+            fn describe_counter(&self, _: metrics::KeyName, _: Option<metrics::Unit>, _: metrics::SharedString) {}
+            fn describe_gauge(&self, _: metrics::KeyName, _: Option<metrics::Unit>, _: metrics::SharedString) {}
+            fn describe_histogram(&self, _: metrics::KeyName, _: Option<metrics::Unit>, _: metrics::SharedString) {}
+            fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+                metrics::Counter::from_arc(Arc::new(AtomicCounter(self.register(Kind::Counter, key))))
+            }
+            fn register_gauge(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+                metrics::Gauge::from_arc(Arc::new(AtomicGauge(self.register(Kind::Gauge, key))))
+            }
+            fn register_histogram(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Histogram {
+                metrics::Histogram::noop()
+            }
+        }
+
+        // Build a full-featured DogStatsD config exercising prefix filterlist, timestamp split, tag filterlist,
+        // aggregation, and post-aggregate histogram suffix filtering.
+        let mut config = SalukiConfiguration::default();
+        config.control.dogstatsd = true;
+        config.control.standalone_mode = true;
+        config.domains.dogstatsd.prefix_filter.metric_namespace = "acme".to_string();
+        config.domains.dogstatsd.metric_filter.values =
+            vec!["acme.blocked".to_string(), "acme.hist.latency.max".to_string()];
+        config.domains.dogstatsd.tag_filterlist = vec![ConfigTagFilterEntry {
+            metric_name: "acme.hits".to_string(),
+            action: ConfigFilterAction::Exclude,
+            tags: vec!["drop_me".to_string()],
+        }];
+        config.domains.dogstatsd.aggregation.no_aggregation_pipeline = true;
+        config.domains.dogstatsd.aggregation.flush_open_windows = true;
+        config.domains.dogstatsd.aggregation.counter_expiry_seconds = None;
+        config.shared.metrics_encoding.histogram.aggregates = vec!["avg".to_string(), "max".to_string()];
+        config.shared.metrics_encoding.histogram.percentiles = vec![];
+
+        let input = vec![
+            Metric::counter(Context::from_static_parts("hits", &["drop_me:1", "env:prod"]), 1.0),
+            Metric::counter(Context::from_static_parts("hits", &["drop_me:1", "env:prod"]), 2.0),
+            Metric::gauge("blocked", 1.0),
+            Metric::histogram("hist.latency", [10.0, 20.0]),
+            Metric::distribution("dist.latency", [5.0, 15.0]),
+            Metric::gauge("ts.passthrough", (1_700_000_005, 7.0)),
+        ];
+
+        // 1. Run native multi-transform DogStatsD chain under `native_recorder`.
+        let native_recorder = CapturingRecorder::default();
+        {
+            let _guard = metrics::set_default_local_recorder(&native_recorder);
+            let _ = run_native_dogstatsd_chain(&config, input.clone()).await;
+        }
+        let native_rar = native_recorder.render_rar();
+
+        // 2. Run `MetricRegionTransform` under `region_recorder`.
+        let region_recorder = CapturingRecorder::default();
+        {
+            let _guard = metrics::set_default_local_recorder(&region_recorder);
+            let dp = DataPlaneConfiguration::from_configuration(&config);
+            let otlp = OtlpPlan::without_loop_check(&dp);
+            let (region_cfg, _) =
+                build_metric_region_configuration(&config, &otlp, RuntimeBindings::default()).expect("region config");
+            let (control, mut outputs) = TestComponentDriver::options()
+                .with_component_id("metrics_region")
+                .transform(region_cfg)
+                .await
+                .expect("region should build");
+            control.send(buffer_from_metrics(input)).await;
+            control.shutdown().await.expect("region shutdown");
+            let _ = outputs.default_output().collect_events().await;
+        }
+        let region_rar = region_recorder.render_rar();
+
+        // 3. Compare every RAR-remapped series produced by the native DogStatsD transform chain against the fused region.
+        assert!(!native_rar.is_empty(), "native chain must emit RAR telemetry");
+        let mut missing = Vec::new();
+        let mut mismatched = Vec::new();
+        for (series, native_val) in &native_rar {
+            match region_rar.get(series) {
+                None => missing.push(format!("{series} = {native_val}")),
+                Some(region_val) => {
+                    // Wall-clock flush duration is nondeterministic; assert presence & non-negativity only.
+                    if series.starts_with("aggregator__flush_time") {
+                        assert!(*region_val >= 0.0, "{series} must be non-negative");
+                    } else if (region_val - native_val).abs() > 1e-9 {
+                        mismatched.push(format!("{series}: native={native_val}, region={region_val}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty() && mismatched.is_empty(),
+            "RAR telemetry contract drift!\nMissing from region:\n  {}\nValue mismatches:\n  {}\nAll native RAR:\n  {:#?}\nAll region RAR:\n  {:#?}",
+            missing.join("\n  "),
+            mismatched.join("\n  "),
+            native_rar,
+            region_rar,
+        );
+    }
 }

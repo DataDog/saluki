@@ -36,6 +36,7 @@ use crate::{
     engine::FusedMetricEngine,
     interpreter::RuntimeBindings,
     ir::{NodeId, Op},
+    telemetry::{OperatorTelemetry, RegionTelemetryDelta},
     validate::ValidatedPlan,
 };
 
@@ -263,6 +264,8 @@ pub struct GenerationManager {
     epoch: u64,
     next_gen_id: GenerationId,
     max_observed_ts: u64,
+    pending_telemetry: RegionTelemetryDelta,
+    gauges_dirty: bool,
 }
 
 impl GenerationManager {
@@ -281,6 +284,8 @@ impl GenerationManager {
             epoch: 1,
             next_gen_id: GenerationId(2),
             max_observed_ts: 0,
+            pending_telemetry: RegionTelemetryDelta::default(),
+            gauges_dirty: false,
         })
     }
 
@@ -332,6 +337,50 @@ impl GenerationManager {
                 .is_some_and(|c| c.next.engine.stateful_count() > 0)
     }
 
+    /// Drains accumulated per-operator telemetry and live-reload update counts since the last drain.
+    ///
+    /// When `include_gauges` is `true`, rule counts (including `0` for pruned no-op filter nodes) and active-context
+    /// snapshots are included so RAR/status gauges initialize and reset cleanly.
+    pub fn take_telemetry(&mut self, include_gauges: bool) -> RegionTelemetryDelta {
+        let include_gauges = include_gauges || std::mem::take(&mut self.gauges_dirty);
+        let mut delta = std::mem::take(&mut self.pending_telemetry);
+        let mut active_ops = self.active.engine.take_telemetry(include_gauges);
+        if include_gauges {
+            let present: BTreeSet<NodeId> = active_ops.iter().map(|(id, _)| id.clone()).collect();
+            for node in &self.active.plan.plan().nodes {
+                if present.contains(&node.id) {
+                    continue;
+                }
+                match &node.op {
+                    Op::PrefixFilter { .. } => {
+                        active_ops.push((
+                            node.id.clone(),
+                            OperatorTelemetry::PrefixFilter {
+                                dropped_points: 0,
+                                rule_count: 0,
+                            },
+                        ));
+                    }
+                    Op::TagFilter { .. } => {
+                        active_ops.push((
+                            node.id.clone(),
+                            OperatorTelemetry::TagFilter {
+                                tags_filtered: 0,
+                                cache_hits: 0,
+                                cache_misses: 0,
+                                cache_evictions: 0,
+                                rule_count: 0,
+                            },
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        delta.operators.extend(active_ops);
+        delta
+    }
+
     /// Updates runtime bindings on both the active generation and any staged cut generation.
     pub fn set_bindings(&mut self, bindings: RuntimeBindings) {
         self.bindings = bindings.clone();
@@ -372,6 +421,11 @@ impl GenerationManager {
             self.pending_cut = None;
             let new_id = self.next_gen_id;
             self.next_gen_id = self.next_gen_id.next();
+
+            record_filter_reconfig_updates(&self.active.plan, &new_plan, &mut self.pending_telemetry);
+            self.pending_telemetry
+                .operators
+                .extend(self.active.engine.take_telemetry(false));
 
             let transferred = self.active.engine.take_stateful_cores(&diff.unchanged_stateful);
             let reused_stateful_nodes = new_engine.restore_stateful_cores(transferred);
@@ -463,14 +517,9 @@ impl GenerationManager {
             .stream_index(preferred_stream)
             .or_else(|| fallback_stream.and_then(|fb| self.active.engine.stream_index(fb)))
             .ok_or_else(|| generic_error!("active generation does not declare stream `{preferred_stream}`"))?;
-        let target_names = self.active.engine.target_names().to_vec();
 
         self.max_observed_ts = effective_ts;
-        self.active
-            .engine
-            .ingest(stream_idx, effective_ts, metrics, |t_idx, metric| {
-                emit(&target_names[t_idx], metric);
-            });
+        self.active.engine.ingest_named(stream_idx, effective_ts, metrics, emit);
 
         Ok(AdmissionStamp {
             timestamp_secs: effective_ts,
@@ -493,10 +542,7 @@ impl GenerationManager {
         }
 
         self.max_observed_ts = effective_ts;
-        let target_names = self.active.engine.target_names().to_vec();
-        self.active.engine.flush(effective_ts, shutdown, |t_idx, metric| {
-            emit(&target_names[t_idx], metric);
-        });
+        self.active.engine.flush_named(effective_ts, shutdown, emit);
     }
 
     fn complete_cut(&mut self, cut_timestamp_secs: u64, emit: &mut impl FnMut(&str, Metric)) {
@@ -508,11 +554,13 @@ impl GenerationManager {
         // the retiring generation FIRST, so upstream aggregates flush through any unchanged downstream aggregates
         // before state is transferred and zero buffered points are dropped on retirement.
         if self.active.engine.has_buffered_state() {
-            let old_targets = self.active.engine.target_names().to_vec();
-            self.active.engine.drain_all(cut_timestamp_secs, |t_idx, metric| {
-                emit(&old_targets[t_idx], metric);
-            });
+            self.active.engine.drain_all_named(cut_timestamp_secs, emit);
         }
+
+        record_filter_reconfig_updates(&self.active.plan, &pending.next.plan, &mut self.pending_telemetry);
+        self.pending_telemetry
+            .operators
+            .extend(self.active.engine.take_telemetry(false));
 
         // Transfer any remaining state (such as idle counter keep-alive entries) from unchanged stateful nodes.
         if !pending.unchanged_stateful.is_empty() {
@@ -523,6 +571,24 @@ impl GenerationManager {
         let previous = std::mem::replace(&mut self.active, pending.next);
         self.last_known_good = Some(previous.plan);
         self.epoch = self.epoch.saturating_add(1);
+        self.gauges_dirty = true;
+    }
+}
+
+fn record_filter_reconfig_updates(old: &ValidatedPlan, new: &ValidatedPlan, delta: &mut RegionTelemetryDelta) {
+    let old_ops: BTreeMap<&NodeId, &Op> = old.plan().nodes.iter().map(|n| (&n.id, &n.op)).collect();
+    for node in &new.plan().nodes {
+        let Some(prev) = old_ops.get(&node.id) else {
+            continue;
+        };
+        if *prev == &node.op {
+            continue;
+        }
+        match &node.op {
+            Op::PrefixFilter { .. } => delta.filterlist_updates.push((node.id.clone(), 1)),
+            Op::TagFilter { .. } => delta.tag_filterlist_updates.push((node.id.clone(), 1)),
+            _ => {}
+        }
     }
 }
 
