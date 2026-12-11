@@ -322,6 +322,10 @@ impl SpanConcentrator {
             }
         }
 
+        // The Agent sorts the `key:value` strings in place while hashing them, so it also exports them in that order.
+        // The sorted attribute names differ from it when one name extends another, such as `db.system` and
+        // `db.system.name`: `.` sorts before `:`.
+        peer_tags.sort_unstable();
         peer_tags
     }
 
@@ -522,6 +526,44 @@ mod tests {
 
         let names: Vec<&str> = concentrator.peer_tag_keys.keys().iter().map(|k| k.as_ref()).collect();
         assert_eq!(names, ["custom.remote.service", "peer.service"]);
+    }
+
+    #[test]
+    fn peer_tags_are_sorted_as_key_value_strings() {
+        let concentrator = SpanConcentrator::new(true, true, &[], Default::default(), 0);
+
+        // `.` sorts before `:`, so `db.system.name:` precedes `db.system:` even though `db.system` is the shorter name.
+        let cases: &[(&[&str], &[&str])] = &[
+            (&["db.system", "db.system.name"], &["db.system.name:v", "db.system:v"]),
+            (
+                &["messaging.destination", "messaging.destination.name"],
+                &["messaging.destination.name:v", "messaging.destination:v"],
+            ),
+            (
+                &["peer.service", "db.name", "out.host"],
+                &["db.name:v", "out.host:v", "peer.service:v"],
+            ),
+        ];
+
+        for (names, expected) in cases {
+            let mut attrs = FastHashMap::default();
+            attrs.insert(
+                MetaString::from("span.kind"),
+                AttributeValue::String(MetaString::from("client")),
+            );
+            for name in *names {
+                attrs.insert(MetaString::from(*name), AttributeValue::String(MetaString::from("v")));
+            }
+            attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+            let span = Span::new("svc", "op", "res", "db", 1, 0, 0, 75, 0).with_attributes(attrs);
+
+            let stat_span = concentrator
+                .new_stat_span_from_span(&span, OTLP)
+                .expect("client span should produce stats");
+            let peer_tags: Vec<&str> = stat_span.matching_peer_tags.iter().map(|t| t.as_ref()).collect();
+
+            assert_eq!(&peer_tags, expected, "attributes: {names:?}");
+        }
     }
 
     #[test]

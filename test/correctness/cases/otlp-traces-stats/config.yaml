@@ -166,22 +166,6 @@ procedure:
           kinds: [extra]
           when: {name: [otlpprobe.tstat.synthetics_root], synthetics: [false]}
           reason: ADP reads the origin from the first span, which has none.
-        - gap: gap/otlp-peer-tags-order
-          issue: 3416
-          paths: [stats.groups]
-          kinds: [missing]
-          when:
-            name: [otlpprobe.tstat.peer_order]
-            peer_tags: [["messaging.destination.name:probe-queue", "messaging.destination:probe-queue"]]
-          reason: The Agent sorts the peer tags as strings.
-        - gap: gap/otlp-peer-tags-order
-          issue: 3416
-          paths: [stats.groups]
-          kinds: [extra]
-          when:
-            name: [otlpprobe.tstat.peer_order]
-            peer_tags: [["messaging.destination:probe-queue", "messaging.destination.name:probe-queue"]]
-          reason: ADP sorts the peer tags by key.
         - gap: gap/otlp-grpc-status-code-tag
           issue: 3418
           paths: [span.metrics.rpc.grpc.status_code]
