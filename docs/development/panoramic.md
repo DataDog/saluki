@@ -930,7 +930,8 @@ declares a known difference or `absent`:
   [Checking a metric at the intake](#checking-a-metric-at-the-intake). A criterion without a `name` needs `tags`, and
   a series of any name can meet it. See
   [Check a tag when the names are random](#check-a-tag-when-the-names-are-random). A criterion can also set
-  `absent_tag_keys`. See [Check that a tag is absent](#check-that-a-tag-is-absent).
+  `absent_tag_keys`. See [Check that a tag is absent](#check-that-a-tag-is-absent). A criterion can also set
+  `timestamp`. See [Check the timestamp of a point](#check-the-timestamp-of-a-point).
 - `absent`: series that neither side may hold, by `name` or `name_prefix`. See
   [Check that a side drops a series](#check-that-a-side-drops-a-series).
 
@@ -1038,6 +1039,27 @@ load reached the side, and its tags reached the filter:
 If a side holds a series that meets the rest of a criterion and holds an absent key, the failure lists such series
 and their tags with that key. `intake_has_metric` has no `absent_tag_keys`: it passes on the first poll that meets
 its criteria, so a series that arrives later could hold the key.
+
+#### Check the timestamp of a point
+
+If both sides drop or shift a timestamp that a client sets, they agree. `timestamp` names the timestamp of a point, in
+seconds since the Unix epoch. The series must hold a point with that timestamp. With `timestamp`, `value` applies to
+the points with that timestamp only: `compare` sums their counts and rates, and takes the last gauge. Without
+`timestamp`, `value` applies to all the points of the series.
+
+`test/correctness/cases/dsd-timestamp-extension` sends a count with a sample rate of 0.5 and a gauge, each with a fixed
+`|T` timestamp. The Agent sends each timestamped sample without aggregation, and ignores the sample rate of the count.
+So the count of 20 arrives as a rate of 2 per second at its own timestamp:
+
+```yaml
+metrics:
+  series:
+    - {name: timestamp.probe.count, metric_type: rate, timestamp: 1656582000, value: 2.0}
+    - {name: timestamp.probe.gauge, metric_type: gauge, timestamp: 1656582010, value: 7.0}
+```
+
+If a side aggregates the sample, its point has the timestamp of a flush, and the criterion fails. The failure lists the
+timestamps that the series holds.
 
 #### Check that a side drops a series
 

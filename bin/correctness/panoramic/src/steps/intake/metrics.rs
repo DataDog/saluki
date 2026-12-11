@@ -313,7 +313,7 @@ fn metric_value_type(values: &[(u64, MetricValue)]) -> MetricType {
     }
 }
 
-fn try_normalize_values(raw_values: &[(u64, MetricValue)]) -> Result<MetricValue, GenericError> {
+pub(crate) fn try_normalize_values(raw_values: &[(u64, MetricValue)]) -> Result<MetricValue, GenericError> {
     // PRECONDITION: raw_values is sorted by timestamp in ascending order.
 
     // Nothing to normalize if there are no values.
