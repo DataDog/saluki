@@ -40,6 +40,7 @@ charon cargo --preset aeneas --error-on-warnings \
     --start-from crate::exec::write_capture \
     --start-from crate::exec::next_match_cursor \
     --start-from crate::exec::visit_pc \
+    --start-from crate::exec::pike_kernel \
     --start-from crate::replace::should_expand_template \
     --start-from crate::replace::dollar_prefix \
     --start-from crate::replace::parse_group_index \

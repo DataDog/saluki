@@ -7,7 +7,7 @@ use memchr::{
 
 use crate::{
     dfa,
-    prog::{END_OF_INPUT, InstOp, Prog},
+    prog::{END_OF_INPUT, Inst, InstOp, Prog},
     syntax::EmptyOp,
     verify_tiers::{Tier, TierOutcome},
 };
@@ -654,6 +654,13 @@ fn context_matches(haystack: &str, pos: usize, mask: u8) -> bool {
 }
 
 #[inline]
+fn pike_context(bytes: &[u8], pos: usize) -> (Option<u8>, Option<u8>) {
+    let prev = if pos == 0 { None } else { Some(bytes[pos - 1]) };
+    let next = if pos < bytes.len() { Some(bytes[pos]) } else { None };
+    (prev, next)
+}
+
+#[inline]
 pub(super) fn match_empty_width(prev: Option<u8>, next: Option<u8>, mask: u8) -> bool {
     if mask & EmptyOp::BEGIN_TEXT != 0 && prev.is_some()
         || mask & EmptyOp::END_TEXT != 0 && next.is_some()
@@ -738,7 +745,7 @@ thread_local! {
 }
 
 #[derive(Clone, Copy)]
-struct Job {
+pub(crate) struct Job {
     pc: u32,
     pos: usize,
 }
@@ -877,144 +884,275 @@ impl Scratch {
     }
 
     fn pike(
-        &mut self, prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, pos: usize, latest: usize, end: usize,
+        &mut self, prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, mut pos: usize, latest: usize, end: usize,
         slots: &mut [usize],
     ) -> bool {
-        pike_kernel(self, prog, finder, haystack, pos, latest, end, slots)
-    }
-}
-
-fn pike_kernel(
-    scratch: &mut Scratch, prog: &Prog, finder: Option<&Finder<'_>>, haystack: &str, mut pos: usize, latest: usize,
-    end: usize, slots: &mut [usize],
-) -> bool {
-    let [a, b] = &mut scratch.queues;
-    let (mut current, mut next) = (a, b);
-    current.clear();
-    next.clear();
-    // Reserve a distinct stamp for each byte offset, including end of input.
-    let stamps = scratch.seen.grow(prog.insts.len(), 0);
-    let mut base = scratch.next_stamp;
-    let span = haystack.len() + 1;
-    scratch.next_stamp = if let Some(next) = base.checked_add(span) {
-        next
-    } else {
-        stamps.fill(0);
-        base = 1;
-        base + span
-    };
-    // The queues use disjoint offsets, so they share one stamp array.
-    let mut seen = Seen { stamps, base };
-    let jobs = &mut scratch.jobs;
-    jobs.clear();
-    // The VM supplies the end of group zero at InstOp::Match.
-    let width = if slots.len() == 2 { 1 } else { slots.len() };
-    let mut start_slot = [0];
-    let initial = match width {
-        0 => &mut [][..],
-        1 => &mut start_slot[..],
-        _ => scratch.initial.reset(width, UNMATCHED),
-    };
-    let first_byte = prog.prefix.literal.as_bytes().first().copied();
-    let mut matched = false;
-    // `pos` is already the first possible start. Only consult the prefix finder again
-    // when both queues are empty and no match has ended.
-    let mut skip = false;
-    loop {
-        if current.ready.len() == 0 {
-            if matched {
-                break;
-            }
-            if skip {
-                let Some(candidate) = next_prefix(prog.prefix.literal.as_bytes(), finder, haystack, pos, latest)
-                else {
-                    break;
-                };
-                pos = candidate;
-                if pos > end {
-                    break;
-                }
-            }
-        }
-        if !matched && pos <= latest && (match first_byte {
-            Some(b) => haystack.as_bytes().get(pos) == Some(&b),
-            None => true,
-        }) {
-            if let Some(start) = initial.first_mut() {
-                *start = pos;
-            }
-            add(prog, current, &mut seen, jobs, prog.start, haystack, pos, initial);
-        }
-        let (rune, bytes) = if pos == end {
-            (END_OF_INPUT, 0)
+        let [a, b] = &mut self.queues;
+        // The two queues use disjoint offsets and therefore share one stamp array.
+        let stamps = self.seen.grow(prog.insts.len(), 0);
+        let mut base = self.next_stamp;
+        let span = haystack.len() + 1;
+        self.next_stamp = if let Some(next) = base.checked_add(span) {
+            next
         } else {
-            step(haystack, pos)
+            stamps.fill(0);
+            base = 1;
+            base + span
         };
-        let mut final_match = false;
-        let ready = current.ready.as_slice();
-        let mut i = 0;
-        while i < ready.len() {
-            let pc = ready[i];
-            let inst = prog.insts[pc as usize];
-            let op = inst.op();
-            if op == InstOp::Match {
-                if width != 0 {
-                    let caps = current.caps.as_slice();
-                    if width == 1 {
-                        slots[0] = caps[i];
-                    } else {
-                        slots.copy_from_slice(&caps[i * width..(i + 1) * width]);
+        let jobs = self.jobs.grow(prog.insts.len(), Job::ZERO);
+        let width = if slots.len() == 2 { 1 } else { slots.len() };
+        let mut start_slot = [0];
+        let initial = match width {
+            0 => &mut [][..],
+            1 => &mut start_slot[..],
+            _ => self.initial.reset(width, UNMATCHED),
+        };
+        let literal = prog.prefix.literal.as_bytes();
+        let first_byte = literal.first().copied();
+        loop {
+            match pike_kernel(
+                &prog.insts,
+                &prog.runes,
+                prog.start,
+                haystack.as_bytes(),
+                first_byte,
+                pos,
+                latest,
+                end,
+                base,
+                stamps,
+                jobs,
+                initial,
+                &mut a.data,
+                &mut a.spill,
+                &mut b.data,
+                &mut b.spill,
+                slots,
+            ) {
+                PikeRun::Done(matched) => return matched,
+                PikeRun::Idle(next) => {
+                    let Some(candidate) = next_prefix(literal, finder, haystack, next, latest) else {
+                        return false;
+                    };
+                    if candidate > end {
+                        return false;
                     }
-                    slots[1] = pos;
+                    pos = candidate;
                 }
-                matched = true;
-                final_match = width == 0 || next.ready.len() == 0;
-                // Keep only already enqueued, higher-priority threads.
-                break;
             }
-            if bytes != 0 && inst.matches(op, rune, &prog.runes) {
-                let cap = if width == 0 {
-                    &mut []
-                } else {
-                    &mut current.caps.as_mut_slice()[i * width..(i + 1) * width]
-                };
-                add(prog, next, &mut seen, jobs, inst.out(), haystack, pos + bytes, cap);
-            }
-            i += 1;
         }
-        if final_match || bytes == 0 {
-            break;
-        }
-        pos += bytes;
-        skip = true;
-        current.clear();
-        std::mem::swap(&mut current, &mut next);
     }
-    matched
 }
 
+// A row holds a PC followed by its capture slots. Overflow storage grows only
+// for threads actually reached, not for the product of program size and width.
 struct Queue {
-    ready: Buffer<u32, 512>,
-    caps: Buffer<usize, 128>,
+    data: [usize; 512],
+    spill: Vec<usize>,
 }
 
 impl Queue {
     const fn new() -> Self {
         Self {
-            ready: Buffer::new(0),
-            caps: Buffer::new(UNMATCHED),
+            data: [0; 512],
+            spill: Vec::new(),
         }
-    }
-
-    fn clear(&mut self) {
-        self.ready.clear();
-        self.caps.clear();
     }
 }
 
-struct Seen<'a> {
-    stamps: &'a mut [usize],
-    base: usize,
+pub(crate) enum PikeRun {
+    Done(bool),
+    Idle(usize),
+}
+
+#[expect(clippy::too_many_arguments, reason = "flat borrows for Aeneas extraction")]
+pub(crate) fn pike_kernel(
+    insts: &[Inst], runes: &[u32], root: u32, bytes: &[u8], first_byte: Option<u8>, start: usize, latest: usize,
+    end: usize, base: usize, stamps: &mut [usize], jobs: &mut [Job], initial: &mut [usize], a: &mut [usize],
+    spill_a: &mut Vec<usize>, b: &mut [usize], spill_b: &mut Vec<usize>, slots: &mut [usize],
+) -> PikeRun {
+    let mut pos = start;
+    let mut matched = false;
+    let mut len = 0;
+    let mut from_a = true;
+    let mut done = false;
+    let mut seek = false;
+    while !done {
+        if len == 0 && (matched || pos > latest || pos != start && first_byte.is_some()) {
+            seek = !matched && pos <= latest;
+            done = true;
+        } else {
+            let (next_len, found, stop, bytes_read) = if from_a {
+                pike_step(
+                    insts, runes, root, bytes, first_byte, pos, latest, end, base, stamps, jobs, initial, a, spill_a,
+                    b, spill_b, len, matched, slots,
+                )
+            } else {
+                pike_step(
+                    insts, runes, root, bytes, first_byte, pos, latest, end, base, stamps, jobs, initial, b, spill_b,
+                    a, spill_a, len, matched, slots,
+                )
+            };
+            matched = found;
+            done = stop;
+            pos += bytes_read;
+            len = next_len;
+            from_a = !from_a;
+        }
+    }
+    if seek {
+        PikeRun::Idle(pos)
+    } else {
+        PikeRun::Done(matched)
+    }
+}
+
+#[inline]
+fn pike_load(inline: &[usize], spill: &Vec<usize>, index: usize) -> usize {
+    if index < inline.len() {
+        inline[index]
+    } else {
+        spill[index - inline.len()]
+    }
+}
+
+#[inline]
+fn pike_store(inline: &mut [usize], spill: &mut Vec<usize>, index: usize, value: usize) {
+    if index < inline.len() {
+        inline[index] = value;
+    } else {
+        let at = index - inline.len();
+        if at == spill.len() {
+            spill.push(value);
+        } else {
+            spill[at] = value;
+        }
+    }
+}
+
+// The caller supplies a rune boundary in a valid UTF-8 haystack.
+#[inline]
+fn pike_rune(bytes: &[u8], pos: usize) -> (u32, usize) {
+    let b = u32::from(bytes[pos]);
+    if b < 0x80 {
+        return (b, 1);
+    }
+    let c = u32::from(bytes[pos + 1]) & 0x3f;
+    if b < 0xe0 {
+        return ((b & 0x1f) << 6 | c, 2);
+    }
+    let d = u32::from(bytes[pos + 2]) & 0x3f;
+    if b < 0xf0 {
+        return ((b & 0x0f) << 12 | c << 6 | d, 3);
+    }
+    let e = u32::from(bytes[pos + 3]) & 0x3f;
+    ((b & 0x07) << 18 | c << 12 | d << 6 | e, 4)
+}
+
+#[inline]
+fn pike_input(bytes: &[u8], pos: usize, end: usize) -> (u32, usize) {
+    if pos == end {
+        (END_OF_INPUT, 0)
+    } else {
+        pike_rune(bytes, pos)
+    }
+}
+
+#[inline]
+fn pike_prefix_allows_start(first: Option<u8>, next: Option<u8>) -> bool {
+    match (first, next) {
+        (None, _) => true,
+        (Some(first), Some(next)) => first == next,
+        (Some(_), None) => false,
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "flat borrows for Aeneas extraction")]
+fn pike_step(
+    insts: &[Inst], runes: &[u32], root: u32, bytes: &[u8], first_byte: Option<u8>, pos: usize, latest: usize,
+    end: usize, base: usize, stamps: &mut [usize], jobs: &mut [Job], initial: &mut [usize], current: &mut [usize],
+    current_spill: &mut Vec<usize>, next: &mut [usize], next_spill: &mut Vec<usize>, mut len: usize, mut matched: bool,
+    slots: &mut [usize],
+) -> (usize, bool, bool, usize) {
+    let width = initial.len();
+    let stride = width + 1;
+    let (prev_byte, next_byte) = pike_context(bytes, pos);
+    let stamp = base + pos;
+    if !matched && pos <= latest && pike_prefix_allows_start(first_byte, next_byte) {
+        if width != 0 {
+            initial[0] = pos;
+        }
+        let mut no_spill = Vec::new();
+        len = pike_add_thread(
+            insts,
+            current,
+            current_spill,
+            len,
+            stamps,
+            stamp,
+            jobs,
+            root,
+            prev_byte,
+            next_byte,
+            pos,
+            initial,
+            &mut no_spill,
+            0,
+            width,
+        );
+    }
+    let (rune, bytes_read) = pike_input(bytes, pos, end);
+    let mut next_len = 0;
+    let mut final_match = false;
+    let mut row = 0;
+    while row < len && !final_match {
+        let pc = pike_load(current, current_spill, row);
+        let inst = insts[pc];
+        let op = inst.op();
+        if op == InstOp::Match {
+            pike_record(current, current_spill, row, width, pos, slots);
+            matched = true;
+            final_match = true;
+        } else if bytes_read != 0 && inst.matches(op, rune, runes) {
+            let target = pos + bytes_read;
+            // Empty-width instructions inspect the original input, even at a replay endpoint.
+            let (prev, next_byte) = pike_context(bytes, target);
+            next_len = pike_add_thread(
+                insts,
+                next,
+                next_spill,
+                next_len,
+                stamps,
+                base + target,
+                jobs,
+                inst.out(),
+                prev,
+                next_byte,
+                target,
+                current,
+                current_spill,
+                row + 1,
+                width,
+            );
+        }
+        row += stride;
+    }
+    // Preserve only previously enqueued, higher-priority paths after an accept.
+    let done = bytes_read == 0 || final_match && (width == 0 || next_len == 0);
+    (next_len, matched, done, bytes_read)
+}
+
+#[inline]
+fn pike_record(current: &[usize], spill: &Vec<usize>, row: usize, width: usize, pos: usize, slots: &mut [usize]) {
+    if width != 0 {
+        let start = pike_load(current, spill, row + 1);
+        record_match(slots, start, pos);
+        let mut i = 2;
+        while i < width {
+            slots[i] = pike_load(current, spill, row + 1 + i);
+            i += 1;
+        }
+    }
 }
 
 #[inline]
@@ -1027,61 +1165,80 @@ fn visit_pc(stamps: &mut [usize], pc: usize, stamp: usize) -> bool {
     true
 }
 
-fn add(
-    prog: &Prog, queue: &mut Queue, seen: &mut Seen<'_>, jobs: &mut Buffer<Job, 128>, mut pc: u32, haystack: &str,
-    pos: usize, slots: &mut [usize],
-) {
-    let stamp = seen.base + pos;
-    let mut more = true;
-    while more {
-        while pc != 0 {
-            if !visit_pc(seen.stamps, pc as usize, stamp) {
-                break;
+#[inline]
+#[expect(clippy::too_many_arguments, reason = "flat borrows for Aeneas extraction")]
+fn pike_enqueue(
+    ready: &mut [usize], spill: &mut Vec<usize>, mut len: usize, pc: u32, caps: &[usize], cap_spill: &Vec<usize>,
+    cap_start: usize, width: usize,
+) -> usize {
+    pike_store(ready, spill, len, pc as usize);
+    len += 1;
+    let mut i = 0;
+    while i < width {
+        let cap = pike_load(caps, cap_spill, cap_start + i);
+        pike_store(ready, spill, len, cap);
+        len += 1;
+        i += 1;
+    }
+    len
+}
+
+#[expect(clippy::too_many_arguments, reason = "flat borrows for Aeneas extraction")]
+fn pike_add_thread(
+    insts: &[Inst], ready: &mut [usize], spill: &mut Vec<usize>, mut len: usize, stamps: &mut [usize], stamp: usize,
+    jobs: &mut [Job], mut pc: u32, prev_byte: Option<u8>, next_byte: Option<u8>, pos: usize, caps: &mut [usize],
+    cap_spill: &mut Vec<usize>, cap_start: usize, width: usize,
+) -> usize {
+    let mut pending = 0;
+    while pc != 0 || pending != 0 {
+        if pc == 0 {
+            pending -= 1;
+            let job = jobs[pending];
+            if job.pc & RESTORE == 0 {
+                pc = job.pc;
+            } else {
+                pike_store(caps, cap_spill, cap_start + (job.pc & !RESTORE) as usize, job.pos);
             }
-            let inst = prog.insts[pc as usize];
+        } else if visit_pc(stamps, pc as usize, stamp) {
+            let inst = insts[pc as usize];
+            let at = pc;
+            pc = inst.out();
             match inst.op() {
-                InstOp::Fail => break,
+                InstOp::Fail => pc = 0,
                 InstOp::Alt => {
                     if inst.arg() != 0 {
-                        jobs.push(Job { pc: inst.arg(), pos: 0 });
+                        jobs[pending] = Job { pc: inst.arg(), pos: 0 };
+                        pending += 1;
                     }
                 }
                 InstOp::Nop => {}
                 InstOp::Capture => {
-                    if let Some(previous) = write_capture(slots, inst.arg() as usize, pos) {
-                        jobs.push(Job {
+                    let slot = inst.arg() as usize;
+                    if slot < width {
+                        let previous = pike_load(caps, cap_spill, cap_start + slot);
+                        pike_store(caps, cap_spill, cap_start + slot, pos);
+                        jobs[pending] = Job {
                             pc: RESTORE | inst.arg(),
                             pos: previous,
-                        });
+                        };
+                        pending += 1;
                     }
                 }
                 InstOp::EmptyWidth => {
-                    if !context_matches(haystack, pos, inst.arg() as u8) {
-                        break;
+                    if !match_empty_width(prev_byte, next_byte, inst.arg() as u8) {
+                        pc = 0;
                     }
                 }
                 _ => {
-                    queue.ready.push(pc);
-                    if !slots.is_empty() {
-                        queue.caps.extend(slots);
-                    }
-                    break;
+                    len = pike_enqueue(ready, spill, len, at, caps, cap_spill, cap_start, width);
+                    pc = 0;
                 }
             }
-            pc = inst.out();
-        }
-        loop {
-            let Some(job) = jobs.pop() else {
-                more = false;
-                break;
-            };
-            if job.pc & RESTORE == 0 {
-                pc = job.pc;
-                break;
-            }
-            slots[(job.pc & !RESTORE) as usize] = job.pos;
+        } else {
+            pc = 0;
         }
     }
+    len
 }
 
 // Keep common searches off the heap on the first call. Retain any spill capacity per thread.
@@ -1101,21 +1258,6 @@ where
             len: 0,
             heap: None,
         }
-    }
-
-    fn len(&self) -> usize {
-        match &self.heap {
-            Some(heap) => heap.len(),
-            None => self.len,
-        }
-    }
-
-    fn as_slice(&self) -> &[T] {
-        self.heap.as_deref().unwrap_or(&self.inline[..self.len])
-    }
-
-    fn as_mut_slice(&mut self) -> &mut [T] {
-        self.heap.as_deref_mut().unwrap_or(&mut self.inline[..self.len])
     }
 
     fn clear(&mut self) {
@@ -1169,16 +1311,6 @@ where
             self.len += 1;
         } else {
             self.spill(self.len + 1).push(value);
-        }
-    }
-
-    fn extend(&mut self, items: &[T]) {
-        let end = self.len + items.len();
-        if self.heap.is_none() && end <= N {
-            self.inline[self.len..end].copy_from_slice(items);
-            self.len = end;
-        } else {
-            self.spill(end).extend_from_slice(items);
         }
     }
 
@@ -1266,6 +1398,22 @@ mod tests {
         assert!(general.insts.len() * (end + 1) > MAX_BITSTATE_BITS);
         assert!(captures_read(&general, &input, 0, &mut slots));
         assert_eq!(slots, [0, end, end - 1, end, end - 3, end - 1]);
+    }
+
+    #[test]
+    fn pike_capture_rows_survive_queue_overflow_and_reuse() {
+        let pattern = (0..24).map(|i| format!("(a){i:02}")).collect::<Vec<_>>().join("|");
+        let prog = program(&pattern, Limits::default());
+        let mut scratch = Scratch::new();
+        for (input, participating) in [("🙂a23", 24), ("🙂a08", 9)] {
+            let mut slots = [UNMATCHED; 50];
+            assert!(scratch.pike(&prog, None, input, 0, input.len() - 3, input.len(), &mut slots));
+            let mut expected = [UNMATCHED; 50];
+            expected[..2].copy_from_slice(&[4, 7]);
+            expected[2 * participating..2 * participating + 2].copy_from_slice(&[4, 5]);
+            assert_eq!(slots, expected);
+            assert!(scratch.queues.iter().any(|queue| !queue.spill.is_empty()));
+        }
     }
 
     #[test]
