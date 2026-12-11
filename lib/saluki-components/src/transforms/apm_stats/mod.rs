@@ -16,7 +16,7 @@ use saluki_core::{
     components::{transforms::*, BuildContext},
     data_model::{
         event::{
-            trace::{AttributeValue, AttributeValueExt, Trace, TraceIngestInfo},
+            trace::{AttributeValue, AttributeValueExt, Span, Trace, TraceIngestInfo},
             trace_stats::{ClientStatsBucket, ClientStatsPayload, TraceStats},
             Event, EventType,
         },
@@ -40,7 +40,7 @@ use tracing::{debug, error};
 
 use crate::common::datadog::container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL};
 use crate::common::datadog::version_data::ContainerVersionData;
-use crate::common::datadog::{get_root_span_index, get_tracer_hostname};
+use crate::common::datadog::{get_root_span, get_tracer_hostname};
 use crate::common::otlp::util::extract_trace_container_tags;
 use crate::common::traces::normalize::normalized_tag_value;
 use crate::common::traces::TAG_PROCESS_TAGS;
@@ -295,15 +295,15 @@ impl ApmStats {
         }
 
         // The trace-agent weights the stats by the root span it finds with `GetRoot`.
-        let root_span = get_root_span_index(trace.spans()).and_then(|idx| trace.spans().get(idx));
+        let root_span = get_root_span(trace.spans());
 
         let trace_weight = root_span.map(weight).unwrap_or(1.0);
 
-        let process_tags = extract_process_tags(trace);
+        let process_tags = extract_process_tags(trace, root_span);
 
         let infra_tags = self.build_infra_tags(trace, &process_tags);
         let container_version = ContainerVersionData::from_tags(&infra_tags.container_tags);
-        let payload_key = self.build_payload_key(trace, &process_tags, container_version);
+        let payload_key = self.build_payload_key(trace, root_span, &process_tags, container_version);
 
         // The trace-agent reads the chunk origin, which it sets from the root span before sampling. The trace sampler
         // backfills the chunk origin from the root, before it drops spans, for every trace that reaches the stats.
@@ -342,16 +342,11 @@ impl ApmStats {
 
     /// Builds the payload aggregation key of a trace.
     ///
-    /// `container_version` supplies the version data that the trace itself leaves empty.
+    /// `root_span` is the root span of the trace. `container_version` supplies the version data that the trace itself
+    /// leaves empty.
     fn build_payload_key(
-        &self, trace: &Trace, process_tags: &str, container_version: ContainerVersionData<'_>,
+        &self, trace: &Trace, root_span: Option<&Span>, process_tags: &str, container_version: ContainerVersionData<'_>,
     ) -> PayloadAggregationKey {
-        let root_span = trace
-            .spans()
-            .iter()
-            .find(|s| s.parent_id() == 0)
-            .or_else(|| trace.spans().first());
-
         let payload_env = || {
             // The trace encoder normalizes the payload's env, so stats do the same to keep both on one env.
             let payload_env = normalized_tag_value(&trace.payload.env);
@@ -722,16 +717,11 @@ fn now_nanos() -> u64 {
 /// Extracts the process tags of a trace.
 ///
 /// Datadog traces use the process tags the receiver resolved for their payload, as the trace-agent's V1 stats do. OTLP
-/// traces check the root span's attributes, then the trace attributes.
-fn extract_process_tags(trace: &Trace) -> MetaString {
+/// traces check the attributes of `root_span`, the root span of the trace, then the trace attributes.
+fn extract_process_tags(trace: &Trace, root_span: Option<&Span>) -> MetaString {
     if trace.ingest_info() == TraceIngestInfo::Datadog {
         return trace.payload.receiver().process_tags.clone();
     }
-    let root_span = trace
-        .spans()
-        .iter()
-        .find(|s| s.parent_id() == 0)
-        .or_else(|| trace.spans().first());
     if let Some(span) = root_span {
         if let Some(tags) = span
             .attributes
@@ -1222,7 +1212,12 @@ mod tests {
             let mut trace = Trace::new(vec![root_with_hostname()], ingest_info);
             trace.payload.hostname = MetaString::from(payload_hostname);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .hostname
         };
         let otlp = TraceIngestInfo::Otlp {
@@ -1892,23 +1887,25 @@ mod tests {
             Span::default().with_attributes(attrs)
         };
 
+        let extract = |trace: &Trace| extract_process_tags(trace, get_root_span(trace.spans()));
+
         // OTLP: no process tags, then the root span's, then an empty value, then no spans.
-        assert!(extract_process_tags(&Trace::new(vec![Span::default()], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![Span::default()], otlp)).is_empty());
         assert_eq!(
-            extract_process_tags(&Trace::new(vec![span_with_process_tags("a:1,b:2,c:3")], otlp)),
+            extract(&Trace::new(vec![span_with_process_tags("a:1,b:2,c:3")], otlp)),
             "a:1,b:2,c:3"
         );
-        assert!(extract_process_tags(&Trace::new(vec![span_with_process_tags("")], otlp)).is_empty());
-        assert!(extract_process_tags(&Trace::new(vec![], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![span_with_process_tags("")], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![], otlp)).is_empty());
 
         // Datadog traces use the receiver's process tags, not the root span's, as the trace-agent's V1 stats do.
         let mut trace = Trace::new(vec![span_with_process_tags("from:span")], TraceIngestInfo::Datadog);
-        assert!(extract_process_tags(&trace).is_empty());
+        assert!(extract(&trace).is_empty());
         trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
             process_tags: MetaString::from("from:receiver"),
             ..ReceiverMetadata::new()
         }));
-        assert_eq!(extract_process_tags(&trace), "from:receiver");
+        assert_eq!(extract(&trace), "from:receiver");
     }
 
     #[test]
@@ -1935,7 +1932,12 @@ mod tests {
             let mut trace = Trace::new(vec![Span::default().with_attributes(attrs.clone())], ingest_info);
             trace.payload.env = MetaString::from(payload_env);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .env
         };
         let otlp = TraceIngestInfo::Otlp {
@@ -2354,7 +2356,12 @@ mod tests {
         // Simulate OTLP resource extraction: payload.app_version comes from resource attrs only.
         trace.payload.app_version = MetaString::from("resource-v1");
 
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
 
         // The Go agent resolves version from root_span.meta["version"] first, which carries
         // span-over-resource precedence. The span attribute ("span-v2") must win.
@@ -2478,7 +2485,7 @@ mod tests {
         let transform = transform_with_workload_provider(None);
         let trace = Trace::new(vec![make_test_span("svc", "op", "res")], TraceIngestInfo::Datadog);
 
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "container-v");
         assert_eq!(key.git_commit_sha, "container-sha");
         assert_eq!(key.image_tag, "container-image");
@@ -2502,7 +2509,7 @@ mod tests {
                 .unwrap_or_default();
             trace.payload.receiver = Some(Arc::new(receiver));
             transform
-                .build_payload_key(&trace, "", CONTAINER_VERSION)
+                .build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION)
                 .git_commit_sha
         };
 
@@ -2526,14 +2533,14 @@ mod tests {
         ]));
         let mut trace = Trace::new(vec![span], otlp);
         trace.payload.app_version = MetaString::from("payload-v");
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "payload-v");
         assert_eq!(key.git_commit_sha, "span-sha");
         assert_eq!(key.image_tag, "span-image");
 
         // The commit SHA set on the tracer payload wins over the root span's.
         trace.attributes = Arc::new(string_attributes(&[(TAG_GIT_COMMIT_SHA, "payload-sha")]));
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.git_commit_sha, "payload-sha");
 
         // Empty trace values don't hide the container's tags.
@@ -2544,7 +2551,7 @@ mod tests {
         ]));
         let mut trace = Trace::new(vec![span], otlp);
         trace.attributes = Arc::new(string_attributes(&[(TAG_GIT_COMMIT_SHA, "")]));
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "container-v");
         assert_eq!(key.git_commit_sha, "container-sha");
         assert_eq!(key.image_tag, "container-image");
@@ -2580,7 +2587,12 @@ mod tests {
             let mut trace = Trace::new(vec![make_test_span("svc", "op", "res")], TraceIngestInfo::Datadog);
             trace.payload.env = MetaString::from(payload_env);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .env
                 .to_string()
         };
@@ -2628,7 +2640,7 @@ mod tests {
         };
         let hostname = |trace: &Trace| {
             transform
-                .build_payload_key(trace, "", ContainerVersionData::default())
+                .build_payload_key(trace, get_root_span(trace.spans()), "", ContainerVersionData::default())
                 .hostname
                 .to_string()
         };
@@ -2664,7 +2676,12 @@ mod tests {
                 receiver_sampling_rate: 1.0,
             },
         );
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
         assert_eq!(key.hostname.as_ref(), "agent-host");
     }
 
@@ -2703,7 +2720,12 @@ mod tests {
         )];
         trace.payload.receiver = Some(Arc::new(receiver));
 
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
 
         assert_eq!(key.version, "payload-version");
         assert_eq!(key.git_commit_sha, "payload-sha");

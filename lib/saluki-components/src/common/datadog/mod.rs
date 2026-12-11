@@ -167,8 +167,7 @@ pub fn get_tracer_hostname(trace: &Trace) -> Option<&MetaString> {
     if !trace.payload.hostname.is_empty() {
         return Some(&trace.payload.hostname);
     }
-    get_root_span_index(trace.spans())
-        .and_then(|idx| trace.spans().get(idx))
+    get_root_span(trace.spans())
         .and_then(|span| span.attributes.get("_dd.hostname").and_then(AttributeValue::as_string))
         .filter(|hostname| !hostname.is_empty())
 }
@@ -212,6 +211,13 @@ pub fn get_root_span_index(spans: &[Span]) -> Option<usize> {
     }
 
     Some(length - 1)
+}
+
+/// Returns the root span within the given spans.
+///
+/// [`get_root_span_index`] selects the span. Returns `None` only when `spans` is empty.
+pub fn get_root_span(spans: &[Span]) -> Option<&Span> {
+    get_root_span_index(spans).map(|idx| &spans[idx])
 }
 
 /// Marks the spans the tracer flagged as top-level (`_dd.top_level` = 1) with `_top_level`, in-place.
