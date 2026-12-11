@@ -912,6 +912,10 @@ pub struct ApmConfig {
     pub max_traces_per_second: f64,
 
     #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub mode: String,
+
+    #[serde(default)]
     pub obfuscation: ApmConfigObfuscation,
 
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
@@ -988,6 +992,7 @@ impl Default for ApmConfig {
             max_memory: defaults::datadog_configuration_apm_config_max_memory(),
             max_payload_size: defaults::default_u64::<i64, 26214400>(),
             max_traces_per_second: defaults::datadog_configuration_apm_config_max_traces_per_second(),
+            mode: Default::default(),
             obfuscation: Default::default(),
             peer_tags: Default::default(),
             peer_tags_aggregation: defaults::default_bool::<true>(),

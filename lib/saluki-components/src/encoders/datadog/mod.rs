@@ -14,4 +14,4 @@ mod stats;
 pub use self::stats::DatadogApmStatsEncoderConfiguration;
 
 mod traces;
-pub use self::traces::DatadogTraceConfiguration;
+pub use self::traces::{ApmMode, DatadogTraceConfiguration};

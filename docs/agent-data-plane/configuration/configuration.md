@@ -1496,6 +1496,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `apm_config.max_catalog_entries`                                                           | Priority sampler service-signature catalog cap     |
 | `apm_config.max_events_per_second`                                                         | Upper bound on sampled APM events per second       |
 | `apm_config.max_traces_per_second`                                                         | Deprecated alias for target_traces_per_second      |
+| `apm_config.mode`                                                                          | Tag trace payloads with the APM mode               |
 | `apm_config.obfuscation.credit_cards.enabled`                                              | apm_config.obfuscation.credit_cards.enabled        |
 | `apm_config.obfuscation.credit_cards.keep_values`                                          | apm_config.obfuscation.credit_cards.keep_values    |
 | `apm_config.obfuscation.credit_cards.luhn`                                                 | apm_config.obfuscation.credit_cards.luhn           |

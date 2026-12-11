@@ -210,13 +210,7 @@ procedure:
           kinds: [missing]
           when: {name: [feat.rare.status]}
           reason: For an OTLP span with an HTTP status code, the Agent writes the code as a number and as the string tag `http.status_code`. ADP holds the number only, so the tag is missing.
-        # The tags of the payload and the chunk.
-        - gap: gap/otlp-apm-mode-payload-tag
-          issue: 2428
-          paths: [span.agent_metadata.tags._dd.apm_mode]
-          kinds: [missing]
-          when: {service: [probe-feat-sql, probe-feat-http, probe-feat-cache, probe-feat-json, probe-feat-card, probe-feat-stack, probe-feat-component, probe-feat-big, probe-feat-rare]}
-          reason: With `apm_config.mode`, the Agent writes the payload tag `_dd.apm_mode`. ADP does not read the key.
+        # The origin of the chunk.
         - gap: gap/otlp-ecs-origin
           issue: 2398
           paths: [span.trace_chunk_metadata.origin]

@@ -173,6 +173,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Float,
     },
     EnvKey {
+        env_vars: &["DD_APM_MODE"],
+        path: &["apm_config", "mode"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
         env_vars: &["DD_APM_OBFUSCATION_CREDIT_CARDS_ENABLED"],
         path: &["apm_config", "obfuscation", "credit_cards", "enabled"],
         decode: EnvDecode::Bool,
