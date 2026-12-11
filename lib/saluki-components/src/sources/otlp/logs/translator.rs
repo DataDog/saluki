@@ -423,6 +423,18 @@ mod tests {
         assert!(log.tags().has_tag("kube_node:node-1"));
     }
 
+    #[test]
+    fn empty_datadog_named_resource_attribute_becomes_a_valueless_tag() {
+        let lr = otlp_logs_v1::LogRecord::default();
+        let resource = otlp_resource_v1::Resource {
+            attributes: vec![key_value_string_to_otlp_common_key_value("env", "")],
+            dropped_attributes_count: 0,
+            entity_refs: vec![],
+        };
+        let log = translate_log(lr, resource, None);
+        assert!(log.tags().has_tag("env:"));
+    }
+
     /// Ports the container ID detection cases of `TestInfraAttributesLogProcessor`
     /// (<https://github.com/DataDog/datadog-agent/blob/d22eedcd06ef9fcedad3d43bcab45795068b8ecc/comp/otelcol/otlp/components/processor/infraattributesprocessor/logs_test.go#L103-L161>).
     ///

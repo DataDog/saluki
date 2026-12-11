@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    OTLP metrics and logs now get a tag with an empty value, such as ``env:``, from a resource attribute that has the
+    name of a Datadog tag and an empty or non-string value. An empty ``os.type`` resource attribute no longer gives an
+    ``os.type:`` tag. Both changes match the Datadog Agent.
