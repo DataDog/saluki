@@ -47,9 +47,12 @@ catalog](lean/source-departures.md) explains the parser-limit boundary and other
 
 The Go comparison and extraction default to Go 1.26.11. Set `GO_REGEX_GO_VERSION` to select a different reference
 toolchain; the checked-in Go extraction and Unicode 15.0.0 tables correspond to the default. Lean proves model
-properties, including program validity for the oracle's `compileGoString` path. Go/Rust extraction proves selected
-kernel facts, not whole-engine equivalence; symbolic and live differential checks compare the engines. See the
-[extraction boundary](lean/source-departures.md) for what each proof covers.
+properties, including program validity for the oracle's `compileGoString` path. The
+[48 Rust MIR roots](docs/methodology.md#layer-b-symmetric-mechanized-extraction) support local proofs such as
+Go ↔ Rust rune matching and the DFA boundary step. Compound lowering, the general Pike loop, and the full
+prefilter walk are extracted but have only local or witness proofs; the full Rust parser is not extracted.
+Symbolic and live differential checks compare behavior beyond those proofs. See the
+[extraction boundary](lean/source-departures.md#rust-extraction-coverage) for what each result covers.
 
 Run from the repository root:
 
@@ -60,7 +63,7 @@ make verify-go-regex-loop      # diff + SmallCheck -> symbolic -> perf fuzz -> c
 make verify-go-regex-perf      # stage breakdown and VmRSS/VmHWM at 1 and 8 workers
 make verify-go-regex-go-artifacts # check all three generated Go/Unicode artifacts
 make verify-go-regex-lean         # artifact freshness + Lean model and solution proofs
-make verify-go-regex-aeneas       # Go artifact and MIR freshness + refinement proofs
+make verify-go-regex-aeneas       # Go and MIR artifact freshness + proof build and axiom audit
 (cd lib/go-regex/lean && lake comparator) # frozen statements and allowed axioms
 ```
 

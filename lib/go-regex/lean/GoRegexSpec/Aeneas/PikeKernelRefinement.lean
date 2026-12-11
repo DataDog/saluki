@@ -142,10 +142,10 @@ private theorem step_accept (a b first s e : Usize) (jobs : Slice exec.Job) (oth
   simp [exec.pike_step, init_len, ctx, init, exec.pike_input, exec.pike_prefix_allows_start,
     seed, noSpill, consume, show (1#usize : Usize) ≠ 0#usize by decide]
 
-/-- At EOF a direct accepting entry yields the same empty span and group-zero
-    row as the model. Inactive queue contents and prior capture values do not
-    influence the result. -/
-theorem pike_kernel_accepts_empty (a b first s e : Usize) (jobs : Slice exec.Job)
+/-- Concrete empty-input witness for the two-instruction `Fail; Match` program.
+    At EOF both engines report a match with a zero-length span; the initial
+    inactive queue contents and capture values do not affect this run. -/
+theorem pike_kernel_empty_accept_witness (a b first s e : Usize) (jobs : Slice exec.Job)
     (other : Slice Usize) (spill : alloc.vec.Vec Usize) :
     exec.pike_kernel insts (emptySlice U32) 1#u32 (emptySlice U8) none 0#usize 0#usize 0#usize 1#usize
       zeros jobs (one first) (pair a b) noSpill other spill (pair s e) =
@@ -162,6 +162,6 @@ theorem pike_kernel_accepts_empty (a b first s e : Usize) (jobs : Slice exec.Job
   · rfl
 
 #print axioms pike_record_span
-#print axioms pike_kernel_accepts_empty
+#print axioms pike_kernel_empty_accept_witness
 
 end GoRegexSpec.Aeneas

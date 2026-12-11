@@ -110,25 +110,39 @@ the permitted set. Concrete witnesses live in `Witnesses.lean` or in `#guard`s.
 
 Layer B checks selected operations, not the full parser, compiler, matcher, and replacement call chain.
 
-**Rust side.** `lean/aeneas-proofs/extract.sh` selects `--start-from` roots and their helpers across `compile`,
-`syntax`, `prog`, `unicode_tables`, `exec`, `replace`, and `dfa`. Charon exports MIR; Aeneas translates it to Lean.
-The script runs `normalize-fold.py` before writing or comparing `GoRegexSpec/Aeneas/GoRegex.lean`. The
-[trusted-base catalog](../lean/source-departures.md#source-correspondence-trusted-computing-base) describes the
-normalization. Refinements prove a mix of leaf semantic facts and local layout, state or decision contracts:
+**Rust side.** [`lean/aeneas-proofs/extract.sh`](../lean/aeneas-proofs/extract.sh) selects these 48 `--start-from`
+roots and their transitive helpers. Charon exports MIR; Aeneas translates it to Lean. The script runs
+`normalize-fold.py` before writing or comparing `GoRegexSpec/Aeneas/GoRegex.lean`. The
+[trusted-base catalog](../lean/source-departures.md#source-correspondence-trusted-computing-base) describes that pass.
 
-| File | Kernels | Example theorems |
-| --- | --- | --- |
-| `InstRefinement.lean` | `Inst::new`, accessors, `runes` | `inst_new_refines`, `inst_pack_round_trip` |
-| `CompileRefinement.lean` | `emit`, `patch`, `append`, `charge`, `cat`, `alt` | `patch_refines`, `alt_budget_refused` |
-| `CharClassRefinement.lean` | `matches_class` | `matches_class_refines` |
-| `RustMirRefinement.lean` | `matches_basic`, `write_capture`, `record_match`, `dollar_prefix`, `match_empty_width` | `match_empty_width_refines` |
-| `VmRefinement.lean` | `visit_pc`, `next_match_cursor` | `next_match_cursor_decreases` |
-| `ScannerRefinement.lean` | `after_dollar`, `reference_bounds` | `extract_kernels_refine` |
-| `GroupIndexRefinement.lean` | `parse_group_index` | `parse_group_index_refines` |
-| `LookupRefinement.lean` | `lookup_capture` | `lookup_capture_refines` |
-| `SimpleFoldRefinement.lean` | `simple_fold` | `simple_fold_refines` |
-| `DecisionRefinement.lean` | compiler and search decisions | `coalesce_empty_width_refines` |
-| `FastTierRefinement.lean` | DFA context classifier | `fast_context_refines` |
+| Rust module | Roots | Count |
+| --- | --- | ---: |
+| `compile` | `emit`, `patch`, `append`, `charge`, `cat`, `alt`, `dot_opcode`, `fold_literal_inst`, `repeat_branch_order`, `capture_slot_index`, `coalesce_empty_width`, `lower_kernel` | 12 |
+| `syntax` | `coalesce_concat`, `escape_simple`, `check_size`, `parse_input_admitted`, `repeat_count_admitted`, `counted` | 6 |
+| `prog` | `Inst::new`, `Inst::op`, `Inst::out`, `Inst::arg`, `Inst::runes`, `Inst::set_branches`, `Inst::matches`, `matches_basic`, `matches_class`, `matches_fold` | 10 |
+| `unicode_tables` | `simple_fold` | 1 |
+| `exec` | `match_empty_width`, `select_literal_match`, `record_match`, `write_capture`, `next_match_cursor`, `visit_pc`, `pike_kernel` | 7 |
+| `replace` | `should_expand_template`, `dollar_prefix`, `parse_group_index`, `after_dollar`, `is_name_rune`, `reference_bounds`, `lookup_capture`, `expand_bytes_kernel` | 8 |
+| `dfa` | `context`, `determinize_step`, `is_match_state` | 3 |
+| `prefilter` | `extract_kernel` | 1 |
+
+The extraction proof package draws three boundaries:
+
+1. **Universal local refinements.** `GoRustBridge` relates rune, simple fold, class, word-character, empty-width,
+   dot, and `$name` operations. Other checked local facts include `determinize_step_refines_pikevm` (ordered,
+   capture-erased next PCs and acceptance for successful steps with agreeing encodings),
+   `is_match_state_eq_determinize_eof`, `coalesce_concat_refines` and `coalesce_concat_sound`, `check_size_refines`,
+   `expand_bytes_kernel_refines`, `parse_input_admission_iff`, `repeat_count_admission_iff`, and
+   `counted_digits_refines`. Each theorem has its own domain; these are not an end-to-end proof.
+2. **Extracted with atomic, local, or witness proofs.** `compile::lower_kernel` (compound lowering),
+   `exec::pike_kernel` (general loop), and `prefilter::extract_kernel` (full walk) are all present in Lean MIR.
+   Examples of the narrower coverage include `lower_kernel_atomic_refines`, `pike_kernel_empty_accept_witness`,
+   and `extract_kernel_entry`. Prefilter proofs establish a minimum result count of two and an epsilon path to
+   the initial split, not a property of the full `walk` or soundness of the returned filter. The 60-second CGO
+   soak compared 13.2 million tier evaluations with zero differences, and the three-way symbolic checker
+   compares compiled programs for its tested patterns. Neither is a universal refinement proof.
+3. **Blocked from extraction.** The full Rust parser `syntax::parse_core` is not a root: Aeneas `5a392f4` cannot
+   translate its `PtrMetadata` and nested `merge_chars` borrow paths.
 
 Generated Lean records source line spans for every kernel. A change to a kernel, or to its line position, requires
 regeneration:
@@ -136,8 +150,12 @@ regeneration:
 ```sh
 bash lib/go-regex/lean/aeneas-proofs/extract.sh           # regenerate
 bash lib/go-regex/lean/aeneas-proofs/extract.sh --check   # byte-for-byte check
-make verify-go-regex-aeneas                              # Go and Rust artifact checks + refinement build
+make verify-go-regex-aeneas                              # artifact freshness + proof build and axiom audit
 ```
+
+The Aeneas target rejects build output reporting `sorry` or `sorryAx` and audits every declaration in the Aeneas
+and Go extraction modules, allowing only `propext`, `Classical.choice`, and `Quot.sound`. It also rejects
+`axiom`, `opaque`, and `sorry` in the generated Rust MIR source.
 
 Some kernels have a form chosen for extraction. For example, `exec::write_capture` uses an explicit `let … else`
 because Aeneas does not model the `Option` `Try` implementation.

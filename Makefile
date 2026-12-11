@@ -713,11 +713,19 @@ verify-go-regex-lean: verify-go-regex-go-artifacts ## Builds the go-regex Lean m
 	@cd $(GO_REGEX_LEAN_DIR) && lake build
 	@cd $(GO_REGEX_LEAN_DIR) && lake build GoRegexSpec.Solution GoRegexSpec.Proofs.CostBounds GoRegexSpec.Proofs.ExtendedTheorems GoRegexSpec.GoExtract.GoRefinement
 .PHONY: verify-go-regex-aeneas
-verify-go-regex-aeneas: verify-go-regex-go-artifacts ## Checks extracted go-regex Rust MIR and builds its Lean refinement proofs (needs lake)
+verify-go-regex-aeneas: verify-go-regex-go-artifacts ## Checks extracted go-regex Rust MIR and audits its Lean refinement proofs (needs lake)
 	@command -v lake >/dev/null || { echo "lake not found; install elan (https://github.com/leanprover/elan)"; exit 1; }
 	@command -v charon >/dev/null && command -v aeneas >/dev/null || { echo "charon and aeneas are required on PATH" >&2; exit 1; }
+	@bash -ec 'file="$$1"; if grep -nwE "axiom|opaque|sorry" "$$file"; then \
+		echo "Forbidden proof escape in $$file" >&2; exit 1; else test "$$?" -eq 1; fi' -- \
+		$(GO_REGEX_LEAN_DIR)/GoRegexSpec/Aeneas/GoRegex.lean
 	@bash $(GO_REGEX_LEAN_DIR)/aeneas-proofs/extract.sh --check
-	@cd $(GO_REGEX_LEAN_DIR)/aeneas-proofs && CI=1 lake build
+	@cd $(GO_REGEX_LEAN_DIR)/aeneas-proofs && bash -e -o pipefail -c '\
+		log=$$(mktemp); trap '\''rm -f -- "$$log"'\'' EXIT; \
+		CI=1 lake build 2>&1 | tee "$$log"; \
+		if grep -nwE "sorryAx|sorry" "$$log"; then \
+			echo "Lean build reported a sorry" >&2; exit 1; else test "$$?" -eq 1; fi; \
+		lake env lean --run CheckAxioms.lean'
 
 .PHONY: test-all
 test-all: ## Test everything

@@ -1,8 +1,9 @@
 import Lean
-import GoRegexSpec.Aeneas.GoRegex
+import GoRegexSpec.Aeneas.InstRefinement
 import GoRegexSpec.PikeVM
 
 open Aeneas Aeneas.Std Aeneas.Std.WP GoRegexMIR
+open private packInline from GoRegexSpec.Aeneas.InstRefinement
 -- Open the frozen definition names without changing PikeVM’s exports.
 open Lean Elab Command in
 local elab "open_pike_internals" : command => do
@@ -884,6 +885,122 @@ def PikeCodeAgrees (p : Program) (prev next : Option Char) (code : List prog.Ins
     (action : prog.Inst → Result PikeBoundaryAction) : Prop :=
   pikeCodeAgrees p (Cursor.mk prev next 0 0) code action
 
+/-- Structural encodings for the supported Pike instructions. The edge fields
+    hold full addresses; the DFA's casts do not truncate these edges. -/
+inductive PikeInstEncoding (runes : Slice U32) : prog.Inst → Inst → Prop where
+  | fail (op : i.op = .Fail) : PikeInstEncoding runes i .fail
+  | accept (op : i.op = .Match) : PikeInstEncoding runes i .accept
+  | split {a b : U16} (op : i.op = .Alt) (out : i.out.val = a.val) (arg : i.arg.val = b.val) :
+      PikeInstEncoding runes i (.split a.val b.val)
+  | save {pc : U16} (op : i.op = .Capture) (out : i.out.val = pc.val) :
+      PikeInstEncoding runes i (.save i.arg.val pc.val)
+  | literal {pc : U16} (op : i.op = .Rune1) (out : i.out.val = pc.val) :
+      PikeInstEncoding runes i (.charClass (CharClass.singleton (UInt32.ofBitVec i.arg.bv)) pc.val)
+  | runeClass {pc : U16} (op : i.op = .Rune) (out : i.out.val = pc.val) (bounds : InstRuneRangeValid i runes)
+      (enc : runes.val.slice i.rune_start.val (i.rune_start.val + (instInlineValue i).val) =
+        rs.flatMap (fun p => [⟨p.1.toBitVec⟩, ⟨p.2.toBitVec⟩]))
+      (valid : ∀ p ∈ rs, p.1 ≤ p.2) (ordered : rs.Pairwise (fun a b => a.2 < b.1)) :
+      PikeInstEncoding runes i (.charClass rs pc.val)
+
+/-- Encode the next scalar (or EOF) supplied to the DFA. -/
+def pikeBoundaryRune : Option Char → U32
+  | none => prog.END_OF_INPUT
+  | some c => ⟨c.val.toBitVec⟩
+
+private theorem pikeBoundaryRune_not_eof (c : Char) : pikeBoundaryRune (some c) ≠ prog.END_OF_INPUT := by
+  intro h
+  have he := congrArg UScalar.val h
+  rw [prog.END_OF_INPUT] at he
+  change c.toNat = 4294967295 at he
+  have hc := c.valid
+  simp [UInt32.isValidChar, UInt32.lt_iff_toNat_lt] at hc
+  omega
+
+private theorem pike_target_cast (field : U32) (pc : U16) (h : field.val = pc.val) :
+    UScalar.cast .U16 field = pc := by
+  apply UScalar.eq_of_val_eq
+  rw [cast_val_of_le _ _ (by rw [h]; scalar_tac), h]
+
+private theorem pike_consuming_action (runes : Slice U32) (previous next : Option U8)
+    (here : Cursor) (i : prog.Inst) (rs : CharClass) (pc : U16) (out : i.out.val = pc.val)
+    (hop : i.op = .Rune1 ∨ i.op = .Rune)
+    (matchRune : ∀ c : Char, prog.Inst.matches i i.op (pikeBoundaryRune (some c)) runes =
+      .ok (CharClass.contains c.val rs)) (act : PikeBoundaryAction)
+    (h : pikeBoundaryAction runes previous next (pikeBoundaryRune (Cursor.nextRune here)) i = .ok act) :
+    PikeActionAt here (.charClass rs pc.val) act := by
+  cases hn : Cursor.nextRune here with
+  | none =>
+    have hAction : pikeBoundaryAction runes previous next (pikeBoundaryRune (Cursor.nextRune here)) i = .ok .reject := by
+      rcases hop with hop | hop <;> simp [hn, pikeBoundaryRune, pikeBoundaryAction, hop] <;> rfl
+    have he := Result.ok_injective (h.symm.trans hAction)
+    subst act
+    exact .miss (by simp [hn])
+  | some c =>
+    have hcast := pike_target_cast i.out pc out
+    have hAction : pikeBoundaryAction runes previous next (pikeBoundaryRune (Cursor.nextRune here)) i =
+        .ok (if CharClass.contains c.val rs then .consume pc else .reject) := by
+      rw [hn]
+      have hm := matchRune c
+      rcases hop with hop | hop <;> rw [hop] at hm <;>
+        simp [pikeBoundaryAction, hop, pikeBoundaryRune_not_eof, hcast, hm] <;> rfl
+    have eq := Result.ok_injective (h.symm.trans hAction)
+    cases hb : CharClass.contains c.val rs <;> simp only [hb, Bool.false_eq_true, ite_false, ite_true] at eq
+    · subst act; exact .miss (by simpa [hn] using hb)
+    · subst act; exact .hit (by simpa [hn] using hb)
+
+private theorem PikeInstEncoding.action {runes : Slice U32} {i : prog.Inst} {semantic : Inst}
+    (enc : PikeInstEncoding runes i semantic) (here : Cursor) (previous next : Option U8)
+    (act : PikeBoundaryAction)
+    (h : pikeBoundaryAction runes previous next (pikeBoundaryRune (Cursor.nextRune here)) i = .ok act) :
+    PikeActionAt here semantic act := by
+  cases enc with
+  | fail op =>
+    have e : PikeBoundaryAction.reject = act := Result.ok_injective (by simpa [pikeBoundaryAction, op] using h)
+    subst act; exact .fail
+  | accept op =>
+    have e : PikeBoundaryAction.accept = act := Result.ok_injective (by simpa [pikeBoundaryAction, op] using h)
+    subst act; exact .accept
+  | @split a b op out arg =>
+    simp only [pikeBoundaryAction, op, pike_target_cast _ _ out, pike_target_cast _ _ arg] at h
+    have e : PikeBoundaryAction.epsilon [a, b] = act := Result.ok_injective h
+    subst act; exact .split
+  | @save pc op out =>
+    have e : PikeBoundaryAction.epsilon [pc] = act := Result.ok_injective (by
+      simpa [pikeBoundaryAction, op, pike_target_cast _ _ out] using h)
+    subst act; exact .save
+  | literal op out =>
+    refine pike_consuming_action runes previous next here i _ _ out (.inl op) (fun c => ?_) act h
+    rw [op, prog.Inst.matches, matches_basic_refines]
+    rfl
+  | runeClass op out bounds er valid ordered =>
+    refine pike_consuming_action runes previous next here i _ _ out (.inr op) (fun c => ?_) act h
+    obtain ⟨rs', hr, hv⟩ := inst_runes_refines i runes bounds
+    simp only [op, prog.Inst.matches, hr, bind_ok]
+    rw [matches_class_refines _ _ _ (hv.trans er) valid ordered]
+    rfl
+
+private theorem pike_encoding_at {runes : Slice U32} {code : List prog.Inst} {spec : List Inst}
+    (enc : List.Forall₂ (PikeInstEncoding runes) code spec) (pc : Nat) (i : prog.Inst)
+    (h : code[pc]? = some i) :
+    ∃ semantic, spec[pc]? = some semantic ∧ PikeInstEncoding runes i semantic := by
+  induction enc generalizing pc with
+  | nil => simp at h
+  | cons head _ ih =>
+    cases pc with
+    | zero => simp at h; subst i; exact ⟨_, rfl, head⟩
+    | succ n => exact ih n h
+
+/-- Structural packed-code correspondence is sufficient: callers do not have
+    to assume equivalence of the actions at each rune boundary. -/
+theorem pike_code_agrees_of_encoding (p : Program) (prev nextRune : Option Char)
+    (code : List prog.Inst) (runes : Slice U32) (previous next : Option U8)
+    (zero : p.code[0]? = some .fail)
+    (enc : List.Forall₂ (PikeInstEncoding runes) code p.code.toList) :
+    PikeCodeAgrees p prev nextRune code (pikeBoundaryAction runes previous next (pikeBoundaryRune nextRune)) := by
+  refine ⟨zero, fun pc inst act _ hi ha => ?_⟩
+  obtain ⟨semantic, hsem, henc⟩ := pike_encoding_at enc pc.val inst hi
+  exact ⟨semantic, by simpa using hsem, henc.action (Cursor.mk prev nextRune 0 0) previous next act ha⟩
+
 /-- Earlier destinations win after capture erasure; a zero target cannot
     contribute to future acceptance because the Pike program has Fail there. -/
 private def normalizePikeNext (emitted : Nat → Bool) : List Nat → List Nat
@@ -1083,6 +1200,127 @@ theorem determinize_step_refines_pikevm (p : Program) (prev nextRune : Option Ch
   change (PositionReport.result (advance p (Cursor.mk prev nextRune 0 0) fuel pending flags [] 0)).map _ = _
   rw [he]
   simp only [Except.map, List.reverse_nil, List.nil_append, hm, out, List.map_nil]
+
+/-- DFA/Pike agreement for successful transitions on structurally encoded
+    programs. Unlike `determinize_step_refines_pikevm`, no action relation is a premise. -/
+theorem determinize_step_refines_encoded_pikevm (p : Program) (prev nextRune : Option Char)
+    (insts : Slice prog.Inst) (runes : Slice U32) (root : U16) (seeds : Slice U16)
+    (restart : Bool) (previous next : Option U8) (output output' : Slice U16)
+    (len : Usize) (matched : Bool) (hseeds : seeds.val.length < Usize.max)
+    (zero : p.code[0]? = some .fail)
+    (enc : List.Forall₂ (PikeInstEncoding runes) insts.val p.code.toList)
+    (h : dfa.determinize_step insts runes root seeds restart previous next (pikeBoundaryRune nextRune) output =
+      .ok (some (len, matched), output')) :
+    ∃ fuel, pikeAdvancePCs p prev nextRune fuel (seeds.val ++ if restart then [root] else []) =
+      .ok (matched, (output'.val.take len.val).map UScalar.val) :=
+  determinize_step_refines_pikevm p prev nextRune insts runes root seeds restart previous next _
+    output output' len matched hseeds (pike_code_agrees_of_encoding p prev nextRune insts.val runes previous next zero enc) h
+
+private def packedLiteralCode : Result (Slice prog.Inst) := do
+  let failInst ← prog.Inst.new .Fail 0#u32 0#u32 0#u32
+  let literal ← prog.Inst.new .Rune1 97#u32 0#u32 0#u32
+  let literal ← prog.Inst.set_branches literal 2#u32 97#u32
+  let accept ← prog.Inst.new .Match 0#u32 0#u32 0#u32
+  .ok ((Array.make 3#usize [failInst, literal, accept]).to_slice)
+
+private def literalCode : Slice prog.Inst :=
+  (Array.make 3#usize [⟨0#u32, 0#u32, 0#u32, .Fail, packInline 0#u32⟩,
+    ⟨2#u32, 97#u32, 0#u32, .Rune1, packInline 0#u32⟩,
+    ⟨0#u32, 0#u32, 0#u32, .Match, packInline 0#u32⟩]).to_slice
+
+private def literalProgram : Program :=
+  ⟨#[.fail, .charClass (CharClass.singleton 'a'.val) 2, .accept], 1, #[""]⟩
+
+private def onePC (pc : U16) : Slice U16 := (Array.make 1#usize [pc]).to_slice
+
+private theorem literal_dfa_step :
+    dfa.determinize_step literalCode (emptySlice U32) 1#u16 (emptySlice U16) true none (some 97#u8)
+      (pikeBoundaryRune (some 'a')) (onePC 0#u16) = .ok (some (1#usize, false), onePC 2#u16) := by
+  let bits := (Array.repeat 256#usize 0#u64).to_slice
+  let stack := (Array.repeat 256#usize 0#u16).to_slice
+  let marked := bits.set 0#usize 2#u64
+  let emitted := bits.set 0#usize 4#u64
+  have add : (0#usize + 1#usize : Result Usize) = .ok 1#usize := by
+    obtain ⟨n, h, eq⟩ := spec_success (Usize.add_spec (x := 0#usize) (y := 1#usize) (by scalar_tac))
+    exact h.trans (congrArg Result.ok (UScalar.eq_of_val_eq eq))
+  unfold dfa.determinize_step
+  simp only [Array.to_slice_mut, lift, bind_ok]
+  change dfa.determinize_step_loop 0#usize literalCode (emptySlice U32) 1#u16 (emptySlice U16) true
+    none (some 97#u8) (pikeBoundaryRune (some 'a')) (onePC 0#u16) bits bits stack 0#usize 0#usize 0#u16 = _
+  unfold dfa.determinize_step_loop
+  rw [loop.eq_1]
+  try dsimp only
+  have first : dfa.determinize_step_loop.body literalCode (emptySlice U32) 1#u16 (emptySlice U16) true
+      none (some 97#u8) (pikeBoundaryRune (some 'a')) 0#usize (onePC 0#u16) bits bits stack
+      0#usize 0#usize 0#u16 = .ok (.cont (1#usize, onePC 2#u16, marked, emitted, stack, 0#usize, 1#usize, 0#u16)) := by
+    have pending : dfa.pending_pc 0#u16 (emptySlice U16) 1#u16 true stack 0#usize 0#usize =
+        .ok (some 1#u16, 0#usize, 1#usize) := by
+      simp [dfa.pending_pc, show (emptySlice U16).len = 0#usize by rfl, add]
+    have probe (pc : Usize) (mask : U64) (rem : pc % 64#usize = Result.ok pc)
+        (shift : 1#u64 <<< pc = Result.ok mask) (div : pc / 64#usize = Result.ok 0#usize) :
+        dfaProbe bits pc = .ok (0#u64, mask, bits.set 0#usize) := by
+      have lookup : bits.val[0]? = some 0#u64 := by
+        simp only [bits, Array.val_to_slice, Array.repeat_val, List.getElem?_replicate]
+        rfl
+      have word : bits.index_usize 0#usize = .ok 0#u64 := by
+        simp [Slice.index_usize, lookup]
+      simp [dfaProbe, rem, shift, div, Slice.index_mut_usize, word]
+    have probe1 := probe 1#usize 2#u64 (by rfl) (by rfl) (by rfl)
+    have probe2 := probe 2#usize 4#u64 (by rfl) (by rfl) (by rfl)
+    let inst : prog.Inst := ⟨2#u32, 97#u32, 0#u32, .Rune1, packInline 0#u32⟩
+    have found : literalCode.index_usize 1#usize = .ok inst := by rfl
+    have matched : prog.Inst.matches inst .Rune1 (pikeBoundaryRune (some 'a')) (emptySlice U32) = .ok true := by rfl
+    have addr : core.convert.num.FromUsizeU16.from 1#u16 = 1#usize := by
+      apply UScalar.eq_of_val_eq
+      change (UScalar.cast .Usize (1#u16)).val = _
+      rw [cast_val_of_le _ _ (by scalar_tac)]
+      rfl
+    have target : UScalar.cast .Usize inst.out = 2#usize := by
+      apply UScalar.eq_of_val_eq
+      rw [cast_val_of_le _ _ (by scalar_tac)]
+      rfl
+    rw [dfa_body_eq_visit, pending, bind_ok]
+    change dfaVisit literalCode (emptySlice U32) none (some 97#u8) (pikeBoundaryRune (some 'a'))
+      1#usize (onePC 0#u16) bits bits stack 0#usize 0#usize 1#u16 = _
+    simp only [dfaVisit, show (1#u16 : U16) ≠ 0#u16 by decide, ite_false, addr, probe1, bind_ok,
+      found, show inst.op = .Rune1 by rfl, pikeBoundaryRune_not_eof, matched, eq_self, ite_true, target, dfaEmit, probe2]
+    have dst : UScalar.cast .U16 (2#usize) = 2#u16 := by
+      apply UScalar.eq_of_val_eq
+      rw [cast_val_of_le _ _ (by scalar_tac)]
+      rfl
+    have update : (onePC 0#u16).update 0#usize 2#u16 = .ok (onePC 2#u16) := by rfl
+    simp only [show (0#u64 &&& 2#u64) = 0#u64 by rfl, show (0#u64 &&& 4#u64) = 0#u64 by rfl,
+      ne_self_iff_false, show (2#usize : Usize) ≠ 0#usize by decide, false_or, ite_false,
+      show (onePC 0#u16).len = 1#usize by rfl, show (0#usize : Usize) ≠ 1#usize by decide,
+      dst, update, add, bind_ok]
+    try rfl
+  rw [first, bind_ok]
+  dsimp only
+  rw [loop.eq_1]
+  try dsimp only
+  have last : dfa.determinize_step_loop.body literalCode (emptySlice U32) 1#u16 (emptySlice U16) true
+      none (some 97#u8) (pikeBoundaryRune (some 'a')) 1#usize (onePC 2#u16) marked emitted stack
+      0#usize 1#usize 0#u16 = .ok (.done (some (1#usize, false), onePC 2#u16)) := by
+    simp [dfa_body_eq_visit, dfa.pending_pc, emptySlice]
+  rw [last, bind_ok]
+
+/-- The actual MIR packing and branch update produce a `Fail; Rune1 'a'; Match`
+    program. At the first boundary both transitions advance to the accept PC
+    without accepting before the rune has been consumed. -/
+theorem packed_literal_step_witness :
+    ∃ fuel, packedLiteralCode = .ok literalCode ∧
+      dfa.determinize_step literalCode (emptySlice U32) 1#u16 (emptySlice U16) true none (some 97#u8)
+        (pikeBoundaryRune (some 'a')) (onePC 0#u16) = .ok (some (1#usize, false), onePC 2#u16) ∧
+      pikeAdvancePCs literalProgram none (some 'a') fuel [1#u16] = .ok (false, [2]) := by
+  have packed : packedLiteralCode = .ok literalCode := by
+    simp only [packedLiteralCode, inst_new_refines _ _ _ _ (by decide : (0#u32 : U32).val < 2 ^ 24),
+      prog.Inst.set_branches, bind_ok, literalCode]
+  have enc : List.Forall₂ (PikeInstEncoding (emptySlice U32)) literalCode.val literalProgram.code.toList :=
+    .cons (.fail rfl) (.cons (.literal (pc := 2#u16) rfl rfl) (.cons (.accept rfl) .nil))
+  obtain ⟨fuel, agreed⟩ := determinize_step_refines_encoded_pikevm literalProgram none (some 'a')
+    literalCode (emptySlice U32) 1#u16 (emptySlice U16) true none (some 97#u8) (onePC 0#u16)
+    (onePC 2#u16) 1#usize false (by change 0 < Usize.max; scalar_tac) (by rfl) enc literal_dfa_step
+  exact ⟨fuel, packed, literal_dfa_step, agreed⟩
 
 /-- No seed and no restart is an exhausted Pike worklist, not a bounded-tier
     fallback. The transition leaves the caller's output storage untouched. -/
@@ -1385,6 +1623,9 @@ theorem extract_kernel_entry (insts : Slice prog.Inst) (start : U32) (result : p
 #print axioms dfa_probe_ok
 #print axioms determinize_step_refines
 #print axioms determinize_step_refines_pikevm
+#print axioms pike_code_agrees_of_encoding
+#print axioms determinize_step_refines_encoded_pikevm
+#print axioms packed_literal_step_witness
 #print axioms determinize_step_empty_worklist
 #print axioms entry_alt_refines
 #print axioms fold_orbit_refines

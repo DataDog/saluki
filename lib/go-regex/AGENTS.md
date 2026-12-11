@@ -56,13 +56,18 @@ Invariants:
   proofs. Use checked concrete witnesses or `#guard`s for examples.
 
 ### Layer B: symmetric mechanized extraction
-- **Rust side (Charon → Aeneas):** `lean/aeneas-proofs/extract.sh` extracts the pure kernels named by its
-  `--start-from` roots in `compile`, `syntax`, `prog`, `unicode_tables`, `exec`, `replace`, and `dfa`
-  (and their transitive helpers) into `GoRegexSpec/Aeneas/GoRegex.lean`, with a generated fold-table normalization
-  pass. Do not edit the artifact by hand. `GoRegexSpec/Aeneas/*Refinement.lean` proves selected leaf behavior,
-  including local representation, decision and state-update contracts; not all relate to executable model
-  definitions. The toolchain is pinned by `lean/aeneas-proofs/lakefile.toml` (Aeneas rev) and by the Aeneas release
-  in `.gitlab/test.yml`, with `RUSTUP_TOOLCHAIN="$(charon toolchain-version)"`.
+- **Rust side (Charon → Aeneas):** `lean/aeneas-proofs/extract.sh` extracts 48 `--start-from` roots across
+  `compile`, `syntax`, `prog`, `unicode_tables`, `exec`, `replace`, `dfa`, and `prefilter`, plus transitive helpers.
+  See the [exact root inventory](docs/methodology.md#layer-b-symmetric-mechanized-extraction). The script writes
+  `GoRegexSpec/Aeneas/GoRegex.lean` with fold-table normalization; do not edit that artifact by hand.
+  Local universal refinements include the DFA transition and EOF wrapper, concat coalescing, size and repeat
+  admission checks, and byte-template expansion. The extracted `lower_kernel`, `pike_kernel`, and `extract_kernel`
+  include compound lowering, the general Pike loop, and the full prefilter walk, but their theorems cover atomic
+  cases, local properties, or witnesses rather than whole-routine equivalence. `syntax::parse_core` remains
+  blocked at Aeneas `5a392f4` by `PtrMetadata` and nested `merge_chars` borrows. See the
+  [scope catalog](lean/source-departures.md#rust-extraction-coverage). The toolchain is pinned by
+  `lean/aeneas-proofs/lakefile.toml` and the Aeneas release in `.gitlab/test.yml`; use
+  `RUSTUP_TOOLCHAIN="$(charon toolchain-version)"`.
 - **Go side (go/parser + go/types):** `lean/go-extract/extract.sh` selects Go via `GO_REGEX_GO_VERSION` (default `1.26.11`).
   Its `main.go` translates an allowlist from `$(go env GOROOT)/src/regexp` and enumerates the runtime's Unicode
   SimpleFold successors into `GoRegexSpec/GoExtract/GoRegexp.lean`. Do not edit it by hand. `GoRefinement.lean` and
@@ -151,7 +156,7 @@ Lean targets need `lake` via elan.
 | `make verify-go-regex-loop` | diff + `--smallcheck` → symbolic → perf-fuzz → `cargo test -p go-regex --release` |
 | `make verify-go-regex-perf` | Stage breakdown plus `rss` for rust/go at 1 and 8 workers (`VmRSS`/`VmHWM`) |
 | `make verify-go-regex-lean` | Unified Go artifact freshness, then `lake build` of the model, `Solution`, `CostBounds`, `ExtendedTheorems`, and `GoRefinement` |
-| `make verify-go-regex-aeneas` | Unified Go artifact and Rust MIR freshness (requires `charon` and `aeneas`), then `CI=1 lake build` of Aeneas refinements and the Go bridge |
+| `make verify-go-regex-aeneas` | Go and Rust MIR artifact freshness (requires `charon` and `aeneas`), `CI=1 lake build`, and a transitive axiom audit of all Aeneas and Go extraction declarations |
 | `make verify-go-regex-go-artifacts` | `go-extract/extract.sh --check` reproduces `GoRegexp.lean`, `UnicodeData.lean`, and `src/unicode_tables.rs` using the same Go |
 | `cd lib/go-regex/lean && lake comparator` | Check the seven frozen statements and the solution axiom allowlist (requires `bwrap`) |
 | `cd lib/go-regex/lean/aeneas-proofs && CI=1 lake build GoRegexSpec.GoExtract.GoRustBridge` | Go ↔ spec ↔ Rust MIR bridge (with `GoRefinement`) |
