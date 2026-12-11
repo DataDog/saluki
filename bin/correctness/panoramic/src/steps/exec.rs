@@ -11,13 +11,10 @@ use tokio::time::{timeout_at, Instant};
 
 use super::{stopped, EXEC_SLACK};
 use crate::core::case::Timeout;
-use crate::core::handle::{Exited, HandleError};
+use crate::core::handle::{quoted, HandleError};
 use crate::core::record::StepStatus;
 use crate::core::step::{Need, Step, StepContext, StepFactory, StepFields, StepPurpose, StepReport};
 use crate::core::template::Template;
-
-/// The most of a command's standard output or error a message quotes: the last bytes of each.
-const MAX_QUOTED_OUTPUT_BYTES: usize = 4096;
 
 pub(super) struct ExecFactory;
 
@@ -73,23 +70,6 @@ struct RunCommand {
     env: BTreeMap<String, Template>,
     output_contains: Option<String>,
     timeout: Timeout,
-}
-
-/// The last bytes of `output`, trimmed.
-fn quoted(output: &[u8]) -> String {
-    let tail = &output[output.len().saturating_sub(MAX_QUOTED_OUTPUT_BYTES)..];
-    String::from_utf8_lossy(tail).trim().to_string()
-}
-
-/// `message`, then what the command wrote to each stream.
-fn with_output(mut message: String, exited: &Exited) -> String {
-    for (label, output) in [("standard output", &exited.stdout), ("standard error", &exited.stderr)] {
-        let output = quoted(output);
-        if !output.is_empty() {
-            message.push_str(&format!("\n{}:\n{}", label, output));
-        }
-    }
-    message
 }
 
 #[async_trait]
@@ -150,7 +130,7 @@ impl Step for RunCommand {
             };
             let exited = ended?;
             if exited.code != 0 {
-                let message = with_output(format!("'{}' exited with code {}.", command, exited.code), &exited);
+                let message = exited.with_output(format!("'{}' exited with code {}.", command, exited.code));
                 return Ok(StepReport {
                     status: StepStatus::Failed,
                     message,
@@ -165,7 +145,7 @@ impl Step for RunCommand {
                     );
                     return Ok(StepReport {
                         status: StepStatus::Failed,
-                        message: with_output(message, &exited),
+                        message: exited.with_output(message),
                     });
                 }
             }
