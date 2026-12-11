@@ -332,19 +332,12 @@ mod tests {
     }
 
     #[test]
-    fn an_undeclared_key_is_reported() {
-        // No vendored schema declares `apm_config.api_key`, so the overlay can't classify it.
+    fn apm_config_api_key_is_not_reported() {
+        // The Datadog Agent removed this setting. ADP ignores it and sends traces with `api_key`.
         let system = system_with(json!({ "apm_config": { "api_key": "another-key" } }));
 
-        assert_eq!(
-            system.compatibility_findings(&pipelines(&[Pipeline::Traces])),
-            vec![(
-                "apm_config.api_key".to_string(),
-                SupportLevel::Incompatible(Severity::Medium)
-            )]
-        );
         assert!(system
-            .compatibility_findings(&pipelines(&[Pipeline::DogStatsD]))
+            .compatibility_findings(&pipelines(&[Pipeline::Traces]))
             .is_empty());
     }
 
