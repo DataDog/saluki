@@ -19,9 +19,11 @@ import argparse
 import json
 import os
 import re
+import io
 import shutil
 import subprocess
 import sys
+import tarfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -48,6 +50,9 @@ AI_REVIEWERS = (
 )
 # A maintainer starts a comment with this prefix to mark a lesson for the review guidelines.
 MARKER_RE = re.compile(r"^\s*review improvement note\b", re.IGNORECASE)
+# Text from people outside the repository can hold instructions for the model that reads the records. `fetch` skips pull
+# requests from forks and from other authors, and drops the comments of other people.
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 BACKPORT_TITLE_RE = re.compile(r"\(backport [0-9]+\.[0-9]+\.x\)\s*$")
 GIT_REDIRECT_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
 
@@ -55,12 +60,12 @@ PR_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number title body url createdAt mergedAt baseRefName baseRefOid headRefOid
+      number title body url createdAt mergedAt baseRefName baseRefOid headRefOid isCrossRepository authorAssociation
       author { __typename login }
       files(first: 100) { pageInfo { hasNextPage } nodes { path } }
       reviews(first: 100) {
         pageInfo { hasNextPage }
-        nodes { author { __typename login } state body submittedAt url commit { oid } }
+        nodes { author { __typename login } authorAssociation state body submittedAt url commit { oid } }
       }
       reviewThreads(first: 100) {
         pageInfo { hasNextPage }
@@ -69,12 +74,16 @@ query($owner: String!, $name: String!, $number: Int!) {
           comments(first: 50) {
             pageInfo { hasNextPage }
             nodes {
-              author { __typename login } body createdAt url outdated diffHunk commit { oid } originalCommit { oid }
+              author { __typename login } authorAssociation body createdAt url outdated diffHunk
+              commit { oid } originalCommit { oid }
             }
           }
         }
       }
-      comments(first: 100) { pageInfo { hasNextPage } nodes { author { __typename login } body createdAt url } }
+      comments(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { author { __typename login } authorAssociation body createdAt url }
+      }
       BASE_CHANGES
     }
   }
@@ -86,10 +95,11 @@ BASE_CHANGES = """timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT], first: 50) 
       }"""
 PR_QUERY = PR_QUERY.replace("BASE_CHANGES", BASE_CHANGES)
 
-BASE_CHANGES_QUERY = """
+PREPARE_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      title body baseRefOid headRefOid isCrossRepository authorAssociation
       BASE_CHANGES
     }
   }
@@ -255,34 +265,51 @@ class Author:
 
 
 def classify_author(node: dict | None, pr_author: str) -> Author:
-    """Classify the author of a GraphQL node as the pull request author, a human, a named AI reviewer, or a bot."""
+    """Classify the author of a GraphQL node as the pull request author, a human, a named AI reviewer, or a bot.
+
+    Only a bot can be an AI reviewer, because anyone can register a user login that matches an AI reviewer pattern.
+    """
     if not node:
         return Author("ghost", "human", "ghost")
     login = node.get("login") or "ghost"
-    for pattern, name in AI_REVIEWERS:
-        if pattern.match(login):
-            return Author(login, "ai", name)
     if node.get("__typename") == "Bot" or login.endswith("[bot]") or login.startswith("app/"):
-        return Author(login, "bot", login)
+        name = next((name for pattern, name in AI_REVIEWERS if pattern.match(login)), None)
+        return Author(login, "ai", name) if name else Author(login, "bot", login)
     if login == pr_author:
         return Author(login, "author", login)
     return Author(login, "human", login)
 
 
-def skip_reason(author_login: str, author_is_bot: bool, title: str) -> str | None:
-    """Return why a merged pull request has no human review worth mining, or `None` to keep it."""
+def untrusted_reason(cross_repository: bool, association: str | None) -> str | None:
+    """Return why the tooling doesn't read a pull request, or `None` when it comes from a member or collaborator.
+
+    An unknown association, as in a `gh pr list` result, passes: `fetch` checks it again in the full record.
+    """
+    if cross_repository:
+        return "fork"
+    if association is not None and association not in TRUSTED_ASSOCIATIONS:
+        return "author isn't a member or collaborator"
+    return None
+
+
+def skip_reason(
+    author_login: str, author_is_bot: bool, title: str, cross_repository: bool, association: str | None = None
+) -> str | None:
+    """Return why `fetch` skips a merged pull request, or `None` to keep it."""
     if author_is_bot or author_login.startswith("app/") or author_login.endswith("[bot]"):
         return "bot author"
+    if reason := untrusted_reason(cross_repository, association):
+        return reason
     if BACKPORT_TITLE_RE.search(title):
         return "backport"
     return None
 
 
-def run_command(arguments: list[str], cwd: Path | None = None, input_bytes: bytes | None = None) -> bytes:
+def run_command(arguments: list[str], cwd: Path | None = None) -> bytes:
     """Run a command and return its standard output, or raise ToolError with its standard error."""
     environment = {key: value for key, value in os.environ.items() if key not in GIT_REDIRECT_VARIABLES}
     try:
-        result = subprocess.run(arguments, cwd=cwd, env=environment, input=input_bytes, capture_output=True)
+        result = subprocess.run(arguments, cwd=cwd, env=environment, capture_output=True)
     except OSError as error:
         raise ToolError(f"can't run `{arguments[0]}`: {error}") from error
     if result.returncode != 0:
@@ -318,24 +345,39 @@ def ensure_commit(repo_root: Path, sha: str) -> str:
 def normalize_pr(pr: dict) -> dict:
     """Turn a GraphQL pull request into the record that the skill reads.
 
-    Each author gets a kind and a reviewer name. Comments from bots that aren't AI reviewers, such as binary size
-    reports, are dropped. A thread keeps its diff hunk once, on its first comment.
+    Each author gets a kind and a reviewer name. The record drops comments from bots that aren't AI reviewers, such as
+    binary size reports, and from people who aren't members or collaborators. It lists the logins of those people in
+    `dropped_authors`. A thread whose first comment is dropped is dropped too, and a thread keeps its diff hunk once, on
+    its first comment. Only a human or the pull request author can mark a comment.
     """
     pr_author = (pr.get("author") or {}).get("login") or "ghost"
     connections = ("files", "reviews", "reviewThreads", "comments")
     truncated = [name for name in connections if pr[name]["pageInfo"]["hasNextPage"]]
+    dropped: set[str] = set()
+
+    def kept_author(node: dict) -> Author | None:
+        author = classify_author(node.get("author"), pr_author)
+        if author.kind == "bot":
+            return None
+        if author.kind != "ai" and node.get("authorAssociation") not in TRUSTED_ASSOCIATIONS:
+            dropped.add(author.login)
+            return None
+        return author
+
+    def marked(author: Author, body: str) -> bool:
+        return author.kind in ("human", "author") and bool(MARKER_RE.match(body))
 
     reviews = []
     for node in pr["reviews"]["nodes"]:
-        author = classify_author(node.get("author"), pr_author)
-        if author.kind == "bot":
+        author = kept_author(node)
+        if author is None:
             continue
         reviews.append(
             {
                 "author": author.to_json(),
                 "state": node["state"],
                 "body": node.get("body") or "",
-                "marked": bool(MARKER_RE.match(node.get("body") or "")),
+                "marked": marked(author, node.get("body") or ""),
                 "submitted_at": node.get("submittedAt"),
                 "commit": (node.get("commit") or {}).get("oid"),
                 "url": node.get("url"),
@@ -346,15 +388,17 @@ def normalize_pr(pr: dict) -> dict:
     for node in pr["reviewThreads"]["nodes"]:
         if node["comments"]["pageInfo"]["hasNextPage"]:
             truncated.append(f"thread comments on {node['path']}")
+        authors = [kept_author(comment) for comment in node["comments"]["nodes"]]
+        if not authors or authors[0] is None:
+            continue
         comments = []
-        for comment in node["comments"]["nodes"]:
-            author = classify_author(comment.get("author"), pr_author)
-            if author.kind == "bot":
+        for comment, author in zip(node["comments"]["nodes"], authors):
+            if author is None:
                 continue
             record = {
                 "author": author.to_json(),
                 "body": comment.get("body") or "",
-                "marked": bool(MARKER_RE.match(comment.get("body") or "")),
+                "marked": marked(author, comment.get("body") or ""),
                 "created_at": comment.get("createdAt"),
                 "url": comment.get("url"),
                 "outdated": comment.get("outdated"),
@@ -363,28 +407,27 @@ def normalize_pr(pr: dict) -> dict:
             if not comments:
                 record["diff_hunk"] = comment.get("diffHunk")
             comments.append(record)
-        if comments:
-            threads.append(
-                {
-                    "path": node["path"],
-                    "line": node.get("line"),
-                    "original_line": node.get("originalLine"),
-                    "resolved": node["isResolved"],
-                    "outdated": node["isOutdated"],
-                    "started_by": comments[0]["author"]["kind"],
-                    "comments": comments,
-                }
-            )
+        threads.append(
+            {
+                "path": node["path"],
+                "line": node.get("line"),
+                "original_line": node.get("originalLine"),
+                "resolved": node["isResolved"],
+                "outdated": node["isOutdated"],
+                "started_by": comments[0]["author"]["kind"],
+                "comments": comments,
+            }
+        )
 
     comments = []
     for node in pr["comments"]["nodes"]:
-        author = classify_author(node.get("author"), pr_author)
-        if author.kind != "bot":
+        author = kept_author(node)
+        if author is not None:
             comments.append(
                 {
                     "author": author.to_json(),
                     "body": node.get("body") or "",
-                    "marked": bool(MARKER_RE.match(node.get("body") or "")),
+                    "marked": marked(author, node.get("body") or ""),
                     "created_at": node.get("createdAt"),
                     "url": node.get("url"),
                 }
@@ -404,6 +447,7 @@ def normalize_pr(pr: dict) -> dict:
         "files": [node["path"] for node in pr["files"]["nodes"]],
         "base_changes": [event for event in pr["timelineItems"]["nodes"] if event],
         "truncated": truncated,
+        "dropped_authors": sorted(dropped),
         "reviews": reviews,
         "threads": threads,
         "comments": comments,
@@ -437,6 +481,7 @@ def summarize(record: dict) -> dict:
         "human": counts("human"),
         "ai": {**counts("ai"), "answered": answered},
         "marked": sum(1 for item in [*record["reviews"], *record["comments"], *thread_comments] if item["marked"]),
+        "dropped_authors": len(record["dropped_authors"]),
         "ai_reviewers": sorted(ai_reviewers),
     }
 
@@ -487,7 +532,7 @@ def fetch_command(arguments: argparse.Namespace) -> int:
         window = f"merged:{arguments.since}..{arguments.until}" if arguments.until else f"merged:>={arguments.since}"
         listed = gh_json(
             "pr", "list", "--repo", arguments.repo, "--state", "merged", "--search", window,
-            "--limit", str(arguments.limit), "--json", "number,title,author",
+            "--limit", str(arguments.limit), "--json", "number,title,author,isCrossRepository",
         )
         if len(listed) >= arguments.limit:
             print(
@@ -496,7 +541,8 @@ def fetch_command(arguments: argparse.Namespace) -> int:
             )
         numbers = []
         for item in listed:
-            reason = skip_reason(item["author"]["login"], item["author"].get("is_bot", False), item["title"])
+            author = item["author"]
+            reason = skip_reason(author["login"], author.get("is_bot", False), item["title"], item["isCrossRepository"])
             if reason:
                 print(f"[-] #{item['number']}: skipped ({reason})")
             else:
@@ -505,13 +551,20 @@ def fetch_command(arguments: argparse.Namespace) -> int:
     index_path = arguments.out / "index.json"
     index: dict[int, dict] = {}
     trees: dict[str, set[str]] = {}
+    dropped: set[str] = set()
     for number in sorted(numbers, reverse=True):
         data = gh_json(
             "api", "graphql", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={number}",
             "-f", f"query={PR_QUERY}",
         )
         pr = data["data"]["repository"]["pullRequest"]
+        # The listing doesn't give the association of the author, and `--pr` skips the listing.
+        if reason := untrusted_reason(pr["isCrossRepository"], pr.get("authorAssociation") or "NONE"):
+            print(f"[-] #{number}: skipped ({reason})")
+            (out / f"{number}.json").unlink(missing_ok=True)
+            continue
         record = normalize_pr(pr)
+        dropped.update(record["dropped_authors"])
         # Only `/dd-review` reads the guideline files directly.
         for review in record["reviews"]:
             if review["author"]["reviewer"] == "dd-review":
@@ -520,12 +573,20 @@ def fetch_command(arguments: argparse.Namespace) -> int:
         summary = summarize(record)
         index[number] = summary
         note = f", {summary['marked']} marked" if summary["marked"] else ""
+        note += f", {summary['dropped_authors']} authors dropped" if summary["dropped_authors"] else ""
         note += f", truncated: {', '.join(record['truncated'])}" if record["truncated"] else ""
         human, ai = summary["human"]["threads"], summary["ai"]["threads"]
         print(f"[*] #{number}: {human} human threads, {ai} AI threads{note}")
 
     index_path.write_text(json.dumps(sorted(index.values(), key=lambda item: -item["number"]), indent=2) + "\n")
-    print(f"[*] Wrote {len(numbers)} pull requests to {out}, and their summaries to {index_path}")
+    print(f"[*] Wrote {len(index)} pull requests to {out}, and their summaries to {index_path}")
+    if dropped:
+        # GitHub shows a private member of the organization as a contributor to a token that can't see the membership.
+        print(
+            f"[!] Dropped the comments of {len(dropped)} authors who aren't members or collaborators: "
+            f"{', '.join(sorted(dropped))}. If they include maintainers, the token can't see their membership.",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -621,17 +682,11 @@ def later_base_changes(events: list[dict], commit_time: int) -> list[dict]:
     return later
 
 
-def warn_about_base_changes(arguments: argparse.Namespace, commit: str) -> None:
+def warn_about_base_changes(arguments: argparse.Namespace, events: list[dict], commit: str) -> None:
     """Warn when the base branch of the pull request changed after the commit, as when a stack below it merges.
 
     The diff then runs against the new base, so it can include the changes of the pull request below.
     """
-    owner, name = arguments.repo.split("/", 1)
-    data = gh_json(
-        "api", "graphql", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={arguments.pr}",
-        "-f", f"query={BASE_CHANGES_QUERY}",
-    )
-    events = data["data"]["repository"]["pullRequest"]["timelineItems"]["nodes"]
     commit_time = int(git(arguments.repo_root, "log", "-1", "--format=%ct", commit).strip())
     for event in later_base_changes(events, commit_time):
         print(
@@ -643,19 +698,48 @@ def warn_about_base_changes(arguments: argparse.Namespace, commit: str) -> None:
         )
 
 
+def extract_archive(archive: bytes, destination: Path) -> int:
+    """Extract a `git archive` tar into `destination`, and return the number of links that it skips.
+
+    It skips a link to an absolute path or to a path outside the destination, because the reviewer can read through it.
+    """
+    skipped = 0
+
+    def keep(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
+        nonlocal skipped
+        try:
+            return tarfile.data_filter(member, path)
+        except (tarfile.AbsoluteLinkError, tarfile.LinkOutsideDestinationError):
+            skipped += 1
+            return None
+
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(destination, filter=keep)
+    except tarfile.TarError as error:
+        raise ToolError(f"can't extract the checkout: {error}") from error
+    return skipped
+
+
 def prepare_command(arguments: argparse.Namespace) -> int:
     repo_root = arguments.repo_root
     if arguments.variant in RESERVED_VARIANTS:
         raise ToolError(f"`{arguments.variant}` is reserved: give the variant another name")
     check_action_pin(repo_root)
-    fields = "title,body,baseRefOid,headRefOid"
-    pr = gh_json("pr", "view", str(arguments.pr), "--repo", arguments.repo, "--json", fields)
+    owner, name = arguments.repo.split("/", 1)
+    data = gh_json(
+        "api", "graphql", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={arguments.pr}",
+        "-f", f"query={PREPARE_QUERY}",
+    )
+    pr = data["data"]["repository"]["pullRequest"]
+    if reason := untrusted_reason(pr["isCrossRepository"], pr.get("authorAssociation") or "NONE"):
+        raise ToolError(f"#{arguments.pr} can't be replayed: {reason}")
     commit = arguments.commit or pr["headRefOid"]
     base = arguments.base or pr["baseRefOid"]
     commit = ensure_commit(repo_root, commit)
     base = ensure_commit(repo_root, base)
     if not arguments.base:
-        warn_about_base_changes(arguments, commit)
+        warn_about_base_changes(arguments, pr["timelineItems"]["nodes"], commit)
 
     pr_dir = (arguments.out / str(arguments.pr)).resolve()
     checkout = pr_dir / "checkouts" / commit[:12]
@@ -663,8 +747,9 @@ def prepare_command(arguments: argparse.Namespace) -> int:
         staging = checkout.with_name(checkout.name + ".partial")
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
-        archive = run_command(["git", "archive", commit], cwd=repo_root)
-        run_command(["tar", "-x", "-C", str(staging)], input_bytes=archive)
+        skipped = extract_archive(run_command(["git", "archive", commit], cwd=repo_root), staging)
+        if skipped:
+            print(f"[!] {arguments.pr}: skipped {skipped} links that point outside the checkout", file=sys.stderr)
         staging.rename(checkout)
 
     diff = replay_diff(repo_root, base, commit)
