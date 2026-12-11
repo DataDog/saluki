@@ -34,9 +34,16 @@ participants:
     files:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
+  probe:
+    type: millstone
+    files:
+      millstone.yaml: {from: ../dsd-timestamp-extension/millstone-probe.yaml, template: true}
+    connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  - {step: log_contains, on: probe, process: comparison, pattern: Millstone finished sending, timeout: 1m}
+  - {step: log_contains, on: probe, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Each intake holds the flush that follows its side's last aggregation bucket.
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
@@ -45,6 +52,16 @@ procedure:
     telemetry: metrics
     comparison: intake-adp
     baseline: intake-agent
-    # Each of the load's 3000 contexts gives at least one series: the corpus holds more than 600,000 messages, and the
-    # seed fixes it. The count shows only that the load arrived, not that a side kept the `|T` timestamp.
-    metrics: {min_series: 3000}
+    metrics:
+      # Each of the load's 3000 contexts gives at least one series: the corpus holds more than 600,000 messages, and
+      # the seed fixes it. The count shows only that the load arrived.
+      min_series: 3000
+      # The probe's points keep their `|T` timestamps, and the count is a rate of 20 over the Agent's fixed 10 seconds,
+      # not reinflated by its sample rate. A side that aggregates the samples, or drops or shifts the timestamps, fails.
+      # A count that ADP aggregates over its 60-second window has a rate of 20 / 60, not 2.
+      series:
+        - {name: timestamp.probe.count, metric_type: rate, timestamp: 1656582000, value: 2.0}
+        - {name: timestamp.probe.gauge, metric_type: gauge, timestamp: 1656582010, value: 7.0}
+      # Each side drops a timestamped distribution.
+      absent:
+        - {name: timestamp.probe.distribution}

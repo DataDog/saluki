@@ -1,0 +1,15 @@
+seed: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131]
+target: "{{ self.connections.comparison_target.url }}"
+aggregation_bucket_width_secs: 10
+# The probe goes over UDS, which doesn't drop a datagram, so one payload is enough.
+volume: 1
+corpus:
+  size: 1
+  payload:
+    # The Agent sends a timestamped count or gauge without aggregation, at its own timestamp, and ignores the sample rate
+    # of the count. It drops a timestamped sample of any other type. It accepts any timestamp above zero, so fixed
+    # timestamps stay valid.
+    static: |
+      timestamp.probe.count:20|c|@0.5|#probe:timestamp|T1656582000
+      timestamp.probe.gauge:7|g|#probe:timestamp|T1656582010
+      timestamp.probe.distribution:5|d|#probe:timestamp|T1656582020
