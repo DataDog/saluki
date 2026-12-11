@@ -3145,6 +3145,28 @@ mod tests {
         assert_eq!(trace.priority, Some(PRIORITY_USER_KEEP));
     }
 
+    /// The apm stats transform reads the chunk origin only, so the sampler must copy the origin of the root span
+    /// before single span sampling drops the root.
+    #[test]
+    fn single_span_sampling_keeps_the_origin_of_the_dropped_root() {
+        let mut sampler = create_test_sampler();
+        sampler.sampling_rate = 0.0;
+        sampler.probabilistic_sampler_enabled = true;
+
+        let root = create_span_with_parent_and_service(1, 0, "svc", &[("_dd.origin", "synthetics-browser")]);
+        let mut attrs = saluki_common::collections::FastHashMap::default();
+        attrs.insert(
+            MetaString::from(KEY_SPAN_SAMPLING_MECHANISM),
+            AttributeValue::Float(8.0),
+        );
+        let child = create_span_with_parent_and_service(2, 1, "svc", &[]).with_attributes(attrs);
+        let mut trace = create_test_trace(vec![root, child]);
+
+        assert!(sampler.process_trace(&mut trace));
+        assert_eq!(trace.spans().len(), 1);
+        assert_eq!(trace.origin.as_ref(), "synthetics-browser");
+    }
+
     #[test]
     fn manual_drop_skips_event_extraction() {
         let rates = HashMap::from([("test-service".to_string(), 1.0)]);

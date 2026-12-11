@@ -39,7 +39,7 @@ use tracing::{debug, error};
 
 use crate::common::datadog::container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL};
 use crate::common::datadog::version_data::ContainerVersionData;
-use crate::common::datadog::{get_root_span_index, get_tracer_hostname, TAG_ORIGIN};
+use crate::common::datadog::{get_root_span_index, get_tracer_hostname};
 use crate::common::otlp::util::extract_trace_container_tags;
 use crate::common::traces::normalize::normalized_tag_value;
 use crate::common::traces::TAG_PROCESS_TAGS;
@@ -286,7 +286,7 @@ impl ApmStats {
             return;
         }
 
-        // The trace-agent weights the stats and reads the origin from the root it finds with `GetRoot`.
+        // The trace-agent weights the stats by the root span it finds with `GetRoot`.
         let root_span = get_root_span_index(trace.spans()).and_then(|idx| trace.spans().get(idx));
 
         let trace_weight = root_span.map(weight).unwrap_or(1.0);
@@ -297,17 +297,9 @@ impl ApmStats {
         let container_version = ContainerVersionData::from_tags(&infra_tags.container_tags);
         let payload_key = self.build_payload_key(trace, &process_tags, container_version);
 
-        // The chunk origin wins. When it is empty, the origin comes from the root span's `_dd.origin`, as the trace-agent
-        // does. The trace sampler fills in the chunk origin the same way, but stats do not rely on it.
-        let origin = Some(trace.origin.as_ref())
-            .filter(|origin| !origin.is_empty())
-            .or_else(|| {
-                root_span
-                    .and_then(|s| s.attributes.get(TAG_ORIGIN))
-                    .and_then(AttributeValue::as_string)
-                    .map(|origin| origin.as_ref())
-            })
-            .unwrap_or("");
+        // The trace-agent reads the chunk origin, which it sets from the root span before sampling. The trace sampler
+        // backfills the chunk origin from the root, before it drops spans, for every trace that reaches the stats.
+        let origin = trace.origin.as_ref();
 
         let now = now_nanos();
         for span in trace.spans() {
@@ -1030,46 +1022,23 @@ mod tests {
     }
 
     #[test]
-    fn stats_origin_comes_from_the_chunk_or_the_root_span() {
-        let synthetics = || {
-            vec![(
-                "_dd.origin",
-                AttributeValue::String(MetaString::from("synthetics-browser")),
-            )]
-        };
-        let rum = || vec![("_dd.origin", AttributeValue::String(MetaString::from("rum")))];
-
-        // (name, chunk origin, [(span_id, parent_id, span attributes)], expected synthetics)
+    fn stats_origin_is_the_chunk_origin() {
+        // The trace sampler copies the root span origin to the chunk before single-span sampling drops the root, so
+        // stats read the chunk origin only. A span `_dd.origin` never counts.
+        // (name, chunk origin, [(span_id, parent_id, span has a synthetics `_dd.origin`)], expected synthetics)
         #[allow(clippy::type_complexity)]
-        let cases: Vec<(&str, &str, Vec<(u64, u64, Vec<(&str, AttributeValue)>)>, bool)> = vec![
-            ("no origin", "", vec![(1, 0, vec![])], false),
-            ("chunk origin only", "synthetics-browser", vec![(1, 0, vec![])], true),
+        let cases: [(&str, &str, &[(u64, u64, bool)], bool); 5] = [
+            ("no origin", "", &[(1, 0, false)], false),
+            ("chunk origin", "synthetics-browser", &[(1, 0, false)], true),
+            ("span origin is ignored", "", &[(1, 0, true)], false),
+            // Single-span sampling dropped the root and kept a child.
             (
-                "chunk origin wins over the root span",
-                "rum",
-                vec![(1, 0, synthetics())],
-                false,
-            ),
-            ("root span origin", "", vec![(1, 0, synthetics())], true),
-            (
-                "root span origin with a non-root first span",
-                "",
-                vec![(2, 1, vec![]), (1, 0, synthetics())],
+                "chunk origin of a dropped root",
+                "synthetics-browser",
+                &[(2, 1, false)],
                 true,
             ),
-            (
-                "non-root first span origin only",
-                "",
-                vec![(2, 1, synthetics()), (1, 0, vec![])],
-                false,
-            ),
-            ("last of two roots", "", vec![(1, 0, rum()), (2, 0, synthetics())], true),
-            (
-                "first of two roots",
-                "",
-                vec![(1, 0, synthetics()), (2, 0, rum())],
-                false,
-            ),
+            ("span origin of a kept child is ignored", "", &[(2, 1, true)], false),
         ];
 
         let otlp = TraceIngestInfo::Otlp {
@@ -1079,7 +1048,15 @@ mod tests {
             for ingest_info in [TraceIngestInfo::Datadog, otlp] {
                 let spans = spans
                     .iter()
-                    .map(|(span_id, parent_id, attrs)| measured_span(*span_id, *parent_id, attrs))
+                    .map(|(span_id, parent_id, synthetics)| {
+                        let origin = AttributeValue::String(MetaString::from("synthetics-browser"));
+                        let attrs = if *synthetics {
+                            vec![("_dd.origin", origin)]
+                        } else {
+                            vec![]
+                        };
+                        measured_span(*span_id, *parent_id, &attrs)
+                    })
                     .collect();
                 let mut trace = Trace::new(spans, ingest_info);
                 trace.origin = MetaString::from(chunk_origin);
@@ -1177,12 +1154,14 @@ mod tests {
         // (name, [(span_id, parent_id, sample rate)], expected hits of every span). A rate of 0.5 weighs 2, and 0.25
         // weighs 4.
         #[allow(clippy::type_complexity)]
-        let cases: [(&str, &[(u64, u64, f64)], u64); 6] = [
+        let cases: [(&str, &[(u64, u64, f64)], u64); 7] = [
             ("single root", &[(1, 0, 0.5)], 2),
             ("non-root first span", &[(2, 1, 0.25), (1, 0, 0.5)], 2),
             ("two roots use the last", &[(1, 0, 0.5), (2, 0, 0.25)], 4),
             // The root is the span whose parent is not in the trace, not the first span.
             ("no root uses the orphan span", &[(3, 2, 0.25), (2, 9, 0.5)], 2),
+            // The root is the same on every run, and the same as the trace sampler picks.
+            ("two orphans use the last", &[(1, 8, 0.5), (2, 9, 0.25)], 4),
             // Every parent is in the trace, so the trace-agent falls back to the last span.
             (
                 "no root and no orphan uses the last span",
