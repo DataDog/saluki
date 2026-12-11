@@ -65,8 +65,7 @@ fn assert_cases(rules: &[LogsProcessingRule], cases: Cases<'_>) {
 
 // The cases in the `agent_*` tests are ported from the logs processor tests of the Datadog Agent (`exclusionTests`,
 // `inclusionTests`, `exclusionInclusionTests`, and `masksTests` in `comp/logs-library/processor/processor_test.go`),
-// at DataDog/datadog-agent@e0c8d8d93be. Their inputs are ASCII, so the differences between the regular expression
-// dialects of Go and the `regex` crate don't affect them.
+// at DataDog/datadog-agent@e0c8d8d93be.
 
 #[test]
 fn agent_exclusion_cases() {
@@ -197,130 +196,151 @@ fn empty_content_and_empty_matches_behave_like_the_agent() {
 
 #[test]
 fn placeholder_expansion() {
-    // `go` is what Go's `Regexp.ReplaceAll` gives, where it differs from what the `regex` crate gives.
+    // Expected outputs match Go's `regexp.Regexp.ReplaceAll` expansion semantics.
     struct Case {
         pattern: &'static str,
         placeholder: &'static str,
         input: &'static str,
-        rust: &'static str,
-        go: Option<&'static str>,
+        expected: &'static str,
     }
     let cases = [
         Case {
             pattern: "(a)",
             placeholder: "[$01]",
             input: "a",
-            rust: "[a]",
-            go: Some("[]"),
+            expected: "[]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[${01}]",
             input: "a",
-            rust: "[a]",
-            go: Some("[]"),
+            expected: "[]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[${}]",
             input: "a",
-            rust: "[]",
-            go: Some("[${}]"),
+            expected: "[${}]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[${ 1}]",
             input: "a",
-            rust: "[]",
-            go: Some("[${ 1}]"),
+            expected: "[${ 1}]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$é]",
             input: "a",
-            rust: "[$é]",
-            go: Some("[]"),
+            expected: "[]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$$1]",
             input: "a",
-            rust: "[$1]",
-            go: None,
+            expected: "[$1]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$]",
             input: "a",
-            rust: "[$]",
-            go: None,
+            expected: "[$]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$-]",
             input: "a",
-            rust: "[$-]",
-            go: None,
+            expected: "[$-]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[${1]",
             input: "a",
-            rust: "[${1]",
-            go: None,
+            expected: "[${1]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$1x]",
             input: "a",
-            rust: "[]",
-            go: None,
+            expected: "[]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[${1}x]",
             input: "a",
-            rust: "[ax]",
-            go: None,
+            expected: "[ax]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$0|${0}]",
             input: "a",
-            rust: "[a|a]",
-            go: None,
+            expected: "[a|a]",
         },
         Case {
             pattern: "(a)",
             placeholder: "[$10]",
             input: "a",
-            rust: "[]",
-            go: None,
+            expected: "[]",
         },
         Case {
             pattern: "(a)(b)?",
             placeholder: "[$2]",
             input: "a",
-            rust: "[]",
-            go: None,
+            expected: "[]",
         },
         Case {
             pattern: "(?P<n>a)",
             placeholder: "[${n}|$n]",
             input: "a",
-            rust: "[a|a]",
-            go: None,
+            expected: "[a|a]",
+        },
+        Case {
+            pattern: "(?<n>a)",
+            placeholder: "[${n}|$n]",
+            input: "a",
+            expected: "[a|a]",
+        },
+        Case {
+            pattern: "(a)",
+            placeholder: "$1²",
+            input: "a",
+            expected: "a²",
         },
     ];
 
     for case in cases {
         assert_eq!(
             apply(&[mask(case.pattern, case.placeholder)], case.input).as_deref(),
-            Some(case.rust),
-            "placeholder {:?} for pattern {:?} (Go gives {:?})",
+            Some(case.expected),
+            "placeholder {:?} for pattern {:?}",
             case.placeholder,
             case.pattern,
-            case.go.unwrap_or(case.rust),
+        );
+    }
+}
+
+#[test]
+fn rules_use_go_regular_expression_semantics() {
+    // `\w` and `\d` match only ASCII characters, as in Go. `go-regex`'s own tests cover the rest of the dialect.
+    assert_cases(&[mask(r"word=\w+", "word=***")], &[("word=café", Some("word=***é"))]);
+    assert_cases(
+        &[mask(r"\d+", "N")],
+        &[("id=123 \u{0661}\u{0662}", Some("id=N \u{0661}\u{0662}"))],
+    );
+    // A placeholder resolves a duplicate group name to the first group that matched, as in Go.
+    assert_cases(
+        &[mask("(?P<x>hi)|(?P<x>bye)", "[$x]")],
+        &[("hi and bye", Some("[hi] and [bye]"))],
+    );
+}
+
+#[test]
+fn rejects_rust_only_and_invalid_go_patterns() {
+    for pattern in [r"(?x)a", r"(?R)a", r"(?u)a", r"\1", r"\Q\E*", "(?i)*", "(", "a{1001}"] {
+        let rules = vec![exclude(pattern)];
+        assert!(
+            compile_rules(&rules).is_err(),
+            "pattern {pattern:?} must fail to compile"
         );
     }
 }
@@ -376,10 +396,11 @@ async fn run(rules: Vec<LogsProcessingRule>, events: Vec<Event>) -> (Vec<String>
     let recorder = TestRecorder::default();
     let _local = metrics::set_default_local_recorder(&recorder);
 
-    let (control, mut output) =
-        TestComponentDriver::synchronous_transform(LogsProcessingRulesConfiguration::new(rules))
-            .await
-            .expect("transform should build");
+    let (control, mut output) = TestComponentDriver::synchronous_transform(
+        LogsProcessingRulesConfiguration::new(rules).expect("rules should compile"),
+    )
+    .await
+    .expect("transform should build");
     control.send_events(events).await;
     control.shutdown().await.expect("transform should stop cleanly");
 
@@ -434,16 +455,16 @@ async fn no_rules_keep_every_log() {
     assert_eq!(dropped.unwrap_or_default(), 0);
 }
 
-#[tokio::test]
-async fn an_invalid_pattern_fails_the_build_naming_the_rule() {
+#[test]
+fn an_invalid_pattern_fails_the_configuration_naming_the_rule() {
     let rules = vec![LogsProcessingRule::MaskSequences {
         name: "bad_mask".to_string(),
         pattern: "(".to_string(),
         replace_placeholder: "x".to_string(),
     }];
 
-    let error = match TestComponentDriver::synchronous_transform(LogsProcessingRulesConfiguration::new(rules)).await {
-        Ok(_) => panic!("an invalid pattern should fail the build"),
+    let error = match LogsProcessingRulesConfiguration::new(rules) {
+        Ok(_) => panic!("an invalid pattern should fail the configuration"),
         Err(error) => format!("{error:#}"),
     };
 
