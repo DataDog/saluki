@@ -101,27 +101,27 @@ pub(super) fn read_captures(
     search_with_report(prog, finder, haystack, start, &mut slots[..len], tier, report)
 }
 
-pub(crate) struct FindAll<'p, 'h> {
+pub(crate) struct FindAllInput<'p, H> {
     prog: &'p Prog,
     finder: Option<Finder<'p>>,
-    haystack: &'h str,
+    haystack: H,
     start: usize,
     previous_end: usize,
     tier: Tier,
 }
 
 pub(crate) fn find_all<'p, 'h>(prog: &'p Prog, haystack: &'h str) -> FindAll<'p, 'h> {
-    find_all_with_tier(prog, haystack, Tier::Auto)
+    find_all_input(prog, haystack, Tier::Auto)
 }
 
-pub(crate) fn find_all_with_tier<'p, 'h>(prog: &'p Prog, haystack: &'h str, tier: Tier) -> FindAll<'p, 'h> {
+fn find_all_input<H: AsRef<str>>(prog: &Prog, haystack: H, tier: Tier) -> FindAllInput<'_, H> {
     let literal = prog.prefix.literal.as_bytes();
-    let finder = (haystack.len() >= prog.min_input_len
-        && haystack.len() > SHORT_HAYSTACK
+    let finder = (haystack.as_ref().len() >= prog.min_input_len
+        && haystack.as_ref().len() > SHORT_HAYSTACK
         && literal.len() > 1
         && prog.cond.0 & EmptyOp::BEGIN_TEXT == 0)
         .then(|| Finder::new(literal));
-    FindAll {
+    FindAllInput {
         prog,
         finder,
         haystack,
@@ -131,7 +131,7 @@ pub(crate) fn find_all_with_tier<'p, 'h>(prog: &'p Prog, haystack: &'h str, tier
     }
 }
 
-impl FindAll<'_, '_> {
+impl<H: AsRef<str>> FindAllInput<'_, H> {
     pub(crate) fn next_match(&mut self) -> Option<(usize, usize)> {
         let mut slots = [UNMATCHED; 2];
         self.advance::<false>(&mut slots).then_some((slots[0], slots[1]))
@@ -154,7 +154,7 @@ impl FindAll<'_, '_> {
     }
 
     fn advance<const CAPTURES: bool>(&mut self, slots: &mut [usize]) -> bool {
-        let haystack = self.haystack;
+        let haystack = self.haystack.as_ref();
         while self.start <= haystack.len() {
             let found = if CAPTURES {
                 read_captures(
@@ -1378,6 +1378,138 @@ where
             Some(self.inline[self.len])
         }
     }
+}
+
+pub(crate) type FindAll<'p, 'h> = FindAllInput<'p, &'h str>;
+
+pub(crate) fn find_all_with_tier<'p, 'h>(prog: &'p Prog, haystack: &'h str, tier: Tier) -> FindAll<'p, 'h> {
+    find_all_input(prog, haystack, tier)
+}
+
+pub(crate) struct FindAllBytes<'p, 'h> {
+    inner: Option<FindAllInput<'p, ByteHaystack<'h>>>,
+}
+
+pub(crate) fn find_all_bytes<'p, 'h>(prog: &'p Prog, haystack: &'h [u8], tier: Tier) -> FindAllBytes<'p, 'h> {
+    let inner = ByteHaystack::new(prog, haystack, true).map(|input| find_all_input(prog, input, tier));
+    FindAllBytes { inner }
+}
+
+impl FindAllBytes<'_, '_> {
+    pub(crate) fn next_match(&mut self) -> Option<(usize, usize)> {
+        let inner = self.inner.as_mut()?;
+        let (start, end) = inner.next_match()?;
+        Some((inner.haystack.offset(start), inner.haystack.offset(end)))
+    }
+
+    pub(crate) fn has_next_match(&mut self) -> bool {
+        self.inner.as_mut().is_some_and(FindAllInput::has_next_match)
+    }
+
+    pub(crate) fn next_captures(&mut self, slots: &mut [usize]) -> bool {
+        let Some(inner) = &mut self.inner else {
+            return false;
+        };
+        if !inner.next_captures(slots) {
+            return false;
+        }
+        inner.haystack.translate(slots);
+        true
+    }
+}
+
+impl AsRef<str> for ByteHaystack<'_> {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+/// The existing tiers all consume valid UTF-8. Lift malformed input to that
+/// same rune stream, remembering where Go consumed one byte rather than three.
+/// Unlike `from_utf8_lossy`, each malformed byte gets its own replacement rune.
+struct ByteHaystack<'h> {
+    text: std::borrow::Cow<'h, str>,
+    replacements: Vec<usize>,
+}
+
+impl<'h> ByteHaystack<'h> {
+    fn new(prog: &Prog, bytes: &'h [u8], index: bool) -> Option<Self> {
+        let mut chunks = bytes.utf8_chunks();
+        let first = chunks.next();
+        let valid = first.as_ref().map_or("", |chunk| chunk.valid());
+        let Some(first) = first.filter(|chunk| !chunk.invalid().is_empty()) else {
+            return Some(Self {
+                text: valid.into(),
+                replacements: Vec::new(),
+            });
+        };
+
+        if prog.has_surrogate_prefix {
+            // Go's one-pass executor checks its encoded surrogate prefix as
+            // raw bytes. The compiler appends a copy of exactly this entry
+            // path (ending before any original RuneError) at `prog.start`.
+            let prefix_len: usize = prog.insts[prog.start as usize..]
+                .iter()
+                .filter(|inst| inst.op() == InstOp::Rune1)
+                .map(|inst| char::from_u32(inst.arg()).expect("encoded prefix rune").len_utf8())
+                .sum();
+            if valid.len() < prefix_len {
+                return None;
+            }
+        }
+
+        let mut text = String::with_capacity(bytes.len() + 2 * first.invalid().len());
+        let mut replacements = Vec::new();
+        for chunk in std::iter::once(first).chain(chunks) {
+            text.push_str(chunk.valid());
+            for _ in chunk.invalid() {
+                if index {
+                    replacements.push(text.len());
+                }
+                text.push(char::REPLACEMENT_CHARACTER);
+            }
+        }
+        Some(Self {
+            text: text.into(),
+            replacements,
+        })
+    }
+
+    fn offset(&self, pos: usize) -> usize {
+        pos - 2 * self.replacements.partition_point(|&at| at < pos)
+    }
+
+    fn translate(&self, slots: &mut [usize]) {
+        if !self.replacements.is_empty() {
+            for slot in slots.iter_mut().filter(|slot| **slot != UNMATCHED) {
+                *slot = self.offset(*slot);
+            }
+        }
+    }
+}
+
+pub(crate) fn is_match_bytes(prog: &Prog, haystack: &[u8]) -> bool {
+    ByteHaystack::new(prog, haystack, false).is_some_and(|input| is_match(prog, &input.text))
+}
+
+pub(crate) fn find_bytes(prog: &Prog, haystack: &[u8]) -> Option<(usize, usize)> {
+    let input = ByteHaystack::new(prog, haystack, true)?;
+    let (start, end) = find(prog, &input.text, 0)?;
+    Some((input.offset(start), input.offset(end)))
+}
+
+pub(crate) fn search_bytes(
+    prog: &Prog, haystack: &[u8], slots: &mut [usize], tier: Tier, report: Option<&mut TierOutcome>,
+) -> bool {
+    let Some(input) = ByteHaystack::new(prog, haystack, !slots.is_empty()) else {
+        slots.fill(UNMATCHED);
+        return false;
+    };
+    let matched = read_captures(prog, None, &input.text, 0, slots, tier, report);
+    if matched {
+        input.translate(slots);
+    }
+    matched
 }
 
 #[cfg(test)]

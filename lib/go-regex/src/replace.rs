@@ -495,6 +495,102 @@ fn parse_group_index(name: &[u8]) -> Option<usize> {
     if valid { Some(num) } else { None }
 }
 
+pub(crate) fn replace_all_bytes<'h>(
+    prog: &Prog, names: &[String], haystack: &'h [u8], replacement: &[u8],
+) -> Cow<'h, [u8]> {
+    let expand = memchr(b'$', replacement).is_some();
+    let len = if expand { prog.slots } else { 2 };
+    let mut matches = exec::find_all_bytes(prog, haystack, crate::Tier::Auto);
+    let replace = |matches: &mut exec::FindAllBytes<'_, '_>, slots: &mut [usize]| {
+        if !matches.next_captures(slots) {
+            return Cow::Borrowed(haystack);
+        }
+        let mut dst = Vec::with_capacity(haystack.len());
+        let mut last_end = 0;
+        loop {
+            dst.extend_from_slice(&haystack[last_end..slots[0]]);
+            if expand {
+                append_byte_expansion(&mut dst, replacement, haystack, slots, names);
+            } else {
+                dst.extend_from_slice(replacement);
+            }
+            last_end = slots[1];
+            if !matches.next_captures(slots) {
+                break;
+            }
+        }
+        dst.extend_from_slice(&haystack[last_end..]);
+        Cow::Owned(dst)
+    };
+
+    if len <= INLINE_SLOT_COUNT {
+        let mut slots = [UNMATCHED; INLINE_SLOT_COUNT];
+        replace(&mut matches, &mut slots[..len])
+    } else {
+        REPLACEMENT_SLOTS.with_borrow_mut(|slots| {
+            if slots.capacity() < len && !matches.has_next_match() {
+                return Cow::Borrowed(haystack);
+            }
+            slots.resize(len, UNMATCHED);
+            replace(&mut matches, slots)
+        })
+    }
+}
+
+fn append_byte_expansion(dst: &mut Vec<u8>, template: &[u8], source: &[u8], slots: &[usize], names: &[String]) {
+    let mut pos = 0;
+    while let Some(delta) = memchr(b'$', &template[pos..]) {
+        let dollar = pos + delta;
+        dst.extend_from_slice(&template[pos..dollar]);
+        let (next, prefix) = after_dollar(template, dollar);
+        if matches!(prefix, DollarPrefix::Escaped) {
+            dst.push(b'$');
+            pos = next + 1;
+            continue;
+        }
+
+        let braced = matches!(prefix, DollarPrefix::Braced);
+        let start = next + usize::from(braced);
+        let body = &template[start..];
+        let mut at = 0;
+        let chars = std::iter::from_fn(|| {
+            let &byte = body.get(at)?;
+            let (rune, width) = match byte {
+                0..=0x7f => (u32::from(byte), 1),
+                0xc2..=0xf4 => {
+                    let width = if byte < 0xe0 {
+                        2
+                    } else if byte < 0xf0 {
+                        3
+                    } else {
+                        4
+                    };
+                    // Invalid input decodes to RuneError, which is never a name rune.
+                    let rune = std::str::from_utf8(body.get(at..at + width)?).ok()?.chars().next()?;
+                    (rune as u32, width)
+                }
+                _ => return None,
+            };
+            let offset = at;
+            at += width;
+            Some(is_name_rune(rune).then_some((offset, width)))
+        });
+        if let Some((name_end, rest_start)) = reference_bounds(body, chars, braced) {
+            let name = &body[..name_end];
+            if let Some((start, end)) = lookup_capture(slots, names, parse_group_index(name), |candidate| {
+                candidate.as_bytes() == name
+            }) {
+                dst.extend_from_slice(&source[start..end]);
+            }
+            pos = start + rest_start;
+        } else {
+            dst.push(b'$');
+            pos = next;
+        }
+    }
+    dst.extend_from_slice(&template[pos..]);
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;

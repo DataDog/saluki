@@ -1,4 +1,4 @@
-//! Go-compatible regular expressions for valid UTF-8 strings.
+//! Go-compatible regular expressions for strings and byte slices.
 //!
 //! This crate implements the Perl-mode dialect of Go 1.26.11 `regexp` natively in Rust. It uses leftmost-first
 //! matching, Go replacement expansion, and Unicode 15.0.0 tables. Runtime dependencies are `memchr` and `aho-corasick`.
@@ -9,14 +9,16 @@
 //!
 //! - compile admission of a pattern (`regexp.Compile`),
 //! - `NumSubexp`, `SubexpNames`, and `SubexpIndex`,
-//! - match and capture-group byte offsets (`FindAllStringSubmatchIndex`),
-//! - `ReplaceAllString` and `ExpandString` output.
+//! - match and capture-group byte offsets, for strings and arbitrary byte slices,
+//! - `ReplaceAll`, `ReplaceAllString`, and `ExpandString` output.
 //!
 //! These Go features are outside the API:
 //!
 //! - POSIX syntax and leftmost-longest matching (`CompilePOSIX`, `Longest`),
-//! - byte-slice inputs that contain invalid UTF-8,
 //! - rune readers.
+//!
+//! On byte-slice inputs each invalid UTF-8 byte matches as U+FFFD, like Go's `utf8.DecodeRune`.
+//! Offsets, matches, and replacements refer to the original bytes, not a lossy decoding.
 //!
 //! `lib/go-regex/lean/source-departures.md` lists every permitted difference from Go.
 //!
@@ -74,7 +76,7 @@ mod syntax;
 /// Generated Unicode property and simple case-folding tables in static memory.
 mod unicode_tables;
 
-use self::exec::{FindAll, UNMATCHED};
+use self::exec::{FindAll, FindAllBytes, UNMATCHED};
 use self::prog::Prog;
 pub use self::replace::GoReplacement;
 
@@ -312,6 +314,55 @@ impl Regex {
         }
     }
 
+    /// Returns `true` if this regular expression matches `haystack` under Go's byte-slice semantics.
+    pub fn is_match_bytes(&self, haystack: &[u8]) -> bool {
+        exec::is_match_bytes(&self.inner.prog, haystack)
+    }
+
+    /// Returns the leftmost-first match as a range in the original bytes.
+    pub fn find_bytes<'h>(&self, haystack: &'h [u8]) -> Option<BytesMatch<'h>> {
+        let (start, end) = exec::find_bytes(&self.inner.prog, haystack)?;
+        Some(BytesMatch { haystack, start, end })
+    }
+
+    /// Returns an iterator over the non-overlapping matches in `haystack`, in byte order.
+    pub fn find_iter_bytes<'r, 'h>(&'r self, haystack: &'h [u8]) -> BytesMatches<'r, 'h> {
+        self.find_iter_bytes_with_tier(haystack, Tier::Auto)
+    }
+
+    /// Returns the capture groups for the leftmost-first match as ranges in the original bytes.
+    pub fn captures_bytes<'h>(&self, haystack: &'h [u8]) -> Option<BytesCaptures<'h>> {
+        let prog = &self.inner.prog;
+        let mut slots = CaptureSlots::new(prog.slots);
+        exec::search_bytes(prog, haystack, slots.as_mut_slice(prog.slots), Tier::Auto, None).then(|| BytesCaptures {
+            haystack,
+            slots,
+            shared: Arc::clone(&self.inner),
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn is_match_bytes_with_tier_report(&self, haystack: &[u8], tier: Tier) -> (bool, TierOutcome) {
+        self.captures_read_bytes_with_tier_report(haystack, &mut [], tier)
+    }
+
+    #[doc(hidden)]
+    pub fn captures_read_bytes_with_tier_report(
+        &self, haystack: &[u8], slots: &mut [usize], tier: Tier,
+    ) -> (bool, TierOutcome) {
+        let mut report = TierOutcome::INITIAL;
+        let matched = exec::search_bytes(&self.inner.prog, haystack, slots, tier, Some(&mut report));
+        (matched, report)
+    }
+
+    #[doc(hidden)]
+    pub fn find_iter_bytes_with_tier<'r, 'h>(&'r self, haystack: &'h [u8], tier: Tier) -> BytesMatches<'r, 'h> {
+        BytesMatches {
+            haystack,
+            inner: exec::find_all_bytes(&self.inner.prog, haystack, tier),
+        }
+    }
+
     #[doc(hidden)]
     pub fn is_match_with_tier(&self, haystack: &str, tier: Tier) -> bool {
         exec::is_match_with_tier(&self.inner.prog, haystack, tier)
@@ -408,6 +459,14 @@ impl Regex {
     /// Replaces all non-overlapping matches using the given Go replacement template.
     pub fn replace_all_with<'h>(&self, haystack: &'h str, replacement: GoReplacement<'_>) -> Cow<'h, str> {
         replace::replace_all(&self.inner.prog, &self.inner.subexp_names, haystack, replacement)
+    }
+
+    /// Replaces all non-overlapping matches using Go's `$`-template rules.
+    ///
+    /// Both `haystack` and `replacement` may contain invalid UTF-8. Captures and literal text are copied as bytes.
+    /// Returns `Cow::Borrowed(haystack)` if there is no match.
+    pub fn replace_all_bytes<'h>(&self, haystack: &'h [u8], replacement: &[u8]) -> Cow<'h, [u8]> {
+        replace::replace_all_bytes(&self.inner.prog, &self.inner.subexp_names, haystack, replacement)
     }
 
     /// Returns an upper bound on retained heap payload in bytes for this compiled regular expression.
@@ -646,6 +705,139 @@ impl<'h> Iterator for CaptureMatches<'_, 'h> {
 }
 
 impl FusedIterator for CaptureMatches<'_, '_> {}
+
+/// A match in the original byte slice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BytesMatch<'h> {
+    haystack: &'h [u8],
+    start: usize,
+    end: usize,
+}
+
+impl<'h> BytesMatch<'h> {
+    /// Returns the byte offset at the start of the match.
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    /// Returns the byte offset after the match.
+    pub fn end(&self) -> usize {
+        self.end
+    }
+
+    /// Returns the length of the match in bytes.
+    pub fn len(&self) -> usize {
+        self.end - self.start
+    }
+
+    /// Returns `true` if the match contains no bytes.
+    pub fn is_empty(&self) -> bool {
+        self.start == self.end
+    }
+
+    /// Returns the byte range of the match.
+    pub fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
+
+    /// Returns the matched bytes verbatim, including any invalid UTF-8.
+    pub fn as_bytes(&self) -> &'h [u8] {
+        &self.haystack[self.range()]
+    }
+}
+
+impl<'h> From<BytesMatch<'h>> for &'h [u8] {
+    fn from(matched: BytesMatch<'h>) -> Self {
+        matched.as_bytes()
+    }
+}
+
+impl From<BytesMatch<'_>> for Range<usize> {
+    fn from(matched: BytesMatch<'_>) -> Self {
+        matched.range()
+    }
+}
+
+/// Capture groups for one match in a byte slice.
+pub struct BytesCaptures<'h> {
+    haystack: &'h [u8],
+    slots: CaptureSlots,
+    shared: Arc<SharedRegex>,
+}
+
+impl<'h> BytesCaptures<'h> {
+    /// Returns the capture at index `i` if it participated. Index zero is the entire match.
+    pub fn get(&self, i: usize) -> Option<BytesMatch<'h>> {
+        let slots = match &self.slots {
+            CaptureSlots::Inline(slots) => &slots[..self.shared.prog.slots],
+            CaptureSlots::Heap(slots) => slots,
+        };
+        let offset = i.checked_mul(2)?;
+        let &[start, end] = slots.get(offset..=offset + 1)? else {
+            return None;
+        };
+        (start != UNMATCHED).then_some(BytesMatch {
+            haystack: self.haystack,
+            start,
+            end,
+        })
+    }
+
+    /// Returns the entire match.
+    pub fn get_match(&self) -> BytesMatch<'h> {
+        self.get(0).expect("group zero contains the entire match")
+    }
+
+    /// Returns the first participating capture group with the given nonempty name.
+    pub fn name(&self, name: &str) -> Option<BytesMatch<'h>> {
+        if name.is_empty() {
+            return None;
+        }
+        self.shared
+            .names()
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, candidate)| candidate.as_str() == name)
+            .find_map(|(i, _)| self.get(i))
+    }
+
+    /// Returns the number of declared groups, including the entire match at index zero.
+    pub fn len(&self) -> usize {
+        self.shared.names().len()
+    }
+
+    /// Returns `false` because the entire match at index zero is always present.
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    /// Returns an iterator over capture group matches starting with group zero.
+    pub fn iter(&self) -> impl Iterator<Item = Option<BytesMatch<'h>>> + '_ {
+        (0..self.len()).map(|i| self.get(i))
+    }
+}
+
+/// An iterator over non-overlapping matches in a byte slice.
+pub struct BytesMatches<'r, 'h> {
+    haystack: &'h [u8],
+    inner: FindAllBytes<'r, 'h>,
+}
+
+impl<'h> Iterator for BytesMatches<'_, 'h> {
+    type Item = BytesMatch<'h>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (start, end) = self.inner.next_match()?;
+        Some(BytesMatch {
+            haystack: self.haystack,
+            start,
+            end,
+        })
+    }
+}
+
+impl FusedIterator for BytesMatches<'_, '_> {}
 
 /// Configurable builder for a [`Regex`].
 #[derive(Clone, Copy, Debug)]
