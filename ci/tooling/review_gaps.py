@@ -75,22 +75,26 @@ query($owner: String!, $name: String!, $number: Int!) {
         }
       }
       comments(first: 100) { pageInfo { hasNextPage } nodes { author { __typename login } body createdAt url } }
+      BASE_CHANGES
     }
   }
 }
 """
 
+BASE_CHANGES = """timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT], first: 50) {
+        nodes { ... on BaseRefChangedEvent { createdAt previousRefName currentRefName } }
+      }"""
+PR_QUERY = PR_QUERY.replace("BASE_CHANGES", BASE_CHANGES)
+
 BASE_CHANGES_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT], first: 50) {
-        nodes { ... on BaseRefChangedEvent { createdAt previousRefName currentRefName } }
-      }
+      BASE_CHANGES
     }
   }
 }
-"""
+""".replace("BASE_CHANGES", BASE_CHANGES)
 
 # These three blocks copy the action at ACTION_SHA: the `review_claude` prompt, the output format that the `Aggregate
 # guidelines` step appends to `guidelines.md` with `review_event: COMMENT_ONLY`, and the description placeholders.
@@ -166,13 +170,18 @@ OUTPUT_FORMAT = "\n".join(
 )
 
 # The reviewer in CI sees only the prompt and its files. These arguments keep local context away from the replay:
-# CLAUDE.md files, auto memory, skills, MCP servers, hooks, and user, project, and local settings. Managed settings
-# still apply, because they provide the login on some machines.
+# CLAUDE.md files, auto memory, skills, MCP servers, hooks, the git status of the live checkout, and user, project, and
+# local settings. Managed settings still apply, because they provide the login on some machines.
 ISOLATION_ARGUMENTS = [
     "--setting-sources", "",
     "--settings",
     json.dumps(
-        {"claudeMdExcludes": ["**/CLAUDE.md", "**/.claude/**"], "autoMemoryEnabled": False, "disableAllHooks": True}
+        {
+            "claudeMdExcludes": ["**/CLAUDE.md", "**/.claude/**"],
+            "autoMemoryEnabled": False,
+            "disableAllHooks": True,
+            "includeGitInstructions": False,
+        }
     ),
     "--strict-mcp-config",
     "--disable-slash-commands",
@@ -185,6 +194,9 @@ WITHHELD_DESCRIPTION = (
     "_(SECURITY: PR description withheld - it matched a secret/token or shell-canary pattern during automated "
     "scanning. This is a signal the PR description itself may be malicious or is testing this pipeline.)_"
 )
+ISOLATION_ENVIRONMENT = {"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1"}
+# Directories under a pull request's work directory that aren't variants.
+RESERVED_VARIANTS = ("checkouts", "runs")
 MAX_COMMENTS = 100
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 HIDDEN_CHARS_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
@@ -390,6 +402,7 @@ def normalize_pr(pr: dict) -> dict:
         "base_sha": pr.get("baseRefOid"),
         "head_sha": pr.get("headRefOid"),
         "files": [node["path"] for node in pr["files"]["nodes"]],
+        "base_changes": [event for event in pr["timelineItems"]["nodes"] if event],
         "truncated": truncated,
         "reviews": reviews,
         "threads": threads,
@@ -409,6 +422,12 @@ def summarize(record: dict) -> dict:
         }
 
     thread_comments = [comment for thread in record["threads"] for comment in thread["comments"]]
+    answered = sum(
+        1
+        for thread in record["threads"]
+        if thread["started_by"] == "ai"
+        and any(comment["author"]["kind"] in ("human", "author") for comment in thread["comments"][1:])
+    )
     ai_reviewers = {review["author"]["reviewer"] for review in record["reviews"] if review["author"]["kind"] == "ai"}
     return {
         "number": record["number"],
@@ -416,27 +435,41 @@ def summarize(record: dict) -> dict:
         "author": record["author"],
         "merged_at": record["merged_at"],
         "human": counts("human"),
-        "ai": counts("ai"),
+        "ai": {**counts("ai"), "answered": answered},
         "marked": sum(1 for item in [*record["reviews"], *record["comments"], *thread_comments] if item["marked"]),
         "ai_reviewers": sorted(ai_reviewers),
     }
 
 
-def guidelines_at(
-    repo_root: Path, when: str | None, files: list[str], trees: dict[str, set[str]]
-) -> tuple[str | None, list[str]]:
-    """Return the `main` commit at `when`, and the guideline files that applied to `files` at that commit.
+def review_guidelines(
+    repo_root: Path, record: dict, review: dict, trees: dict[str, set[str]]
+) -> tuple[str | None, list[str] | None]:
+    """Return the `main` commit when a `/dd-review` review ran, and the guideline files that applied to its commit.
 
-    `trees` caches the file list of each commit.
+    The files come from the diff of the reviewed commit against the base of the pull request. Both values are `None`
+    when they can't be known: the review has no commit, the base changed after the review, or git can't get the
+    commits. `trees` caches the file list of each commit.
     """
-    if not when:
-        return None, []
-    ref = git(repo_root, "rev-list", "-1", f"--before={when}", "origin/main").strip()
+    when, commit, base = review.get("submitted_at"), review.get("commit"), record.get("base_sha")
+    if not (when and commit and base):
+        return None, None
+    review_time = datetime.fromisoformat(when.replace("Z", "+00:00")).timestamp()
+    if later_base_changes(record["base_changes"], int(review_time)):
+        return None, None
+    try:
+        base = ensure_commit(repo_root, base)
+        commit = ensure_commit(repo_root, commit)
+        listed = git(repo_root, "diff", "-z", "--name-only", f"{base}...{commit}").split("\0")
+        ref = git(repo_root, "rev-list", "-1", f"--before={when}", "origin/main").strip()
+    except ToolError as error:
+        message = f"can't read the files of the review at {commit[:12]} ({error})"
+        print(f"[!] #{record['number']}: {message}", file=sys.stderr)
+        return None, None
     if not ref:
-        return None, []
+        return None, None
     if ref not in trees:
         trees[ref] = list_tree(repo_root, ref)
-    return ref, discover_guidelines(trees[ref], files)
+    return ref, discover_guidelines(trees[ref], [name for name in listed if name])
 
 
 def fetch_command(arguments: argparse.Namespace) -> int:
@@ -456,6 +489,11 @@ def fetch_command(arguments: argparse.Namespace) -> int:
             "pr", "list", "--repo", arguments.repo, "--state", "merged", "--search", window,
             "--limit", str(arguments.limit), "--json", "number,title,author",
         )
+        if len(listed) >= arguments.limit:
+            print(
+                f"warning: the listing reached --limit {arguments.limit}, so the window can be incomplete",
+                file=sys.stderr,
+            )
         numbers = []
         for item in listed:
             reason = skip_reason(item["author"]["login"], item["author"].get("is_bot", False), item["title"])
@@ -474,11 +512,10 @@ def fetch_command(arguments: argparse.Namespace) -> int:
         )
         pr = data["data"]["repository"]["pullRequest"]
         record = normalize_pr(pr)
+        # Only `/dd-review` reads the guideline files directly.
         for review in record["reviews"]:
-            if review["author"]["kind"] == "ai":
-                review["guidelines_ref"], review["guidelines"] = guidelines_at(
-                    repo_root, review["submitted_at"], record["files"], trees
-                )
+            if review["author"]["reviewer"] == "dd-review":
+                review["guidelines_ref"], review["guidelines"] = review_guidelines(repo_root, record, review, trees)
         (out / f"{number}.json").write_text(json.dumps(record, indent=2) + "\n")
         summary = summarize(record)
         index[number] = summary
@@ -534,6 +571,13 @@ def describe(title: str, body: str) -> str:
     if text and scan(text):
         text = WITHHELD_DESCRIPTION
     return (text or EMPTY_DESCRIPTION) + "\n"
+
+
+def replay_diff(repo_root: Path, base: str, commit: str) -> str:
+    """Return the diff of the replay, with the default `a/` and `b/` prefixes whatever the local git config is."""
+    return git(
+        repo_root, "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", f"{base}...{commit}"
+    )
 
 
 def read_guidelines(repo_root: Path, source: str, changed: list[str]) -> tuple[list[str], str]:
@@ -601,6 +645,8 @@ def warn_about_base_changes(arguments: argparse.Namespace, commit: str) -> None:
 
 def prepare_command(arguments: argparse.Namespace) -> int:
     repo_root = arguments.repo_root
+    if arguments.variant in RESERVED_VARIANTS:
+        raise ToolError(f"`{arguments.variant}` is reserved: give the variant another name")
     check_action_pin(repo_root)
     fields = "title,body,baseRefOid,headRefOid"
     pr = gh_json("pr", "view", str(arguments.pr), "--repo", arguments.repo, "--json", fields)
@@ -621,7 +667,7 @@ def prepare_command(arguments: argparse.Namespace) -> int:
         run_command(["tar", "-x", "-C", str(staging)], input_bytes=archive)
         staging.rename(checkout)
 
-    diff = git(repo_root, "diff", f"{base}...{commit}")
+    diff = replay_diff(repo_root, base, commit)
     changed = [name for name in git(repo_root, "diff", "-z", "--name-only", f"{base}...{commit}").split("\0") if name]
     # A `worktree` variant records HEAD, which its uncommitted changes apply to.
     source = "HEAD" if arguments.guidelines == "worktree" else arguments.guidelines
@@ -633,7 +679,7 @@ def prepare_command(arguments: argparse.Namespace) -> int:
     prep = target / "_prepare"
     prep.mkdir(parents=True, exist_ok=True)
     # Results from earlier inputs don't apply to the new ones.
-    shutil.rmtree(target / "runs", ignore_errors=True)
+    shutil.rmtree(pr_dir / "runs" / arguments.variant, ignore_errors=True)
     (prep / "diff.patch").write_text(diff)
     (prep / "changed_files.txt").write_text("\n".join(changed) + "\n")
     (prep / "guidelines.md").write_text(guidelines)
@@ -744,13 +790,18 @@ def run_command_for_variant(arguments: argparse.Namespace) -> int:
     if arguments.model:
         command += ["--model", arguments.model]
 
+    # The runs stay outside the directories that the reviewer can read, so that a run can't see the earlier ones.
+    runs = target.parent / "runs" / arguments.variant
+    environment = {**os.environ, **ISOLATION_ENVIRONMENT}
     status = 0
-    shutil.rmtree(target / "runs", ignore_errors=True)
+    shutil.rmtree(runs, ignore_errors=True)
     for number in range(1, arguments.runs + 1):
-        run_dir = target / "runs" / str(number)
+        run_dir = runs / str(number)
         run_dir.mkdir(parents=True, exist_ok=True)
         try:
-            result = subprocess.run(command, cwd=target, capture_output=True, text=True, timeout=arguments.timeout)
+            result = subprocess.run(
+                command, cwd=target, env=environment, capture_output=True, text=True, timeout=arguments.timeout
+            )
         except subprocess.TimeoutExpired as error:
             # The output can be bytes here, even in text mode.
             (run_dir / "claude-output.json").write_text(output_text(error.stdout))
@@ -779,20 +830,17 @@ def valid_lines(diff: str) -> dict[str, set[int]]:
     """Return, for each file, the lines on the new side of the diff that GitHub accepts a comment on."""
     lines: dict[str, set[int]] = {}
     path: str | None = None
+    in_hunk = False
     new = 0
     for row in diff.split("\n"):
-        if row.startswith("+++ "):
+        if row.startswith("diff --git "):
+            path, in_hunk = None, False
+        elif not in_hunk and row.startswith("+++ "):
+            # In a hunk, a row like this is an added line that starts with `++`.
             path = row[6:] if row.startswith("+++ b/") else None
-            continue
-        if row.startswith("--- "):
-            continue
-        match = HUNK_RE.match(row)
-        if match:
-            new = int(match.group(1))
-            continue
-        if path is None:
-            continue
-        if row.startswith("+") or row.startswith(" "):
+        elif match := HUNK_RE.match(row):
+            in_hunk, new = True, int(match.group(1))
+        elif in_hunk and path is not None and row[:1] in ("+", " "):
             lines.setdefault(path, set()).add(new)
             new += 1
     return lines
@@ -812,7 +860,8 @@ def score_command(arguments: argparse.Namespace) -> int:
             if arguments.variants and variant_dir.name not in arguments.variants:
                 continue
             lines = valid_lines((variant_dir / "_prepare" / "diff.patch").read_text())
-            for review_path in sorted(variant_dir.glob("runs/*/review.json")):
+            runs = pr_dir / "runs" / variant_dir.name
+            for review_path in sorted(runs.glob("*/review.json"), key=lambda path: int(path.parent.name)):
                 score = score_review(json.loads(review_path.read_text()), lines)
                 row = {"pr": int(pr_dir.name), "variant": variant_dir.name, "run": review_path.parent.name}
                 rows.append({**row, **score})

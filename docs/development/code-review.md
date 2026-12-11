@@ -133,8 +133,8 @@ flags these comments, and the skill reads them first.
 
 1. **Fetch.** `python3 ci/tooling/review_gaps.py fetch --since YYYY-MM-DD` writes one file for each merged pull request
    under `target/review-gaps/prs/`. Each file holds the reviews and threads, with each author labeled as a human or a
-   named AI reviewer. Each AI review holds the guideline files that applied when it ran. The script skips pull requests
-   from bots, and backports.
+   named AI reviewer. Each `/dd-review` review holds the guideline files that applied to the commit that it reviewed.
+   The script skips pull requests from bots, and backports.
 2. **Pair.** Match each human finding to the AI findings on the same concern, not only on the same line. Label it
    caught, a gap, or noise. Keep a human finding only when the author acted on it: the code changed under the thread,
    or the reply agrees. Count an AI finding as noise only when a maintainer dismissed it, not when no one answered.
@@ -165,8 +165,9 @@ counts the comments of each run, and checks that each comment is on a line of th
 - The base of a stacked pull request can change during review. When the diff includes changes from a lower pull
   request, give `--base`.
 - The reviewer in CI sees only its prompt and the files of the pull request. So `run` turns off CLAUDE.md files, auto
-  memory, skills, MCP servers, hooks, and user, project, and local settings. Managed settings still apply, because
-  they can provide your login. The reviewer can read only the files of the replay.
+  memory, skills, MCP servers, hooks, the git status of your checkout, and user, project, and local settings. Managed
+  settings still apply, because they can provide your login. The reviewer can read only the inputs of the replay. The
+  results of earlier runs are outside the directories that it can read.
 - `run` checks each review as the action does. A review that the action would reject or withhold counts as a failed
   run.
 
