@@ -16,7 +16,7 @@ use stringtheory::MetaString;
 pub const BUCKET_DURATION_NS: u64 = 10_000_000_000;
 pub const TAG_SYNTHETICS: &str = "synthetics";
 pub const TAG_SPAN_KIND: &str = "span.kind";
-pub const TAG_BASE_SERVICE: &str = "_dd.base_service";
+pub use crate::common::datadog::TAG_BASE_SERVICE;
 /// The span attribute that says where the service name of a span came from.
 pub const TAG_SERVICE_SOURCE: &str = "_dd.svc_src";
 const TAG_STATUS_CODE: &str = "http.status_code";

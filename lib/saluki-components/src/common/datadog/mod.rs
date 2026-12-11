@@ -91,6 +91,9 @@ pub const TAG_DECISION_MAKER: &str = "_dd.p.dm";
 /// Metadata tag used to store the trace origin (`_dd.origin`).
 pub const TAG_ORIGIN: &str = "_dd.origin";
 
+/// Span attribute key that holds the base service (`_dd.base_service`).
+pub const TAG_BASE_SERVICE: &str = "_dd.base_service";
+
 /// Span attribute key used to mark top-level spans (`_top_level`).
 pub const TOP_LEVEL_KEY: &str = "_top_level";
 
