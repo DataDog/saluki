@@ -39,8 +39,8 @@ use tokio::{
 use tracing::{debug, error};
 
 use crate::common::datadog::container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL};
-use crate::common::datadog::get_tracer_hostname;
 use crate::common::datadog::version_data::ContainerVersionData;
+use crate::common::datadog::{get_root_span_index, get_tracer_hostname};
 use crate::common::otlp::util::extract_trace_container_tags;
 use crate::common::traces::normalize::normalized_tag_value;
 use crate::common::traces::TAG_PROCESS_TAGS;
@@ -294,11 +294,8 @@ impl ApmStats {
             return;
         }
 
-        let root_span = trace
-            .spans()
-            .iter()
-            .find(|s| s.parent_id() == 0)
-            .or_else(|| trace.spans().first());
+        // The trace-agent weights the stats by the root span it finds with `GetRoot`.
+        let root_span = get_root_span_index(trace.spans()).and_then(|idx| trace.spans().get(idx));
 
         let trace_weight = root_span.map(weight).unwrap_or(1.0);
 
@@ -308,17 +305,9 @@ impl ApmStats {
         let container_version = ContainerVersionData::from_tags(&infra_tags.container_tags);
         let payload_key = self.build_payload_key(trace, &process_tags, container_version);
 
-        // Datadog traces use the chunk origin, as the trace-agent does: v1.0 chunks carry it, and the decoders promote a
-        // v0.x root span's `_dd.origin` onto it. OTLP traces read the first span's `_dd.origin`.
-        let origin = match trace.ingest_info() {
-            TraceIngestInfo::Datadog => trace.origin.as_ref(),
-            TraceIngestInfo::Otlp { .. } => trace
-                .spans()
-                .first()
-                .and_then(|s| s.attributes.get("_dd.origin").and_then(AttributeValue::as_string))
-                .map(|s| s.as_ref())
-                .unwrap_or(""),
-        };
+        // The trace-agent reads the chunk origin, which it sets from the root span before sampling. The trace sampler
+        // backfills the chunk origin from the root, before it drops spans, for every trace that reaches the stats.
+        let origin = trace.origin.as_ref();
 
         let now = now_nanos();
         for span in trace.spans() {
@@ -1131,26 +1120,91 @@ mod tests {
         assert!(stats.is_empty(), "client-computed stats must not be recomputed");
     }
 
-    #[test]
-    fn datadog_trace_stats_use_the_chunk_origin() {
-        let now = now_nanos();
+    /// Builds a measured span named `svc-{span_id}`, so that each span gets its own stats group.
+    fn measured_span(span_id: u64, parent_id: u64, attrs: &[(&str, AttributeValue)]) -> Span {
+        let mut attributes = FastHashMap::default();
+        attributes.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+        for (key, value) in attrs {
+            attributes.insert(MetaString::from(*key), value.clone());
+        }
+        let service = format!("svc-{span_id}");
+        Span::new(
+            service.as_str(),
+            "op",
+            "res",
+            "web",
+            span_id,
+            parent_id,
+            now_nanos(),
+            100_000_000,
+            0,
+        )
+        .with_attributes(attributes)
+    }
+
+    /// Processes the trace and returns the `(service, hits, synthetics)` of every flushed group, ordered by service.
+    fn flushed_groups(trace: &Trace) -> Vec<(String, u64, bool)> {
         let mut transform = test_transform("");
+        transform.process_trace(trace);
 
-        // The chunk origin marks the stats as synthetics even though no span carries `_dd.origin`.
-        let span = make_test_span("test-service", "test-operation", "test-resource");
-        let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
-        trace.origin = MetaString::from("synthetics-browser");
-
-        transform.process_trace(&trace);
-
-        let payloads = transform.concentrator.flush(now + BUCKET_DURATION_NS * 3, true);
-        let synthetics: Vec<bool> = payloads
+        let payloads = transform.concentrator.flush(now_nanos() + BUCKET_DURATION_NS * 3, true);
+        let mut groups: Vec<_> = payloads
             .iter()
             .flat_map(|payload| payload.stats())
             .flat_map(|bucket| bucket.stats())
-            .map(|grouped| grouped.synthetics())
+            .map(|grouped| (grouped.service().to_string(), grouped.hits(), grouped.synthetics()))
             .collect();
-        assert_eq!(synthetics, [true]);
+        groups.sort();
+        groups
+    }
+
+    #[test]
+    fn stats_origin_is_the_chunk_origin() {
+        // The trace sampler copies the root span origin to the chunk before single-span sampling drops the root, so
+        // stats read the chunk origin only. A span `_dd.origin` never counts.
+        // (name, chunk origin, [(span_id, parent_id, span has a synthetics `_dd.origin`)], expected synthetics)
+        #[allow(clippy::type_complexity)]
+        let cases: [(&str, &str, &[(u64, u64, bool)], bool); 5] = [
+            ("no origin", "", &[(1, 0, false)], false),
+            ("chunk origin", "synthetics-browser", &[(1, 0, false)], true),
+            ("span origin is ignored", "", &[(1, 0, true)], false),
+            // Single-span sampling dropped the root and kept a child.
+            (
+                "chunk origin of a dropped root",
+                "synthetics-browser",
+                &[(2, 1, false)],
+                true,
+            ),
+            ("span origin of a kept child is ignored", "", &[(2, 1, true)], false),
+        ];
+
+        let otlp = TraceIngestInfo::Otlp {
+            receiver_sampling_rate: 1.0,
+        };
+        for (name, chunk_origin, spans, expected) in cases {
+            for ingest_info in [TraceIngestInfo::Datadog, otlp] {
+                let spans = spans
+                    .iter()
+                    .map(|(span_id, parent_id, synthetics)| {
+                        let origin = AttributeValue::String(MetaString::from("synthetics-browser"));
+                        let attrs = if *synthetics {
+                            vec![("_dd.origin", origin)]
+                        } else {
+                            vec![]
+                        };
+                        measured_span(*span_id, *parent_id, &attrs)
+                    })
+                    .collect();
+                let mut trace = Trace::new(spans, ingest_info);
+                trace.origin = MetaString::from(chunk_origin);
+
+                let groups = flushed_groups(&trace);
+                assert!(!groups.is_empty(), "{name} ({ingest_info:?}): no stats");
+                for (service, _, synthetics) in groups {
+                    assert_eq!(synthetics, expected, "{name} ({ingest_info:?}): {service}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1230,6 +1284,45 @@ mod tests {
         let grouped = &bucket.stats()[0];
         // With stochastic rounding, hits could be 1 or 2, but with weight 2.0 it should round to 2
         assert!(grouped.hits() >= 1, "Expected weighted hits");
+    }
+
+    #[test]
+    fn stats_weight_comes_from_the_root_span_like_the_trace_agent() {
+        // (name, [(span_id, parent_id, sample rate)], expected hits of every span). A rate of 0.5 weighs 2, and 0.25
+        // weighs 4.
+        #[allow(clippy::type_complexity)]
+        let cases: [(&str, &[(u64, u64, f64)], u64); 7] = [
+            ("single root", &[(1, 0, 0.5)], 2),
+            ("non-root first span", &[(2, 1, 0.25), (1, 0, 0.5)], 2),
+            ("two roots use the last", &[(1, 0, 0.5), (2, 0, 0.25)], 4),
+            // The root is the span whose parent is not in the trace, not the first span.
+            ("no root uses the orphan span", &[(3, 2, 0.25), (2, 9, 0.5)], 2),
+            // The root is the same on every run, and the same as the trace sampler picks.
+            ("two orphans use the last", &[(1, 8, 0.5), (2, 9, 0.25)], 4),
+            // Every parent is in the trace, so the trace-agent falls back to the last span.
+            (
+                "no root and no orphan uses the last span",
+                &[(1, 2, 0.5), (2, 1, 0.25)],
+                4,
+            ),
+            ("a rate of 1 weighs 1", &[(1, 0, 1.0)], 1),
+        ];
+
+        for (name, spans, expected_hits) in cases {
+            let spans = spans
+                .iter()
+                .map(|(span_id, parent_id, rate)| {
+                    measured_span(*span_id, *parent_id, &[("_sample_rate", AttributeValue::Float(*rate))])
+                })
+                .collect();
+            let trace = Trace::new(spans, TraceIngestInfo::Datadog);
+
+            let groups = flushed_groups(&trace);
+            assert!(!groups.is_empty(), "{name}: no stats");
+            for (service, hits, _) in groups {
+                assert_eq!(hits, expected_hits, "{name}: {service}");
+            }
+        }
     }
 
     #[test]

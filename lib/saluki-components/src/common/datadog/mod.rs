@@ -176,9 +176,13 @@ pub fn get_tracer_hostname(trace: &Trace) -> Option<&MetaString> {
 /// Finds the index of the root span within the given spans.
 ///
 /// Scans backwards for the first span with a zero parent ID (clients often report the root last),
-/// falling back to whichever span claims a parent that is absent from the trace. Returns `None`
+/// falling back to a span that claims a parent that is absent from the trace. Returns `None`
 /// only when `spans` is empty. The spans are never modified; the parent-claim map is scratch
 /// state local to this function.
+///
+/// The fallback takes the first span that claims each absent parent, as the trace-agent does. When several parents are
+/// absent, the trace-agent picks one at random. This function picks the span with the highest index, so that every
+/// consumer of a trace selects the same root.
 pub fn get_root_span_index(spans: &[Span]) -> Option<usize> {
     if spans.is_empty() {
         return None;
@@ -203,8 +207,8 @@ pub fn get_root_span_index(spans: &[Span]) -> Option<usize> {
         debug!("Didn't reliably find the root span for a trace");
     }
 
-    if let Some((_, child_idx)) = parent_id_to_child.iter().next() {
-        return Some(*child_idx);
+    if let Some(child_idx) = parent_id_to_child.values().copied().max() {
+        return Some(child_idx);
     }
 
     Some(length - 1)
@@ -324,6 +328,36 @@ mod tests {
             TraceIngestInfo::Datadog,
         );
         assert_eq!(tracer_hostname(&trace), Some("local-root-host"));
+    }
+
+    #[test]
+    fn root_span_index_follows_the_trace_agent_and_is_deterministic() {
+        // (name, [(span_id, parent_id)], expected index)
+        #[allow(clippy::type_complexity)]
+        let cases: [(&str, &[(u64, u64)], Option<usize>); 7] = [
+            ("empty", &[], None),
+            ("the last span with no parent", &[(1, 0), (2, 0)], Some(1)),
+            ("the span with a missing parent", &[(3, 2), (2, 9)], Some(1)),
+            ("the first span of a missing parent", &[(1, 9), (2, 9)], Some(0)),
+            ("the highest of two missing parents", &[(1, 9), (2, 8)], Some(1)),
+            (
+                "the first span of the highest missing parent",
+                &[(1, 8), (2, 8), (3, 9), (4, 9)],
+                Some(2),
+            ),
+            ("the last span when every parent is present", &[(1, 2), (2, 1)], Some(1)),
+        ];
+
+        for (name, ids, expected) in cases {
+            let spans: Vec<Span> = ids
+                .iter()
+                .map(|(span_id, parent_id)| span(*span_id, *parent_id, None))
+                .collect();
+            // Each call builds its own hash map, so a choice that depends on iteration order shows up over many calls.
+            for _ in 0..32 {
+                assert_eq!(get_root_span_index(&spans), expected, "{name}");
+            }
+        }
     }
 
     #[test]
