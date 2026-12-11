@@ -6,6 +6,7 @@ import GoRegexSpec.PikeVM
 open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP GoRegexMIR
 open GoRegexSpec.Aeneas.Compiler
 open private success from GoRegexSpec.Aeneas.InstRefinement
+open private field instData jumpField follows_valid open_snoc bounded_snoc linkArg_false from GoRegexSpec.Aeneas.CompileRefinement
 open Lean Elab Command in
 local elab "open_pike_internals" : command => do
   let ns := Name.str (Name.num `_private.GoRegexSpec.PikeVM 0) "GoRegexSpec"
@@ -178,6 +179,547 @@ theorem lower_kernel_atomic_valid_targets (nodes : Slice syntax.Node) (children 
     patch_refines lowered.slice frag.head frag.tail target [frag.head] [] hfrag.2 htarget hb
   have hentry : frag.pc.val < lowered.slice.val.length := hfrag.1
   exact ⟨frag, lowered, remaining, after, hrun, hpatch, by simpa only [frame.1] using hentry, hb'⟩
+
+/-- The least width we need from a consuming instruction. For a singleton the
+width is exact on UTF-8 input; for a class or fold only positivity is needed. -/
+def lowerInstBytes (i : prog.Inst) : Nat :=
+  match i.op with
+  | .Rune1 => if i.arg.val < 128 then 1 else if i.arg.val < 2048 then 2
+      else if i.arg.val < 65536 then 3 else 4
+  | .Rune | .RuneFold | .RuneAny | .RuneAnyNotNL => 1
+  | _ => 0
+
+/-- A fragment path stops by selecting one of its open slots, not by following
+the intrusive link stored in it. These weighted paths overapproximate successful
+UTF-8 execution: assertions and nonsingleton rune predicates are unrestricted. -/
+inductive LowerFragmentTrace (code : List prog.Inst) (exits : List U32) : Nat → Nat → Prop
+  | exit {e : U32} {i : prog.Inst} :
+      code[linkIndex e]? = some i → jumpField i.op (linkArg e) → e ∈ exits →
+      LowerFragmentTrace code exits (linkIndex e) (lowerInstBytes i)
+  | next {e : U32} {i : prog.Inst} {bytes : Nat} :
+      code[linkIndex e]? = some i → jumpField i.op (linkArg e) → e ∉ exits →
+      LowerFragmentTrace code exits (field i (linkArg e)).val bytes →
+      LowerFragmentTrace code exits (linkIndex e) (lowerInstBytes i + bytes)
+
+/-- `none` records an instruction outside this fragment's region. A finite
+potential is a lower bound on the remaining weight to an open slot. Edges to
+the reserved Fail instruction may leave the region: they never accept. -/
+def LowerRegion (code : List prog.Inst) (frag : compile.Frag) (exits : List U32)
+    (potential : Nat → Option Nat) : Prop :=
+  FragmentTargets code frag exits ∧ code[0]?.map prog.Inst.op = some .Fail ∧
+  (frag.pc.val ≠ 0 → ∃ n, potential frag.pc.val = some n ∧ frag.min_bytes.val ≤ n) ∧
+  ∀ e i n, code[linkIndex e]? = some i → jumpField i.op (linkArg e) →
+    potential (linkIndex e) = some n →
+    if e ∈ exits then n ≤ lowerInstBytes i
+    else (field i (linkArg e)).val = 0 ∨
+      ∃ m, potential (field i (linkArg e)).val = some m ∧
+        (field i (linkArg e)).val < code.length ∧ n ≤ lowerInstBytes i + m
+
+private theorem trace_not_fail {code : List prog.Inst} {exits : List U32} {pc bytes : Nat}
+    (fail : code[0]?.map prog.Inst.op = some .Fail) (trace : LowerFragmentTrace code exits pc bytes) :
+    pc ≠ 0 := by
+  intro h
+  cases trace with
+  | exit lookup opcode _ | next lookup opcode _ _ =>
+    simp [← h, lookup] at fail
+    simp [fail, jumpField] at opcode
+
+private theorem trace_potential {code : List prog.Inst} {frag : compile.Frag}
+    {exits : List U32} {potential : Nat → Option Nat} (region : LowerRegion code frag exits potential)
+    {pc bytes n : Nat} (trace : LowerFragmentTrace code exits pc bytes)
+    (atEntry : potential pc = some n) : n ≤ bytes := by
+  obtain ⟨_, fail, _, edges⟩ := region
+  induction trace generalizing n with
+  | exit lookup opcode isExit =>
+    simpa only [if_pos isExit] using edges _ _ _ lookup opcode atEntry
+  | next lookup opcode internal rest ih =>
+    have step := edges _ _ _ lookup opcode atEntry
+    rw [ite_eq_right internal] at step
+    rcases step with dead | ⟨m, here, _, step⟩
+    · exact (trace_not_fail fail rest dead).elim
+    · have := ih here
+      omega
+
+/-- An instruction-level certificate bounds every path to an open exit,
+including cyclic paths through repetitions. -/
+theorem LowerRegion.min_bytes_sound {code : List prog.Inst} {frag : compile.Frag}
+    {exits : List U32} {potential : Nat → Option Nat} (region : LowerRegion code frag exits potential)
+    {bytes : Nat} (trace : LowerFragmentTrace code exits frag.pc.val bytes) :
+    frag.min_bytes.val ≤ bytes := by
+  obtain ⟨n, atEntry, bound⟩ := region.2.2.1 (trace_not_fail region.2.1 trace)
+  exact bound.trans (trace_potential region trace atEntry)
+
+private theorem lower_fail_region {code : List prog.Inst}
+    (fail : code[0]?.map prog.Inst.op = some .Fail) :
+    LowerRegion code compile.Frag.FAIL [] (fun _ => none) := by
+  have h : 0 < code.length := by cases code <;> simp_all
+  exact ⟨by simpa [compile.Frag.FAIL, FragmentTargets, OpenList, Follows] using h,
+    fail, by simp [compile.Frag.FAIL], by simp⟩
+
+private theorem lowerInstBytes_rune1 (i : prog.Inst) (c : Char) (op : i.op = .Rune1)
+    (hit : i.arg.val = c.toNat) : lowerInstBytes i = c.utf8Size := by
+  rw [lowerInstBytes, op, hit]
+  simp only [Char.utf8Size, Char.toNat, UInt32.le_iff_toNat_le, UInt32.toNat_ofNatLT]
+  split_ifs <;> omega
+
+/-- A consumed Unicode scalar, or an epsilon step. As in the weighted graph,
+this relaxes class, fold, dot and empty-width predicates, not consumption. -/
+def LowerConsumes (i : prog.Inst) (r : Option Char) : Prop :=
+  match i.op, r with
+  | .Rune1, some c => i.arg.val = c.toNat
+  | .Rune, some _ | .RuneFold, some _ | .RuneAny, some _ | .RuneAnyNotNL, some _ => True
+  | .Nop, none | .Capture, none | .EmptyWidth, none | .Alt, none => True
+  | _, _ => False
+
+private theorem consuming_weight (i : prog.Inst) (r : Option Char) (h : LowerConsumes i r) :
+    lowerInstBytes i ≤ (r.map Char.utf8Size).getD 0 := by
+  cases hi : i.op <;> cases r <;> simp only [LowerConsumes, hi] at h
+  all_goals
+    first
+    | contradiction
+    | simpa [lowerInstBytes_rune1 i _ hi h]
+    | simpa [lowerInstBytes, hi] using Nat.succ_le_of_lt (Char.utf8Size_pos _)
+    | simp [lowerInstBytes, hi]
+
+/-- The byte count accrues the *actual* UTF-8 width of each consumed scalar. -/
+inductive LowerUTF8Trace (code : List prog.Inst) (exits : List U32) : Nat → Nat → Prop
+  | exit {e : U32} {i : prog.Inst} {r : Option Char} :
+      code[linkIndex e]? = some i → jumpField i.op (linkArg e) → LowerConsumes i r → e ∈ exits →
+      LowerUTF8Trace code exits (linkIndex e) ((r.map Char.utf8Size).getD 0)
+  | next {e : U32} {i : prog.Inst} {r : Option Char} {bytes : Nat} :
+      code[linkIndex e]? = some i → jumpField i.op (linkArg e) → LowerConsumes i r → e ∉ exits →
+      LowerUTF8Trace code exits (field i (linkArg e)).val bytes →
+      LowerUTF8Trace code exits (linkIndex e) ((r.map Char.utf8Size).getD 0 + bytes)
+
+/-- Every UTF-8 accepting fragment path respects the certified lower bound. -/
+theorem LowerRegion.min_utf8_sound {code : List prog.Inst} {frag : compile.Frag}
+    {exits : List U32} {potential : Nat → Option Nat} (region : LowerRegion code frag exits potential)
+    {bytes : Nat} (trace : LowerUTF8Trace code exits frag.pc.val bytes) : frag.min_bytes.val ≤ bytes := by
+  have relax {pc bytes : Nat} (ht : LowerUTF8Trace code exits pc bytes) :
+      ∃ w, LowerFragmentTrace code exits pc w ∧ w ≤ bytes := by
+    induction ht with
+    | exit look slot hit exit => exact ⟨_, .exit look slot exit, consuming_weight _ _ hit⟩
+    | next look slot hit internal _ ih =>
+      obtain ⟨w, path, hw⟩ := ih
+      exact ⟨_, .next look slot internal path, Nat.add_le_add (consuming_weight _ _ hit) hw⟩
+  obtain ⟨w, path, hw⟩ := relax trace
+  exact (region.min_bytes_sound path).trans hw
+
+/-- Structural reachability follows either edge of Alt and the Out edge of
+every nonterminal. It deliberately ignores assertions and rune tests. -/
+inductive LowerReachable (code : List prog.Inst) (start : Nat) : Nat → Prop
+  | start : LowerReachable code start start
+  | edge {e : U32} {i : prog.Inst} :
+      LowerReachable code start (linkIndex e) → code[linkIndex e]? = some i →
+      jumpField i.op (linkArg e) → LowerReachable code start (field i (linkArg e)).val
+
+private theorem frame_opcode {a b : List prog.Inst} (frame : CodeFrame a b) {pc : Nat}
+    {j : prog.Inst} (atNew : b[pc]? = some j) : ∃ i, a[pc]? = some i ∧ i.op = j.op := by
+  have h := congrArg (fun l => l[pc]?) frame.2
+  simp only [List.getElem?_map, atNew, Option.map_some] at h
+  cases atOld : a[pc]? with
+  | none => simp [atOld] at h
+  | some i =>
+    exact ⟨i, rfl, congrArg Prod.fst (by simpa only [atOld, Option.map_some, Option.some.injEq] using h.symm)⟩
+
+private theorem sealed_region_reachable (code : List prog.Inst) (root : compile.Frag)
+    (exits : List U32) (potential : Nat → Option Nat)
+    (region : LowerRegion code root exits potential)
+    (accept : prog.Inst) (opcode : accept.op = .Match)
+    (after : List prog.Inst) (target : U32) (atEnd : target.val = code.length)
+    (frame : CodeFrame (code ++ [accept]) after)
+    (fields : ∀ e, readLink after e =
+      if e ∈ exits then some target else readLink (code ++ [accept]) e) :
+    ∀ pc, LowerReachable after root.pc.val pc → pc < after.length := by
+  have hlength : after.length = code.length + 1 := by simp [frame.1]
+  intro pc hpc
+  suffices pc = 0 ∨ pc = target.val ∨ ∃ n, potential pc = some n ∧ pc < code.length by
+    rcases this with h | h | ⟨n, hn, h⟩ <;> omega
+  induction hpc with
+  | start =>
+    by_cases h : root.pc.val = 0
+    · exact Or.inl h
+    · obtain ⟨n, hn, _⟩ := region.2.2.1 h
+      exact Or.inr (Or.inr ⟨n, hn, region.1.1⟩)
+  | @edge e j _ atNew branch ih =>
+    obtain ⟨i, atOld, sameOp⟩ := frame_opcode frame atNew
+    rw [← sameOp] at branch
+    rcases ih with h | h | ⟨n, hn, hi⟩
+    · have nonempty : linkIndex e < code.length := by have := region.1.1; omega
+      rw [List.getElem?_append_left nonempty] at atOld
+      have fail := region.2.1
+      simp [← h, atOld] at fail
+      simp [fail, jumpField] at branch
+    · have hmatch : i = accept := by simpa [h, atEnd] using atOld.symm
+      simp [hmatch, opcode, jumpField] at branch
+    · rw [List.getElem?_append_left hi] at atOld
+      have w := fields e
+      simp only [readLink, atNew, List.getElem?_append_left hi, atOld, Option.map_some] at w
+      by_cases he : e ∈ exits
+      · simp only [he, ite_true, Option.some.injEq] at w
+        exact Or.inr (Or.inl (congrArg UScalar.val w))
+      · simp only [he, ite_false, Option.some.injEq] at w
+        have step := region.2.2.2 e i n atOld branch hn
+        rw [ite_eq_right he] at step
+        rw [w]
+        rcases step with step | ⟨m, hm, hb, _⟩
+        · exact Or.inl step
+        · exact Or.inr (Or.inr ⟨m, hm, hb⟩)
+
+/-- Closing the slots of a certified root changes only those slots. This is
+the append-Match/patch boundary, before class compaction or Go-prefix copying. -/
+theorem lower_region_finalize (code : Slice prog.Inst) (root : compile.Frag)
+    (exits abandoned : List U32) (potential : Nat → Option Nat)
+    (region : LowerRegion code.val root exits potential)
+    (bounds : BoundedJumps code.val (exits ++ abandoned))
+    (accept : prog.Inst) (opcode : accept.op = .Match)
+    (acceptOut : accept.out = 0#u32) (acceptArg : accept.arg = 0#u32)
+    (target : U32) (atEnd : target.val = code.val.length)
+    (extended : Slice prog.Inst) (codePlus : extended.val = code.val ++ [accept]) :
+    ∃ sealed, compile.patch extended root.head target = .ok sealed ∧
+      (∀ pc, LowerReachable sealed.val root.pc.val pc → pc < sealed.val.length) ∧
+      BoundedJumps sealed.val abandoned := by
+  obtain ⟨sealed, run, frame, fields, patched⟩ := patch_refines extended root.head root.tail target
+    exits abandoned (codePlus ▸ open_snoc region.1.2 accept)
+    (by simp [codePlus, atEnd]) (codePlus ▸ bounded_snoc bounds accept
+      (by simpa [acceptOut] using Nat.zero_lt_of_lt region.1.1)
+      (by simpa [acceptArg] using Nat.zero_lt_of_lt region.1.1))
+  exact ⟨sealed, run, sealed_region_reachable code.val root exits potential region accept opcode sealed.val
+    target atEnd (codePlus ▸ frame) (by simpa only [codePlus] using fields), patched⟩
+
+private theorem lower_bind_ok {α β : Type} {act : Result α} {next : α → Result β} {res : β}
+    (run : (act >>= next) = .ok res) : ∃ v, act = .ok v ∧ next v = .ok res := by
+  induction act using Result.cases with
+  | ret v => exact ⟨v, rfl, by simpa using run⟩
+  | vis e k => simp at run
+  | div => simp at run
+
+private theorem emit_lower_ok {code output : alloc.vec.Vec prog.Inst} {budget remaining : Usize}
+    {goShape : Bool} {op : prog.InstOp} {arg start len width : U32} {frag : compile.Frag}
+    (run : compile.emit_lower code budget goShape op arg start len width = .ok (.Ok frag, output, remaining)) :
+    compile.emit code budget op arg start len width = .ok (.Ok frag, output, remaining) := by
+  cases goShape
+  · simpa [compile.emit_lower] using run
+  · simp only [compile.emit_lower, ite_true] at run
+    obtain ⟨n, _, run⟩ := lower_bind_ok (act := code.len + 2#usize) run
+    split at run
+    · simp at run
+    · exact run
+
+private theorem emit_lower_budget {code output : alloc.vec.Vec prog.Inst} {budget remaining : Usize}
+    {goShape : Bool} {op : prog.InstOp} {arg start len width : U32} {frag : compile.Frag}
+    (run : compile.emit_lower code budget goShape op arg start len width = .ok (.Ok frag, output, remaining)) :
+    16 ≤ budget.val := by
+  by_contra h
+  have noRoom := emit_budget_refused code budget op arg start len width (by omega)
+  have yesRoom := emit_lower_ok run
+  rw [noRoom] at yesRoom
+  simp at yesRoom
+
+/-- A successful nonbranching emission produces a singleton region with its
+full byte cost at entry. Its open slot is new, and all old fields are unchanged. -/
+theorem lower_emit_region (code output : alloc.vec.Vec prog.Inst) (budget remaining : Usize)
+    (goShape : Bool) (op : prog.InstOp) (arg start len width : U32) (frag : compile.Frag)
+    (other : List U32) (fail : code.val[0]?.map prog.Inst.op = some .Fail)
+    (cap : code.val.length < 2 ^ 31) (packed : len.val < 2 ^ 24) (bounds : BoundedJumps code.val other)
+    (jump : jumpField op false) (single : op ≠ .Alt)
+    (cost : ∀ i : prog.Inst, i.op = op → i.arg = arg → width.val ≤ lowerInstBytes i)
+    (run : compile.emit_lower code budget goShape op arg start len width = .ok (.Ok frag, output, remaining)) :
+    ∃ i, output.val = code.val ++ [i] ∧ remaining.val = budget.val - 16 ∧
+      frag.pc.val = code.val.length ∧ linkIndex frag.head = frag.pc.val ∧ frag.min_bytes = width ∧
+      LowerRegion output.val frag [frag.head]
+        (fun pc => if pc = frag.pc.val then some width.val else none) ∧
+      BoundedJumps output.val (frag.head :: other) := by
+  have nonempty : 0 < code.val.length := by cases h : code.val <;> simp_all
+  obtain ⟨f, out, rem, i, em, hout, hiop, hiarg, _, _, hrem, hpc, hpBound, hhead, hmin, chain, hb⟩ :=
+    emit_refines code budget op arg start len width other (emit_lower_budget run) nonempty cap
+      packed jump (fun h => (single h).elim) bounds
+  have eq := Result.ok_injective (em.symm.trans (emit_lower_ok run))
+  simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
+  obtain ⟨rfl, rfl, rfl⟩ := eq
+  have hidx : linkIndex f.head = f.pc.val := by simp [linkIndex, hhead]
+  refine ⟨i, hout, hrem, hpc, hidx, hmin, ⟨⟨hpBound, chain⟩, ?_, ?_, ?_⟩, hb⟩
+  · rw [hout, List.getElem?_append_left nonempty]
+    exact fail
+  · simp [hmin]
+  · intro e j n lookup slot hp
+    have he : linkIndex e = f.pc.val := by by_contra h; simp [h] at hp
+    have hn : n = width.val := by simpa [he, eq_comm] using hp
+    subst n
+    have hidx : linkIndex e = code.val.length := he.trans hpc
+    have same : j = i := by simpa [hout, hidx] using lookup.symm
+    subst j
+    have isOut : linkArg e = false := by
+      rw [hiop] at slot
+      cases op <;> simp_all [jumpField]
+    have isHead : e = f.head := by
+      apply UScalar.eq_of_val_eq
+      simp only [linkIndex] at hidx
+      have := (linkArg_false e).mp isOut
+      omega
+    simpa [isHead] using cost i hiop hiarg
+
+private theorem packed_of_new_ok (op : prog.InstOp) (arg start len : U32) (i : prog.Inst)
+    (run : prog.Inst.new op arg start len = .ok i) : len.val < 2 ^ 24 := by
+  have sh : ((1#u32) <<< (24#i32)) = ok 16777216#u32 := rfl
+  by_contra hn
+  have hbad : ¬ len.val < 16777216 := hn
+  simp [prog.Inst.new, sh, massert, hbad] at run
+
+private theorem packed_of_emit_ok (code output : alloc.vec.Vec prog.Inst) (budget remaining : Usize)
+    (goShape : Bool) (op : prog.InstOp) (arg start len width : U32) (frag : compile.Frag)
+    (run : compile.emit_lower code budget goShape op arg start len width = .ok (.Ok frag, output, remaining)) :
+    len.val < 2 ^ 24 := by
+  have em := emit_lower_ok run
+  have enough := emit_lower_budget run
+  obtain ⟨b, ch, _⟩ := ite_eq_left (show (16#usize).val ≤ budget.val from enough) ▸
+    charge_refines budget (16#usize)
+  simp only [compile.emit, compile.INST_BYTES, ch, bind_ok,
+    core.result.Result.Insts.CoreOpsTry.branch, lift] at em
+  obtain ⟨i, hi, _⟩ := lower_bind_ok (act := prog.Inst.new op arg start len) em
+  exact packed_of_new_ok op arg start len i hi
+
+private theorem fold_literal_opcode (r : U32) (op : prog.InstOp) (a b c : U32)
+    (run : compile.fold_literal_inst r = .ok (some (op, a, b, c))) : op = .RuneFold := by
+  unfold compile.fold_literal_inst at run
+  obtain ⟨s, _, hs⟩ := lower_bind_ok (act := unicode_tables.simple_fold r) run
+  split at hs
+  · simp at hs
+  · obtain ⟨t, _, ht⟩ := lower_bind_ok (act := unicode_tables.simple_fold s) hs
+    obtain ⟨long, _, hl⟩ := lower_bind_ok ht
+    simp only [lift, bind_ok] at hl
+    obtain ⟨mask, _, hm⟩ := lower_bind_ok (act := prog.LONG_FOLD) hl
+    obtain ⟨bit, _, hb⟩ := lower_bind_ok (act := core.convert.num.FromU32Bool.from long * mask) hm
+    have e : some (.RuneFold, r, s, t ||| bit) = some (op, a, b, c) :=
+      Result.ok_injective (by simpa [lift] using hb)
+    exact (congrArg Prod.fst (Option.some.inj e)).symm
+
+/-- A lowering leaf either returns the reserved failure fragment or extends
+the code with one instruction, accounting for its byte budget and owned slots. -/
+def LowerLeaf (before after : List prog.Inst) (budget remaining : Usize)
+    (frag : compile.Frag) (other : List U32) : Prop :=
+  ∃ exits potential,
+    LowerRegion after frag exits potential ∧ BoundedJumps after (exits ++ other) ∧
+    (∀ pc, (potential pc).isSome → before.length ≤ pc ∧ pc < after.length) ∧
+    (∀ e ∈ exits, (potential (linkIndex e)).isSome) ∧
+    ((frag = compile.Frag.FAIL ∧ after = before ∧ remaining = budget) ∨
+      ∃ i, after = before ++ [i] ∧ remaining.val = budget.val - 16)
+
+private theorem leaf_fail {code : List prog.Inst} {budget : Usize} {other : List U32}
+    (fail : code[0]?.map prog.Inst.op = some .Fail) (bounds : BoundedJumps code other) :
+    LowerLeaf code code budget budget compile.Frag.FAIL other :=
+  ⟨[], fun _ => none, lower_fail_region fail, bounds, by simp, by simp, Or.inl ⟨rfl, rfl, rfl⟩⟩
+
+private theorem leaf_emit (code output : alloc.vec.Vec prog.Inst) (budget remaining : Usize)
+    (goShape : Bool) (op : prog.InstOp) (arg start len width : U32) (frag : compile.Frag)
+    (other : List U32) (fail : code.val[0]?.map prog.Inst.op = some .Fail)
+    (cap : code.val.length < 2 ^ 31) (bounds : BoundedJumps code.val other)
+    (jump : jumpField op false) (single : op ≠ .Alt)
+    (cost : ∀ i : prog.Inst, i.op = op → i.arg = arg → width.val ≤ lowerInstBytes i)
+    (run : compile.emit_lower code budget goShape op arg start len width = .ok (.Ok frag, output, remaining)) :
+    LowerLeaf code.val output.val budget remaining frag other := by
+  obtain ⟨i, hout, hrem, hp, hidx, _, region, hb⟩ := lower_emit_region code output budget remaining goShape op arg
+    start len width frag other fail cap (packed_of_emit_ok code output budget remaining goShape op arg start len
+      width frag run) bounds jump single cost run
+  refine ⟨[frag.head], fun pc => if pc = frag.pc.val then some width.val else none,
+    region, hb, ?_, ?_, Or.inr ⟨i, hout, hrem⟩⟩
+  · intro pc hc
+    have eq : pc = frag.pc.val := by simpa using hc
+    subst pc
+    exact ⟨by rw [hp], region.1.1⟩
+  · intro e he
+    obtain rfl := List.mem_singleton.mp he
+    simp [hidx]
+
+/-- Every successful emitted literal, including the folded and invalid-scalar
+cases, preserves existing jumps and owns its new open slot if it has one. -/
+theorem lower_literal_region (rune : U32) (fold goShape : Bool)
+    (code output : alloc.vec.Vec prog.Inst) (budget remaining : Usize) (frag : compile.Frag)
+    (other : List U32) (fail : code.val[0]?.map prog.Inst.op = some .Fail)
+    (cap : code.val.length < 2 ^ 31) (bounds : BoundedJumps code.val other)
+    (run : compile.lower_literal rune fold code budget goShape = .ok (.Ok frag, output, remaining)) :
+    LowerLeaf code.val output.val budget remaining frag other := by
+  have emit (op : prog.InstOp) (arg start len width : U32) (jump : jumpField op false) (single : op ≠ .Alt)
+      (cost : ∀ i : prog.Inst, i.op = op → i.arg = arg → width.val ≤ lowerInstBytes i) :
+      compile.emit_lower code budget goShape op arg start len width = .ok (.Ok frag, output, remaining) →
+        LowerLeaf code.val output.val budget remaining frag other :=
+    leaf_emit code output budget remaining goShape op arg start len width frag other fail cap bounds jump single cost
+  have invalid (run : (if goShape then compile.emit_lower code budget goShape .Rune1 rune 0#u32 0#u32 3#u32
+      else .ok (.Ok compile.Frag.FAIL, code, budget)) = .ok (.Ok frag, output, remaining))
+      (hrune : 2048 ≤ rune.val) : LowerLeaf code.val output.val budget remaining frag other := by
+    split at run
+    · apply emit .Rune1 rune 0#u32 0#u32 3#u32 rfl (by simp) _ run
+      intro i ho ha
+      simp only [lowerInstBytes, ho, ha]
+      split_ifs <;> simp_all <;> omega
+    · have eq := Result.ok_injective run
+      simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
+      obtain ⟨rfl, rfl, rfl⟩ := eq
+      exact leaf_fail fail bounds
+  have plain (width : U32) (h : width.val = if rune.val < 128 then 1 else if rune.val < 2048 then 2
+      else if rune.val < 65536 then 3 else 4) :
+      compile.emit_lower code budget goShape .Rune1 rune 0#u32 0#u32 width = .ok (.Ok frag, output, remaining) →
+        LowerLeaf code.val output.val budget remaining frag other :=
+    emit .Rune1 rune 0#u32 0#u32 width rfl (by simp) (by intro i ho ha; simp [lowerInstBytes, ho, ha, h])
+  let width : Result U32 := if rune < 128#u32 then .ok 1#u32 else if rune < 2048#u32 then .ok 2#u32
+    else if rune < 65536#u32 then .ok 3#u32 else .ok 4#u32
+  have basic (h : (do
+      let w ← width
+      compile.emit_lower code budget goShape .Rune1 rune 0#u32 0#u32 w) = .ok (.Ok frag, output, remaining)) :
+      LowerLeaf code.val output.val budget remaining frag other := by
+    obtain ⟨w, hw, he⟩ := lower_bind_ok (act := width) h
+    apply plain w ?_ he
+    dsimp only [width] at hw
+    split_ifs at hw <;>
+      rw [← Result.ok_injective hw] <;>
+      simp only [UScalar.lt_equiv, show (128#u32).val = 128 from rfl,
+        show (2048#u32).val = 2048 from rfl, show (65536#u32).val = 65536 from rfl,
+        show (1#u32).val = 1 from rfl, show (2#u32).val = 2 from rfl,
+        show (3#u32).val = 3 from rfl, show (4#u32).val = 4 from rfl] at * <;>
+      split_ifs <;> omega
+  unfold compile.lower_literal at run
+  split at run
+  · exact invalid run (by simp [compile.MAX_RUNE, UScalar.lt_equiv] at *; omega)
+  · split at run
+    case' isTrue =>
+      split at run
+      case isTrue => exact invalid run (by simp [UScalar.le_equiv] at *; omega)
+    all_goals
+      split at run
+      · obtain ⟨o, ho, hr⟩ := lower_bind_ok (act := compile.fold_literal_inst rune) run
+        cases o with
+        | none => exact basic hr
+        | some t =>
+          obtain ⟨op, a, b, c⟩ := t
+          have eq := fold_literal_opcode rune op a b c ho
+          subst op
+          exact emit .RuneFold a b c 1#u32 rfl (by simp)
+            (by intro i h _; simp [lowerInstBytes, h]) hr
+      · exact basic run
+
+private def argSlot (e : U32) : U32 :=
+  U32.ofNatCore (2 * linkIndex e + 1) (by
+    have := U32.le_max e
+    simp only [linkIndex, UScalarTy.numBits]
+    omega)
+
+private theorem argSlot_index (e : U32) : linkIndex (argSlot e) = linkIndex e := by
+  simp only [linkIndex, argSlot, U32.ofNatCore_val_eq]
+  omega
+
+private theorem argSlot_arg (e : U32) : linkArg (argSlot e) = true := by
+  simp [linkArg, argSlot, U32.ofNatCore_val_eq]
+
+private theorem open_valid {code : List prog.Inst} {f : compile.Frag} {xs : List U32}
+    (h : OpenList code f.head f.tail xs) : ∀ e ∈ xs, ValidEntry code e :=
+  fun _ hmem => follows_valid h.2.2.2 hmem
+
+private theorem patch_preserves_weight {before after : List prog.Inst} {xs : List U32}
+    {target : U32} (fields : ∀ e, readLink after e =
+      if e ∈ xs then some target else readLink before e)
+    (valid : ∀ e ∈ xs, ValidEntry before e)
+    {pc : U32} {i j : prog.Inst} (old : before[linkIndex pc]? = some i)
+    (new : after[linkIndex pc]? = some j) (same : i.op = j.op) :
+    lowerInstBytes j = lowerInstBytes i := by
+  unfold lowerInstBytes
+  rw [← same]
+  cases h : i.op <;> try rfl
+  have he : argSlot pc ∉ xs := by
+    intro hm
+    obtain ⟨_, op, hop, hslot⟩ := valid (argSlot pc) hm
+    simp only [argSlot_index, old, Option.map_some, Option.some.injEq, h] at hop
+    simp [← hop, argSlot_arg, jumpField] at hslot
+  have hw := fields (argSlot pc)
+  simp only [ite_eq_right he, readLink, argSlot_index, new, old, Option.map_some, argSlot_arg,
+    field, ite_true, Option.some.injEq] at hw
+  rw [hw]
+
+private theorem frame_fail {before after : List prog.Inst} (h : CodeFrame before after)
+    (fail : before[0]?.map prog.Inst.op = some .Fail) :
+    after[0]?.map prog.Inst.op = some .Fail := by
+  have eq := congrArg (fun l => l[0]?.map Prod.fst) h.2
+  simp only [List.getElem?_map, Option.map_map] at eq
+  exact eq.trans fail
+
+/-- A live concatenation shifts the left potential by the right fragment's
+minimum. Patch writes are exactly the cross-region edges used by that shift. -/
+theorem lower_cat_region (code : Slice prog.Inst) (first second : compile.Frag)
+    (xs ys other : List U32) (p q : Nat → Option Nat)
+    (active : first.pc ≠ 0#u32 ∧ second.pc ≠ 0#u32)
+    (left : LowerRegion code.val first xs p) (right : LowerRegion code.val second ys q)
+    (distinct : ∀ pc, p pc = none ∨ q pc = none)
+    (ownLeft : ∀ e ∈ xs, (p (linkIndex e)).isSome)
+    (ownRight : ∀ e ∈ ys, (q (linkIndex e)).isSome)
+    (bounds : BoundedJumps code.val (xs ++ ys ++ other)) :
+    ∃ frag after, compile.cat code first second = .ok (frag, after) ∧
+      LowerRegion after.val frag ys (fun pc =>
+        ((p pc).map (· + second.min_bytes.val)).or (q pc)) ∧
+      BoundedJumps after.val (ys ++ other) := by
+  have disjoint : ∀ e ∈ xs, e ∉ ys := by
+    intro e hx hy
+    have hp := ownLeft e hx
+    have hq := ownRight e hy
+    rcases distinct (linkIndex e) with h | h <;> simp_all
+  obtain ⟨frag, after, run, entry, width, targets, frame, fields, hb⟩ :=
+    cat_refines code first second xs ys other active left.1 right.1 disjoint bounds
+  have nz (pc : U32) (h : pc ≠ 0#u32) : pc.val ≠ 0 := by
+    intro z
+    exact h (UScalar.eq_of_val_eq z)
+  obtain ⟨n₀, atFirst, bFirst⟩ := left.2.2.1 (nz _ active.1)
+  obtain ⟨m₀, atSecond, bSecond⟩ := right.2.2.1 (nz _ active.2)
+  refine ⟨frag, after, run, ⟨targets, frame_fail frame left.2.1, ?_, ?_⟩, hb⟩
+  · intro _
+    refine ⟨n₀ + second.min_bytes.val, by simp [entry, atFirst], ?_⟩
+    rw [width]
+    exact (Nat.min_le_right ..).trans (Nat.add_le_add_right bFirst _)
+  · intro e j n lookup slot hp
+    obtain ⟨i, old, same⟩ := frame_opcode frame lookup
+    have weight := patch_preserves_weight fields (open_valid left.1.2) old lookup same
+    rw [← same] at slot
+    have w := fields e
+    simp only [readLink, old, lookup, Option.map_some] at w
+    cases hP : p (linkIndex e) with
+    | none =>
+      have hQ : q (linkIndex e) = some n := by simpa [hP] using hp
+      have hx : e ∉ xs := by intro h; simpa [hP] using ownLeft e h
+      have step := right.2.2.2 e i n old slot hQ
+      by_cases hy : e ∈ ys
+      · simpa [hy, weight] using step
+      · simp only [hy, ite_false] at step ⊢
+        simp only [hx, ite_false, Option.some.injEq] at w
+        rw [w, weight]
+        rcases step with z | ⟨m, hm, bound, le⟩
+        · exact Or.inl z
+        · have hnone : p (field i (linkArg e)).val = none := by
+            rcases distinct (field i (linkArg e)).val with h | h
+            · exact h
+            · simp [hm] at h
+          exact Or.inr ⟨m, by simp [hnone, hm], by rwa [frame.1], le⟩
+    | some k =>
+      have hn : n = k + second.min_bytes.val := by simpa [hP, eq_comm] using hp
+      subst n
+      have hQ : q (linkIndex e) = none := by
+        rcases distinct (linkIndex e) with h | h
+        · simp [hP] at h
+        · exact h
+      have hy : e ∉ ys := by intro h; simpa [hQ] using ownRight e h
+      have step := left.2.2.2 e i k old slot hP
+      simp only [hy, ite_false, weight]
+      by_cases hx : e ∈ xs
+      · simp only [hx, ite_true, Option.some.injEq] at w
+        simp only [hx, ite_true] at step
+        rw [w]
+        have hnone : p second.pc.val = none := by
+          rcases distinct second.pc.val with h | h
+          · exact h
+          · simp [atSecond] at h
+        exact Or.inr ⟨m₀, by simp [hnone, atSecond], by rw [frame.1]; exact right.1.1, by omega⟩
+      · simp only [hx, ite_false, Option.some.injEq] at w
+        simp only [hx, ite_false] at step
+        rw [w]
+        rcases step with z | ⟨m, hm, bound, le⟩
+        · exact Or.inl z
+        · exact Or.inr ⟨m + second.min_bytes.val, by simp [hm], by rwa [frame.1], by omega⟩
 
 private def nodeMask (nodes : Slice syntax.Node) (id : U32) : Option U8 :=
   nodes.val[id.val]?.bind (fun n => emptyMask n.op)
@@ -618,6 +1160,11 @@ theorem coalesce_concat_sound (p : Program) (a b c : Nat) (w : EmptyWidth)
 #print axioms lower_kernel_atomic_refines
 #print axioms lower_kernel_no_match_refines
 #print axioms lower_kernel_atomic_valid_targets
+#print axioms LowerRegion.min_utf8_sound
+#print axioms lower_region_finalize
+#print axioms lower_emit_region
+#print axioms lower_literal_region
+#print axioms lower_cat_region
 #print axioms coalesce_concat_refines
 #print axioms coalesce_concat_sound
 
