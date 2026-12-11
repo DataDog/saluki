@@ -36,7 +36,8 @@ use agent_data_plane_config::shared::{ForwarderHttpProtocol, V3SeriesMode};
 use agent_data_plane_config::{ConfigValue, Provenance, SalukiConfiguration};
 use bytesize::ByteSize;
 use datadog_agent_config::{
-    drive, parse_size_in_bytes, DatadogConfigWitness, DatadogConfiguration, TranslateError, TranslateErrors,
+    drive, env_decode::decode, parse_size_in_bytes, DatadogConfigWitness, DatadogConfiguration, EnvDecode,
+    TranslateError, TranslateErrors,
 };
 use tracing::warn;
 
@@ -895,8 +896,12 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_apm_config_span_derived_primary_tags(&mut self, value: serde_json::Value) {
         // The trace-agent reads this setting as a string list only in a serverless context, so a value that isn't a
-        // list of strings must not fail translation outside it. Like the Agent's string-slice cast, a string is a list
-        // of its whitespace-separated words, and any other value is an empty list.
+        // list of strings must not fail translation outside it. Like the Agent's string-slice cast, a string is a JSON
+        // array of strings or else a list of its whitespace-separated words, and any other value is an empty list.
+        let value = match value {
+            serde_json::Value::String(tags) => decode(&tags, EnvDecode::StringList).unwrap_or_default(),
+            value => value,
+        };
         self.config.domains.traces.span_derived_primary_tags = match value {
             serde_json::Value::Array(items) => items
                 .into_iter()
@@ -905,7 +910,6 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
                     _ => None,
                 })
                 .collect(),
-            serde_json::Value::String(tags) => tags.split_whitespace().map(str::to_owned).collect(),
             _ => Vec::new(),
         };
     }
@@ -2717,18 +2721,31 @@ mod tests {
     #[test]
     fn span_derived_primary_tags_that_are_not_a_list_never_fail_translation() {
         // A deployment outside a serverless context ignores the setting, so a value that the trace-agent wouldn't read
-        // as a list must translate. A string is a list of its words.
-        for (value, expected) in [
-            (json!(["a.tag", "b.tag"]), vec!["a.tag", "b.tag"]),
-            (json!("a.tag  b.tag"), vec!["a.tag", "b.tag"]),
-            (json!(r#"{"a": "b"}"#), vec![r#"{"a":"#, r#""b"}"#]),
-            (json!({ "a": "b" }), vec![]),
-            (json!(["a.tag", 1, null]), vec!["a.tag"]),
-            (json!(null), vec![]),
+        // as a list must translate. The Agent reads a string from a file as a JSON array of strings, else as its words
+        // (`cast.ToStringSliceE`), and a value from the environment only as a JSON array (`ParseEnvJSON`).
+        for (file, env, expected) in [
+            (json!(["a.tag", "b.tag"]), "", vec!["a.tag", "b.tag"]),
+            (json!("a.tag  b.tag"), "", vec!["a.tag", "b.tag"]),
+            (json!(r#"["a.tag", "b.tag"]"#), "", vec!["a.tag", "b.tag"]),
+            (json!(null), r#"["a.tag", "b.tag"]"#, vec!["a.tag", "b.tag"]),
+            (json!(["file.tag"]), "a.tag b.tag", vec![]),
+            (json!(r#"{"a": "b"}"#), "", vec![r#"{"a":"#, r#""b"}"#]),
+            (json!({ "a": "b" }), "", vec![]),
+            (json!(["a.tag", 1, null]), "", vec!["a.tag"]),
+            (json!(null), "", vec![]),
         ] {
-            let (config, errors) = translate_explicit(json!({ "apm_config": { "span_derived_primary_tags": value } }));
-            assert!(errors.is_none(), "{value}: {errors:?}");
-            assert_eq!(config.domains.traces.span_derived_primary_tags, expected, "{value}");
+            let mut base = json!({ "apm_config": { "span_derived_primary_tags": file } });
+            if !env.is_empty() {
+                let vars = [("DD_APM_SPAN_DERIVED_PRIMARY_TAGS".to_string(), env.to_string())];
+                apply_datadog_env_vars(&mut base, vars, true).expect("environment variables decode");
+            }
+
+            let (config, errors) = translate_explicit(base);
+            assert!(errors.is_none(), "{file} {env:?}: {errors:?}");
+            assert_eq!(
+                config.domains.traces.span_derived_primary_tags, expected,
+                "{file} {env:?}"
+            );
         }
     }
 
