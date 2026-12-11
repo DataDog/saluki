@@ -134,6 +134,7 @@ async fn build_source() -> (Box<DogStatsD>, SocketAddr) {
         eol_required: EolRequired::default(),
         workload_provider: None,
         packet_forwarder_target: None,
+        listening: DogStatsDListening::new(),
     });
 
     (source, listen_addr)
@@ -180,6 +181,26 @@ async fn background_work_runs_as_the_sources_own_children() {
         .shutdown()
         .await
         .expect("every child should have stopped on its own");
+}
+
+#[tokio::test]
+async fn listening_is_raised_only_once_the_listeners_accept_traffic() {
+    // The build binds the listener, but the source doesn't accept traffic until it runs a task for the listener.
+    let (source, _) = build_source().await;
+    let listening = source.listening.clone();
+    assert!(
+        !listening.is_listening(),
+        "a built source that doesn't run doesn't accept traffic"
+    );
+
+    let (control, _outputs) = run_source(TestComponentDriver::options(), source).await;
+    control.wait_until_ready().await;
+    assert!(
+        listening.is_listening(),
+        "a ready source with a listener accepts traffic"
+    );
+
+    control.shutdown().await.expect("the source should stop cleanly");
 }
 
 #[tokio::test]
@@ -360,6 +381,23 @@ async fn drive_source(registry: ResourceRegistry, config: DogStatsDConfiguration
         .with_resource_registry(registry)
         .source(config)
         .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn listening_is_never_raised_without_listeners() {
+    let config = listenerless_config(ListenerRequirement::Optional);
+    let listening = config.listening.clone();
+
+    let (control, _outputs) = drive_source(ResourceRegistry::new(), config)
+        .await
+        .expect("the source should build without listeners");
+    control.wait_until_ready().await;
+    assert!(
+        !listening.is_listening(),
+        "a source without listeners doesn't accept traffic"
+    );
+    control.shutdown().await.expect("the source should stop cleanly");
 }
 
 #[cfg(unix)]

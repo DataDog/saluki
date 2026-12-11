@@ -663,6 +663,7 @@ default values.
 | `skip_ssl_validation`                                           | Skip TLS cert validation                        |
 | `statsd_forward_host`                                           | UDP packet forwarding destination host          |
 | `telemetry.dogstatsd_origin`                                    | Per-origin processed metrics and context counts |
+| `telemetry.offlinereporter.enabled`                             | Report DogStatsD offline time after a restart   |
 
 ### `additional_endpoints`
 
@@ -1304,6 +1305,25 @@ while any of its contexts are counted in overflow; the total across all series i
 reports 0 briefly before its series is removed. This limit is separate from the DogStatsD source's
 per-origin processed-counter limit.
 
+### `telemetry.offlinereporter.enabled`
+
+When `telemetry.offlinereporter.enabled` is `true`, ADP reads the Unix time in
+`<run_path>/agent_data_plane_heartbeat` at startup. When its DogStatsD listeners accept traffic, ADP sends
+the time since that value, in seconds, as the gauge
+`datadog.agent.data_plane.dogstatsd.offline_duration_seconds` with ADP's hostname. ADP then writes the
+current time to the file, and again every `telemetry.offlinereporter.heartbeat_interval`. On the first run,
+when no previous value exists, ADP sends nothing.
+
+The core Agent writes its heartbeat from startup. ADP writes it only while DogStatsD accepts traffic, so a
+restart that fails before the listeners start doesn't shorten the next report.
+
+The core Agent does the same with `<run_path>/agent_heartbeat` and the gauge
+`datadog.agent.dogstatsd.offline_duration_seconds`. ADP uses its own file and metric name, so the two
+processes don't overwrite each other's heartbeat when they share `run_path`.
+
+ADP reports nothing when `run_path` is unset, when DogStatsD is disabled, or when the previous value is
+later than the current time.
+
 
 
 ---
@@ -1717,6 +1737,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `syslog_rfc`                                                                               | Use RFC-style syslog header                        |
 | `syslog_uri`                                                                               | Syslog destination URI                             |
 | `tags`                                                                                     | Global tags for EKS Fargate OTLP metrics           |
+| `telemetry.offlinereporter.heartbeat_interval`                                             | Heartbeat write interval for the offline reporter  |
 | `tls_handshake_timeout`                                                                    | HTTP TLS handshake timeout                         |
 | `use_proxy_for_cloud_metadata`                                                             | Proxy cloud metadata endpoints                     |
 | `use_v2_api.series`                                                                        | Send series via V2 protobuf endpoint               |
@@ -2230,6 +2251,11 @@ key logging. Protect the generated file as sensitive data.
 
 When neither `apm_config.env` nor `env` is set, the first `env:` entry in `tags`, then in
 `extra_tags`, supplies the trace environment.
+
+### `telemetry.offlinereporter.heartbeat_interval`
+
+ADP reads a Go duration, such as `5s`, or a bare integer count of nanoseconds, as the core Agent does. A
+value that can't be read counts as zero. A zero interval turns the offline reporter off, with a warning.
 
 ### `tls_handshake_timeout`
 

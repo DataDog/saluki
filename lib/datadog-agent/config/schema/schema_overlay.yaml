@@ -4516,6 +4516,36 @@ inventory:
       reports 0 briefly before its series is removed. This limit is separate from the DogStatsD source's
       per-origin processed-counter limit.
 
+  telemetry.offlinereporter.enabled:
+    support: partial
+    pipelines: [dogstatsd]
+    description: "Report DogStatsD offline time after a restart"
+    documentation: |-
+      When `telemetry.offlinereporter.enabled` is `true`, ADP reads the Unix time in
+      `<run_path>/agent_data_plane_heartbeat` at startup. When its DogStatsD listeners accept traffic, ADP sends
+      the time since that value, in seconds, as the gauge
+      `datadog.agent.data_plane.dogstatsd.offline_duration_seconds` with ADP's hostname. ADP then writes the
+      current time to the file, and again every `telemetry.offlinereporter.heartbeat_interval`. On the first run,
+      when no previous value exists, ADP sends nothing.
+
+      The core Agent writes its heartbeat from startup. ADP writes it only while DogStatsD accepts traffic, so a
+      restart that fails before the listeners start doesn't shorten the next report.
+
+      The core Agent does the same with `<run_path>/agent_heartbeat` and the gauge
+      `datadog.agent.dogstatsd.offline_duration_seconds`. ADP uses its own file and metric name, so the two
+      processes don't overwrite each other's heartbeat when they share `run_path`.
+
+      ADP reports nothing when `run_path` is unset, when DogStatsD is disabled, or when the previous value is
+      later than the current time.
+
+  telemetry.offlinereporter.heartbeat_interval:
+    support: full
+    pipelines: [dogstatsd]
+    description: "Heartbeat write interval for the offline reporter"
+    documentation: |-
+      ADP reads a Go duration, such as `5s`, or a bare integer count of nanoseconds, as the core Agent does. A
+      value that can't be read counts as zero. A zero interval turns the offline reporter off, with a warning.
+
   tls_handshake_timeout:
     support: full
     pipelines: [cross_cutting]
@@ -6538,8 +6568,6 @@ excluded:
   tag_value_split_separator: "ignored in initial audit 2026-04-23"
   telemetry.checks: "ignored in initial audit 2026-04-23"
   telemetry.enabled: "ignored in second bulk edit 2026-05-06"
-  telemetry.offlinereporter.enabled: "2026-06-10 Agent lifecycle heartbeat/gap reporter (comp/offlinereporter); no ADP equivalent."
-  telemetry.offlinereporter.heartbeat_interval: "2026-06-10 Heartbeat write interval for offline reporter; same excluded subsystem."
   telemetry.python_memory: "ignored in initial audit 2026-04-23"
   trace_agent_host_socket_path: "ignored in initial audit 2026-04-23"
   tracemalloc_blacklist: "ignored in initial audit 2026-04-23"
