@@ -904,7 +904,7 @@ logs:
 ```
 
 If you include a `metrics` section, set `min_series`, `series` or both, even if the step also declares a known
-difference:
+difference or `absent`:
 
 - `min_series`: the minimum number of series that each side is expected to hold after the filter that removes
   internal telemetry.
@@ -914,6 +914,8 @@ difference:
   a series of any name can meet it. See
   [Check a tag when the names are random](#check-a-tag-when-the-names-are-random). A criterion can also set
   `absent_tag_keys`. See [Check that a tag is absent](#check-that-a-tag-is-absent).
+- `absent`: series that neither side may hold, by `name` or `name_prefix`. See
+  [Check that a side drops a series](#check-that-a-side-drops-a-series).
 
 For traces, set expectations under `traces`:
 
@@ -1018,6 +1020,27 @@ load reached the side, and its tags reached the filter:
 If a side holds a series that meets the rest of a criterion and holds an absent key, the failure lists such series
 and their tags with that key. `intake_has_metric` has no `absent_tag_keys`: it passes on the first poll that meets
 its criteria, so a series that arrives later could hold the key.
+
+#### Check that a side drops a series
+
+If both sides ignore a setting that drops a metric, they agree. An `absent` entry names a series that neither side may
+hold: `{name: ...}` for one name, or `{name_prefix: ...}` for every name with the prefix. The entry looks at the name
+alone, whatever the tags and the type of the series. Like `traces.absent`, it takes no `side`.
+
+A side that holds nothing also holds no absent series. So `absent` alone is not an expectation: set `series` for a
+metric of the same load that the setting keeps, so that the load reached the side:
+
+```yaml
+metrics:
+  series:
+    - {name: kept.metric}
+  absent:
+    - {name: blocked.metric}
+    - {name_prefix: dropped.}
+```
+
+The check runs after the filter that removes internal telemetry, so a name or a prefix that the filter removes is an
+error. If a side holds a matching series, the failure names the side and lists up to three such series.
 
 #### Check span tags at each intake
 
