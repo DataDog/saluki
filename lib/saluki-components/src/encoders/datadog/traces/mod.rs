@@ -1218,7 +1218,7 @@ fn log_replaced_function_tags(payload_attributes: &[(MetaString, AttributeValue)
     if let Some((_, existing)) = existing {
         if existing.as_string().map(AsRef::as_ref) != Some(function_tags) {
             debug!(
-                existing = ?existing,
+                ?existing,
                 replacement = function_tags,
                 "The trace payload already has function tags. Replacing them."
             );
