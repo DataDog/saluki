@@ -1949,7 +1949,7 @@ impl<'a> SeriesResources<'a> {
             return Self::default();
         }
 
-        Self::from_tags(tags(), tags_deduplicator)
+        Self::from_tags(tags().filter(|tag| Self::is_reserved_tag(tag)), tags_deduplicator)
     }
 
     /// Reads resources from tags in precedence order. At least one tag must be reserved.
