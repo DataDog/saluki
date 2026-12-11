@@ -394,6 +394,29 @@ private theorem lower_bind_ok {α β : Type} {act : Result α} {next : α → Re
   | vis e k => simp at run
   | div => simp at run
 
+unseal Result in
+open Lean.Order Aeneas.Data.Coinductive in
+private theorem lower_loop_ok {α β : Type} (body : α → Result (ControlFlow α β))
+    (inv : α → Prop) (post : β → Prop)
+    (step : ∀ x y, inv x → body x = .ok y →
+      match y with | .cont x' => inv x' | .done out => post out)
+    {x : α} {out : β} (initial : inv x) (run : loop body x = .ok out) : post out := by
+  revert x out initial run
+  apply loop.fixpoint_induct body (fun f => ∀ x out, inv x → f x = .ok out → post out)
+  · apply admissible_pi
+    intro x
+    apply admissible_apply (fun (_ : α) (r : Result β) => ∀ (out : β), inv x → r = Result.ok out → post out) x
+    intro c hc hall out hx h
+    have hret : CCPO.csup hc = ITree.ret out := h
+    have hm := ITree.csup_ret_mem hc hret
+    exact hall _ hm out hx rfl
+  · intro f ih x out hx run
+    obtain ⟨y, hy, h⟩ := lower_bind_ok run
+    have inv' := step x y hx hy
+    cases y with
+    | cont x' => exact ih x' out inv' h
+    | done v => exact Result.ok_injective h ▸ inv'
+
 private theorem emit_lower_ok {code output : alloc.vec.Vec prog.Inst} {budget remaining : Usize}
     {goShape : Bool} {op : prog.InstOp} {arg start len width : U32} {frag : compile.Frag}
     (run : compile.emit_lower code budget goShape op arg start len width = .ok (.Ok frag, output, remaining)) :
@@ -503,7 +526,7 @@ def LowerLeaf (before after : List prog.Inst) (budget remaining : Usize)
     (∀ pc, (potential pc).isSome → before.length ≤ pc ∧ pc < after.length) ∧
     (∀ e ∈ exits, (potential (linkIndex e)).isSome) ∧
     ((frag = compile.Frag.FAIL ∧ after = before ∧ remaining = budget) ∨
-      ∃ i, after = before ++ [i] ∧ remaining.val = budget.val - 16)
+      ∃ i, after = before ++ [i] ∧ remaining.val = budget.val - 16 ∧ 16 ≤ budget.val)
 
 private theorem leaf_fail {code : List prog.Inst} {budget : Usize} {other : List U32}
     (fail : code[0]?.map prog.Inst.op = some .Fail) (bounds : BoundedJumps code other) :
@@ -522,7 +545,7 @@ private theorem leaf_emit (code output : alloc.vec.Vec prog.Inst) (budget remain
     start len width frag other fail cap (packed_of_emit_ok code output budget remaining goShape op arg start len
       width frag run) bounds jump single cost run
   refine ⟨[frag.head], fun pc => if pc = frag.pc.val then some width.val else none,
-    region, hb, ?_, ?_, Or.inr ⟨i, hout, hrem⟩⟩
+    region, hb, ?_, ?_, Or.inr ⟨i, hout, hrem, emit_lower_budget run⟩⟩
   · intro pc hc
     have eq : pc = frag.pc.val := by simpa using hc
     subst pc
@@ -597,6 +620,97 @@ theorem lower_literal_region (rune : U32) (fold goShape : Bool)
             (by intro i h _; simp [lowerInstBytes, h]) hr
       · exact basic run
 
+/-- Class-pool bookkeeping does not change the fragment proof: a nontrivial
+class emits one consuming instruction, irrespective of its arena indices. -/
+theorem lower_class_region (shape : compile.ClassShape) (id : U32) (span : syntax.PoolSpan)
+    (code output : alloc.vec.Vec prog.Inst) (ids starts ids' starts' : Children)
+    (budget remaining : Usize) (goShape : Bool) (frag : compile.Frag) (other : List U32)
+    (fail : code.val[0]?.map prog.Inst.op = some .Fail) (cap : code.val.length < 2 ^ 31)
+    (bounds : BoundedJumps code.val other)
+    (run : compile.lower_class shape id span code ids starts budget goShape =
+      .ok (.Ok frag, output, ids', starts', remaining)) :
+    LowerLeaf code.val output.val budget remaining frag other := by
+  have liftEmit {op arg start len width} {action : Result (core.result.Result compile.Frag compile.Limit ×
+      alloc.vec.Vec prog.Inst × Usize)} {newIds newStarts : Children}
+      (run : (do
+        let (r, insts, rem) ← action
+        Result.ok (r, insts, newIds, newStarts, rem)) = .ok (.Ok frag, output, ids', starts', remaining))
+      (hj : jumpField op false) (hs : op ≠ .Alt)
+      (hw : ∀ i : prog.Inst, i.op = op → i.arg = arg → width.val ≤ lowerInstBytes i)
+      (eq : action = compile.emit_lower code budget goShape op arg start len width) :
+      LowerLeaf code.val output.val budget remaining frag other := by
+    subst action
+    obtain ⟨⟨r, insts, rem⟩, he, hr⟩ := lower_bind_ok run
+    obtain ⟨rfl, rfl, _, _, rfl⟩ := by
+      simpa only [Prod.mk.injEq] using Result.ok_injective hr
+    exact leaf_emit code insts budget rem goShape op arg start len width frag other fail cap bounds hj hs hw he
+  have unchanged (h : (Result.ok (.Ok compile.Frag.FAIL, code, ids, starts, budget) :
+      Result (core.result.Result compile.Frag compile.Limit × alloc.vec.Vec prog.Inst × Children × Children × Usize)) =
+      .ok (.Ok frag, output, ids', starts', remaining)) :
+      LowerLeaf code.val output.val budget remaining frag other := by
+    obtain ⟨rfl, rfl, _, _, rfl⟩ := by
+      simpa only [Prod.mk.injEq, core.result.Result.Ok.injEq] using Result.ok_injective h
+    exact leaf_fail fail bounds
+  cases shape
+  · exact unchanged run
+  · unfold compile.lower_class at run
+    obtain ⟨⟨r, insts, rem⟩, he, hr⟩ := lower_bind_ok run
+    obtain ⟨rfl, rfl, _, _, rfl⟩ := by
+      simpa only [Prod.mk.injEq] using Result.ok_injective hr
+    exact lower_literal_region _ false goShape code insts budget rem frag other fail cap bounds he
+  · exact liftEmit run (show jumpField .RuneAny false by rfl) (by simp)
+      (by intro i h _; simp [lowerInstBytes, h]) rfl
+  · exact liftEmit run (show jumpField .RuneAnyNotNL false by rfl) (by simp)
+      (by intro i h _; simp [lowerInstBytes, h]) rfl
+  · simp only [compile.lower_class] at run
+    split at run
+    · obtain ⟨i, _, h⟩ := lower_bind_ok run
+      obtain ⟨newStarts, _, h⟩ := lower_bind_ok h
+      obtain ⟨oldIndex, _, h⟩ := lower_bind_ok h
+      obtain ⟨⟨newIds, newStarts'⟩, _, h⟩ := lower_bind_ok h
+      exact liftEmit h (show jumpField .Rune false by rfl) (by simp)
+        (by intro j h _; simp [lowerInstBytes, h]) rfl
+    · exact unchanged run
+  · unfold compile.lower_class at run
+    obtain ⟨i, _, h⟩ := lower_bind_ok run
+    obtain ⟨newStarts, _, h⟩ := lower_bind_ok h
+    obtain ⟨oldIndex, _, h⟩ := lower_bind_ok h
+    obtain ⟨⟨newIds, newStarts'⟩, _, h⟩ := lower_bind_ok h
+    exact liftEmit h (show jumpField .Rune false by rfl) (by simp)
+      (by intro j h _; simp [lowerInstBytes, h]) rfl
+
+/-- Both capture boundaries emit a zero-cost instruction. -/
+theorem lower_capture_region (index : U32) (closing goShape : Bool)
+    (code output : alloc.vec.Vec prog.Inst) (budget remaining : Usize) (frag : compile.Frag)
+    (other : List U32) (fail : code.val[0]?.map prog.Inst.op = some .Fail)
+    (cap : code.val.length < 2 ^ 31) (bounds : BoundedJumps code.val other)
+    (run : compile.emit_capture code budget goShape index closing = .ok (.Ok frag, output, remaining)) :
+    LowerLeaf code.val output.val budget remaining frag other := by
+  unfold compile.emit_capture at run
+  obtain ⟨slot, _, emit⟩ := lower_bind_ok run
+  exact leaf_emit code output budget remaining goShape .Capture slot 0#u32 0#u32 0#u32 frag other
+    fail cap bounds rfl (by simp) (by intro i h _; simp [lowerInstBytes, h]) emit
+
+private theorem lower_alternate_next_shape {children : Slice U32} {next end_ : U32}
+    {prior : compile.Frag} {frames output : alloc.vec.Vec compile.LowerFrame} {step : compile.LowerStep}
+    (run : compile.lower_alternate_next children next end_ prior frames = .ok (.Ok step, output)) :
+    (step = .Resume prior ∧ output = frames) ∨
+      ∃ child next', step = .Enter child ∧ output.val = frames.val ++ [.Alternate prior next' end_] := by
+  unfold compile.lower_alternate_next at run
+  split at run
+  · exact Or.inl (by simpa only [Prod.mk.injEq, core.result.Result.Ok.injEq] using (Result.ok_injective run).symm)
+  · obtain ⟨next', _, run⟩ := lower_bind_ok run
+    obtain ⟨frames', push, run⟩ := lower_bind_ok run
+    obtain ⟨ix, _, run⟩ := lower_bind_ok run
+    obtain ⟨child, _, run⟩ := lower_bind_ok run
+    obtain ⟨rfl, rfl⟩ := by
+      simpa only [Prod.mk.injEq, core.result.Result.Ok.injEq] using Result.ok_injective run
+    unfold alloc.vec.Vec.push at push
+    dsimp only at push
+    split at push
+    · exact Or.inr ⟨child, next', rfl, by simp [← Result.ok_injective push, List.concat_eq_append]⟩
+    · simp at push
+
 private def argSlot (e : U32) : U32 :=
   U32.ofNatCore (2 * linkIndex e + 1) (by
     have := U32.le_max e
@@ -606,6 +720,95 @@ private def argSlot (e : U32) : U32 :=
 private theorem argSlot_index (e : U32) : linkIndex (argSlot e) = linkIndex e := by
   simp only [linkIndex, argSlot, U32.ofNatCore_val_eq]
   omega
+
+private theorem lower_region_frame {before after : List prog.Inst} {frag : compile.Frag}
+    {xs : List U32} {p : Nat → Option Nat} (region : LowerRegion before frag xs p)
+    (length : before.length ≤ after.length) (fail : after[0]?.map prog.Inst.op = some .Fail)
+    (own : ∀ e ∈ xs, (p (linkIndex e)).isSome)
+    (preserve : ∀ pc, (p pc).isSome → after[pc]? = before[pc]?) :
+    LowerRegion after frag xs p := by
+  refine ⟨⟨region.1.1.trans_le length, region.1.2.1, region.1.2.2.1, region.1.2.2.2.1, ?_⟩,
+    fail, region.2.2.1, ?_⟩
+  · have follow {ys : List U32} (keep : ∀ e ∈ ys, after[linkIndex e]? = before[linkIndex e]?)
+        (h : Follows before 0#u32 ys) : Follows after 0#u32 ys := by
+      induction ys with
+      | nil => trivial
+      | cons e ys ih =>
+        have he := keep e (by simp)
+        exact ⟨by simpa only [ValidEntry, he] using h.1, by simpa only [readLink, he] using h.2.1,
+          ih (fun e hm => keep e (List.mem_cons_of_mem _ hm)) h.2.2⟩
+    exact follow (fun e h => preserve _ (own e h)) region.1.2.2.2.2
+  · intro e i n lookup slot atHere
+    rw [preserve _ (by simp [atHere])] at lookup
+    have h := region.2.2.2 e i n lookup slot atHere
+    split_ifs at h ⊢ with he
+    · exact h
+    · rcases h with z | ⟨m, hm, lt, le⟩
+      · exact Or.inl z
+      · exact Or.inr ⟨m, hm, lt.trans_le length, le⟩
+
+private def LowerSegment (code : List prog.Inst) (frag : compile.Frag) (lo hi : Nat) : Prop :=
+  ∃ xs p, LowerRegion code frag xs p ∧
+    (∀ pc, (p pc).isSome → lo ≤ pc ∧ pc < hi ∧ pc < code.length) ∧
+    (∀ e ∈ xs, (p (linkIndex e)).isSome)
+
+private theorem LowerSegment.frame {before after : List prog.Inst} {frag : compile.Frag} {lo hi : Nat}
+    (cert : LowerSegment before frag lo hi) (length : before.length ≤ after.length)
+    (fail : after[0]?.map prog.Inst.op = some .Fail)
+    (preserve : ∀ pc < hi, after[pc]? = before[pc]?) : LowerSegment after frag lo hi := by
+  obtain ⟨xs, p, h, footprint, own⟩ := cert
+  exact ⟨xs, p, lower_region_frame h length fail own (fun pc hp => preserve pc (footprint pc hp).2.1),
+    fun pc hp => let ⟨hl, hh, hb⟩ := footprint pc hp; ⟨hl, hh, hb.trans_le length⟩, own⟩
+
+private theorem LowerSegment.weaken {code : List prog.Inst} {frag : compile.Frag} {lo hi lo' hi' : Nat}
+    (cert : LowerSegment code frag lo hi) (low : lo' ≤ lo) (high : hi ≤ hi') : LowerSegment code frag lo' hi' := by
+  obtain ⟨xs, p, h, supp, own⟩ := cert
+  exact ⟨xs, p, h, fun pc hp => let ⟨hl, hh, hb⟩ := supp pc hp; ⟨low.trans hl, hh.trans_le high, hb⟩, own⟩
+
+private theorem LowerSegment.fail {code : List prog.Inst} {lo hi : Nat}
+    (fail : code[0]?.map prog.Inst.op = some .Fail) : LowerSegment code compile.Frag.FAIL lo hi :=
+  ⟨[], fun _ => none, lower_fail_region fail, by simp, by simp⟩
+
+private def LowerGrowth (before after : List prog.Inst) (budget remaining : Usize) (cut : Nat) : Prop :=
+  before.length ≤ after.length ∧
+  16 * after.length + remaining.val ≤ 16 * before.length + budget.val ∧
+  ∀ pc < cut, after[pc]? = before[pc]?
+
+private theorem LowerGrowth.refl (code : List prog.Inst) (budget : Usize) (cut : Nat) :
+    LowerGrowth code code budget budget cut := ⟨Nat.le_refl _, Nat.le_refl _, fun _ _ => rfl⟩
+
+private theorem LowerGrowth.trans {a b c : List prog.Inst} {g h j : Usize} {cut : Nat}
+    (x : LowerGrowth a b g h cut) (y : LowerGrowth b c h j cut) : LowerGrowth a c g j cut :=
+  ⟨x.1.trans y.1, y.2.1.trans x.2.1, fun pc hp => (y.2.2 pc hp).trans (x.2.2 pc hp)⟩
+
+private theorem LowerGrowth.weaken {a b : List prog.Inst} {g h : Usize} {cut cut' : Nat}
+    (x : LowerGrowth a b g h cut) (le : cut' ≤ cut) : LowerGrowth a b g h cut' :=
+  ⟨x.1, x.2.1, fun pc hp => x.2.2 pc (hp.trans_le le)⟩
+
+private theorem lower_leaf_segment {a b : List prog.Inst} {g h : Usize} {other : List U32}
+    {frag : compile.Frag} (leaf : LowerLeaf a b g h frag other) :
+    LowerSegment b frag a.length b.length ∧ LowerGrowth a b g h a.length := by
+  obtain ⟨xs, p, region, _, supp, own, shape⟩ := leaf
+  refine ⟨⟨xs, p, region, fun pc hp => let ⟨hl, hh⟩ := supp pc hp; ⟨hl, hh, hh⟩, own⟩, ?_⟩
+  rcases shape with ⟨_, rfl, rfl⟩ | ⟨i, rfl, hb, room⟩
+  · exact LowerGrowth.refl _ _ _
+  · refine ⟨by simp, ?_, fun _ hp => List.getElem?_append_left hp⟩
+    simp [hb]
+    omega
+
+private def allLowerSlots : List U32 :=
+  List.ofFn (n := 2 ^ 32) (fun i => U32.ofNatCore i.val i.isLt)
+
+private theorem allLowerSlots_mem (e : U32) : e ∈ allLowerSlots := by
+  have h : e.val < 2 ^ 32 := e.bv.isLt
+  rw [allLowerSlots, List.mem_ofFn]
+  exact ⟨⟨e.val, h⟩, UScalar.eq_of_val_eq (by simp [U32.ofNatCore_val_eq])⟩
+
+private theorem lower_bounds_any (code : List prog.Inst) (xs : List U32) :
+    BoundedJumps code (xs ++ allLowerSlots) := by
+  intro e _ h
+  exact (h (List.mem_append_right _ (allLowerSlots_mem e))).elim
+
 
 private theorem argSlot_arg (e : U32) : linkArg (argSlot e) = true := by
   simp [linkArg, argSlot, U32.ofNatCore_val_eq]
@@ -720,6 +923,576 @@ theorem lower_cat_region (code : Slice prog.Inst) (first second : compile.Frag)
         rcases step with z | ⟨m, hm, bound, le⟩
         · exact Or.inl z
         · exact Or.inr ⟨m + second.min_bytes.val, by simp [hm], by rwa [frame.1], by omega⟩
+
+private def lowerOut (pc : Nat) (cap : pc < 2 ^ 31) : U32 := U32.ofNatCore (2 * pc) (by
+  change 2 * pc < 2 ^ 32
+  omega)
+
+private theorem lowerOut_index (pc : Nat) (cap : pc < 2 ^ 31) : linkIndex (lowerOut pc cap) = pc := by
+  simp [linkIndex, lowerOut, U32.ofNatCore_val_eq]
+
+private theorem lowerOut_arg (pc : Nat) (cap : pc < 2 ^ 31) : linkArg (lowerOut pc cap) = false :=
+  (linkArg_false _).mpr (by simp [lowerOut, U32.ofNatCore_val_eq])
+
+private theorem lower_frame_lookup {a b : List prog.Inst} (frame : CodeFrame a b)
+    {pc : Nat} (cap : pc < 2 ^ 31)
+    (unchanged : ∀ e, linkIndex e = pc → readLink b e = readLink a e) :
+    b[pc]? = a[pc]? := by
+  have h := congrArg (fun l : List _ => l[pc]?) frame.2
+  simp only [List.getElem?_map] at h
+  cases hb : b[pc]? <;> cases ha : a[pc]? <;> simp only [hb, ha, Option.map_none, Option.map_some,
+    Option.some.injEq, reduceCtorEq] at h ⊢
+  rename_i j i
+  have hout := unchanged (lowerOut pc cap) (lowerOut_index pc cap)
+  have harg := unchanged (argSlot (lowerOut pc cap)) (by rw [argSlot_index, lowerOut_index])
+  simp only [readLink, lowerOut_index, lowerOut_arg, argSlot_index, argSlot_arg, ha, hb,
+    Option.map_some, field, Bool.false_eq_true, ite_false, ite_true, Option.some.injEq] at hout harg
+  cases i; cases j
+  simp_all only [instData, Prod.mk.injEq, prog.Inst.mk.injEq]
+
+private theorem lower_cat_segment {code after : Slice prog.Inst} {first second frag : compile.Frag}
+    {lo mid : Nat} {budget : Usize} (cap : code.val.length ≤ 2 ^ 31) (splitAt : mid ≤ code.val.length)
+    (hlo : lo ≤ mid) (left : LowerSegment code.val first lo mid)
+    (right : LowerSegment code.val second mid code.val.length)
+    (run : compile.cat code first second = .ok (frag, after)) :
+    LowerSegment after.val frag lo after.val.length ∧ LowerGrowth code.val after.val budget budget lo := by
+  obtain ⟨xs, p, hleft, sx, ox⟩ := left
+  obtain ⟨ys, q, hright, sy, oy⟩ := right
+  by_cases live : first.pc ≠ 0#u32 ∧ second.pc ≠ 0#u32
+  · have distinct (pc : Nat) : p pc = none ∨ q pc = none := by
+      cases hp : p pc <;> cases hq : q pc <;> try simp
+      have x := sx pc (by simp [hp]); have y := sy pc (by simp [hq]); omega
+    have disjoint : ∀ e ∈ xs, e ∉ ys := by
+      intro e hx hy
+      have x := sx _ (ox e hx); have y := sy _ (oy e hy); omega
+    obtain ⟨new, out, cat, region, _⟩ := lower_cat_region code first second xs ys allLowerSlots p q live
+      hleft hright distinct ox oy (lower_bounds_any _ (xs ++ ys))
+    obtain ⟨new', out', laws, _, _, _, frame, fields, _⟩ := cat_refines code first second xs ys allLowerSlots
+      live hleft.1 hright.1 disjoint (lower_bounds_any _ (xs ++ ys))
+    have e := Result.ok_injective (cat.symm.trans run)
+    have e' := Result.ok_injective (laws.symm.trans run)
+    simp only [Prod.mk.injEq] at e e'
+    obtain ⟨rfl, rfl⟩ := e
+    obtain ⟨rfl, rfl⟩ := e'
+    refine ⟨⟨ys, _, region, ?_, ?_⟩, ?_⟩
+    · intro pc hp
+      rw [frame.1]
+      have hsome : (p pc).isSome ∨ (q pc).isSome := by
+        cases x : p pc <;> cases y : q pc <;> simp [x, y] at hp ⊢
+      rcases hsome with hp | hq
+      · have h := sx pc hp; exact ⟨h.1, h.2.1.trans_le splitAt, h.2.2⟩
+      · have h := sy pc hq; exact ⟨hlo.trans h.1, h.2.1, h.2.2⟩
+    · intro e he
+      have y := oy e he
+      cases x : p (linkIndex e) <;> simp [x, y]
+    · refine ⟨by rw [frame.1], by rw [frame.1], ?_⟩
+      intro pc hpc
+      apply lower_frame_lookup frame (by omega)
+      intro e he
+      rw [fields, ite_eq_right]
+      intro hm
+      have h := sx _ (ox e hm)
+      omega
+  · have dead : first.pc = 0#u32 ∨ second.pc = 0#u32 := by push_neg at live; tauto
+    have h := (cat_fail_refines code first second dead (Nat.zero_lt_of_lt hleft.1.1)).1
+    have eq := Result.ok_injective (h.symm.trans run)
+    simp only [Prod.mk.injEq] at eq
+    obtain ⟨rfl, rfl⟩ := eq
+    exact ⟨LowerSegment.fail hleft.2.1, LowerGrowth.refl _ _ _⟩
+
+private def lowerRoom (code : List prog.Inst) (budget : Usize) : Prop :=
+  16 * code.length + budget.val < 16 * 2 ^ 31
+
+private theorem lowerRoom.emit {code : List prog.Inst} {budget : Usize}
+    (h : lowerRoom code budget) (room : 16 ≤ budget.val) : code.length < 2 ^ 31 := by
+  unfold lowerRoom at h
+  omega
+
+private theorem lower_emit_segment {code output : alloc.vec.Vec prog.Inst} {budget remaining : Usize}
+    {goShape : Bool} {op : prog.InstOp} {arg start len width : U32} {frag : compile.Frag}
+    (fail : code.val[0]?.map prog.Inst.op = some .Fail) (room : lowerRoom code.val budget)
+    (jump : jumpField op false) (single : op ≠ .Alt)
+    (cost : ∀ i : prog.Inst, i.op = op → i.arg = arg → width.val ≤ lowerInstBytes i)
+    (run : compile.emit_lower code budget goShape op arg start len width = .ok (.Ok frag, output, remaining)) :
+    LowerSegment output.val frag code.val.length output.val.length ∧
+      LowerGrowth code.val output.val budget remaining code.val.length :=
+  lower_leaf_segment (leaf_emit code output budget remaining goShape op arg start len width frag
+    ([] ++ allLowerSlots) fail (room.emit (emit_lower_budget run)) (lower_bounds_any _ []) jump single cost run)
+
+private theorem lower_literal_segment {code output : alloc.vec.Vec prog.Inst} {budget remaining : Usize}
+    {goShape fold : Bool} {rune : U32} {frag : compile.Frag}
+    (fail : code.val[0]?.map prog.Inst.op = some .Fail) (room : lowerRoom code.val budget)
+    (run : compile.lower_literal rune fold code budget goShape = .ok (.Ok frag, output, remaining)) :
+    LowerSegment output.val frag code.val.length output.val.length ∧
+      LowerGrowth code.val output.val budget remaining code.val.length :=
+  lower_leaf_segment (lower_literal_region rune fold goShape code output budget remaining frag
+    ([] ++ allLowerSlots) fail (by unfold lowerRoom at room; omega) (lower_bounds_any _ []) run)
+
+private theorem lower_branch_shape {code output : alloc.vec.Vec prog.Inst} {budget remaining : Usize}
+    {linear goShape linear' : Bool} {body branch : compile.Frag} {flags : syntax.Flags}
+    (nonempty : 0 < code.val.length) (room : lowerRoom code.val budget)
+    (run : compile.emit_branch code budget linear goShape body flags = .ok (.Ok branch, output, remaining, linear')) :
+    ∃ i, output.val = code.val ++ [i] ∧ i.op = .Alt ∧ branch.pc.val = code.val.length ∧
+      branch.min_bytes = 0#u32 ∧ OpenList output.val branch.head branch.tail [branch.head] ∧
+      linkIndex branch.head = branch.pc.val ∧
+      (∀ e, linkIndex e = branch.pc.val → e ≠ branch.head → field i (linkArg e) = body.pc) ∧
+      LowerGrowth code.val output.val budget remaining code.val.length := by
+  unfold compile.emit_branch at run
+  obtain ⟨⟨r, tmp, rem⟩, emit, run⟩ := lower_bind_ok run
+  cases r with
+  | Err u => cases u; simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok fresh =>
+    have enough := emit_lower_budget emit
+    obtain ⟨f, out, rem', i, hemit, hout, hi, ha, ho, _, hrem, hpc, hsize, hh, hm, _, _⟩ :=
+      emit_refines code budget .Alt 0#u32 0#u32 0#u32 0#u32 ([] ++ allLowerSlots) enough nonempty
+        (room.emit enough) (by decide) trivial (by simp) (lower_bounds_any _ [])
+    have eq := Result.ok_injective (hemit.symm.trans (emit_lower_ok emit))
+    simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
+    obtain ⟨rfl, rfl, rfl⟩ := eq
+    let idx := UScalar.cast .Usize f.pc
+    have hidx : idx.val = code.val.length := (U32.cast_Usize_val_eq f.pc).trans hpc
+    obtain ⟨⟨old, back⟩, index, hold, hback⟩ :=
+      success (alloc.vec.Vec.index_mut_usize_spec out idx (by simpa [hidx, ← hpc] using hsize))
+    have lookup : out.val[idx.val]? = some i := by simp [hout, hidx]
+    have hold' : old = i := hold.trans (List.getElem?_eq_some_iff.mp lookup).choose_spec
+    have eval (toArg exitArg : Bool) (order : compile.repeat_branch_order flags = .ok (toArg, exitArg))
+        (opposite : exitArg = !toArg) :
+        ∃ j, output.val = code.val ++ [j] ∧ j.op = .Alt ∧ branch.pc.val = code.val.length ∧
+          branch.min_bytes = 0#u32 ∧ OpenList output.val branch.head branch.tail [branch.head] ∧
+          linkIndex branch.head = branch.pc.val ∧
+          (∀ e, linkIndex e = branch.pc.val → e ≠ branch.head → field j (linkArg e) = body.pc) ∧
+          LowerGrowth code.val output.val budget remaining code.val.length := by
+      let j := if toArg then { i with arg := body.pc } else { i with out := body.pc }
+      let exit := f.head ||| core.convert.num.FromU32Bool.from exitArg
+      have res : output = out.set idx j ∧ branch = { f with head := exit, tail := exit } ∧ remaining = rem' := by
+        have h := run
+        have indexed : out.index_mut_usize (UScalar.cast .Usize f.pc) = .ok (old, back) := index
+        simp [core.result.Result.Insts.CoreOpsTry.branch, bind_tc_eq, order, lift, indexed, hold', hback] at h
+        cases toArg <;>
+          simp [prog.Inst.link, j, Result.ok.injEq, core.result.Result.Ok.injEq] at h <;>
+          exact ⟨h.2.1.symm, h.1.symm, h.2.2.1.symm⟩
+      obtain ⟨rfl, rfl, rfl⟩ := res
+      have hj : (out.set idx j).val = code.val ++ [j] := by
+        rw [alloc.vec.Vec.set_val_eq, hidx, hout, List.set_append_right _ _ (Nat.le_refl _)]
+        simp
+      have jo : j.op = .Alt := by cases toArg <;> exact hi
+      have exitIdx : linkIndex exit = f.pc.val := by
+        unfold exit linkIndex
+        rw [UScalar.val_or, Nat.or_div_two, hh]
+        cases exitArg <;> simp [core.convert.num.FromU32Bool.from]
+      have exitSide : linkArg exit = exitArg := by
+        cases exitArg
+        · apply (linkArg_false _).mpr
+          simp [exit, UScalar.val_or, core.convert.num.FromU32Bool.from, hh]
+        · unfold linkArg
+          simp [exit, UScalar.val_or, core.convert.num.FromU32Bool.from, Nat.or_mod_two_eq_one]
+      have atExit : (code.val ++ [j])[linkIndex exit]? = some j := by simp [exitIdx, hpc]
+      refine ⟨j, hj, jo, hpc, hm, ⟨rfl, rfl, by simp, ?_⟩, exitIdx, ?_, ?_⟩
+      · change ValidEntry (out.set idx j).val exit ∧ readLink (out.set idx j).val exit = some 0#u32 ∧ True
+        rw [hj]
+        exact ⟨⟨by omega, .Alt, by simp [atExit, jo], trivial⟩,
+          by rw [readLink, atExit]; cases toArg <;> simp [exitSide, opposite, field, j, ho, ha], trivial⟩
+      · intro e he ne
+        change linkIndex e = f.pc.val at he
+        have hn : linkArg e ≠ exitArg := by
+          intro hs
+          apply ne
+          apply UScalar.eq_of_val_eq
+          change e.val = exit.val
+          unfold linkIndex at he exitIdx
+          have hv : e.val % 2 = exit.val % 2 := by
+            have eq := hs.trans exitSide.symm
+            unfold linkArg at eq
+            by_cases hz : e.val % 2 = 0 <;> by_cases hz' : exit.val % 2 = 0 <;> simp_all <;> omega
+          omega
+        cases toArg <;> simp_all [field, j]
+      · rw [hj]
+        refine ⟨by simp, ?_, fun _ hp => List.getElem?_append_left hp⟩
+        simp [hrem]
+        omega
+    have order := repeat_branch_order_refines flags
+    split at order
+    · exact eval false true order rfl
+    · exact eval true false order rfl
+
+
+private theorem lower_split_rebuild {code after : List prog.Inst} {i : prog.Inst}
+    {body branch out : compile.Frag} {xs : List U32} {p : Nat → Option Nat} {lo : Nat}
+    (region : LowerRegion code body xs p)
+    (foot : ∀ pc, (p pc).isSome → lo ≤ pc ∧ pc < code.length)
+    (own : ∀ e ∈ xs, (p (linkIndex e)).isSome)
+    (hlo : lo ≤ code.length) (iAlt : i.op = .Alt) (bpc : branch.pc.val = code.length)
+    (exitIdx : linkIndex branch.head = branch.pc.val)
+    (bodyEdge : ∀ e, linkIndex e = branch.pc.val → e ≠ branch.head → field i (linkArg e) = body.pc)
+    (looping : Bool) (entry : (out.pc = body.pc ∧ out.min_bytes = body.min_bytes) ∨
+      (out.pc = branch.pc ∧ out.min_bytes = 0#u32))
+    (chain : OpenList after out.head out.tail (branch.head :: if looping then [] else xs))
+    (frame : CodeFrame (code ++ [i]) after)
+    (fields : ∀ e, readLink after e =
+      if looping then if e ∈ xs then some branch.pc else readLink (code ++ [i]) e
+      else if xs ≠ [] ∧ e = branch.head then some body.head else readLink (code ++ [i]) e) :
+    LowerSegment after out lo after.length := by
+  let q := fun pc => if pc = code.length then some 0 else p pc
+  let exits := branch.head :: if looping then [] else xs
+  have len : after.length = code.length + 1 := by simp [frame.1]
+  have nonempty := Nat.zero_lt_of_lt region.1.1
+  have embed {pc n} (hp : p pc = some n) : q pc = some n := by
+    have h := (foot pc (by simp [hp])).2
+    simp [q, Nat.ne_of_lt h, hp]
+  have hwidth (e : U32) (j k : prog.Inst) (old : (code ++ [i])[linkIndex e]? = some j)
+      (new : after[linkIndex e]? = some k) (opcode : j.op = k.op) : lowerInstBytes k = lowerInstBytes j := by
+    cases looping
+    · have adjust (e : U32) : readLink after e =
+          if e ∈ (if xs ≠ [] then [branch.head] else []) then some body.head else readLink (code ++ [i]) e := by
+        by_cases h : xs = [] <;> simp [fields, h]
+      apply patch_preserves_weight adjust ?_ old new opcode
+      intro s hs
+      by_cases h : xs = []
+      · simp [h] at hs
+      · have he : s = branch.head := by simpa [h] using hs
+        rw [he, ValidEntry, exitIdx, bpc]
+        exact ⟨by omega, .Alt, by simp [iAlt], trivial⟩
+    · apply patch_preserves_weight (fun e => by simpa using fields e) ?_ old new opcode
+      exact open_valid (f := body) (open_snoc region.1.2 i)
+  refine ⟨exits, q, ⟨⟨?_, chain⟩, ?_, ?_, ?_⟩, ?_, ?_⟩
+  · rcases entry with ⟨h, _⟩ | ⟨h, _⟩
+    · rw [h, len]; exact region.1.1.trans_le (by omega)
+    · rw [h, bpc, len]; omega
+  · apply frame_fail frame
+    simpa only [List.getElem?_append_left nonempty] using region.2.1
+  · intro nz
+    rcases entry with ⟨h, w⟩ | ⟨h, w⟩
+    · rw [h] at nz ⊢
+      rw [w]
+      obtain ⟨n, hn, le⟩ := region.2.2.1 nz
+      exact ⟨n, embed hn, le⟩
+    · exact ⟨0, by simp [q, h, bpc], by rw [w]; decide⟩
+  · intro e k n lookup slot hq
+    obtain ⟨j, old, opcode⟩ := frame_opcode frame lookup
+    have weight := hwidth e j k old lookup opcode
+    have hw := fields e
+    simp only [readLink, lookup, old, Option.map_some] at hw
+    by_cases hpc : linkIndex e = code.length
+    · have eq : j = i := by simpa [hpc] using old.symm
+      subst j
+      have hn : n = 0 := by simpa [q, hpc, eq_comm] using hq
+      subst n
+      by_cases he : e = branch.head
+      · simp [exits, he]
+      · have notOld : e ∉ xs := fun hm => Nat.lt_irrefl _ (hpc ▸ (foot _ (own e hm)).2)
+        have tgt : field k (linkArg e) = body.pc := by
+          simpa [he, notOld, bodyEdge e (hpc.trans bpc.symm) he] using hw
+        simp only [exits, List.mem_cons, he, false_or, tgt]
+        have notExit : e ∉ (if looping then [] else xs) := by cases looping <;> simp [notOld]
+        rw [ite_eq_right notExit]
+        by_cases zero : body.pc.val = 0
+        · exact Or.inl zero
+        · obtain ⟨m, hm, _⟩ := region.2.2.1 zero
+          exact Or.inr ⟨m, embed hm, by have := region.1.1; omega, Nat.zero_le _⟩
+    · have hp : p (linkIndex e) = some n := by simpa [q, hpc] using hq
+      have lt := (foot (linkIndex e) (by simp [hp])).2
+      rw [List.getElem?_append_left lt] at old
+      have he : e ≠ branch.head := by intro he; subst e; omega
+      have step := region.2.2.2 e j n old (opcode ▸ slot) hp
+      cases looping <;> by_cases hx : e ∈ xs <;>
+        simp only [exits, List.mem_cons, List.not_mem_nil, he, hx, Bool.false_eq_true, ite_true, ite_false,
+          false_or, and_false, false_and, Option.some.injEq] at hw step ⊢
+      · rwa [weight]
+      · rw [hw, weight]
+        rcases step with dead | ⟨m, hm, lt, le⟩
+        · exact Or.inl dead
+        · exact Or.inr ⟨m, embed hm, by omega, le⟩
+      · rw [hw, weight]
+        exact Or.inr ⟨0, by simp [q, bpc], by omega, by omega⟩
+      · rw [hw, weight]
+        rcases step with dead | ⟨m, hm, lt, le⟩
+        · exact Or.inl dead
+        · exact Or.inr ⟨m, embed hm, by omega, le⟩
+  · intro pc hs
+    by_cases h : pc = code.length
+    · exact ⟨by omega, by omega, by omega⟩
+    · have ⟨l, u⟩ := foot pc (by simpa [q, h] using hs)
+      exact ⟨l, by omega, by omega⟩
+  · intro e he
+    rcases List.mem_cons.mp he with rfl | he
+    · simp [q, exitIdx, bpc]
+    · have hx : e ∈ xs := by cases looping <;> simpa using he
+      have lt := (foot _ (own e hx)).2
+      simpa [q, Nat.ne_of_lt lt] using own e hx
+
+
+open private follows_congr from GoRegexSpec.Aeneas.CompileRefinement in
+private theorem lower_split_close {code tmp : alloc.vec.Vec prog.Inst} {after : Slice prog.Inst}
+    {budget rem : Usize} {linear goShape linear' : Bool} {body branch out : compile.Frag}
+    {flags : syntax.Flags} {lo : Nat} (hlo : lo ≤ code.val.length)
+    (cert : LowerSegment code.val body lo code.val.length) (room : lowerRoom code.val budget)
+    (branchRun : compile.emit_branch code budget linear goShape body flags = .ok (.Ok branch, tmp, rem, linear'))
+    (run : compile.patch tmp.slice body.head branch.pc = .ok after)
+    (head : out.head = branch.head) (tail : out.tail = branch.tail)
+    (entry : (out.pc = body.pc ∧ out.min_bytes = body.min_bytes) ∨ (out.pc = branch.pc ∧ out.min_bytes = 0#u32)) :
+    LowerSegment after.val out lo after.val.length ∧ LowerGrowth code.val after.val budget rem lo := by
+  obtain ⟨xs, p, hbody, foot, own⟩ := cert
+  obtain ⟨i, data, opcode, bpc, _, chain, idx, edge, grow⟩ :=
+    lower_branch_shape (Nat.zero_lt_of_lt hbody.1.1) room branchRun
+  have extended : tmp.slice.val = code.val ++ [i] := data
+  obtain ⟨s, patch, frame, fields, _⟩ := patch_refines tmp.slice body.head body.tail branch.pc xs allLowerSlots
+    (extended ▸ open_snoc hbody.1.2 i) (by simp [extended, bpc]) (lower_bounds_any _ _)
+  have eq := Result.ok_injective (patch.symm.trans run)
+  subst s
+  rw [extended] at frame fields
+  rw [data] at chain
+  have outside : ∀ e ∈ xs, linkIndex e < code.val.length := fun e he => (foot _ (own e he)).2.2
+  have hchain : OpenList after.val out.head out.tail [branch.head] := by
+    rw [head, tail]
+    refine ⟨chain.1, chain.2.1, chain.2.2.1, follows_congr frame ?_ chain.2.2.2⟩
+    intro e he
+    obtain rfl := List.mem_singleton.mp he
+    exact (fields branch.head).trans (ite_eq_right (fun hm => by have h := outside _ hm; omega))
+  refine ⟨lower_split_rebuild hbody (fun pc hp => ⟨(foot pc hp).1, (foot pc hp).2.2⟩)
+      own hlo opcode bpc idx edge true entry hchain frame fields, ?_⟩
+  have len : after.val.length = tmp.val.length := by simp [frame.1, data]
+  refine ⟨by rw [len]; exact grow.1, by rw [len]; exact grow.2.1, ?_⟩
+  intro pc hpc
+  have cap : pc < 2 ^ 31 := by unfold lowerRoom at room; omega
+  rw [lower_frame_lookup frame cap, List.getElem?_append_left (hpc.trans_le hlo)]
+  intro e he
+  rw [fields, ite_eq_right]
+  intro hm
+  have h := (foot _ (own e hm)).1
+  omega
+
+private theorem lower_split_append {code tmp : alloc.vec.Vec prog.Inst} {after : Slice prog.Inst}
+    {budget rem : Usize} {linear goShape linear' : Bool} {body branch out : compile.Frag}
+    {flags : syntax.Flags} {lo : Nat} (hlo : lo ≤ code.val.length)
+    (cert : LowerSegment code.val body lo code.val.length) (room : lowerRoom code.val budget)
+    (branchRun : compile.emit_branch code budget linear goShape body flags = .ok (.Ok branch, tmp, rem, linear'))
+    (run : compile.append tmp.slice branch body = .ok (out, after)) :
+    LowerSegment after.val out lo after.val.length ∧ LowerGrowth code.val after.val budget rem lo := by
+  obtain ⟨xs, p, hbody, foot, own⟩ := cert
+  obtain ⟨i, data, opcode, bpc, width, chain, idx, edge, grow⟩ :=
+    lower_branch_shape (Nat.zero_lt_of_lt hbody.1.1) room branchRun
+  have extended : tmp.slice.val = code.val ++ [i] := data
+  have tail : branch.tail = branch.head := chain.2.1
+  obtain ⟨o, s, app, entry, w, chain', frame, fields, _⟩ :=
+    append_refines tmp.slice branch body [branch.head] xs allLowerSlots chain (extended ▸ open_snoc hbody.1.2 i)
+      (fun e he hx => by have := (foot _ (own e hx)).2.2; obtain rfl := List.mem_singleton.mp he; omega)
+      (lower_bounds_any _ ([branch.head] ++ xs))
+  have eq := Result.ok_injective (app.symm.trans run)
+  simp only [Prod.mk.injEq] at eq
+  obtain ⟨rfl, rfl⟩ := eq
+  rw [extended] at frame fields
+  simp only [tail, List.cons_ne_nil, not_false_eq_true, true_and] at fields
+  refine ⟨lower_split_rebuild hbody (fun pc hp => ⟨(foot pc hp).1, (foot pc hp).2.2⟩)
+      own hlo opcode bpc idx edge false (Or.inr ⟨entry, w.trans width⟩) chain' frame
+      (fun e => by simpa using fields e), ?_⟩
+  have len : s.val.length = tmp.val.length := by simp [frame.1, data]
+  refine ⟨by rw [len]; exact grow.1, by rw [len]; exact grow.2.1, ?_⟩
+  intro pc hpc
+  have cap : pc < 2 ^ 31 := by unfold lowerRoom at room; omega
+  rw [lower_frame_lookup frame cap, List.getElem?_append_left (hpc.trans_le hlo)]
+  intro e he
+  have hne : e ≠ branch.head := by intro ht; rw [ht] at he; omega
+  simp [fields, hne]
+
+
+private theorem LowerGrowth.room {a b : List prog.Inst} {g h : Usize} {cut : Nat}
+    (growth : LowerGrowth a b g h cut) (room : lowerRoom a g) : lowerRoom b h :=
+  Nat.lt_of_le_of_lt growth.2.1 room
+
+private theorem lower_nop_segment {code output : alloc.vec.Vec prog.Inst} {budget remaining : Usize}
+    {goShape : Bool} {frag : compile.Frag} (fail : code.val[0]?.map prog.Inst.op = some .Fail)
+    (room : lowerRoom code.val budget)
+    (run : compile.emit_lower code budget goShape .Nop 0#u32 0#u32 0#u32 0#u32 =
+      .ok (.Ok frag, output, remaining)) :
+    LowerSegment output.val frag code.val.length output.val.length ∧
+      LowerGrowth code.val output.val budget remaining code.val.length :=
+  lower_emit_segment (op := .Nop) fail room rfl (by simp) (by intro i h _; simp [lowerInstBytes, h]) run
+
+private abbrev LowerCode := alloc.vec.Vec prog.Inst
+private abbrev LowerFragResult := core.result.Result compile.Frag compile.Limit
+
+open Lean.Parser.Tactic in
+local macro "lower_rust_branch" loc:location : tactic => `(tactic|
+  (simp [core.result.Result.Insts.CoreOpsTry.branch,
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+    lift, bind_tc_eq, alloc.vec.Vec.deref_mut] $loc))
+
+private theorem lower_plus_segment {code output : LowerCode} {budget remaining : Usize}
+    {linear goShape linear' : Bool} {flags : syntax.Flags} {body frag : compile.Frag} {lo : Nat}
+    (hlo : lo ≤ code.val.length) (cert : LowerSegment code.val body lo code.val.length)
+    (room : lowerRoom code.val budget)
+    (run : compile.emit_plus code budget linear goShape body flags = .ok (.Ok frag, output, remaining, linear')) :
+    LowerSegment output.val frag lo output.val.length ∧ LowerGrowth code.val output.val budget remaining lo := by
+  unfold compile.emit_plus at run
+  obtain ⟨⟨r, tmp, rem, ln⟩, branch, run⟩ := lower_bind_ok run
+  cases r with
+  | Err u => cases u; lower_rust_branch at run
+  | Ok b =>
+    lower_rust_branch at run
+    obtain ⟨after, patch, run⟩ := lower_bind_ok run
+    obtain ⟨rfl, rfl, rfl, _⟩ := by
+      simpa only [Prod.mk.injEq, core.result.Result.Ok.injEq] using (Result.ok_injective run).symm
+    exact lower_split_close hlo cert room branch patch rfl rfl (Or.inl ⟨rfl, rfl⟩)
+
+private theorem lower_repeat_segment {code output : LowerCode} {budget remaining : Usize}
+    {linear goShape linear' : Bool} {flags : syntax.Flags} {kind : compile.Repeat} {body frag : compile.Frag} {lo : Nat}
+    (hlo : lo ≤ code.val.length) (cert : LowerSegment code.val body lo code.val.length)
+    (room : lowerRoom code.val budget)
+    (run : compile.lower_repeat code budget linear goShape body kind flags = .ok (.Ok frag, output, remaining, linear')) :
+    LowerSegment output.val frag lo output.val.length ∧ LowerGrowth code.val output.val budget remaining lo := by
+  have ⟨_, _, hbody, _, _⟩ := cert
+  unfold compile.lower_repeat at run
+  obtain ⟨⟨body', stationary⟩, pre, run⟩ := lower_bind_ok run
+  have same : body' = body := by
+    split at pre
+    · exact (congrArg Prod.fst (Result.ok_injective pre)).symm
+    · obtain ⟨b, _, h⟩ := lower_bind_ok pre
+      exact (congrArg Prod.fst (Result.ok_injective h)).symm
+  subst body'
+  have nop (h : (do
+      let (r, v, b) ← compile.emit_lower code budget goShape .Nop 0#u32 0#u32 0#u32 0#u32
+      Result.ok (r, v, b, linear)) = .ok (.Ok frag, output, remaining, linear')) :
+      LowerSegment output.val frag lo output.val.length ∧ LowerGrowth code.val output.val budget remaining lo := by
+    obtain ⟨⟨r, v, b⟩, he, h⟩ := lower_bind_ok h
+    obtain ⟨rfl, rfl, rfl, _⟩ := by simpa only [Prod.mk.injEq] using (Result.ok_injective h).symm
+    obtain ⟨c, g⟩ := lower_nop_segment hbody.2.1 room he
+    exact ⟨c.weaken hlo (Nat.le_refl _), g.weaken hlo⟩
+  cases stationary
+  · simp only [Bool.false_eq_true, ite_false] at run
+    cases kind with
+    | Plus => exact lower_plus_segment hlo cert room run
+    | Quest =>
+      obtain ⟨⟨r, v, b, ln⟩, he, h⟩ := lower_bind_ok run
+      cases r with
+      | Err u => cases u; lower_rust_branch at h
+      | Ok branch =>
+        lower_rust_branch at h
+        obtain ⟨⟨new, after⟩, append, h⟩ := lower_bind_ok h
+        obtain ⟨rfl, rfl, rfl, _⟩ := by
+          simpa only [Prod.mk.injEq, core.result.Result.Ok.injEq] using (Result.ok_injective h).symm
+        exact lower_split_append hlo cert room he append
+    | Star =>
+      change (if body.min_bytes = 0#u32 then _ else _) = _ at run
+      split at run
+      · obtain ⟨⟨r, v, b, ln⟩, he, h⟩ := lower_bind_ok run
+        cases r with
+        | Err u => cases u; lower_rust_branch at h
+        | Ok plus =>
+          lower_rust_branch at h
+          obtain ⟨⟨r, v', b', ln'⟩, he', h⟩ := lower_bind_ok h
+          cases r with
+          | Err u => cases u; lower_rust_branch at h
+          | Ok branch =>
+            lower_rust_branch at h
+            obtain ⟨⟨new, after⟩, append, h⟩ := lower_bind_ok h
+            obtain ⟨rfl, rfl, rfl, _⟩ := by
+              simpa only [Prod.mk.injEq, core.result.Result.Ok.injEq] using (Result.ok_injective h).symm
+            obtain ⟨plusRegion, plusGrow⟩ := lower_plus_segment hlo cert room he
+            obtain ⟨starRegion, starGrow⟩ := lower_split_append (hlo.trans plusGrow.1) plusRegion
+              (plusGrow.room room) he' append
+            exact ⟨starRegion, plusGrow.trans starGrow⟩
+      · obtain ⟨⟨r, v, b, ln⟩, he, h⟩ := lower_bind_ok run
+        cases r with
+        | Err u => cases u; lower_rust_branch at h
+        | Ok branch =>
+          lower_rust_branch at h
+          obtain ⟨after, patch, h⟩ := lower_bind_ok h
+          obtain ⟨rfl, rfl, rfl, _⟩ := by
+            simpa only [Prod.mk.injEq, core.result.Result.Ok.injEq] using (Result.ok_injective h).symm
+          obtain ⟨_, _, _, _, width, _, _, _, _⟩ := lower_branch_shape (Nat.zero_lt_of_lt hbody.1.1) room he
+          exact lower_split_close hlo cert room he patch rfl rfl (Or.inr ⟨rfl, width⟩)
+  · cases kind with
+    | Star => exact nop run
+    | Quest => exact nop run
+    | Plus =>
+      obtain ⟨rfl, rfl, rfl, _⟩ := by
+        simpa only [Prod.mk.injEq, core.result.Result.Ok.injEq] using (Result.ok_injective run).symm
+      exact ⟨cert, LowerGrowth.refl _ _ _⟩
+
+
+private theorem lower_literal_cat_segment {code output : LowerCode} {budget remaining : Usize}
+    {goShape fold : Bool} {rune : U32} {prior frag : compile.Frag} {cut : Nat}
+    (hcut : cut ≤ code.val.length) (cert : LowerSegment code.val prior cut code.val.length)
+    (room : lowerRoom code.val budget)
+    (run : compile.lower_literal_cat code budget goShape prior rune fold = .ok (.Ok frag, output, remaining)) :
+    LowerSegment output.val frag cut output.val.length ∧ LowerGrowth code.val output.val budget remaining cut := by
+  have ⟨_, _, hprior, _, _⟩ := cert
+  unfold compile.lower_literal_cat at run
+  obtain ⟨⟨r, tmp, rem⟩, lit, run⟩ := lower_bind_ok run
+  cases r with
+  | Err e => cases e; simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok next =>
+    lower_rust_branch at run
+    obtain ⟨⟨f, after⟩, cat, run⟩ := lower_bind_ok run
+    obtain ⟨rfl, rfl, rfl⟩ := by
+      simpa only [Prod.mk.injEq, core.result.Result.Ok.injEq] using Result.ok_injective run
+    obtain ⟨nextCert, grow⟩ := lower_literal_segment hprior.2.1 room lit
+    have ⟨_, _, hnext, _, _⟩ := nextCert
+    have bound := grow.room room
+    obtain ⟨region, catGrow⟩ := lower_cat_segment (budget := rem) (by
+      change tmp.val.length ≤ 2 ^ 31; unfold lowerRoom at bound; omega)
+      grow.1 hcut (cert.frame grow.1 hnext.2.1 grow.2.2) nextCert cat
+    exact ⟨region, (grow.weaken hcut).trans catGrow⟩
+
+private theorem lower_literal_run_segment {runes : Slice U32} {span : syntax.PoolSpan}
+    {flags : syntax.Flags} {code output : LowerCode} {budget remaining : Usize} {goShape : Bool}
+    {frag : compile.Frag} (fail : code.val[0]?.map prog.Inst.op = some .Fail) (room : lowerRoom code.val budget)
+    (run : compile.lower_literal_run runes span flags code budget goShape = .ok (.Ok frag, output, remaining)) :
+    LowerSegment output.val frag code.val.length output.val.length ∧
+      LowerGrowth code.val output.val budget remaining code.val.length := by
+  unfold compile.lower_literal_run at run
+  split at run
+  · exact lower_nop_segment fail room run
+  · obtain ⟨_, _, run⟩ := lower_bind_ok run
+    obtain ⟨fold, _, run⟩ := lower_bind_ok run
+    obtain ⟨start, _, run⟩ := lower_bind_ok run
+    obtain ⟨_, _, run⟩ := lower_bind_ok run
+    obtain ⟨stop, _, run⟩ := lower_bind_ok run
+    obtain ⟨rune, _, run⟩ := lower_bind_ok run
+    obtain ⟨⟨r, tmp, rem⟩, lit, run⟩ := lower_bind_ok run
+    obtain ⟨ix, _, run⟩ := lower_bind_ok run
+    let cut := code.val.length
+    let valid (c : LowerCode) (b : Usize) (res : LowerFragResult) : Prop :=
+      match res with
+      | .Err _ => True
+      | .Ok f => LowerSegment c.val f cut c.val.length ∧ LowerGrowth code.val c.val budget b cut
+    have initial : valid tmp rem r := by
+      cases r with
+      | Err => trivial
+      | Ok => exact lower_literal_segment fail room lit
+    unfold compile.lower_literal_run_loop at run
+    exact lower_loop_ok _ (fun (c, b, res, _) => valid c b res) (fun (res, c, b) => valid c b res)
+      (by
+        rintro ⟨c, b, res, ix⟩ y hv h
+        simp only [compile.lower_literal_run_loop.body] at h
+        split at h
+        · cases res with
+          | Err =>
+            simp only [bind_ok, Bool.false_eq_true, ite_false] at h
+            obtain rfl := (Result.ok_injective h).symm
+            trivial
+          | Ok prior =>
+            simp only [bind_ok, ite_true] at h
+            obtain ⟨⟨c', b', r'⟩, step, h⟩ := lower_bind_ok h
+            obtain ⟨ix', _, h⟩ := lower_bind_ok h
+            obtain rfl := (Result.ok_injective h).symm
+            change valid c' b' r'
+            cases r' with
+            | Err => trivial
+            | Ok next =>
+              obtain ⟨rune, _, step⟩ := lower_bind_ok step
+              obtain ⟨⟨r'', c'', b''⟩, cat, h⟩ := lower_bind_ok step
+              obtain ⟨rfl, rfl, rfl⟩ := by
+                simpa only [Prod.mk.injEq] using Result.ok_injective h
+              obtain ⟨cert, growth⟩ := hv
+              obtain ⟨region, grow⟩ := lower_literal_cat_segment growth.1 cert (growth.room room) cat
+              exact ⟨region, growth.trans grow⟩
+        · obtain rfl := (Result.ok_injective h).symm
+          exact hv) initial run
+
+
 
 private def nodeMask (nodes : Slice syntax.Node) (id : U32) : Option U8 :=
   nodes.val[id.val]?.bind (fun n => emptyMask n.op)
@@ -1165,6 +1938,11 @@ theorem coalesce_concat_sound (p : Program) (a b c : Nat) (w : EmptyWidth)
 #print axioms lower_emit_region
 #print axioms lower_literal_region
 #print axioms lower_cat_region
+#print axioms lower_class_region
+#print axioms lower_capture_region
+#print axioms lower_alternate_next_shape
+#print axioms lower_literal_run_segment
+#print axioms lower_repeat_segment
 #print axioms coalesce_concat_refines
 #print axioms coalesce_concat_sound
 
