@@ -255,9 +255,15 @@ impl TagStoreQuerier {
     ///
     /// When an entity is aliased, the tags for the aliased entity will be visited instead of any tags for the entity itself.
     ///
+    /// The `none` cardinality has no tags, as in the Agent's tag store.
+    ///
     /// Returns `Some(SharedTagSet)` with all tags for the entity at the requested cardinality level, or `None` if the
     /// entity has no tags at the requested cardinality level or if the entity doesn't exist.
     pub fn get_entity_tags(&self, entity_id: &EntityId, cardinality: OriginTagCardinality) -> Option<SharedTagSet> {
+        if cardinality == OriginTagCardinality::None {
+            return None;
+        }
+
         const CARDINALITY_LEVELS: [OriginTagCardinality; 3] = [
             OriginTagCardinality::Low,
             OriginTagCardinality::Orchestrator,
@@ -553,6 +559,29 @@ mod tests {
 
         let high_actual_tags = visit_tags(&querier, &entity_id, OriginTagCardinality::High);
         assert_eq!(sorted_ts(high_actual_tags), sorted_ts(high_expected_tags));
+    }
+
+    #[test]
+    fn none_cardinality_has_no_tags() {
+        // The Agent's tag store returns an empty tag set for the `none` cardinality.
+        let container_id = EntityId::Container("container-id".into());
+        let pid_id = EntityId::ContainerPid(1234);
+        let (_, low_operations) = low_cardinality!(&container_id, tags => ["service" => "foo"]);
+        let (_, orch_operations) = orch_cardinality!(&container_id, tags => ["kube_cluster_name" => "saluki"]);
+        let (_, high_operations) = high_cardinality!(&container_id, tags => ["container_name" => "foo-8xl-ah2z7"]);
+
+        let mut store = TagStore::with_entity_limit(DEFAULT_ENTITY_LIMIT);
+        for operation in low_operations.into_iter().chain(orch_operations).chain(high_operations) {
+            store.process_operation(operation);
+        }
+        store.process_operation(MetadataOperation::add_alias(pid_id.clone(), container_id.clone()));
+
+        let querier = store.querier();
+
+        assert!(querier
+            .get_entity_tags(&container_id, OriginTagCardinality::None)
+            .is_none());
+        assert!(querier.get_entity_tags(&pid_id, OriginTagCardinality::None).is_none());
     }
 
     #[test]
