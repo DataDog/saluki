@@ -1,7 +1,15 @@
+import Lean
 import GoRegexSpec.Aeneas.GoRegex
-import GoRegexSpec.CharClass
+import GoRegexSpec.PikeVM
 
 open Aeneas Aeneas.Std Aeneas.Std.WP GoRegexMIR
+-- Open the frozen definition names without changing PikeVM’s exports.
+open Lean Elab Command in
+local elab "open_pike_internals" : command => do
+  let ns := Name.str (Name.num `_private.GoRegexSpec.PikeVM 0) "GoRegexSpec"
+  modifyScope fun scope => { scope with openDecls := .simple ns [] :: scope.openDecls }
+
+open_pike_internals
 
 namespace GoRegexSpec.Aeneas
 
@@ -105,6 +113,61 @@ theorem pending_pc_refines (pc root : U16) (seeds stack : Slice U16) (restart : 
       have hi : depth'.val < stack.val.length := by scalar_tac
       simp [← hdepth', hcurrent, List.getElem?_eq_getElem hi]
   · simp [hpc]
+
+/-- A capture-free view of the Pike boundary: dequeue in priority order, visit
+    each PC once, and preserve only the destinations preceding the first accept. -/
+inductive PikeBoundaryAction where
+  | reject
+  | accept
+  | epsilon (targets : List U16)
+  | consume (target : U16)
+
+/-- The instruction interpretation is shared with Pike; context classes have
+    already been reduced to the representatives accepted by `match_empty_width`. -/
+noncomputable def pikeBoundaryAction (runes : Slice U32) (previous next : Option U8)
+    (rune : U32) (inst : prog.Inst) : Result PikeBoundaryAction := do
+  let target := UScalar.cast .U16 inst.out
+  match inst.op with
+  | prog.InstOp.Fail => .ok .reject
+  | prog.InstOp.Match => .ok .accept
+  | prog.InstOp.Nop => .ok (.epsilon [target])
+  | prog.InstOp.Capture => .ok (.epsilon [target])
+  | .Alt => pure (.epsilon [target, UScalar.cast .U16 inst.arg])
+  | .EmptyWidth =>
+      let allowed ← exec.match_empty_width previous next (UScalar.cast .U8 inst.arg)
+      pure (if allowed then .epsilon [target] else .reject)
+  | op =>
+      if rune = prog.END_OF_INPUT then pure .reject else
+        let matched ← prog.Inst.matches inst op rune runes
+        pure (if matched then .consume target else .reject)
+
+inductive PikeBoundary (code : List prog.Inst) (action : prog.Inst → Result PikeBoundaryAction) :
+    List U16 → (Nat → Bool) → (Nat → Bool) → List U16 → List U16 → Bool → Prop where
+  | exhausted : PikeBoundary code action [] seen emitted seeds seeds false
+  | skip (h : pc = 0#u16 ∨ seen pc.val = true)
+      (rest : PikeBoundary code action pending seen emitted seeds result accept) :
+      PikeBoundary code action (pc :: pending) seen emitted seeds result accept
+  | accept (fresh : pc ≠ 0#u16 ∧ seen pc.val = false) (atPc : code[pc.val]? = some inst)
+      (op : action inst = .ok .accept) :
+      PikeBoundary code action (pc :: pending) seen emitted seeds seeds true
+  | reject (fresh : pc ≠ 0#u16 ∧ seen pc.val = false) (atPc : code[pc.val]? = some inst)
+      (op : action inst = .ok .reject)
+      (rest : PikeBoundary code action pending (Function.update seen pc.val true) emitted
+        seeds result accept) :
+      PikeBoundary code action (pc :: pending) seen emitted seeds result accept
+  | epsilon (fresh : pc ≠ 0#u16 ∧ seen pc.val = false) (atPc : code[pc.val]? = some inst)
+      (op : action inst = .ok (.epsilon targets))
+      (rest : PikeBoundary code action (targets ++ pending) (Function.update seen pc.val true)
+        emitted seeds result accept) :
+      PikeBoundary code action (pc :: pending) seen emitted seeds result accept
+  | consume {target : U16} (fresh : pc ≠ 0#u16 ∧ seen pc.val = false)
+      (atPc : code[pc.val]? = some inst)
+      (op : action inst = .ok (.consume target))
+      (rest : PikeBoundary code action pending (Function.update seen pc.val true)
+        (if target = 0#u16 ∨ emitted target.val = true then emitted else Function.update emitted target.val true)
+        (if target = 0#u16 ∨ emitted target.val = true then seeds else seeds ++ [target])
+        result accept) :
+      PikeBoundary code action (pc :: pending) seen emitted seeds result accept
 
 private def withPc (pc : U16) (pending : List U16) : List U16 :=
   if pc = 0#u16 then pending else pc :: pending
@@ -240,11 +303,64 @@ private theorem spec_success {α : Type} {x : Result α} {post : α → Prop}
   | vis e k => simp at h
   | div => simp at h
 
+private abbrev DfaState := Usize × Slice U16 × Slice U64 × Slice U64 × Slice U16 × Usize × Usize × U16
+private abbrev DfaResult := Option (Usize × Bool) × Slice U16
+
+private structure DfaView where
+  pending : List U16
+  seen : Nat → Bool
+  emitted : Nat → Bool
+  seeds : List U16
+
+private def dfaView (root : U16) (seeds : Slice U16) (restart : Bool) : DfaState → DfaView
+  | (index, output, seen, emitted, stack, depth, len, pc) =>
+      ⟨pendingList pc root seeds.val stack.val restart depth.val index.val,
+        pcBit seen, pcBit emitted, output.val.take len.val⟩
+
+private def dfaBounds : DfaState → Prop
+  | (_, output, _, emitted, stack, depth, len, _) =>
+      depth.val ≤ stack.val.length ∧ len.val ≤ output.val.length ∧ emitted.val.length ≤ 256
+
+private def DfaView.result (insts : Slice prog.Inst) (action : prog.Inst → Result PikeBoundaryAction)
+    (s : DfaView) : DfaResult → Prop
+  | (none, _) => True
+  | (some (len, accept), output) => len.val ≤ output.val.length ∧
+      PikeBoundary insts.val action s.pending s.seen s.emitted s.seeds (output.val.take len.val) accept
+
+private def dfaFlow (insts : Slice prog.Inst) (action : prog.Inst → Result PikeBoundaryAction)
+    (root : U16) (seeds : Slice U16) (restart : Bool) (before : DfaView) :
+    ControlFlow DfaState DfaResult → Prop
+  | .done result => before.result insts action result
+  | .cont state => dfaBounds state ∧ ∀ result,
+      (dfaView root seeds restart state).result insts action result → before.result insts action result
+
+private theorem dfa_flow_cont (insts : Slice prog.Inst) (action : prog.Inst → Result PikeBoundaryAction)
+    (root : U16) (seeds : Slice U16) (restart : Bool) (before : DfaView) (state : DfaState)
+    (hb : dfaBounds state)
+    (hs : ∀ seeds' accept,
+      PikeBoundary insts.val action (dfaView root seeds restart state).pending
+        (dfaView root seeds restart state).seen (dfaView root seeds restart state).emitted
+        (dfaView root seeds restart state).seeds seeds' accept →
+      PikeBoundary insts.val action before.pending before.seen before.emitted before.seeds seeds' accept) :
+    dfaFlow insts action root seeds restart before (.cont state) := by
+  refine ⟨hb, ?_⟩
+  rintro ⟨(_ | ⟨len, accept⟩), output⟩ h
+  · trivial
+  · exact ⟨h.1, hs _ _ h.2⟩
+
 private theorem push_pending_list (pc arg root : U16) (seeds stack : List U16)
     (restart : Bool) (depth index : Nat) (hdepth : depth < stack.length) :
     pendingList pc root seeds (stack.set depth arg) restart (depth + 1) index =
     withPc pc (arg :: pendingList 0#u16 root seeds stack restart depth index) := by
   simp [pendingList, take_set_append _ _ _ hdepth, List.reverse_append, List.append_assoc, withPc]
+
+private theorem pike_prepend_pc (code : List prog.Inst) (action : prog.Inst → Result PikeBoundaryAction)
+    (pc : U16) (pending : List U16) (seen emitted : Nat → Bool) (seeds result : List U16) (accept : Bool)
+    (h : PikeBoundary code action (withPc pc pending) seen emitted seeds result accept) :
+    PikeBoundary code action (pc :: pending) seen emitted seeds result accept := by
+  by_cases hpc : pc = 0#u16
+  · exact .skip (Or.inl hpc) (by simpa [withPc, hpc] using h)
+  · simpa [withPc, hpc] using h
 
 private def dfaProbe (words : Slice U64) (pc : Usize) : Result (U64 × U64 × (U64 → Slice U64)) := do
   let off ← pc % 64#usize
@@ -287,6 +403,334 @@ private theorem dfa_probe_ok (words : Slice U64) (pc : Usize) (word bit : U64)
   · have hn : words.val[index.val]? = none := List.getElem?_eq_none (by omega)
     simp [Slice.index_mut_usize, Slice.index_usize, hn] at h
 
+private def dfaEmit (target : Usize) (index : Usize) (output : Slice U16)
+    (seen emitted : Slice U64) (stack : Slice U16) (depth len : Usize) :
+    Result (ControlFlow DfaState DfaResult) := do
+  let (word, bit, back) ← dfaProbe emitted target
+  if target = 0#usize ∨ word &&& bit ≠ 0#u64 then
+    .ok (.cont (index, output, seen, back word, stack, depth, len, 0#u16))
+  else if len = Slice.len output then
+    .ok (.done (none, output))
+  else
+    let out ← Slice.update output len (UScalar.cast .U16 target)
+    let len' ← len + 1#usize
+    .ok (.cont (index, out, seen, back (word ||| bit), stack, depth, len', 0#u16))
+
+private theorem cast_val_of_le {ty : UScalarTy} (dest : UScalarTy) (x : UScalar ty)
+    (h : x.val ≤ UScalar.max dest) : (UScalar.cast dest x).val = x.val := by
+  have hc := UScalar.cast_inBounds_spec dest x h
+  rw [lift, spec_ok] at hc
+  exact hc
+
+private theorem dfa_emit_refines (insts : Slice prog.Inst) (action : prog.Inst → Result PikeBoundaryAction)
+    (root : U16) (seeds : Slice U16) (restart : Bool) (index : Usize) (output : Slice U16)
+    (seen marked emitted : Slice U64) (stack : Slice U16) (depth len : Usize)
+    (current : U16) (inst : prog.Inst) (flow : ControlFlow DfaState DfaResult)
+    (bounds : dfaBounds (index, output, seen, emitted, stack, depth, len, 0#u16))
+    (fresh : current ≠ 0#u16 ∧ pcBit seen current.val = false)
+    (atPc : insts.val[current.val]? = some inst)
+    (op : action inst = .ok (.consume (UScalar.cast .U16 inst.out)))
+    (hMarked : pcBit marked = Function.update (pcBit seen) current.val true)
+    (h : dfaEmit (UScalar.cast .Usize inst.out) index output marked emitted stack depth len = .ok flow) :
+    dfaFlow insts action root seeds restart
+      ⟨current :: pendingList 0#u16 root seeds.val stack.val restart depth.val index.val,
+        pcBit seen, pcBit emitted, output.val.take len.val⟩ flow := by
+  rcases bounds with ⟨hdepth, hlen, hemit⟩
+  let dest : Usize := UScalar.cast .Usize inst.out
+  let dst : U16 := UScalar.cast .U16 inst.out
+  change dfaEmit dest index output marked emitted stack depth len = .ok flow at h
+  unfold dfaEmit at h
+  obtain ⟨⟨word, bit, back⟩, hp, h⟩ := bind_ok_inv (x := dfaProbe emitted dest) h
+  change (if dest = 0#usize ∨ word &&& bit ≠ 0#u64 then _ else _) = Result.ok flow at h
+  obtain ⟨same, test, set, stays, hd⟩ := dfa_probe_ok _ _ _ _ _ hp
+  have hcast : dest.val = inst.out.val := cast_val_of_le .Usize _ (by scalar_tac)
+  have hd' : inst.out.val ≤ UScalar.max .U16 := by
+    rw [UScalar.max_UScalarTy_U16_eq, U16.max_eq, ← hcast]
+    omega
+  have hv : dst.val = dest.val := (cast_val_of_le .U16 _ hd').trans hcast.symm
+  have hzero : (dest = 0#usize) ↔ dst = 0#u16 := by
+    constructor <;> intro h <;> apply UScalar.eq_of_val_eq
+    · rw [hv, h]
+      rfl
+    · rw [← hv, h]
+      rfl
+  have hguard : (dest = 0#usize ∨ word &&& bit ≠ 0#u64) ↔
+      (dst = 0#u16 ∨ pcBit emitted dst.val = true) := by
+    simp only [hzero, hv, ne_eq, test, Bool.not_eq_false]
+  split at h <;> rename_i guard
+  · have hf := Result.ok_injective h
+    subst flow
+    rw [same]
+    apply dfa_flow_cont _ _ _ _ _ _ _ ⟨hdepth, hlen, hemit⟩
+    intro seeds' accept rest
+    refine .consume fresh atPc op ?_
+    have hg := hguard.mp guard
+    simpa only [dfaView, hMarked, show UScalar.cast .U16 inst.out = dst from rfl, hg, ite_true]
+      using rest
+  · split at h <;> rename_i full
+    · have hf := Result.ok_injective h
+      subst flow
+      trivial
+    · have hlen' : len.val < output.val.length := by scalar_tac
+      obtain ⟨out, eout, hout⟩ := spec_success (Slice.update_spec output len (UScalar.cast .U16 dest) hlen')
+      have hmax := output.property
+      obtain ⟨len', elen, hl⟩ := spec_success (Usize.add_spec (x := len) (y := 1#usize) (by scalar_tac))
+      rw [eout, bind_ok, elen, bind_ok] at h
+      have hf := Result.ok_injective h
+      subst flow
+      rw [hout]
+      have he : UScalar.cast .U16 dest = dst := by
+        apply UScalar.eq_of_val_eq
+        rw [hv, cast_val_of_le]
+        omega
+      rw [he]
+      have hl' : len'.val = len.val + 1 := by simpa using hl
+      apply dfa_flow_cont
+      · exact ⟨hdepth, by simpa [Slice.set_val_eq, hl'] using (show len.val + 1 ≤ output.val.length by omega),
+          stays.trans_le hemit⟩
+      · intro seeds' accept rest
+        refine .consume fresh atPc op ?_
+        have hg := mt hguard.mpr guard
+        simpa only [dfaView, hMarked, show UScalar.cast .U16 inst.out = dst from rfl, hg, ite_false,
+          set, ← hv, Slice.set_val_eq, hl', take_set_append _ _ _ hlen'] using rest
+
+private noncomputable def dfaVisit (insts : Slice prog.Inst) (runes : Slice U32)
+    (previous next : Option U8) (rune : U32) (index : Usize) (output : Slice U16)
+    (seen emitted : Slice U64) (stack : Slice U16) (depth len : Usize) (current : U16) :
+    Result (ControlFlow DfaState DfaResult) := do
+  if current = 0#u16 then
+    .ok (.cont (index, output, seen, emitted, stack, depth, len, 0#u16))
+  else
+    let atPc := core.convert.num.FromUsizeU16.from current
+    let (word, bit, back) ← dfaProbe seen atPc
+    if word &&& bit ≠ 0#u64 then
+      .ok (.cont (index, output, back word, emitted, stack, depth, len, 0#u16))
+    else
+      let inst ← Slice.index_usize insts atPc
+      let marked := back (word ||| bit)
+      let target := UScalar.cast .U16 inst.out
+      let advance : U16 → Result (ControlFlow DfaState DfaResult) :=
+        fun pc => .ok (.cont (index, output, marked, emitted, stack, depth, len, pc))
+      match inst.op with
+      | prog.InstOp.Fail => advance 0#u16
+      | prog.InstOp.Match => .ok (.done (some (len, true), output))
+      | prog.InstOp.Nop => advance target
+      | prog.InstOp.Capture => advance target
+      | prog.InstOp.Alt =>
+          if depth = Slice.len stack then .ok (.done (none, output)) else
+            let stack' ← Slice.update stack depth (UScalar.cast .U16 inst.arg)
+            let depth' ← depth + 1#usize
+            .ok (.cont (index, output, marked, emitted, stack', depth', len, target))
+      | prog.InstOp.EmptyWidth =>
+          let allowed ← exec.match_empty_width previous next (UScalar.cast .U8 inst.arg)
+          advance (if allowed then target else 0#u16)
+      | op =>
+          if rune = prog.END_OF_INPUT then advance 0#u16 else
+            let matched ← prog.Inst.matches inst op rune runes
+            if matched then dfaEmit (UScalar.cast .Usize inst.out) index output marked emitted stack depth len
+            else advance 0#u16
+
+private theorem dfa_body_eq_visit (insts : Slice prog.Inst) (runes : Slice U32) (root : U16)
+    (seeds : Slice U16) (restart : Bool) (previous next : Option U8) (rune : U32)
+    (index : Usize) (output : Slice U16) (seen emitted : Slice U64) (stack : Slice U16)
+    (depth len : Usize) (pc : U16) :
+    dfa.determinize_step_loop.body insts runes root seeds restart previous next rune
+      index output seen emitted stack depth len pc = (do
+        let (current, depth', index') ← dfa.pending_pc pc seeds root restart stack depth index
+        match current with
+        | none => .ok (.done (some (len, false), output))
+        | some p => dfaVisit insts runes previous next rune index' output seen emitted stack depth' len p) := by
+  unfold dfa.determinize_step_loop.body
+  apply congrArg (Bind.bind (dfa.pending_pc pc seeds root restart stack depth index))
+  funext pending
+  rcases pending with ⟨current, depth', index'⟩
+  cases current with
+  | none => rfl
+  | some p =>
+    unfold dfaVisit
+    by_cases h : p = 0#u16
+    · subst p
+      rfl
+    · change (if p = 0#u16 then _ else _) = (if p = 0#u16 then _ else _)
+      simp only [ite_eq_right h, dfaProbe, lift, Std.bind_assoc, bind_ok]
+      congr 1
+      funext off
+      congr 1
+      funext bit
+      congr 1
+      funext addr
+      congr 1
+      funext pair
+      rcases pair with ⟨word, back⟩
+      conv_rhs =>
+        arg 1
+        change Result.ok (word, bit, back)
+      rw [bind_ok]
+      change (if (word &&& bit != 0#u64) = true then _ else _) =
+        (if word &&& bit ≠ 0#u64 then _ else _)
+      by_cases mark : word &&& bit ≠ 0#u64
+      · have hb : (word &&& bit != 0#u64) = true := bne_iff_ne.mpr mark
+        simp only [ite_eq_left hb, ite_eq_left mark]
+      · have hb : ¬ (word &&& bit != 0#u64) = true := mt bne_iff_ne.mp mark
+        simp only [ite_eq_right hb, ite_eq_right mark]
+        congr 1
+        funext inst
+        simp only [prog.Inst.impl.op, prog.Inst.impl.out, prog.Inst.impl.arg, bind_ok]
+        cases inst.op <;> try rfl
+        · apply congrArg (Std.bind (exec.match_empty_width previous next (UScalar.cast .U8 inst.arg)))
+          funext allowed
+          cases allowed <;> rfl
+        all_goals
+          change (if (rune != prog.END_OF_INPUT) = true then _ else _) =
+            (if rune = prog.END_OF_INPUT then _ else _)
+          by_cases eof : rune = prog.END_OF_INPUT
+          · have hb : ¬ (rune != prog.END_OF_INPUT) = true := fun h => bne_iff_ne.mp h eof
+            simp only [ite_eq_right hb, ite_eq_left eof]
+          · have hb : (rune != prog.END_OF_INPUT) = true := bne_iff_ne.mpr eof
+            simp only [ite_eq_left hb, ite_eq_right eof]
+            congr 1
+            funext matched
+            cases matched <;> try rfl
+            change _ = dfaEmit _ _ _ _ _ _ _ _
+            simp only [eq_self, ite_true, dfaEmit, dfaProbe, Std.bind_assoc]
+            congr 1
+            funext off'
+            congr 1
+            funext bit'
+            congr 1
+            funext index'
+            congr 1
+            funext pair'
+            rcases pair' with ⟨word', back'⟩
+            conv_rhs =>
+              arg 1
+              change Result.ok (word', bit', back')
+            rw [bind_ok]
+            let dst := UScalar.cast .Usize inst.out
+            change (if (dst != 0#usize) = true then _ else _) =
+              (if dst = 0#usize ∨ word' &&& bit' ≠ 0#u64 then _ else _)
+            by_cases z : dst = 0#usize
+            · have hzero : ¬ (dst != 0#usize) = true := fun h => bne_iff_ne.mp h z
+              simp only [ite_eq_right hzero, ite_eq_left (Or.inl z)]
+            · have hzero : (dst != 0#usize) = true := bne_iff_ne.mpr z
+              by_cases hit : word' &&& bit' = 0#u64
+              · have hg : ¬ (dst = 0#usize ∨ word' &&& bit' ≠ 0#u64) := fun h => h.elim z (fun h => h hit)
+                simp only [ite_eq_left hzero, ite_eq_left hit, ite_eq_right hg]
+              · simp only [ite_eq_left hzero, ite_eq_right hit, ite_eq_left (Or.inr hit)]
+
+private theorem dfa_visit_refines (insts : Slice prog.Inst) (runes : Slice U32) (root : U16)
+    (seeds : Slice U16) (restart : Bool) (previous next : Option U8) (rune : U32)
+    (index : Usize) (output : Slice U16) (seen emitted : Slice U64) (stack : Slice U16)
+    (depth len : Usize) (current : U16) (flow : ControlFlow DfaState DfaResult)
+    (bounds : dfaBounds (index, output, seen, emitted, stack, depth, len, 0#u16))
+    (h : dfaVisit insts runes previous next rune index output seen emitted stack depth len current =
+      .ok flow) :
+    dfaFlow insts (pikeBoundaryAction runes previous next rune) root seeds restart
+      ⟨current :: pendingList 0#u16 root seeds.val stack.val restart depth.val index.val,
+        pcBit seen, pcBit emitted, output.val.take len.val⟩ flow := by
+  unfold dfaVisit at h
+  by_cases hz : current = 0#u16
+  · rw [ite_eq_left hz] at h
+    have e := Result.ok_injective h
+    subst flow
+    apply dfa_flow_cont _ _ _ _ _ _ _ bounds
+    exact fun _ _ rest => .skip (.inl hz) rest
+  · rw [ite_eq_right hz] at h
+    let addr := core.convert.num.FromUsizeU16.from current
+    obtain ⟨⟨word, bit, back⟩, hp, h⟩ := bind_ok_inv (x := dfaProbe seen addr) h
+    change (if word &&& bit ≠ 0#u64 then _ else _) = Result.ok flow at h
+    have ha : addr.val = current.val := cast_val_of_le .Usize current (by scalar_tac)
+    obtain ⟨same, test, marked, _, _⟩ := dfa_probe_ok _ _ _ _ _ hp
+    rw [ha] at test marked
+    by_cases hit : word &&& bit = 0#u64
+    · rw [ite_eq_right (not_not_intro hit)] at h
+      obtain ⟨inst, hi, h⟩ := bind_ok_inv h
+      have atPc : insts.val[current.val]? = some inst := by
+        rw [← ha]
+        unfold Slice.index_usize at hi
+        split at hi <;> simp_all
+      have fresh := And.intro hz (test.mp hit)
+      let target := UScalar.cast .U16 inst.out
+      let action := pikeBoundaryAction runes previous next rune
+      let pending := pendingList 0#u16 root seeds.val stack.val restart depth.val index.val
+      let before : DfaView := ⟨current :: pending, pcBit seen, pcBit emitted, output.val.take len.val⟩
+      change dfaFlow insts action root seeds restart before flow
+      have reject (op : action inst = .ok .reject)
+          (he : Result.ok (.cont (index, output, back (word ||| bit), emitted, stack, depth, len, 0#u16)) =
+            Result.ok flow) : dfaFlow insts action root seeds restart before flow := by
+        have ef := Result.ok_injective he
+        subst flow
+        apply dfa_flow_cont _ _ _ _ _ _ _ ⟨bounds.1, bounds.2⟩
+        intro _ _ rest
+        exact .reject fresh atPc op (by simpa only [dfaView, marked] using rest)
+      have epsilon (op : action inst = .ok (.epsilon [target]))
+          (he : Result.ok (.cont (index, output, back (word ||| bit), emitted, stack, depth, len, target)) =
+            Result.ok flow) : dfaFlow insts action root seeds restart before flow := by
+        have ef := Result.ok_injective he
+        subst flow
+        apply dfa_flow_cont _ _ _ _ _ _ _ ⟨bounds.1, bounds.2⟩
+        intro _ _ rest
+        refine .epsilon fresh atPc op (pike_prepend_pc _ _ target pending _ _ _ _ _ ?_)
+        simpa only [dfaView, marked, pendingList, pending, withPc, ite_true] using rest
+      cases hop : inst.op <;> simp only [hop] at h
+      · exact reject (by simp [action, pikeBoundaryAction, hop]) h
+      · have ef := Result.ok_injective h
+        subst flow
+        refine ⟨bounds.2.1, .accept fresh atPc ?_⟩
+        simp [action, pikeBoundaryAction, hop]
+      · exact epsilon (by simp [action, pikeBoundaryAction, hop, target]) h
+      · by_cases full : depth = stack.len
+        · simp only [full, ite_true] at h
+          have ef := Result.ok_injective h
+          subst flow
+          trivial
+        · rw [ite_eq_right full] at h
+          have hlt : depth.val < stack.val.length := by have := bounds.1; scalar_tac
+          obtain ⟨stack', hs, hstack⟩ := spec_success (Slice.update_spec stack depth
+            (UScalar.cast .U16 inst.arg) hlt)
+          have hmax := stack.property
+          obtain ⟨depth', hd, hdepth⟩ := spec_success
+            (Usize.add_spec (x := depth) (y := 1#usize) (by scalar_tac))
+          rw [hs, bind_ok, hd, bind_ok] at h
+          have ef := Result.ok_injective h
+          subst flow
+          have hn : depth'.val = depth.val + 1 := by simpa using hdepth
+          apply dfa_flow_cont
+          · exact ⟨by rw [hstack, Slice.set_val_eq, List.length_set, hn]; omega, bounds.2⟩
+          · intro _ _ rest
+            refine .epsilon fresh atPc (targets := [target, UScalar.cast .U16 inst.arg]) ?_ ?_
+            · simp [action, pikeBoundaryAction, hop, target, pure_tc_eq]
+            · change PikeBoundary _ _ (target :: UScalar.cast .U16 inst.arg :: pending) _ _ _ _ _
+              apply pike_prepend_pc
+              simpa only [dfaView, hstack, Slice.set_val_eq, hn, push_pending_list _ _ _ _ _ _ _ _ hlt,
+                marked, pending, before, target]
+                using rest
+      · exact epsilon (by simp [action, pikeBoundaryAction, hop, target]) h
+      · obtain ⟨allowed, ha, h⟩ := bind_ok_inv h
+        cases allowed
+        · exact reject (by simp [action, pikeBoundaryAction, hop, ha, pure_tc_eq]) h
+        · exact epsilon (by simp [action, pikeBoundaryAction, hop, ha, target, pure_tc_eq]) h
+      all_goals
+        by_cases eof : rune = prog.END_OF_INPUT
+        · exact reject (by simp [action, pikeBoundaryAction, hop, eof, pure_tc_eq]) (by simpa only [eof, ite_true] using h)
+        · rw [ite_eq_right eof] at h
+          obtain ⟨matched, hm, h⟩ := bind_ok_inv h
+          cases matched
+          · exact reject (by simp [action, pikeBoundaryAction, hop, eof, hm, pure_tc_eq]) h
+          · exact dfa_emit_refines insts action root seeds restart index output seen (back (word ||| bit))
+              emitted stack depth len current inst flow bounds fresh atPc
+              (by simp [action, pikeBoundaryAction, hop, eof, hm, pure_tc_eq]) marked h
+    · rw [ite_eq_left hit] at h
+      have ef := Result.ok_injective h
+      subst flow
+      rw [same]
+      apply dfa_flow_cont _ _ _ _ _ _ _ bounds
+      have visited : pcBit seen current.val = true := by
+        cases e : pcBit seen current.val
+        · exact False.elim (hit (test.mpr e))
+        · rfl
+      exact fun _ _ rest => .skip (.inr visited) rest
+
 /-- Pop the first PC from the ordered worklist represented by the native
     continuation, deferred alternatives, seeds, and optional restart. -/
 theorem pending_pc_refines_worklist (pc root : U16) (seeds stack : Slice U16) (restart : Bool)
@@ -299,6 +743,346 @@ theorem pending_pc_refines_worklist (pc root : U16) (seeds stack : Slice U16) (r
   rintro ⟨current, depth', index'⟩ h
   have eq := pending_pc_list pc root seeds.val stack.val restart depth.val index.val hdepth
   rwa [h] at eq
+
+private theorem pending_pc_bounds (pc root : U16) (seeds stack : List U16) (restart : Bool)
+    (depth index : Nat) (hd : depth ≤ stack.length) :
+    let (current, depth', _) := pendingPcSpec pc root seeds stack restart depth index
+    depth' ≤ depth ∧ (current = none → pendingList pc root seeds stack restart depth index = []) := by
+  by_cases hp : pc = 0#u16
+  · by_cases hz : depth = 0
+    · by_cases hi : index < seeds.length
+      · simp [pendingPcSpec, hp, hz, hi]
+      · by_cases hr : restart = true ∧ index = seeds.length
+        · simp [pendingPcSpec, hp, hz, hr]
+        · have hd' : seeds.length ≤ index := by omega
+          have hn : ¬(restart = true ∧ index ≤ seeds.length) := fun h => hr ⟨h.1, by omega⟩
+          simp [pendingPcSpec, hp, hz, hi, hr, pendingList, withPc, List.drop_of_length_le hd', hn]
+    · have hi : depth - 1 < stack.length := by omega
+      simp [pendingPcSpec, hp, hz, List.getElem?_eq_getElem hi]
+  · simp [pendingPcSpec, hp]
+
+private theorem dfa_body_refines (insts : Slice prog.Inst) (runes : Slice U32) (root : U16)
+    (seeds : Slice U16) (restart : Bool) (previous next : Option U8) (rune : U32)
+    (index : Usize) (output : Slice U16) (seen emitted : Slice U64) (stack : Slice U16)
+    (depth len : Usize) (pc : U16) (flow : ControlFlow DfaState DfaResult)
+    (hseeds : seeds.val.length < Usize.max)
+    (bounds : dfaBounds (index, output, seen, emitted, stack, depth, len, pc))
+    (h : dfa.determinize_step_loop.body insts runes root seeds restart previous next rune
+      index output seen emitted stack depth len pc = .ok flow) :
+    dfaFlow insts (pikeBoundaryAction runes previous next rune) root seeds restart
+      (dfaView root seeds restart (index, output, seen, emitted, stack, depth, len, pc)) flow := by
+  rw [dfa_body_eq_visit] at h
+  obtain ⟨⟨current, depth', index'⟩, hp, h⟩ := bind_ok_inv h
+  obtain ⟨other, ho, hspec⟩ := spec_success (pending_pc_refines pc root seeds stack restart
+    depth index bounds.1 hseeds)
+  have he := Result.ok_injective (ho.symm.trans hp)
+  subst other
+  have hb := pending_pc_bounds pc root seeds.val stack.val restart depth.val index.val bounds.1
+  have hw := pending_pc_list pc root seeds.val stack.val restart depth.val index.val bounds.1
+  rw [hspec] at hb hw
+  change depth'.val ≤ depth.val ∧ _ at hb
+  cases current with
+  | none =>
+    change Result.ok (.done (some (len, false), output)) = Result.ok flow at h
+    have he := Result.ok_injective h
+    subst flow
+    refine ⟨bounds.2.1, ?_⟩
+    simp only [dfaView, hb.2 rfl]
+    exact .exhausted
+  | some current =>
+    change pendingList pc root seeds.val stack.val restart depth.val index.val =
+      current :: pendingList 0#u16 root seeds.val stack.val restart depth'.val index'.val at hw
+    simp only [dfaView, hw]
+    exact dfa_visit_refines insts runes root seeds restart previous next rune index' output seen emitted
+      stack depth' len current flow ⟨hb.1.trans bounds.1, bounds.2⟩ h
+
+private theorem dfa_loop_refines (insts : Slice prog.Inst) (runes : Slice U32) (root : U16)
+    (seeds : Slice U16) (restart : Bool) (previous next : Option U8) (rune : U32)
+    (state : DfaState) (result : DfaResult) (hseeds : seeds.val.length < Usize.max)
+    (bounds : dfaBounds state)
+    (h : LoopReturns (fun (index, output, seen, emitted, stack, depth, len, pc) =>
+      dfa.determinize_step_loop.body insts runes root seeds restart previous next rune index output
+        seen emitted stack depth len pc) state result) :
+    (dfaView root seeds restart state).result insts (pikeBoundaryAction runes previous next rune) result := by
+  induction h with
+  | @done state result step =>
+    rcases state with ⟨index, output, seen, emitted, stack, depth, len, pc⟩
+    exact dfa_body_refines insts runes root seeds restart previous next rune index output seen emitted
+      stack depth len pc (.done result) hseeds bounds step
+  | @more state nextState result step _ ih =>
+    rcases state with ⟨index, output, seen, emitted, stack, depth, len, pc⟩
+    have hs := dfa_body_refines insts runes root seeds restart previous next rune index output seen
+      emitted stack depth len pc (.cont nextState) hseeds bounds step
+    exact hs.2 _ (ih hs.1)
+
+private theorem zeroBit (n : Usize) : pcBit (Array.repeat n 0#u64).to_slice = fun _ => false := by
+  funext pc
+  unfold pcBit
+  rw [Array.val_to_slice, Array.repeat_val]
+  rw [List.getElem?_replicate]
+  split <;> simp
+
+/-- A successful bounded transition drains the ordered, capture-free worklist.
+    Zero targets and repeated output targets are omitted; the first accept
+    retains the consuming targets from its higher-priority predecessors. -/
+theorem determinize_step_refines (insts : Slice prog.Inst) (runes : Slice U32) (root : U16)
+    (seeds : Slice U16) (restart : Bool) (previous next : Option U8) (rune : U32)
+    (output output' : Slice U16) (len : Usize) (matched : Bool)
+    (hseeds : seeds.val.length < Usize.max)
+    (h : dfa.determinize_step insts runes root seeds restart previous next rune output =
+      .ok (some (len, matched), output')) :
+    len.val ≤ output'.val.length ∧ PikeBoundary insts.val (pikeBoundaryAction runes previous next rune)
+      (seeds.val ++ if restart then [root] else []) (fun _ => false) (fun _ => false) []
+      (output'.val.take len.val) matched := by
+  let bits := (Array.repeat 256#usize 0#u64).to_slice
+  let stack := (Array.repeat 256#usize 0#u16).to_slice
+  have run : dfa.determinize_step_loop 0#usize insts runes root seeds restart previous next rune
+      output bits bits stack 0#usize 0#usize 0#u16 = .ok (some (len, matched), output') := by
+    unfold dfa.determinize_step at h
+    simp only [Array.to_slice_mut, lift, bind_ok] at h
+    change dfa.determinize_step_loop 0#usize insts runes root seeds restart previous next rune
+      output bits bits stack 0#usize 0#usize 0#u16 = .ok (some (len, matched), output') at h
+    exact h
+  unfold dfa.determinize_step_loop at run
+  have bounds : dfaBounds (0#usize, output, bits, bits, stack, 0#usize, 0#usize, 0#u16) := by
+    have hz : (0#usize : Usize).val = 0 := by scalar_tac
+    have hl : bits.val.length = 256 := by
+      rw [show bits = (Array.repeat 256#usize 0#u64).to_slice from rfl, Array.val_to_slice, Array.length_eq]
+      scalar_tac
+    exact ⟨by rw [hz]; omega, by rw [hz]; omega, hl.le⟩
+  have hr := dfa_loop_refines insts runes root seeds restart previous next rune _ _ hseeds bounds
+    (loop_returns _ _ _ run)
+  have hz : (0#usize : Usize).val = 0 := by scalar_tac
+  simpa [DfaView.result, dfaView, pendingList, withPc, hz, bits, zeroBit] using hr
+
+/-- At the current rune boundary, the instruction has the given action after
+    erasing captures. Edges are compared as full addresses, not truncated PCs. -/
+private inductive PikeActionAt (here : Cursor) : Inst → PikeBoundaryAction → Prop where
+  | fail : PikeActionAt here .fail .reject
+  | accept : PikeActionAt here .accept .accept
+  | split : PikeActionAt here (.split a.val b.val) (.epsilon [a, b])
+  | save : PikeActionAt here (.save slot pc.val) (.epsilon [pc])
+  | pass (h : assertion kind here = true) :
+      PikeActionAt here (.emptyWidth kind pc.val) (.epsilon [pc])
+  | blocked (h : assertion kind here = false) :
+      PikeActionAt here (.emptyWidth kind pc) .reject
+  | hit (h : (Cursor.nextRune here).any (fun c => CharClass.contains c.val rs) = true) :
+      PikeActionAt here (.charClass rs pc.val) (.consume pc)
+  | miss (h : (Cursor.nextRune here).any (fun c => CharClass.contains c.val rs) = false) :
+      PikeActionAt here (.charClass rs pc) .reject
+
+private def pikeCodeAgrees (p : Program) (here : Cursor) (code : List prog.Inst)
+    (action : prog.Inst → Result PikeBoundaryAction) : Prop :=
+  p.code[0]? = some .fail ∧
+    ∀ (pc : U16) (inst : prog.Inst) (act : PikeBoundaryAction), pc ≠ 0#u16 →
+      code[pc.val]? = some inst → action inst = .ok act →
+      ∃ semantic, p.code[pc.val]? = some semantic ∧ PikeActionAt here semantic act
+
+/-- Relates the packed instruction observations at this rune boundary to the
+    independently specified Pike program. PC zero denotes failure. -/
+def PikeCodeAgrees (p : Program) (prev next : Option Char) (code : List prog.Inst)
+    (action : prog.Inst → Result PikeBoundaryAction) : Prop :=
+  pikeCodeAgrees p (Cursor.mk prev next 0 0) code action
+
+/-- Earlier destinations win after capture erasure; a zero target cannot
+    contribute to future acceptance because the Pike program has Fail there. -/
+private def normalizePikeNext (emitted : Nat → Bool) : List Nat → List Nat
+  | [] => []
+  | pc :: rest =>
+    if pc = 0 ∨ emitted pc = true then normalizePikeNext emitted rest
+    else pc :: normalizePikeNext (Function.update emitted pc true) rest
+
+/-- Run the actual Pike transition and observe only acceptance and the ordered
+    PC set after erasing captures, Fail targets at zero, and duplicate targets. -/
+def pikeAdvancePCs (p : Program) (prev next : Option Char) (fuel : Nat) (seeds : List U16) :
+    Except VmError (Bool × List Nat) :=
+  let here := Cursor.mk prev next 0 0
+  let pending := seeds.map fun seed => Thread.mk seed.val 0 #[]
+  let result := PositionReport.result (advance p here fuel pending (Array.replicate p.code.size false) [] 0)
+  result.map fun (m, threads) => (m.isSome, normalizePikeNext (fun _ => false) (threads.map Thread.pc))
+
+private def pikeSeen (flags : Array Bool) (seen : Nat → Bool) : Prop :=
+  ∀ pc, pc ≠ 0 → (flags[pc]?).getD false = seen pc
+
+private theorem pikeSeen_zero (flags : Array Bool) (seen : Nat → Bool) (h : pikeSeen flags seen) :
+    pikeSeen (flags.set! 0 true) seen := by
+  intro pc hpc
+  simpa [hpc] using h pc hpc
+
+private theorem pikeSeen_set (flags : Array Bool) (seen : Nat → Bool) (h : pikeSeen flags seen)
+    (pc : Nat) (hlt : pc < flags.size) :
+    pikeSeen (flags.set! pc true) (Function.update seen pc true) := by
+  intro q hq
+  by_cases e : q = pc
+  · subst q
+    simp [Array.getElem?_setIfInBounds_self_of_lt hlt]
+  · simpa only [Array.set!_eq_setIfInBounds, Array.getElem?_setIfInBounds_ne (Ne.symm e),
+      Function.update_of_ne e] using h q hq
+
+private theorem pike_pc_zero (pc : U16) : pc = 0#u16 ↔ pc.val = 0 := by
+  simpa only [show (0#u16 : U16).val = 0 by scalar_tac] using
+    (show pc = 0#u16 ↔ pc.val = (0#u16 : U16).val from
+      ⟨congrArg UScalar.val, UScalar.eq_of_val_eq⟩)
+
+private theorem pike_seen_lookup (flags : Array Bool) (seen : Nat → Bool) (h : pikeSeen flags seen)
+    (pc : U16) (hn : pc ≠ 0#u16) : flags[pc.val]? = some true ↔ seen pc.val = true := by
+  have he := h pc.val (mt (pike_pc_zero pc).mpr hn)
+  cases hflag : flags[pc.val]? <;> simp_all
+
+private theorem pike_size_lookup {p : Program} {pc : Nat} {inst : Inst}
+    (h : p.code[pc]? = some inst) : pc < p.code.size := by
+  by_contra hn
+  simp [Array.getElem?_eq_none (Nat.le_of_not_gt hn)] at h
+
+private theorem pike_pending_cons (pending : List Thread) (pc : U16) (work : List U16)
+    (h : pending.map Thread.pc = (pc :: work).map UScalar.val) :
+    ∃ t tail, pending = t :: tail ∧ (Thread.pc t) = pc.val ∧ tail.map Thread.pc = work.map UScalar.val := by
+  cases pending with
+  | nil => simp at h
+  | cons t tail =>
+    simp only [List.map_cons, List.cons.injEq] at h
+    exact ⟨t, tail, rfl, h.1, h.2⟩
+
+private theorem pike_boundary_advance (p : Program) (here : Cursor) (code : List prog.Inst)
+    (action : prog.Inst → Result PikeBoundaryAction) (agree : pikeCodeAgrees p here code action)
+    {work : List U16} {seen emitted : Nat → Bool} {seeds output : List U16} {matched : Bool}
+    (h : PikeBoundary code action work seen emitted seeds output matched)
+    (flags : Array Bool) (pending revNext : List Thread) (steps : Nat)
+    (hflags : flags.size = p.code.size) (hseen : pikeSeen flags seen)
+    (hwork : pending.map Thread.pc = work.map UScalar.val) :
+    ∃ fuel m tail, PositionReport.result (advance p here fuel pending flags revNext steps) =
+        .ok (m, revNext.reverse ++ tail) ∧ m.isSome = matched ∧
+      output.map UScalar.val = seeds.map UScalar.val ++ normalizePikeNext emitted (tail.map Thread.pc) := by
+  induction h generalizing flags pending revNext steps with
+  | exhausted =>
+    have hp : pending = [] := by simpa using hwork
+    subst pending
+    exact ⟨0, none, [], by simp [advance.eq_1], rfl, by simp [normalizePikeNext]⟩
+  | @skip pc seen work emitted seeds output matched skipped rest ih =>
+    obtain ⟨t, tail, rfl, hp, ht⟩ := pike_pending_cons pending pc work hwork
+    by_cases prev : flags[(Thread.pc t)]? = some true
+    · obtain ⟨fuel, m, more, r, hm, ho⟩ := ih flags tail revNext (steps + 1) hflags hseen ht
+      exact ⟨fuel + 1, m, more, by simpa only [advance.eq_3, beq_iff_eq, prev, ite_true] using r, hm, ho⟩
+    · have hzero : pc = 0#u16 := by
+        by_contra hn
+        have hvisit := (pike_seen_lookup flags seen hseen pc hn).mpr (skipped.resolve_left hn)
+        exact prev (by simpa only [hp] using hvisit)
+      have hz : Thread.pc t = 0 := hp.trans ((pike_pc_zero pc).mp hzero)
+      rw [hz] at prev
+      obtain ⟨fuel, m, more, r, hm, ho⟩ := ih (flags.set! 0 true) tail revNext (steps + 1)
+        (by simpa using hflags) (pikeSeen_zero _ _ hseen) ht
+      exact ⟨fuel + 1, m, more,
+        by simpa only [advance.eq_3, beq_iff_eq, prev, ite_false, hz, agree.1] using r, hm, ho⟩
+  | @accept pc seen inst work emitted seeds fresh looked op =>
+    obtain ⟨t, tail, rfl, hp, ht⟩ := pike_pending_cons pending pc work hwork
+    obtain ⟨i, hi, ha⟩ := agree.2 pc inst .accept fresh.1 looked op
+    have hf : ¬flags[pc.val]? = some true := by
+      rw [pike_seen_lookup flags seen hseen pc fresh.1, fresh.2]
+      decide
+    cases ha
+    let m : Match := ⟨Thread.startByte t, Cursor.byteIndex here, Cursor.runeIndex here,
+      ((Thread.slots t).set! 0 (Int.ofNat (Thread.startByte t))).set! 1 (Int.ofNat (Cursor.byteIndex here))⟩
+    refine ⟨1, some m, [], ?_, rfl, by simp [normalizePikeNext]⟩
+    simp only [advance.eq_3, beq_iff_eq, hf, ite_false, hp, hi, List.append_nil, m]
+  | @reject pc seen inst work emitted seeds output matched fresh looked op rest ih =>
+    obtain ⟨t, tail, rfl, hp, ht⟩ := pike_pending_cons pending pc work hwork
+    obtain ⟨i, hi, ha⟩ := agree.2 pc inst .reject fresh.1 looked op
+    have hf : ¬flags[pc.val]? = some true := by
+      rw [pike_seen_lookup flags seen hseen pc fresh.1, fresh.2]
+      decide
+    have hb : Thread.pc t < flags.size := by simpa only [hp, hflags] using pike_size_lookup hi
+    have hs : pikeSeen (flags.set! (Thread.pc t) true) (Function.update seen pc.val true) := by
+      simpa only [hp] using pikeSeen_set flags seen hseen (Thread.pc t) hb
+    obtain ⟨fuel, m, more, r, hm, ho⟩ := ih (flags.set! (Thread.pc t) true) tail revNext (steps + 1)
+      (by simpa using hflags) hs ht
+    refine ⟨fuel + 1, m, more, ?_, hm, ho⟩
+    cases ha <;> rename_i ha <;> simp_all [advance.eq_3]
+  | @epsilon pc seen inst targets work emitted seeds output matched fresh looked op rest ih =>
+    obtain ⟨t, tail, rfl, hp, ht⟩ := pike_pending_cons pending pc work hwork
+    obtain ⟨i, hi, ha⟩ := agree.2 pc inst (.epsilon targets) fresh.1 looked op
+    have hf : ¬flags[pc.val]? = some true := by
+      rw [pike_seen_lookup flags seen hseen pc fresh.1, fresh.2]
+      decide
+    have hb : Thread.pc t < flags.size := by simpa only [hp, hflags] using pike_size_lookup hi
+    have hs : pikeSeen (flags.set! (Thread.pc t) true) (Function.update seen pc.val true) := by
+      simpa only [hp] using pikeSeen_set flags seen hseen (Thread.pc t) hb
+    have cont (todo : List Thread) (hstate : todo.map Thread.pc = (targets ++ work).map UScalar.val)
+        (hstep : ∀ fuel, PositionReport.result (advance p here (fuel + 1) (t :: tail) flags revNext steps) =
+          PositionReport.result (advance p here fuel todo (flags.set! (Thread.pc t) true) revNext (steps + 1))) :
+        ∃ fuel m more, PositionReport.result (advance p here fuel (t :: tail) flags revNext steps) =
+            .ok (m, revNext.reverse ++ more) ∧ m.isSome = matched ∧
+          output.map UScalar.val = seeds.map UScalar.val ++ normalizePikeNext emitted (more.map Thread.pc) := by
+      obtain ⟨fuel, m, more, r, hm, ho⟩ := ih (flags.set! (Thread.pc t) true) todo revNext (steps + 1)
+        (by simpa using hflags) hs hstate
+      exact ⟨fuel + 1, m, more, (hstep fuel).trans r, hm, ho⟩
+    cases ha with
+    | split =>
+      rename_i a b
+      apply cont (Thread.mk a.val (Thread.startByte t) (Thread.slots t) :: Thread.mk b.val (Thread.startByte t) (Thread.slots t) :: tail)
+      · simp [ht]
+      · intro fuel; simp [advance.eq_3, beq_iff_eq, hf, hp, hi]
+    | save =>
+      rename_i slot target
+      apply cont (Thread.mk target.val (Thread.startByte t) ((Thread.slots t).set! slot (Int.ofNat (Cursor.byteIndex here))) :: tail)
+      · simp [ht]
+      · intro fuel; simp [advance.eq_3, beq_iff_eq, hf, hp, hi]
+    | pass ok =>
+      rename_i kind target
+      apply cont (Thread.mk target.val (Thread.startByte t) (Thread.slots t) :: tail)
+      · simp [ht]
+      · intro fuel; simp [advance.eq_3, beq_iff_eq, hf, hp, hi, ok]
+  | @consume pc seen inst work emitted seeds output matched target fresh looked op rest ih =>
+    obtain ⟨t, tail, rfl, hp, ht⟩ := pike_pending_cons pending pc work hwork
+    obtain ⟨i, hi, ha⟩ := agree.2 pc inst (.consume target) fresh.1 looked op
+    have hf : ¬flags[pc.val]? = some true := by
+      rw [pike_seen_lookup flags seen hseen pc fresh.1, fresh.2]
+      decide
+    have hb : Thread.pc t < flags.size := by simpa only [hp, hflags] using pike_size_lookup hi
+    have hs : pikeSeen (flags.set! (Thread.pc t) true) (Function.update seen pc.val true) := by
+      simpa only [hp] using pikeSeen_set flags seen hseen (Thread.pc t) hb
+    cases ha with
+    | hit ok =>
+      let dest := Thread.mk target.val (Thread.startByte t) (Thread.slots t)
+      obtain ⟨fuel, m, more, r, hm, ho⟩ := ih (flags.set! (Thread.pc t) true) tail (dest :: revNext) (steps + 1)
+        (by simpa using hflags) hs ht
+      refine ⟨fuel + 1, m, dest :: more, ?_, hm, ?_⟩
+      · simpa [advance.eq_3, beq_iff_eq, hf, hp, hi, ok, dest, List.reverse_cons, List.append_assoc] using r
+      · change output.map UScalar.val = seeds.map UScalar.val ++ normalizePikeNext emitted
+          (target.val :: more.map Thread.pc)
+        by_cases skip : target = 0#u16 ∨ emitted target.val = true
+        · simpa only [normalizePikeNext, ← pike_pc_zero target, skip, ite_true] using ho
+        · simpa only [normalizePikeNext, ← pike_pc_zero target, skip, ite_false, List.map_append,
+            List.map_cons, List.map_nil, List.append_assoc, List.singleton_append] using ho
+
+/-- On packed code with matching Pike instruction effects, a successful DFA
+    transition gives exactly the successful Pike boundary's acceptance and
+    ordered capture-free next PCs. The witness fuel drains that boundary. -/
+theorem determinize_step_refines_pikevm (p : Program) (prev nextRune : Option Char)
+    (insts : Slice prog.Inst) (runes : Slice U32) (root : U16) (seeds : Slice U16)
+    (restart : Bool) (previous next : Option U8) (rune : U32) (output output' : Slice U16)
+    (len : Usize) (matched : Bool) (hseeds : seeds.val.length < Usize.max)
+    (agree : PikeCodeAgrees p prev nextRune insts.val (pikeBoundaryAction runes previous next rune))
+    (h : dfa.determinize_step insts runes root seeds restart previous next rune output =
+      .ok (some (len, matched), output')) :
+    ∃ fuel, pikeAdvancePCs p prev nextRune fuel (seeds.val ++ if restart then [root] else []) =
+      .ok (matched, (output'.val.take len.val).map UScalar.val) := by
+  obtain ⟨_, boundary⟩ := determinize_step_refines insts runes root seeds restart previous next rune
+    output output' len matched hseeds h
+  let work := seeds.val ++ if restart then [root] else []
+  let flags := Array.replicate p.code.size false
+  let pending := work.map fun seed : U16 => Thread.mk seed.val 0 #[]
+  have hseen : pikeSeen flags (fun _ => false) := by
+    intro pc _
+    simp only [flags, Array.getElem?_replicate]
+    split <;> rfl
+  obtain ⟨fuel, m, more, he, hm, out⟩ := pike_boundary_advance p (Cursor.mk prev nextRune 0 0)
+    insts.val (pikeBoundaryAction runes previous next rune) agree boundary flags pending [] 0
+    (by simp [flags]) hseen (by simp [pending, work, List.map_map, Function.comp_def])
+  refine ⟨fuel, ?_⟩
+  unfold pikeAdvancePCs
+  change (PositionReport.result (advance p (Cursor.mk prev nextRune 0 0) fuel pending flags [] 0)).map _ = _
+  rw [he]
+  simp only [Except.map, List.reverse_nil, List.nil_append, hm, out, List.map_nil]
 
 /-- No seed and no restart is an exhausted Pike worklist, not a bounded-tier
     fallback. The transition leaves the caller's output storage untouched. -/
@@ -336,6 +1120,190 @@ private theorem loop_returns_done {α β : Type} {body : α → Result (ControlF
   induction h with
   | done h => exact ⟨_, h⟩
   | more _ _ ih => exact ih
+
+/-- The leading scan follows only single-successor epsilon instructions,
+    stopping at the first split. Its incomplete flag records whether an
+    assertion or capture occurred on that path. -/
+inductive PrefilterEntry (code : List prog.Inst) : U32 → Bool → U32 → Bool → Prop where
+  | split (atPc : code[pc.val]? = some inst) (op : inst.op = .Alt) :
+      PrefilterEntry code pc incomplete pc incomplete
+  | nop (atPc : code[pc.val]? = some inst) (op : inst.op = .Nop)
+      (tail : PrefilterEntry code inst.out incomplete entry final) :
+      PrefilterEntry code pc incomplete entry final
+  | capture (atPc : code[pc.val]? = some inst) (op : inst.op = .Capture)
+      (tail : PrefilterEntry code inst.out true entry final) :
+      PrefilterEntry code pc incomplete entry final
+  | assertion (atPc : code[pc.val]? = some inst) (op : inst.op = .EmptyWidth)
+      (tail : PrefilterEntry code inst.out true entry final) :
+      PrefilterEntry code pc incomplete entry final
+
+private theorem entry_alt_body_refines (insts : Slice prog.Inst) (steps : Usize) (pc : U32)
+    (incomplete : Bool) (flow : ControlFlow (Usize × U32 × Bool) (Option (U32 × Usize × Bool)))
+    (h : prefilter.entry_alt_loop.body insts steps pc incomplete = .ok flow) :
+    match flow with
+    | .done none => True
+    | .done (some (entry, _, final)) => PrefilterEntry insts.val pc incomplete entry final
+    | .cont (_, next, nextIncomplete) => ∀ entry final, PrefilterEntry insts.val next nextIncomplete entry final →
+        PrefilterEntry insts.val pc incomplete entry final := by
+  unfold prefilter.entry_alt_loop.body at h
+  split at h
+  · obtain ⟨steps', _, h⟩ := bind_ok_inv h
+    simp only [lift, bind_ok, core.slice.Slice.get, core.slice.index.Usize.get,
+      Slice.getElem?_Usize_eq] at h
+    have hc : (UScalar.cast .Usize pc).val = pc.val := cast_val_of_le .Usize _ (by scalar_tac)
+    rw [hc] at h
+    cases he : insts.val[pc.val]? with
+    | none =>
+      rw [he] at h
+      have eq := Result.ok_injective h
+      subst flow
+      trivial
+    | some inst =>
+      rw [he] at h
+      simp only [prog.Inst.impl.op, prog.Inst.impl.out, bind_ok] at h
+      cases op : inst.op <;> simp only [op] at h <;>
+        have eq := Result.ok_injective h <;> subst flow
+      all_goals first | trivial | exact .split he op | exact fun _ _ tail => .nop he op tail |
+        exact fun _ _ tail => .capture he op tail | exact fun _ _ tail => .assertion he op tail
+  · have eq := Result.ok_injective h
+    subst flow
+    trivial
+
+private theorem entry_alt_loop_refines (insts : Slice prog.Inst) (state : Usize × U32 × Bool)
+    (result : Option (U32 × Usize × Bool))
+    (h : LoopReturns (fun (steps, pc, incomplete) => prefilter.entry_alt_loop.body insts steps pc incomplete)
+      state result) :
+    match result with
+    | none => True
+    | some (entry, _, final) => PrefilterEntry insts.val state.2.1 state.2.2 entry final := by
+  induction h with
+  | @done state result h =>
+    rcases state with ⟨steps, pc, incomplete⟩
+    cases result with
+    | none => trivial
+    | some data =>
+      rcases data with ⟨entry, count, final⟩
+      exact entry_alt_body_refines insts steps pc incomplete (.done (some (entry, count, final))) h
+  | @more state next result h _ ih =>
+    rcases state with ⟨steps, pc, incomplete⟩
+    rcases next with ⟨steps', pc', incomplete'⟩
+    cases result with
+    | none => trivial
+    | some data =>
+      rcases data with ⟨entry, _, final⟩
+      exact entry_alt_body_refines insts steps pc incomplete _ h entry final ih
+
+/-- A successful prefilter entry scan reaches a split without reading any input. -/
+theorem entry_alt_refines (insts : Slice prog.Inst) (start entry : U32) (steps : Usize) (final : Bool)
+    (h : prefilter.entry_alt insts start = .ok (some (entry, steps, final))) :
+    PrefilterEntry insts.val start false entry final := by
+  unfold prefilter.entry_alt prefilter.entry_alt_loop at h
+  exact entry_alt_loop_refines insts _ _ (loop_returns _ _ _ h)
+
+/-- Starting from a simple-fold successor, collect runes up to (but not
+    including) the first return to the orbit root. -/
+inductive FoldOrbitTail (root : U32) : U32 → List U32 → Prop where
+  | finished : FoldOrbitTail root root []
+  | visit (fresh : rune ≠ root) (fold : unicode_tables.simple_fold rune = .ok next)
+      (rest : FoldOrbitTail root next suffix) : FoldOrbitTail root rune (rune :: suffix)
+
+private abbrev FoldOrbitState := Slice U32 × Usize × U32
+private abbrev FoldOrbitResult := Option Usize × Slice U32
+
+private def FoldOrbitPost (rune : U32) : FoldOrbitState → FoldOrbitResult → Prop
+  | (_, _, _), (none, _) => True
+  | (before, count, variant), (some len, after) =>
+      len.val ≤ after.val.length ∧ ∃ suffix, FoldOrbitTail rune variant suffix ∧
+        after.val.take len.val = before.val.take count.val ++ suffix
+
+private theorem fold_orbit_loop_refines (rune : U32) (state : FoldOrbitState) (result : FoldOrbitResult)
+    (h : LoopReturns (fun (orbit, count, variant) => prefilter.fold_orbit_loop.body rune orbit count variant)
+      state result) (bound : state.2.1.val ≤ state.1.val.length) : FoldOrbitPost rune state result := by
+  induction h with
+  | @done state result h =>
+    rcases state with ⟨orbit, count, variant⟩
+    change count.val ≤ orbit.val.length at bound
+    change prefilter.fold_orbit_loop.body rune orbit count variant = .ok (.done result) at h
+    unfold prefilter.fold_orbit_loop.body at h
+    split at h
+    · change (if count = orbit.len then _ else _) =
+        (Result.ok (.done result) : Result (ControlFlow FoldOrbitState FoldOrbitResult)) at h
+      split at h
+      · have eq := Result.ok_injective h
+        cases eq
+        trivial
+      · obtain ⟨updated, _, h⟩ := bind_ok_inv h
+        obtain ⟨inc, _, h⟩ := bind_ok_inv h
+        obtain ⟨next, _, h⟩ := bind_ok_inv h
+        exact nomatch Result.ok_injective h
+    · rename_i guard
+      have eq := Result.ok_injective h
+      cases eq
+      have hv : variant = rune := by
+        by_contra ne
+        exact guard (bne_iff_ne.mpr ne)
+      subst variant
+      exact ⟨bound, [], .finished, by simp⟩
+  | @more state nextState result h _ ih =>
+    rcases state with ⟨orbit, count, variant⟩
+    change count.val ≤ orbit.val.length at bound
+    change prefilter.fold_orbit_loop.body rune orbit count variant = .ok (.cont nextState) at h
+    unfold prefilter.fold_orbit_loop.body at h
+    split at h
+    · rename_i guard
+      change (if count = orbit.len then _ else _) =
+        (Result.ok (.cont nextState) : Result (ControlFlow FoldOrbitState FoldOrbitResult)) at h
+      split at h
+      · exact nomatch Result.ok_injective h
+      · rename_i notFull
+        have hcount : count.val < orbit.val.length := by scalar_tac
+        obtain ⟨newOrbit, eOrbit, hOrbit⟩ := spec_success (Slice.update_spec orbit count variant hcount)
+        have hmax := orbit.property
+        obtain ⟨inc, eInc, hInc⟩ := spec_success
+          (Usize.add_spec (x := count) (y := 1#usize) (by scalar_tac))
+        rw [eOrbit, bind_ok, eInc, bind_ok] at h
+        obtain ⟨nextVariant, hFold, h⟩ := bind_ok_inv h
+        have eq := Result.ok_injective h
+        cases eq
+        have hv : inc.val = count.val + 1 := by simpa using hInc
+        have hb : inc.val ≤ newOrbit.val.length := by
+          rw [hOrbit, Slice.set_val_eq, List.length_set, hv]
+          omega
+        specialize ih hb
+        rcases result with ⟨(_ | len), out⟩
+        · trivial
+        · rcases ih with ⟨hbound, suffix, hs, hout⟩
+          refine ⟨hbound, variant :: suffix, .visit (bne_iff_ne.mp guard) hFold hs, ?_⟩
+          rw [hout, hOrbit, Slice.set_val_eq, hv, take_set_append _ _ _ hcount]
+          simp only [List.append_assoc, List.singleton_append]
+    · exact nomatch Result.ok_injective h
+
+/-- A successful orbit extraction records the starting rune and its successive
+    simple-fold partners in order, with no extra cells from the caller's slice. -/
+theorem fold_orbit_refines (rune : U32) (orbit after : Slice U32) (len : Usize)
+    (h : prefilter.fold_orbit rune orbit = .ok (some len, after)) :
+    len.val ≤ after.val.length ∧ ∃ first suffix,
+      unicode_tables.simple_fold rune = .ok first ∧ FoldOrbitTail rune first suffix ∧
+        after.val.take len.val = rune :: suffix := by
+  unfold prefilter.fold_orbit at h
+  obtain ⟨initial, hInit, h⟩ := bind_ok_inv h
+  obtain ⟨first, hFirst, h⟩ := bind_ok_inv h
+  have hlen : (0#usize : Usize).val < orbit.val.length := by
+    by_contra hn
+    have no := List.getElem?_eq_none (l := orbit.val) (Nat.le_of_not_gt hn)
+    simp only [Slice.update, no, fail_not_ok] at hInit
+  obtain ⟨initial', hInit', hSet⟩ := spec_success (Slice.update_spec orbit 0#usize rune hlen)
+  have eq := Result.ok_injective (hInit.symm.trans hInit')
+  subst initial'
+  unfold prefilter.fold_orbit_loop at h
+  have hCount : (1#usize : Usize).val ≤ initial.val.length := by
+    rw [eq, Slice.set_val_eq, List.length_set]
+    scalar_tac
+  obtain ⟨hb, suffix, hSuffix, hout⟩ := fold_orbit_loop_refines rune _ _ (loop_returns _ _ _ h) hCount
+  refine ⟨hb, first, suffix, hFirst, hSuffix, ?_⟩
+  have one : (1#usize : Usize).val = (0#usize : Usize).val + 1 := by scalar_tac
+  rw [hout, eq, Slice.set_val_eq, one, take_set_append _ _ _ hlen]
+  simp
 
 private theorem literal_done_count (insts : Slice prog.Inst) (search : prefilter.Search)
     (literals : alloc.vec.Vec (Slice U8)) (exact : Bool) (result : prefilter.LiteralSet)
@@ -397,12 +1365,30 @@ theorem extract_kernel_returns_multiple (insts : Slice prog.Inst) (start : U32)
     rcases last with ⟨search, literals, exact⟩
     exact literal_done_count insts search literals exact result hl
 
+/-- Returning literals entails that extraction entered at a split reached
+    from the requested start by an input-preserving epsilon path. -/
+theorem extract_kernel_entry (insts : Slice prog.Inst) (start : U32) (result : prefilter.LiteralSet)
+    (h : prefilter.extract_kernel insts start = .ok (some result)) :
+    ∃ entry final, PrefilterEntry insts.val start false entry final := by
+  unfold prefilter.extract_kernel at h
+  obtain ⟨found, hFound, h⟩ := bind_ok_inv h
+  cases found with
+  | none => simp at h
+  | some data =>
+    rcases data with ⟨entry, steps, final⟩
+    exact ⟨entry, final, entry_alt_refines insts start entry steps final hFound⟩
+
 #print axioms fast_context_refines
 #print axioms is_match_state_eq_determinize_eof
 #print axioms pending_pc_refines
 #print axioms pending_pc_refines_worklist
 #print axioms dfa_probe_ok
+#print axioms determinize_step_refines
+#print axioms determinize_step_refines_pikevm
 #print axioms determinize_step_empty_worklist
+#print axioms entry_alt_refines
+#print axioms fold_orbit_refines
 #print axioms extract_kernel_returns_multiple
+#print axioms extract_kernel_entry
 
 end GoRegexSpec.Aeneas
