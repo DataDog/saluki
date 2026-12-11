@@ -352,6 +352,19 @@ takes `intake`.
   other clock. `?after=<seq>` on each of these routes answers only the records with a greater `seq`. `/requests/latest`
   answers one row for each route and `User-Agent`, with the number of records and the `seq` and `received_at` of the
   latest, without any items. Use it to find out whether the intake got something new.
+- *Protocols.* `stateful_metrics` is the `StatefulStream` method of the `datadog.intake.stateful.StatefulIntake`
+  service, which Agent Data Plane opens when it sends metrics with the stateful encoding. The intake acknowledges each
+  batch with its id, in order, and a batch whose id does not come after the one before it ends the call with
+  `INVALID_ARGUMENT`, with a message that says why. It does not read what is in a batch: a decoder does, which the
+  protocol makes when a call opens, from the call's headers. `dd-content-encoding` says how the batches are compressed,
+  and `dd-state-request-bytes` says how much the stream may define. What a decoder returns is kept where the intake
+  keeps the metrics that arrive over HTTP, so `/metrics/dump` shows them like any others, and `/metrics/dump_requests`
+  lists each batch that held some as a request to the method path, with a `seq` and a `received_at` like the HTTP
+  requests have, so `?after=` and `/requests/latest` see them too. The protocol is registered with a decoder that reads
+  nothing, so for now the intake acknowledges a stateful stream and keeps nothing of it, and the batches show only in
+  `/grpc/dump_requests`. A decoder has to read what the Foldspace client writes, so it is written where that library
+  can be used, which is not here: the Foldspace repository is private, and CI cannot fetch it. The two messages of the
+  envelope are copied into `proto/` of the protocol's folder until it is public.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
@@ -384,13 +397,20 @@ payloads lives in it. Nothing outside the folder needs to know what the payloads
    responses to send back, and keeps whatever it must remember of its stream. The decoder that interprets the messages,
    its tests and its fixtures go in the same folder.
 2. The message types come from a crate that has them, or from `.proto` files in a `proto/` folder of the protocol.
-   Rust does not find `.proto` files by itself: list them in the `build.rs` of the intake.
-3. Declare the folder in `grpc/protocols.rs`, and add `("<name>", register)` to its table.
+   Rust does not find `.proto` files by itself: list them in `PROTOS` of the `build.rs` of the intake, which generates
+   the Rust types, and include the generated file in a module of the protocol. A crate that CI cannot fetch cannot be a
+   dependency, because every job that builds the workspace stops when cargo cannot fetch it. In that case copy the
+   definition into `proto/`, and say in its header where it comes from.
+3. Declare the folder as a module of `grpc.rs`, and give it a `register` function that adds the method to the state. The
+   function is given the intake's `MetricsState`, which is where the HTTP routes keep the metrics they receive, so a
+   protocol that writes there is read by a case in the same way. Add `("<name>", <name>::register)` to the table in
+   `grpc/protocols.rs`.
 4. Name the protocol in a case: `with: {grpc: {methods: [<name>]}}` on the `datadog-intake` participant. Panoramic
    gives the names to the intake in `INTAKE_GRPC_METHODS`.
 
 The intake starts a new call of the method for each gRPC call it gets, so a call keeps its own state. Its tests start a
-real gRPC client against the listener: follow the ones in `grpc.rs`.
+real gRPC client against the listener: follow the ones in `grpc.rs`. A protocol that reads what its messages hold with a
+decoder of its own can test everything around the decoder with a fake one, as `grpc/stateful_metrics/mod.rs` does.
 
 ## Steps
 

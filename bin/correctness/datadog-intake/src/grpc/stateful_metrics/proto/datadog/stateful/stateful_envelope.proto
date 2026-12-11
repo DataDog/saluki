@@ -1,0 +1,37 @@
+// The envelope of the stateful stream: the messages that carry a batch and its acknowledgement.
+//
+// VENDORED from `proto/datadog/stateful/stateful_encoding.proto` of https://github.com/DataDog/foldspace at revision
+// 62daca7c4d7a097939bffcaa06bc746642ce0c10, which the Agent Data Plane stateful metrics sender is built on. The text
+// below is copied as it is, without the Go and Java options, the log and metric messages, and the service. Names and
+// field numbers are the wire format and must not change. Delete this file once `foldspace-core`, which has these
+// types, can be a dependency.
+
+syntax = "proto3";
+
+package datadog.intake.stateful;
+
+// ---------------------------------------------------------------------------
+// Transport Layer
+// ---------------------------------------------------------------------------
+
+message StatefulBatch {
+  // Monotonically increasing batch id for the stream, starting at 0.
+  // Generally batch 0 is a snapshot batch of built up client state and subsequent batches are actual data plus incremental state changes.
+  uint32 batch_id = 1;
+
+  // Bytes of a serialized and compressed *DatumSequence.
+  // This allows for Datums to be compressed while they are buffered in memory before being acked by the server.
+  // The generic bytes also allows for us to use the same streaming method (and thus code) for both logs and metrics.
+  bytes data = 2;
+}
+
+message BatchStatus {
+  uint32 batch_id = 1;
+
+  // TODO: only OK is used right now - should we just remove this enum?
+  enum Status {
+    UNKNOWN = 0;
+    OK = 1;
+  }
+  Status status = 2;
+}
