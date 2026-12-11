@@ -10,6 +10,6 @@ corpus:
     # of the count. It drops a timestamped sample of any other type. It accepts any timestamp above zero, so fixed
     # timestamps stay valid.
     static: |
-      timestamp.probe.count:20|c|@0.5|#probe:timestamp|T1656582000
-      timestamp.probe.gauge:7|g|#probe:timestamp|T1656582010
-      timestamp.probe.distribution:5|d|#probe:timestamp|T1656582020
+      timestamp.probe.count:20|c|@0.5|#probe:timestamp|T1656582003
+      timestamp.probe.gauge:7|g|#probe:timestamp|T1656582017
+      timestamp.probe.distribution:5|d|#probe:timestamp|T1656582023

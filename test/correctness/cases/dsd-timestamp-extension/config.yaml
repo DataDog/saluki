@@ -53,11 +53,12 @@ procedure:
       # Each of the load's 3000 contexts gives at least one series: the corpus holds more than 600,000 messages, and
       # the seed fixes it. The probe adds two series. The count shows only that the load arrived.
       min_series: 3002
-      # The probe's points keep their `|T` timestamps, and the count is a rate of 20 over the Agent's fixed 10 seconds,
-      # not reinflated by its sample rate. A side that aggregates the samples, or drops or shifts the timestamps, fails.
+      # The probe's points keep their `|T` timestamps, which are not on a 10-second boundary. The count of 20 arrives as
+      # a rate of 2 per second, not reinflated by its sample rate. The check compares the value per second, not the
+      # interval. A side that drops, shifts or rounds the timestamps, or that changes the value, fails.
       series:
-        - {name: timestamp.probe.count, metric_type: rate, timestamp: 1656582000, value: 2.0}
-        - {name: timestamp.probe.gauge, metric_type: gauge, timestamp: 1656582010, value: 7.0}
+        - {name: timestamp.probe.count, metric_type: rate, timestamp: 1656582003, value: 2.0}
+        - {name: timestamp.probe.gauge, metric_type: gauge, timestamp: 1656582017, value: 7.0}
       # Each side drops a timestamped distribution.
       absent:
         - {name: timestamp.probe.distribution}

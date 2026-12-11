@@ -1054,12 +1054,12 @@ So the count of 20 arrives as a rate of 2 per second at its own timestamp:
 ```yaml
 metrics:
   series:
-    - {name: timestamp.probe.count, metric_type: rate, timestamp: 1656582000, value: 2.0}
-    - {name: timestamp.probe.gauge, metric_type: gauge, timestamp: 1656582010, value: 7.0}
+    - {name: timestamp.probe.count, metric_type: rate, timestamp: 1656582003, value: 2.0}
+    - {name: timestamp.probe.gauge, metric_type: gauge, timestamp: 1656582017, value: 7.0}
 ```
 
-If a side aggregates the sample, its point has the start time of its aggregation bucket, and the criterion fails. The
-failure lists the timestamps that the series holds.
+If a side drops or changes the timestamp of the sample, the series holds no point with the expected timestamp, and the
+criterion fails. The failure lists the timestamps that the series holds.
 
 #### Check that a side drops a series
 
