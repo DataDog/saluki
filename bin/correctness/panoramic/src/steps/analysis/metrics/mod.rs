@@ -20,8 +20,8 @@ type ContextTypePair<'a> = (&'a NormalizedMetricContext, MetricType);
 
 /// Options for metrics analysis, set in the `metrics` section of a `compare` step.
 ///
-/// The expectations (`min_series`, `series` and `absent`) say what each side must hold. The step checks them before it compares
-/// the sides, and a known difference never excuses an unmet expectation.
+/// The expectations (`min_series`, `series` and `absent`) say what each side must hold. The step checks them before it
+/// compares the sides, and a known difference never excuses an unmet expectation.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetricsOptions {
