@@ -345,7 +345,18 @@ impl SpanConcentrator {
     fn matching_additional_metric_tags(&self, span: &Span) -> Vec<MetaString> {
         let mut tags = Vec::new();
         for key in &self.additional_metric_tag_keys {
-            let Some(value) = span.attributes.get(key.as_ref()).and_then(AttributeValue::as_string) else {
+            // The v1 trace decoder stores `component`, `env` and `version` in dedicated span fields, which the
+            // trace-agent reads as attributes. Other payloads keep them in the attributes.
+            let promoted = match key.as_ref() {
+                "component" => Some(&span.component),
+                "env" => Some(&span.env),
+                "version" => Some(&span.version),
+                _ => None,
+            };
+            let Some(value) = promoted
+                .filter(|value| !value.is_empty())
+                .or_else(|| span.attributes.get(key.as_ref()).and_then(AttributeValue::as_string))
+            else {
                 continue;
             };
             if value.is_empty() {
@@ -702,6 +713,47 @@ mod tests {
                 (vec!["aas.site.name:site-b".to_string()], 1),
             ]
         );
+    }
+
+    #[test]
+    fn promoted_span_fields_are_dimensions_and_fall_back_to_the_attributes() {
+        // The v1 decoder stores `component`, `env` and `version` in span fields. A span with an empty field reads the
+        // attribute of that name, as other payloads store it. The field wins when both are set.
+        let promoted = |key: &str, field: &str, attribute: &str| {
+            let attributes = if attribute.is_empty() {
+                Vec::new()
+            } else {
+                vec![(key, attribute)]
+            };
+            let mut span = span_with_attributes(&attributes);
+            match key {
+                "component" => span.component = MetaString::from(field),
+                "env" => span.env = MetaString::from(field),
+                _ => span.version = MetaString::from(field),
+            }
+            span
+        };
+
+        for key in ["component", "env", "version"] {
+            let spans = [
+                promoted(key, "a", ""),
+                promoted(key, "a", "other"),
+                promoted(key, "b", ""),
+                promoted(key, "", "c"),
+                promoted(key, "", ""),
+            ];
+
+            assert_eq!(
+                additional_metric_tag_groups(&[key], &spans),
+                vec![
+                    (vec![], 1),
+                    (vec![format!("{key}:a")], 2),
+                    (vec![format!("{key}:b")], 1),
+                    (vec![format!("{key}:c")], 1),
+                ],
+                "{key}"
+            );
+        }
     }
 
     #[test]
