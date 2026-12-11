@@ -99,15 +99,19 @@ const NO_FLUSH: Duration = Duration::from_secs(20);
 /// (<https://github.com/DataDog/datadog-agent/blob/7006cd5c966917ff45cc8278ea0d7d4a80e82e5b/pkg/aggregator/aggregator.go#L840-L851>).
 const AFTER_FLUSH: Duration = Duration::from_secs(3);
 
-/// The quiet window of OTLP metrics. The batch processor of the serializer exporter of the Agent
-/// (`otlp_config.metrics.batch`, `comp/otelcol/otlp/map_provider.go`) holds the last batch until its `flush_timeout`,
-/// which the OTLP metrics cases set to 5 seconds. 3 seconds are to spare.
-const OTLP_METRICS_QUIET: Duration = Duration::from_secs(8);
-
-/// The quiet window of spans and logs. The trace-agent writes spans every 5 seconds
+/// How long the sender holds the last batch of OTLP metrics, spans, or logs before it sends it. The batch processor of
+/// the serializer exporter of the Agent (`otlp_config.metrics.batch`, `comp/otelcol/otlp/map_provider.go`) holds the
+/// last batch until its `flush_timeout`, which the OTLP metrics cases set to 5 seconds. The trace-agent writes spans
+/// every 5 seconds
 /// (<https://github.com/DataDog/datadog-agent/blob/7006cd5c966917ff45cc8278ea0d7d4a80e82e5b/pkg/trace/writer/trace.go#L121>),
-/// and the logs agent waits up to 5 seconds to fill a batch (`logs_config.batch_wait`). 3 seconds are to spare.
-const SPANS_AND_LOGS_QUIET: Duration = Duration::from_secs(8);
+/// and the logs agent waits up to 5 seconds to fill a batch (`logs_config.batch_wait`).
+const BATCH_DELAY: Duration = Duration::from_secs(5);
+
+/// The quiet window of OTLP metrics: [`BATCH_DELAY`] and 3 seconds to spare.
+const OTLP_METRICS_QUIET: Duration = Duration::from_secs(BATCH_DELAY.as_secs() + 3);
+
+/// The quiet window of spans and logs: [`BATCH_DELAY`] and 3 seconds to spare.
+const SPANS_AND_LOGS_QUIET: Duration = Duration::from_secs(BATCH_DELAY.as_secs() + 3);
 
 /// When the last trace statistics bucket has gone out, from the start of the step: 30 seconds for the bucket to flush
 /// (`lib/saluki-components/src/transforms/apm_stats/span_concentrator.rs` for ADP), 2 seconds for the stats encoder of
@@ -158,15 +162,16 @@ enum Telemetry {
 
 impl Telemetry {
     /// How long the step waits when nothing is slow, which `timeout` must cover. The read that ends a wait can start up
-    /// to one [`POLL_INTERVAL`] after the wait ends, and [`READ_SLACK`] covers the reads themselves. For `dogstatsd`,
-    /// the longest wait is the one that finds no flush.
+    /// to one [`POLL_INTERVAL`] after the wait ends, and [`READ_SLACK`] covers the reads themselves. For OTLP metrics,
+    /// logs, and spans, the last batch can arrive [`BATCH_DELAY`] after the step starts, and then the quiet window must
+    /// pass. For `dogstatsd`, the longest wait is the one that finds no flush.
     fn least_timeout(self) -> Duration {
         POLL_INTERVAL
             + READ_SLACK
             + match self {
                 Self::Dogstatsd => MARK + NO_FLUSH + AFTER_FLUSH,
-                Self::OtlpMetrics => OTLP_METRICS_QUIET,
-                Self::Logs | Self::Spans => SPANS_AND_LOGS_QUIET,
+                Self::OtlpMetrics => BATCH_DELAY + OTLP_METRICS_QUIET,
+                Self::Logs | Self::Spans => BATCH_DELAY + SPANS_AND_LOGS_QUIET,
                 Self::Traces => TRACE_STATS_WAIT + AFTER_TRACE_STATS,
             }
     }
@@ -799,9 +804,9 @@ mod tests {
     fn the_least_timeout_keeps_slack_for_the_reads() {
         let least = |telemetry| format!("{:?}", Telemetry::least_timeout(telemetry));
         assert_eq!(least(Telemetry::Dogstatsd), "38.5s");
-        assert_eq!(least(Telemetry::OtlpMetrics), "10.5s");
-        assert_eq!(least(Telemetry::Logs), "10.5s");
-        assert_eq!(least(Telemetry::Spans), "10.5s");
+        assert_eq!(least(Telemetry::OtlpMetrics), "15.5s");
+        assert_eq!(least(Telemetry::Logs), "15.5s");
+        assert_eq!(least(Telemetry::Spans), "15.5s");
         assert_eq!(least(Telemetry::Traces), "40.5s");
     }
 
