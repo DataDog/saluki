@@ -41,4 +41,9 @@ procedure:
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
       - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # Each of the load's 3000 contexts gives at least one series.
+    metrics: {min_series: 3000}
