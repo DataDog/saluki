@@ -280,15 +280,12 @@ impl Metric {
         for series in payload.series {
             let name = series.metric().to_string();
             let mut tags: Vec<String> = series.tags().iter().map(|tag| tag.to_string()).collect();
-            // V2 protobuf encodes the hostname as a resource with type="host". A series without a hostname has no
-            // such resource, as in the Datadog Agent, and an empty name is treated the same way. The host is appended
-            // to the tag list (as `host:<value>`) to match the backend's representation and to keep comparison logic
-            // uniform with the V1 JSON path.
+            // V2 protobuf encodes the hostname as a resource with type="host". The host is appended to the tag list
+            // (as `host:<value>`) to match the backend's representation and to keep comparison logic uniform with the
+            // V1 JSON path. The Datadog Agent writes no such resource for a series without a hostname. A resource with
+            // an empty name becomes a bare `host:` tag, so the comparison reports it.
             if let Some(host) = series.resources.iter().find(|r| r.type_() == "host") {
-                let host_name = host.name();
-                if !host_name.is_empty() {
-                    tags.push(format!("host:{}", host_name));
-                }
+                tags.push(format!("host:{}", host.name()));
             }
             let mut values = Vec::new();
 
@@ -1131,6 +1128,29 @@ mod tests {
         assert!(metrics[0].context.tags.contains(&"host:server-1".to_string()));
         assert!(metrics[0].context.tags.contains(&"env:prod".to_string()));
         assert!(!metrics[0].context.tags.iter().any(|t| t.starts_with("device:")));
+    }
+
+    #[test]
+    fn try_from_series_v2_keeps_empty_host_resource() {
+        use datadog_protos::metrics::metric_payload::{MetricSeries, MetricType as ProtoMetricType, Resource};
+        use datadog_protos::metrics::MetricPayload;
+
+        let mut payload = MetricPayload::new();
+        for with_empty_host in [false, true] {
+            let mut series = MetricSeries::new();
+            series.set_metric("my.metric".into());
+            series.set_type(ProtoMetricType::GAUGE);
+            if with_empty_host {
+                let mut host_res = Resource::new();
+                host_res.set_type("host".into());
+                series.resources.push(host_res);
+            }
+            payload.series.push(series);
+        }
+
+        let metrics = Metric::try_from_series_v2(payload).expect("parse should succeed");
+        assert!(metrics[0].context.tags.is_empty());
+        assert_eq!(metrics[1].context.tags, vec!["host:".to_string()]);
     }
 
     #[test]
