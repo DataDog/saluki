@@ -1458,6 +1458,7 @@ name = "datadog-agent-metrics-v3"
 version = "0.1.0"
 dependencies = [
  "foldhash 0.2.0",
+ "hashbrown 0.17.2",
  "protobuf",
 ]
 
@@ -1542,10 +1543,14 @@ name = "datadog-intake"
 version = "0.1.0"
 dependencies = [
  "async-compression",
+ "async-stream",
  "axum",
  "base64 0.23.1",
+ "bytes",
  "datadog-protos",
+ "http",
  "http-body-util",
+ "prost",
  "protobuf",
  "rmp-serde",
  "saluki-common",
@@ -1555,6 +1560,8 @@ dependencies = [
  "socket2",
  "stele",
  "tokio",
+ "tokio-stream",
+ "tonic",
  "tower",
  "tower-http 0.7.1",
  "tracing",
@@ -7250,6 +7257,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "flate2",
  "h2",
  "http",
  "http-body",
@@ -7268,6 +7276,7 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
+ "zstd",
 ]
 
 [[package]]

@@ -6,7 +6,8 @@ pub use self::buffered_incremental::BufferedIncrementalConfiguration;
 mod datadog;
 pub use self::datadog::{
     DatadogApmStatsEncoderConfiguration, DatadogEventsConfiguration, DatadogLogsConfiguration,
-    DatadogMetricsConfiguration, DatadogServiceChecksConfiguration, DatadogTraceConfiguration, MetricsRouting,
+    DatadogMetricsConfiguration, DatadogServiceChecksConfiguration, DatadogTraceConfiguration, LogsTagFilters,
+    MetricsRouting, RejectedTagFilterPattern, TagFiltersReport,
 };
 pub use crate::common::datadog::protocol::{
     UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3ApiSettings, V3SeriesMode,

@@ -25,8 +25,8 @@ pub(super) const BASELINE: &str = "baseline";
 /// What an unmet expectation calls the side that holds the comparison's data.
 pub(super) const COMPARISON: &str = "comparison";
 
-/// The maximum number of series with the expected name, or span names of the expected service, that an unmet
-/// expectation lists.
+/// The maximum number of series with the expected name, tags with the key of an expected tag, or span names of the
+/// expected service, that an unmet expectation lists.
 const MAX_LISTED: usize = 3;
 
 /// The maximum number of characters of a tag value that an unmet expectation shows.
@@ -42,7 +42,8 @@ pub struct MetricsExpectations {
     pub min_series: Option<NonZeroUsize>,
 
     /// Criteria that one series of each side must meet, one entry for each. A criterion names a metric, and it can add
-    /// tags, a type and a value, as `intake_has_metric` does.
+    /// tags, a type and a value, as `intake_has_metric` does. A criterion without a name sets tags, and a series of any
+    /// name can meet it.
     pub series: Vec<MetricCriteria>,
 }
 
@@ -79,7 +80,7 @@ impl MetricsExpectations {
                     side,
                     idx,
                     criteria.describe(),
-                    describe_named(criteria, series)
+                    describe_held(criteria, series)
                 ));
             }
         }
@@ -788,12 +789,17 @@ fn abbreviate(value: &str) -> String {
     }
 }
 
-/// Says why no series meets `criteria`: no series has its name, or the series with its name fail.
-fn describe_named(criteria: &MetricCriteria, series: &NormalizedMetrics) -> String {
+/// Says why no series meets `criteria`. For criteria with a name, it says that no series has the name, or why the series
+/// with the name fail. For criteria without one, it lists the tags that the series hold with the key of each expected
+/// tag, so that a wrong value shows.
+fn describe_held(criteria: &MetricCriteria, series: &NormalizedMetrics) -> String {
+    let Some(name) = criteria.name() else {
+        return describe_keys(criteria, series);
+    };
     let named = series
         .metrics()
         .iter()
-        .filter(|metric| metric.context().name() == criteria.name())
+        .filter(|metric| metric.context().name() == name)
         .collect::<Vec<_>>();
     if named.is_empty() {
         return "no series has that name".to_string();
@@ -816,6 +822,41 @@ fn describe_named(criteria: &MetricCriteria, series: &NormalizedMetrics) -> Stri
         failures.join("; "),
         if named.len() > MAX_LISTED { "; and more" } else { "" }
     )
+}
+
+/// Lists, for each expected tag of `criteria`, the tags of `series` with the same key.
+fn describe_keys(criteria: &MetricCriteria, series: &NormalizedMetrics) -> String {
+    let key_of = |tag: &str| tag.split_once(':').map_or(tag, |(key, _)| key).to_string();
+    let keys = criteria.tags().iter().map(|tag| key_of(tag)).collect::<BTreeSet<_>>();
+    let candidates = criteria.candidates(series).collect::<Vec<_>>();
+    let described = keys
+        .iter()
+        .map(|key| {
+            let held = candidates
+                .iter()
+                .flat_map(|metric| metric.context().tags())
+                .filter(|tag| key_of(tag) == *key)
+                .map(|tag| abbreviate(tag))
+                .collect::<BTreeSet<_>>();
+            if held.is_empty() {
+                return format!(
+                    "none of the {} series has a tag with the key '{}'",
+                    candidates.len(),
+                    key
+                );
+            }
+            let listed = held.iter().take(MAX_LISTED).map(String::as_str).collect::<Vec<_>>();
+            format!(
+                "the {} series hold {} tag(s) with the key '{}': {}{}",
+                candidates.len(),
+                held.len(),
+                key,
+                listed.join(", "),
+                if held.len() > MAX_LISTED { ", and more" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>();
+    described.join("; ")
 }
 
 /// Passes when neither side leaves an expectation unmet.

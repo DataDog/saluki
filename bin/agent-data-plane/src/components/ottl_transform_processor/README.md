@@ -45,6 +45,22 @@ The component reads the transform config from the **`ottl_transform_config`** ke
 - **`error_mode`** (optional): `ignore` | `silent` | `propagate`. Default: `propagate`. Controls what happens when an OTTL statement throws an error (see [How it works](#how-it-works)).
 - **`trace_statements`** (optional): list of OTTL statement strings. Each statement is an editor call (currently only `set`) with an optional `where` clause. Statements execute in order against every span.
 
+### Environment variables
+
+`DD_OTTL_TRANSFORM_CONFIG_ERROR_MODE` sets `error_mode`. `DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS` sets `trace_statements`. A bare value is one statement, and it can contain spaces:
+
+```sh
+DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS='set(attributes["env"], "production") where resource.attributes["env"] == "staging"'
+```
+
+For several statements, write a JSON array of strings:
+
+```sh
+DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS='["set(attributes[\"a\"], \"1\")", "set(attributes[\"b\"], \"2\")"]'
+```
+
+A value that is a JSON array of strings is that list. Any other value is one statement. A mistyped JSON array is therefore read as one statement. It is not an editor call, so startup fails with an error that names it. Each statement must be an editor call, with an optional `where` clause. A list literal alone, such as `["a", "b"]`, is not a statement. A value is never split on whitespace.
+
 ### Example
 
 ```yaml

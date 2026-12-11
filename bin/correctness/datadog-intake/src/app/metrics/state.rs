@@ -2,20 +2,25 @@ use std::sync::{Arc, Mutex};
 
 use datadog_protos::metrics::{v3::Payload as V3Payload, MetricPayload, SketchPayload};
 use saluki_error::GenericError;
-use stele::{IntakeRequest, Metric};
+use stele::{IntakeRequest, Metric, RequestRoute};
 
-use crate::app::RequestHead;
+use crate::app::{
+    requests::{records_after, LatestRows, RequestSeq},
+    RequestHead,
+};
 
 #[derive(Clone)]
 pub struct MetricsState {
     requests: Arc<Mutex<Vec<IntakeRequest<Vec<Metric>>>>>,
+    seq: RequestSeq,
 }
 
 impl MetricsState {
     /// Creates a new `MetricsState`.
-    pub fn new() -> Self {
+    pub(crate) fn new(seq: RequestSeq) -> Self {
         Self {
             requests: Arc::new(Mutex::new(Vec::new())),
+            seq,
         }
     }
 
@@ -28,9 +33,14 @@ impl MetricsState {
             .collect()
     }
 
-    /// Dumps the requests that carried metrics.
-    pub fn dump_requests(&self) -> Vec<IntakeRequest<Vec<Metric>>> {
-        self.requests.lock().unwrap().clone()
+    /// Dumps the requests that carried metrics, and have a number greater than `after`.
+    pub fn dump_requests_after(&self, after: u64) -> Vec<IntakeRequest<Vec<Metric>>> {
+        records_after(&self.requests.lock().unwrap(), after)
+    }
+
+    /// Adds a row to `rows` for each `User-Agent` that sent a request.
+    pub fn latest(&self, rows: &mut LatestRows) {
+        rows.add(RequestRoute::Metrics, &self.requests.lock().unwrap());
     }
 
     /// Merges the given series v2 payload into the current metrics state.
@@ -66,6 +76,7 @@ impl MetricsState {
     }
 
     fn record_request(&self, head: RequestHead, metrics: Vec<Metric>) {
-        self.requests.lock().unwrap().push(head.into_request(metrics));
+        let mut requests = self.requests.lock().unwrap();
+        requests.push(head.into_request(metrics, self.seq.next()));
     }
 }

@@ -970,6 +970,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::JsonArrayOrRawString,
     },
     EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_TAG_FILTERS"],
+        path: &["logs_config", "tag_filters"],
+        decode: EnvDecode::JsonObjectOrEmpty,
+    },
+    EnvKey {
         env_vars: &["DD_LOGS_ENABLED"],
         path: &["logs_enabled"],
         decode: EnvDecode::Bool,

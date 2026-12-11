@@ -5,11 +5,17 @@ use std::{
 
 use datadog_protos::events::EventsPayload;
 use serde::{Deserialize, Serialize};
-use stele::Event;
+use stele::{Event, IntakeRequest, RequestRoute};
+
+use crate::app::{
+    requests::{records_after, LatestRows, RequestSeq},
+    RequestHead,
+};
 
 #[derive(Clone)]
 pub struct EventsState {
-    events: Arc<Mutex<Vec<Event>>>,
+    requests: Arc<Mutex<Vec<IntakeRequest<Vec<Event>>>>>,
+    seq: RequestSeq,
 }
 
 /// The JSON payload posted to /intake/ by the stock Datadog Agent.
@@ -32,27 +38,39 @@ pub struct IntakeEvent {
 }
 
 impl EventsState {
-    pub fn new() -> Self {
+    pub(crate) fn new(seq: RequestSeq) -> Self {
         Self {
-            events: Arc::new(Mutex::new(Vec::new())),
+            requests: Arc::new(Mutex::new(Vec::new())),
+            seq,
         }
     }
 
+    /// Dumps the events of all requests, in the order that the requests arrived.
     pub fn dump_events(&self) -> Vec<Event> {
-        self.events.lock().unwrap().clone()
+        let requests = self.requests.lock().unwrap();
+        requests
+            .iter()
+            .flat_map(|request| request.items().iter().cloned())
+            .collect()
     }
 
-    pub fn merge_events_payload(&self, payload: EventsPayload) {
-        let new_events = Event::from_events_payload(payload);
-        let mut data = self.events.lock().unwrap();
-        data.extend(new_events);
+    /// Dumps the requests that carried events, and have a number greater than `after`.
+    pub fn dump_requests_after(&self, after: u64) -> Vec<IntakeRequest<Vec<Event>>> {
+        records_after(&self.requests.lock().unwrap(), after)
     }
 
-    pub fn merge_intake_payload(&self, payload: IntakePayload) {
-        let Some(events_map) = payload.events else { return };
+    /// Adds a row to `rows` for each `User-Agent` that sent a request.
+    pub fn latest(&self, rows: &mut LatestRows) {
+        rows.add(RequestRoute::Events, &self.requests.lock().unwrap());
+    }
 
+    pub fn merge_events_payload(&self, head: RequestHead, payload: EventsPayload) {
+        self.record_request(head, Event::from_events_payload(payload));
+    }
+
+    pub fn merge_intake_payload(&self, head: RequestHead, payload: IntakePayload) {
         let mut new_events = Vec::new();
-        for (source_type, events) in events_map {
+        for (source_type, events) in payload.events.unwrap_or_default() {
             for intake_event in events {
                 let event = Event::from_intake_event(
                     intake_event.msg_title.unwrap_or_default(),
@@ -69,7 +87,11 @@ impl EventsState {
             }
         }
 
-        let mut data = self.events.lock().unwrap();
-        data.extend(new_events);
+        self.record_request(head, new_events);
+    }
+
+    fn record_request(&self, head: RequestHead, events: Vec<Event>) {
+        let mut requests = self.requests.lock().unwrap();
+        requests.push(head.into_request(events, self.seq.next()));
     }
 }

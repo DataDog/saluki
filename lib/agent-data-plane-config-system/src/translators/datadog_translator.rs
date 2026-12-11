@@ -1585,6 +1585,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         }
     }
 
+    fn consume_logs_config_tag_filters(&mut self, value: serde_json::Value) {
+        // Like the processing rules, the Agent only reads the filters when its logs agent runs. ADP decodes them when it
+        // starts the logs pipeline, so that a value that doesn't decode is logged rather than failing translation.
+        if self.datadog.logs_enabled || self.datadog.log_enabled {
+            self.config.domains.logs.tag_filters = value;
+        }
+    }
+
     fn consume_logs_enabled(&mut self, value: bool) {
         // See `consume_log_enabled`.
         self.config.control.logs_enabled |= value;
@@ -3289,6 +3297,38 @@ mod tests {
             config.domains.logs.processing_rules,
             ProcessingRules::Entries(vec![processing_rule_entry("mask_sequences", "strip", "")])
         );
+    }
+
+    #[test]
+    fn logs_tag_filters_translate_as_they_are() {
+        // ADP decodes the filters when it starts the logs pipeline, so even a value that doesn't decode translates.
+        for filters in [
+            json!({ "include": ["env:prod"], "exclude": ["env:*"] }),
+            json!({ "exclude": ["env:*"], "bogus": 1 }),
+            json!(r#"{"exclude": ["env:*"]}"#),
+            json!("not json"),
+            json!(["env:*"]),
+        ] {
+            let (config, errors) =
+                translate_explicit(json!({ "logs_enabled": true, "logs_config": { "tag_filters": filters } }));
+            assert!(errors.is_none(), "unexpected errors for {filters}: {errors:?}");
+            assert_eq!(config.domains.logs.tag_filters, filters);
+        }
+    }
+
+    #[test]
+    fn logs_tag_filters_are_only_read_when_the_logs_agent_is_enabled() {
+        let filters = json!({ "exclude": ["env:*"] });
+        let (config, errors) = translate_explicit(json!({ "logs_config": { "tag_filters": filters } }));
+        assert!(errors.is_none(), "unexpected errors: {errors:?}");
+        assert_eq!(config.domains.logs.tag_filters, serde_json::Value::Null);
+
+        for enabling_key in ["logs_enabled", "log_enabled"] {
+            let (config, errors) =
+                translate_explicit(json!({ enabling_key: true, "logs_config": { "tag_filters": filters } }));
+            assert!(errors.is_none(), "unexpected errors for {enabling_key}: {errors:?}");
+            assert_eq!(config.domains.logs.tag_filters, filters, "{enabling_key}");
+        }
     }
 
     #[test]

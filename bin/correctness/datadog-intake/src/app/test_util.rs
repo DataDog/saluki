@@ -66,6 +66,13 @@ pub async fn post_in_each_encoding(router: &Router, path: &str, payload: &[u8]) 
     }
 }
 
+/// Returns the status of a `GET` request.
+pub async fn get_status(router: &Router, path: &str) -> StatusCode {
+    let request = Request::get(path).body(Body::empty()).unwrap();
+
+    router.clone().oneshot(request).await.unwrap().status()
+}
+
 /// Returns the body of a successful `GET` request.
 pub async fn get_bytes(router: &Router, path: &str) -> Vec<u8> {
     let request = Request::get(path).body(Body::empty()).unwrap();
