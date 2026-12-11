@@ -106,8 +106,8 @@ impl<'a> DataPlaneConfiguration<'a> {
 
     /// Returns the topology shutdown timeout.
     ///
-    /// Uses `data_plane.stop_timeout` when configured. Otherwise, it sums `aggregator_stop_timeout`
-    /// and `forwarder_stop_timeout`, returning `Duration::MAX` if the sum overflows. See
+    /// This is a backstop: `data_plane.stop_timeout`, or 15 seconds when it is not set explicitly, but never
+    /// less than `aggregator_stop_timeout + forwarder_stop_timeout`. See
     /// [`SalukiConfiguration::stop_timeout`].
     pub fn stop_timeout(&self) -> Duration {
         self.config.stop_timeout()
@@ -1502,7 +1502,10 @@ mod tests {
         config.control.aggregator_stop_timeout = Duration::from_secs(3);
         config.shared.endpoints.forwarder.stop_timeout = Duration::from_secs(7);
         let dp = DataPlaneConfiguration::from_configuration(&config);
+        assert_eq!(dp.stop_timeout(), Duration::from_secs(15));
 
-        assert_eq!(dp.stop_timeout(), Duration::from_secs(10));
+        config.control.aggregator_stop_timeout = Duration::from_secs(10);
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        assert_eq!(dp.stop_timeout(), Duration::from_secs(17));
     }
 }

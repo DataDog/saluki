@@ -32,6 +32,9 @@ pub use domains::DomainConfiguration;
 pub use provenance::{ConfigValue, Provenance};
 pub use shared::SharedConfiguration;
 
+/// Topology shutdown timeout when `data_plane.stop_timeout` is not set explicitly.
+const DEFAULT_TOPOLOGY_STOP_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// The complete ADP-native runtime configuration after translation.
 ///
 /// Two writers fill it: the Datadog witness `drive` (schema fields) and `seed` (Saluki-only
@@ -50,16 +53,22 @@ pub struct SalukiConfiguration {
 impl SalukiConfiguration {
     /// Returns the topology shutdown timeout.
     ///
-    /// Uses `control.stop_timeout` when it is set. Otherwise, it sums `control.aggregator_stop_timeout` and
-    /// `shared.endpoints.forwarder.stop_timeout`, returning `Duration::MAX` if the sum overflows.
+    /// It is `control.stop_timeout`, or `DEFAULT_TOPOLOGY_STOP_TIMEOUT` when that is not set, but never less than the
+    /// sum of `control.aggregator_stop_timeout` and `shared.endpoints.forwarder.stop_timeout`. The sum saturates at
+    /// `Duration::MAX`.
+    ///
+    /// This timeout is a backstop: it starts when shutdown starts, and the topology halts each component that is still
+    /// running when it elapses. The forwarder's grace starts later, when its input closes, and no component timeout bounds
+    /// the final aggregation flush yet. So the sum doesn't guarantee the forwarder its full grace.
     pub fn stop_timeout(&self) -> Duration {
-        match self.control.stop_timeout {
-            Some(timeout) => timeout,
-            None => self
-                .control
-                .aggregator_stop_timeout
-                .saturating_add(self.shared.endpoints.forwarder.stop_timeout),
-        }
+        let component_timeouts = self
+            .control
+            .aggregator_stop_timeout
+            .saturating_add(self.shared.endpoints.forwarder.stop_timeout);
+        self.control
+            .stop_timeout
+            .unwrap_or(DEFAULT_TOPOLOGY_STOP_TIMEOUT)
+            .max(component_timeouts)
     }
 }
 
@@ -122,22 +131,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stop_timeout_uses_the_configured_value() {
-        let mut config = SalukiConfiguration::default();
-        config.control.stop_timeout = Some(Duration::from_secs(11));
-        config.control.aggregator_stop_timeout = Duration::from_secs(3);
-        config.shared.endpoints.forwarder.stop_timeout = Duration::from_secs(7);
+    fn stop_timeout_is_the_larger_of_the_backstop_and_component_timeouts() {
+        let secs = Duration::from_secs;
+        // (data_plane.stop_timeout, aggregator_stop_timeout, forwarder_stop_timeout, expected)
+        let cases = [
+            (None, secs(2), secs(2), DEFAULT_TOPOLOGY_STOP_TIMEOUT),
+            (None, secs(10), secs(7), secs(17)),
+            (Some(secs(30)), secs(2), secs(2), secs(30)),
+            (Some(secs(3)), secs(3), secs(7), secs(10)),
+            (Some(Duration::ZERO), Duration::ZERO, Duration::ZERO, Duration::ZERO),
+        ];
+        for (stop_timeout, aggregator, forwarder, expected) in cases {
+            let mut config = SalukiConfiguration::default();
+            config.control.stop_timeout = stop_timeout;
+            config.control.aggregator_stop_timeout = aggregator;
+            config.shared.endpoints.forwarder.stop_timeout = forwarder;
 
-        assert_eq!(config.stop_timeout(), Duration::from_secs(11));
-    }
-
-    #[test]
-    fn stop_timeout_sums_component_timeouts() {
-        let mut config = SalukiConfiguration::default();
-        config.control.aggregator_stop_timeout = Duration::from_secs(3);
-        config.shared.endpoints.forwarder.stop_timeout = Duration::from_secs(7);
-
-        assert_eq!(config.stop_timeout(), Duration::from_secs(10));
+            assert_eq!(
+                config.stop_timeout(),
+                expected,
+                "data_plane.stop_timeout = {stop_timeout:?}, aggregator = {aggregator:?}, forwarder = {forwarder:?}"
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,92 @@
+description: "Stops ADP under a zero data_plane.stop_timeout while a DogStatsD counter waits in an open aggregation window, and asserts that ADP exits 0 and that its final flush delivers the counter to datadog-intake"
+timeout: 300s
+subject_os: [linux]
+
+participants:
+  intake:
+    type: datadog-intake
+  # Waits for ADP's declared UDP listener, then sends the counter once and exits.
+  sender:
+    type: millstone-sender
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect:
+      target: adp.dogstatsd_udp
+  adp:
+    type: agent-adp
+    subject: true
+    connect:
+      intake: intake.api
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-final-flush-on-stop"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_DOGSTATSD_NON_LOCAL_TRAFFIC: "true"
+      DD_DOGSTATSD_ORIGIN_DETECTION: "false"
+      # `ADP_DD_*` variables reach only ADP (see `docker/cont-init.d/99-agent-data-plane.sh`).
+      #
+      # The final flush includes the open aggregation window.
+      ADP_DD_DOGSTATSD_FLUSH_INCOMPLETE_BUCKETS: "true"
+      # No periodic flush runs while the case does, so only the final flush can deliver the counter.
+      ADP_DD_AGGREGATE_FLUSH_INTERVAL: "1h"
+      # Zero is below `aggregator_stop_timeout + forwarder_stop_timeout`, so ADP raises the topology timeout to that sum,
+      # and the final flush still has time to finish.
+      ADP_DD_DATA_PLANE_STOP_TIMEOUT: "0"
+
+procedure:
+  - step: exits_with
+    on: sender
+    process: main
+    code: 0
+    timeout: 60s
+  # Only the final flush can deliver the metric if no periodic flush runs.
+  - {step: config_key_equals, on: adp, view: runtime, key: domains.dogstatsd.aggregation.flush_interval.secs, value: 3600, timeout: 60s}
+  # The override reaches ADP, so the stop below runs under the smallest topology timeout.
+  - {step: config_key_equals, on: adp, view: runtime, key: control.stop_timeout.secs, value: 0, timeout: 60s}
+  # A UDP send can succeed when the datagram is dropped, and ADP doesn't read its socket after it starts to stop. Wait
+  # until the aggregator holds the metric before the stop. The Agent sends its own metrics to ADP too, so a count of
+  # received metrics is no evidence.
+  - step: exec
+    on: adp
+    command:
+      - "/bin/sh"
+      - "-c"
+      - >-
+        until /opt/datadog-agent/embedded/bin/agent-data-plane --config /etc/datadog-agent/datadog.yaml dogstatsd top
+        --num-metrics 100000
+        | grep -qF 'integration.final_flush.counter'; do sleep 0.5; done
+    timeout: 30s
+  # s6 sends SIGTERM. The finish script disables the service when ADP exits 0, so s6 doesn't start it again.
+  - step: exec
+    on: adp
+    command: ["/bin/s6-svc", "-d", "/var/run/s6/services/data-plane/"]
+    timeout: 10s
+  # ADP exits in about a second. The budget is above the topology timeout, so a stop that the topology timeout ends
+  # passes here. The log check below finds it.
+  - step: exits_with
+    on: adp
+    process: adp
+    code: 0
+    timeout: 30s
+  # ADP has exited, so the counter is at the intake already, or it is lost. The timeout covers only the dump.
+  #
+  # The counter leaves the aggregator as a rate over the 10-second window: 3 / 10 = 0.3. A second delivery of the
+  # final flush would double it.
+  - step: intake_has_metric
+    on: intake
+    name: "integration.final_flush.counter"
+    metric_type: rate
+    value: 0.3
+    tags: ["source:integration-test"]
+    timeout: 30s
+  # Each component stopped within its own timeout: the topology halted no worker, and the forwarder sent the final
+  # flush before its stop grace elapsed.
+  - parallel:
+      - step: log_not_contains
+        on: adp
+        pattern: "didn't stop within its shutdown timeout|Forwarder stop timeout elapsed"
+        regex: true
+        during: 2s
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 2s}

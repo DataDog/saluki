@@ -65,6 +65,10 @@ pub(crate) const TEST_API_KEY: &str = "test-api-key";
 /// Primary endpoint the Agent's default `site` resolves to.
 pub(crate) const DEFAULT_PRIMARY_ENDPOINT: &str = "https://app.datadoghq.com";
 
+/// Smallest topology shutdown timeout that the default component timeouts allow: the Agent's default deadline for the
+/// final aggregation flush, plus the default forwarder stop grace from [`forwarder_configuration`].
+pub(crate) const COMPONENT_STOP_TIMEOUTS: Duration = Duration::from_secs(4);
+
 /// Returns the V3 series settings the Agent's schema defaults resolve to.
 pub(crate) fn default_series_config() -> UseV3ApiSeriesConfig {
     UseV3ApiSeriesConfig {
