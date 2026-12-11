@@ -1,6 +1,6 @@
 //! Iterative Go Perl-mode parsing and counted-repeat lowering.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 use crate::unicode_tables::{
     fold_range, lookup_unicode_property, lookup_unicode_property_tables, min_fold_rune, simple_fold,
@@ -189,7 +189,6 @@ const MAX_RUNE: u32 = 0x10_FFFF;
 const MAX_RUNES: usize = (128 << 20) / 4;
 const MAX_SIZE: u32 = (128 << 20) / 40;
 pub(super) const MAX_HEIGHT: u16 = 1000;
-pub(super) const DEFAULT_AST_NODES: usize = 4 << 20;
 const MAX_REPEAT: u16 = 1000;
 type RuneRange = (u32, u32);
 
@@ -219,6 +218,7 @@ struct Atom {
 struct PendingLiteral {
     id: NodeId,
     base: usize,
+    len: u32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -231,6 +231,7 @@ struct Frame {
     concat_count: u8,
     flag_count: u8,
     alt_height: u32,
+    go_alts: usize,
     emitted_ungreedy: bool,
     repeat_depth: u16,
     atom_normalized: usize,
@@ -272,6 +273,13 @@ struct Parser<'a> {
     capture_bytes: usize,
     ast_nodes: usize,
     num_runes: usize,
+    go_allocated: usize,
+    go_free: usize,
+    go_free_sizes: Vec<u32>,
+    go_reused_sizes: HashMap<NodeId, u32>,
+    go_repeats: u32,
+    go_size_gate: usize,
+    track_size: bool,
     repeat_start: Option<usize>,
 }
 
@@ -348,6 +356,13 @@ pub(crate) fn parse_core(pattern: &str, limits: Limits) -> Result<ParsedRegexp, 
         capture_bytes: 0,
         ast_nodes: 0,
         num_runes: 0,
+        go_allocated: 0,
+        go_free: 0,
+        go_free_sizes: Vec::new(),
+        go_reused_sizes: HashMap::new(),
+        go_repeats: 1,
+        go_size_gate: MAX_SIZE as usize,
+        track_size: false,
         repeat_start: None,
     }
     .parse()
@@ -392,7 +407,7 @@ pub(crate) fn simple_literal(pattern: &str, limits: Limits) -> Option<Result<Lit
     (emitted <= limits.emitted_bytes
         && literal_fits_ast_limit(literal.runes, limits)
         && limits.nesting >= if literal.runes > 1 { 2 } else { 1 }
-        && literal.runes <= MAX_SIZE as usize)
+        && literal.runes <= MAX_RUNES / 3)
         .then_some(Ok(literal))
 }
 
@@ -412,14 +427,15 @@ fn check_ascii_literal(n: usize, limits: Limits) -> Result<(), Error> {
     if limits.nesting < if n > 1 { 2 } else { 1 } {
         return Err(limit_error("expression nesting depth exceeds limit"));
     }
-    if n > MAX_SIZE as usize {
+    // Go pushes the merged literal again at concat and again at alternate.
+    if n > MAX_RUNES / 3 {
         return Err(limit_error("expression too large"));
     }
     Ok(())
 }
 
 fn literal_fits_ast_limit(n: usize, limits: Limits) -> bool {
-    limits.ast_nodes >= DEFAULT_AST_NODES || n.saturating_add(usize::from(n != 1)) <= limits.ast_nodes
+    n.saturating_add(usize::from(n != 1)) <= limits.ast_nodes
 }
 
 impl Parser<'_> {
@@ -433,7 +449,7 @@ impl Parser<'_> {
 
     // Keep the pre-merge accounting for callers that explicitly tighten this cap.
     fn charge_ast(&mut self, n: usize) -> Result<(), Error> {
-        if self.limits.ast_nodes >= DEFAULT_AST_NODES {
+        if self.limits.ast_nodes == usize::MAX {
             return Ok(());
         }
         self.ast_nodes = self.ast_nodes.saturating_add(n);
@@ -492,11 +508,89 @@ impl Parser<'_> {
     }
 
     fn cost(&self, id: NodeId) -> Cost {
-        self.costs[id as usize]
+        let mut cost = self.costs[id as usize];
+        if !self.go_reused_sizes.is_empty() {
+            if let Some(&size) = self.go_reused_sizes.get(&id) {
+                cost.size = size;
+            }
+        }
+        cost
+    }
+
+    // Go's numRegexp counts only allocations that miss the free list.
+    fn go_alloc(&mut self) -> u32 {
+        if self.go_free != 0 {
+            self.go_free -= 1;
+            self.go_free_sizes.pop().unwrap_or(0)
+        } else {
+            self.go_allocated += 1;
+            0
+        }
+    }
+
+    fn go_reuse(&mut self, size: u32) {
+        self.go_free += 1;
+        if self.track_size {
+            self.go_free_sizes.push(size);
+        }
+    }
+
+    // Go clears the recycled node, but not its entry in the size map. Until
+    // checkSize forces a recomputation, parent estimates can read the old size.
+    fn remember_reused_size(&mut self, id: NodeId, size: u32) -> NodeId {
+        if size != 0 {
+            self.go_reused_sizes.insert(id, size);
+        }
+        id
+    }
+
+    fn check_go(&mut self, cost: Cost, repeat: u16, alt_end: usize) -> Result<(), Error> {
+        if !self.track_size {
+            if repeat > 1 {
+                self.go_repeats = self.go_repeats.saturating_mul(u32::from(repeat)).min(MAX_SIZE);
+                self.go_size_gate = (MAX_SIZE / self.go_repeats) as usize;
+            }
+            if self.go_allocated >= self.go_size_gate {
+                self.track_size = true;
+                // Go initializes its size cache with the live parse stack.
+                for id in self
+                    .atoms
+                    .iter()
+                    .map(|a| a.id)
+                    .chain(self.alts[..alt_end].iter().copied())
+                {
+                    self.check_cost(self.cost(id))?;
+                }
+            }
+        }
+        self.check_cost(cost)
+    }
+
+    fn check_node(&mut self, id: NodeId, alt_end: usize) -> Result<(), Error> {
+        if !self.go_reused_sizes.is_empty() {
+            self.go_reused_sizes.remove(&id);
+        }
+        let mut cost = self.costs[id as usize];
+        let repeat = match self.regexp.node(id).op {
+            Op::Repeat { min, max, .. } => max.unwrap_or(min),
+            Op::Literal(span) => {
+                cost.size = span.len;
+                self.costs[id as usize].size = span.len;
+                1
+            }
+            _ => 1,
+        };
+        self.check_go(cost, repeat, alt_end)
     }
 
     fn check_cost(&self, cost: Cost) -> Result<(), Error> {
-        match check_size(cost.size, cost.height) {
+        let size = if self.track_size { cost.size } else { 0 };
+        let height = if self.go_allocated >= usize::from(MAX_HEIGHT) {
+            cost.height
+        } else {
+            0
+        };
+        match check_size(size, height) {
             Some(SizeRejection::Size) => Err(self.resource("expression too large")),
             Some(SizeRejection::Height) => Err(self.resource("expression nesting depth exceeds limit")),
             None => Ok(()),
@@ -504,8 +598,7 @@ impl Parser<'_> {
     }
 
     fn add(&mut self, op: Op, flags: Flags, cost: Cost) -> Result<NodeId, Error> {
-        self.check_cost(cost)?;
-        if self.costs.len() >= self.limits.ast_nodes && self.limits.ast_nodes >= DEFAULT_AST_NODES {
+        if self.costs.len() == u32::MAX as usize {
             return Err(self.resource("AST node count exceeds limit"));
         }
         self.costs.push(cost);
@@ -546,7 +639,8 @@ impl Parser<'_> {
 
     fn push(&mut self, atom: Atom) -> Result<(), Error> {
         self.charge_push(atom.id)?;
-        self.merge_tail(None)?;
+        self.merge_tail(None);
+        self.check_node(atom.id, self.alts.len())?;
         self.atoms.push(atom);
         self.frame.repeat_depth = 0;
         Ok(())
@@ -554,11 +648,11 @@ impl Parser<'_> {
 
     // As in Go, keep the last atom separate until the next push: `ab*` repeats only `b`.
     // The steady state for a long run is two nodes and a contiguous rune span.
-    fn merge_tail(&mut self, next: Option<(u32, Flags)>) -> Result<bool, Error> {
+    fn merge_tail(&mut self, next: Option<(u32, Flags, bool)>) -> bool {
         let n = self.atoms.len();
         if n - self.frame.atom_base < 2 {
             self.seal_literal();
-            return Ok(false);
+            return false;
         }
         let a = self.atoms[n - 2];
         let b = self.atoms[n - 1];
@@ -568,14 +662,15 @@ impl Parser<'_> {
         let (left, right) = (*self.regexp.node(a.id), *self.regexp.node(b.id));
         let (Op::Literal(x), Op::Literal(y)) = (left.op, right.op) else {
             self.seal_literal();
-            return Ok(false);
+            return false;
         };
         if (left.flags.0 ^ right.flags.0) & Flags::FOLD_CASE != 0 {
             self.seal_literal();
-            return Ok(false);
+            return false;
         }
-        let len = self.cost(a.id).size + y.len;
-        if let Some(pending) = self.frame.pending_literal {
+        let len = self.frame.pending_literal.map_or(x.len, |p| p.len) + y.len;
+        if let Some(pending) = &mut self.frame.pending_literal {
+            pending.len = len;
             let last = self.literal_parts.last_mut().expect("pending literal has a span");
             if last.start + last.len == y.start {
                 last.len += y.len;
@@ -589,17 +684,21 @@ impl Parser<'_> {
             self.frame.pending_literal = Some(PendingLiteral {
                 id: a.id,
                 base: self.literal_parts.len(),
+                len,
             });
             self.literal_parts.extend_from_slice(&[x, y]);
         }
-        let cost = Cost {
-            size: len,
-            ..Cost::LEAF
-        };
-        self.check_cost(cost)?;
-        self.costs[a.id as usize] = cost;
+        // Go keeps a cached size until this literal itself is checked again.
+        if !self.track_size {
+            self.costs[a.id as usize].size = len;
+        }
         self.atoms[n - 2].height = a.height.max(b.height);
-        if let Some((rune, flags)) = next {
+        if let Some((rune, flags, from_class)) = next {
+            if !from_class {
+                self.go_reuse(self.cost(b.id).size);
+            } else if self.track_size {
+                self.remember_reused_size(b.id, self.cost(b.id).size);
+            }
             let s = PoolSpan::new(self.regexp.rune_pool.len(), 1);
             self.regexp.rune_pool.push(rune);
             self.regexp.nodes[b.id as usize] = Node {
@@ -608,10 +707,11 @@ impl Parser<'_> {
             };
             self.costs[b.id as usize] = Cost::LEAF;
             self.atoms[n - 1].height = 1;
-            Ok(true)
+            true
         } else {
             self.atoms.pop();
-            Ok(false)
+            self.go_reuse(self.cost(b.id).size);
+            false
         }
     }
 
@@ -645,10 +745,17 @@ impl Parser<'_> {
         } else {
             rune
         };
-        if !self.merge_tail(Some((rune, flags)))? {
+        self.go_alloc();
+        let from_class = charged_runes != 1;
+        if self.merge_tail(Some((rune, flags, from_class))) {
+            if !from_class {
+                self.check_go(Cost::LEAF, 1, self.alts.len())?;
+            }
+        } else {
             let span = PoolSpan::new(self.regexp.rune_pool.len(), 1);
             self.regexp.rune_pool.push(rune);
             let id = self.leaf(Op::Literal(span), flags)?;
+            self.check_node(id, self.alts.len())?;
             self.atoms.push(Atom { id, height: 1 });
         }
         self.frame.repeat_depth = 0;
@@ -658,12 +765,13 @@ impl Parser<'_> {
     fn plain_op(&mut self, op: Op, flags: Flags) -> Result<(), Error> {
         self.note_atom()?;
         self.check_wrapper_height(1)?;
+        self.go_alloc();
         let id = self.leaf(op, flags)?;
         self.push(Atom { id, height: 1 })
     }
 
     fn finish_concat(&mut self) -> Result<Atom, Error> {
-        self.merge_tail(None)?;
+        self.merge_tail(None);
         self.seal_literal();
         let base = self.frame.atom_base;
         let mut height = 1;
@@ -680,20 +788,26 @@ impl Parser<'_> {
         }
         self.check_wrapper_height(height)?;
         let id = match self.atoms.len() - base {
-            0 => match self.empty {
-                Some(id) => id,
-                None => {
-                    let id = self.leaf(Op::EmptyMatch, Flags(0))?;
-                    self.empty = Some(id);
-                    id
+            0 => {
+                self.go_alloc();
+                match self.empty {
+                    Some(id) => id,
+                    None => {
+                        let id = self.leaf(Op::EmptyMatch, Flags(0))?;
+                        self.empty = Some(id);
+                        id
+                    }
                 }
-            },
+            }
             1 => self.atoms[base].id,
             _ => {
+                self.go_alloc();
                 let start = self.regexp.child_pool.len();
-                for atom in &self.atoms[base..] {
+                for i in base..self.atoms.len() {
+                    let atom = self.atoms[i];
                     if let Op::Concat(span) = self.regexp.node(atom.id).op {
                         self.regexp.child_pool.extend_from_within(span.range());
+                        self.go_reuse(self.cost(atom.id).size);
                     } else {
                         self.regexp.child_pool.push(atom.id);
                     }
@@ -705,10 +819,23 @@ impl Parser<'_> {
         self.frame.concat_count = 0;
         self.frame.flag_count = 0;
         self.charge_push(id)?;
+        self.check_node(id, self.alts.len())?;
         Ok(Atom { id, height })
     }
 
     fn push_alternative(&mut self, id: NodeId) {
+        if self.frame.go_alts != 0
+            && char_rank(self.regexp.node(id).op) != 0
+            && self
+                .alts
+                .last()
+                .is_some_and(|&id| char_rank(self.regexp.node(id).op) != 0)
+        {
+            // swapVerticalBar merges the adjacent class using one existing node.
+            self.go_reuse(1);
+        } else {
+            self.frame.go_alts += 1;
+        }
         // Go's factor pass keeps just one empty in each consecutive run. Do it
         // before storing the branches; empties separated by other ops stay ordered.
         if Some(id) != self.empty || self.alts.len() == self.frame.alt_base || self.alts.last() != Some(&id) {
@@ -739,9 +866,13 @@ impl Parser<'_> {
                 let flags = Flags((self.flags.0 & !Flags::FOLD_CASE) | if folded { Flags::FOLD_CASE } else { 0 });
                 let span = PoolSpan::new(self.regexp.rune_pool.len(), 1);
                 self.regexp.rune_pool.push(rune);
-                self.regexp.nodes[atom.id as usize] = Node { op: Op::Literal(span), flags };
+                self.regexp.nodes[atom.id as usize] = Node {
+                    op: Op::Literal(span),
+                    flags,
+                };
             }
         }
+        self.check_node(atom.id, self.alts.len())?;
         Ok(atom)
     }
 }
@@ -778,7 +909,7 @@ impl Parser<'_> {
                             },
                             self.flags,
                             Cost {
-                                size: cost.size + 2,
+                                size: cost.size.saturating_add(2),
                                 height: cost.height + 1,
                                 product: cost.product,
                             },
@@ -792,7 +923,12 @@ impl Parser<'_> {
                     self.emit(1, at, self.pos)?;
                     let branch = self.finish_concat()?;
                     self.frame.alt_height = self.frame.alt_height.max(branch.height);
+                    let first = self.alts.len() == self.frame.alt_base;
                     self.push_alternative(branch.id);
+                    if first {
+                        self.go_alloc(); // Go pushes the first | marker only.
+                        self.check_go(Cost::LEAF, 1, self.alts.len())?;
+                    }
                     self.frame.repeat_depth = 0;
                 }
                 b'^' | b'$' | b'.' => {
@@ -879,7 +1015,10 @@ impl Parser<'_> {
         Some(u32::from(c))
     }
 
-    fn open(&mut self, capture: u32, flags: Flags, open_pos: usize) {
+    fn open(&mut self, capture: u32, flags: Flags, open_pos: usize) -> Result<(), Error> {
+        self.go_alloc();
+        self.merge_tail(None);
+        self.check_go(Cost::LEAF, 1, self.alts.len())?;
         self.parents.push(self.frame);
         self.frame = Frame {
             atom_base: self.atoms.len(),
@@ -891,15 +1030,16 @@ impl Parser<'_> {
             ..Frame::default()
         };
         self.flags = flags;
+        Ok(())
     }
 
-    fn open_capture(&mut self, name: String, at: usize) {
+    fn open_capture(&mut self, name: String, at: usize) -> Result<(), Error> {
         if self.names.is_empty() {
             self.names.push(String::new());
         }
         let capture = NodeId::try_from(self.names.len()).expect("regexp capture count exceeds u32");
         self.names.push(name);
-        self.open(capture, self.flags, at);
+        self.open(capture, self.flags, at)
     }
 
     fn group(&mut self) -> Result<(), Error> {
@@ -911,7 +1051,7 @@ impl Parser<'_> {
             self.pos += 1;
             self.emit(1, at, self.pos)?;
             self.charge_ast(1)?;
-            self.open_capture(String::new(), at);
+            self.open_capture(String::new(), at)?;
             return Ok(());
         }
         let tail = &self.pattern[at + 2..];
@@ -934,7 +1074,7 @@ impl Parser<'_> {
             self.capture_bytes = self.capture_bytes.saturating_add(open_bytes + 1);
             self.emit(open_bytes, at, self.pos)?;
             self.charge_ast(1)?;
-            self.open_capture(name.to_owned(), at);
+            self.open_capture(name.to_owned(), at)?;
             return Ok(());
         }
         self.pos += 2;
@@ -963,16 +1103,21 @@ impl Parser<'_> {
                         self.begin_atom();
                         self.emit(len, at, self.pos)?;
                         self.charge_ast(1)?;
-                        self.open(0, flags, at);
+                        self.open(0, flags, at)?;
                     } else {
                         self.flags = flags;
                         let emitted_flags = enabled_flags | disabled_flags;
                         if emitted_flags != 0 {
-                            self.pending_flags.push(FlagDirective {
-                                start: at,
-                                end: self.pos,
-                                len,
-                            });
+                            if self.limits.emitted_bytes == usize::MAX {
+                                self.frame.flag_count = (self.frame.flag_count + 1).min(2);
+                                self.frame.emitted_ungreedy = flags.has(Flags::NON_GREEDY);
+                            } else {
+                                self.pending_flags.push(FlagDirective {
+                                    start: at,
+                                    end: self.pos,
+                                    len,
+                                });
+                            }
                             self.charge_ast(1)?;
                         }
                     }
@@ -1007,7 +1152,9 @@ impl Parser<'_> {
             return Err(self.invalid("missing argument to repetition operator", at, self.pos));
         }
         if self.frame.repeat_depth != 0 {
-            if u32::from(self.frame.repeat_depth) + 2 > self.limits.nesting {
+            if self.limits.nesting < u32::from(MAX_HEIGHT)
+                && u32::from(self.frame.repeat_depth) + 2 > self.limits.nesting
+            {
                 return Err(error(
                     ErrorKind::ResourceLimit,
                     "pattern nesting depth exceeds limit",
@@ -1039,6 +1186,7 @@ impl Parser<'_> {
         let height = child.height + 1;
         self.check_wrapper_height(height)?;
         let sub = self.cost(child.id);
+        self.go_alloc();
         let (op, size, product) = match range {
             Some((min, max)) => {
                 let count = max.unwrap_or(min);
@@ -1051,19 +1199,10 @@ impl Parser<'_> {
                     Some(max) => u32::from(max)
                         .saturating_mul(sub.size)
                         .saturating_add(u32::from(max - min)),
-                    None if min == 0 => sub.size + 2,
+                    None if min == 0 => sub.size.saturating_add(2),
                     None => 1u32.saturating_add(u32::from(min).saturating_mul(sub.size)),
                 }
                 .max(1);
-                self.check_cost(Cost {
-                    size,
-                    height: sub.height + 1,
-                    product: 1,
-                })?;
-                if product > u32::from(MAX_REPEAT) {
-                    let (start, end) = self.invalid_repeat_span(child.id, MAX_REPEAT / count);
-                    return Err(self.invalid("nested repeat product exceeds 1000", start, end));
-                }
                 self.regexp.needs_simplify = true;
                 (
                     Op::Repeat {
@@ -1072,7 +1211,7 @@ impl Parser<'_> {
                         max,
                     },
                     size,
-                    product as u16,
+                    product,
                 )
             }
             None => {
@@ -1083,7 +1222,8 @@ impl Parser<'_> {
                 };
                 let old = self.regexp.node(child.id);
                 self.regexp.needs_simplify |= kind.redundant(*old, flags);
-                (op, sub.size + if token == b'*' { 2 } else { 1 }, sub.product)
+                let size = sub.size.saturating_add(if token == b'*' { 2 } else { 1 });
+                (op, size, u32::from(sub.product))
             }
         };
         let id = self.add(
@@ -1092,13 +1232,18 @@ impl Parser<'_> {
             Cost {
                 size,
                 height: sub.height + 1,
-                product,
+                product: product as u16,
             },
         )?;
-        if range.is_some() {
+        *self.atoms.last_mut().expect("a repetition has an argument") = Atom { id, height };
+        self.check_node(id, self.alts.len())?;
+        if let Some((min, max)) = range {
+            if product > u32::from(MAX_REPEAT) {
+                let (start, end) = self.invalid_repeat_span(child.id, MAX_REPEAT / max.unwrap_or(min));
+                return Err(self.invalid("nested repeat product exceeds 1000", start, end));
+            }
             self.repeat_spans.push((id, at, end));
         }
-        *self.atoms.last_mut().expect("a repetition has an argument") = Atom { id, height };
         self.frame.repeat_depth += 1;
         self.repeat_start = Some(at);
         Ok(())
@@ -1531,15 +1676,21 @@ impl Parser<'_> {
 
     fn push_class(&mut self) -> Result<(), Error> {
         self.check_wrapper_height(1)?;
-        let ranges = if self.class_base.is_empty() { self.class.as_slice() } else { self.class_base };
+        let ranges = if self.class_base.is_empty() {
+            self.class.as_slice()
+        } else {
+            self.class_base
+        };
         let n = ranges.len() * 2;
         if let Some((rune, folded)) = class_literal(ranges) {
             let flags = Flags((self.flags.0 & !Flags::FOLD_CASE) | if folded { Flags::FOLD_CASE } else { 0 });
             return self.literal(rune, flags, n);
         }
         self.charge_runes(n)?;
-        self.merge_tail(None)?;
+        self.go_alloc();
+        self.merge_tail(None);
         let id = self.store_class(self.flags)?;
+        self.check_node(id, self.alts.len())?;
         self.atoms.push(Atom { id, height: 1 });
         self.frame.repeat_depth = 0;
         Ok(())
@@ -1921,10 +2072,11 @@ struct FactorFrame {
     write: usize,
     round: u8,
     prefix: NodeId,
+    recycled_size: u32,
 }
 
 impl FactorFrame {
-    fn new(base: usize, end: usize, prefix: NodeId) -> Self {
+    fn new(base: usize, end: usize, prefix: NodeId, recycled_size: u32) -> Self {
         Self {
             base,
             end,
@@ -1932,6 +2084,7 @@ impl FactorFrame {
             write: base,
             round: 1,
             prefix,
+            recycled_size,
         }
     }
 }
@@ -1958,14 +2111,26 @@ impl Parser<'_> {
             write += 1;
             read = end;
         }
+        let collapse_size = if self.frame.go_alts > 1 {
+            self.go_alloc()
+        } else {
+            0
+        };
         if write == base + 1 {
+            if self.frame.go_alts > 1 {
+                self.go_reuse(collapse_size);
+            }
             return Ok(self.alts[base]);
         }
         self.factor_work.clear();
         for i in base..write {
-            self.append_factor_input(self.alts[i]);
+            let id = self.alts[i];
+            if self.append_factor_input(id) {
+                self.go_reuse(self.cost(id).size);
+            }
         }
-        self.factor_stack.push(FactorFrame::new(0, self.factor_work.len(), 0));
+        self.factor_stack.push(FactorFrame::new(0, self.factor_work.len(), 0, collapse_size));
+        let mut flattened_sizes = Vec::new();
         loop {
             let frame = *self.factor_stack.last().expect("factor frame is present");
             if frame.read == frame.end {
@@ -1982,10 +2147,14 @@ impl Parser<'_> {
                 }
                 let id = match frame.write - frame.base {
                     0 => self.leaf(Op::NoMatch, Flags(0))?,
-                    1 => self.factor_work[frame.base],
+                    1 => {
+                        self.go_reuse(frame.recycled_size);
+                        self.factor_work[frame.base]
+                    }
                     _ => {
                         let span = self.regexp.add_children(&self.factor_work[frame.base..frame.write]);
-                        self.list(span, true)?
+                        let id = self.list(span, true)?;
+                        self.remember_reused_size(id, frame.recycled_size)
                     }
                 };
                 self.factor_work.truncate(frame.base);
@@ -1993,8 +2162,10 @@ impl Parser<'_> {
                 if let Some(parent) = self.factor_stack.last_mut() {
                     let write = parent.write;
                     parent.write += 1;
+                    let recycled_size = self.go_alloc();
                     let span = self.regexp.add_children(&[frame.prefix, id]);
-                    self.factor_work[write] = self.list(span, false)?;
+                    let id = self.list(span, false)?;
+                    self.factor_work[write] = self.remember_reused_size(id, recycled_size);
                     continue;
                 }
                 break Ok(id);
@@ -2060,28 +2231,42 @@ impl Parser<'_> {
             self.factor_stack.last_mut().expect("factor frame is present").read = end;
             if end > frame.read + 1 && frame.round <= 2 {
                 let prefix = if let Some((s, f)) = literal_prefix {
-                    self.add(
+                    let recycled_size = self.go_alloc();
+                    let id = self.add(
                         Op::Literal(s),
                         f,
                         Cost {
                             size: s.len,
                             ..Cost::LEAF
                         },
-                    )?
+                    )?;
+                    self.remember_reused_size(id, recycled_size)
                 } else {
                     lead
                 };
                 let suffix_base = self.factor_work.len();
                 for i in frame.read..end {
                     let id = self.factor_work[i];
-                    let suffix = self.trim_leading(id, literal_prefix.map(|(span, _)| span.len))?;
-                    self.append_factor_input(suffix);
+                    let suffix = self.trim_leading(id, literal_prefix.map(|(span, _)| span.len), i != frame.read)?;
+                    self.check_node(suffix, base)?;
+                    if self.append_factor_input(suffix) {
+                        flattened_sizes.push(self.cost(suffix).size);
+                    }
                 }
-                self.factor_stack
-                    .push(FactorFrame::new(suffix_base, self.factor_work.len(), prefix));
+                let recycled_size = self.go_alloc();
+                for size in flattened_sizes.drain(..) {
+                    self.go_reuse(size);
+                }
+                self.factor_stack.push(FactorFrame::new(suffix_base, self.factor_work.len(), prefix, recycled_size));
             } else {
                 let id = match frame.round {
-                    3 if end > frame.read + 1 => self.merge_chars(frame.read, end, true)?,
+                    3 if end > frame.read + 1 => {
+                        self.go_free += end - frame.read - 1;
+                        if self.track_size {
+                            self.go_free_sizes.resize(self.go_free_sizes.len() + end - frame.read - 1, 1);
+                        }
+                        self.merge_chars(frame.read, end, true)?
+                    }
                     4 => self.factor_work[end - 1],
                     _ => id,
                 };
@@ -2091,11 +2276,13 @@ impl Parser<'_> {
         }
     }
 
-    fn append_factor_input(&mut self, id: NodeId) {
+    fn append_factor_input(&mut self, id: NodeId) -> bool {
         if let Op::Alternate(span) = self.regexp.node(id).op {
             self.factor_work.extend_from_slice(self.regexp.children(span));
+            true
         } else {
             self.factor_work.push(id);
+            false
         }
     }
 
@@ -2139,7 +2326,7 @@ impl Parser<'_> {
         }
     }
 
-    fn trim_leading(&mut self, id: NodeId, n: Option<u32>) -> Result<NodeId, Error> {
+    fn trim_leading(&mut self, id: NodeId, n: Option<u32>, reuse: bool) -> Result<NodeId, Error> {
         let lead = self.leading(id);
         let replacement = match (*self.regexp.node(lead), n) {
             (
@@ -2164,12 +2351,19 @@ impl Parser<'_> {
         if let Op::Concat(s) = self.regexp.node(id).op {
             let tail = s.skip(1);
             if let Some(first) = replacement {
+                if self.track_size {
+                    self.remember_reused_size(first, self.cost(lead).size);
+                }
                 let start = self.regexp.child_pool.len();
                 self.regexp.child_pool.push(first);
                 self.regexp.child_pool.extend_from_within(tail.range());
                 return self.list(PoolSpan::new(start, s.len as usize), false);
             }
+            if n.is_some() || reuse {
+                self.go_reuse(self.cost(lead).size);
+            }
             return if tail.len == 1 {
+                self.go_reuse(self.cost(id).size);
                 Ok(self.regexp.children(tail)[0])
             } else {
                 self.list(tail, false)
@@ -2178,6 +2372,12 @@ impl Parser<'_> {
         if let Some(id) = replacement {
             Ok(id)
         } else {
+            if n.is_none() {
+                if reuse {
+                    self.go_reuse(self.cost(id).size);
+                }
+                self.go_alloc();
+            }
             let flags = if n.is_some() {
                 self.regexp.node(id).flags
             } else {

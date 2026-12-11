@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     mem::size_of,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -12,6 +13,7 @@ use crate::{
 };
 
 const MAX_RUNE: u32 = 0x10_FFFF;
+const PREFILTER_BUDGET: usize = 64 << 20;
 const ANY: &[u32] = &[0, MAX_RUNE];
 const ANY_NOT_NL: &[u32] = &[0, b'\n' as u32 - 1, b'\n' as u32 + 1, MAX_RUNE];
 const INST_BYTES: usize = 16;
@@ -32,12 +34,7 @@ pub(crate) fn compile(parsed: ParsedRegexp, limits: Limits) -> Result<(Prog, Box
     if regexp.has_surrogate_literal {
         let mut original = regexp.clone();
         simplify(&mut original, false);
-        if let Ok(prog) = compile_program(
-            original,
-            slots,
-            limits.compiled_bytes.max(Limits::default().compiled_bytes),
-            true,
-        ) {
+        if let Ok(prog) = compile_program(original, slots, usize::MAX, true) {
             if prog.memory_usage() > limits.compiled_bytes {
                 return Err(compiled_limit(pattern_len));
             }
@@ -49,7 +46,10 @@ pub(crate) fn compile(parsed: ParsedRegexp, limits: Limits) -> Result<(Prog, Box
         compile_program(regexp, slots, limits.compiled_bytes, false).map_err(|Limit| compiled_limit(pattern_len))?;
     prog.prefilter_budget = Prefilter::reserve(
         &prog,
-        limits.compiled_bytes.saturating_sub(prog.program_bytes() + size_of::<Prefilter>()),
+        limits
+            .compiled_bytes
+            .saturating_sub(prog.program_bytes() + size_of::<Prefilter>())
+            .min(PREFILTER_BUDGET),
     );
     if prog.start != 0 && !prog.prefix.complete {
         prog.dfa_id = next_dfa_id();
@@ -169,7 +169,7 @@ fn compile_program(regexp: Regexp, slots: usize, mut budget: usize, go_shape: bo
         linear,
         ..
     } = compiler;
-    let runes = compact_classes(&regexp, &mut insts, class_ids, class_starts);
+    let runes = compact_classes(&regexp, &mut insts, class_ids, class_starts, &mut budget)?;
     let mut start = root.pc;
     let one_pass = if go_shape {
         let stop = surrogate_prefix_end(&insts, start).ok_or(Limit)?;
@@ -232,23 +232,36 @@ fn anchored_linear_max(insts: &[Inst], mut pc: u32, cond: EmptyOp, mut bytes: us
     }
 }
 
-fn compact_classes(regexp: &Regexp, insts: &mut [Inst], ids: Vec<NodeId>, mut starts: Vec<u32>) -> Box<[u32]> {
+fn compact_classes(
+    regexp: &Regexp, insts: &mut [Inst], ids: Vec<NodeId>, mut starts: Vec<u32>, budget: &mut usize,
+) -> Result<Box<[u32]>, Limit> {
     if ids.is_empty() {
-        return Box::default();
+        return Ok(Box::default());
     }
-    let span = |id| match regexp.node(id).op {
-        Op::CharClass(span) => span,
-        _ => unreachable!("only character classes need relocation"),
-    };
-    let mut runes = Vec::with_capacity(ids.iter().map(|&id| span(id).len as usize).sum());
+    let mut offsets = HashMap::new();
+    let dedup = ids.len() > 1;
+    let mut runes = Vec::new();
     for id in ids {
-        starts[id as usize] = runes.len() as u32;
-        runes.extend(regexp.class(span(id)).iter().flat_map(|&(lo, hi)| [lo, hi]));
+        let Op::CharClass(span) = regexp.node(id).op else {
+            unreachable!("only character classes need relocation");
+        };
+        let ranges = regexp.class(span);
+        starts[id as usize] = if let Some(&offset) = offsets.get(ranges) {
+            offset
+        } else {
+            *budget = charge(*budget, span.len as usize * size_of::<u32>())?;
+            let offset = runes.len() as u32;
+            runes.extend(ranges.iter().flat_map(|&(lo, hi)| [lo, hi]));
+            if dedup {
+                offsets.insert(ranges, offset);
+            }
+            offset
+        };
     }
     for inst in insts.iter_mut().filter(|inst| inst.op() == InstOp::Rune) {
         inst.set_rune_index(starts[inst.rune_index()]);
     }
-    runes.into_boxed_slice()
+    Ok(runes.into_boxed_slice())
 }
 
 #[derive(Clone, Copy)]
@@ -781,7 +794,6 @@ fn lower_class(
                 class_starts.resize(i + 1, u32::MAX);
             }
             if class_starts[i] == u32::MAX {
-                *budget = charge(*budget, span.len as usize * 4)?;
                 class_starts[i] = 0;
                 class_ids.push(id);
             }
