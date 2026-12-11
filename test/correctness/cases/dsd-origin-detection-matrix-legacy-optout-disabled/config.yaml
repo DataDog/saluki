@@ -1,8 +1,8 @@
 description: >-
-  Legacy origin detection with the cardinality opt-out disabled. By default (dogstatsd_origin_optout_enabled=true),
-  metrics that explicitly request cardinality=none via |card:none or dd.internal.card:none are exempted from enrichment
-  entirely. With opt-out disabled those metrics are enriched at the configured default cardinality instead. This variant
-  verifies both agents agree on that boundary.
+  Legacy origin detection with the cardinality opt-out disabled. With the opt-out on, the Agent skips origin enrichment
+  for a metric that requests cardinality `none`. With it off, the Agent looks up the origin's tags at cardinality
+  `none`, and the tag store holds no tags at `none`, so the metric still gets no origin tags. A probe over UDS sends a
+  metric with the `dd.internal.card:none` tag, and checks that each side adds no origin tags to it.
 timeout: 12m
 subject_os: [linux]
 participants:
@@ -44,9 +44,16 @@ participants:
     files:
       millstone.yaml: {from: ../dsd-origin-detection-matrix/millstone.yaml, template: true}
     connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
+  probe:
+    type: millstone
+    files:
+      millstone.yaml: {from: ../dsd-origin-detection-matrix-legacy/millstone-probe.yaml, template: true}
+    connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  - {step: log_contains, on: probe, process: comparison, pattern: Millstone finished sending, timeout: 2m}
+  - {step: log_contains, on: probe, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP resolve the senders while they flush.
   - {step: process_stable_for, on: load, duration: 32s}
@@ -59,3 +66,11 @@ procedure:
     metrics:
       series:
         - {tags: [kube_container_name:load]}
+        # With the opt-out off, the tag store still holds no tags at cardinality `none`. A side that reads the tags of
+        # another cardinality instead adds origin tags to the probe's metric.
+        - name: card_none.tag
+          tags: [probe:card-none-tag]
+          absent_tag_keys: [kube_container_name, kube_namespace, image_name]
+        # Without client origin fields, each side ignores the `|card:none` field. The tag of the probe's container
+        # also shows that its socket credentials resolve, so the absence above comes from the cardinality.
+        - {name: card_none.field, tags: [probe:card-none-field, kube_container_name:probe]}
