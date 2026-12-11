@@ -1,5 +1,6 @@
 import GoRegexSpec.Aeneas.SimpleFoldRefinement
 import Batteries.Tactic.OpenPrivate
+import GoRegexSpec.Proofs.ExtendedTheorems
 
 open Aeneas Aeneas.Std Result WP
 open GoRegexSpec.GoExtract GoRegexMIR
@@ -178,9 +179,62 @@ theorem go_rust_isNameRune (r : U32) : GoRegexMIR.replace.is_name_rune r =
       | div => rw [he, WP.spec_div] at h; exact h.elim
       | vis e k => rw [he, WP.spec_vis] at h; exact h.elim
 
+set_option maxRecDepth 12000 in
+set_option maxHeartbeats 8000000 in
+set_option cbv.maxSteps 500000 in
+private theorem nameUnion : rs = CharClass.union goIsLetterRows goIsDigitRows := by
+  apply beq_iff_eq.mp
+  cbv
+
+private theorem lower_order (xs : CharClass) (h : separated xs = true)
+    (valid : ∀ p ∈ xs, p.1 ≤ p.2) : xs.Pairwise (fun a b => a.1 ≤ b.1) :=
+  (ordered_of_separated xs valid h).imp_of_mem fun hx _ hab =>
+    UInt32.le_trans (valid _ hx) (UInt32.le_of_lt hab)
+
+set_option maxRecDepth 12000 in
+set_option maxHeartbeats 8000000 in
+private theorem lettersOrdered : goIsLetterRows.Pairwise (fun a b => a.1 ≤ b.1) := by
+  apply lower_order _ (by decide +kernel)
+  exact fun p hp => List.all_eq_true.mp (show goIsLetterRows.all (fun p => decide (p.1 ≤ p.2)) = true by
+    decide +kernel) p hp |> of_decide_eq_true
+
+set_option maxRecDepth 12000 in
+set_option maxHeartbeats 8000000 in
+private theorem digitsOrdered : goIsDigitRows.Pairwise (fun a b => a.1 ≤ b.1) := by
+  apply lower_order _ (by decide +kernel)
+  exact fun p hp => List.all_eq_true.mp (show goIsDigitRows.all (fun p => decide (p.1 ≤ p.2)) = true by
+    decide +kernel) p hp |> of_decide_eq_true
+
+/-- The predicate inlined by Go's `Regexp.extract`, instantiated with the two
+    independently enumerated Go runtime categories, agrees with Rust on every scalar. -/
+theorem is_name_rune_refines_go (c : Char) : replace.is_name_rune (⟨c.val.toBitVec⟩ : U32) =
+    .ok (!((!CharClass.contains c.val goIsLetterRows && !CharClass.contains c.val goIsDigitRows) &&
+      (c != Char.ofNat 95))) := by
+  rw [go_rust_isNameRune]
+  change Result.ok (c.val == 95 || CharClass.contains c.val rs) = _
+  congr 1
+  have under : (c == Char.ofNat 95) = (c.val == 95) := by
+    apply Bool.eq_iff_iff.mpr
+    rw [beq_iff_eq, beq_iff_eq, ← Char.val_inj]
+    rfl
+  have bound : c.val ≤ CharClass.maxRune := by
+    have hv := c.valid
+    simp [UInt32.isValidChar] at hv
+    simp [CharClass.maxRune, UInt32.le_iff_toNat_le]
+    omega
+  have union : CharClass.contains c.val rs =
+      (CharClass.contains c.val goIsLetterRows || CharClass.contains c.val goIsDigitRows) := by
+    apply Bool.eq_iff_iff.mpr
+    rw [nameUnion, GoRegexSpec.Proofs.class_union_contains, Bool.or_eq_true,
+      GoRegexSpec.Proofs.class_contains_ordered _ _ lettersOrdered,
+      GoRegexSpec.Proofs.class_contains_ordered _ _ digitsOrdered, and_iff_right bound]
+  simp only [union, bne, under, Bool.not_and, Bool.not_not]
+  ac_rfl
+
 #print axioms nameRows
 #print axioms ordered_of_separated
 #print axioms nameSearch
 #print axioms go_rust_isNameRune
+#print axioms is_name_rune_refines_go
 
 end GoRegexSpec.Aeneas

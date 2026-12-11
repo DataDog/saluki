@@ -12,4 +12,4 @@ subDir = "backends/lean"
 name = "GoRegexRustMir"
 srcDir = ".."
 roots = ["GoRegexSpec"]
-globs = ["GoRegexSpec.UnicodeData", "GoRegexSpec.CharClass", "GoRegexSpec.Syntax", "GoRegexSpec.PikeVM", "GoRegexSpec.Expand", "GoRegexSpec.Aeneas.+", "GoRegexSpec.GoExtract.+"]
+globs = ["GoRegexSpec.UnicodeData", "GoRegexSpec.CharClass", "GoRegexSpec.Syntax", "GoRegexSpec.PikeVM", "GoRegexSpec.Expand", "GoRegexSpec.Proofs.PikeVMProofs", "GoRegexSpec.Proofs.CostBounds", "GoRegexSpec.Proofs.ExpandAndTargets", "GoRegexSpec.Proofs.ExtendedTheorems", "GoRegexSpec.Aeneas.+", "GoRegexSpec.GoExtract.+"]
