@@ -152,18 +152,6 @@ procedure:
           kinds: [value]
           when: {name: [otlpprobe.tstat.self_parent]}
           reason: The Agent keeps the parent ID of a span that is its own parent. ADP sets it to 0.
-        - gap: gap/otlp-stats-origin-first-span
-          issue: 3415
-          paths: [stats.groups]
-          kinds: [missing]
-          when: {name: [otlpprobe.tstat.synthetics_root], synthetics: [true]}
-          reason: The Agent reads the origin from the root span, and flags the group as synthetics.
-        - gap: gap/otlp-stats-origin-first-span
-          issue: 3415
-          paths: [stats.groups]
-          kinds: [extra]
-          when: {name: [otlpprobe.tstat.synthetics_root], synthetics: [false]}
-          reason: ADP reads the origin from the first span, which has none.
         - gap: gap/otlp-peer-tags-order
           issue: 3416
           paths: [stats.groups]

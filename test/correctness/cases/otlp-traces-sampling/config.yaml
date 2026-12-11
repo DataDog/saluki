@@ -194,11 +194,3 @@ procedure:
           reason: >-
             The Agent counts the traces that its sampler drops. ADP counts only the one trace of the name that it
             keeps.
-        - gap: gap/otlp-stats-trace-root
-          issue: 3467
-          paths: [stats.hits, stats.top_level_hits, stats.duration_ns]
-          kinds: [value]
-          when: {name: [otlpprobe.tsamp.tstat009.first, otlpprobe.tsamp.tstat009.second]}
-          reason: >-
-            The Agent takes the last span without a parent as the root of the trace, and weights every group by its
-            sample rate. ADP takes the first.
