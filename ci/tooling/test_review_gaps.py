@@ -204,7 +204,9 @@ class NormalizePrTest(unittest.TestCase):
         self.assertFalse(record["threads"][0]["comments"][1]["marked"])
         self.assertEqual(summary["marked"], 1)
         self.assertEqual(summary["human"], {"threads": 1, "review_bodies": 0})
-        self.assertEqual(summary["ai"], {"threads": 0, "review_bodies": 1, "answered": 0})
+        expected = {"threads": 0, "review_bodies": 1, "answered": 0, "resolved_unanswered": 0}
+        self.assertEqual(summary["ai"], expected)
+        self.assertEqual(summary["silent_approvals"], 1)
         self.assertEqual(summary["ai_reviewers"], ["dd-review"])
 
     def test_drops_people_outside_the_repository_and_the_threads_that_they_start(self):
@@ -248,7 +250,24 @@ class NormalizePrTest(unittest.TestCase):
         )
         summary = subject.summarize(subject.normalize_pr(pr))
 
-        self.assertEqual(summary["ai"], {"threads": 3, "review_bodies": 1, "answered": 1})
+        self.assertEqual(summary["ai"], {"threads": 3, "review_bodies": 1, "answered": 1, "resolved_unanswered": 0})
+
+    def test_counts_resolved_unanswered_ai_threads_and_silent_approvals(self):
+        pr = self.pr()
+        fields = {"isResolved": True, "isOutdated": False, "path": "a.rs", "line": 1, "originalLine": 1}
+        finding = comment(bot("github-actions"), "finding")
+        pr["reviewThreads"] = page(
+            [
+                {**fields, "comments": page([finding])},
+                {**fields, "comments": page([finding, comment(user("alice"), "No.")])},
+                {**fields, "isResolved": False, "comments": page([finding])},
+            ]
+        )
+        pr["reviews"]["nodes"].append(review(user("carol"), "APPROVED", "LGTM, one nit.", "c2"))
+        summary = subject.summarize(subject.normalize_pr(pr))
+
+        self.assertEqual(summary["ai"]["resolved_unanswered"], 1)
+        self.assertEqual(summary["silent_approvals"], 1)
 
 
 class DiscoverGuidelinesTest(unittest.TestCase):
@@ -344,6 +363,18 @@ class ValidLinesTest(unittest.TestCase):
             """
         )
         self.assertEqual(subject.valid_lines(diff), {"src/a.c": {1, 2, 3, 4}})
+
+    def test_needs_every_line_of_a_multi_line_comment_in_one_hunk(self):
+        lines = {"src/a.rs": {10, 11, 12, 13, 20, 21}}
+        comments = [
+            {"path": "src/a.rs", "start_line": 10, "line": 12},
+            {"path": "src/a.rs", "start_line": 3, "line": 12},
+            {"path": "src/a.rs", "start_line": 13, "line": 11},
+            {"path": "src/a.rs", "start_line": 12, "line": 20},
+            {"path": "src/a.rs", "start_line": True, "line": 1},
+        ]
+        score = subject.score_review({"body": "", "comments": comments}, lines)
+        self.assertEqual(score["valid"], 1)
 
 
 class ReplayDiffTest(unittest.TestCase):
@@ -521,6 +552,23 @@ class PrepareTest(unittest.TestCase):
                     self.assertRaisesRegex(subject.ToolError, f"#7 can't be replayed: {reason}"),
                 ):
                     subject.prepare_command(arguments)
+
+
+class VariantNameTest(unittest.TestCase):
+    def test_accepts_one_directory_name(self):
+        for command in ("prepare", "run"):
+            with self.subTest(command=command):
+                self.assertEqual(subject.parse_arguments([command, "7", "edit-1.b"]).variant, "edit-1.b")
+
+    def test_refuses_paths_and_reserved_names(self):
+        for value in ("/tmp/x", "../x", "a/b", "..", ".", "", "_prepare", "-x", "runs", "checkouts"):
+            for command in ("prepare", "run"):
+                with (
+                    self.subTest(command=command, value=value),
+                    contextlib.redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit),
+                ):
+                    subject.parse_arguments([command, "7", value])
 
 
 class LaterBaseChangesTest(unittest.TestCase):

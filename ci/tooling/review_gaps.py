@@ -207,6 +207,7 @@ WITHHELD_DESCRIPTION = (
 ISOLATION_ENVIRONMENT = {"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1"}
 # Directories under a pull request's work directory that aren't variants.
 RESERVED_VARIANTS = ("checkouts", "runs")
+VARIANT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 MAX_COMMENTS = 100
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 HIDDEN_CHARS_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
@@ -465,13 +466,11 @@ def summarize(record: dict) -> dict:
             ),
         }
 
+    def answered(thread: dict) -> bool:
+        return any(comment["author"]["kind"] in ("human", "author") for comment in thread["comments"][1:])
+
     thread_comments = [comment for thread in record["threads"] for comment in thread["comments"]]
-    answered = sum(
-        1
-        for thread in record["threads"]
-        if thread["started_by"] == "ai"
-        and any(comment["author"]["kind"] in ("human", "author") for comment in thread["comments"][1:])
-    )
+    ai_threads = [thread for thread in record["threads"] if thread["started_by"] == "ai"]
     ai_reviewers = {review["author"]["reviewer"] for review in record["reviews"] if review["author"]["kind"] == "ai"}
     return {
         "number": record["number"],
@@ -479,7 +478,16 @@ def summarize(record: dict) -> dict:
         "author": record["author"],
         "merged_at": record["merged_at"],
         "human": counts("human"),
-        "ai": {**counts("ai"), "answered": answered},
+        "ai": {
+            **counts("ai"),
+            "answered": sum(1 for thread in ai_threads if answered(thread)),
+            "resolved_unanswered": sum(1 for thread in ai_threads if thread["resolved"] and not answered(thread)),
+        },
+        "silent_approvals": sum(
+            1
+            for review in record["reviews"]
+            if review["author"]["kind"] == "human" and review["state"] == "APPROVED" and not review["body"].strip()
+        ),
         "marked": sum(1 for item in [*record["reviews"], *record["comments"], *thread_comments] if item["marked"]),
         "dropped_authors": len(record["dropped_authors"]),
         "ai_reviewers": sorted(ai_reviewers),
@@ -723,8 +731,6 @@ def extract_archive(archive: bytes, destination: Path) -> int:
 
 def prepare_command(arguments: argparse.Namespace) -> int:
     repo_root = arguments.repo_root
-    if arguments.variant in RESERVED_VARIANTS:
-        raise ToolError(f"`{arguments.variant}` is reserved: give the variant another name")
     check_action_pin(repo_root)
     owner, name = arguments.repo.split("/", 1)
     data = gh_json(
@@ -931,9 +937,17 @@ def valid_lines(diff: str) -> dict[str, set[int]]:
     return lines
 
 
+def comment_is_valid(comment: dict, lines: set[int]) -> bool:
+    """Return whether GitHub accepts the comment: each line from `start_line` to `line` is in one hunk."""
+    end = comment.get("line")
+    start = comment.get("start_line", end)
+    # The lines of one hunk are consecutive, so a range with all of its lines in the set stays in one hunk.
+    return type(start) is int and type(end) is int and start <= end and all(n in lines for n in range(start, end + 1))
+
+
 def score_review(review: dict, lines: dict[str, set[int]]) -> dict:
     comments = review["comments"]
-    valid = sum(1 for comment in comments if comment.get("line") in lines.get(comment.get("path"), set()))
+    valid = sum(1 for comment in comments if comment_is_valid(comment, lines.get(comment.get("path"), set())))
     return {"comments": len(comments), "valid": valid, "body_chars": len(review["body"])}
 
 
@@ -963,6 +977,15 @@ def score_command(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def variant_name(value: str) -> str:
+    """Accept a variant name only if it names one directory under the work directory of a pull request."""
+    if not VARIANT_RE.fullmatch(value):
+        raise argparse.ArgumentTypeError(f"`{value}` isn't a variant name: use letters, digits, `.`, `_`, and `-`")
+    if value in RESERVED_VARIANTS:
+        raise argparse.ArgumentTypeError(f"`{value}` is reserved: give the variant another name")
+    return value
+
+
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repo-root", type=Path, default=DEFAULT_REPO_ROOT)
@@ -981,7 +1004,9 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 
     prepare = commands.add_parser("prepare", help="Build the inputs of one replay")
     prepare.add_argument("pr", type=int)
-    prepare.add_argument("variant", help="A name for this set of guidelines, such as `main` or `proposed`")
+    prepare.add_argument(
+        "variant", type=variant_name, help="A name for this set of guidelines, such as `main` or `edit-1`"
+    )
     prepare.add_argument("--commit", help="Commit to review (default: the head of the pull request)")
     prepare.add_argument("--base", help="Base commit of the diff (default: the base of the pull request)")
     prepare.add_argument(
@@ -991,7 +1016,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 
     run = commands.add_parser("run", help="Run the reviewer on a prepared replay")
     run.add_argument("pr", type=int)
-    run.add_argument("variant")
+    run.add_argument("variant", type=variant_name)
     run.add_argument("--runs", type=int, default=1, help="Number of reviews to run, in place of the earlier runs")
     run.add_argument("--model", help="Model for the reviewer (default: the Claude Code default)")
     run.add_argument("--timeout", type=int, default=1800, help="Seconds before one review stops")

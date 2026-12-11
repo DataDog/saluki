@@ -36,12 +36,18 @@ Read `target/review-gaps/index.json`. It lists the pull requests of this fetch o
 warns that the listing reached `--limit`, tell the user, and fetch again with a higher limit or a
 shorter window. If `fetch` warns that it dropped the comments of some authors, and the logins
 include maintainers, the token can't see their membership: stop, and tell the user. Keep the pull
-requests that have human threads, human review bodies, or marked
-comments (`marked` is above zero). Also keep these candidates for noise: the pull requests where a
-human or the author replied in an AI thread (`ai.answered` is above zero), and the pull requests
-where AI reviewers left threads or review bodies (`ai.threads` or `ai.review_bodies` is above zero)
-and a human approved without comment. Tell the user how many pull requests are in each group before
-you continue.
+requests that have human threads, human review bodies, or marked comments (`marked` is above zero).
+Also keep these candidates for noise:
+
+- the pull requests where a human or the author replied in an AI thread (`ai.answered` is above
+  zero)
+- the pull requests where an AI thread is resolved with no reply (`ai.resolved_unanswered` is above
+  zero)
+- the pull requests where AI reviewers left threads or review bodies (`ai.threads` or
+  `ai.review_bodies` is above zero) and a human approved without comment (`silent_approvals` is
+  above zero)
+
+Tell the user how many pull requests are in each group before you continue.
 
 ## Step 2: Pair the findings
 
@@ -126,27 +132,34 @@ Keep the total size of the guidelines flat or smaller where you can.
 ## Step 6: Validate with a replay
 
 Run `git status` first. If `docs/development`, the manifest, or a guideline file has changes that
-you didn't make, stop and ask the user: the `worktree` variant would include them. Make the edits in
-the working tree, then run `make generate-review-guidelines`. For each edit, pick replay pull
-requests:
+you didn't make, stop and ask the user: the `worktree` variant would include them. Test each edit on
+its own, so that each result shows the effect of that edit only. Edits that only work together count
+as one edit: test them together, and report them as one. For each edit, pick replay pull requests:
 
 - **positives**: pull requests with the same class of defect, other than the source pull request.
   Use the commit of the human review (`commit` in the record's `reviews`). Use the source pull
   request only when no other exists, and report its result as weak evidence.
 - **controls**: one or two pull requests that change the same area and don't have the defect.
 
-For each pull request, prepare two variants and run each one:
+Prepare and run the `main` variant once for each pull request: the edits that use a pull request
+share it. Then test the edits one at a time. Make one edit in the working tree, run `make
+generate-review-guidelines`, and prepare a variant named after the edit, such as `edit-1`, for each
+of its pull requests. Then revert the edit and the generated files, and check `git status` before
+you make the next edit:
 
 ```bash
 python3 ci/tooling/review_gaps.py prepare <pr> main --commit <sha>
-python3 ci/tooling/review_gaps.py prepare <pr> proposed --commit <sha> --guidelines worktree
 python3 ci/tooling/review_gaps.py run <pr> main --runs 2
-python3 ci/tooling/review_gaps.py run <pr> proposed --runs 2
+# For each edit: make it, regenerate, and prepare its variant
+python3 ci/tooling/review_gaps.py prepare <pr> edit-1 --commit <sha> --guidelines worktree
+# Revert the edit and the generated files before the next edit
+python3 ci/tooling/review_gaps.py run <pr> edit-1 --runs 2
 python3 ci/tooling/review_gaps.py score
 ```
 
-`prepare` reads the guidelines of the `main` variant at `HEAD`, so the two variants differ only by
-the changes in the working tree. Each `meta.json` records the commit in `guidelines_commit`.
+`prepare` reads the guidelines of the `main` variant at `HEAD`. It saves a copy of the working-tree
+guidelines when it runs, so you can revert the edit before `run`, and each edit variant differs from
+`main` by its own edit only. Each `meta.json` records the commit in `guidelines_commit`.
 
 A replay calls Claude once for each run, and a run takes several minutes. Tell the user the number
 of runs before you start, and run them in the background. `run` writes each run to
@@ -159,7 +172,7 @@ more files, give `--base`, such as `--base <sha>^` when each branch of the stack
 
 Read each `runs/<variant>/<n>/review.json`. For positives, record whether each run raises the
 concern, in any wording. For controls, compare the comment counts and look for new findings that
-the edit caused. A gap edit passes when the `proposed` variant catches the concern on most positive
+the edit caused. A gap edit passes when the variant of the edit catches the concern on most positive
 runs, and more often than the `main` variant, without adding noise on the controls. A noise edit
 passes when it reduces noise on the controls, and keeps the hit rate of the `main` variant on
 positives.
