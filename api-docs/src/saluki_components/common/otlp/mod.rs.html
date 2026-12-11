@@ -839,10 +839,10 @@
 <a href=#839 id=839 data-nosnippet>839</a>/// failure gets `500`.
 <a href=#840 id=840 data-nosnippet>840</a></span><span class="kw">fn </span>http_failure(signal: <span class="kw-2">&amp;</span>str, error: <span class="kw-2">&amp;</span>GenericError) -&gt; (StatusCode, <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str) {
 <a href=#841 id=841 data-nosnippet>841</a>    <span class="kw">if </span>error.downcast_ref::&lt;BadRequestError&gt;().is_some() {
-<a href=#842 id=842 data-nosnippet>842</a>        <span class="macro">warn!</span>(error = %error, <span class="string">"Rejected invalid OTLP {signal} request."</span>);
+<a href=#842 id=842 data-nosnippet>842</a>        <span class="macro">warn!</span>(%error, <span class="string">"Rejected invalid OTLP {signal} request."</span>);
 <a href=#843 id=843 data-nosnippet>843</a>        (StatusCode::BAD_REQUEST, <span class="string">"Invalid request"</span>)
 <a href=#844 id=844 data-nosnippet>844</a>    } <span class="kw">else </span>{
-<a href=#845 id=845 data-nosnippet>845</a>        <span class="macro">error!</span>(error = %error, <span class="string">"Failed to handle OTLP {signal}."</span>);
+<a href=#845 id=845 data-nosnippet>845</a>        <span class="macro">error!</span>(%error, <span class="string">"Failed to handle OTLP {signal}."</span>);
 <a href=#846 id=846 data-nosnippet>846</a>        (StatusCode::INTERNAL_SERVER_ERROR, <span class="string">"Internal processing error"</span>)
 <a href=#847 id=847 data-nosnippet>847</a>    }
 <a href=#848 id=848 data-nosnippet>848</a>}
@@ -860,10 +860,10 @@
 <a href=#860 id=860 data-nosnippet>860</a>/// Every other failure gets `Internal`.
 <a href=#861 id=861 data-nosnippet>861</a></span><span class="kw">fn </span>grpc_traces_failure(error: <span class="kw-2">&amp;</span>GenericError) -&gt; Status {
 <a href=#862 id=862 data-nosnippet>862</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(bad_request) = error.downcast_ref::&lt;BadRequestError&gt;() {
-<a href=#863 id=863 data-nosnippet>863</a>        <span class="macro">warn!</span>(error = %error, <span class="string">"Rejected invalid OTLP traces request."</span>);
+<a href=#863 id=863 data-nosnippet>863</a>        <span class="macro">warn!</span>(%error, <span class="string">"Rejected invalid OTLP traces request."</span>);
 <a href=#864 id=864 data-nosnippet>864</a>        Status::invalid_argument(bad_request.to_string())
 <a href=#865 id=865 data-nosnippet>865</a>    } <span class="kw">else </span>{
-<a href=#866 id=866 data-nosnippet>866</a>        <span class="macro">error!</span>(error = %error, <span class="string">"Failed to handle OTLP traces."</span>);
+<a href=#866 id=866 data-nosnippet>866</a>        <span class="macro">error!</span>(%error, <span class="string">"Failed to handle OTLP traces."</span>);
 <a href=#867 id=867 data-nosnippet>867</a>        Status::internal(<span class="string">"Internal processing error"</span>)
 <a href=#868 id=868 data-nosnippet>868</a>    }
 <a href=#869 id=869 data-nosnippet>869</a>}

@@ -256,7 +256,7 @@
 <a href=#256 id=256 data-nosnippet>256</a>    <span class="doccomment">/// Remote Configuration is disabled on the Agent, which is expected to last, so the worker keeps checking slowly.
 <a href=#257 id=257 data-nosnippet>257</a>    </span><span class="kw">fn </span>unimplemented(<span class="kw-2">&amp;mut </span><span class="self">self</span>, error: <span class="kw-2">&amp;</span>GenericError) -&gt; Duration {
 <a href=#258 id=258 data-nosnippet>258</a>        <span class="kw">if </span>!<span class="self">self</span>.repeats(Failure::Unimplemented) {
-<a href=#259 id=259 data-nosnippet>259</a>            <span class="macro">info!</span>(error = %error, <span class="string">"Remote Configuration is not enabled on the Agent; checking again periodically."</span>);
+<a href=#259 id=259 data-nosnippet>259</a>            <span class="macro">info!</span>(%error, <span class="string">"Remote Configuration is not enabled on the Agent; checking again periodically."</span>);
 <a href=#260 id=260 data-nosnippet>260</a>        }
 <a href=#261 id=261 data-nosnippet>261</a>        <span class="self">self</span>.unimplemented_seen = <span class="bool-val">true</span>;
 <a href=#262 id=262 data-nosnippet>262</a>        <span class="self">self</span>.max_backoff

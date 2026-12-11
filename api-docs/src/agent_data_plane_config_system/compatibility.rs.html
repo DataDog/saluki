@@ -56,23 +56,23 @@
 <a href=#56 id=56 data-nosnippet>56</a>                    <span class="macro">debug!</span>(<span class="string">"Low-severity incompatible key detected. Proceeding."</span>)
 <a href=#57 id=57 data-nosnippet>57</a>                }
 <a href=#58 id=58 data-nosnippet>58</a>                SupportLevel::Partial =&gt; {
-<a href=#59 id=59 data-nosnippet>59</a>                    <span class="macro">warn!</span>(key = %key, <span class="string">"Partially supported configuration key. See documentation for details. Proceeding."</span>)
+<a href=#59 id=59 data-nosnippet>59</a>                    <span class="macro">warn!</span>(%key, <span class="string">"Partially supported configuration key. See documentation for details. Proceeding."</span>)
 <a href=#60 id=60 data-nosnippet>60</a>                }
 <a href=#61 id=61 data-nosnippet>61</a>                SupportLevel::Incompatible(Severity::Medium) =&gt; <span class="kw">match </span>replacement_for(<span class="kw-2">&amp;</span>key) {
 <a href=#62 id=62 data-nosnippet>62</a>                    <span class="prelude-val">Some</span>(replacement) =&gt; <span class="macro">warn!</span>(
-<a href=#63 id=63 data-nosnippet>63</a>                        key = %key,
+<a href=#63 id=63 data-nosnippet>63</a>                        %key,
 <a href=#64 id=64 data-nosnippet>64</a>                        replacement,
 <a href=#65 id=65 data-nosnippet>65</a>                        <span class="string">"Deprecated configuration key is ignored. Use the replacement key instead. Proceeding."
 <a href=#66 id=66 data-nosnippet>66</a>                    </span>),
-<a href=#67 id=67 data-nosnippet>67</a>                    <span class="prelude-val">None </span>=&gt; <span class="macro">warn!</span>(key = %key, <span class="string">"Unsupported configuration key. Proceeding."</span>),
+<a href=#67 id=67 data-nosnippet>67</a>                    <span class="prelude-val">None </span>=&gt; <span class="macro">warn!</span>(%key, <span class="string">"Unsupported configuration key. Proceeding."</span>),
 <a href=#68 id=68 data-nosnippet>68</a>                },
 <a href=#69 id=69 data-nosnippet>69</a>                SupportLevel::Incompatible(Severity::High) =&gt; {
-<a href=#70 id=70 data-nosnippet>70</a>                    <span class="macro">error!</span>(key = %key, <span class="string">"Unsupported configuration key is set to a value other than its default. ADP \
+<a href=#70 id=70 data-nosnippet>70</a>                    <span class="macro">error!</span>(%key, <span class="string">"Unsupported configuration key is set to a value other than its default. ADP \
 <a href=#71 id=71 data-nosnippet>71</a>                    cannot run safely with this setting."</span>);
 <a href=#72 id=72 data-nosnippet>72</a>                    high_severity_incompatibilities += <span class="number">1</span>;
 <a href=#73 id=73 data-nosnippet>73</a>                }
 <a href=#74 id=74 data-nosnippet>74</a>                SupportLevel::Ignored | SupportLevel::Unrecognized =&gt; {
-<a href=#75 id=75 data-nosnippet>75</a>                    <span class="macro">trace!</span>(key = %key, <span class="string">"Configuration key not-applicable. Silently ignoring."</span>)
+<a href=#75 id=75 data-nosnippet>75</a>                    <span class="macro">trace!</span>(%key, <span class="string">"Configuration key not-applicable. Silently ignoring."</span>)
 <a href=#76 id=76 data-nosnippet>76</a>                }
 <a href=#77 id=77 data-nosnippet>77</a>            }
 <a href=#78 id=78 data-nosnippet>78</a>        }
@@ -111,7 +111,7 @@
 <a href=#111 id=111 data-nosnippet>111</a>            <span class="comment">// A producer publishes every key it knows about, the ones nobody configured included, so
 <a href=#112 id=112 data-nosnippet>112</a>            // only a key an input set explicitly says anything about what the operator asked for.
 <a href=#113 id=113 data-nosnippet>113</a>            </span><span class="kw">if </span>provenance == Provenance::Default {
-<a href=#114 id=114 data-nosnippet>114</a>                <span class="macro">trace!</span>(key = %key, <span class="string">"Configuration key is not set by any input."</span>);
+<a href=#114 id=114 data-nosnippet>114</a>                <span class="macro">trace!</span>(%key, <span class="string">"Configuration key is not set by any input."</span>);
 <a href=#115 id=115 data-nosnippet>115</a>                <span class="kw">continue</span>;
 <a href=#116 id=116 data-nosnippet>116</a>            }
 <a href=#117 id=117 data-nosnippet>117</a>
@@ -120,7 +120,7 @@
 <a href=#120 id=120 data-nosnippet>120</a>            // or a coerced scalar. A miss reports the key, so the check fails safe. A key whose
 <a href=#121 id=121 data-nosnippet>121</a>            // presence alone changes the Agent's behavior is reported at its default too.
 <a href=#122 id=122 data-nosnippet>122</a>            </span><span class="kw">if </span>classification.is_default &amp;&amp; !classification.presence_matters {
-<a href=#123 id=123 data-nosnippet>123</a>                <span class="macro">trace!</span>(key = %key, <span class="string">"Configuration key is set to its default value."</span>);
+<a href=#123 id=123 data-nosnippet>123</a>                <span class="macro">trace!</span>(%key, <span class="string">"Configuration key is set to its default value."</span>);
 <a href=#124 id=124 data-nosnippet>124</a>                <span class="kw">continue</span>;
 <a href=#125 id=125 data-nosnippet>125</a>            }
 <a href=#126 id=126 data-nosnippet>126</a>
