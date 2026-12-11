@@ -16,8 +16,15 @@ pub const LOG_ENVELOPE_FIELDS: &[&str] = &[
 ];
 
 /// A single logs intake request, as captured by the fake intake.
+///
+/// Like [`IntakeRequest`](crate::IntakeRequest), it holds the sequence number and the arrival time that the intake
+/// gave it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LogsRequest {
+    #[serde(default)]
+    seq: u64,
+    #[serde(default)]
+    received_at: Option<String>,
     path: String,
     headers: BTreeMap<String, String>,
     logs: Vec<Log>,
@@ -27,6 +34,8 @@ impl LogsRequest {
     /// Creates a new `LogsRequest`.
     ///
     /// Header names are lowercased. When a header appears more than once, its values are joined with `, `.
+    ///
+    /// The request has no sequence number and no arrival time. Use [`LogsRequest::with_arrival`] to set them.
     pub fn new<'a, I>(path: impl Into<String>, headers: I, logs: Vec<Log>) -> Self
     where
         I: IntoIterator<Item = (&'a str, &'a str)>,
@@ -43,10 +52,37 @@ impl LogsRequest {
         }
 
         Self {
+            seq: 0,
+            received_at: None,
             path: path.into(),
             headers: header_map,
             logs,
         }
+    }
+
+    /// Sets the sequence number and the arrival time of the request.
+    ///
+    /// `received_at` is the intake's clock when it stored the request, in RFC 3339 UTC with milliseconds.
+    pub fn with_arrival(mut self, seq: u64, received_at: impl Into<String>) -> Self {
+        self.seq = seq;
+        self.received_at = Some(received_at.into());
+        self
+    }
+
+    /// Returns the sequence number that the intake gave the request, or 0 if the request did not come from an intake.
+    ///
+    /// The intake counts from 1, with one counter for all of its routes. Numbers never repeat and never go back, but
+    /// the numbers on one route have gaps.
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// Returns the time at which the intake stored the request, if the request came from an intake.
+    ///
+    /// The format is RFC 3339 in UTC, with milliseconds. It is for people who read a dump. Use [`LogsRequest::seq`]
+    /// to order requests.
+    pub fn received_at(&self) -> Option<&str> {
+        self.received_at.as_deref()
     }
 
     /// Returns the request path.
@@ -509,5 +545,24 @@ mod tests {
         assert_eq!(decoded, request);
         assert_eq!(decoded.logs()[1].message(), Some(&Value::Null));
         assert_eq!(decoded.logs()[1].status(), None);
+    }
+
+    #[test]
+    fn logs_request_arrival_defaults_to_unset_and_round_trips() {
+        let request = LogsRequest::new("/api/v2/logs", [], Vec::new());
+        assert_eq!(request.seq(), 0);
+        assert_eq!(request.received_at(), None);
+
+        let request = request.with_arrival(5, "2026-12-10T10:00:31.204Z");
+        assert_eq!(request.seq(), 5);
+        assert_eq!(request.received_at(), Some("2026-12-10T10:00:31.204Z"));
+
+        let decoded: LogsRequest = serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+        assert_eq!(decoded, request);
+
+        let without_arrival: LogsRequest =
+            serde_json::from_str(r#"{"path":"/api/v2/logs","headers":{},"logs":[]}"#).unwrap();
+        assert_eq!(without_arrival.seq(), 0);
+        assert_eq!(without_arrival.received_at(), None);
     }
 }

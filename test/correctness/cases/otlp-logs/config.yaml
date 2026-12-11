@@ -39,8 +39,10 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up.
-  - {step: process_stable_for, on: load, duration: 32s}
+  # Both intakes hold everything once their side has sent no logs for a while.
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: logs, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: logs, sender: agent, timeout: 2m}
   - step: compare
     telemetry: logs
     comparison: intake-adp

@@ -3,6 +3,7 @@
 //! Aggregates traces into time-bucketed statistics, producing `TraceStats` events.
 
 use std::{
+    mem::size_of,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -28,7 +29,7 @@ use saluki_core::{
 use saluki_env::{
     host::providers::BoxedHostProvider, workload::EntityId, EnvironmentProvider, HostProvider, WorkloadProvider,
 };
-use saluki_error::{ErrorContext as _, GenericError};
+use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_metrics::MetricsBuilder;
 use stringtheory::MetaString;
 use tokio::{
@@ -60,8 +61,9 @@ mod statsraw;
 mod weight;
 use self::weight::weight;
 
-/// Default flush interval for the APM stats transform.
-const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(10);
+/// Default bucket duration for tests, 10 seconds.
+#[cfg(test)]
+const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_nanos(self::aggregation::BUCKET_DURATION_NS);
 
 /// Attribute key for the Git commit SHA, set on the tracer payload or in span meta.
 const TAG_GIT_COMMIT_SHA: &str = "_dd.git.commit.sha";
@@ -80,11 +82,22 @@ pub struct ApmStatsTransformConfiguration {
     /// Whether stats are computed separately per span kind.
     pub compute_stats_by_span_kind: bool,
 
+    /// Duration of a stats bucket, which is also the period between flushes.
+    ///
+    /// Building the transform fails unless this is between 1 and `u64::MAX` nanoseconds.
+    pub bucket_duration: Duration,
+
     /// Whether stats are aggregated by peer tags.
     pub peer_tags_aggregation: bool,
 
     /// Custom span tags promoted to peer tags, in addition to those from the semantic registry.
     pub peer_tags: Vec<MetaString>,
+
+    /// Span tags whose values become extra stats dimensions, from `apm_config.span_derived_primary_tags`.
+    ///
+    /// The list is empty unless the setting applies: the trace-agent honors it only in the Azure App Services
+    /// extension or with `serverless.enabled`. The stats carry the values of these tags as `additional_metric_tags`.
+    pub span_derived_primary_tags: Vec<MetaString>,
 
     /// Environment used for traces whose spans and payload carry none.
     pub agent_env: AgentEnv,
@@ -135,13 +148,24 @@ impl TransformBuilder for ApmStatsTransformConfiguration {
     async fn build(&self, context: BuildContext) -> Result<Box<dyn Transform + Send>, GenericError> {
         let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
         let agent_hostname = MetaString::from(self.default_hostname.clone().unwrap_or_default());
-        let concentrator = SpanConcentrator::new(
+        let bucket_duration_ns = u64::try_from(self.bucket_duration.as_nanos())
+            .ok()
+            .filter(|&nanos| nanos > 0)
+            .ok_or_else(|| {
+                generic_error!(
+                    "The APM stats bucket duration {:?} is not between 1 and 2^64 - 1 nanoseconds.",
+                    self.bucket_duration
+                )
+            })?;
+        let concentrator = SpanConcentrator::new_with_bucket_duration(
             self.compute_stats_by_span_kind,
             self.peer_tags_aggregation,
             &self.peer_tags,
             self.semantic_registry.clone(),
+            bucket_duration_ns,
             now_nanos(),
-        );
+        )
+        .with_additional_metric_tag_keys(&self.span_derived_primary_tags);
 
         let tag_resolver = container_tags::resolver(
             self.workload_provider.clone(),
@@ -151,7 +175,7 @@ impl TransformBuilder for ApmStatsTransformConfiguration {
 
         Ok(Box::new(ApmStats {
             concentrator,
-            flush_interval: DEFAULT_FLUSH_INTERVAL,
+            flush_interval: self.bucket_duration,
             agent_env: self.agent_env.clone().into(),
             agent_hostname,
             workload_provider: self.workload_provider.clone(),
@@ -681,8 +705,21 @@ async fn dispatch_stats(context: &TransformContext, events: Vec<TraceStats>) -> 
 }
 
 /// Estimates the bytes that a stats payload holds while it waits for the tags of its container.
+///
+/// Each grouped entry counts for the trace-agent's flat estimate, and the additional metric tags of the entry count on
+/// top of it, since a tag value is up to 200 bytes.
 fn estimated_size(payload: &ClientStatsPayload) -> usize {
-    (count_grouped_entries(payload) * BYTES_PER_STATS_ENTRY).max(BYTES_PER_STATS_ENTRY)
+    let additional_metric_tags_size: usize = payload
+        .stats()
+        .iter()
+        .flat_map(|bucket| bucket.stats())
+        .flat_map(|group| group.additional_metric_tags())
+        .map(|tag| size_of::<MetaString>().saturating_add(tag.len()))
+        .sum();
+    count_grouped_entries(payload)
+        .saturating_mul(BYTES_PER_STATS_ENTRY)
+        .saturating_add(additional_metric_tags_size)
+        .max(BYTES_PER_STATS_ENTRY)
 }
 
 /// Returns the current time as nanoseconds since Unix epoch.
@@ -752,13 +789,49 @@ mod tests {
     fn stats_configuration(agent_env: AgentEnv) -> ApmStatsTransformConfiguration {
         ApmStatsTransformConfiguration {
             compute_stats_by_span_kind: false,
+            bucket_duration: DEFAULT_FLUSH_INTERVAL,
             peer_tags_aggregation: false,
             peer_tags: Vec::new(),
+            span_derived_primary_tags: Vec::new(),
             agent_env,
             default_hostname: None,
             workload_provider: None,
             container_tags_buffer: None,
             semantic_registry: SemanticRegistryProvider::default(),
+        }
+    }
+
+    #[test]
+    fn the_estimated_size_of_pending_stats_grows_with_the_additional_metric_tag_bytes() {
+        let group = |tags: &[&str]| {
+            ClientGroupedStats::new("svc", "op", "res")
+                .with_additional_metric_tags(tags.iter().map(|tag| MetaString::from(*tag)).collect())
+        };
+        let payload = |groups: Vec<ClientGroupedStats>| {
+            ClientStatsPayload::new("host", "env", "1.0").with_stats(vec![ClientStatsBucket::new(0, 1, groups)])
+        };
+        let long_tag = "k".repeat(205);
+        let tag_size = |len: usize| size_of::<MetaString>() + len;
+
+        for (name, payload, expected) in [
+            ("no stats", payload(vec![]), BYTES_PER_STATS_ENTRY),
+            (
+                "no tags",
+                payload(vec![group(&[]), group(&[])]),
+                2 * BYTES_PER_STATS_ENTRY,
+            ),
+            (
+                "tags of one group",
+                payload(vec![group(&["a:1", "b:22"])]),
+                BYTES_PER_STATS_ENTRY + tag_size(3) + tag_size(4),
+            ),
+            (
+                "four long tags",
+                payload(vec![group(&[&long_tag, &long_tag, &long_tag, &long_tag]), group(&[])]),
+                2 * BYTES_PER_STATS_ENTRY + 4 * tag_size(205),
+            ),
+        ] {
+            assert_eq!(estimated_size(&payload), expected, "{name}");
         }
     }
 
@@ -880,6 +953,87 @@ mod tests {
             }
         }
         assert_eq!(peer_tags, ["custom.remote.service:billing"]);
+    }
+
+    /// Runs one trace per value through a transform built from `config`, and returns the additional metric tags of
+    /// the stats groups that come out, in sorted order.
+    async fn additional_metric_tags_of_stats(
+        config: ApmStatsTransformConfiguration, values: &[Option<&str>],
+    ) -> Vec<Vec<String>> {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        let (control, mut outputs) = TestComponentDriver::transform(config)
+            .await
+            .expect("the transform should start");
+        for (index, value) in values.iter().enumerate() {
+            let mut meta = FastHashMap::default();
+            if let Some(value) = value {
+                meta.insert(MetaString::from("aas.site.name"), MetaString::from(*value));
+            }
+            let span = make_top_level_span(
+                align_ts(now_nanos(), BUCKET_DURATION_NS),
+                index as u64 + 1,
+                100,
+                0,
+                "svc",
+                "resource",
+                0,
+                Some(meta),
+            );
+            control
+                .send_event(Event::Trace(Trace::new(vec![span], TraceIngestInfo::Datadog)))
+                .await;
+        }
+        control.shutdown().await.expect("run should succeed");
+
+        let mut tags = Vec::new();
+        for event in outputs.default_output().collect_events().await {
+            let Event::TraceStats(stats) = event else { continue };
+            for grouped in stats
+                .stats()
+                .iter()
+                .flat_map(|payload| payload.stats())
+                .flat_map(|bucket| bucket.stats())
+            {
+                tags.push(
+                    grouped
+                        .additional_metric_tags()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                );
+            }
+        }
+        tags.sort();
+        tags
+    }
+
+    #[tokio::test]
+    async fn span_derived_primary_tags_become_stats_dimensions_through_the_configuration() {
+        let config = ApmStatsTransformConfiguration {
+            span_derived_primary_tags: vec![MetaString::from("aas.site.name")],
+            ..stats_configuration(AgentEnv::resolve(None, Some("prod"), &[], &[]))
+        };
+
+        let tags = additional_metric_tags_of_stats(config, &[Some("site-a"), Some("site-b"), None]).await;
+
+        assert_eq!(
+            tags,
+            vec![
+                Vec::<String>::new(),
+                vec!["aas.site.name:site-a".to_string()],
+                vec!["aas.site.name:site-b".to_string()],
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_span_derived_primary_tags_the_stats_have_no_extra_dimensions() {
+        let config = stats_configuration(AgentEnv::resolve(None, Some("prod"), &[], &[]));
+
+        let tags = additional_metric_tags_of_stats(config, &[Some("site-a"), Some("site-b"), None]).await;
+
+        assert_eq!(tags, vec![Vec::<String>::new()], "the three spans share one group");
     }
 
     #[tokio::test]
@@ -2693,5 +2847,92 @@ mod tests {
                 .map(|payload| (payload.container_id(), sorted_tags(payload)))
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// A measured span that ends at `end`, after lasting 100 milliseconds.
+    fn measured_span_ending_at(end: u64) -> Span {
+        let mut attrs = FastHashMap::default();
+        attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+        Span::new("svc", "op", "res", "web", 1, 0, end - 100_000_000, 100_000_000, 0).with_attributes(attrs)
+    }
+
+    /// The `(start, duration)` of every bucket in the stats events.
+    fn bucket_bounds(events: Vec<Event>) -> Vec<(u64, u64)> {
+        let mut bounds = Vec::new();
+        for event in events {
+            let Event::TraceStats(stats) = event else {
+                panic!("unexpected event: {event:?}");
+            };
+            for payload in stats.stats() {
+                bounds.extend(payload.stats().iter().map(|bucket| (bucket.start(), bucket.duration())));
+            }
+        }
+        bounds
+    }
+
+    #[tokio::test]
+    async fn a_configured_bucket_duration_sets_the_start_and_duration_of_the_stats_buckets() {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        const THREE_SECONDS: u64 = 3_000_000_000;
+
+        let config = ApmStatsTransformConfiguration {
+            bucket_duration: Duration::from_nanos(THREE_SECONDS),
+            ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let (control, mut outputs) = TestComponentDriver::transform(config)
+            .await
+            .expect("the transform should start");
+        let trace = Trace::new(vec![measured_span_ending_at(now_nanos())], TraceIngestInfo::Datadog);
+        control.send_event(Event::Trace(trace)).await;
+        control.shutdown().await.expect("the transform should stop cleanly");
+
+        let bounds = bucket_bounds(outputs.default_output().collect_events().await);
+        assert_eq!(bounds.len(), 1);
+        assert_eq!(bounds[0].0 % THREE_SECONDS, 0);
+        assert_eq!(bounds[0].1, THREE_SECONDS);
+    }
+
+    #[tokio::test]
+    async fn the_stats_flush_interval_is_the_configured_bucket_duration() {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        // A bucket flushes on the tick once the clock is two buckets past its start. With the default of 10
+        // seconds, nothing would leave within the 5 second wait.
+        let config = ApmStatsTransformConfiguration {
+            bucket_duration: Duration::from_millis(200),
+            ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let (control, mut outputs) = TestComponentDriver::options()
+            .with_wait_timeout(Duration::from_secs(5))
+            .transform(config)
+            .await
+            .expect("the transform should start");
+        let trace = Trace::new(vec![measured_span_ending_at(now_nanos())], TraceIngestInfo::Datadog);
+        control.send_event(Event::Trace(trace)).await;
+
+        outputs
+            .default_output()
+            .next()
+            .await
+            .expect("the transform should flush the bucket on a tick, before it stops");
+
+        control.shutdown().await.expect("the transform should stop cleanly");
+    }
+
+    #[tokio::test]
+    async fn building_the_transform_rejects_a_bucket_duration_of_zero_or_beyond_64_bit_nanoseconds() {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        for bucket_duration in [Duration::ZERO, Duration::from_secs(u64::MAX)] {
+            let config = ApmStatsTransformConfiguration {
+                bucket_duration,
+                ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
+            };
+            assert!(
+                TestComponentDriver::transform(config).await.is_err(),
+                "{bucket_duration:?}"
+            );
+        }
     }
 }

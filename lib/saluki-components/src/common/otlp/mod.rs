@@ -839,10 +839,10 @@ fn http_traces_failure(error: &GenericError) -> (StatusCode, &'static str) {
 /// failure gets `500`.
 fn http_failure(signal: &str, error: &GenericError) -> (StatusCode, &'static str) {
     if error.downcast_ref::<BadRequestError>().is_some() {
-        warn!(error = %error, "Rejected invalid OTLP {signal} request.");
+        warn!(%error, "Rejected invalid OTLP {signal} request.");
         (StatusCode::BAD_REQUEST, "Invalid request")
     } else {
-        error!(error = %error, "Failed to handle OTLP {signal}.");
+        error!(%error, "Failed to handle OTLP {signal}.");
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
     }
 }
@@ -860,10 +860,10 @@ fn http_failure(signal: &str, error: &GenericError) -> (StatusCode, &'static str
 /// Every other failure gets `Internal`.
 fn grpc_traces_failure(error: &GenericError) -> Status {
     if let Some(bad_request) = error.downcast_ref::<BadRequestError>() {
-        warn!(error = %error, "Rejected invalid OTLP traces request.");
+        warn!(%error, "Rejected invalid OTLP traces request.");
         Status::invalid_argument(bad_request.to_string())
     } else {
-        error!(error = %error, "Failed to handle OTLP traces.");
+        error!(%error, "Failed to handle OTLP traces.");
         Status::internal("Internal processing error")
     }
 }

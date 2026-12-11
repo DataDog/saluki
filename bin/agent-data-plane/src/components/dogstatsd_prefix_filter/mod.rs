@@ -136,25 +136,25 @@ impl DogStatsDPrefixFilter {
 
         for entry in &report.dropped_entries {
             warn!(
-                entry = %entry,
+                %entry,
                 "metric_filterlist: dropping entry that cannot match any metric name stored by Datadog"
             );
         }
         for prefix in &report.dropped_rules {
             warn!(
-                prefix = %prefix,
+                %prefix,
                 "metric_filterlist_prefix: dropping entry that cannot match any metric name stored by Datadog"
             );
         }
         for exception in &report.dropped_exceptions {
             warn!(
-                exception = %exception,
+                %exception,
                 "metric_filterlist_prefix: dropping exception that cannot match any metric name stored by Datadog"
             );
         }
         for prefix in &report.shadowed_rules {
             warn!(
-                prefix = %prefix,
+                %prefix,
                 "metric_filterlist_prefix: dropping entry covered by an unconditional metric_filterlist prefix"
             );
         }

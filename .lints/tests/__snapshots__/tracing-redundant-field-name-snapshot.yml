@@ -1,0 +1,458 @@
+id: tracing-redundant-field-name
+snapshots:
+  "debug!(elapsed = ?elapsed, \"Finished.\");":
+    labels:
+    - source: elapsed
+      style: primary
+      start: 18
+      end: 25
+    - source: debug
+      style: secondary
+      start: 0
+      end: 5
+    - source: debug!(elapsed = ?elapsed, "Finished.")
+      style: secondary
+      start: 0
+      end: 39
+    - source: (elapsed = ?elapsed, "Finished.")
+      style: secondary
+      start: 6
+      end: 39
+    - source: ","
+      style: secondary
+      start: 25
+      end: 26
+    - source: (
+      style: secondary
+      start: 6
+      end: 7
+    - source: elapsed
+      style: secondary
+      start: 7
+      end: 14
+    - source: "="
+      style: secondary
+      start: 15
+      end: 16
+    - source: "?"
+      style: secondary
+      start: 17
+      end: 18
+  "event!(Level::INFO, key = %key, \"Found key.\");":
+    labels:
+    - source: key
+      style: primary
+      start: 27
+      end: 30
+    - source: event
+      style: secondary
+      start: 0
+      end: 5
+    - source: event!(Level::INFO, key = %key, "Found key.")
+      style: secondary
+      start: 0
+      end: 45
+    - source: (Level::INFO, key = %key, "Found key.")
+      style: secondary
+      start: 6
+      end: 45
+    - source: ","
+      style: secondary
+      start: 30
+      end: 31
+    - source: ","
+      style: secondary
+      start: 18
+      end: 19
+    - source: key
+      style: secondary
+      start: 20
+      end: 23
+    - source: "="
+      style: secondary
+      start: 24
+      end: 25
+    - source: "%"
+      style: secondary
+      start: 26
+      end: 27
+  "info!(count = count, \"Processed {count} items.\", count = other);":
+    labels:
+    - source: count
+      style: primary
+      start: 14
+      end: 19
+    - source: info
+      style: secondary
+      start: 0
+      end: 4
+    - source: info!(count = count, "Processed {count} items.", count = other)
+      style: secondary
+      start: 0
+      end: 63
+    - source: (count = count, "Processed {count} items.", count = other)
+      style: secondary
+      start: 5
+      end: 63
+    - source: ","
+      style: secondary
+      start: 19
+      end: 20
+    - source: (
+      style: secondary
+      start: 5
+      end: 6
+    - source: count
+      style: secondary
+      start: 6
+      end: 11
+    - source: "="
+      style: secondary
+      start: 12
+      end: 13
+  "info!(uptime = uptime, \"Started.\");":
+    labels:
+    - source: uptime
+      style: primary
+      start: 15
+      end: 21
+    - source: info
+      style: secondary
+      start: 0
+      end: 4
+    - source: info!(uptime = uptime, "Started.")
+      style: secondary
+      start: 0
+      end: 34
+    - source: (uptime = uptime, "Started.")
+      style: secondary
+      start: 5
+      end: 34
+    - source: ","
+      style: secondary
+      start: 21
+      end: 22
+    - source: (
+      style: secondary
+      start: 5
+      end: 6
+    - source: uptime
+      style: secondary
+      start: 6
+      end: 12
+    - source: "="
+      style: secondary
+      start: 13
+      end: 14
+  "info_span!(\"name\", key = %key);":
+    labels:
+    - source: key
+      style: primary
+      start: 26
+      end: 29
+    - source: info_span
+      style: secondary
+      start: 0
+      end: 9
+    - source: info_span!("name", key = %key)
+      style: secondary
+      start: 0
+      end: 30
+    - source: ("name", key = %key)
+      style: secondary
+      start: 10
+      end: 30
+    - source: )
+      style: secondary
+      start: 29
+      end: 30
+    - source: ","
+      style: secondary
+      start: 17
+      end: 18
+    - source: key
+      style: secondary
+      start: 19
+      end: 22
+    - source: "="
+      style: secondary
+      start: 23
+      end: 24
+    - source: "%"
+      style: secondary
+      start: 25
+      end: 26
+  "select! {\n    _ = tick() => {\n        warn!(error = %error, \"Failed to tick.\");\n    }\n}\n":
+    labels:
+    - source: error
+      style: primary
+      start: 53
+      end: 58
+    - source: warn
+      style: secondary
+      start: 38
+      end: 42
+    - source: "!"
+      style: secondary
+      start: 42
+      end: 43
+    - source: (error = %error, "Failed to tick.")
+      style: secondary
+      start: 43
+      end: 78
+    - source: ","
+      style: secondary
+      start: 58
+      end: 59
+    - source: (
+      style: secondary
+      start: 43
+      end: 44
+    - source: error
+      style: secondary
+      start: 44
+      end: 49
+    - source: "="
+      style: secondary
+      start: 50
+      end: 51
+    - source: "%"
+      style: secondary
+      start: 52
+      end: 53
+  "span!(Level::INFO, \"name\", key = key);":
+    labels:
+    - source: key
+      style: primary
+      start: 33
+      end: 36
+    - source: span
+      style: secondary
+      start: 0
+      end: 4
+    - source: span!(Level::INFO, "name", key = key)
+      style: secondary
+      start: 0
+      end: 37
+    - source: (Level::INFO, "name", key = key)
+      style: secondary
+      start: 5
+      end: 37
+    - source: )
+      style: secondary
+      start: 36
+      end: 37
+    - source: ","
+      style: secondary
+      start: 25
+      end: 26
+    - source: key
+      style: secondary
+      start: 27
+      end: 30
+    - source: "="
+      style: secondary
+      start: 31
+      end: 32
+  "tracing::error!(error = %error, \"Failed to connect.\");":
+    labels:
+    - source: error
+      style: primary
+      start: 25
+      end: 30
+    - source: tracing::error
+      style: secondary
+      start: 0
+      end: 14
+    - source: tracing::error!(error = %error, "Failed to connect.")
+      style: secondary
+      start: 0
+      end: 53
+    - source: (error = %error, "Failed to connect.")
+      style: secondary
+      start: 15
+      end: 53
+    - source: ","
+      style: secondary
+      start: 30
+      end: 31
+    - source: (
+      style: secondary
+      start: 15
+      end: 16
+    - source: error
+      style: secondary
+      start: 16
+      end: 21
+    - source: "="
+      style: secondary
+      start: 22
+      end: 23
+    - source: "%"
+      style: secondary
+      start: 24
+      end: 25
+  "warn!(\n    scope = s,\n    child_name = %child_name,\n    ?result,\n    \"Child exited.\"\n);\n":
+    labels:
+    - source: child_name
+      style: primary
+      start: 40
+      end: 50
+    - source: warn
+      style: secondary
+      start: 0
+      end: 4
+    - source: |-
+        warn!(
+            scope = s,
+            child_name = %child_name,
+            ?result,
+            "Child exited."
+        )
+      style: secondary
+      start: 0
+      end: 86
+    - source: |-
+        (
+            scope = s,
+            child_name = %child_name,
+            ?result,
+            "Child exited."
+        )
+      style: secondary
+      start: 5
+      end: 86
+    - source: ","
+      style: secondary
+      start: 50
+      end: 51
+    - source: ","
+      style: secondary
+      start: 20
+      end: 21
+    - source: child_name
+      style: secondary
+      start: 26
+      end: 36
+    - source: "="
+      style: secondary
+      start: 37
+      end: 38
+    - source: "%"
+      style: secondary
+      start: 39
+      end: 40
+  "warn!(error = %error, \"Failed to connect.\");":
+    labels:
+    - source: error
+      style: primary
+      start: 15
+      end: 20
+    - source: warn
+      style: secondary
+      start: 0
+      end: 4
+    - source: warn!(error = %error, "Failed to connect.")
+      style: secondary
+      start: 0
+      end: 43
+    - source: (error = %error, "Failed to connect.")
+      style: secondary
+      start: 5
+      end: 43
+    - source: ","
+      style: secondary
+      start: 20
+      end: 21
+    - source: (
+      style: secondary
+      start: 5
+      end: 6
+    - source: error
+      style: secondary
+      start: 6
+      end: 11
+    - source: "="
+      style: secondary
+      start: 12
+      end: 13
+    - source: "%"
+      style: secondary
+      start: 14
+      end: 15
+  "warn!(scope = s, child_name = %child_name, ?result, \"Child exited.\");":
+    labels:
+    - source: child_name
+      style: primary
+      start: 31
+      end: 41
+    - source: warn
+      style: secondary
+      start: 0
+      end: 4
+    - source: warn!(scope = s, child_name = %child_name, ?result, "Child exited.")
+      style: secondary
+      start: 0
+      end: 68
+    - source: (scope = s, child_name = %child_name, ?result, "Child exited.")
+      style: secondary
+      start: 5
+      end: 68
+    - source: ","
+      style: secondary
+      start: 41
+      end: 42
+    - source: ","
+      style: secondary
+      start: 15
+      end: 16
+    - source: child_name
+      style: secondary
+      start: 17
+      end: 27
+    - source: "="
+      style: secondary
+      start: 28
+      end: 29
+    - source: "%"
+      style: secondary
+      start: 30
+      end: 31
+  "warn!(target: \"saluki\", error = %error, \"Failed to connect.\");":
+    labels:
+    - source: error
+      style: primary
+      start: 33
+      end: 38
+    - source: warn
+      style: secondary
+      start: 0
+      end: 4
+    - source: "warn!(target: \"saluki\", error = %error, \"Failed to connect.\")"
+      style: secondary
+      start: 0
+      end: 61
+    - source: "(target: \"saluki\", error = %error, \"Failed to connect.\")"
+      style: secondary
+      start: 5
+      end: 61
+    - source: ","
+      style: secondary
+      start: 38
+      end: 39
+    - source: ","
+      style: secondary
+      start: 22
+      end: 23
+    - source: error
+      style: secondary
+      start: 24
+      end: 29
+    - source: "="
+      style: secondary
+      start: 30
+      end: 31
+    - source: "%"
+      style: secondary
+      start: 32
+      end: 33

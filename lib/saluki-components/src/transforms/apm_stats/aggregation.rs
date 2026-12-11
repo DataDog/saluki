@@ -11,6 +11,8 @@ use saluki_common::collections::{FastHashMap, PrehashedHashMap};
 use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt};
 use stringtheory::MetaString;
 
+/// Default duration of a stats bucket in nanoseconds, for tests.
+#[cfg(test)]
 pub const BUCKET_DURATION_NS: u64 = 10_000_000_000;
 pub const TAG_SYNTHETICS: &str = "synthetics";
 pub const TAG_SPAN_KIND: &str = "span.kind";
@@ -334,6 +336,9 @@ pub struct BucketsAggregationKey {
     pub status_code: u32,
     pub synthetics: bool,
     pub peer_tags_hash: u64,
+    /// Hash of the span's additional metric tags, which come from `apm_config.span_derived_primary_tags`. Zero when
+    /// the span has none.
+    pub additional_metric_tags_hash: u64,
     pub is_trace_root: Option<bool>,
     pub grpc_status_code: GrpcStatusCode,
     pub http_method: HttpMethod,
