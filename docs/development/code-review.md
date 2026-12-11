@@ -116,6 +116,65 @@ Stop at the highest step where a reviewer can still point at a line of a diff. "
 key report" is too specific: it applies to one line of code. "Check that defaults are correct" is too general: no line
 of a diff breaks it. The rule at step 4 is in the checklist under "Numbers and identity."
 
+## Close review gaps
+
+AI review gets better when we feed back what it misses. A **review gap** is a problem that a human reviewer flagged,
+that the author acted on, and that no AI reviewer raised on the same pull request, although one reviewed the code.
+**Review noise** is the reverse: an AI finding that maintainers dismiss. The `review-gaps` skill runs the loop below
+with `ci/tooling/review_gaps.py`. Run it about once a month, or after a batch of large pull requests.
+
+### Mark a lesson in review
+
+To mark a review comment as a lesson for the guidelines, start it with `Review improvement note:`. Use it when you
+catch a problem that the AI reviewers missed, or when you dismiss an AI finding as a matter of policy. The tooling
+flags these comments, and the skill reads them first. It ignores the prefix in text from AI reviewers.
+
+### The loop
+
+1. **Fetch.** `python3 ci/tooling/review_gaps.py fetch --since YYYY-MM-DD` writes one file for each merged pull request
+   under `target/review-gaps/prs/`. Each file holds the reviews and threads, with each author labeled as a human or a
+   named AI reviewer. Each `/dd-review` review holds the guideline files that applied to the commit that it reviewed.
+   The script skips backports, and pull requests from bots, from forks, and from authors who aren't members or
+   collaborators of the repository. It drops the comments of other people, because their text can hold instructions
+   for the model that reads the records. Only a bot account counts as an AI reviewer.
+2. **Pair.** Match each human finding to the AI findings on the same concern, not only on the same line. Label it
+   caught, a gap, or noise. Keep a human finding only when the author acted on it: the code changed under the thread,
+   or the reply agrees. Count an AI finding as noise only when a maintainer dismissed it, not when no one answered.
+3. **Classify.** A gap is uncovered when no rule covers it. It is missed when a rule covers it, but the reviewer didn't
+   apply the rule. A missed rule needs better wording or a better file, not a new rule.
+4. **Abstract.** Apply [Write a good guideline](#write-a-good-guideline) to each gap, and merge the gaps that share an
+   invariant.
+5. **Validate.** Draft the edits, and test them with a replay.
+6. **Choose.** A maintainer decides which edits land.
+
+### Replay
+
+`review_gaps.py prepare` and `review_gaps.py run` repeat a `/dd-review` run locally. The guidelines come from a git ref,
+`HEAD` by default, or from the working tree, so you can test an edit before you commit it. `review_gaps.py score`
+counts the comments of each run, and checks that each comment is on a line of the diff, as GitHub requires.
+
+- Replay at the commit that the human reviewed, which is the `commit` of their review in the fetched data. At the final
+  head of the pull request, the problem is often already fixed.
+- Test a rule on held-out pull requests: other pull requests with the same class of defect, not the one that the rule
+  comes from. A hit on the source pull request alone can come from the example in the rule.
+- Add one or two control pull requests from the same area without the defect. Compare the comment counts, to see
+  whether the rule adds noise.
+- One run is noisy. Run each variant at least twice on each positive pull request, and compare totals across pull
+  requests.
+- The script copies the prompt of one revision of `DataDog/code-review-action`. When
+  `.github/workflows/code-review.yml` pins another revision, `prepare` warns. Compare the two revisions of the action,
+  and update the script.
+- The base of a stacked pull request can change during review. When the diff includes changes from a lower pull
+  request, give `--base`.
+- The reviewer in CI sees only its prompt and the files of the pull request. So `run` turns off CLAUDE.md files, auto
+  memory, skills, MCP servers, hooks, the git status of your checkout, and user, project, and local settings. Managed
+  settings still apply, because they can provide your login. The reviewer can read only the inputs of the replay. The
+  results of earlier runs are outside the directories that it can read.
+- `prepare` refuses a pull request from a fork, or from an author who isn't a member or collaborator. It skips the
+  links in the checkout that point outside it, so that the reviewer can't read other files through them.
+- `run` checks each review as the action does. A review that the action would reject or withhold counts as a failed
+  run.
+
 ## General guidelines
 
 These apply to every PR, and make up the root `codereview_guideline.md`:

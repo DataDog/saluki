@@ -107,6 +107,10 @@ An AI finding is input, like any other review comment. We agree with it, or we d
 nits by reflex, and we don't resolve threads in silence. [Contributing](./contributing.md#responding-to-ai-review)
 covers the author's side.
 
+When you catch a problem that the AI reviewers missed, or dismiss an AI finding as a matter of policy, start your comment
+with `Review improvement note:`. [Close review gaps](./code-review.md#close-review-gaps) describes how these notes
+become changes to the guidelines.
+
 We also watch for the marks that coding agents leave: comments that narrate a change, banner comments, Markdown design
 notes, and tests of test helpers. Eliminating these marks is not in service of hampering AI-assisted development, but
 maintaining a consistent style and feel to the codebase that prioritizes humans as agents are already more than capable
