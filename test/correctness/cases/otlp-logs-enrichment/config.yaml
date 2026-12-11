@@ -60,7 +60,8 @@ procedure:
         - {select: {fixture_id: enrich-no-service-tags}, fields: {provider_kind: gke-autopilot}}
         - {select: {fixture_id: enrich-all-service-tags}, fields: {provider_kind: gke-autopilot}}
         - {select: {fixture_id: enrich-provider-kind-collision}, fields: {provider_kind: gke-autopilot}}
-        # A known key, such as `kube_namespace`, stays a resource attribute, and the logs translator makes it a tag.
+        # A known key, such as `kube_namespace`, stays a resource attribute. The logs translator keeps it as a property
+        # and makes it a tag.
         - select: {fixture_id: enrich-known-key}
-          fields: {provider_kind: gke-autopilot}
+          fields: {provider_kind: gke-autopilot, kube_namespace: enrich-namespace}
           tags: ["kube_namespace:enrich-namespace"]

@@ -865,8 +865,8 @@ For logs, set expectations under `logs`:
     that the entry checks. Without `select`, the entry checks every record.
   - `tags` lists tags that the `ddtags` of the record must hold. The record can hold more tags.
 
-  When no record meets an entry, the failure lists the records that `select` chooses, and the fields and tags that
-  each one holds wrong. Select a record by the values of its identity fields, such as `fixture_id`. Put what the
+  When no record meets an entry, the failure lists up to three records that `select` chooses, and the fields and tags
+  that each one holds wrong. Select a record by the values of its identity fields, such as `fixture_id`. Put what the
   behavior under test adds in `fields` and `tags`.
 
 ```yaml
