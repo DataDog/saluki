@@ -66,6 +66,10 @@ const FUNCTION_TAGS_META_KEY: &str = "_dd.tags.function";
 const MAX_TRACES_PER_PAYLOAD: usize = 10000;
 static CONTENT_TYPE_PROTOBUF: HeaderValue = HeaderValue::from_static("application/x-protobuf");
 static REPORTED_LANGUAGES_HEADER: HeaderName = HeaderName::from_static("x-datadog-reported-languages");
+/// The longest language name that the reported-languages header lists. A tracer sets the name, and a longer one is skipped.
+const MAX_REPORTED_LANGUAGE_BYTES: usize = 64;
+/// The longest reported-languages header value. A longer value is omitted, so that the optional header never fails a request.
+const MAX_REPORTED_LANGUAGES_BYTES: usize = 1024;
 
 // Sampling metadata keys / values.
 const TAG_OTLP_SAMPLING_RATE: &str = "_dd.otlp_sr";
@@ -1194,15 +1198,18 @@ impl EndpointEncoder for TraceEndpointEncoder {
 
     /// Adds the languages of the traces in the request, sorted and joined with `|`, an empty language included.
     ///
-    /// The core agent sends a process-wide list: the languages that its receiver has seen. ADP sends the languages of
-    /// the traces in the request. The two values are close but not identical. The header is present when the value is
-    /// empty.
+    /// The header is present when the value is empty. A language name longer than [`MAX_REPORTED_LANGUAGE_BYTES`] is
+    /// skipped, and a value longer than [`MAX_REPORTED_LANGUAGES_BYTES`] is omitted.
     fn add_input_headers(&self, inputs: &[Self::Input], headers: &mut HeaderMap) {
         let languages = inputs
             .iter()
             .map(|trace| trace.payload.language_name.as_ref())
+            .filter(|language| language.len() <= MAX_REPORTED_LANGUAGE_BYTES)
             .collect::<BTreeSet<_>>();
         let languages = languages.into_iter().collect::<Vec<_>>().join("|");
+        if languages.len() > MAX_REPORTED_LANGUAGES_BYTES {
+            return;
+        }
         if let Ok(value) = HeaderValue::from_str(&languages) {
             headers.insert(REPORTED_LANGUAGES_HEADER.clone(), value);
         }
@@ -1806,11 +1813,21 @@ mod tests {
 
     #[test]
     fn reported_languages_header_lists_the_sorted_languages_of_the_request() {
-        let cases: [(&[&str], &str); 4] = [
-            (&[], ""),
-            (&["python"], "python"),
-            (&["python", "go", "python"], "go|python"),
-            (&["python", "", "go"], "|go|python"),
+        let long_language = "x".repeat(MAX_REPORTED_LANGUAGE_BYTES + 1);
+        let max_language = "y".repeat(MAX_REPORTED_LANGUAGE_BYTES);
+        let many_languages = (0..MAX_REPORTED_LANGUAGES_BYTES / 4)
+            .map(|i| format!("l{i:03}"))
+            .collect::<Vec<_>>();
+        let many_languages = many_languages.iter().map(String::as_str).collect::<Vec<_>>();
+        let cases: [(&[&str], Option<&str>); 8] = [
+            (&[], Some("")),
+            (&["python"], Some("python")),
+            (&["python", "go", "python"], Some("go|python")),
+            (&["python", "", "go"], Some("|go|python")),
+            (&["python", &long_language, "go"], Some("go|python")),
+            (&[&long_language], Some("")),
+            (&[&max_language], Some(&max_language)),
+            (&many_languages, None),
         ];
         let encoder = make_encoder(false);
         for (languages, expected) in cases {
@@ -1825,7 +1842,9 @@ mod tests {
             let mut headers = HeaderMap::new();
             encoder.add_input_headers(&traces, &mut headers);
             assert_eq!(
-                headers.get("x-datadog-reported-languages").unwrap(),
+                headers
+                    .get("x-datadog-reported-languages")
+                    .map(|value| value.to_str().unwrap()),
                 expected,
                 "for {languages:?}"
             );
