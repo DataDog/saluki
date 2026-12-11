@@ -57,6 +57,10 @@ pub struct FullSupport {
     /// GitHub issue tracking number.
     #[serde(default)]
     pub issue: Option<String>,
+    /// Whether an integer outside the `i64` range reads as `i64::MAX` or `i64::MIN` instead of failing the load.
+    /// Only valid on a key of schema type `integer`.
+    #[serde(default)]
+    pub saturate_integer: bool,
 }
 
 /// Metadata for a partially supported configuration key.
@@ -75,6 +79,10 @@ pub struct PartialSupport {
     /// GitHub issue tracking number.
     #[serde(default)]
     pub issue: Option<String>,
+    /// Whether an integer outside the `i64` range reads as `i64::MAX` or `i64::MIN` instead of failing the load.
+    /// Only valid on a key of schema type `integer`.
+    #[serde(default)]
+    pub saturate_integer: bool,
 }
 
 /// Metadata for an unsupported configuration key.
@@ -115,6 +123,17 @@ pub struct UnknownSupport {
     /// GitHub issue tracking the investigation.
     #[serde(default)]
     pub issue: Option<String>,
+}
+
+impl KnownEntry {
+    /// Whether the entry asks for its integer value to saturate at the `i64` bounds.
+    pub fn saturates_integer(&self) -> bool {
+        match self {
+            KnownEntry::Full(f) => f.saturate_integer,
+            KnownEntry::Partial(p) => p.saturate_integer,
+            KnownEntry::Unsupported(_) | KnownEntry::Unknown(_) => false,
+        }
+    }
 }
 
 /// Impact severity of an unsupported or unknown key.
@@ -256,6 +275,33 @@ impl SchemaOverlay {
     fn validate(&self, datadog_schema: &Path, otel_schema_dir: &Path) -> Result<(), Error> {
         self.validate_keys_match(datadog_schema, otel_schema_dir)?;
         self.validate_entries()?;
+        self.validate_integer_options(datadog_schema, otel_schema_dir)?;
+        Ok(())
+    }
+
+    /// Ensure that `saturate_integer` appears only on a key the schema declares as an `integer`.
+    fn validate_integer_options(&self, datadog_schema: &Path, otel_schema_dir: &Path) -> Result<(), Error> {
+        let mut saturating = self
+            .inventory
+            .iter()
+            .filter(|(_, entry)| entry.saturates_integer())
+            .map(|(key, _)| key.as_str())
+            .peekable();
+        if saturating.peek().is_none() {
+            return Ok(());
+        }
+
+        let schema_map = schema_gen::load_schema_from_value(&load_composed_schema(datadog_schema, otel_schema_dir)?);
+        for key in saturating {
+            let is_integer = schema_map
+                .get(key)
+                .is_some_and(|info| matches!(info.value_type, schema_gen::FieldType::Integer));
+            if !is_integer {
+                return Err(Error::Validation(format!(
+                    "key '{key}': saturate_integer requires a schema type of integer"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -802,6 +848,7 @@ const VALIDATION_RULES: &str = "\n\
     - partial entries: pipelines non-empty, description <= 50 chars, documentation required.\n\
     - unsupported entries: pipelines non-empty, description <= 50 chars, planned+issue consistent.\n\
     - unknown entries: description <= 50 chars (when present).\n\
+    - saturate_integer: only on a full or partial entry whose schema type is integer.\n\
     Fix: edit lib/datadog-agent/config/schema/schema_overlay.yaml.";
 
 /// Errors that can occur when loading a schema overlay.
@@ -1209,6 +1256,53 @@ excluded: {}
                 err.to_string().contains("description exceeds 50 chars"),
                 "{kind}: unexpected error: {err}"
             );
+        }
+    }
+
+    #[test]
+    fn saturate_integer_is_accepted_only_on_an_integer_key() {
+        let schema = "\
+properties:
+  count:
+    node_type: setting
+    type: integer
+  interval:
+    node_type: setting
+    type: integer
+    format: duration
+  name:
+    node_type: setting
+    type: string
+";
+        for (key, accepted) in [("count", true), ("interval", false), ("name", false)] {
+            let mut overlay = String::from("inventory:\n");
+            for entry in ["count", "interval", "name"] {
+                let saturate = if entry == key {
+                    "    saturate_integer: true\n"
+                } else {
+                    ""
+                };
+                overlay.push_str(&format!(
+                    "  {entry}:\n    support: full\n    pipelines: [cross_cutting]\n    description: \"K\"\n{saturate}"
+                ));
+            }
+            overlay.push_str("excluded: {}\n");
+
+            match load_from_strs(schema, &overlay) {
+                Ok(loaded) => {
+                    assert!(accepted, "{key} should be rejected");
+                    assert!(loaded.inventory[key].saturates_integer());
+                }
+                Err(err) => {
+                    assert!(!accepted, "{key} should be accepted: {err}");
+                    assert!(
+                        err.to_string().contains(&format!(
+                            "key '{key}': saturate_integer requires a schema type of integer"
+                        )),
+                        "unexpected error: {err}"
+                    );
+                }
+            }
         }
     }
 

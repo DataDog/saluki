@@ -826,6 +826,10 @@ pub struct ApmConfig {
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub apm_non_local_traffic: bool,
 
+    #[serde(default = "defaults::default_u64::<i64, 10>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64_saturating")]
+    pub bucket_size_seconds: i64,
+
     #[serde(default = "defaults::default_bool::<true>")]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub compute_stats_by_span_kind: bool,
@@ -970,6 +974,7 @@ impl Default for ApmConfig {
             analyzed_spans: Default::default(),
             apm_dd_url: Default::default(),
             apm_non_local_traffic: Default::default(),
+            bucket_size_seconds: defaults::default_u64::<i64, 10>(),
             compute_stats_by_span_kind: defaults::default_bool::<true>(),
             connection_limit: defaults::default_u64::<i64, 2000>(),
             connection_reset_interval: Default::default(),

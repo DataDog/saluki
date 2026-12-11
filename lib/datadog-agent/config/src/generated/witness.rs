@@ -23,6 +23,7 @@ pub trait DatadogConfigWitness {
     fn consume_apm_config_analyzed_spans(&mut self, value: ::serde_json::Map<String, ::serde_json::Value>);
     fn consume_apm_config_apm_dd_url(&mut self, value: String);
     fn consume_apm_config_apm_non_local_traffic(&mut self, value: bool);
+    fn consume_apm_config_bucket_size_seconds(&mut self, value: i64);
     fn consume_apm_config_compute_stats_by_span_kind(&mut self, value: bool);
     fn consume_apm_config_connection_limit(&mut self, value: i64);
     fn consume_apm_config_connection_reset_interval(&mut self, value: i64);
@@ -346,6 +347,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_apm_config_analyzed_spans(config.apm_config.analyzed_spans.clone());
     consumer.consume_apm_config_apm_dd_url(config.apm_config.apm_dd_url.clone());
     consumer.consume_apm_config_apm_non_local_traffic(config.apm_config.apm_non_local_traffic.clone());
+    consumer.consume_apm_config_bucket_size_seconds(config.apm_config.bucket_size_seconds.clone());
     consumer.consume_apm_config_compute_stats_by_span_kind(config.apm_config.compute_stats_by_span_kind.clone());
     consumer.consume_apm_config_connection_limit(config.apm_config.connection_limit.clone());
     consumer.consume_apm_config_connection_reset_interval(config.apm_config.connection_reset_interval.clone());
