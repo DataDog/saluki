@@ -255,7 +255,7 @@ impl TagStoreQuerier {
     ///
     /// When an entity is aliased, the tags for the aliased entity will be visited instead of any tags for the entity itself.
     ///
-    /// The `none` cardinality has no tags, as in the Agent's tag store.
+    /// The `none` cardinality returns no tags.
     ///
     /// Returns `Some(SharedTagSet)` with all tags for the entity at the requested cardinality level, or `None` if the
     /// entity has no tags at the requested cardinality level or if the entity doesn't exist.
@@ -563,7 +563,6 @@ mod tests {
 
     #[test]
     fn none_cardinality_has_no_tags() {
-        // The Agent's tag store returns an empty tag set for the `none` cardinality.
         let container_id = EntityId::Container("container-id".into());
         let pid_id = EntityId::ContainerPid(1234);
         let (_, low_operations) = low_cardinality!(&container_id, tags => ["service" => "foo"]);
