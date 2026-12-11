@@ -17,7 +17,7 @@ use stele::Span;
 use tracing::error;
 
 use crate::steps::intake::metrics::NormalizedMetrics;
-use crate::steps::intake::MetricCriteria;
+use crate::steps::intake::{tag_key, MetricCriteria, Mismatch};
 
 /// What an unmet expectation calls the side that holds the baseline's data.
 pub(super) const BASELINE: &str = "baseline";
@@ -43,7 +43,7 @@ pub struct MetricsExpectations {
 
     /// Criteria that one series of each side must meet, one entry for each. A criterion names a metric, and it can add
     /// tags, a type and a value, as `intake_has_metric` does. A criterion without a name sets tags, and a series of any
-    /// name can meet it.
+    /// name can meet it. A criterion can also set absent tag keys, which no series that meets the rest of it may hold.
     pub series: Vec<MetricCriteria>,
 }
 
@@ -74,7 +74,29 @@ impl MetricsExpectations {
         }
 
         for (idx, criteria) in self.series.iter().enumerate() {
-            if !criteria.is_met_by(series) {
+            if criteria.is_met_by(series) {
+                continue;
+            }
+            let holding = criteria.holding_absent_keys(series);
+            if !holding.is_empty() {
+                let listed = holding
+                    .iter()
+                    .take(MAX_LISTED)
+                    .map(|metric| {
+                        let failure = criteria.describe_mismatch(Mismatch::AbsentTagKeys, metric);
+                        format!("{} ({}) fails {}", metric.context(), metric.value_type(), failure)
+                    })
+                    .collect::<Vec<_>>();
+                unmet.push(format!(
+                    "The {} holds {} series that meet `series[{}]` ({}) but for `absent_tag_keys`: {}{}.",
+                    side,
+                    holding.len(),
+                    idx,
+                    criteria.describe(),
+                    listed.join("; "),
+                    if holding.len() > MAX_LISTED { "; and more" } else { "" }
+                ));
+            } else {
                 unmet.push(format!(
                     "The {} holds no series that meets `series[{}]` ({}): {}.",
                     side,
@@ -826,8 +848,7 @@ fn describe_held(criteria: &MetricCriteria, series: &NormalizedMetrics) -> Strin
 
 /// Lists, for each expected tag of `criteria`, the tags of `series` with the same key.
 fn describe_keys(criteria: &MetricCriteria, series: &NormalizedMetrics) -> String {
-    let key_of = |tag: &str| tag.split_once(':').map_or(tag, |(key, _)| key).to_string();
-    let keys = criteria.tags().iter().map(|tag| key_of(tag)).collect::<BTreeSet<_>>();
+    let keys = criteria.tags().iter().map(|tag| tag_key(tag)).collect::<BTreeSet<_>>();
     let candidates = criteria.candidates(series).collect::<Vec<_>>();
     let described = keys
         .iter()
@@ -835,7 +856,7 @@ fn describe_keys(criteria: &MetricCriteria, series: &NormalizedMetrics) -> Strin
             let held = candidates
                 .iter()
                 .flat_map(|metric| metric.context().tags())
-                .filter(|tag| key_of(tag) == *key)
+                .filter(|tag| tag_key(tag) == *key)
                 .map(|tag| abbreviate(tag))
                 .collect::<BTreeSet<_>>();
             if held.is_empty() {
