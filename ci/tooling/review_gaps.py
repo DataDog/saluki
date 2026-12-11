@@ -11,6 +11,7 @@ Usage:
     review_gaps.py score [VARIANT ...]                              # Count comments and check their lines
     review_gaps.py history                                          # Label the rules of earlier weekly runs
     review_gaps.py state FILE                                       # Check the rules of a run, print its state block
+    review_gaps.py verify FILE [--base REF]                         # Check the commits of a run against its rules
     review_gaps.py audit-region [--date DATE]                       # Print the region that this week's run audits
 
 `fetch` writes data only: it doesn't judge which findings match. `prepare` and `run` mirror one revision of
@@ -105,7 +106,7 @@ query($search: String!, $limit: Int!) {
     issueCount
     nodes {
       ... on PullRequest {
-        number state url body mergedAt closedAt authorAssociation
+        number state url body mergedAt closedAt isCrossRepository authorAssociation
         commits(first: 100) { nodes { commit { message } } }
       }
     }
@@ -226,6 +227,10 @@ REGION_MARKER_RE = re.compile(r"^<!--\s*review:([a-z0-9][a-z0-9-]*)\s*-->\s*$", 
 MANIFEST_REGION_RE = re.compile(r"^\s*-\s*region:\s*(\S+)\s*$", re.MULTILINE)
 MANIFEST_PATH = Path("ci/tooling/review_guidelines.yaml")
 DOCS_DIR = Path("docs/development")
+REGION_OPEN_RE = re.compile(r"^<!--\s*review:([a-z0-9][a-z0-9-]*)\s*-->\s*$")
+REGION_CLOSE_RE = re.compile(r"^<!--\s*/review\s*-->\s*$")
+# The files that a weekly run can change: the pages that hold the regions, and the files that the generator writes.
+RUN_FILE_RE = re.compile(r"^(docs/development/[^/]+\.md|(.+/)?codereview_guideline\.md)$")
 MIN_QUOTE_CHARS = 20
 MIN_EVIDENCE_PRS = 2
 
@@ -556,9 +561,17 @@ def review_guidelines(
     return ref, discover_guidelines(trees[ref], [name for name in listed if name])
 
 
+def fetch_pr(repo: str, number: int) -> dict | None:
+    owner, name = repo.split("/", 1)
+    data = gh_json(
+        "api", "graphql", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={number}",
+        "-f", f"query={PR_QUERY}",
+    )
+    return data["data"]["repository"]["pullRequest"]
+
+
 def fetch_command(arguments: argparse.Namespace) -> int:
     repo_root = arguments.repo_root
-    owner, name = arguments.repo.split("/", 1)
     out = (arguments.out / "prs").resolve()
     out.mkdir(parents=True, exist_ok=True)
     git(repo_root, "fetch", "--quiet", "origin", "main")
@@ -592,11 +605,7 @@ def fetch_command(arguments: argparse.Namespace) -> int:
     trees: dict[str, set[str]] = {}
     dropped: set[str] = set()
     for number in sorted(numbers, reverse=True):
-        data = gh_json(
-            "api", "graphql", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={number}",
-            "-f", f"query={PR_QUERY}",
-        )
-        pr = data["data"]["repository"]["pullRequest"]
+        pr = fetch_pr(arguments.repo, number)
         # The listing doesn't give the association of the author, and `--pr` skips the listing.
         if reason := untrusted_reason(pr["isCrossRepository"], pr.get("authorAssociation") or "NONE"):
             print(f"[-] #{number}: skipped ({reason})")
@@ -1139,19 +1148,169 @@ def render_state(state: dict) -> str:
     return f"```{STATE_FENCE}\n{json.dumps(state, indent=2)}\n```\n"
 
 
-def state_command(arguments: argparse.Namespace) -> int:
+def live_texts(pr: dict) -> tuple[list[str], list[str]]:
+    """Return the texts of a GraphQL pull request: those by members and collaborators, and those by AI reviewers.
+
+    This repeats the trust checks of `normalize_pr` on the raw data, without its code, so that the gates don't depend on
+    the records on disk, or on the code that writes them.
+    """
+    nodes = [*pr["reviews"]["nodes"], *pr["comments"]["nodes"]]
+    nodes += [comment for thread in pr["reviewThreads"]["nodes"] for comment in thread["comments"]["nodes"]]
+    people, ai = [], []
+    for node in nodes:
+        author, body = node.get("author") or {}, squash_spaces(node.get("body") or "")
+        if not body:
+            continue
+        if author.get("__typename") == "Bot":
+            if any(pattern.match(author.get("login") or "") for pattern, _ in AI_REVIEWERS):
+                ai.append(body)
+        elif author.get("__typename") == "User" and node.get("authorAssociation") in TRUSTED_ASSOCIATIONS:
+            people.append(body)
+    return people, ai
+
+
+def live_records(repo: str, state: object) -> tuple[dict[int, dict], list[str]]:
+    """Read the source pull requests of a state from GitHub, as records with only the texts that `check_state` reads.
+
+    A source from a fork or from an author outside the repository is a problem, and has no record.
+    """
+    rules = state.get("rules") if isinstance(state, dict) else None
+    numbers = {
+        source["pr"]
+        for rule in rules or []
+        if isinstance(rule, dict) and isinstance(rule.get("sources"), list)
+        for source in rule["sources"]
+        if isinstance(source, dict) and isinstance(source.get("pr"), int)
+    }
+    records, problems = {}, []
+    for number in sorted(numbers):
+        pr = fetch_pr(repo, number)
+        if pr is None:
+            problems.append(f"#{number} isn't a pull request in {repo}")
+            continue
+        if reason := untrusted_reason(pr["isCrossRepository"], pr.get("authorAssociation") or "NONE"):
+            problems.append(f"#{number} can't be a source: {reason}")
+            continue
+        people, ai = live_texts(pr)
+        items = [{"author": {"kind": "human"}, "body": text} for text in people]
+        items += [{"author": {"kind": "ai"}, "body": text} for text in ai]
+        records[number] = {"reviews": [], "threads": [], "comments": items}
+    return records, problems
+
+
+def read_state(path: Path) -> object:
     try:
-        state = json.loads(arguments.file.read_text())
+        return json.loads(path.read_text())
     except (OSError, ValueError) as error:
-        raise ToolError(f"can't read {arguments.file}: {error}") from error
+        raise ToolError(f"can't read {path}: {error}") from error
+
+
+def state_problems(arguments: argparse.Namespace, state: object) -> list[str]:
+    """Check a state against the fetched records, and again against GitHub."""
     records = {}
     for path in (arguments.out / "prs").glob("*.json"):
         if path.stem.isdigit():
             records[int(path.stem)] = json.loads(path.read_text())
-    problems = check_state(state, records, document_regions(arguments.repo_root))
+    regions = document_regions(arguments.repo_root)
+    problems = check_state(state, records, regions)
+    live, live_problems = live_records(arguments.repo, state)
+    for problem in [*live_problems, *check_state(state, live, regions)]:
+        if problem not in problems:
+            problems.append(f"{problem} (on GitHub)")
+    return problems
+
+
+def fail_on(problems: list[str], what: str) -> None:
     if problems:
-        raise ToolError("the rules don't pass:\n" + "\n".join(f"  - {problem}" for problem in problems))
+        raise ToolError(f"{what}:\n" + "\n".join(f"  - {problem}" for problem in problems))
+
+
+def state_command(arguments: argparse.Namespace) -> int:
+    state = read_state(arguments.file)
+    fail_on(state_problems(arguments, state), "the rules don't pass")
     sys.stdout.write(render_state(state))
+    return 0
+
+
+def split_regions(text: str) -> tuple[list[str], dict[str, str]]:
+    """Return the lines of a page outside its regions, with the marker lines, and the text of each region."""
+    outside, regions, name, inside = [], {}, None, []
+    for line in text.splitlines():
+        if name is None:
+            outside.append(line)
+            if match := REGION_OPEN_RE.match(line):
+                name, inside = match.group(1), []
+        elif REGION_CLOSE_RE.match(line):
+            regions[name] = "\n".join(inside)
+            outside.append(line)
+            name = None
+        else:
+            inside.append(line)
+    return outside, regions
+
+
+def branch_problems(repo_root: Path, base: str, state: dict) -> list[str]:
+    """Return the ways in which the commits after `base` differ from what the rules of a weekly run allow.
+
+    The commits can change only regions that the rules name, and the files that the generator writes. Each rule has one
+    commit, with its title and no body.
+    """
+    def show(ref: str, name: str) -> str | None:
+        try:
+            return run_command(["git", "show", f"{ref}:{name}"], cwd=repo_root).decode()
+        except ToolError:
+            return None
+
+    problems = []
+    base = git(repo_root, "merge-base", base, "HEAD").strip()
+    changed = [name for name in git(repo_root, "diff", "-z", "--name-only", base, "HEAD").split("\0") if name]
+    allowed_regions = {str(rule.get("region")) for rule in state["rules"] if isinstance(rule, dict)}
+    for name in changed:
+        if not RUN_FILE_RE.match(name):
+            problems.append(f"`{name}` isn't a page of {DOCS_DIR} or a guideline file")
+        elif name.startswith(f"{DOCS_DIR}/"):
+            before, after = show(base, name), show("HEAD", name)
+            if before is None or after is None:
+                problems.append(f"`{name}` is a new or deleted page")
+                continue
+            outside_before, regions_before = split_regions(before)
+            outside_after, regions_after = split_regions(after)
+            if outside_before != outside_after:
+                problems.append(f"`{name}` changes text outside its regions")
+            for region in sorted(set(regions_before) | set(regions_after)):
+                key = f"{PurePosixPath(name).name}#{region}"
+                if regions_before.get(region) != regions_after.get(region) and key not in allowed_regions:
+                    problems.append(f"`{key}` changes, but no rule names it")
+
+    log = git(repo_root, "log", "--format=%H%x00%B%x1e", f"{base}..HEAD")
+    titles = []
+    for entry in filter(str.strip, log.split("\x1e")):
+        sha, message = entry.strip().split("\0", 1)
+        lines = message.strip().splitlines()
+        titles.append(lines[0] if lines else "")
+        if len(lines) > 1:
+            problems.append(f"commit {sha[:12]} has a body or trailers")
+    expected = [str(rule.get("commit", "")).strip() for rule in state["rules"] if isinstance(rule, dict)]
+    for title in sorted(set(titles) | set(expected)):
+        if titles.count(title) != expected.count(title):
+            problems.append(f"`{title}`: {titles.count(title)} commits, but {expected.count(title)} rules")
+    return problems
+
+
+def verify_command(arguments: argparse.Namespace) -> int:
+    """Check the commits of a weekly run, and its rules again, before the run asks for a pull request."""
+    state = read_state(arguments.file)
+    problems = state_problems(arguments, state)
+    if isinstance(state, dict) and isinstance(state.get("rules"), list):
+        problems += branch_problems(arguments.repo_root, arguments.base, state)
+    if git(arguments.repo_root, "status", "--porcelain", "--untracked-files=no").strip():
+        problems.append("the working tree has changes that aren't committed")
+    try:
+        run_command([sys.executable, str(SCRIPT_DIR / "review_guidelines.py"), "check"], cwd=arguments.repo_root)
+    except ToolError as error:
+        problems.append(f"the generated guideline files don't match the docs: {error}")
+    fail_on(problems, "the run doesn't pass")
+    print(f"[*] The commits after {arguments.base} match the {len(state['rules'])} rules")
     return 0
 
 
@@ -1171,14 +1330,15 @@ def label_rules(prs: list[dict]) -> dict:
 
     A rule is accepted when its pull request merged with the rule's commit, and rejected when the pull request closed
     or merged without it. Reviewers reject one rule by dropping its commit, so the commit titles must stay as written.
-    Pull requests by authors outside the repository are skipped: anyone can write a state block in a description.
+    Pull requests from forks and by authors outside the repository are skipped: anyone can write a state block in a
+    description.
     """
     rules, open_prs, skipped = [], [], []
     for pr in sorted(prs, key=lambda item: item["number"]):
         state = parse_state(pr.get("body", ""))
         if state is None:
             continue
-        if pr.get("authorAssociation") not in TRUSTED_ASSOCIATIONS:
+        if untrusted_reason(bool(pr.get("isCrossRepository")), pr.get("authorAssociation") or "NONE"):
             skipped.append(pr["number"])
             continue
         titles = {commit.get("messageHeadline", "").strip() for commit in pr.get("commits", [])}
@@ -1219,8 +1379,8 @@ def history_command(arguments: argparse.Namespace) -> int:
     if history["skipped"]:
         skipped = ", ".join(f"#{number}" for number in history["skipped"])
         print(
-            f"[!] Skipped {skipped}: their authors aren't members or collaborators. If they include maintainers, the "
-            "token can't see their membership.",
+            f"[!] Skipped {skipped}: they come from forks, or their authors aren't members or collaborators. If they "
+            "include maintainers, the token can't see their membership.",
             file=sys.stderr,
         )
     return 0
@@ -1297,6 +1457,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     state = commands.add_parser("state", help="Check the rules of a weekly run, and print its state block")
     state.add_argument("file", type=Path, help="JSON: `run`, `window`, and a list of `rules`")
     state.set_defaults(handler=state_command)
+
+    verify = commands.add_parser("verify", help="Check the commits of a weekly run against its rules")
+    verify.add_argument("file", type=Path, help="The JSON file that `state` checked")
+    verify.add_argument("--base", default="origin/main", help="The commit that the run starts from")
+    verify.set_defaults(handler=verify_command)
 
     history = commands.add_parser("history", help="Label the rules of earlier weekly runs from their pull requests")
     history.add_argument("--limit", type=int, default=100, help="Pull requests to read, at most 100")

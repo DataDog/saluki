@@ -198,6 +198,18 @@ does these steps:
 aren't members or collaborators before the session reads them, because a comment can hold instructions for the model.
 Only a bot account counts as an AI reviewer, because anyone can register a login that looks like one.
 
+The workflow file can't limit the tools of the session, so the prompt and the skill are instructions, not controls.
+The controls are in the script and in review:
+
+- `state` checks each quote in the records, and again in the data that it reads from GitHub, with its own trust checks.
+  A record on disk can't make a quote pass.
+- `verify` checks the commits before the session asks for a pull request: they change only the regions that the rules
+  name, and the generated files, with one title-only commit for each rule.
+- `history` reads state blocks only from pull requests by members and collaborators, not from forks, so no one else can
+  mark a rule as accepted or rejected.
+- Bits Code can't push to a public repository, so a maintainer opens each pull request. The usual review and CODEOWNERS
+  rules apply to it.
+
 DataDog/saluki is public, so Bits Code can't push the branch or open the pull request itself. It posts the result to
 `#agent-data-plane`. When the run made commits, open the session from that message, and select **Create pull request**.
 Add the `changelog/no-changelog` label. Then review the pull request like any other:

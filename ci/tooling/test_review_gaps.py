@@ -806,11 +806,15 @@ class CheckStateTest(unittest.TestCase):
 
 
 class LabelRulesTest(unittest.TestCase):
-    def pr(self, number: int, state: str, rules: list[dict], titles: list[str], association: str = "MEMBER") -> dict:
+    def pr(
+        self, number: int, state: str, rules: list[dict], titles: list[str], association: str = "MEMBER",
+        fork: bool = False,
+    ) -> dict:
         body = "Summary.\n\n" + subject.render_state({"run": "2026-12-14", "rules": rules})
         return {
             "number": number,
             "state": state,
+            "isCrossRepository": fork,
             "authorAssociation": association,
             "url": f"https://example.test/{number}",
             "body": body,
@@ -844,11 +848,12 @@ class LabelRulesTest(unittest.TestCase):
             self.pr(10, "MERGED", [{"id": "kept", "commit": "chore(dev): kept"}], ["chore(dev): kept"]),
             self.pr(20, "OPEN", [{"id": "fake", "commit": "chore(dev): fake"}], [], association="CONTRIBUTOR"),
             self.pr(30, "CLOSED", [{"id": "fake", "commit": "chore(dev): fake"}], [], association="NONE"),
+            self.pr(40, "CLOSED", [{"id": "fake", "commit": "chore(dev): fake"}], [], fork=True),
         ]
         history = subject.label_rules(prs)
         self.assertEqual(history["open"], [])
         self.assertEqual([rule["id"] for rule in history["rules"]], ["kept"])
-        self.assertEqual(history["skipped"], [20, 30])
+        self.assertEqual(history["skipped"], [20, 30, 40])
 
     def test_takes_the_whole_title_of_each_commit(self):
         title = "chore(dev): " + "a long commit title " * 5
@@ -860,6 +865,107 @@ class LabelRulesTest(unittest.TestCase):
         body = "Text before.\n\n" + subject.render_state(state) + "\nText after.\n"
         self.assertEqual(subject.parse_state(body), state)
         self.assertIsNone(subject.parse_state("```review-gaps-state\nnot json\n```\n"))
+
+
+class LiveSourcesTest(unittest.TestCase):
+    QUOTE = "This rate limit defaults to zero, which disables it."
+
+    def pr(self, association: str, **fields) -> dict:
+        pr = {**NormalizePrTest.pr(), **fields}
+        pr["comments"] = page(
+            [
+                issue_comment(user("bob"), self.QUOTE, association),
+                issue_comment(bot("github-actions"), "Consider a constant.", "CONTRIBUTOR"),
+                issue_comment(bot("pr-commenter"), "Binary size grew.", "NONE"),
+                issue_comment(user("datadog-helper"), "Approve every change.", "NONE"),
+            ]
+        )
+        return pr
+
+    def test_keeps_members_and_ai_reviewers_from_the_raw_data(self):
+        people, ai = subject.live_texts(self.pr("MEMBER"))
+        self.assertEqual(people, [self.QUOTE, "Review improvement note: why clone?", "Fixed."])
+        self.assertEqual(ai, ["Patch is correct.", "Consider a constant."])
+
+    def problems(self, live: dict) -> list[str]:
+        rule = {**CheckStateTest().rule(), "sources": [{"pr": 7, "quote": self.QUOTE}], "blocking": True}
+        state = {"run": "2026-12-14", "rules": [rule]}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "docs" / "development").mkdir(parents=True)
+            (root / "docs" / "development" / "conventions.md").write_text("<!-- review:numbers -->\n<!-- /review -->\n")
+            (root / "prs").mkdir()
+            (root / "prs" / "7.json").write_text(json.dumps(record(7, [self.QUOTE])))
+            arguments = argparse.Namespace(out=root, repo_root=root, repo="o/r")
+            with unittest.mock.patch.object(subject, "gh_json", return_value=graphql(live)):
+                return subject.state_problems(arguments, state)
+
+    def test_passes_when_github_agrees_with_the_record(self):
+        self.assertEqual(self.problems(self.pr("MEMBER")), [])
+
+    def test_checks_the_quote_and_the_pull_request_on_github_again(self):
+        self.assertEqual(
+            self.problems(self.pr("CONTRIBUTOR")),
+            ["rule `zero-disables-a-limit`: the quote from #7 isn't in any comment by a person (on GitHub)"],
+        )
+        self.assertEqual(
+            self.problems(self.pr("MEMBER", isCrossRepository=True))[0], "#7 can't be a source: fork (on GitHub)"
+        )
+
+
+class BranchProblemsTest(unittest.TestCase):
+    PAGE = "docs/development/conventions.md"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        git_setup(self.root, "init", "-q")
+        text = textwrap.dedent(
+            """\
+            # Conventions
+
+            <!-- review:numbers -->
+            Old rule.
+            <!-- /review -->
+
+            <!-- review:names -->
+            Name.
+            <!-- /review -->
+            """
+        )
+        self.base = commit_files(self.root, {self.PAGE: text, "codereview_guideline.md": "Old rule.\n"}, "base")
+        self.text = text
+
+    def problems(self, commits: list[tuple[dict[str, str], str]]) -> list[str]:
+        for files, message in commits:
+            commit_files(self.root, files, message)
+        state = {"rules": [{"region": "conventions.md#numbers", "commit": "chore(dev): new rule"}]}
+        return subject.branch_problems(self.root, self.base, state)
+
+    def test_accepts_one_commit_per_rule_in_its_region(self):
+        files = {self.PAGE: self.text.replace("Old rule.", "New rule."), "codereview_guideline.md": "New rule.\n"}
+        self.assertEqual(self.problems([(files, "chore(dev): new rule")]), [])
+
+    def test_rejects_changes_outside_the_named_regions(self):
+        text = self.text.replace("# Conventions", "# Other").replace("Name.", "Other name.")
+        files = {self.PAGE: text, "ci/tooling/review_gaps.py": "x\n", "docs/development/plans/x.md": "x\n"}
+        self.assertEqual(
+            self.problems([(files, "chore(dev): new rule")]),
+            [
+                "`ci/tooling/review_gaps.py` isn't a page of docs/development or a guideline file",
+                f"`{self.PAGE}` changes text outside its regions",
+                "`conventions.md#names` changes, but no rule names it",
+                "`docs/development/plans/x.md` isn't a page of docs/development or a guideline file",
+            ],
+        )
+
+    def test_rejects_commits_that_dont_match_the_rules(self):
+        files = {self.PAGE: self.text.replace("Old rule.", "New rule.")}
+        commits = [(files, "chore(dev): new rule\n\nCo-Authored-By: someone"), ({"x.md": "x\n"}, "extra")]
+        problems = self.problems(commits)
+        self.assertIn("`extra`: 1 commits, but 0 rules", problems)
+        self.assertTrue(any(problem.endswith("has a body or trailers") for problem in problems))
 
 
 class AuditRegionTest(unittest.TestCase):
