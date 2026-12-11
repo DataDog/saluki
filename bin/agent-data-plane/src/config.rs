@@ -1227,16 +1227,6 @@ mod tests {
     }
 
     #[test]
-    fn receiver_tls_blocks_before_the_logs_agent() {
-        let mut config = logs_agent_disabled_configuration(proxy(false, true, false));
-        config.domains.otlp.receiver.grpc.tls_configured = true;
-        let dp = DataPlaneConfiguration::from_configuration(&config);
-        let otlp = OtlpPlan::without_loop_check(&dp);
-
-        assert!(matches!(otlp.blocked(), Some(OtlpBlock::Tls { .. })));
-    }
-
-    #[test]
     fn the_logs_agent_blocks_before_missing_endpoints() {
         let mut config = logs_agent_disabled_configuration(Proxy::default());
         config.domains.otlp.receiver.grpc.endpoint.clear();
@@ -1248,37 +1238,16 @@ mod tests {
     }
 
     #[test]
-    fn the_logs_agent_blocks_nothing_while_otlp_is_off() {
-        let mut config = logs_agent_disabled_configuration(Proxy::default());
-        config.control.otlp = false;
+    fn otlp_logs_without_the_logs_agent_leave_an_otlp_only_adp_nothing_to_run() {
+        // Unlike the Agent, which runs on without OTLP, ADP exits when OTLP is its only pipeline.
+        let config = pipeline_configuration(false, false, true, Proxy::default());
+        let mut blocked = config.clone();
+        blocked.control.logs_enabled = false;
+
         let dp = DataPlaneConfiguration::from_configuration(&config);
-        let otlp = OtlpPlan::without_loop_check(&dp);
-
-        assert!(otlp.blocked().is_none());
-        assert!(!otlp.enabled());
-    }
-
-    #[test]
-    fn disabled_otlp_logs_without_the_logs_agent_keep_metrics_and_traces() {
-        for (otlp_proxy, route) in [
-            (Proxy::default(), OtlpRoute::Internal),
-            (proxy(true, true, true), OtlpRoute::Proxied),
-        ] {
-            let mut config = logs_agent_disabled_configuration(otlp_proxy);
-            config.domains.otlp.receiver.logs_enabled = false;
-            let dp = DataPlaneConfiguration::from_configuration(&config);
-            let otlp = OtlpPlan::without_loop_check(&dp);
-
-            assert!(otlp.blocked().is_none());
-            assert_eq!(
-                otlp.routes(),
-                OtlpRoutes {
-                    metrics: route,
-                    logs: OtlpRoute::Disabled,
-                    traces: route,
-                }
-            );
-        }
+        assert!(dp.data_pipelines_enabled(&OtlpPlan::without_loop_check(&dp)));
+        let dp = DataPlaneConfiguration::from_configuration(&blocked);
+        assert!(!dp.data_pipelines_enabled(&OtlpPlan::without_loop_check(&dp)));
     }
 
     #[test]

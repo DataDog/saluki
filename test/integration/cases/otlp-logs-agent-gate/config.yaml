@@ -35,6 +35,7 @@ participants:
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
     files:
       /gate/refused.py: ../otlp-config-validation/refused.py
+    connect: {intake: intake-adp.api}
   # Every signal proxied. The core Agent of the container runs its own OTLP pipeline in proxy mode, so it logs the same
   # error as the baseline.
   adp-proxy:
@@ -56,6 +57,7 @@ participants:
       DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_AGENT_RECEIVER_HTTP_ENDPOINT: "127.0.0.1:34320"
     files:
       /gate/refused.py: ../otlp-config-validation/refused.py
+    connect: {intake: intake-adp.api}
   # Checks are the only other pipeline. ADP must run on for them: without one, a blocked OTLP pipeline leaves ADP with
   # nothing to run.
   adp-checks:
@@ -88,6 +90,7 @@ participants:
       DD_LOGS_ENABLED: "false"
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
   intake-agent: {type: datadog-intake}
+  intake-adp: {type: datadog-intake}
 
 procedure:
   # Each process names the reason before the case reads a closed port as evidence, because a closed port has many causes.
@@ -176,14 +179,29 @@ procedure:
     command: [/opt/datadog-agent/embedded/bin/python3, /gate/refused.py, "{{ adp-checks.endpoints.otlp_http.port }}", "45001"]
     timeout: 60s
 
-  # The baseline runs on: its DogStatsD pipeline delivers a gauge.
+  # The baseline, and ADP in native and proxy mode, run on: each DogStatsD pipeline delivers a gauge.
   - step: send
     on: agent
     endpoint: dogstatsd_udp
     payload: "otlpprobe.logsgate.agent:1|g"
     repeat: 5
     timeout: 10s
-  - {step: intake_has_metric, on: intake-agent, name: otlpprobe.logsgate.agent, metric_type: gauge, value: 1, timeout: 120s}
+  - step: send
+    on: adp-native
+    endpoint: dogstatsd_udp
+    payload: "otlpprobe.logsgate.adp.native:1|g"
+    repeat: 5
+    timeout: 10s
+  - step: send
+    on: adp-proxy
+    endpoint: dogstatsd_udp
+    payload: "otlpprobe.logsgate.adp.proxy:1|g"
+    repeat: 5
+    timeout: 10s
+  - parallel:
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.logsgate.agent, metric_type: gauge, value: 1, timeout: 120s}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.logsgate.adp.native, metric_type: gauge, value: 1, timeout: 120s}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.logsgate.adp.proxy, metric_type: gauge, value: 1, timeout: 120s}
 
   # The control serves OTLP metrics and traces, and not logs. A GET is no OTLP request, so a 405 comes from a served
   # route and carries no data, and a 404 from a route that is not served.
@@ -206,7 +224,8 @@ procedure:
     expect: {status: 404}
     timeout: 10s
 
-  # Every process stays up and does not panic. ADP runs on for DogStatsD, or for checks in `adp-checks`.
+  # Every process stays up and does not panic. ADP runs on for DogStatsD, or for checks in `adp-checks`, which has no
+  # DogStatsD to show it.
   - parallel:
       - {step: process_stable_for, on: agent, process: agent, duration: 10s}
       - {step: process_stable_for, on: adp-native, process: adp, duration: 10s}
