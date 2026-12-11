@@ -493,6 +493,9 @@ pub struct DatadogConfiguration {
     pub origin_detection_unified: bool,
 
     #[serde(default)]
+    pub otelcollector: Otelcollector,
+
+    #[serde(default)]
     pub otlp_config: OtlpConfig,
 
     #[serde(default)]
@@ -743,6 +746,7 @@ impl Default for DatadogConfiguration {
             no_proxy_nonexact_match: Default::default(),
             observability_pipelines_worker: Default::default(),
             origin_detection_unified: Default::default(),
+            otelcollector: Default::default(),
             otlp_config: Default::default(),
             provider_kind: Default::default(),
             proxy: Default::default(),
@@ -1797,6 +1801,33 @@ impl Default for ObservabilityPipelinesWorkerTraces {
             enabled: Default::default(),
             url: Default::default(),
         }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Otelcollector {
+    #[serde(default)]
+    pub gateway: OtelcollectorGateway,
+}
+
+impl Default for Otelcollector {
+    fn default() -> Self {
+        Self {
+            gateway: Default::default(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OtelcollectorGateway {
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub mode: bool,
+}
+
+impl Default for OtelcollectorGateway {
+    fn default() -> Self {
+        Self { mode: Default::default() }
     }
 }
 

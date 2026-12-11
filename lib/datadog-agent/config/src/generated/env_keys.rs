@@ -1078,6 +1078,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_OTELCOLLECTOR_GATEWAY_MODE"],
+        path: &["otelcollector", "gateway", "mode"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
         env_vars: &["DD_OTLP_CONFIG_DEBUG_VERBOSITY"],
         path: &["otlp_config", "debug", "verbosity"],
         decode: EnvDecode::RawString,

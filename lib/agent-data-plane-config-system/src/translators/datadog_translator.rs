@@ -1728,6 +1728,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.dogstatsd.origin.unified = value;
     }
 
+    fn consume_otelcollector_gateway_mode(&mut self, value: bool) {
+        self.config.domains.traces.otel_gateway_mode = value;
+    }
+
     fn consume_otlp_config_debug_verbosity(&mut self, value: String) {
         // The schema default is `basic`, which would turn the output on for every user, so only a configured value
         // counts. A section declared without a `verbosity` is indistinguishable from an unset one, and stays off.
@@ -2480,6 +2484,19 @@ mod tests {
             translate_explicit(json!({ "apm_config": { "obfuscation": { "remove_stack_traces": true } } }));
         assert!(errors.is_none(), "translation should succeed: {errors:?}");
         assert!(config.domains.traces.obfuscation.remove_stack_traces);
+    }
+
+    #[test]
+    fn otelcollector_gateway_mode_translates() {
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none(), "translation should succeed: {errors:?}");
+        assert!(!config.domains.traces.otel_gateway_mode);
+
+        for mode in [true, false] {
+            let (config, errors) = translate_explicit(json!({ "otelcollector": { "gateway": { "mode": mode } } }));
+            assert!(errors.is_none(), "translation should succeed: {errors:?}");
+            assert_eq!(config.domains.traces.otel_gateway_mode, mode);
+        }
     }
 
     #[test]

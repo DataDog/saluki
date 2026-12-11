@@ -1671,6 +1671,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `observability_pipelines_worker.traces.enabled`                                            | Route traces and stats to OPW                      |
 | `observability_pipelines_worker.traces.url`                                                | OPW traces intake URL                              |
 | `origin_detection_unified`                                                                 | Unified origin detection mode                      |
+| `otelcollector.gateway.mode`                                                               | Tag trace payloads as sent by an OTel gateway      |
 | `otlp_config.logs.infra_attributes.tags_as_ddtags`                                         | Write infra tags as `ddtags` on OTLP logs          |
 | `otlp_config.metrics.delta_ttl`                                                            | TTL (seconds) for cached delta-conversion points   |
 | `otlp_config.metrics.enabled`                                                              | Accept OTLP metrics                                |

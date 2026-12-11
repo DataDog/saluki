@@ -74,6 +74,13 @@ const DEFAULT_CHUNK_PRIORITY: i32 = 1; // PRIORITY_AUTO_KEEP
 const TAG_ETS_STANDALONE_ERROR_KEY: &str = "_dd.error_tracking_standalone.error";
 const TAG_ETS_STANDALONE_ERROR_VALUE: &str = "true";
 
+/// The `tags` entry `_dd.otel.gateway: true` of an `AgentPayload`, as protobuf bytes.
+///
+/// `AgentPayload.tags` is field 6, a map from string to string. The prefix holds the field key (`0x32`, field 6 with
+/// wire type 2), the length of the map entry (`0x18`, 24 bytes), and the entry: the key (`0x0a`, 16 bytes) and the
+/// value (`0x12`, 4 bytes).
+const OTEL_GATEWAY_PAYLOAD_PREFIX: &[u8] = b"\x32\x18\x0a\x10_dd.otel.gateway\x12\x04true";
+
 /// String interning table for the ETP (Efficient Trace Payload) tracer payload format.
 ///
 /// Index 0 is always the empty string. All other strings are assigned indices in insertion order.
@@ -157,6 +164,11 @@ pub struct DatadogTraceConfiguration {
     /// Whether Error Tracking standalone mode is enabled.
     pub error_tracking_standalone: bool,
 
+    /// Whether the core agent runs as an OpenTelemetry gateway (`otelcollector.gateway.mode`).
+    ///
+    /// When set, each request carries the payload tag `_dd.otel.gateway` with the value `true`.
+    pub otel_gateway: bool,
+
     /// Default hostname of emitted payloads.
     ///
     /// If unset, payloads carry an empty hostname. See
@@ -214,6 +226,7 @@ impl DatadogTraceConfiguration {
             },
             self.remote_sampling.clone(),
             self.error_tracking_standalone,
+            self.otel_gateway,
         )
         .with_function_tags(self.function_tags.clone())
     }
@@ -582,7 +595,12 @@ async fn run_request_builder(
 
                     let maybe_requests = trace_request_builder.flush().await;
                     if maybe_requests.is_empty() {
-                        panic!("builder told us to flush, but gave us nothing");
+                        // The builder holds no trace, so the trace is too large for an empty request. It fits under the
+                        // size limit by itself, but not with the framing of the request, such as the payload prefix.
+                        // A retry would fail the same way.
+                        error!("Trace did not fit in an empty request; dropping it.");
+                        telemetry.events_dropped_encoder().increment(1);
+                        continue;
                     }
 
                     for maybe_request in maybe_requests {
@@ -684,13 +702,14 @@ struct TraceEndpointEncoder {
     string_table: StringTable,
     error_tracking_standalone: bool,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
+    otel_gateway: bool,
     function_tags: Option<MetaString>,
 }
 
 impl TraceEndpointEncoder {
     fn new(
         default_hostname: MetaString, version: String, env: String, static_settings: SamplerSettings,
-        remote_sampling: TraceSamplingSubscription, error_tracking_standalone: bool,
+        remote_sampling: TraceSamplingSubscription, error_tracking_standalone: bool, otel_gateway: bool,
     ) -> Self {
         let extra_headers = if error_tracking_standalone {
             vec![(
@@ -715,6 +734,7 @@ impl TraceEndpointEncoder {
             string_table: StringTable::new(),
             error_tracking_standalone,
             extra_headers,
+            otel_gateway,
             function_tags: None,
         };
         encoder.refresh_remote_sampling();
@@ -1112,6 +1132,14 @@ impl EndpointEncoder for TraceEndpointEncoder {
         DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT
     }
 
+    /// Returns the payload tags of the request, which the core agent writes once on the outer `AgentPayload`.
+    ///
+    /// The request body is a concatenation of `AgentPayload` messages, which the receiver merges into one message. The
+    /// tag goes in the first message only, so a request carries it once, and not once for each trace.
+    fn get_payload_prefix(&self) -> Option<&'static [u8]> {
+        self.otel_gateway.then_some(OTEL_GATEWAY_PAYLOAD_PREFIX)
+    }
+
     fn encode(&mut self, trace: &Self::Input, buffer: &mut Vec<u8>) -> Result<(), Self::EncodeError> {
         self.encode_tracer_payload(trace, buffer)
     }
@@ -1255,6 +1283,7 @@ fn trace_configuration(agent_env: AgentEnv) -> DatadogTraceConfiguration {
         rare_sampler_enabled: false,
         remote_sampling: TraceSamplingSubscription::default(),
         error_tracking_standalone: false,
+        otel_gateway: false,
         default_hostname: None,
         workload_provider: None,
         container_tags_buffer: None,
@@ -1268,6 +1297,7 @@ mod tests {
 
     use datadog_agent_apm::sampling::test_util::TestSamplingPublisher;
     use datadog_protos::traces::{idx, AgentPayload};
+    use http_body_util::BodyExt as _;
     use protobuf::Message as _;
     use saluki_core::data_model::event::{
         trace::{ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo},
@@ -1390,6 +1420,7 @@ mod tests {
             },
             TraceSamplingSubscription::default(),
             ets_enabled,
+            false,
         )
     }
 
@@ -1578,6 +1609,113 @@ mod tests {
                 assert_eq!(ints, [1, 2]);
             }
             other => panic!("typed arrays stay arrays on the wire, got {other:?}"),
+        }
+    }
+
+    /// The size of the `_dd.otel.gateway` payload tag on the wire: the field key, the entry length and the entry.
+    const OTEL_GATEWAY_TAG_LEN: usize = 26;
+
+    /// Encodes `trace_count` identical traces into requests, and returns the body of each request.
+    ///
+    /// The request builder holds at most `max_traces_per_request` traces in a request, and does not compress.
+    async fn encode_requests(
+        otel_gateway: bool, trace_count: usize, max_traces_per_request: usize,
+    ) -> Vec<bytes::Bytes> {
+        let config = DatadogTraceConfiguration {
+            otel_gateway,
+            ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let mut request_builder = RequestBuilder::new(
+            config.endpoint_encoder(),
+            CompressionScheme::noop(),
+            RB_BUFFER_CHUNK_SIZE,
+        )
+        .await
+        .expect("request builder should be created");
+        request_builder.with_max_inputs_per_payload(max_traces_per_request);
+
+        let mut bodies = Vec::new();
+        for _ in 0..trace_count {
+            let mut trace = make_trace(TraceIngestInfo::Datadog);
+            while let Some(rejected) = request_builder.encode(trace).await.expect("encode should succeed") {
+                for request in request_builder.flush().await {
+                    let (_, _, _, request) = request.expect("flush should succeed");
+                    bodies.push(request.into_body().collect().await.unwrap().to_bytes());
+                }
+                trace = rejected;
+            }
+        }
+        for request in request_builder.flush().await {
+            let (_, _, _, request) = request.expect("flush should succeed");
+            bodies.push(request.into_body().collect().await.unwrap().to_bytes());
+        }
+        bodies
+    }
+
+    /// Counts the occurrences of `needle` in `haystack`.
+    fn count_occurrences(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack
+            .windows(needle.len())
+            .filter(|window| *window == needle)
+            .count()
+    }
+
+    #[test]
+    fn otel_gateway_payload_prefix_decodes_as_the_payload_tag() {
+        let payload = AgentPayload::parse_from_bytes(OTEL_GATEWAY_PAYLOAD_PREFIX).expect("AgentPayload should decode");
+
+        assert_eq!(
+            payload.tags,
+            HashMap::from([("_dd.otel.gateway".to_string(), "true".to_string())])
+        );
+        assert_eq!(OTEL_GATEWAY_PAYLOAD_PREFIX.len(), OTEL_GATEWAY_TAG_LEN);
+    }
+
+    #[tokio::test]
+    async fn otel_gateway_payload_tag_is_written_once_per_request() {
+        let mut enabled = encode_requests(true, 2, usize::MAX).await;
+        let mut disabled = encode_requests(false, 2, usize::MAX).await;
+        assert_eq!(enabled.len(), 1);
+        assert_eq!(disabled.len(), 1);
+        let (enabled_body, disabled_body) = (enabled.remove(0), disabled.remove(0));
+
+        let enabled_payload = AgentPayload::parse_from_bytes(&enabled_body).expect("AgentPayload should decode");
+        let disabled_payload = AgentPayload::parse_from_bytes(&disabled_body).expect("AgentPayload should decode");
+        assert_eq!(enabled_payload.idxTracerPayloads.len(), 2);
+        assert_eq!(disabled_payload.idxTracerPayloads.len(), 2);
+        assert_eq!(
+            enabled_payload.tags,
+            HashMap::from([("_dd.otel.gateway".to_string(), "true".to_string())])
+        );
+        assert!(disabled_payload.tags.is_empty());
+
+        // The map decodes the same with a duplicate entry, so the length shows that the tag is written once.
+        assert_eq!(enabled_body.len() - disabled_body.len(), OTEL_GATEWAY_TAG_LEN);
+        assert_eq!(count_occurrences(&enabled_body, b"_dd.otel.gateway"), 1);
+        assert_eq!(count_occurrences(&disabled_body, b"_dd.otel.gateway"), 0);
+    }
+
+    #[tokio::test]
+    async fn otel_gateway_payload_tag_is_written_once_in_each_request_after_a_flush() {
+        // Three traces with a limit of two traces for each request make two requests.
+        let bodies = encode_requests(true, 3, 2).await;
+        assert_eq!(bodies.len(), 2);
+
+        let tracer_payload_counts = bodies
+            .iter()
+            .map(|body| {
+                let payload = AgentPayload::parse_from_bytes(body).expect("AgentPayload should decode");
+                assert_eq!(
+                    payload.tags,
+                    HashMap::from([("_dd.otel.gateway".to_string(), "true".to_string())])
+                );
+                payload.idxTracerPayloads.len()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tracer_payload_counts, vec![2, 1]);
+        for body in &bodies {
+            assert_eq!(count_occurrences(body, b"_dd.otel.gateway"), 1);
+            assert!(body.starts_with(OTEL_GATEWAY_PAYLOAD_PREFIX));
         }
     }
 
@@ -2647,6 +2785,78 @@ mod tests {
         // A dropped trace counts only its analyzed spans, as events.
         let dropped = make_sampled_trace(vec![make_span(1, true), make_span(2, true), make_span(3, false)], true);
         assert_eq!(TraceCounts::from_trace(&dropped), TraceCounts { spans: 0, events: 2 });
+    }
+
+    #[tokio::test]
+    async fn trace_that_cannot_fit_with_the_payload_prefix_is_dropped() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics_builder = MetricsBuilder::default();
+
+        let large_trace = make_sampled_trace((1..=40).map(|span_id| make_span(span_id, false)).collect(), false);
+        let small_trace = make_sampled_trace(vec![make_span(100, false)], false);
+
+        let config = DatadogTraceConfiguration {
+            otel_gateway: true,
+            ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let mut encoder = config.endpoint_encoder();
+        let mut large_buf = Vec::new();
+        encoder
+            .encode(&large_trace, &mut large_buf)
+            .expect("encode should succeed");
+        let mut small_buf = Vec::new();
+        encoder
+            .encode(&small_trace, &mut small_buf)
+            .expect("encode should succeed");
+
+        // The large trace fits under the limit by itself, but not with the payload prefix. The small trace fits with it.
+        let limit = large_buf.len() + OTEL_GATEWAY_PAYLOAD_PREFIX.len() - 1;
+        assert!(small_buf.len() + OTEL_GATEWAY_PAYLOAD_PREFIX.len() < limit);
+
+        let mut request_builder = RequestBuilder::new(encoder, CompressionScheme::noop(), RB_BUFFER_CHUNK_SIZE)
+            .await
+            .expect("request builder should be created");
+        request_builder
+            .with_len_limits(limit, DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT)
+            .expect("limits should be valid");
+
+        let (events_tx, events_rx) = mpsc::channel(1);
+        let (payloads_tx, mut payloads_rx) = mpsc::channel(8);
+
+        events_tx
+            .send(vec![large_trace, small_trace])
+            .await
+            .expect("traces should be sent");
+        drop(events_tx);
+
+        // The request builder task must not panic on the large trace, and must keep accepting traces after it.
+        run_request_builder(
+            request_builder,
+            ComponentTelemetry::from_builder(&metrics_builder),
+            make_payload_telemetry(),
+            events_rx,
+            payloads_tx,
+            Duration::from_millis(1),
+        )
+        .await
+        .expect("request builder should run to completion");
+
+        let mut bodies = Vec::new();
+        while let Some(payload) = payloads_rx.recv().await {
+            let http_payload = payload.try_into_http_payload().expect("payload should be HTTP");
+            let (_, request) = http_payload.into_parts();
+            bodies.push(request.into_body().collect().await.unwrap().to_bytes());
+        }
+
+        // The request holds the small trace only, after the payload prefix.
+        assert_eq!(bodies.len(), 1);
+        let expected_body = [OTEL_GATEWAY_PAYLOAD_PREFIX, small_buf.as_slice()].concat();
+        assert_eq!(bodies[0].as_ref(), expected_body.as_slice());
+        assert_eq!(
+            recorder.counter(payload_metric_key("component_traces_encoded_total")),
+            Some(1)
+        );
     }
 
     #[tokio::test]
