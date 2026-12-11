@@ -10,7 +10,6 @@ use std::{
     future::Future,
     io,
     num::NonZeroUsize,
-    path::PathBuf,
     pin::Pin,
     sync::{Arc, LazyLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -80,7 +79,7 @@ mod metrics;
 use self::metrics::{build_metrics, ForwarderMetrics, Metrics};
 
 mod replay;
-use self::replay::{CaptureRecord, CapturedTaggerHandle, TrafficCapture};
+use self::replay::CaptureRecord;
 pub use self::replay::{
     CaptureTriggerBody, CaptureTriggerResponseBody, DogStatsDCaptureAPIHandler, DogStatsDCaptureControl,
     DogStatsDReplayAPIHandler, DogStatsDReplayControl, ReplayControlError, ReplaySession, ReplaySessionResponseBody,
@@ -423,28 +422,16 @@ pub struct DogStatsDConfiguration {
     /// These are sorted and deduplicated before use, so callers may append tags required by the running environment.
     pub additional_tags: Vec<String>,
 
-    /// The directory where DogStatsD capture files are written by default.
-    ///
-    /// When set to an empty path, callers must provide an explicit capture path when starting a capture session.
-    pub capture_path: PathBuf,
-
-    /// The maximum number of captured packets that can be queued for persistence.
-    ///
-    /// This controls the depth of the in-process capture queue. Values below `1024` are raised to `1024` before the
-    /// capture writer starts, preventing a zero-depth rendezvous channel from serializing DogStatsD stream handlers
-    /// behind capture persistence.
-    pub capture_depth: usize,
-
     /// Control surface that starts and stops DogStatsD traffic capture.
     ///
-    /// This is runtime wiring rather than configuration: the source binds the capture it creates to this handle, so
-    /// the caller creates the handle and keeps a clone to serve the capture API.
+    /// This is runtime wiring rather than configuration: the caller keeps a clone to serve the capture API, and the
+    /// source writes the traffic it receives to it.
     pub capture_control: DogStatsDCaptureControl,
 
     /// Control surface that starts and stops DogStatsD traffic replay.
     ///
-    /// This is runtime wiring rather than configuration: the source binds the captured tagger to this handle, so the
-    /// caller creates the handle and keeps a clone to serve the replay API.
+    /// This is runtime wiring rather than configuration: the caller keeps a clone to serve the replay API, and the
+    /// source resolves the origin of replayed traffic from the captured tagger state it holds.
     pub replay_control: DogStatsDReplayControl,
 }
 
@@ -489,8 +476,7 @@ impl DogStatsDConfiguration {
     /// Creates a fixture configuration, for tests that exercise source behavior rather than configuration.
     ///
     /// Values match the effective defaults the configuration system resolves, so a test only states the settings it
-    /// cares about. `capture_depth` is the exception: a default configuration leaves it at `0`, which the capture
-    /// writer raises to its minimum, so the fixture states that minimum directly.
+    /// cares about.
     fn for_test() -> Self {
         Self {
             default_hostname: MetaString::default(),
@@ -530,9 +516,7 @@ impl DogStatsDConfiguration {
             origin_telemetry_enabled: false,
             workload_provider: None,
             additional_tags: Vec::new(),
-            capture_path: PathBuf::new(),
-            capture_depth: MIN_CAPTURE_DEPTH,
-            capture_control: DogStatsDCaptureControl::default(),
+            capture_control: DogStatsDCaptureControl::new(std::path::PathBuf::new(), MIN_CAPTURE_DEPTH),
             replay_control: DogStatsDReplayControl::default(),
         }
     }
@@ -804,8 +788,8 @@ impl SourceBuilder for DogStatsDConfiguration {
             ));
         }
 
-        let captured_tagger = CapturedTaggerHandle::new();
-
+        // The resolver reads the captured tagger state that the replay control's active session sets.
+        let captured_tagger = self.replay_control.captured_tagger();
         let maybe_origin_tags_resolver = self.workload_provider.clone().map(|provider| {
             DogStatsDOriginTagResolver::new(self.origin_enrichment.clone(), provider, captured_tagger.clone())
         });
@@ -819,14 +803,6 @@ impl SourceBuilder for DogStatsDConfiguration {
             .with_client_origin_detection(self.origin_enrichment.origin_detection_client)
             .with_timing_unit(self.set_timing_unit);
 
-        let traffic_capture = TrafficCapture::with_workload_provider(
-            self.capture_path.clone(),
-            self.capture_depth,
-            self.workload_provider.clone(),
-        );
-        self.capture_control.bind(traffic_capture.clone());
-        self.replay_control.bind(captured_tagger);
-
         let decoder_context = DecoderContext {
             codec: DogStatsDCodec::from_configuration(codec_config),
             context_resolvers,
@@ -837,7 +813,7 @@ impl SourceBuilder for DogStatsDConfiguration {
             stream_log_too_big: self.stream_log_too_big,
             disable_verbose_logs: self.disable_verbose_logs,
             additional_tags: self.additional_tags().into(),
-            traffic_capture,
+            traffic_capture: self.capture_control.clone(),
         };
 
         // The pool allocates `buffer_count` buffers up front and may grow on demand up to `max_buffers`. The effective
@@ -1074,7 +1050,7 @@ struct DecoderContext {
     stream_log_too_big: bool,
     disable_verbose_logs: bool,
     additional_tags: Arc<[String]>,
-    traffic_capture: TrafficCapture,
+    traffic_capture: DogStatsDCaptureControl,
 }
 
 /// One read from a socket: how many bytes landed at the end of the buffer, and who sent them.
@@ -1166,7 +1142,7 @@ struct ReadPackets<'a> {
 }
 
 struct ReadCapture<'a> {
-    traffic_capture: &'a TrafficCapture,
+    traffic_capture: &'a DogStatsDCaptureControl,
     process_id: Option<i32>,
     process_origin: Option<&'a ProcessOrigin>,
 }
