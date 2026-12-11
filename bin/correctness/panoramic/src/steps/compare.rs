@@ -123,7 +123,11 @@ impl StepFactory for CompareFactory {
         match &metrics {
             Some(metrics) => metrics.validate()?,
             None if telemetry == Telemetry::Metrics => {
-                return Err("a metrics comparison needs a 'metrics' section: set 'min_series' or 'series'".to_string())
+                return Err(
+                    "a metrics comparison needs a 'metrics' section, because two intakes that hold only internal \
+                     telemetry are equal: set 'min_series' or 'series'"
+                        .to_string(),
+                )
             }
             None => {}
         }
@@ -915,7 +919,8 @@ mod tests {
             ),
             (
                 "{telemetry: metrics, comparison: app, baseline: peer}",
-                "a metrics comparison needs a 'metrics' section: set 'min_series' or 'series'",
+                "a metrics comparison needs a 'metrics' section, because two intakes that hold only internal telemetry are \
+                 equal: set 'min_series' or 'series'",
             ),
             (
                 "{telemetry: metrics, comparison: app, baseline: peer, allow_non_finite: true}",

@@ -44,6 +44,7 @@ procedure:
     baseline: intake-agent
     metrics:
       # A sample rate of 0 counts each sample once: 1000 samples give a rate of 100 over the 10-second interval.
+      # Nothing checks yet that the two `timestamp.` lines give no series.
       series:
         - {name: rate.control, tags: ["env:prod"], metric_type: sketch}
         - {name: rate.zero_distribution, tags: ["env:prod"], metric_type: sketch}

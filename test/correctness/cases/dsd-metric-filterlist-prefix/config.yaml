@@ -52,7 +52,8 @@ procedure:
     comparison: intake-adp
     baseline: intake-agent
     metrics:
-      # The exceptions of the filter keep these names.
+      # These names show that the load arrived and that the two exceptions of the filter keep their names. The filter
+      # keeps the other two names too. Nothing checks yet that the filter drops the `mfp.block.drop.` names.
       series:
         - {name: mfp.block.keep.exact, metric_type: sketch}
         - {name: mfp.block.keep.branch.metric, metric_type: sketch}

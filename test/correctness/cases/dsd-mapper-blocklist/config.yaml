@@ -43,6 +43,7 @@ procedure:
     comparison: intake-adp
     baseline: intake-agent
     metrics:
-      # Only the mapper makes this name. The blocklist names the other mapped name.
+      # Only the mapper makes this name, so it shows that the mapper ran. Nothing checks yet that the blocklist drops
+      # `mapper.blocklist.mapped`.
       series:
         - {name: mapper.blocklist.allowed, metric_type: rate}

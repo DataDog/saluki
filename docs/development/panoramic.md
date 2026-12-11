@@ -879,7 +879,7 @@ A comparison answers two questions:
    check `logs.records` and does not compare the sides. A [known difference](#known-differences) cannot excuse an
    unmet expectation.
 
-The expectations must also show that the Agent itself produced the behavior under test. When neither side applies a
+The expectations must also show that each side produced the behavior under test. When neither side applies a
 feature, such as a tag that origin detection adds, the sides agree and the comparison passes. So expect the output
 that only the feature makes, such as a `series` criterion with the added tag. The case then fails when the Agent
 skips the feature too. A count such as `min_series` shows only that the load arrived: use it when the case tests no

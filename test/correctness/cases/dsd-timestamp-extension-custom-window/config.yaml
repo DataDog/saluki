@@ -45,5 +45,6 @@ procedure:
     telemetry: metrics
     comparison: intake-adp
     baseline: intake-agent
-    # Each of the load's 3000 contexts gives at least one series.
+    # Each of the load's 3000 contexts gives at least one series: the corpus holds more than 600,000 messages, and the
+    # seed fixes it. The count shows only that the load arrived, not that a side kept the `|T` timestamp.
     metrics: {min_series: 3000}
