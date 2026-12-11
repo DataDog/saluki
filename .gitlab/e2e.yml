@@ -226,13 +226,18 @@ test-integration-linux-amd64:
       junit: $PANORAMIC_LOG_DIR/panoramic.xml
     paths:
       - $PANORAMIC_LOG_DIR/
+      - target/cargo-timings/
     when: always
   variables:
     RUNNER_SCRIPT_TIMEOUT: 40m
     RUNNER_AFTER_SCRIPT_TIMEOUT: 5m
     PANORAMIC_LOG_DIR: integration-logs/${CI_JOB_ID}
+    # Write cargo timing reports, so the build phases can be measured per job.
+    CARGO_TIMINGS: "true"
   before_script:
     - unset DD_STS_OIDC_TOKEN DD_API_KEY
+    # Record the runner's CPU and memory, which the build times depend on.
+    - sysctl hw.ncpu hw.physicalcpu hw.memsize machdep.cpu.brand_string || true
     # Defensive: clean up any leftover Agent/ADP processes from prior runs on this shared
     # runner. All test-Agent ports are shifted out of the canonical range (see `DEFAULT_ENV` in
     # bin/correctness/panoramic/src/participants/datadog_agent.rs), so we don't need to touch a system
@@ -253,8 +258,17 @@ test-integration-linux-amd64:
     - sudo pkill -9 -f /target/optimized-release/agent-data-plane || true
     - sudo pkill -9 -f /target/release/datadog-intake || true
     - sudo rm -rf /tmp/panoramic
+  # These are the prerequisites of `make test-integration-macos-ci`, one per line so that the log timestamps show the
+  # duration of each.
+  # Provisioning is network-bound, so it runs in the background while the CPU-bound builds run.
   script:
-    - make test-integration-macos-ci
+    - mkdir -p "$PANORAMIC_LOG_DIR"
+    - make provision-macos-test-env > "$PANORAMIC_LOG_DIR/provision.log" 2>&1 &
+    - PROVISION_PID=$!
+    - make build-integration-harness-host
+    - make build-adp-host
+    - if wait "$PROVISION_PID"; then cat "$PANORAMIC_LOG_DIR/provision.log"; else cat "$PANORAMIC_LOG_DIR/provision.log"; exit 1; fi
+    - make test-integration-macos-run
   after_script:
     # Write the JUnit report first. It needs no network, and a stale mount can stall the diagnostics below.
     - bash ci/tooling/report-panoramic-results.sh convert integration
