@@ -69,51 +69,11 @@ procedure:
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: probes, process: comparison, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: probes, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up.
+  # Both sides flush what they received while the load stays up. The delivery checks wait for some spans at ADP only. The
+  # wait gives the other spans, and the spans of the Agent, the time to arrive.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the spans itself, and does not proxy the traces to the Agent.
   - parallel:
-      - step: compare
-        telemetry: traces
-        comparison: intake-adp
-        baseline: intake-agent
-        # Baseline is OTel-based (DDOT); use OTLP-direct analysis (skip stats comparison, do not require baseline SSI).
-        otlp_direct_analysis_mode: true
-        # The filter drops every span of the load's `api-gateway` resource, which has `deployment.environment: production`.
-        # The spans of `product-service` survive: a trace with a server span and a cache span for each payload.
-        traces:
-          min_traces: 1000
-          min_spans: 2000
-          spans:
-            - {service: product-service, resource: ProductService/GetProduct}
-            - {service: product-service, resource: ProductService/ListProducts}
-            # The probes that the conditions keep, with the tag that each one carries. The gateway control is in a resource with
-            # no environment, so it also shows that the drop of the load's `api-gateway` spans is not a drop of the service.
-            - {service: probe-ottl-filter, name: ottl.str_keep, meta: {probe.drop: "no"}}
-            - {service: probe-ottl-filter, name: ottl.int_keep}
-            - {service: probe-ottl-filter, name: ottl.container_keep, meta: {container.name: app_container_2}}
-            - {service: api-gateway, name: ottl.gateway_control}
-            # The collector reads the integer `probe.n` and drops this span. ADP keeps it.
-            - {side: comparison, service: probe-ottl-filter, name: ottl.int_drop}
-          # Both sides drop the spans that a condition on a string matches: the load's `api-gateway` spans, and the probes of
-          # the string and container conditions. Each service has a span in `spans` that both sides keep.
-          absent:
-            - {service: api-gateway, resource: "GET /api/v1/products/{id}"}
-            - {service: api-gateway, resource: "GET /api/v1/products"}
-            - {service: probe-ottl-filter, name: ottl.str_drop}
-            - {service: probe-ottl-filter, name: ottl.container_drop}
-          known_differences:
-            - gap: gap/otlp-ottl-typed-values
-              issue: 3566
-              paths: [spans]
-              kinds: [extra]
-              when: {name: [ottl.int_drop]}
-              reason: The collector reads the integer `probe.n` and drops the span. ADP reads the string attributes of a span only, so the condition has no value to compare, and ADP keeps the span.
-        # OTel baseline vs ADP: load/agent and pipeline add fields that differ or are absent in the other.
-        additional_span_ignore_fields:
-          - agent_metadata.target_tps
-          - metrics._top_level
-          - metrics._dd.measured
       - step: intake_from
         on: intake-adp
         telemetry: spans
@@ -136,3 +96,45 @@ procedure:
         sender: adp
         count: 1
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after the intake of ADP holds the spans that the filter leaves.
+  - step: compare
+    telemetry: traces
+    comparison: intake-adp
+    baseline: intake-agent
+    # Baseline is OTel-based (DDOT); use OTLP-direct analysis (skip stats comparison, do not require baseline SSI).
+    otlp_direct_analysis_mode: true
+    # The filter drops every span of the load's `api-gateway` resource, which has `deployment.environment: production`.
+    # The spans of `product-service` survive: a trace with a server span and a cache span for each payload.
+    traces:
+      min_traces: 1000
+      min_spans: 2000
+      spans:
+        - {service: product-service, resource: ProductService/GetProduct}
+        - {service: product-service, resource: ProductService/ListProducts}
+        # The probes that the conditions keep, with the tag that each one carries. The gateway control is in a resource with
+        # no environment, so it also shows that the drop of the load's `api-gateway` spans is not a drop of the service.
+        - {service: probe-ottl-filter, name: ottl.str_keep, meta: {probe.drop: "no"}}
+        - {service: probe-ottl-filter, name: ottl.int_keep}
+        - {service: probe-ottl-filter, name: ottl.container_keep, meta: {container.name: app_container_2}}
+        - {service: api-gateway, name: ottl.gateway_control}
+        # The collector reads the integer `probe.n` and drops this span. ADP keeps it.
+        - {side: comparison, service: probe-ottl-filter, name: ottl.int_drop}
+      # Both sides drop the spans that a condition on a string matches: the load's `api-gateway` spans, and the probes of
+      # the string and container conditions. Each service has a span in `spans` that both sides keep.
+      absent:
+        - {service: api-gateway, resource: "GET /api/v1/products/{id}"}
+        - {service: api-gateway, resource: "GET /api/v1/products"}
+        - {service: probe-ottl-filter, name: ottl.str_drop}
+        - {service: probe-ottl-filter, name: ottl.container_drop}
+      known_differences:
+        - gap: gap/otlp-ottl-typed-values
+          issue: 3566
+          paths: [spans]
+          kinds: [extra]
+          when: {name: [ottl.int_drop]}
+          reason: The collector reads the integer `probe.n` and drops the span. ADP reads the string attributes of a span only, so the condition has no value to compare, and ADP keeps the span.
+    # OTel baseline vs ADP: load/agent and pipeline add fields that differ or are absent in the other.
+    additional_span_ignore_fields:
+      - agent_metadata.target_tps
+      - metrics._top_level
+      - metrics._dd.measured

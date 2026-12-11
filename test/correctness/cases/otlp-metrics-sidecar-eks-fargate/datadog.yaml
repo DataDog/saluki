@@ -1,0 +1,16 @@
+# No `hostname`: an EKS Fargate sidecar has none, and the Agent exits without one anywhere else.
+api_key: dummy-api-key-correctness-testing
+health_port: 5555
+eks_fargate: true
+kubernetes_kubelet_nodename: otlpaws-fargate-ip-10-231-84-17
+# The reference implementation also normalizes configured cluster names when the RFC 1123 setting is off.
+# This case checks emitted tags with it enabled; it does not test the switch itself.
+cluster_name: otlpaws_prod
+enabled_rfc1123_compliant_cluster_name_tag: true
+tags:
+  - otlpaws_team:eks
+otlp_config:
+  receiver:
+    protocols:
+      grpc:
+        endpoint: "0.0.0.0:{{ self.endpoints.agent_otlp_grpc.port }}"

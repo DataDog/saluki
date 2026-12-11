@@ -5,7 +5,7 @@ use std::fmt;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::agent_decode::{field, list, map, string, unexpected, DecodeError, Decoder};
+use crate::agent_decode::{field, field_key, list, map, string, string_list, unexpected, DecodeError, Decoder};
 
 /// Resolved logs configuration.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -16,6 +16,12 @@ pub struct Domain {
     /// validated: like the Agent, ADP validates them when it starts the logs pipeline. See
     /// [`Domain::validate_processing_rules`].
     pub processing_rules: ProcessingRules,
+
+    /// Include and exclude filters on the tags of every log: `logs_config.tag_filters`, as configured.
+    ///
+    /// Null unless the logs agent is enabled, since the Agent only reads the filters then. Like the Agent, ADP decodes
+    /// the value when it starts the logs pipeline. See [`Domain::validate_tag_filters`].
+    pub tag_filters: Value,
 }
 
 impl Domain {
@@ -57,6 +63,95 @@ impl Domain {
             }
         };
         entries.iter().map(ProcessingRuleEntry::validate).collect()
+    }
+
+    /// Decodes the tag filters as the Agent's `GlobalTagFilters` does (`comp/logs/agent/config/config.go`).
+    ///
+    /// The Agent decodes the value with `structure.UnmarshalKey`, with weakly typed input and an error for an unknown
+    /// field. A string that holds a JSON object reads as that object. Another string is decoded with `encoding/json`,
+    /// so that only `null` and the empty string are valid, and mean no filters. The patterns aren't checked here:
+    /// the component that applies the filters compiles them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the value isn't a map or a string that holds one, has a field other than `include` and
+    /// `exclude`, or has a pattern that doesn't convert to a string. Like the Agent, ADP then filters no tags.
+    pub fn validate_tag_filters(&self) -> Result<TagFilterPatterns, InvalidTagFilters> {
+        let decoded;
+        let value = match &self.tag_filters {
+            Value::String(json) if json.is_empty() => return Ok(TagFilterPatterns::default()),
+            Value::String(json) => match serde_json::from_str::<Value>(json) {
+                Ok(object @ Value::Object(_)) => {
+                    decoded = object;
+                    &decoded
+                }
+                Ok(Value::Null) => return Ok(TagFilterPatterns::default()),
+                Ok(other) => {
+                    let go_type = match other {
+                        Value::Bool(_) => "bool",
+                        Value::Number(_) => "number",
+                        Value::String(_) => "string",
+                        _ => "array",
+                    };
+                    return Err(InvalidTagFilters(format!(
+                        "json: cannot unmarshal {go_type} into Go value of type config.TagFilters"
+                    )));
+                }
+                Err(error) => return Err(InvalidTagFilters(format!("invalid JSON: {error}"))),
+            },
+            other => other,
+        };
+
+        let entry = match value {
+            Value::Null => return Ok(TagFilterPatterns::default()),
+            other => map("tag_filters", other)?,
+        };
+        // Like `mapstructure` with `ErrorUnused`, reject every key that sets no field. This includes a second spelling
+        // of `include` or `exclude` in another case.
+        let used = [field_key(entry, "include"), field_key(entry, "exclude")];
+        let mut unknown = entry
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !used.contains(&Some(*key)))
+            .collect::<Vec<_>>();
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            return Err(InvalidTagFilters(format!(
+                "`tag_filters` has invalid keys: {}",
+                unknown.join(", ")
+            )));
+        }
+        Ok(TagFilterPatterns {
+            include: string_list("include", field(entry, "include"))?,
+            exclude: string_list("exclude", field(entry, "exclude"))?,
+        })
+    }
+}
+
+/// Decoded tag filter patterns, in their configured order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TagFilterPatterns {
+    /// Patterns of the tags to keep even when an exclude pattern matches them.
+    pub include: Vec<String>,
+    /// Patterns of the tags to remove.
+    pub exclude: Vec<String>,
+}
+
+/// Reports why the tag filters are invalid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidTagFilters(String);
+
+impl fmt::Display for InvalidTagFilters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidTagFilters {}
+
+impl From<DecodeError> for InvalidTagFilters {
+    fn from(error: DecodeError) -> Self {
+        Self(error.to_string())
     }
 }
 
@@ -310,6 +405,7 @@ mod tests {
                 },
                 entry("multi_line", "multi_line", "[0-9]{4}-"),
             ]),
+            ..Default::default()
         };
 
         assert_eq!(
@@ -390,6 +486,7 @@ mod tests {
             // A valid rule before the invalid one doesn't change the result.
             let domain = Domain {
                 processing_rules: ProcessingRules::Entries(vec![entry("exclude_truncated", "valid", ""), rule.clone()]),
+                ..Default::default()
             };
             assert_eq!(
                 domain.validate_processing_rules().map_err(|error| error.to_string()),
@@ -406,6 +503,7 @@ mod tests {
                 entry("exclude_at_match", "first", ""),
                 entry("", "second", ""),
             ]),
+            ..Default::default()
         };
         assert_eq!(
             domain.validate_processing_rules().map_err(|error| error.to_string()),
@@ -417,6 +515,7 @@ mod tests {
     fn a_json_string_is_decoded_and_validated() {
         let json = |rules: &str| Domain {
             processing_rules: ProcessingRules::Json(rules.to_string()),
+            ..Default::default()
         };
 
         assert_eq!(
@@ -445,6 +544,7 @@ mod tests {
         }]"#;
         let domain = Domain {
             processing_rules: ProcessingRules::Json(rules.to_string()),
+            ..Default::default()
         };
         assert_eq!(
             domain.validate_processing_rules(),
@@ -535,6 +635,7 @@ mod tests {
         ] {
             let domain = Domain {
                 processing_rules: ProcessingRules::Json(rules.to_string()),
+                ..Default::default()
             };
             assert_eq!(
                 domain.validate_processing_rules().map_err(|error| error.to_string()),
@@ -545,6 +646,7 @@ mod tests {
 
         let domain = Domain {
             processing_rules: ProcessingRules::Json("null".to_string()),
+            ..Default::default()
         };
         assert_eq!(domain.validate_processing_rules(), Ok(vec![]));
     }
@@ -553,6 +655,7 @@ mod tests {
     fn an_empty_string_is_no_rules() {
         let domain = Domain {
             processing_rules: ProcessingRules::Json(String::new()),
+            ..Default::default()
         };
         assert_eq!(domain.validate_processing_rules(), Ok(vec![]));
     }
@@ -566,6 +669,7 @@ mod tests {
         ] {
             let domain = Domain {
                 processing_rules: ProcessingRules::Json(rules.to_string()),
+                ..Default::default()
             };
             let error = domain.validate_processing_rules().expect_err(rules).to_string();
             assert!(error.starts_with("invalid JSON: "), "{rules:?}: {error}");
@@ -597,7 +701,139 @@ mod tests {
     fn patterns_are_not_compiled() {
         let domain = Domain {
             processing_rules: ProcessingRules::Entries(vec![entry("mask_sequences", "unclosed", "(")]),
+            ..Default::default()
         };
         assert!(domain.validate_processing_rules().is_ok());
+    }
+
+    fn tag_filters(value: Value) -> Result<TagFilterPatterns, String> {
+        Domain {
+            tag_filters: value,
+            ..Default::default()
+        }
+        .validate_tag_filters()
+        .map_err(|error| error.to_string())
+    }
+
+    fn patterns(include: &[&str], exclude: &[&str]) -> Result<TagFilterPatterns, String> {
+        Ok(TagFilterPatterns {
+            include: include.iter().map(|s| s.to_string()).collect(),
+            exclude: exclude.iter().map(|s| s.to_string()).collect(),
+        })
+    }
+
+    #[test]
+    fn tag_filters_decode_from_a_map() {
+        use serde_json::json;
+
+        assert_eq!(
+            tag_filters(json!({ "include": ["a:b"], "exclude": ["c:*", "d:e"] })),
+            patterns(&["a:b"], &["c:*", "d:e"])
+        );
+        // Like `mapstructure`, field names match ignoring case.
+        assert_eq!(
+            tag_filters(json!({ "Include": ["a:b"], "EXCLUDE": ["c:d"] })),
+            patterns(&["a:b"], &["c:d"])
+        );
+    }
+
+    #[test]
+    fn tag_filters_decode_weakly_typed_patterns() {
+        use serde_json::json;
+
+        // A string is split at commas, and scalars convert to strings, as the Agent does.
+        assert_eq!(
+            tag_filters(json!({ "include": "a:b,c:d", "exclude": [null, 5, 1.5, true, false, "e"] })),
+            patterns(&["a:b", "c:d"], &["", "5", "1.5", "1", "0", "e"])
+        );
+    }
+
+    #[test]
+    fn tag_filters_without_a_value_are_empty() {
+        use serde_json::json;
+
+        for value in [
+            json!(null),
+            json!({}),
+            json!(""),
+            json!("null"),
+            json!({ "include": null }),
+        ] {
+            assert_eq!(tag_filters(value.clone()), patterns(&[], &[]), "{value}");
+        }
+    }
+
+    #[test]
+    fn tag_filters_decode_a_string_that_holds_a_json_object_as_a_map() {
+        use serde_json::json;
+
+        assert_eq!(
+            tag_filters(json!(r#"{"include": "a:b,c:d", "exclude": [5]}"#)),
+            patterns(&["a:b", "c:d"], &["5"])
+        );
+        assert_eq!(
+            tag_filters(json!(r#"{"exclude": ["a:b"], "bogus": 1}"#)),
+            Err("`tag_filters` has invalid keys: bogus".to_string())
+        );
+    }
+
+    #[test]
+    fn tag_filters_reject_another_string() {
+        use serde_json::json;
+
+        for (value, error) in [
+            (
+                r#"["a:b"]"#,
+                "json: cannot unmarshal array into Go value of type config.TagFilters",
+            ),
+            (
+                r#""a:b""#,
+                "json: cannot unmarshal string into Go value of type config.TagFilters",
+            ),
+            (
+                "5",
+                "json: cannot unmarshal number into Go value of type config.TagFilters",
+            ),
+            (
+                "true",
+                "json: cannot unmarshal bool into Go value of type config.TagFilters",
+            ),
+        ] {
+            assert_eq!(tag_filters(json!(value)), Err(error.to_string()), "{value}");
+        }
+        let error = tag_filters(json!("not json")).unwrap_err();
+        assert!(error.starts_with("invalid JSON: "), "{error}");
+    }
+
+    #[test]
+    fn tag_filters_reject_structural_errors() {
+        use serde_json::json;
+
+        for (value, error) in [
+            (json!(["a:b"]), "`tag_filters` expected a map, got a list"),
+            (json!(5), "`tag_filters` expected a map, got a number"),
+            (
+                json!({ "exclude": ["a:b"], "zeta": 1, "bogus": 2 }),
+                "`tag_filters` has invalid keys: bogus, zeta",
+            ),
+            (
+                json!({ "exclude": ["a:*"], "Exclude": [] }),
+                "`tag_filters` has invalid keys: Exclude",
+            ),
+            (
+                json!({ "INCLUDE": ["a:b"], "Include": [] }),
+                "`tag_filters` has invalid keys: Include",
+            ),
+            (
+                json!({ "include": { "a": "b" } }),
+                "`include[0]` expected a string, got a map",
+            ),
+            (
+                json!({ "exclude": [["a:b"]] }),
+                "`exclude[0]` expected a string, got a list",
+            ),
+        ] {
+            assert_eq!(tag_filters(value.clone()), Err(error.to_string()), "{value}");
+        }
     }
 }

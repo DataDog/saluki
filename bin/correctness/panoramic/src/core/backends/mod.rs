@@ -1,4 +1,6 @@
-//! Backends: what runs a participant, and what planning needs to know about them first.
+//! The realization backends: what runs a participant, and what planning needs to know about them first.
+//!
+//! This module holds the contract that every backend implements, and each backend is a child module.
 //!
 //! A backend is the part of the harness that runs participants in one enclosure: a Linux container, a Windows
 //! container, a Kubernetes pod or a host process group. The plan says what a participant runs, and the backend makes
@@ -30,6 +32,16 @@ use super::plan::PlannedParticipant;
 use super::reference::Values;
 use super::spec::{ProcessSpec, Protocol};
 use super::tasks::CaseTasks;
+use super::template::Template;
+
+pub(crate) mod container;
+pub(crate) mod host;
+pub(crate) mod pod;
+
+#[cfg(test)]
+mod daemon_tests;
+#[cfg(test)]
+mod kind_tests;
 
 /// The environment variable that names the participant's [`Facts::exit_dir`].
 pub(crate) const EXIT_DIR_ENV: &str = "PANORAMIC_EXIT_DIR";
@@ -369,4 +381,11 @@ impl Backends {
             )
         })
     }
+}
+
+/// Fills every reference of `template`, held by participant `name`.
+fn fill(values: &Values, name: &str, template: &Template) -> Result<String, GenericError> {
+    values
+        .fill(name, template)
+        .map_err(|e| generic_error!("Participant '{}': {}", name, e))
 }
