@@ -3633,7 +3633,7 @@ inventory:
       or `keep` to always report it.
 
   otlp_config.metrics.tag_cardinality:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Tag cardinality for OTLP metric entity enrichment."
     documentation: |-
@@ -3641,8 +3641,6 @@ inventory:
       low-cardinality workload tags. Set this to `orchestrator` or `high` only when the additional metric series are
       acceptable. The value `none` adds no entity or global tags. A metric from a detected container still gets the
       `container_id` tag, so each container still has its own series.
-
-      ADP honors this setting. The core Agent's OTLP metrics pipeline ignores it and always uses low cardinality.
 
   otlp_config.metrics.tags:
     support: full
