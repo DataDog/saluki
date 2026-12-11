@@ -6,8 +6,10 @@ lib/go-regex follows Go's regexp syntax and replacement expansion semantics
 (Go 1.27.4 src/regexp/syntax/parse.go and src/regexp/regexp.go), lists Unicode
 property identifiers from Go src/unicode/tables.go (no Unicode character ranges
 or folding tables are imported), and derives test vectors under
-lib/go-regex/src/tests/ from Go's src/regexp/ and src/regexp/syntax/ test
-suites.
+lib/go-regex/src/tests/ and lib/go-regex/tests/ (including
+tests/fixtures/re2-search.txt and
+tests/fixtures/re2-exhaustive.txt.bz2) from Go's
+src/regexp/ and src/regexp/syntax/ test suites.
 
 Go source copyright (c) 2009 The Go Authors. All rights reserved.
 Redistribution and use in source and binary forms, with or without

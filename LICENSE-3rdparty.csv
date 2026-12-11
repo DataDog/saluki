@@ -276,6 +276,7 @@ kube-core,https://github.com/kube-rs/kube,Apache-2.0,"clux <sszynrae@gmail.com>,
 lading-payload,https://github.com/datadog/lading,MIT,"Brian L. Troutwine <brian.troutwine@datadoghq.com>, George Hahn <george.hahn@datadoghq.com"
 lazy_static,https://github.com/rust-lang-nursery/lazy-static.rs,MIT OR Apache-2.0,Marvin Löbel <loebel.marvin@gmail.com>
 leb128fmt,https://github.com/bluk/leb128fmt,MIT OR Apache-2.0,Bryant Luk <code@bryantluk.com>
+libbz2-rs-sys,https://github.com/trifectatechfoundation/libbzip2-rs,bzip2-1.0.6,The libbz2-rs-sys Authors
 libc,https://github.com/rust-lang/libc,MIT OR Apache-2.0,The libc Authors
 libdd-common,https://github.com/DataDog/libdatadog/tree/main/datadog-common,Apache-2.0,The libdd-common Authors
 libdd-env,https://github.com/DataDog/libdatadog/tree/main/libdd-env,Apache-2.0,The libdd-env Authors
