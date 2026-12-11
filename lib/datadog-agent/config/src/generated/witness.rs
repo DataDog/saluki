@@ -47,7 +47,7 @@ pub trait DatadogConfigWitness {
     fn consume_apm_config_max_memory(&mut self, value: f64);
     fn consume_apm_config_max_payload_size(&mut self, value: i64);
     fn consume_apm_config_max_traces_per_second(&mut self, value: f64);
-    fn consume_apm_config_mode(&mut self, value: String);
+    fn consume_apm_config_mode(&mut self, value: ::serde_json::Value);
     fn consume_apm_config_obfuscation_credit_cards_enabled(&mut self, value: bool);
     fn consume_apm_config_obfuscation_credit_cards_keep_values(&mut self, value: Vec<String>);
     fn consume_apm_config_obfuscation_credit_cards_luhn(&mut self, value: bool);

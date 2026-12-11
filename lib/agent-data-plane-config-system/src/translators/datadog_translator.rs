@@ -724,16 +724,21 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.max_traces_per_second = value;
     }
 
-    fn consume_apm_config_mode(&mut self, value: String) {
-        // The trace-agent warns about a configured value other than `edge` and drops it. An empty value is the
-        // schema default, which an unset key can't be told from.
-        self.config.domains.traces.mode = ApmMode::parse(&value);
-        if !value.is_empty() && self.config.domains.traces.mode.is_none() {
+    fn consume_apm_config_mode(&mut self, value: serde_json::Value) {
+        // An empty value is the schema default, which an unset key can't be told from. A value that isn't a string must
+        // not fail the load, so the key is read as written and dropped here with the other unsupported values.
+        let mode = match &value {
+            serde_json::Value::String(mode) => ApmMode::parse(mode),
+            _ => None,
+        };
+        if mode.is_none() && !matches!(value.as_str(), Some("")) && !value.is_null() {
             warn!(
                 config_key = "apm_config.mode",
-                "invalid value for `apm_config.mode`: `{value}`, dropping."
+                %value,
+                "Invalid value for `apm_config.mode`. Expected `edge`; dropping the value."
             );
         }
+        self.config.domains.traces.mode = mode;
     }
 
     fn consume_apm_config_obfuscation_credit_cards_enabled(&mut self, value: bool) {
@@ -2519,6 +2524,10 @@ mod tests {
             (json!({ "apm_config": { "mode": "edge" } }), Some(ApmMode::Edge)),
             (json!({ "apm_config": { "mode": "EdGe" } }), Some(ApmMode::Edge)),
             (json!({ "apm_config": { "mode": "core" } }), None),
+            (json!({ "apm_config": { "mode": ["edge"] } }), None),
+            (json!({ "apm_config": { "mode": { "a": "b" } } }), None),
+            (json!({ "apm_config": { "mode": 1 } }), None),
+            (json!({ "apm_config": { "mode": true } }), None),
         ];
         for (sources, expected) in cases {
             let (config, errors) = translate_explicit(sources.clone());
