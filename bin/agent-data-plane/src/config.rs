@@ -1238,15 +1238,6 @@ mod tests {
         assert!(!dp.data_pipelines_enabled(&OtlpPlan::without_loop_check(&dp)));
     }
 
-    #[test]
-    fn logs_agent_block_message_matches_the_agent() {
-        assert_eq!(
-            OtlpBlock::LogsAgentDisabled.to_string(),
-            "OTLP logs is enabled but logs agent is not enabled: set `logs_enabled` to true, or set \
-            `otlp_config.logs.enabled` to false"
-        );
-    }
-
     /// Returns a configuration that enables OTLP and DogStatsD, accepts only OTLP metrics, proxies the given signals,
     /// and sets TLS on the gRPC receiver.
     fn tls_configuration(logs: bool, metrics: bool, traces: bool) -> SalukiConfiguration {

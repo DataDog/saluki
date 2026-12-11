@@ -141,6 +141,23 @@ procedure:
         process: adp
         pattern: "OTLP logs is enabled but logs agent is not enabled"
         timeout: 120s
+      # The block is logged before the topology starts. Once the topology is healthy, any OTLP listener that a
+      # regression starts is up, so the probes below cannot run before it.
+      - step: log_contains
+        on: adp-native
+        process: adp
+        pattern: "Topology healthy. Waiting for interrupt..."
+        timeout: 120s
+      - step: log_contains
+        on: adp-proxy
+        process: adp
+        pattern: "Topology healthy. Waiting for interrupt..."
+        timeout: 120s
+      - step: log_contains
+        on: adp-checks
+        process: adp
+        pattern: "Topology healthy. Waiting for interrupt..."
+        timeout: 120s
       - step: log_contains
         on: adp-logs-off
         process: adp
