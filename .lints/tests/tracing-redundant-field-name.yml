@@ -13,6 +13,11 @@ valid:
   - 'info_span!("key", other = %key);'
   - 'format!("{key}", key = key);'
   - 'let error = error;'
+  - 'info!("Processed {count} items.", count = count);'
+  - 'info!(target: "saluki", "Processed {count} items.", count = count);'
+  - 'info!(kind = "batch", "Processed {count} items.", count = count);'
+  - 'info!(r"Processed {count} items.", count = count);'
+  - 'info!("Processed {count} items.", count = %count);'
   - |
     select! {
         _ = tick() => format!("{key}", key = key),
@@ -24,6 +29,8 @@ invalid:
   - 'tracing::error!(error = %error, "Failed to connect.");'
   - 'warn!(scope = s, child_name = %child_name, ?result, "Child exited.");'
   - 'info_span!("name", key = %key);'
+  - 'span!(Level::INFO, "name", key = key);'
+  - 'info!(count = count, "Processed {count} items.", count = other);'
   - 'event!(Level::INFO, key = %key, "Found key.");'
   - 'warn!(target: "saluki", error = %error, "Failed to connect.");'
   - |

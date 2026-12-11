@@ -76,6 +76,40 @@ snapshots:
       style: secondary
       start: 26
       end: 27
+  "info!(count = count, \"Processed {count} items.\", count = other);":
+    labels:
+    - source: count
+      style: primary
+      start: 14
+      end: 19
+    - source: info
+      style: secondary
+      start: 0
+      end: 4
+    - source: info!(count = count, "Processed {count} items.", count = other)
+      style: secondary
+      start: 0
+      end: 63
+    - source: (count = count, "Processed {count} items.", count = other)
+      style: secondary
+      start: 5
+      end: 63
+    - source: ","
+      style: secondary
+      start: 19
+      end: 20
+    - source: (
+      style: secondary
+      start: 5
+      end: 6
+    - source: count
+      style: secondary
+      start: 6
+      end: 11
+    - source: "="
+      style: secondary
+      start: 12
+      end: 13
   "info!(uptime = uptime, \"Started.\");":
     labels:
     - source: uptime
@@ -186,6 +220,40 @@ snapshots:
       style: secondary
       start: 52
       end: 53
+  "span!(Level::INFO, \"name\", key = key);":
+    labels:
+    - source: key
+      style: primary
+      start: 33
+      end: 36
+    - source: span
+      style: secondary
+      start: 0
+      end: 4
+    - source: span!(Level::INFO, "name", key = key)
+      style: secondary
+      start: 0
+      end: 37
+    - source: (Level::INFO, "name", key = key)
+      style: secondary
+      start: 5
+      end: 37
+    - source: )
+      style: secondary
+      start: 36
+      end: 37
+    - source: ","
+      style: secondary
+      start: 25
+      end: 26
+    - source: key
+      style: secondary
+      start: 27
+      end: 30
+    - source: "="
+      style: secondary
+      start: 31
+      end: 32
   "tracing::error!(error = %error, \"Failed to connect.\");":
     labels:
     - source: error

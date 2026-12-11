@@ -15,24 +15,52 @@ utils:
       - pattern: $NAME
       - follows:
           regex: '^[(,]$'
-  tracing-macro-name:
-    regex: '^(tracing::)?(trace|debug|info|warn|error|event|span|(trace|debug|info|warn|error)_span)$'
+  # Event macros take the fields before the message. The arguments after the message are format arguments, and
+  # `count = count` there can override `{count}` in the message.
+  tracing-event-macro-name:
+    regex: '^(tracing::)?(trace|debug|info|warn|error|event)$'
+  # Span macros take the fields after the span name, and have no message.
+  tracing-span-macro-name:
+    regex: '^(tracing::)?(span|(trace|debug|info|warn|error)_span)$'
   # The argument token tree of a tracing macro. The parser leaves a macro inside the arguments of another macro, such
   # as `select!`, as plain tokens: an identifier, a `!`, and a token tree.
-  tracing-macro-arguments:
+  tracing-event-macro-arguments:
     any:
       - inside:
           kind: macro_invocation
           has:
             field: macro
-            matches: tracing-macro-name
+            matches: tracing-event-macro-name
       - follows:
           all:
             - regex: '^!$'
             - follows:
                 all:
                   - kind: identifier
-                  - matches: tracing-macro-name
+                  - matches: tracing-event-macro-name
+  tracing-span-macro-arguments:
+    any:
+      - inside:
+          kind: macro_invocation
+          has:
+            field: macro
+            matches: tracing-span-macro-name
+      - follows:
+          all:
+            - regex: '^!$'
+            - follows:
+                all:
+                  - kind: identifier
+                  - matches: tracing-span-macro-name
+  # The message of an event macro: a string literal at the start of an argument. A field value, such as
+  # `kind = "x"`, or a `target: "x"` value, doesn't match.
+  event-message:
+    all:
+      - any:
+          - kind: string_literal
+          - kind: raw_string_literal
+      - follows:
+          regex: '^[(,]$'
   field-assignment:
     all:
       - regex: '^=$'
@@ -43,9 +71,18 @@ rule:
   all:
     - kind: identifier
     - pattern: $NAME
-    - inside:
-        kind: token_tree
-        matches: tracing-macro-arguments
+    - any:
+        - inside:
+            kind: token_tree
+            matches: tracing-span-macro-arguments
+        - all:
+            - inside:
+                kind: token_tree
+                matches: tracing-event-macro-arguments
+            - not:
+                follows:
+                  stopBy: end
+                  matches: event-message
     # The value is only the identifier, not an expression such as `error.kind()`.
     - precedes:
         regex: '^[,)\]}]$'
