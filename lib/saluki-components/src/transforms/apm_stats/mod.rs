@@ -3,6 +3,7 @@
 //! Aggregates traces into time-bucketed statistics, producing `TraceStats` events.
 
 use std::{
+    mem::size_of,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -688,8 +689,21 @@ async fn dispatch_stats(context: &TransformContext, events: Vec<TraceStats>) -> 
 }
 
 /// Estimates the bytes that a stats payload holds while it waits for the tags of its container.
+///
+/// Each grouped entry counts for the trace-agent's flat estimate, and the additional metric tags of the entry count on
+/// top of it, since a tag value is up to 200 bytes.
 fn estimated_size(payload: &ClientStatsPayload) -> usize {
-    (count_grouped_entries(payload) * BYTES_PER_STATS_ENTRY).max(BYTES_PER_STATS_ENTRY)
+    let additional_metric_tags_size: usize = payload
+        .stats()
+        .iter()
+        .flat_map(|bucket| bucket.stats())
+        .flat_map(|group| group.additional_metric_tags())
+        .map(|tag| size_of::<MetaString>().saturating_add(tag.len()))
+        .sum();
+    count_grouped_entries(payload)
+        .saturating_mul(BYTES_PER_STATS_ENTRY)
+        .saturating_add(additional_metric_tags_size)
+        .max(BYTES_PER_STATS_ENTRY)
 }
 
 /// Returns the current time as nanoseconds since Unix epoch.
@@ -767,6 +781,40 @@ mod tests {
             workload_provider: None,
             container_tags_buffer: None,
             semantic_registry: SemanticRegistryProvider::default(),
+        }
+    }
+
+    #[test]
+    fn the_estimated_size_of_pending_stats_grows_with_the_additional_metric_tag_bytes() {
+        let group = |tags: &[&str]| {
+            ClientGroupedStats::new("svc", "op", "res")
+                .with_additional_metric_tags(tags.iter().map(|tag| MetaString::from(*tag)).collect())
+        };
+        let payload = |groups: Vec<ClientGroupedStats>| {
+            ClientStatsPayload::new("host", "env", "1.0").with_stats(vec![ClientStatsBucket::new(0, 1, groups)])
+        };
+        let long_tag = "k".repeat(205);
+        let tag_size = |len: usize| size_of::<MetaString>() + len;
+
+        for (name, payload, expected) in [
+            ("no stats", payload(vec![]), BYTES_PER_STATS_ENTRY),
+            (
+                "no tags",
+                payload(vec![group(&[]), group(&[])]),
+                2 * BYTES_PER_STATS_ENTRY,
+            ),
+            (
+                "tags of one group",
+                payload(vec![group(&["a:1", "b:22"])]),
+                BYTES_PER_STATS_ENTRY + tag_size(3) + tag_size(4),
+            ),
+            (
+                "four long tags",
+                payload(vec![group(&[&long_tag, &long_tag, &long_tag, &long_tag]), group(&[])]),
+                2 * BYTES_PER_STATS_ENTRY + 4 * tag_size(205),
+            ),
+        ] {
+            assert_eq!(estimated_size(&payload), expected, "{name}");
         }
     }
 
