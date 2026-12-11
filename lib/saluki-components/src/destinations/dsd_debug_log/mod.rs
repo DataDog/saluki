@@ -162,7 +162,7 @@ impl Destination for DogStatsDDebugLog {
                     Some(events) => {
                         for metric in events.into_events::<Metric>() {
                             if let Err(error) = self.process_metric(&metric) {
-                                warn!(error = %error, "Failed to write DogStatsD debug log line; continuing.");
+                                warn!(%error, "Failed to write DogStatsD debug log line; continuing.");
                             }
                         }
                     },

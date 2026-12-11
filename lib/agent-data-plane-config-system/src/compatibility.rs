@@ -56,23 +56,23 @@ impl ConfigurationSystem {
                     debug!("Low-severity incompatible key detected. Proceeding.")
                 }
                 SupportLevel::Partial => {
-                    warn!(key = %key, "Partially supported configuration key. See documentation for details. Proceeding.")
+                    warn!(%key, "Partially supported configuration key. See documentation for details. Proceeding.")
                 }
                 SupportLevel::Incompatible(Severity::Medium) => match replacement_for(&key) {
                     Some(replacement) => warn!(
-                        key = %key,
+                        %key,
                         replacement,
                         "Deprecated configuration key is ignored. Use the replacement key instead. Proceeding."
                     ),
-                    None => warn!(key = %key, "Unsupported configuration key. Proceeding."),
+                    None => warn!(%key, "Unsupported configuration key. Proceeding."),
                 },
                 SupportLevel::Incompatible(Severity::High) => {
-                    error!(key = %key, "Unsupported configuration key is set to a value other than its default. ADP \
+                    error!(%key, "Unsupported configuration key is set to a value other than its default. ADP \
                     cannot run safely with this setting.");
                     high_severity_incompatibilities += 1;
                 }
                 SupportLevel::Ignored | SupportLevel::Unrecognized => {
-                    trace!(key = %key, "Configuration key not-applicable. Silently ignoring.")
+                    trace!(%key, "Configuration key not-applicable. Silently ignoring.")
                 }
             }
         }
@@ -111,7 +111,7 @@ impl ConfigurationSystem {
             // A producer publishes every key it knows about, the ones nobody configured included, so
             // only a key an input set explicitly says anything about what the operator asked for.
             if provenance == Provenance::Default {
-                trace!(key = %key, "Configuration key is not set by any input.");
+                trace!(%key, "Configuration key is not set by any input.");
                 continue;
             }
 
@@ -120,7 +120,7 @@ impl ConfigurationSystem {
             // or a coerced scalar. A miss reports the key, so the check fails safe. A key whose
             // presence alone changes the Agent's behavior is reported at its default too.
             if classification.is_default && !classification.presence_matters {
-                trace!(key = %key, "Configuration key is set to its default value.");
+                trace!(%key, "Configuration key is set to its default value.");
                 continue;
             }
 

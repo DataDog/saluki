@@ -238,7 +238,7 @@ impl SynchronousCgroupsManager {
             }
 
             let elapsed = start.elapsed();
-            debug!(elapsed = ?elapsed, child_cgroups_len, "Traversed cgroups.");
+            debug!(?elapsed, child_cgroups_len, "Traversed cgroups.");
 
             // Send all collected operations to the channel.
             for operation in self.operations.drain(..) {

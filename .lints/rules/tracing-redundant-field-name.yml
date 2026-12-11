@@ -1,0 +1,58 @@
+id: tracing-redundant-field-name
+language: Rust
+severity: error
+message: "The field name and the variable name are the same. Use the shorthand form."
+note: |
+  The `tracing` macros use the name of a variable as the field name when you give only the variable. This also works
+  with the `%` and `?` modifiers. Write `%error` instead of `error = %error`, `?elapsed` instead of
+  `elapsed = ?elapsed`, and `uptime` instead of `uptime = uptime`.
+utils:
+  # The field name: an identifier at the start of a macro argument. A dotted field name, such as `error.message`,
+  # doesn't match, because its last segment comes after a `.`.
+  field-name:
+    all:
+      - kind: identifier
+      - pattern: $NAME
+      - follows:
+          regex: '^[(,]$'
+  tracing-macro-name:
+    regex: '^(tracing::)?(trace|debug|info|warn|error|event|span|(trace|debug|info|warn|error)_span)$'
+  # The argument token tree of a tracing macro. The parser leaves a macro inside the arguments of another macro, such
+  # as `select!`, as plain tokens: an identifier, a `!`, and a token tree.
+  tracing-macro-arguments:
+    any:
+      - inside:
+          kind: macro_invocation
+          has:
+            field: macro
+            matches: tracing-macro-name
+      - follows:
+          all:
+            - regex: '^!$'
+            - follows:
+                all:
+                  - kind: identifier
+                  - matches: tracing-macro-name
+  field-assignment:
+    all:
+      - regex: '^=$'
+      - follows:
+          matches: field-name
+rule:
+  # Match the value identifier. The macro arguments are a flat token tree, so the rule looks at the sibling tokens.
+  all:
+    - kind: identifier
+    - pattern: $NAME
+    - inside:
+        kind: token_tree
+        matches: tracing-macro-arguments
+    # The value is only the identifier, not an expression such as `error.kind()`.
+    - precedes:
+        regex: '^[,)\]}]$'
+    - follows:
+        any:
+          - matches: field-assignment
+          - all:
+              - regex: '^[%?]$'
+              - follows:
+                  matches: field-assignment

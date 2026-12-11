@@ -119,7 +119,7 @@ async fn async_main(started: Instant) -> Result<(), GenericError> {
 
     if let Some(error) = &local_config.yaml_fallback_error {
         warn!(
-            error = %error,
+            %error,
             path = %bootstrap_config_path.display(),
             "Datadog-style YAML key resolution failed; reading every key as written for the entire file. \
              Dotted and differently cased Datadog settings may be ignored. Use nested lowercase setting names."
