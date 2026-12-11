@@ -7,9 +7,9 @@ mod handlers;
 use self::handlers::*;
 
 mod state;
-use self::state::TracesState;
+pub use self::state::TracesState;
 
-pub fn build_traces_router() -> Router {
+pub fn build_traces_router(state: TracesState) -> Router {
     Router::new()
         .route("/traces/dump_spans", get(handle_trace_spans_dump))
         .route("/traces/dump_stats", get(handle_trace_stats_dump))
@@ -17,7 +17,7 @@ pub fn build_traces_router() -> Router {
         .route("/traces/dump_stats_requests", get(handle_trace_stats_requests_dump))
         .route("/api/v0.2/traces", post(handle_v02_traces))
         .route("/api/v0.2/stats", post(handle_v02_stats))
-        .with_state(TracesState::new())
+        .with_state(state)
 }
 
 #[cfg(test)]

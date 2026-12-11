@@ -342,6 +342,16 @@ takes `intake`.
   know stops it at startup, with the names it does, so the case fails at once. A sender may compress its messages with
   gzip or zstd, and the intake keeps each message once decompressed. No participant type connects to the `grpc`
   endpoint yet.
+- *Request records.* The intake keeps a record of each HTTP request that it stores, on the routes
+  `/metrics/dump_requests`, `/traces/dump_span_requests`, `/traces/dump_stats_requests`, `/logs/dump`,
+  `/events/dump_requests` and `/service_checks/dump_requests`. A record has a `seq` and a `received_at`. One counter
+  gives the `seq`, starting at 1, so it is the order of the requests: the records of a route are in `seq` order, and the
+  numbers on a route have gaps. A request that the intake does not store gets no number. A trace stats request that the intake rejects with `400`
+  gets a number, because the intake stores it before it merges it. `received_at` is the
+  intake's own clock, in RFC 3339 UTC with milliseconds. It is for a person who reads a dump: do not compare it with any
+  other clock. `?after=<seq>` on each of these routes answers only the records with a greater `seq`. `/requests/latest`
+  answers one row for each route and `User-Agent`, with the number of records and the `seq` and `received_at` of the
+  latest, without any items. Use it to find out whether the intake got something new.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
