@@ -14,6 +14,24 @@ use tracing::{debug, error, trace, warn};
 
 use crate::ConfigurationSystem;
 
+/// Deprecated keys that ADP ignores, each with the key that replaces it.
+///
+/// The check names the replacement when it reports one of these keys. Each key here **MUST** have a
+/// medium-severity entry in the schema overlay, so the check logs it at `warn` level.
+///
+/// The warning is advisory for the Datadog Agent's ADP pre-flight check. The pre-flight only counts a
+/// `WARN` record as a `warnings_in_log` finding and reports it as telemetry and in the Agent log. It
+/// does not stop or disable ADP. See
+/// <https://github.com/DataDog/datadog-agent/blob/f5d9c9d8366523235e0bbdae240078afba9b4e5b/comp/dataplane/preflightmode/impl/preflightmode.go#L425-L430>.
+const REPLACEMENTS: &[(&str, &str)] = &[("apm_config.disable_rare_sampler", "apm_config.enable_rare_sampler")];
+
+/// Returns the key that replaces the deprecated `key`, if the check knows it.
+fn replacement_for(key: &str) -> Option<&'static str> {
+    REPLACEMENTS
+        .iter()
+        .find_map(|(deprecated, replacement)| (*deprecated == key).then_some(*replacement))
+}
+
 /// Returns the compatibility classifier, built once for the process.
 pub(crate) fn classifier() -> &'static ConfigClassifier {
     static CLASSIFIER: OnceLock<ConfigClassifier> = OnceLock::new();
@@ -40,9 +58,14 @@ impl ConfigurationSystem {
                 SupportLevel::Partial => {
                     warn!(key = %key, "Partially supported configuration key. See documentation for details. Proceeding.")
                 }
-                SupportLevel::Incompatible(Severity::Medium) => {
-                    warn!(key = %key, "Unsupported configuration key. Proceeding.")
-                }
+                SupportLevel::Incompatible(Severity::Medium) => match replacement_for(&key) {
+                    Some(replacement) => warn!(
+                        key = %key,
+                        replacement,
+                        "Deprecated configuration key is ignored. Use the replacement key instead. Proceeding."
+                    ),
+                    None => warn!(key = %key, "Unsupported configuration key. Proceeding."),
+                },
                 SupportLevel::Incompatible(Severity::High) => {
                     error!(key = %key, "Unsupported configuration key is set to a value other than its default. ADP \
                     cannot run safely with this setting.");
@@ -327,6 +350,50 @@ mod tests {
             assert_eq!(
                 classification.pipeline_affinity,
                 PipelineAffinity::Pipelines(&[Pipeline::DogStatsD])
+            );
+        }
+    }
+
+    #[test]
+    fn a_deprecated_key_is_reported_with_its_replacement() {
+        // The trace-agent warns when `apm_config.disable_rare_sampler` is configured, whatever its value.
+        // `IsConfigured` is true for `false` too. See
+        // https://github.com/DataDog/datadog-agent/blob/f5d9c9d8366523235e0bbdae240078afba9b4e5b/comp/trace/config/impl/setup.go#L835-L837
+        for value in [true, false] {
+            let system = system_with(json!({ "apm_config": { "disable_rare_sampler": value } }));
+            let (result, events) =
+                super::log_capture::capture(|| system.check_compatibility(&pipelines(&[Pipeline::Traces])));
+            result.expect("a deprecated key does not stop ADP");
+
+            let warnings: Vec<_> = events.iter().filter(|event| event.fields.contains_key("key")).collect();
+            assert_eq!(warnings.len(), 1, "disable_rare_sampler: {value}");
+            let warning = warnings[0];
+            assert_eq!(warning.level, tracing::Level::WARN);
+            assert_eq!(warning.fields["key"], "apm_config.disable_rare_sampler");
+            assert_eq!(warning.fields["replacement"], "apm_config.enable_rare_sampler");
+        }
+
+        // The warning applies to the traces pipeline only.
+        let system = system_with(json!({ "apm_config": { "disable_rare_sampler": true } }));
+        assert!(system
+            .compatibility_findings(&pipelines(&[Pipeline::DogStatsD]))
+            .is_empty());
+    }
+
+    #[test]
+    fn every_replacement_names_a_classified_key() {
+        for (deprecated, replacement) in super::REPLACEMENTS {
+            let classification = classifier()
+                .classify(deprecated, &Value::Bool(true))
+                .unwrap_or_else(|| panic!("{deprecated} has no classifier entry"));
+            assert_eq!(
+                classification.support_level,
+                SupportLevel::Incompatible(Severity::Medium),
+                "{deprecated} must be medium severity so the check logs it at `warn` level"
+            );
+            assert!(
+                !classifier().contains(replacement),
+                "{replacement} replaces {deprecated} but is itself unsupported"
             );
         }
     }

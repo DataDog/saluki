@@ -14,8 +14,7 @@ use stringtheory::MetaString;
 
 use super::aggregation::AggregationRegistry;
 use super::aggregation::{
-    get_grpc_status_code, get_status_code, process_tags_hash, PayloadAggregationKey, BUCKET_DURATION_NS,
-    TAG_BASE_SERVICE, TAG_SPAN_KIND,
+    get_grpc_status_code, get_status_code, process_tags_hash, PayloadAggregationKey, TAG_BASE_SERVICE, TAG_SPAN_KIND,
 };
 use super::peer_ip_quantize::quantize_peer_ip_addresses;
 use super::peer_tags::PeerTagKeys;
@@ -87,7 +86,7 @@ pub struct SpanConcentrator {
     /// Supplies embedded or remotely updated mappings from peer concepts to attribute names.
     registry: SemanticRegistryProvider,
 
-    /// Bucket duration in nanoseconds (10 s)
+    /// Bucket duration in nanoseconds
     bsize: u64,
 
     /// Timestamp of oldest allowed bucket (prevents stats for already-flushed buckets)
@@ -108,16 +107,34 @@ pub struct SpanConcentrator {
 }
 
 impl SpanConcentrator {
+    /// Creates a concentrator with the default bucket duration of 10 seconds.
+    #[cfg(test)]
+    pub fn new(
+        compute_stats_by_span_kind: bool, peer_tags_aggregation: bool, custom_peer_tags: &[MetaString],
+        registry: SemanticRegistryProvider, now: u64,
+    ) -> Self {
+        Self::new_with_bucket_duration(
+            compute_stats_by_span_kind,
+            peer_tags_aggregation,
+            custom_peer_tags,
+            registry,
+            super::aggregation::BUCKET_DURATION_NS,
+            now,
+        )
+    }
+
     /// Creates a concentrator that groups spans into time-bucketed APM stats.
     ///
     /// Peer tag names come from the provider's current semantic registry, combined with `custom_peer_tags`. Their
     /// values distinguish stats for different remote services or resources when `peer_tags_aggregation` is enabled.
     /// Call [`Self::refresh_registry`] before each input event buffer to pick up mapping changes.
     ///
+    /// `bucket_duration_ns` is the duration of a bucket in nanoseconds. It **MUST** be greater than zero.
+    ///
     /// `now` is the current Unix timestamp in nanoseconds, used to establish the oldest accepted bucket.
-    pub fn new(
+    pub fn new_with_bucket_duration(
         compute_stats_by_span_kind: bool, peer_tags_aggregation: bool, custom_peer_tags: &[MetaString],
-        registry: SemanticRegistryProvider, now: u64,
+        registry: SemanticRegistryProvider, bucket_duration_ns: u64, now: u64,
     ) -> Self {
         let peer_tag_keys = PeerTagKeys::build(&registry.snapshot(), custom_peer_tags);
 
@@ -127,8 +144,8 @@ impl SpanConcentrator {
             peer_tag_keys,
             custom_peer_tags: custom_peer_tags.to_vec(),
             registry,
-            bsize: BUCKET_DURATION_NS,
-            oldest_ts: align_ts(now, BUCKET_DURATION_NS),
+            bsize: bucket_duration_ns,
+            oldest_ts: align_ts(now, bucket_duration_ns),
             buffer_len: DEFAULT_BUFFER_LEN,
             buckets: FastHashMap::default(),
             key_registry: AggregationRegistry::new(),
@@ -416,6 +433,7 @@ mod tests {
     use datadog_agent_apm::semantics::test_util::TestRegistryPublisher;
     use datadog_agent_apm::semantics::{test_util::registry_json, Registry};
 
+    use super::super::aggregation::BUCKET_DURATION_NS;
     use super::*;
 
     #[test]
@@ -701,5 +719,45 @@ mod tests {
 
         assert_eq!(flushed, vec![(oldest, vec!["overflow".to_string()])]);
         assert_eq!(concentrator.drain_future_clamps(), 0);
+    }
+
+    #[test]
+    fn a_configured_bucket_duration_sets_alignment_clamp_flush_and_oldest_bucket() {
+        // 3 seconds does not divide the 10 second default. The second duration is the largest the
+        // configuration accepts, 9223372036 seconds, which must not overflow.
+        for bucket in [3_000_000_000, 9_223_372_036_000_000_000] {
+            let now = 1_700_000_000_000_000_000;
+            let aligned = align_ts(now, bucket);
+            let mut concentrator =
+                SpanConcentrator::new_with_bucket_duration(true, true, &[], Default::default(), bucket, now);
+            let payload_key = PayloadAggregationKey {
+                env: MetaString::from("test"),
+                ..Default::default()
+            };
+
+            // One span ends in the current bucket. The other ends in the next bucket, so it goes into the current one.
+            for span in [
+                measured_span("current", now - 1_000_000_000),
+                measured_span("next", aligned + bucket),
+            ] {
+                let stat_span = concentrator
+                    .new_stat_span_from_span(&span, TraceIngestInfo::Datadog)
+                    .expect("a measured span should produce stats");
+                concentrator.add_span(&stat_span, 1.0, &payload_key, &InfraTags::default(), "", now);
+            }
+            assert_eq!(concentrator.drain_future_clamps(), 1, "bucket = {bucket}");
+
+            // The bucket flushes once the clock is two buckets past its start.
+            let flush_at = aligned + DEFAULT_BUFFER_LEN * bucket;
+            assert!(concentrator.flush(flush_at - 1, false).is_empty(), "bucket = {bucket}");
+            let payloads = concentrator.flush(flush_at, false);
+            let buckets: Vec<_> = payloads
+                .iter()
+                .flat_map(|payload| payload.stats())
+                .map(|b| (b.start(), b.duration(), b.stats().len()))
+                .collect();
+            assert_eq!(buckets, vec![(aligned, bucket, 2)], "bucket = {bucket}");
+            assert_eq!(concentrator.oldest_ts, aligned + bucket, "bucket = {bucket}");
+        }
     }
 }

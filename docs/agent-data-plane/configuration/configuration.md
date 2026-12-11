@@ -120,7 +120,6 @@ architecture is fundamentally different or the feature is platform-specific.
 | `aggregator_buffer_size`                                                                 | Channel buffer depth for aggregator queues         | See below                                                                                                                                                                                                                                                                 |
 | `aggregator_flush_metrics_and_serialize_in_parallel_buffer_size`                         | Parallel flush: series/sketch buffer size          | See below                                                                                                                                                                                                                                                                 |
 | `aggregator_flush_metrics_and_serialize_in_parallel_chan_size`                           | Parallel flush: channel size                       | See below                                                                                                                                                                                                                                                                 |
-| `apm_config.bucket_size_seconds`                                                         | APM stats bucket size in seconds                   | See below                                                                                                                                                                                                                                                                 |
 | `apm_config.disable_rare_sampler`                                                        | Disable the APM rare-span sampler                  | See below                                                                                                                                                                                                                                                                 |
 | `apm_config.max_sender_retries`                                                          | Failed sends before a payload is dropped           | See below                                                                                                                                                                                                                                                                 |
 | `apm_config.stats_writer.connection_limit`                                               | Concurrent stats requests                          | ADP sends traces and APM stats from one forwarder, so a writer can't have its own connection limit. Nothing uses this key in practice, so ADP doesn't implement it.                                                                                                       |
@@ -259,15 +258,11 @@ and event interconnects default to 128 buffers. These are not configured through
 `aggregator_flush_metrics_and_serialize_in_parallel_chan_size`, and setting this key has no
 effect in ADP.
 
-### `apm_config.bucket_size_seconds`
-
-ADP always uses 10-second stats buckets and flushes every 10 seconds. It has no equivalent setting,
-so `apm_config.bucket_size_seconds` has no effect.
-
 ### `apm_config.disable_rare_sampler`
 
 ADP ignores `apm_config.disable_rare_sampler`, because the rare sampler is off by default. To turn the
-rare sampler on, set `apm_config.enable_rare_sampler`.
+rare sampler on, set `apm_config.enable_rare_sampler`. When the key is set, ADP logs a deprecation
+warning at startup that names `apm_config.enable_rare_sampler`, as the trace-agent does.
 
 ### `apm_config.max_sender_retries`
 
@@ -1487,6 +1482,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `apm_config.analyzed_spans`                                                                | Per service|operation APM event extraction rates   |
 | `apm_config.apm_dd_url`                                                                    | APM intake URL override                            |
 | `apm_config.apm_non_local_traffic`                                                         | Accept non-local traffic on the APM receiver       |
+| `apm_config.bucket_size_seconds`                                                           | APM stats bucket size in seconds                   |
 | `apm_config.compute_stats_by_span_kind`                                                    | Compute APM stats per span kind                    |
 | `apm_config.enable_rare_sampler`                                                           | Enable the APM rare-span sampler                   |
 | `apm_config.env`                                                                           | Trace environment                                  |
@@ -1731,6 +1727,15 @@ The following settings work in ADP with the same behavior as the core agent.
 
 
 ## Additional Notes
+
+### `apm_config.bucket_size_seconds`
+
+ADP sets the duration of an APM stats bucket, and the period between stats flushes, from this key.
+The default is 10 seconds.
+
+The trace-agent stops on a value of `0` or less, and on a value above 9223372036, which overflows
+its duration. ADP logs a warning for these values and uses the default of 10 seconds instead. A
+value that doesn't fit in a signed 64-bit integer is clamped first, so it gets the same treatment.
 
 ### `apm_config.receiver_port`
 
