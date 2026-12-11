@@ -1218,7 +1218,7 @@
 <a href=#1218 id=1218 data-nosnippet>1218</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>((<span class="kw">_</span>, existing)) = existing {
 <a href=#1219 id=1219 data-nosnippet>1219</a>        <span class="kw">if </span>existing.as_string().map(AsRef::as_ref) != <span class="prelude-val">Some</span>(function_tags) {
 <a href=#1220 id=1220 data-nosnippet>1220</a>            <span class="macro">debug!</span>(
-<a href=#1221 id=1221 data-nosnippet>1221</a>                existing = <span class="question-mark">?</span>existing,
+<a href=#1221 id=1221 data-nosnippet>1221</a>                <span class="question-mark">?</span>existing,
 <a href=#1222 id=1222 data-nosnippet>1222</a>                replacement = function_tags,
 <a href=#1223 id=1223 data-nosnippet>1223</a>                <span class="string">"The trace payload already has function tags. Replacing them."
 <a href=#1224 id=1224 data-nosnippet>1224</a>            </span>);
