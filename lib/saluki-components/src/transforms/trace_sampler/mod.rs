@@ -3145,7 +3145,7 @@ mod tests {
         assert_eq!(trace.priority, Some(PRIORITY_USER_KEEP));
     }
 
-    /// The apm stats transform reads the chunk origin only, so the sampler must copy the origin of the root span
+    /// The APM stats transform reads the chunk origin only, so the sampler must copy the origin of the root span
     /// before single span sampling drops the root.
     #[test]
     fn single_span_sampling_keeps_the_origin_of_the_dropped_root() {
