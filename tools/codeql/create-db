@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Build the local CodeQL Rust database for the workspace.
+#
+# Installs the pinned CodeQL bundle under target/codeql/codeql (Rust packs only),
+# ensures rust-src is available for standard library resolution, then extracts
+# the checkout into target/codeql/db/saluki-rust. Analysis targets
+# x86_64-unknown-linux-gnu so Linux-gated code is included on any host. The
+# whole build holds the database lock, so it never replaces a database that an
+# evaluation is reading.
+#
+# Optional flags:
+#   --config <path>   CodeQL code-scanning config YAML (default: tools/codeql/config.yml)
+set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+if [[ -z "${SALUKI_CODEQL_DB_LOCKED:-}" ]]; then
+  SALUKI_CODEQL_DB_LOCKED=1 exec "$root/tools/codeql/with-db-lock" "$0" "$@"
+fi
+
+config="$root/tools/codeql/config.yml"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --config)
+      [[ $# -ge 2 ]] || { echo "create-db: --config requires a path" >&2; exit 2; }
+      config=$2
+      shift 2
+      ;;
+    --config=*)
+      config=${1#--config=}
+      shift
+      ;;
+    --help|-h)
+      echo "Usage: tools/codeql/create-db [--config PATH]"
+      exit 0
+      ;;
+    *)
+      echo "create-db: unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+config=$(realpath "$config")
+cd "$root"
+
+verify_sha256() {
+  local expected=$1
+  local file=$2
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s  %s\n' "$expected" "$file" | sha256sum -c -
+  else
+    printf '%s  %s\n' "$expected" "$file" | shasum -a 256 -c -
+  fi
+}
+
+if [[ -z "${SALUKI_CODEQL_BIN:-}" ]]; then
+  case "$(uname -s):$(uname -m)" in
+    Darwin:*)
+      asset=codeql-bundle-osx64.tar.zst
+      asset_sha256=d5940b767427f113705aca401c7c09cf7af8cedb82fdad8a170c9d964b3a699b
+      ;;
+    Linux:x86_64)
+      asset=codeql-bundle-linux64.tar.zst
+      asset_sha256=da3e952c7fe978a0b6b93e75d9cbabbdf8535667ca0810bd4b2ae37bc840ffee
+      ;;
+    Linux:aarch64 | Linux:arm64)
+      asset=codeql-bundle-linux-arm64.tar.zst
+      asset_sha256=1c015b411c6e1c7f7e767eb8c9408fc6a2012d24d78b177cf22f29edc5772d10
+      ;;
+    *)
+      echo "unsupported host $(uname -s) $(uname -m)" >&2
+      exit 1
+      ;;
+  esac
+
+  # The installation is published by one rename after download, verification,
+  # extraction, and pruning complete, so an interrupted install is never reused.
+  if [[ "$("$codeql" version --format=terse 2>/dev/null || true)" != "$bundle_version" ]]; then
+    command -v zstd >/dev/null || { echo "Install zstd to unpack the CodeQL bundle." >&2; exit 1; }
+    mkdir -p "$work"
+    staging=$(mktemp -d "$work/codeql-install.XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    url="https://github.com/github/codeql-action/releases/download/codeql-bundle-v$bundle_version/$asset"
+    curl -fsSL "$url" -o "$staging/$asset"
+    verify_sha256 "$asset_sha256" "$staging/$asset"
+    zstd -dc "$staging/$asset" | tar -x --no-same-owner -C "$staging"
+    # The bundle ships every language; only Rust and the shared libraries are used.
+    for lang in actions cpp csharp go java javascript python ruby swift; do
+      rm -rf "$staging/codeql/$lang" "$staging/codeql/qlpacks/codeql/$lang"-{all,queries,examples}
+    done
+    rm -rf "$work/codeql"
+    mv "$staging/codeql" "$work/codeql"
+    rm -rf "$staging"
+    trap - EXIT
+  fi
+fi
+require_codeql
+
+# The Rust extractor needs matching standard-library sources to resolve types.
+sysroot_src="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
+export RUST_SRC_PATH=${RUST_SRC_PATH:-$sysroot_src}
+if [[ ! -d "$RUST_SRC_PATH/core" || ! -d "$RUST_SRC_PATH/std" ]]; then
+  echo "Missing rust-src. Run rustup component add rust-src, or set RUST_SRC_PATH to matching library sources." >&2
+  exit 1
+fi
+
+mkdir -p "$work/db" "$work/logs"
+"$codeql" database create "$work/db/saluki-rust" \
+  --language=rust --build-mode=none --source-root="$root" --overwrite \
+  --threads="$threads" --ram="$ram" --codescanning-config="$config" \
+  -O cargo_target=x86_64-unknown-linux-gnu \
+  -O cargo_features=default \
+  -O cargo_target_dir="$work/target-ra" \
+  --logdir="$work/logs"

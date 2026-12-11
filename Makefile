@@ -586,6 +586,24 @@ sync-docs-config: check-lint-tools
 sync-docs-config: ## Synchronizes the Vale configuration, updating configured style packages
 	@vale sync
 
+##@ CodeQL
+
+.PHONY: codeql-db
+codeql-db: ## Builds the opt-in CodeQL Rust database (see docs/development/codeql.md)
+	@tools/codeql/create-db
+
+.PHONY: codeql-perf
+codeql-perf: ## Reports performance candidates from the existing CodeQL database
+	@tools/codeql/run-perf
+
+.PHONY: codeql-probes
+codeql-probes: ## Reports call and type resolution coverage in the CodeQL database
+	@tools/codeql/run-query tools/codeql/probes/CallResolution.ql
+
+.PHONY: test-codeql
+test-codeql: ## Checks CodeQL performance queries against positive and negative Rust examples
+	@tools/codeql/test-perf
+
 ##@ Testing
 
 .PHONY: test
