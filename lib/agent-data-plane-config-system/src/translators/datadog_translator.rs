@@ -731,10 +731,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             serde_json::Value::String(mode) => ApmMode::parse(mode),
             _ => None,
         };
+        // The warning leaves out the value: it can be any structure, and a misplaced section could hold secrets.
         if mode.is_none() && !matches!(value.as_str(), Some("")) && !value.is_null() {
             warn!(
                 config_key = "apm_config.mode",
-                %value,
                 "Invalid value for `apm_config.mode`. Expected `edge`; dropping the value."
             );
         }
