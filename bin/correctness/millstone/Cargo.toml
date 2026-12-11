@@ -17,6 +17,7 @@ http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
 lading-payload = { workspace = true }
+otlp-protos = { workspace = true }
 prost = { workspace = true }
 rand = { workspace = true, features = ["std_rng"] }
 saluki-common = { workspace = true }

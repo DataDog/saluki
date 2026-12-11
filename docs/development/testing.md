@@ -155,6 +155,25 @@ differently named config skips the parse and validation check. `otlp-fixtures` r
 The trace builder in `traces.rs` takes a seed for the trace and span IDs: give each fixture that can reach the same
 destination its own seed, such as one per protocol.
 
+A static request can't hold a value that exists only when the case runs. Examples are the pod UID and the container ID
+of the sender. For OTLP logs, write the payload as `otlp_logs` and set those values as resource attributes. The sender
+config gives them as references, which panoramic fills in. Millstone writes them into each resource that holds the logs
+of the fixture:
+
+```yaml
+payload:
+  otlp_logs:
+    # `make generate-correctness-fixtures` writes the request here.
+    static_base64: ""
+    resource_attributes:
+      - fixture_id: pod-uid
+        set: {k8s.pod.uid: "{{ self.pod_uid }}"}
+```
+
+Create the config with the empty `static_base64` placeholder, then generate the request as for any other static
+fixture. Millstone refuses an empty request. It also refuses an entry whose fixture has no log record in the request, so
+a typo fails the case before it sends.
+
 The `otlp-rcv-http` case sends each request with `http_request`, which reads the body from a file in the `bodies/`
 directory of the case. `otlp-fixtures` writes these files with the same command. A file holds the bytes of the request
 body: protobuf, or the OTLP JSON form of the same request. `rcv_http.rs` lists the files. To add a body, create an
