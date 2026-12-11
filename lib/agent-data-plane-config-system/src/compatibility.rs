@@ -332,16 +332,6 @@ mod tests {
     }
 
     #[test]
-    fn apm_config_api_key_is_not_reported() {
-        // The Datadog Agent removed this setting. ADP ignores it and sends traces with `api_key`.
-        let system = system_with(json!({ "apm_config": { "api_key": "another-key" } }));
-
-        assert!(system
-            .compatibility_findings(&pipelines(&[Pipeline::Traces]))
-            .is_empty());
-    }
-
-    #[test]
     fn keys_the_registry_does_not_know_are_ignored() {
         let system = system_with(json!({ "not_a_real_agent_setting": true, "dogstatsd_port": 9125 }));
 

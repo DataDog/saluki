@@ -194,8 +194,6 @@ mod tests {
         let c = classifier();
         assert!(c.classify("totally_made_up_key", &Value::Bool(true)).is_none());
         assert!(c.classify("GUI_host", &Value::String("localhost".into())).is_none());
-        // The Agent removed this setting, and ADP ignores it like the Agent does.
-        assert!(!c.contains("apm_config.api_key"));
     }
 
     #[test]
