@@ -1468,7 +1468,7 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Integer,
     },
     EnvKey {
-        env_vars: &["DD_SERVERLESS_ENABLED"],
+        env_vars: &[],
         path: &["serverless", "enabled"],
         decode: EnvDecode::Bool,
     },

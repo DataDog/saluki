@@ -1290,6 +1290,9 @@ The Core Agent's zstd compression level. ADP prefers `data_plane.serializer_zstd
 ADP doesn't support serverless environments. It reads `serverless.enabled` only to decide whether
 `apm_config.span_derived_primary_tags` applies. The setting has no other effect.
 
+Like the Agent, ADP doesn't read `serverless.enabled` from the environment: `DD_SERVERLESS_ENABLED` has no
+effect.
+
 ### `skip_ssl_validation`
 
 ADP supports `skip_ssl_validation` for Datadog intake forwarding through the shared
