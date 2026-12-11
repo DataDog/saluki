@@ -51,6 +51,12 @@ pub enum Feature {
 
     /// Containerd.
     Containerd,
+
+    /// Datadog Azure App Services extension.
+    ///
+    /// This implies that the application runs in the Datadog extension for Azure App Services, which sets
+    /// `DD_AZURE_APP_SERVICES` to `1`.
+    AzureAppServicesExtension,
 }
 
 fn get_env_var_or_empty(name: &str) -> String {
@@ -87,7 +93,7 @@ const AZURE_APP_SERVICES_ENV_VAR: &str = "DD_AZURE_APP_SERVICES";
 /// Returns whether the process runs in the Datadog Azure App Services extension.
 ///
 /// Mirrors the Agent's `serverlessenv.IsAzureAppServicesExtension`: the variable must be set to exactly `1`.
-pub fn is_azure_app_services_extension() -> bool {
+fn has_azure_app_services_extension() -> bool {
     azure_app_services_extension_from(std::env::var(AZURE_APP_SERVICES_ENV_VAR).ok().as_deref())
 }
 

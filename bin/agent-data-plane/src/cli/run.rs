@@ -54,7 +54,10 @@ use saluki_core::{
     runtime::Supervisor,
     topology::{EdgeCondition, TopologyBlueprint},
 };
-use saluki_env::{features, EnvironmentProvider as _, HostProvider as _};
+use saluki_env::{
+    features::{self, Feature, FeatureDetector},
+    EnvironmentProvider as _, HostProvider as _,
+};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::net::ListenAddress;
 use stringtheory::MetaString;
@@ -650,7 +653,8 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     let trace_sampling = trace_sampling.unwrap_or_default();
     // The Azure App Services extension adds function tags to trace payloads, and makes the span-derived primary tags
     // apply.
-    let azure_app_services_extension = features::is_azure_app_services_extension();
+    let azure_app_services_extension = FeatureDetector::for_feature(None, Feature::AzureAppServicesExtension)
+        .is_feature_available(Feature::AzureAppServicesExtension);
     let mut dd_traces_config = trace_configuration(
         &config.domains.traces,
         &config.shared,
