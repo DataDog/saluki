@@ -290,10 +290,22 @@ fn check_size(size: u32, height: u16) -> Option<SizeRejection> {
     }
 }
 
+fn parse_input_admitted(len: usize, limit: usize) -> bool {
+    len <= limit
+}
+
+fn repeat_count_admitted(min: u16, max: Option<u16>) -> bool {
+    min <= MAX_REPEAT
+        && match max {
+            Some(max) => min <= max && max <= MAX_REPEAT,
+            None => true,
+        }
+}
+
 pub(crate) use parse_core as parse_perl;
 
 pub(crate) fn parse_core(pattern: &str, limits: Limits) -> Result<ParsedRegexp, Error> {
-    if pattern.len() > limits.input_bytes {
+    if !parse_input_admitted(pattern.len(), limits.input_bytes) {
         return Err(error(
             ErrorKind::ResourceLimit,
             "input pattern exceeds byte limit",
@@ -809,7 +821,7 @@ impl Parser<'_> {
                 b'*' | b'+' | b'?' => self.repeat(at + 1, b, None, previous_repeat)?,
                 b'{' => {
                     if let Some((end, min, max)) = counted(self.pattern.as_bytes(), at) {
-                        if min > MAX_REPEAT || matches!(max, Some(n) if n > MAX_REPEAT || n < min) {
+                        if !repeat_count_admitted(min, max) {
                             return Err(self.invalid("invalid repeat count", at, end));
                         }
                         self.repeat(end, b, Some((min, max)), previous_repeat)?;
@@ -1128,32 +1140,55 @@ impl Parser<'_> {
     }
 }
 
-fn counted(bytes: &[u8], at: usize) -> Option<(usize, u16, Option<u16>)> {
-    fn number(bytes: &[u8], pos: &mut usize) -> Option<u16> {
-        let first = *bytes.get(*pos)?;
-        if !first.is_ascii_digit() || (first == b'0' && bytes.get(*pos + 1).is_some_and(u8::is_ascii_digit)) {
-            return None;
-        }
-        let mut n = 0u16;
-        while let Some(&b) = bytes.get(*pos).filter(|b| b.is_ascii_digit()) {
-            n = (n * 10 + u16::from(b - b'0')).min(MAX_REPEAT + 1);
-            *pos += 1;
-        }
-        Some(n)
+fn repeat_digit(b: u8) -> bool {
+    b'0' <= b && b <= b'9'
+}
+
+fn counted_number(bytes: &[u8], pos: usize) -> Option<(usize, u16)> {
+    if pos >= bytes.len() {
+        return None;
     }
-    let mut pos = at + 1;
-    let min = number(bytes, &mut pos)?;
-    let max = if bytes.get(pos) == Some(&b',') {
+    let first = bytes[pos];
+    if !repeat_digit(first)
+        || (first == b'0' && pos + 1 < bytes.len() && repeat_digit(bytes[pos + 1]))
+    {
+        return None;
+    }
+    Some(counted_digits(bytes, pos))
+}
+
+fn counted_digits(bytes: &[u8], mut pos: usize) -> (usize, u16) {
+    let mut n = 0u16;
+    while pos < bytes.len() && repeat_digit(bytes[pos]) {
+        n = (n * 10 + u16::from(bytes[pos] - b'0')).min(MAX_REPEAT + 1);
         pos += 1;
-        if bytes.get(pos) == Some(&b'}') {
+    }
+    (pos, n)
+}
+
+fn counted(bytes: &[u8], at: usize) -> Option<(usize, u16, Option<u16>)> {
+    let Some((mut pos, min)) = counted_number(bytes, at + 1) else {
+        return None;
+    };
+    let max = if pos < bytes.len() && bytes[pos] == b',' {
+        pos += 1;
+        if pos < bytes.len() && bytes[pos] == b'}' {
             None
         } else {
-            Some(number(bytes, &mut pos)?)
+            let Some((end, max)) = counted_number(bytes, pos) else {
+                return None;
+            };
+            pos = end;
+            Some(max)
         }
     } else {
         Some(min)
     };
-    (bytes.get(pos) == Some(&b'}')).then_some((pos + 1, min, max))
+    if pos < bytes.len() && bytes[pos] == b'}' {
+        Some((pos + 1, min, max))
+    } else {
+        None
+    }
 }
 
 impl Parser<'_> {
@@ -1440,9 +1475,9 @@ impl Parser<'_> {
             name = rest;
         }
         let tables = if self.flags.has(Flags::FOLD_CASE) {
-            lookup_unicode_property_tables(name)
+            lookup_unicode_property_tables(name.as_bytes())
         } else {
-            lookup_unicode_property(name).map(|base| (base, None))
+            lookup_unicode_property(name.as_bytes()).map(|base| (base, None))
         };
         let (base, fold) = tables.ok_or_else(|| self.invalid("invalid Unicode property", at, self.pos))?;
         let property_len = if base == [(0xD800, 0xDFFF)] {

@@ -10,42 +10,74 @@ pub type RuneRange = (u32, u32);
 pub type PropertyTables = (&'static [RuneRange], Option<&'static [RuneRange]>);
 
 type Span = (u16, u16);
-type PropertyIndex = (&'static str, Span, Span);
+type PropertyIndex = (&'static [u8], Span, Span);
 
 #[inline]
 fn ranges((start, end): Span) -> &'static [RuneRange] {
     &RANGES[usize::from(start)..usize::from(end)]
 }
 
-fn property(name: &str) -> Option<&'static PropertyIndex> {
+fn property(name: &[u8]) -> Option<&'static PropertyIndex> {
     let mut key = [0; MAX_PROPERTY_NAME_LEN];
+    let key = &mut key[..];
     let mut len = 0;
-    for b in name.bytes() {
-        if matches!(b, b'_' | b'-' | b' ') {
-            continue;
+    let mut i = 0;
+    while i < name.len() {
+        let b = name[i];
+        i += 1;
+        if !matches!(b, b'_' | b'-' | b' ') {
+            if len == key.len() {
+                return None;
+            }
+            key[len] = if len == 0 { b.to_ascii_uppercase() } else { b.to_ascii_lowercase() };
+            len += 1;
         }
-        *key.get_mut(len)? = if len == 0 {
-            b.to_ascii_uppercase()
-        } else {
-            b.to_ascii_lowercase()
-        };
-        len += 1;
     }
-    let i = PROPERTIES
-        .binary_search_by(|entry| entry.0.as_bytes().cmp(&key[..len]))
-        .ok()?;
-    Some(&PROPERTIES[i])
+    property_search(&key[..len], 0, PROPERTIES.len())
+}
+
+fn property_search(key: &[u8], lo: usize, hi: usize) -> Option<&'static PropertyIndex> {
+    if lo >= hi {
+        return None;
+    }
+    let mid = lo + (hi - lo) / 2;
+    let entry = &PROPERTIES[mid];
+    match compare_property_keys(key, entry.0) {
+        -1 => property_search(key, lo, mid),
+        0 => Some(entry),
+        _ => property_search(key, mid + 1, hi),
+    }
+}
+
+fn compare_property_keys(left: &[u8], right: &[u8]) -> i8 {
+    let end = left.len().min(right.len());
+    let mut i = 0;
+    while i < end && left[i] == right[i] {
+        i += 1;
+    }
+    if i < end {
+        if left[i] < right[i] { -1 } else { 1 }
+    } else if left.len() < right.len() {
+        -1
+    } else if left.len() > right.len() {
+        1
+    } else {
+        0
+    }
 }
 
 /// Resolves a Go regexp Unicode property to sorted inclusive ranges.
-pub fn lookup_unicode_property(name: &str) -> Option<&'static [RuneRange]> {
-    property(name).map(|&(_, base, _)| ranges(base))
+pub fn lookup_unicode_property(name: &[u8]) -> Option<&'static [RuneRange]> {
+    match property(name) {
+        Some(&(_, base, _)) => Some(ranges(base)),
+        None => None,
+    }
 }
 
 /// Resolves a property and its optional Go case-fold table. Union the tables before negating a class.
-pub fn lookup_unicode_property_tables(name: &str) -> Option<PropertyTables> {
+pub fn lookup_unicode_property_tables(name: &[u8]) -> Option<PropertyTables> {
     let &(_, base, fold) = property(name)?;
-    Some((ranges(base), (fold.0 != fold.1).then(|| ranges(fold))))
+    Some((ranges(base), if fold.0 != fold.1 { Some(ranges(fold)) } else { None }))
 }
 
 /// Returns the next rune in a Go Unicode simple-case-fold cycle, or the input if there is no fold.
@@ -90,8 +122,9 @@ pub fn fold_range(out: &mut Vec<RuneRange>, lo: u32, hi: u32) {
     if lo <= SIMPLE_FOLD[0].0 && hi >= SIMPLE_FOLD[SIMPLE_FOLD.len() - 1].0 {
         return;
     }
-    let start = SIMPLE_FOLD.partition_point(|&(from, _)| from < lo);
-    for &(from, to) in &SIMPLE_FOLD[start..] {
+    let mut i = fold_range_start(lo, 0, SIMPLE_FOLD.len());
+    while i < SIMPLE_FOLD.len() {
+        let (from, to) = SIMPLE_FOLD[i];
         if from > hi {
             break;
         }
@@ -102,6 +135,19 @@ pub fn fold_range(out: &mut Vec<RuneRange>, lo: u32, hi: u32) {
             }
             next = simple_fold(next);
         }
+        i += 1;
+    }
+}
+
+fn fold_range_start(r: u32, lo: usize, hi: usize) -> usize {
+    if lo >= hi {
+        return lo;
+    }
+    let mid = lo + (hi - lo) / 2;
+    if SIMPLE_FOLD[mid].0 < r {
+        fold_range_start(r, mid + 1, hi)
+    } else {
+        fold_range_start(r, lo, mid)
     }
 }
 
@@ -134,206 +180,206 @@ const MAX_PROPERTY_NAME_LEN: usize = 20;
 
 #[rustfmt::skip]
 static PROPERTIES: &[PropertyIndex] = &[
-    ("Adlam", (7643, 7646), (0, 0)),
-    ("Ahom", (7646, 7649), (0, 0)),
-    ("Any", (8489, 8490), (8489, 8490)),
-    ("Arabic", (7649, 7707), (0, 0)),
-    ("Armenian", (7707, 7711), (0, 0)),
-    ("Ascii", (8490, 8491), (8491, 8494)),
-    ("Assigned", (8494, 9201), (8494, 9201)),
-    ("Avestan", (7711, 7713), (0, 0)),
-    ("Balinese", (7713, 7715), (0, 0)),
-    ("Bamum", (7715, 7717), (0, 0)),
-    ("Batak", (7717, 7719), (0, 0)),
-    ("Bengali", (7719, 7733), (0, 0)),
-    ("Bhaiksuki", (7733, 7737), (0, 0)),
-    ("Bopomofo", (7737, 7740), (0, 0)),
-    ("Brahmi", (7740, 7743), (0, 0)),
-    ("Braille", (7743, 7744), (0, 0)),
-    ("Buginese", (7744, 7746), (0, 0)),
-    ("Buhid", (7746, 7747), (0, 0)),
-    ("C", (3360, 4072), (0, 0)),
-    ("Carian", (7747, 7748), (0, 0)),
-    ("Casedletter", (0, 143), (0, 0)),
-    ("Cc", (538, 540), (0, 0)),
-    ("Cf", (659, 680), (0, 0)),
-    ("Chakma", (7748, 7750), (0, 0)),
-    ("Cham", (7750, 7754), (0, 0)),
-    ("Cherokee", (7754, 7757), (0, 0)),
-    ("Chorasmian", (7757, 7758), (0, 0)),
-    ("Closepunctuation", (143, 219), (0, 0)),
-    ("Cn", (5672, 6379), (0, 0)),
-    ("Cntrl", (538, 540), (0, 0)),
-    ("Co", (5026, 5029), (0, 0)),
-    ("Combiningmark", (219, 529), (529, 532)),
-    ("Common", (7758, 7931), (7931, 7933)),
-    ("Connectorpunctuation", (532, 538), (0, 0)),
-    ("Control", (538, 540), (0, 0)),
-    ("Coptic", (7933, 7936), (0, 0)),
-    ("Cs", (5417, 5418), (0, 0)),
-    ("Cuneiform", (7936, 7940), (0, 0)),
-    ("Currencysymbol", (540, 561), (0, 0)),
-    ("Cypriot", (7940, 7946), (0, 0)),
-    ("Cyrillic", (7946, 7956), (0, 0)),
-    ("Dashpunctuation", (561, 580), (0, 0)),
-    ("Decimalnumber", (580, 644), (0, 0)),
-    ("Deseret", (7956, 7957), (0, 0)),
-    ("Devanagari", (7957, 7962), (0, 0)),
-    ("Digit", (580, 644), (0, 0)),
-    ("Dogra", (7962, 7963), (0, 0)),
-    ("Duployan", (7963, 7968), (0, 0)),
-    ("Elbasan", (7968, 7969), (0, 0)),
-    ("Elymaic", (7969, 7970), (0, 0)),
-    ("Enclosingmark", (644, 649), (0, 0)),
-    ("Ethiopic", (7970, 8006), (0, 0)),
-    ("Finalpunctuation", (649, 659), (0, 0)),
-    ("Format", (659, 680), (0, 0)),
-    ("Georgian", (8006, 8016), (0, 0)),
-    ("Glagolitic", (8016, 8022), (0, 0)),
-    ("Gothic", (8022, 8023), (0, 0)),
-    ("Grantha", (8023, 8038), (0, 0)),
-    ("Greek", (8038, 8074), (8074, 8076)),
-    ("Gujarati", (8076, 8090), (0, 0)),
-    ("Gurmukhi", (8090, 8106), (0, 0)),
-    ("Han", (8106, 8127), (0, 0)),
-    ("Hangul", (8127, 8141), (0, 0)),
-    ("Hanunoo", (8141, 8142), (0, 0)),
-    ("Hatran", (8142, 8145), (0, 0)),
-    ("Hebrew", (8145, 8154), (0, 0)),
-    ("Hiragana", (8154, 8160), (0, 0)),
-    ("Inherited", (8160, 8189), (8189, 8192)),
-    ("Initialpunctuation", (680, 691), (0, 0)),
-    ("Javanese", (8192, 8195), (0, 0)),
-    ("Kaithi", (8195, 8197), (0, 0)),
-    ("Kannada", (8197, 8210), (0, 0)),
-    ("Katakana", (8210, 8224), (0, 0)),
-    ("Kawi", (8224, 8227), (0, 0)),
-    ("Kharoshthi", (8227, 8235), (0, 0)),
-    ("Khmer", (8235, 8239), (0, 0)),
-    ("Khojki", (8239, 8241), (0, 0)),
-    ("Khudawadi", (8241, 8243), (0, 0)),
-    ("L", (691, 1350), (1350, 1351)),
-    ("Lao", (8243, 8254), (0, 0)),
-    ("Latin", (8254, 8293), (0, 0)),
-    ("Lc", (0, 143), (0, 0)),
-    ("Lepcha", (8293, 8296), (0, 0)),
-    ("Letter", (691, 1350), (1350, 1351)),
-    ("Letternumber", (1351, 1363), (0, 0)),
-    ("Limbu", (8296, 8301), (0, 0)),
-    ("Lineseparator", (1363, 1364), (0, 0)),
-    ("Lisu", (8301, 8303), (0, 0)),
-    ("Ll", (1364, 2022), (2022, 2629)),
-    ("Lm", (2693, 2764), (0, 0)),
-    ("Lo", (4072, 4582), (0, 0)),
-    ("Lowercaseletter", (1364, 2022), (2022, 2629)),
-    ("Lt", (5650, 5660), (5660, 5672)),
-    ("Lu", (6379, 7025), (7025, 7643)),
-    ("Lycian", (8303, 8304), (0, 0)),
-    ("Lydian", (8304, 8306), (0, 0)),
-    ("M", (219, 529), (529, 532)),
-    ("Mahajani", (8306, 8307), (0, 0)),
-    ("Makasar", (8307, 8308), (0, 0)),
-    ("Malayalam", (8308, 8315), (0, 0)),
-    ("Mandaic", (8315, 8317), (0, 0)),
-    ("Manichaean", (8317, 8319), (0, 0)),
-    ("Marchen", (8319, 8322), (0, 0)),
-    ("Mark", (219, 529), (529, 532)),
-    ("Mathsymbol", (2629, 2693), (0, 0)),
-    ("Mc", (5235, 5417), (0, 0)),
-    ("Me", (644, 649), (0, 0)),
-    ("Medefaidrin", (8322, 8323), (0, 0)),
-    ("Miao", (8323, 8326), (0, 0)),
-    ("Mn", (2795, 3141), (3141, 3144)),
-    ("Modi", (8326, 8328), (0, 0)),
-    ("Modifierletter", (2693, 2764), (0, 0)),
-    ("Modifiersymbol", (2764, 2795), (0, 0)),
-    ("Mongolian", (8328, 8334), (0, 0)),
-    ("Mro", (8334, 8337), (0, 0)),
-    ("Multani", (8337, 8342), (0, 0)),
-    ("Myanmar", (8342, 8345), (0, 0)),
-    ("N", (3144, 3281), (0, 0)),
-    ("Nabataean", (8345, 8347), (0, 0)),
-    ("Nandinagari", (8347, 8350), (0, 0)),
-    ("Nd", (580, 644), (0, 0)),
-    ("Newa", (8350, 8352), (0, 0)),
-    ("Nko", (8352, 8354), (0, 0)),
-    ("Nl", (1351, 1363), (0, 0)),
-    ("No", (4582, 4654), (0, 0)),
-    ("Nonspacingmark", (2795, 3141), (3141, 3144)),
-    ("Number", (3144, 3281), (0, 0)),
-    ("Nushu", (8354, 8356), (0, 0)),
-    ("Ogham", (8356, 8357), (0, 0)),
-    ("Openpunctuation", (3281, 3360), (0, 0)),
-    ("Oriya", (8357, 8371), (0, 0)),
-    ("Osage", (8371, 8373), (0, 0)),
-    ("Osmanya", (8373, 8375), (0, 0)),
-    ("Other", (3360, 4072), (0, 0)),
-    ("Otherletter", (4072, 4582), (0, 0)),
-    ("Othernumber", (4582, 4654), (0, 0)),
-    ("Otherpunctuation", (4654, 4841), (0, 0)),
-    ("Othersymbol", (4841, 5025), (0, 0)),
-    ("P", (5029, 5220), (0, 0)),
-    ("Palmyrene", (8375, 8376), (0, 0)),
-    ("Paragraphseparator", (5025, 5026), (0, 0)),
-    ("Pc", (532, 538), (0, 0)),
-    ("Pd", (561, 580), (0, 0)),
-    ("Pe", (143, 219), (0, 0)),
-    ("Pf", (649, 659), (0, 0)),
-    ("Phoenician", (8376, 8378), (0, 0)),
-    ("Pi", (680, 691), (0, 0)),
-    ("Po", (4654, 4841), (0, 0)),
-    ("Privateuse", (5026, 5029), (0, 0)),
-    ("Ps", (3281, 3360), (0, 0)),
-    ("Punct", (5029, 5220), (0, 0)),
-    ("Punctuation", (5029, 5220), (0, 0)),
-    ("Rejang", (8378, 8380), (0, 0)),
-    ("Runic", (8380, 8382), (0, 0)),
-    ("S", (5418, 5650), (0, 0)),
-    ("Samaritan", (8382, 8384), (0, 0)),
-    ("Saurashtra", (8384, 8386), (0, 0)),
-    ("Sc", (540, 561), (0, 0)),
-    ("Separator", (5220, 5228), (0, 0)),
-    ("Sharada", (8386, 8387), (0, 0)),
-    ("Shavian", (8387, 8388), (0, 0)),
-    ("Siddham", (8388, 8390), (0, 0)),
-    ("Sinhala", (8390, 8403), (0, 0)),
-    ("Sk", (2764, 2795), (0, 0)),
-    ("Sm", (2629, 2693), (0, 0)),
-    ("So", (4841, 5025), (0, 0)),
-    ("Sogdian", (8403, 8404), (0, 0)),
-    ("Soyombo", (8404, 8405), (0, 0)),
-    ("Spaceseparator", (5228, 5235), (0, 0)),
-    ("Spacingmark", (5235, 5417), (0, 0)),
-    ("Sundanese", (8405, 8407), (0, 0)),
-    ("Surrogate", (5417, 5418), (0, 0)),
-    ("Symbol", (5418, 5650), (0, 0)),
-    ("Syriac", (8407, 8411), (0, 0)),
-    ("Tagalog", (8411, 8413), (0, 0)),
-    ("Tagbanwa", (8413, 8416), (0, 0)),
-    ("Takri", (8416, 8418), (0, 0)),
-    ("Tamil", (8418, 8436), (0, 0)),
-    ("Tangsa", (8436, 8438), (0, 0)),
-    ("Tangut", (8438, 8442), (0, 0)),
-    ("Telugu", (8442, 8455), (0, 0)),
-    ("Thaana", (8455, 8456), (0, 0)),
-    ("Thai", (8456, 8458), (0, 0)),
-    ("Tibetan", (8458, 8465), (0, 0)),
-    ("Tifinagh", (8465, 8468), (0, 0)),
-    ("Tirhuta", (8468, 8470), (0, 0)),
-    ("Titlecaseletter", (5650, 5660), (5660, 5672)),
-    ("Toto", (8470, 8471), (0, 0)),
-    ("Ugaritic", (8471, 8473), (0, 0)),
-    ("Unassigned", (5672, 6379), (0, 0)),
-    ("Uppercaseletter", (6379, 7025), (7025, 7643)),
-    ("Vai", (8473, 8474), (0, 0)),
-    ("Vithkuqi", (8474, 8482), (0, 0)),
-    ("Wancho", (8482, 8484), (0, 0)),
-    ("Yezidi", (8484, 8487), (0, 0)),
-    ("Yi", (8487, 8489), (0, 0)),
-    ("Z", (5220, 5228), (0, 0)),
-    ("Zl", (1363, 1364), (0, 0)),
-    ("Zp", (5025, 5026), (0, 0)),
-    ("Zs", (5228, 5235), (0, 0)),
+    (b"Adlam", (7643, 7646), (0, 0)),
+    (b"Ahom", (7646, 7649), (0, 0)),
+    (b"Any", (8489, 8490), (8489, 8490)),
+    (b"Arabic", (7649, 7707), (0, 0)),
+    (b"Armenian", (7707, 7711), (0, 0)),
+    (b"Ascii", (8490, 8491), (8491, 8494)),
+    (b"Assigned", (8494, 9201), (8494, 9201)),
+    (b"Avestan", (7711, 7713), (0, 0)),
+    (b"Balinese", (7713, 7715), (0, 0)),
+    (b"Bamum", (7715, 7717), (0, 0)),
+    (b"Batak", (7717, 7719), (0, 0)),
+    (b"Bengali", (7719, 7733), (0, 0)),
+    (b"Bhaiksuki", (7733, 7737), (0, 0)),
+    (b"Bopomofo", (7737, 7740), (0, 0)),
+    (b"Brahmi", (7740, 7743), (0, 0)),
+    (b"Braille", (7743, 7744), (0, 0)),
+    (b"Buginese", (7744, 7746), (0, 0)),
+    (b"Buhid", (7746, 7747), (0, 0)),
+    (b"C", (3360, 4072), (0, 0)),
+    (b"Carian", (7747, 7748), (0, 0)),
+    (b"Casedletter", (0, 143), (0, 0)),
+    (b"Cc", (538, 540), (0, 0)),
+    (b"Cf", (659, 680), (0, 0)),
+    (b"Chakma", (7748, 7750), (0, 0)),
+    (b"Cham", (7750, 7754), (0, 0)),
+    (b"Cherokee", (7754, 7757), (0, 0)),
+    (b"Chorasmian", (7757, 7758), (0, 0)),
+    (b"Closepunctuation", (143, 219), (0, 0)),
+    (b"Cn", (5672, 6379), (0, 0)),
+    (b"Cntrl", (538, 540), (0, 0)),
+    (b"Co", (5026, 5029), (0, 0)),
+    (b"Combiningmark", (219, 529), (529, 532)),
+    (b"Common", (7758, 7931), (7931, 7933)),
+    (b"Connectorpunctuation", (532, 538), (0, 0)),
+    (b"Control", (538, 540), (0, 0)),
+    (b"Coptic", (7933, 7936), (0, 0)),
+    (b"Cs", (5417, 5418), (0, 0)),
+    (b"Cuneiform", (7936, 7940), (0, 0)),
+    (b"Currencysymbol", (540, 561), (0, 0)),
+    (b"Cypriot", (7940, 7946), (0, 0)),
+    (b"Cyrillic", (7946, 7956), (0, 0)),
+    (b"Dashpunctuation", (561, 580), (0, 0)),
+    (b"Decimalnumber", (580, 644), (0, 0)),
+    (b"Deseret", (7956, 7957), (0, 0)),
+    (b"Devanagari", (7957, 7962), (0, 0)),
+    (b"Digit", (580, 644), (0, 0)),
+    (b"Dogra", (7962, 7963), (0, 0)),
+    (b"Duployan", (7963, 7968), (0, 0)),
+    (b"Elbasan", (7968, 7969), (0, 0)),
+    (b"Elymaic", (7969, 7970), (0, 0)),
+    (b"Enclosingmark", (644, 649), (0, 0)),
+    (b"Ethiopic", (7970, 8006), (0, 0)),
+    (b"Finalpunctuation", (649, 659), (0, 0)),
+    (b"Format", (659, 680), (0, 0)),
+    (b"Georgian", (8006, 8016), (0, 0)),
+    (b"Glagolitic", (8016, 8022), (0, 0)),
+    (b"Gothic", (8022, 8023), (0, 0)),
+    (b"Grantha", (8023, 8038), (0, 0)),
+    (b"Greek", (8038, 8074), (8074, 8076)),
+    (b"Gujarati", (8076, 8090), (0, 0)),
+    (b"Gurmukhi", (8090, 8106), (0, 0)),
+    (b"Han", (8106, 8127), (0, 0)),
+    (b"Hangul", (8127, 8141), (0, 0)),
+    (b"Hanunoo", (8141, 8142), (0, 0)),
+    (b"Hatran", (8142, 8145), (0, 0)),
+    (b"Hebrew", (8145, 8154), (0, 0)),
+    (b"Hiragana", (8154, 8160), (0, 0)),
+    (b"Inherited", (8160, 8189), (8189, 8192)),
+    (b"Initialpunctuation", (680, 691), (0, 0)),
+    (b"Javanese", (8192, 8195), (0, 0)),
+    (b"Kaithi", (8195, 8197), (0, 0)),
+    (b"Kannada", (8197, 8210), (0, 0)),
+    (b"Katakana", (8210, 8224), (0, 0)),
+    (b"Kawi", (8224, 8227), (0, 0)),
+    (b"Kharoshthi", (8227, 8235), (0, 0)),
+    (b"Khmer", (8235, 8239), (0, 0)),
+    (b"Khojki", (8239, 8241), (0, 0)),
+    (b"Khudawadi", (8241, 8243), (0, 0)),
+    (b"L", (691, 1350), (1350, 1351)),
+    (b"Lao", (8243, 8254), (0, 0)),
+    (b"Latin", (8254, 8293), (0, 0)),
+    (b"Lc", (0, 143), (0, 0)),
+    (b"Lepcha", (8293, 8296), (0, 0)),
+    (b"Letter", (691, 1350), (1350, 1351)),
+    (b"Letternumber", (1351, 1363), (0, 0)),
+    (b"Limbu", (8296, 8301), (0, 0)),
+    (b"Lineseparator", (1363, 1364), (0, 0)),
+    (b"Lisu", (8301, 8303), (0, 0)),
+    (b"Ll", (1364, 2022), (2022, 2629)),
+    (b"Lm", (2693, 2764), (0, 0)),
+    (b"Lo", (4072, 4582), (0, 0)),
+    (b"Lowercaseletter", (1364, 2022), (2022, 2629)),
+    (b"Lt", (5650, 5660), (5660, 5672)),
+    (b"Lu", (6379, 7025), (7025, 7643)),
+    (b"Lycian", (8303, 8304), (0, 0)),
+    (b"Lydian", (8304, 8306), (0, 0)),
+    (b"M", (219, 529), (529, 532)),
+    (b"Mahajani", (8306, 8307), (0, 0)),
+    (b"Makasar", (8307, 8308), (0, 0)),
+    (b"Malayalam", (8308, 8315), (0, 0)),
+    (b"Mandaic", (8315, 8317), (0, 0)),
+    (b"Manichaean", (8317, 8319), (0, 0)),
+    (b"Marchen", (8319, 8322), (0, 0)),
+    (b"Mark", (219, 529), (529, 532)),
+    (b"Mathsymbol", (2629, 2693), (0, 0)),
+    (b"Mc", (5235, 5417), (0, 0)),
+    (b"Me", (644, 649), (0, 0)),
+    (b"Medefaidrin", (8322, 8323), (0, 0)),
+    (b"Miao", (8323, 8326), (0, 0)),
+    (b"Mn", (2795, 3141), (3141, 3144)),
+    (b"Modi", (8326, 8328), (0, 0)),
+    (b"Modifierletter", (2693, 2764), (0, 0)),
+    (b"Modifiersymbol", (2764, 2795), (0, 0)),
+    (b"Mongolian", (8328, 8334), (0, 0)),
+    (b"Mro", (8334, 8337), (0, 0)),
+    (b"Multani", (8337, 8342), (0, 0)),
+    (b"Myanmar", (8342, 8345), (0, 0)),
+    (b"N", (3144, 3281), (0, 0)),
+    (b"Nabataean", (8345, 8347), (0, 0)),
+    (b"Nandinagari", (8347, 8350), (0, 0)),
+    (b"Nd", (580, 644), (0, 0)),
+    (b"Newa", (8350, 8352), (0, 0)),
+    (b"Nko", (8352, 8354), (0, 0)),
+    (b"Nl", (1351, 1363), (0, 0)),
+    (b"No", (4582, 4654), (0, 0)),
+    (b"Nonspacingmark", (2795, 3141), (3141, 3144)),
+    (b"Number", (3144, 3281), (0, 0)),
+    (b"Nushu", (8354, 8356), (0, 0)),
+    (b"Ogham", (8356, 8357), (0, 0)),
+    (b"Openpunctuation", (3281, 3360), (0, 0)),
+    (b"Oriya", (8357, 8371), (0, 0)),
+    (b"Osage", (8371, 8373), (0, 0)),
+    (b"Osmanya", (8373, 8375), (0, 0)),
+    (b"Other", (3360, 4072), (0, 0)),
+    (b"Otherletter", (4072, 4582), (0, 0)),
+    (b"Othernumber", (4582, 4654), (0, 0)),
+    (b"Otherpunctuation", (4654, 4841), (0, 0)),
+    (b"Othersymbol", (4841, 5025), (0, 0)),
+    (b"P", (5029, 5220), (0, 0)),
+    (b"Palmyrene", (8375, 8376), (0, 0)),
+    (b"Paragraphseparator", (5025, 5026), (0, 0)),
+    (b"Pc", (532, 538), (0, 0)),
+    (b"Pd", (561, 580), (0, 0)),
+    (b"Pe", (143, 219), (0, 0)),
+    (b"Pf", (649, 659), (0, 0)),
+    (b"Phoenician", (8376, 8378), (0, 0)),
+    (b"Pi", (680, 691), (0, 0)),
+    (b"Po", (4654, 4841), (0, 0)),
+    (b"Privateuse", (5026, 5029), (0, 0)),
+    (b"Ps", (3281, 3360), (0, 0)),
+    (b"Punct", (5029, 5220), (0, 0)),
+    (b"Punctuation", (5029, 5220), (0, 0)),
+    (b"Rejang", (8378, 8380), (0, 0)),
+    (b"Runic", (8380, 8382), (0, 0)),
+    (b"S", (5418, 5650), (0, 0)),
+    (b"Samaritan", (8382, 8384), (0, 0)),
+    (b"Saurashtra", (8384, 8386), (0, 0)),
+    (b"Sc", (540, 561), (0, 0)),
+    (b"Separator", (5220, 5228), (0, 0)),
+    (b"Sharada", (8386, 8387), (0, 0)),
+    (b"Shavian", (8387, 8388), (0, 0)),
+    (b"Siddham", (8388, 8390), (0, 0)),
+    (b"Sinhala", (8390, 8403), (0, 0)),
+    (b"Sk", (2764, 2795), (0, 0)),
+    (b"Sm", (2629, 2693), (0, 0)),
+    (b"So", (4841, 5025), (0, 0)),
+    (b"Sogdian", (8403, 8404), (0, 0)),
+    (b"Soyombo", (8404, 8405), (0, 0)),
+    (b"Spaceseparator", (5228, 5235), (0, 0)),
+    (b"Spacingmark", (5235, 5417), (0, 0)),
+    (b"Sundanese", (8405, 8407), (0, 0)),
+    (b"Surrogate", (5417, 5418), (0, 0)),
+    (b"Symbol", (5418, 5650), (0, 0)),
+    (b"Syriac", (8407, 8411), (0, 0)),
+    (b"Tagalog", (8411, 8413), (0, 0)),
+    (b"Tagbanwa", (8413, 8416), (0, 0)),
+    (b"Takri", (8416, 8418), (0, 0)),
+    (b"Tamil", (8418, 8436), (0, 0)),
+    (b"Tangsa", (8436, 8438), (0, 0)),
+    (b"Tangut", (8438, 8442), (0, 0)),
+    (b"Telugu", (8442, 8455), (0, 0)),
+    (b"Thaana", (8455, 8456), (0, 0)),
+    (b"Thai", (8456, 8458), (0, 0)),
+    (b"Tibetan", (8458, 8465), (0, 0)),
+    (b"Tifinagh", (8465, 8468), (0, 0)),
+    (b"Tirhuta", (8468, 8470), (0, 0)),
+    (b"Titlecaseletter", (5650, 5660), (5660, 5672)),
+    (b"Toto", (8470, 8471), (0, 0)),
+    (b"Ugaritic", (8471, 8473), (0, 0)),
+    (b"Unassigned", (5672, 6379), (0, 0)),
+    (b"Uppercaseletter", (6379, 7025), (7025, 7643)),
+    (b"Vai", (8473, 8474), (0, 0)),
+    (b"Vithkuqi", (8474, 8482), (0, 0)),
+    (b"Wancho", (8482, 8484), (0, 0)),
+    (b"Yezidi", (8484, 8487), (0, 0)),
+    (b"Yi", (8487, 8489), (0, 0)),
+    (b"Z", (5220, 5228), (0, 0)),
+    (b"Zl", (1363, 1364), (0, 0)),
+    (b"Zp", (5025, 5026), (0, 0)),
+    (b"Zs", (5228, 5235), (0, 0)),
 ];
 
 #[rustfmt::skip]

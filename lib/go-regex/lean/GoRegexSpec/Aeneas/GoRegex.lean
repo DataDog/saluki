@@ -136,7 +136,7 @@ def compile.emit
     ok (r1, insts, budget)
 
 /-- [go_regex::unicode_tables::ASCII_FOLD]
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 2910:0-2922:2 -/
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 2956:0-2968:2 -/
 @[global_simps, irreducible]
 def unicode_tables.ASCII_FOLD : Array Std.U16 128#usize :=
   Array.make 128#usize [
@@ -158,7 +158,7 @@ def unicode_tables.ASCII_FOLD : Array Std.U16 128#usize :=
     ]
 
 /-- [go_regex::unicode_tables::SIMPLE_FOLD]
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 2330:0-2907:2 -/
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 2376:0-2953:2 -/
 def simpleFoldPart0 : {rows : List (Nat × Nat) // rows.length = 64} :=
   ⟨[
     (65, 97), (66, 98), (67, 99), (68, 100),
@@ -1082,7 +1082,7 @@ noncomputable def unicode_tables.SIMPLE_FOLD : Slice (Std.U32 × Std.U32) :=
         simpleFoldPart40.2, simpleFoldPart41.2, simpleFoldPart42.2, simpleFoldPart43.2, simpleFoldPart44.2]; decide))
 
 /-- [go_regex::unicode_tables::simple_fold_search]:
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 60:0-74:1 -/
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 92:0-106:1 -/
 noncomputable def unicode_tables.simple_fold_search
   (r : Std.U32) (lo : Std.Usize) (hi : Std.Usize) : Result Std.U32 := do
   if lo >= hi
@@ -1104,7 +1104,7 @@ noncomputable def unicode_tables.simple_fold_search
 partial_fixpoint
 
 /-- [go_regex::unicode_tables::simple_fold]:
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 85:0-90:1
     Visibility: public -/
 noncomputable def unicode_tables.simple_fold (r : Std.U32) : Result Std.U32 := do
   if r < 128#u32
@@ -2848,14 +2848,14 @@ def dfa.pending_pc
         else ok (none, stack_len, index)
 
 /-- [go_regex::unicode_tables::{impl core::ops::function::Fn<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call]:
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 85:0-90:1
     Visibility: public -/
 noncomputable def P.Insts.CoreOpsFunctionFnTupleU32U32.call
   (state : Std.U32 → Result Std.U32) (args : Std.U32) : Result Std.U32 := do
   unicode_tables.simple_fold args
 
 /-- [go_regex::unicode_tables::{impl core::ops::function::FnMut<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call_mut]:
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 85:0-90:1
     Visibility: public -/
 noncomputable def P.Insts.CoreOpsFunctionFnMutTupleU32U32.call_mut
   (state : Std.U32 → Result Std.U32) (args : Std.U32) :
@@ -2865,14 +2865,14 @@ noncomputable def P.Insts.CoreOpsFunctionFnMutTupleU32U32.call_mut
   ok (i, state)
 
 /-- [go_regex::unicode_tables::{impl core::ops::function::FnOnce<(u32,), u32> for go_regex::unicode_tables::simple_fold}::call_once]:
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 85:0-90:1
     Visibility: public -/
 noncomputable def P.Insts.CoreOpsFunctionFnOnceTupleU32U32.call_once
   (state : Std.U32 → Result Std.U32) (args : Std.U32) : Result Std.U32 := do
   unicode_tables.simple_fold args
 
 /-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::FnOnce<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 85:0-90:1 -/
 @[reducible]
 noncomputable def P.Insts.CoreOpsFunctionFnOnceTupleU32U32 : core.ops.function.FnOnce
   (Std.U32 → Result Std.U32) Std.U32 Std.U32 := {
@@ -2880,7 +2880,7 @@ noncomputable def P.Insts.CoreOpsFunctionFnOnceTupleU32U32 : core.ops.function.F
 }
 
 /-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::FnMut<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 85:0-90:1 -/
 @[reducible]
 noncomputable def P.Insts.CoreOpsFunctionFnMutTupleU32U32 : core.ops.function.FnMut (Std.U32
   → Result Std.U32) Std.U32 Std.U32 := {
@@ -2889,7 +2889,7 @@ noncomputable def P.Insts.CoreOpsFunctionFnMutTupleU32U32 : core.ops.function.Fn
 }
 
 /-- Trait implementation: [go_regex::unicode_tables::{impl core::ops::function::Fn<(u32,), u32> for go_regex::unicode_tables::simple_fold}]
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 53:0-58:1 -/
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 85:0-90:1 -/
 @[reducible]
 noncomputable def P.Insts.CoreOpsFunctionFnTupleU32U32 : core.ops.function.Fn (Std.U32 →
   Result Std.U32) Std.U32 Std.U32 := {
@@ -8108,7 +8108,7 @@ structure replace.ReferenceChars where
   pos : Std.Usize
 
 /-- [go_regex::unicode_tables::LETTER_OR_DIGIT]
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 2185:0-2327:2 -/
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 2231:0-2373:2 -/
 def letterOrDigitPart0 : {rows : List (Nat × Nat) // rows.length = 64} :=
   ⟨[
     (48, 57), (65, 90), (97, 122), (170, 170),
@@ -8349,7 +8349,7 @@ noncomputable def unicode_tables.LETTER_OR_DIGIT : Slice (Std.U32 × Std.U32) :=
         letterOrDigitPart8.2, letterOrDigitPart9.2, letterOrDigitPart10.2, letterOrDigitPart11.2]; decide))
 
 /-- [go_regex::unicode_tables::letter_or_digit_search]:
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 117:0-131:1 -/
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 163:0-177:1 -/
 noncomputable def unicode_tables.letter_or_digit_search
   (rune : Std.U32) (lo : Std.Usize) (hi : Std.Usize) : Result Bool := do
   if lo >= hi
@@ -8372,7 +8372,7 @@ noncomputable def unicode_tables.letter_or_digit_search
 partial_fixpoint
 
 /-- [go_regex::unicode_tables::is_unicode_letter_or_digit]:
-    Source: 'lib/go-regex/src/unicode_tables.rs', lines 110:0-115:1
+    Source: 'lib/go-regex/src/unicode_tables.rs', lines 156:0-161:1
     Visibility: public -/
 noncomputable def unicode_tables.is_unicode_letter_or_digit
   (rune : Std.U32) : Result Bool := do
@@ -8859,6 +8859,10 @@ def syntax.MAX_SIZE : Result Std.U32 := do
     Source: 'lib/go-regex/src/syntax.rs', lines 191:0-191:40 -/
 @[global_simps, irreducible] def syntax.MAX_HEIGHT : Std.U16 := 1000#u16
 
+/-- [go_regex::syntax::MAX_REPEAT]
+    Source: 'lib/go-regex/src/syntax.rs', lines 193:0-193:29 -/
+@[global_simps, irreducible] def syntax.MAX_REPEAT : Std.U16 := 1000#u16
+
 /-- [go_regex::syntax::SizeRejection]
     Source: 'lib/go-regex/src/syntax.rs', lines 278:0-281:1 -/
 @[discriminant isize]
@@ -8880,8 +8884,195 @@ def syntax.check_size
     then ok (some syntax.SizeRejection.Height)
     else ok none
 
+/-- [go_regex::syntax::parse_input_admitted]:
+    Source: 'lib/go-regex/src/syntax.rs', lines 293:0-295:1 -/
+def syntax.parse_input_admitted
+  (len : Std.Usize) (limit : Std.Usize) : Result Bool := do
+  ok (len <= limit)
+
+/-- [go_regex::syntax::repeat_count_admitted]:
+    Source: 'lib/go-regex/src/syntax.rs', lines 297:0-303:1 -/
+def syntax.repeat_count_admitted
+  (min : Std.U16) (max : Option Std.U16) : Result Bool := do
+  if min <= syntax.MAX_REPEAT
+  then
+    match max with
+    | none => ok true
+    | some max1 =>
+      if min <= max1
+      then ok (max1 <= syntax.MAX_REPEAT)
+      else ok false
+  else ok false
+
+/-- [go_regex::syntax::repeat_digit]:
+    Source: 'lib/go-regex/src/syntax.rs', lines 1143:0-1145:1 -/
+def syntax.repeat_digit (b : Std.U8) : Result Bool := do
+  if 48#u8 <= b
+  then ok (b <= 57#u8)
+  else ok false
+
+/-- [go_regex::syntax::counted_digits]: loop body 0:
+    Source: 'lib/go-regex/src/syntax.rs', lines 1162:4-1165:5 -/
+@[rust_loop_body]
+def syntax.counted_digits_loop.body
+  (bytes : Slice Std.U8) (pos : Std.Usize) (n : Std.U16) :
+  Result (ControlFlow (Std.Usize × Std.U16) (Std.Usize × Std.U16))
+  := do
+  let i := Slice.len bytes
+  if pos < i
+  then
+    let i1 ← Slice.index_usize bytes pos
+    let b ← syntax.repeat_digit i1
+    if b
+    then
+      let i2 ← n * 10#u16
+      let i3 ← i1 - 48#u8
+      let i4 ← lift (core.convert.num.FromU16U8.from i3)
+      let i5 ← i2 + i4
+      let i6 ← syntax.MAX_REPEAT + 1#u16
+      let n1 ← lift (core.cmp.impls.OrdU16.min i5 i6)
+      let pos1 ← pos + 1#usize
+      ok (cont (pos1, n1))
+    else ok (done (pos, n))
+  else ok (done (pos, n))
+
+/-- [go_regex::syntax::counted_digits]: loop 0:
+    Source: 'lib/go-regex/src/syntax.rs', lines 1162:4-1165:5 -/
+@[rust_loop]
+def syntax.counted_digits_loop
+  (bytes : Slice Std.U8) (pos : Std.Usize) (n : Std.U16) :
+  Result (Std.Usize × Std.U16)
+  := do
+  loop
+    (fun (pos1, n1) => syntax.counted_digits_loop.body bytes pos1 n1)
+    (pos, n)
+
+/-- [go_regex::syntax::counted_digits]:
+    Source: 'lib/go-regex/src/syntax.rs', lines 1160:0-1167:1 -/
+@[reducible]
+def syntax.counted_digits
+  (bytes : Slice Std.U8) (pos : Std.Usize) :
+  Result (Std.Usize × Std.U16)
+  := do
+  syntax.counted_digits_loop bytes pos 0#u16
+
+/-- [go_regex::syntax::counted_number]:
+    Source: 'lib/go-regex/src/syntax.rs', lines 1147:0-1158:1 -/
+def syntax.counted_number
+  (bytes : Slice Std.U8) (pos : Std.Usize) :
+  Result (Option (Std.Usize × Std.U16))
+  := do
+  let i := Slice.len bytes
+  if pos >= i
+  then ok none
+  else
+    let first ← Slice.index_usize bytes pos
+    let b ← syntax.repeat_digit first
+    if b
+    then
+      if first = 48#u8
+      then
+        let i1 ← pos + 1#usize
+        let i2 := Slice.len bytes
+        if i1 < i2
+        then
+          let i3 ← Slice.index_usize bytes i1
+          let b1 ← syntax.repeat_digit i3
+          if b1
+          then ok none
+          else let p ← syntax.counted_digits bytes pos
+               ok (some p)
+        else let p ← syntax.counted_digits bytes pos
+             ok (some p)
+      else let p ← syntax.counted_digits bytes pos
+           ok (some p)
+    else ok none
+
+/-- [go_regex::syntax::counted]:
+    Source: 'lib/go-regex/src/syntax.rs', lines 1169:0-1192:1 -/
+def syntax.counted
+  (bytes : Slice Std.U8) («at» : Std.Usize) :
+  Result (Option (Std.Usize × Std.U16 × (Option Std.U16)))
+  := do
+  let i ← «at» + 1#usize
+  let o ← syntax.counted_number bytes i
+  match o with
+  | none => ok none
+  | some p =>
+    let (pos, min) := p
+    let i1 := Slice.len bytes
+    if pos < i1
+    then
+      let i2 ← Slice.index_usize bytes pos
+      if i2 = 44#u8
+      then
+        let pos1 ← pos + 1#usize
+        let i3 := Slice.len bytes
+        if pos1 < i3
+        then
+          let i4 ← Slice.index_usize bytes pos1
+          if i4 = 125#u8
+          then
+            let i5 := Slice.len bytes
+            if pos1 < i5
+            then
+              if i4 = 125#u8
+              then let i6 ← pos1 + 1#usize
+                   ok (some (i6, min, none))
+              else ok none
+            else ok none
+          else
+            let o1 ← syntax.counted_number bytes pos1
+            match o1 with
+            | none => ok none
+            | some p1 =>
+              let («end», max) := p1
+              let i5 := Slice.len bytes
+              if «end» < i5
+              then
+                let i6 ← Slice.index_usize bytes «end»
+                if i6 = 125#u8
+                then let i7 ← «end» + 1#usize
+                     ok (some (i7, min, some max))
+                else ok none
+              else ok none
+        else
+          let o1 ← syntax.counted_number bytes pos1
+          match o1 with
+          | none => ok none
+          | some p1 =>
+            let («end», max) := p1
+            let i4 := Slice.len bytes
+            if «end» < i4
+            then
+              let i5 ← Slice.index_usize bytes «end»
+              if i5 = 125#u8
+              then let i6 ← «end» + 1#usize
+                   ok (some (i6, min, some max))
+              else ok none
+            else ok none
+      else
+        let i3 := Slice.len bytes
+        if pos < i3
+        then
+          if i2 = 125#u8
+          then let i4 ← pos + 1#usize
+               ok (some (i4, min, some min))
+          else ok none
+        else ok none
+    else
+      let i2 := Slice.len bytes
+      if pos < i2
+      then
+        let i3 ← Slice.index_usize bytes pos
+        if i3 = 125#u8
+        then let i4 ← pos + 1#usize
+             ok (some (i4, min, some min))
+        else ok none
+      else ok none
+
 /-- [go_regex::syntax::coalesce_concat]: loop body 1:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2364:16-2368:17 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2399:16-2403:17 -/
 @[rust_loop_body]
 def syntax.coalesce_concat_loop0_loop0.body
   (i : Std.Usize) (children : alloc.vec.Vec Std.U32) (j : Std.Usize) :
@@ -8899,7 +9090,7 @@ def syntax.coalesce_concat_loop0_loop0.body
   else ok (done children)
 
 /-- [go_regex::syntax::coalesce_concat]: loop 1:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2364:16-2368:17 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2399:16-2403:17 -/
 @[rust_loop]
 def syntax.coalesce_concat_loop0_loop0
   (children : alloc.vec.Vec Std.U32) (i : Std.Usize) (j : Std.Usize) :
@@ -8911,7 +9102,7 @@ def syntax.coalesce_concat_loop0_loop0
     (children, j)
 
 /-- [go_regex::syntax::coalesce_concat]: loop body 0:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2358:4-2376:5 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2393:4-2411:5 -/
 @[rust_loop_body]
 def syntax.coalesce_concat_loop0.body
   (nodes : Slice syntax.Node) (source : Std.Usize) («end» : Std.Usize)
@@ -8948,7 +9139,7 @@ def syntax.coalesce_concat_loop0.body
   else ok (done (children, copied))
 
 /-- [go_regex::syntax::coalesce_concat]: loop 0:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2358:4-2376:5 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2393:4-2411:5 -/
 @[rust_loop]
 def syntax.coalesce_concat_loop0
   (nodes : Slice syntax.Node) (children : alloc.vec.Vec Std.U32)
@@ -8963,7 +9154,7 @@ def syntax.coalesce_concat_loop0
     (children, i, previous, copied)
 
 /-- [go_regex::syntax::coalesce_concat]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2351:0-2386:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2386:0-2421:1 -/
 def syntax.coalesce_concat
   (nodes : Slice syntax.Node) (children : alloc.vec.Vec Std.U32)
   (span : syntax.PoolSpan) :
