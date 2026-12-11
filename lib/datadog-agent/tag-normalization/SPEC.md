@@ -12,7 +12,7 @@ marked like this one. This crate, `datadog-agent-tag-normalization`, implements
 it for ADP. Its `testdata/` vectors are vendored unchanged from the Agent's
 `pkg/metrics/tagname/testdata/`, as of DataDog/datadog-agent#60236. ADP's
 metric-name normalization is
-`bin/agent-data-plane/src/components/metric_name.rs`.
+`lib/saluki-transform-kernels/src/metric_name.rs`.
 
 The key words MUST, MUST NOT and MAY are used as in RFC 2119.
 
@@ -269,9 +269,10 @@ To agree with the intake:
 - Configuration is reported as received. Normalization happens only inside the
   compiled matcher.
 
-**In ADP:** the tag filter list is implemented in `bin/agent-data-
-plane/src/components/tag_filterlist/`. ADP logs a warning for each rule it
-drops: a rule whose metric name the intake never stores, and each rejected key.
+**In ADP:** the tag filter list is implemented in
+`bin/agent-data-plane/src/components/tag_filterlist/`. ADP logs a warning for
+each rule it drops: a rule whose metric name the intake never stores, and each
+rejected key.
 
 ADP's `metric_tag_value_allowlist` rules match tag keys the same way:
 
