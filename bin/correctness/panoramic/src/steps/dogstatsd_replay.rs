@@ -79,11 +79,91 @@ impl DogstatsdReplay {
             .cloned()
             .collect())
     }
+}
 
-    /// The report of a statistics run that failed. An earlier replay that reached ADP keeps the step `failed`, even
-    /// when the error is the harness's.
-    fn stats_failed(&self, error: HandleError, replay_ran: bool, missing: &[String]) -> StepReport {
-        let mut report = match (error, replay_ran) {
+/// What the rounds of replay and statistics found, for the report at the deadline or on a statistics error.
+///
+/// A round can fail in a way that the next round does not repeat, and a later failure can hide the first one, so the
+/// report gives the first and the last replay error.
+#[derive(Debug, Default)]
+struct Rounds {
+    /// The number of rounds that ended.
+    ended: usize,
+    /// The number of rounds whose replay failed.
+    failed_replays: usize,
+    /// The round of the first replay error, and the error.
+    first_replay_error: Option<(usize, HandleError)>,
+    /// The round of the last replay error, and the error.
+    last_replay_error: Option<(usize, HandleError)>,
+    /// The round of the last replay that exited 0, and the expected metrics that its statistics lack.
+    last_missing: Option<(usize, Vec<String>)>,
+    /// Whether a replay reached ADP. At the deadline, this makes the step `failed` and not `errored`, even when the
+    /// error is the harness's.
+    replay_ran: bool,
+}
+
+impl Rounds {
+    /// Records a round whose replay failed with `error`.
+    fn replay_failed(&mut self, error: HandleError) {
+        self.ended += 1;
+        self.failed_replays += 1;
+        self.replay_ran |= matches!(error, HandleError::Software(_));
+        if self.first_replay_error.is_none() {
+            self.first_replay_error = Some((self.ended, error.clone()));
+        }
+        self.last_replay_error = Some((self.ended, error));
+    }
+
+    /// Records a round whose replay exited 0, and whose statistics lack the expected metrics `missing`.
+    fn replayed(&mut self, missing: Vec<String>) {
+        self.ended += 1;
+        self.replay_ran = true;
+        self.last_missing = Some((self.ended, missing));
+    }
+
+    /// What the rounds found, one line or more for each kind of failure.
+    fn findings(&self) -> String {
+        let mut lines = Vec::new();
+        if let Some((first_round, first)) = &self.first_replay_error {
+            lines.push(format!(
+                "Failed to replay DogStatsD capture in {} of {} round(s).",
+                self.failed_replays, self.ended
+            ));
+            lines.push(format!("Round {}: {}", first_round, first));
+            if let Some((last_round, last)) = self.last_replay_error.as_ref().filter(|(_, last)| last != first) {
+                lines.push(format!("Round {}: {}", last_round, last));
+            }
+        }
+        if let Some((round, missing)) = &self.last_missing {
+            let mut line = format!(
+                "DogStatsD replay statistics did not contain expected metric(s): {}",
+                missing.join(", ")
+            );
+            if self.failed_replays > 0 {
+                line.push_str(&format!(" (round {}, the last replay that exited 0)", round));
+            }
+            lines.push(line);
+        }
+        lines.join("\n")
+    }
+
+    /// The report at the deadline.
+    fn deadline_passed(&self) -> StepReport {
+        let status = if self.replay_ran {
+            StepStatus::Failed
+        } else {
+            StepStatus::Errored
+        };
+        StepReport {
+            status,
+            message: self.findings(),
+        }
+    }
+
+    /// The report of a statistics run that failed with `error`. An earlier replay that reached ADP keeps the step
+    /// `failed`, even when the error is the harness's.
+    fn stats_failed(&self, error: HandleError) -> StepReport {
+        let mut report = match (error, self.replay_ran) {
             (HandleError::Software(message), _) | (HandleError::Harness(message), true) => StepReport {
                 status: StepStatus::Failed,
                 message,
@@ -91,11 +171,10 @@ impl DogstatsdReplay {
             (error, false) => stopped(error),
         };
         report.message = format!("Failed to collect DogStatsD replay statistics: {}", report.message);
-        if !missing.is_empty() {
-            report.message.push_str(&format!(
-                "\nAn earlier replay's statistics did not contain expected metric(s): {}",
-                missing.join(", ")
-            ));
+        if self.ended > 0 {
+            report
+                .message
+                .push_str(&format!("\nEarlier rounds: {}", self.findings()));
         }
         report
     }
@@ -171,10 +250,7 @@ impl Step for DogstatsdReplay {
             let stats_args = json!({ "duration_secs": self.stats_duration.duration.as_secs() });
             let replay_args = json!({ "path": path });
             let deadline = Instant::now() + limit;
-            let mut last_replay_error = None;
-            let mut last_missing = Vec::new();
-            // At the deadline, a replay that reached ADP makes the step `failed` and not `errored`.
-            let mut replay_ran = false;
+            let mut rounds = Rounds::default();
             loop {
                 let (stats, replay) = tokio::join!(
                     handle.op(STATS, stats_args.clone(), limit),
@@ -183,9 +259,8 @@ impl Step for DogstatsdReplay {
                 match replay {
                     Ok(_) => match stats {
                         Ok(answer) => {
-                            replay_ran = true;
-                            last_missing = self.missing(&answer)?;
-                            if last_missing.is_empty() {
+                            let missing = self.missing(&answer)?;
+                            if missing.is_empty() {
                                 let message = format!(
                                     "Replayed a DogStatsD capture of '{}', and its statistics hold every expected metric.",
                                     self.on
@@ -195,31 +270,15 @@ impl Step for DogstatsdReplay {
                                     message,
                                 });
                             }
+                            rounds.replayed(missing);
                         }
-                        Err(error) => return Ok(self.stats_failed(error, replay_ran, &last_missing)),
+                        Err(error) => return Ok(rounds.stats_failed(error)),
                     },
-                    Err(error) => {
-                        replay_ran |= matches!(error, HandleError::Software(_));
-                        last_replay_error = Some(error);
-                    }
+                    Err(error) => rounds.replay_failed(error),
                 }
 
                 if Instant::now() >= deadline {
-                    let status = if replay_ran {
-                        StepStatus::Failed
-                    } else {
-                        StepStatus::Errored
-                    };
-                    let message = match last_replay_error {
-                        Some(HandleError::Harness(message) | HandleError::Software(message)) => {
-                            format!("Failed to replay DogStatsD capture: {}", message)
-                        }
-                        None => format!(
-                            "DogStatsD replay statistics did not contain expected metric(s): {}",
-                            last_missing.join(", ")
-                        ),
-                    };
-                    return Ok(StepReport { status, message });
+                    return Ok(rounds.deadline_passed());
                 }
                 sleep(ROUND_PAUSE).await;
             }
@@ -257,29 +316,96 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_replay_that_fails_every_round_reports_its_error_and_the_rounds() {
+        let fields = "{on: app, endpoint: statsd, payloads: ['b:1|c'], capture_duration: 1s, stats_duration: 1s, \
+                      expected_metrics: [b], timeout: 1s}";
+        let scripted = Scripted {
+            files: [
+                (CAPTURE_FILE, Ok(br#"{"path": "/c"}"#.to_vec())),
+                (
+                    REPLAY_FILE,
+                    Err(HandleError::Software("replay exited with code 1".to_string())),
+                ),
+                (STATS_FILE, Ok(br#"{"metrics": []}"#.to_vec())),
+            ]
+            .into(),
+            exit: Some((0, "")),
+        };
+        let report = run(&DogstatsdReplayFactory, fields, &scripted, &observation()).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        let (counts, first) = report
+            .message
+            .split_once('\n')
+            .expect("the report has more than one line");
+        let rounds = counts
+            .strip_prefix("Failed to replay DogStatsD capture in ")
+            .and_then(|rest| rest.strip_suffix(" round(s)."))
+            .and_then(|rest| rest.split_once(" of "))
+            .unwrap_or_else(|| panic!("unexpected first line: {}", counts));
+        assert_eq!(rounds.0, rounds.1, "{}", report.message);
+        assert!(rounds.0.parse::<usize>().unwrap() > 1, "{}", report.message);
+        // Every round failed the same way, so the report gives the error once.
+        assert_eq!(first, "Round 1: replay exited with code 1");
+    }
+
+    #[test]
+    fn the_report_keeps_the_first_replay_error_when_later_rounds_differ() {
+        let mut rounds = Rounds::default();
+        rounds.replay_failed(HandleError::Software("exited with code 1: session failed".to_string()));
+        rounds.replay_failed(HandleError::Software(
+            "exited with code 1: already in progress".to_string(),
+        ));
+        rounds.replay_failed(HandleError::Software(
+            "exited with code 1: already in progress".to_string(),
+        ));
+        rounds.replayed(vec!["b".to_string()]);
+        rounds.replay_failed(HandleError::Harness("the participant has exited".to_string()));
+
+        let report = rounds.deadline_passed();
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert_eq!(
+            report.message,
+            "Failed to replay DogStatsD capture in 4 of 5 round(s).\n\
+             Round 1: exited with code 1: session failed\n\
+             Round 5: the participant has exited\n\
+             DogStatsD replay statistics did not contain expected metric(s): b (round 4, the last replay that exited 0)"
+        );
+    }
+
+    #[test]
+    fn replays_that_never_reach_adp_leave_the_step_errored() {
+        let mut rounds = Rounds::default();
+        rounds.replay_failed(HandleError::Harness("adp cannot run".to_string()));
+
+        let report = rounds.deadline_passed();
+        assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
+        assert_eq!(
+            report.message,
+            "Failed to replay DogStatsD capture in 1 of 1 round(s).\nRound 1: adp cannot run"
+        );
+    }
+
     #[test]
     fn a_statistics_harness_error_after_a_replay_keeps_the_step_failed() {
         // A harness error from the statistics run does not override the missing metrics of an earlier replay, so the
         // step stays `failed`.
-        let step: DogstatsdReplay = serde_saphyr::from_str(
-            "{on: app, endpoint: statsd, payloads: ['b:1|c'], capture_duration: 1s, stats_duration: 1s, \
-             expected_metrics: [replay.requests], timeout: 5s}",
-        )
-        .unwrap();
         let harness_error = || HandleError::Harness("Docker API failed.".to_string());
 
-        let after_replay = step.stats_failed(harness_error(), true, &["replay.requests".to_string()]);
-        assert_eq!(after_replay.status, StepStatus::Failed, "{}", after_replay.message);
+        let mut after_replay = Rounds::default();
+        after_replay.replayed(vec!["replay.requests".to_string()]);
+        let report = after_replay.stats_failed(harness_error());
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
         assert_eq!(
-            after_replay.message,
+            report.message,
             "Failed to collect DogStatsD replay statistics: Docker API failed.\n\
-             An earlier replay's statistics did not contain expected metric(s): replay.requests"
+             Earlier rounds: DogStatsD replay statistics did not contain expected metric(s): replay.requests"
         );
 
-        let before_replay = step.stats_failed(harness_error(), false, &[]);
-        assert_eq!(before_replay.status, StepStatus::Errored, "{}", before_replay.message);
+        let report = Rounds::default().stats_failed(harness_error());
+        assert_eq!(report.status, StepStatus::Errored, "{}", report.message);
         assert_eq!(
-            before_replay.message,
+            report.message,
             "Failed to collect DogStatsD replay statistics: Docker API failed."
         );
     }

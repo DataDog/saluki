@@ -2,8 +2,9 @@
 //! `dogstatsd_stats`.
 //!
 //! Each runs the participant's command `adp` once and answers with what it parsed from the output. The step
-//! `dogstatsd_replay` runs all three, and decides whether the answers are right. The output of a failed command is not
-//! quoted, because it can hold secrets.
+//! `dogstatsd_replay` runs all three, and decides whether the answers are right. The error of a command that exits
+//! nonzero quotes the end of its output. That output holds the progress and the error of the command, and no
+//! configuration.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -22,8 +23,8 @@ const QUOTED: usize = 1024;
 /// How much longer the backend waits for a command than `run_adp` does, so that the expiry is ours to report.
 const BACKEND_SLACK: Duration = Duration::from_secs(5);
 
-/// Runs `adp` with `args`, and fails with the exit code alone if it exits nonzero. A command that outlives `limit` is
-/// a software failure, as it is ADP that did not answer.
+/// Runs `adp` with `args`, and fails with the exit code and the end of the output if it exits nonzero. A command that
+/// outlives `limit` is a software failure, as it is ADP that did not answer.
 async fn run_adp(on: &Handle<'_>, name: &str, args: &[String], limit: Duration) -> Result<Exited, HandleError> {
     let env = BTreeMap::new();
     let Ok(ended) = timeout(limit, on.command("adp", args, &env, limit + BACKEND_SLACK)).await else {
@@ -34,10 +35,10 @@ async fn run_adp(on: &Handle<'_>, name: &str, args: &[String], limit: Duration) 
     };
     let exited = ended?;
     if exited.code != 0 {
-        return Err(HandleError::Software(format!(
+        return Err(HandleError::Software(exited.with_output(format!(
             "agent-data-plane dogstatsd {} exited with code {}",
             name, exited.code
-        )));
+        ))));
     }
     Ok(exited)
 }
@@ -178,7 +179,95 @@ fn stats_metrics(output: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
+    use async_trait::async_trait;
+    use tokio::io::{AsyncWrite, AsyncWriteExt as _};
+    use tokio::time::Instant;
+
     use super::*;
+    use crate::core::backends::{Exec, Realized};
+    use crate::core::case::{self, CASE_FILE};
+    use crate::core::observe::Observation;
+    use crate::core::participant::Os;
+    use crate::core::plan::plan;
+    use crate::core::reference::Values;
+    use crate::core::registry::Registry;
+
+    /// A participant in which every command writes `stdout` and `stderr`, then exits with `code`.
+    #[derive(Debug)]
+    struct Exits {
+        code: i64,
+        stdout: &'static str,
+        stderr: &'static str,
+    }
+
+    #[async_trait]
+    impl Realized for Exits {
+        async fn exec(
+            &self, _exec: Exec, stdout: &mut (dyn AsyncWrite + Send + Unpin),
+            stderr: &mut (dyn AsyncWrite + Send + Unpin), _deadline: Instant,
+        ) -> Result<i64, HandleError> {
+            stdout.write_all(self.stdout.as_bytes()).await.unwrap();
+            stderr.write_all(self.stderr.as_bytes()).await.unwrap();
+            Ok(self.code)
+        }
+
+        async fn has_exited(&self) -> bool {
+            false
+        }
+
+        async fn read_file(&self, _path: &str, _deadline: Instant) -> Result<Option<Vec<u8>>, HandleError> {
+            Ok(None)
+        }
+
+        fn host_port(&self, _endpoint: &str) -> Option<u16> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replay_that_exits_nonzero_quotes_its_output() {
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("replay");
+        std::fs::create_dir(&dir).unwrap();
+        let config = r#"
+timeout: 1m
+subject_os: [linux]
+participants:
+  app:
+    subject: true
+    image: alpine:3.20
+    commands:
+      adp: [agent-data-plane]
+procedure: []
+"#;
+        std::fs::write(dir.join(CASE_FILE), config).unwrap();
+        let registry = Registry::default();
+        let case = case::load(&dir, &registry).unwrap();
+        let plan = plan(&case, Os::Linux, &registry, &BTreeMap::new()).unwrap();
+        let values = Values::of_plan(&plan.participants);
+        let observation = Observation::new(["main"]);
+        let realized = Exits {
+            code: 1,
+            stdout: "Preparing DogStatsD replay from '/c'.\n",
+            stderr: "ERROR Failed to replay DogStatsD traffic: DogStatsD replay already in progress.\n",
+        };
+        let handle = Handle::new("app", &plan.participants["app"], &realized, &values, &observation);
+
+        let error = Replay
+            .run(&handle, json!({ "path": "/c" }), Duration::from_secs(5))
+            .await
+            .expect_err("a replay that exits 1 fails");
+
+        assert_eq!(
+            error,
+            HandleError::Software(
+                "agent-data-plane dogstatsd replay exited with code 1\n\
+                 standard output:\nPreparing DogStatsD replay from '/c'.\n\
+                 standard error:\nERROR Failed to replay DogStatsD traffic: DogStatsD replay already in progress."
+                    .to_string()
+            )
+        );
+    }
 
     #[test]
     fn capture_path_is_read_from_cli_output() {
