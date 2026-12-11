@@ -3,6 +3,7 @@
 use std::{future::Future, num::NonZeroUsize, time::Duration};
 
 use datadog_agent_commons::ipc::config::RemoteAgentClientConfiguration;
+use futures::{stream, Stream, StreamExt as _};
 use saluki_core::{
     accounting::{ComponentRegistry, MemoryBounds, MemoryBoundsBuilder},
     data_model::{
@@ -32,7 +33,12 @@ use saluki_env::{
     WorkloadProvider,
 };
 use saluki_error::{generic_error, GenericError};
+use saluki_io::net::util::{retry::ExponentialBackoff, tonic::StatusError};
+use saluki_metrics::Counter;
 use stringtheory::{interning::GenericMapInterner, MetaString};
+use tokio::time::sleep;
+use tonic::{Code, Status};
+use tracing::{debug, warn};
 
 mod api;
 use self::api::RemoteAgentWorkloadAPIWorker;
@@ -309,6 +315,57 @@ fn container_id_for_origin(
     container_id(Some(resolved_external_data.container_entity_id().clone()))
 }
 
+// Keep Core Agent disconnects out of the supervisor's shared restart budget. Poll this stream alongside
+// the collector's liveness responder so it can answer probes even while a reconnect timer is pending.
+fn reconnecting_stream<'a, T, S, F>(
+    collector_name: &'static str, rpc_errors: &'a Counter, mut open: F,
+) -> impl Stream<Item = Result<T, StatusError>> + use<'a, T, S, F>
+where
+    S: Stream<Item = Result<T, Status>> + Unpin,
+    F: FnMut() -> S,
+{
+    let stream = open();
+    let backoff = ExponentialBackoff::new(Duration::from_secs(1), Duration::from_secs(30));
+    stream::try_unfold(
+        (open, stream, backoff),
+        move |(mut open, mut stream, mut backoff)| async move {
+            // Each delivered response resets the delay for the next disconnect.
+            let mut disconnects = 0u32;
+            loop {
+                let error = match stream.next().await {
+                    Some(Ok(response)) => {
+                        if disconnects > 0 {
+                            debug!(collector_name, "Reconnected Core Agent stream.");
+                        }
+                        return Ok(Some((response, (open, stream, backoff))));
+                    }
+                    Some(Err(status)) => {
+                        rpc_errors.increment(1);
+                        let code = status.code();
+                        let error = StatusError::from(status);
+                        if code != Code::Unavailable {
+                            return Err(error);
+                        }
+                        Some(error)
+                    }
+                    None => None,
+                };
+
+                drop(stream);
+                let delay = backoff.get_backoff_duration(disconnects);
+                disconnects = disconnects.saturating_add(1);
+                if let Some(error) = error {
+                    warn!(collector_name, %error, ?delay, "Core Agent stream unavailable. Retrying.");
+                } else {
+                    debug!(collector_name, ?delay, "Core Agent stream ended. Reconnecting.");
+                }
+                sleep(delay).await;
+                stream = open();
+            }
+        },
+    )
+}
+
 async fn build_collector<F, Fut, O>(
     collectors_root: &SubsystemIdentifier, collector_name: &str, health_registry: &HealthRegistry,
     bounds_builder: &mut MemoryBoundsBuilder<'_>, build: F,
@@ -330,12 +387,78 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        future::poll_fn,
+        sync::{atomic::Ordering::Relaxed, Arc},
+        task::Poll,
+    };
+
     use saluki_core::data_model::origin::ExternalData;
     use saluki_env::workload::{aggregator::MetadataStore as _, MetadataOperation};
+    use saluki_metrics::reexport::metrics::atomics::AtomicU64;
+    use tokio::{
+        pin,
+        time::{advance, timeout, Instant},
+    };
 
     use super::*;
 
     const ENTITY_LIMIT: NonZeroUsize = NonZeroUsize::new(16).unwrap();
+
+    async fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
+        pin!(future);
+        poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn core_agent_stream_retries_without_exiting_the_collector() {
+        // Repeated connection refusals must not escape the watch loop and exhaust the workload supervisor.
+        let errors = Arc::new(AtomicU64::new(0));
+        let rpc_errors = Counter::from_arc(Arc::clone(&errors));
+        let start = Instant::now();
+        let mut opens = Vec::new();
+        {
+            let updates = reconnecting_stream("test_collector", &rpc_errors, || {
+                opens.push(start.elapsed().as_millis());
+                let item = if opens.len() <= 7 {
+                    Err(Status::unavailable("tcp connect error"))
+                } else {
+                    Ok(opens.len())
+                };
+                stream::iter([item])
+            });
+            pin!(updates);
+
+            // A liveness probe can cancel a pending `next` without discarding the reconnect timer.
+            assert!(poll_once(updates.next()).await.is_pending());
+            advance(Duration::from_millis(500)).await;
+            assert_eq!(updates.next().await.unwrap().unwrap(), 8);
+            assert_eq!(errors.load(Relaxed), 7);
+
+            // The recovered stream closes cleanly; reconnect at the initial delay without counting an RPC error.
+            assert!(poll_once(updates.next()).await.is_pending());
+            assert_eq!(updates.next().await.unwrap().unwrap(), 9);
+            assert_eq!(errors.load(Relaxed), 7);
+
+            // Dropping the stream during backoff cancels further subscriptions, as on worker shutdown.
+            assert!(poll_once(updates.next()).await.is_pending());
+        }
+        advance(Duration::from_secs(30)).await;
+        assert_eq!(opens, [0, 1_000, 3_000, 7_000, 15_000, 31_000, 61_000, 91_000, 92_000]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn core_agent_stream_propagates_non_retryable_status() {
+        let rpc_errors = Counter::noop();
+        let updates = reconnecting_stream("test_collector", &rpc_errors, || {
+            stream::iter([Err::<(), _>(Status::permission_denied("denied"))])
+        });
+        pin!(updates);
+
+        let response = timeout(Duration::from_secs(1), updates.next()).await.unwrap().unwrap();
+        assert_eq!(response.unwrap_err().to_string(), "PermissionDenied(denied)");
+        assert!(updates.next().await.is_none());
+    }
 
     fn container(id: &'static str) -> EntityId {
         EntityId::Container(MetaString::from_static(id))
