@@ -893,6 +893,43 @@ mod tests {
     }
 
     #[test]
+    fn load_ignores_an_apm_bucket_size_beyond_the_i64_range_in_the_file_and_the_environment() {
+        // The traces pipeline reads such a value as out of range and keeps the default. The load doesn't fail.
+        for (file, environment) in [
+            (Some("\"9223372036854775808\""), None),
+            (Some("18446744073709551616"), None),
+            (Some("-9223372036854775809"), None),
+            (None, Some("9223372036854775808")),
+        ] {
+            let mut contents = String::from("api_key: test-api-key\ndogstatsd_port: 9125\n");
+            if let Some(value) = file {
+                contents.push_str(&format!("apm_config:\n  bucket_size_seconds: {value}\n"));
+            }
+            // An explicit snapshot, so that variables inherited from the process can't change the inputs.
+            let vars: Vec<_> = environment
+                .map(|value| ("DD_APM_CONFIG_BUCKET_SIZE_SECONDS".to_owned(), value.to_owned()))
+                .into_iter()
+                .collect();
+
+            let local = read_local(
+                &contents,
+                Path::new("bucket_size.yaml"),
+                &vars,
+                EnvPrecedence::AfterFile,
+                datadog_renamed_keys(),
+            )
+            .and_then(|reading| reading.local)
+            .unwrap_or_else(|e| panic!("{file:?} {environment:?} should load: {e}"));
+
+            assert_eq!(
+                local.domains.traces.stats_bucket_duration,
+                std::time::Duration::from_secs(10)
+            );
+            assert_eq!(local.domains.dogstatsd.listeners.port, 9125);
+        }
+    }
+
+    #[test]
     fn agent_spellings_of_valid_local_inputs_load_and_survive_the_stream() {
         // Each input is one the Agent accepts and ADP once rejected or misread: base-prefixed integers
         // and a JSON list in the environment, and a quoted zero-padded integer in the file.
@@ -1054,18 +1091,47 @@ mod tests {
     }
 
     #[test]
-    fn a_saluki_only_sequence_still_splits_on_whitespace() {
-        // TODO(#3600): this grammar keeps an OTTL condition or statement with a space out of the environment.
+    fn an_ottl_value_without_a_bracket_loads_as_one_item_with_its_spaces() {
         let loaded = load_with_environment(
-            "saluki_sequence",
+            "ottl_bare_value",
             "{}\n",
-            &[("DD_OTTL_FILTER_CONFIG_TRACES_SPAN", r#"["a","b"] c"#)],
+            &[
+                (
+                    "DD_OTTL_FILTER_CONFIG_TRACES_SPAN",
+                    r#"  attributes["http.route"] == "GET /x"  "#,
+                ),
+                (
+                    "DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS",
+                    r#"set(attributes["env"], "production") where resource.attributes["env"] == "staging""#,
+                ),
+            ],
         )
-        .expect("a whitespace-separated sequence loads");
+        .expect("a bare value with spaces loads");
+        let traces = &loaded.local().domains.traces;
         assert_eq!(
-            loaded.local().domains.traces.ottl_filter.span_conditions,
-            [r#"["a","b"]"#, "c"]
+            traces.ottl_filter.span_conditions,
+            [r#"attributes["http.route"] == "GET /x""#]
         );
+        assert_eq!(
+            traces.ottl_transform.trace_statements,
+            [r#"set(attributes["env"], "production") where resource.attributes["env"] == "staging""#]
+        );
+    }
+
+    #[test]
+    fn an_ottl_value_that_starts_with_a_bracket_but_is_not_a_json_array_loads_as_one_item() {
+        let loaded = load_with_environment(
+            "ottl_bracket_value",
+            "{}\n",
+            &[
+                ("DD_OTTL_FILTER_CONFIG_TRACES_SPAN", r#"["prod"]==[attributes["env"]]"#),
+                ("DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS", "[a, b]"),
+            ],
+        )
+        .expect("a bracket-prefixed value that is not a JSON array loads");
+        let traces = &loaded.local().domains.traces;
+        assert_eq!(traces.ottl_filter.span_conditions, [r#"["prod"]==[attributes["env"]]"#]);
+        assert_eq!(traces.ottl_transform.trace_statements, ["[a, b]"]);
     }
 
     /// The settings of the Agent for `apm_config.features` read `DD_APM_FEATURES` with `ParseEnvSplitCommaThenSpace`,
@@ -1103,8 +1169,7 @@ mod tests {
 
     #[test]
     fn the_ottl_environment_variables_reach_the_model_as_one_condition_and_one_statement() {
-        // A list in the environment splits on whitespace, so a condition or a statement with no space is one item.
-        // TODO(#3600): a condition or a statement with a space can't be set from the environment.
+        // A value that is not a JSON array is one condition or one statement.
         use agent_data_plane_config::domains::traces::OttlErrorMode;
 
         let loaded = load_with_environment(
@@ -1129,6 +1194,42 @@ mod tests {
         assert_eq!(
             traces.ottl_transform.trace_statements,
             [r#"set(attributes["probe"],"set")"#]
+        );
+    }
+
+    #[test]
+    fn a_json_array_of_ottl_conditions_with_spaces_loads_from_the_environment() {
+        let condition = r#"attributes["http.route"] == "GET /x""#;
+        let loaded = load_with_environment(
+            "ottl_filter_space",
+            "{}\n",
+            &[(
+                "DD_OTTL_FILTER_CONFIG_TRACES_SPAN",
+                r#"["attributes[\"http.route\"] == \"GET /x\"", "name == \"a b\""]"#,
+            )],
+        )
+        .expect("a JSON array of conditions loads");
+        assert_eq!(
+            loaded.local().domains.traces.ottl_filter.span_conditions,
+            [condition, r#"name == "a b""#]
+        );
+    }
+
+    #[test]
+    fn a_json_array_of_ottl_statements_with_spaces_loads_from_the_environment() {
+        let statement = r#"set(attributes["env"], "production") where resource.attributes["env"] == "staging""#;
+        let loaded = load_with_environment(
+            "ottl_transform_space",
+            "{}\n",
+            &[(
+                "DD_OTTL_TRANSFORM_CONFIG_TRACE_STATEMENTS",
+                r#"["set(attributes[\"env\"], \"production\") where resource.attributes[\"env\"] == \"staging\""]"#,
+            )],
+        )
+        .expect("a JSON array of statements loads");
+        assert_eq!(
+            loaded.local().domains.traces.ottl_transform.trace_statements,
+            [statement]
         );
     }
 

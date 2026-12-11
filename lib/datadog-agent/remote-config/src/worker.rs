@@ -256,7 +256,7 @@ impl Schedule {
     /// Remote Configuration is disabled on the Agent, which is expected to last, so the worker keeps checking slowly.
     fn unimplemented(&mut self, error: &GenericError) -> Duration {
         if !self.repeats(Failure::Unimplemented) {
-            info!(error = %error, "Remote Configuration is not enabled on the Agent; checking again periodically.");
+            info!(%error, "Remote Configuration is not enabled on the Agent; checking again periodically.");
         }
         self.unimplemented_seen = true;
         self.max_backoff

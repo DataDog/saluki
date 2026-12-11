@@ -40,7 +40,8 @@ pub(crate) trait StepFactory: Send + Sync {
         StepPurpose::Assertion
     }
 
-    /// The fields that may hold references. A reference in any other field is an error.
+    /// The fields that may hold references, by path, with every field nested in them. A nested field is written
+    /// `outer.inner`, and an item of a list has the path of the list. A reference in any other field is an error.
     fn template_fields(&self) -> &'static [&'static str] {
         &[]
     }

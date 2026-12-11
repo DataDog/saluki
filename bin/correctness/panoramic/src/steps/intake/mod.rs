@@ -4,7 +4,7 @@ mod collected;
 pub use self::collected::CollectedData;
 
 mod criteria;
-pub use self::criteria::{MetricCriteria, TagMatch};
+pub use self::criteria::{MetricCriteria, TagMatch, WrittenCriteria};
 
 #[cfg(test)]
 pub(crate) mod fixtures;
@@ -15,3 +15,6 @@ pub(crate) mod points;
 
 mod sender;
 pub(crate) use self::sender::IntakeFromFactory;
+
+mod settled;
+pub(crate) use self::settled::IntakeSettledFactory;

@@ -58,6 +58,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_APM_CONFIG_BUCKET_SIZE_SECONDS"],
+        path: &["apm_config", "bucket_size_seconds"],
+        decode: EnvDecode::SaturatingInteger,
+    },
+    EnvKey {
         env_vars: &["DD_APM_COMPUTE_STATS_BY_SPAN_KIND"],
         path: &["apm_config", "compute_stats_by_span_kind"],
         decode: EnvDecode::Bool,
@@ -331,6 +336,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_APM_REPLACE_TAGS"],
         path: &["apm_config", "replace_tags"],
         decode: EnvDecode::Json,
+    },
+    EnvKey {
+        env_vars: &["DD_APM_SPAN_DERIVED_PRIMARY_TAGS"],
+        path: &["apm_config", "span_derived_primary_tags"],
+        decode: EnvDecode::JsonArrayOrEmpty,
     },
     EnvKey {
         env_vars: &["DD_APM_SQL_OBFUSCATION_MODE"],
@@ -1466,6 +1476,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_SERIALIZER_ZSTD_COMPRESSOR_LEVEL"],
         path: &["serializer_zstd_compressor_level"],
         decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &[],
+        path: &["serverless", "enabled"],
+        decode: EnvDecode::Bool,
     },
     EnvKey {
         env_vars: &["DD_SITE"],

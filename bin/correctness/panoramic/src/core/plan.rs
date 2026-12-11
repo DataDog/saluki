@@ -379,17 +379,25 @@ fn build_procedure(
                 continue;
             }
             let template_fields = factory.template_fields();
-            for (field, value) in &entry.fields.values {
-                let holds_reference = strings(value).iter().any(|text| text.contains("{{"));
-                if holds_reference && !template_fields.contains(&field.as_str()) {
-                    problems.push(
-                        Some(at.clone()),
-                        format!(
-                            "{}: '{}' holds no references, so it cannot contain '{{{{'",
-                            entry.step, field
-                        ),
-                    );
-                }
+            let texts = entry
+                .fields
+                .values
+                .iter()
+                .flat_map(|(field, value)| strings(field.clone(), value))
+                .collect::<Vec<_>>();
+            let misplaced = texts
+                .iter()
+                .filter(|(path, text)| text.contains("{{") && !in_template_field(template_fields, path))
+                .map(|(path, _)| path)
+                .collect::<BTreeSet<_>>();
+            for path in misplaced {
+                problems.push(
+                    Some(at.clone()),
+                    format!(
+                        "{}: '{}' holds no references, so it cannot contain '{{{{'",
+                        entry.step, path
+                    ),
+                );
             }
             let step = match factory.build(&entry.fields) {
                 Ok(step) => step,
@@ -402,16 +410,17 @@ fn build_procedure(
             let mut reach = BTreeMap::new();
             if let (Some(participants), Some(values)) = (participants, &values) {
                 let mut found = check_needs(step.as_ref(), &at, participants, unwired, &mut reach);
-                for field in template_fields {
-                    for text in entry.fields.values.get(*field).map(strings).unwrap_or_default() {
-                        match Template::parse(text) {
-                            Ok(template) => found.extend(
-                                reference::check_step_template(values, &template)
-                                    .into_iter()
-                                    .map(|message| format!("{}: {}", field, message)),
-                            ),
-                            Err(message) => found.push(format!("{}: {}", field, message)),
-                        }
+                for (path, text) in texts
+                    .iter()
+                    .filter(|(path, _)| in_template_field(template_fields, path))
+                {
+                    match Template::parse(*text) {
+                        Ok(template) => found.extend(
+                            reference::check_step_template(values, &template)
+                                .into_iter()
+                                .map(|message| format!("{}: {}", path, message)),
+                        ),
+                        Err(message) => found.push(format!("{}: {}", path, message)),
                     }
                 }
                 for message in found {
@@ -562,12 +571,24 @@ fn check_needs(
     problems
 }
 
-/// Every string in `value`, however deep.
-fn strings(value: &Value) -> Vec<&str> {
+/// Whether the field at `path`, as [`strings`] writes it, is one of `template_fields` or is nested in one.
+fn in_template_field(template_fields: &[&str], path: &str) -> bool {
+    template_fields.iter().any(|field| {
+        path.strip_prefix(field)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
+}
+
+/// Every string in `value`, however deep, with its path from `path`: a key of a map adds `.<key>`, and an item of a
+/// list adds nothing.
+fn strings(path: String, value: &Value) -> Vec<(String, &str)> {
     match value {
-        Value::String(text) => vec![text.as_str()],
-        Value::Array(values) => values.iter().flat_map(strings).collect(),
-        Value::Object(values) => values.values().flat_map(strings).collect(),
+        Value::String(text) => vec![(path, text.as_str())],
+        Value::Array(values) => values.iter().flat_map(|value| strings(path.clone(), value)).collect(),
+        Value::Object(values) => values
+            .iter()
+            .flat_map(|(key, value)| strings(format!("{}.{}", path, key), value))
+            .collect(),
         Value::Null | Value::Bool(_) | Value::Number(_) => Vec::new(),
     }
 }
