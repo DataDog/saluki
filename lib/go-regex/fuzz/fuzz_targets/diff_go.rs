@@ -15,7 +15,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Once;
 
-use go_regex::{Error, ErrorKind, Regex};
+use go_regex::Regex;
 use go_regex_fuzz::{oracle::{eval_go, GoEval}, FuzzCase};
 use libfuzzer_sys::fuzz_target;
 
@@ -24,7 +24,6 @@ extern "C" {
 }
 
 static COMPARED: AtomicU64 = AtomicU64::new(0);
-static SKIPPED_RESOURCE_LIMIT: AtomicU64 = AtomicU64::new(0);
 static REGISTER_STATS: Once = Once::new();
 
 extern "C" fn print_final_stats() {
@@ -33,11 +32,10 @@ extern "C" fn print_final_stats() {
 
 fn print_stats(label: &str) {
     let compared = COMPARED.load(Ordering::Relaxed);
-    let skipped_limit = SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
-    eprintln!("diff_go [{label}]: compared={compared} skipped_resource_limit={skipped_limit}");
+    eprintln!("diff_go [{label}]: compared={compared}");
 }
 
-fn record_and_maybe_report(counter: &AtomicU64) {
+fn record_and_maybe_report() {
     REGISTER_STATS.call_once(|| {
         // SAFETY: `print_final_stats` has `'static` lifetime and uses the `"C"` ABI.
         // It reads only static atomics and writes to stderr, so `atexit` invokes it safely at process exit.
@@ -45,29 +43,10 @@ fn record_and_maybe_report(counter: &AtomicU64) {
             atexit(print_final_stats);
         }
     });
-    counter.fetch_add(1, Ordering::Relaxed);
-    let total = COMPARED.load(Ordering::Relaxed) + SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
+    let total = COMPARED.fetch_add(1, Ordering::Relaxed) + 1;
     if total.is_multiple_of(100_000) {
         print_stats("progress");
     }
-}
-
-/// Returns true only when `err` corresponds to a documented `Limits` boundary.
-fn is_documented_resource_limit(err: &Error) -> bool {
-    if err.kind() != ErrorKind::ResourceLimit {
-        return false;
-    }
-    let msg = err.message();
-    matches!(
-        msg,
-        "input pattern exceeds byte limit"
-            | "emitted pattern exceeds byte limit"
-            | "normalized pattern exceeds byte limit"
-            | "AST node count exceeds limit"
-            | "expression nesting depth exceeds limit"
-            | "pattern nesting depth exceeds limit"
-            | "compiled regular expression exceeds the compiled_bytes limit"
-    )
 }
 
 fuzz_target!(|case: FuzzCase| {
@@ -80,13 +59,9 @@ fuzz_target!(|case: FuzzCase| {
                 assert!(span.start <= span.end && span.end <= case.pattern.len());
                 assert!(case.pattern.is_char_boundary(span.start) && case.pattern.is_char_boundary(span.end));
             }
-            record_and_maybe_report(&COMPARED);
+            record_and_maybe_report();
         }
         (Err(err), GoEval::Ok { .. }) => {
-            if is_documented_resource_limit(&err) {
-                record_and_maybe_report(&SKIPPED_RESOURCE_LIMIT);
-                return;
-            }
             panic!(
                 "COMPILE MISMATCH: go_regex rejected valid Go pattern {:?} with {err}",
                 case.pattern
@@ -160,7 +135,7 @@ fuzz_target!(|case: FuzzCase| {
                 case.replacement
             );
 
-            record_and_maybe_report(&COMPARED);
+            record_and_maybe_report();
         }
     }
 });

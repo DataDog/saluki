@@ -1198,7 +1198,6 @@ fn go_sweep_in(seed: u64, sweep: Sweep, output: &str, replay: Vec<Case>, dir: &P
         .render()
     });
     let start = Instant::now();
-    let timed = matches!(sweep, Sweep::Time(_));
     let cases: Box<dyn Iterator<Item = Case>> = match sweep {
         Sweep::Count(n) => Box::new(generated.take(n).chain(replay)),
         Sweep::Time(limit) => Box::new(
@@ -1303,7 +1302,7 @@ fn go_sweep_in(seed: u64, sweep: Sweep, output: &str, replay: Vec<Case>, dir: &P
     if !invalid.is_empty() {
         return Err("INVALID Go retained heap measurements; see sweep output".into());
     }
-    if timed && !strict_violations.is_empty() {
+    if !strict_violations.is_empty() {
         return Err("Rust exceeded Go during resource fuzzing; see sweep output".into());
     }
     if is_match_max_op_bytes != 0.0 {

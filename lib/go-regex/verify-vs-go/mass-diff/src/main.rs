@@ -1,93 +1,12 @@
-use std::ffi::c_char;
-use std::os::raw::c_int;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
-extern "C" {
-    fn go_regex_eval(
-        pat_ptr: *const c_char,
-        pat_len: c_int,
-        input_ptr: *const c_char,
-        input_len: c_int,
-        repl_ptr: *const c_char,
-        repl_len: c_int,
-        out_len: *mut c_int,
-    ) -> *mut c_char;
-    fn go_regex_free(ptr: *mut c_char);
-}
+#[path = "../../../fuzz/src/oracle.rs"]
+mod oracle;
 
-enum GoEval {
-    Err(String),
-    Ok {
-        num_subexp: usize,
-        names: Vec<String>,
-        matches: Vec<Vec<i32>>,
-        replaced: String,
-    },
-}
-
-fn read_u32(bytes: &[u8], pos: &mut usize) -> u32 {
-    let v = u32::from_le_bytes(bytes[*pos..*pos + 4].try_into().unwrap());
-    *pos += 4;
-    v
-}
-
-fn read_str(bytes: &[u8], pos: &mut usize) -> String {
-    let len = read_u32(bytes, pos) as usize;
-    let s = std::str::from_utf8(&bytes[*pos..*pos + len])
-        .unwrap()
-        .to_string();
-    *pos += len;
-    s
-}
-
-fn eval_go(pat: &str, input: &str, repl: &str) -> GoEval {
-    let mut out_len: c_int = 0;
-    let ptr = unsafe {
-        go_regex_eval(
-            pat.as_ptr().cast(),
-            pat.len() as c_int,
-            input.as_ptr().cast(),
-            input.len() as c_int,
-            repl.as_ptr().cast(),
-            repl.len() as c_int,
-            &mut out_len,
-        )
-    };
-    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), out_len as usize) };
-    let mut pos = 1;
-    let res = if bytes[0] == 0 {
-        GoEval::Err(read_str(bytes, &mut pos))
-    } else {
-        let num_subexp = read_u32(bytes, &mut pos) as usize;
-        let n_names = read_u32(bytes, &mut pos) as usize;
-        let mut names = Vec::with_capacity(n_names);
-        for _ in 0..n_names {
-            names.push(read_str(bytes, &mut pos));
-        }
-        let n_matches = read_u32(bytes, &mut pos) as usize;
-        let mut matches = Vec::with_capacity(n_matches);
-        for _ in 0..n_matches {
-            let n_idx = read_u32(bytes, &mut pos) as usize;
-            let mut m = Vec::with_capacity(n_idx);
-            for _ in 0..n_idx {
-                m.push(read_u32(bytes, &mut pos) as i32);
-            }
-            matches.push(m);
-        }
-        let replaced = read_str(bytes, &mut pos);
-        GoEval::Ok {
-            num_subexp,
-            names,
-            matches,
-            replaced,
-        }
-    };
-    unsafe { go_regex_free(ptr) };
-    res
-}
+use oracle::{eval_go, GoEval};
 
 fn compare_one(pat: &str, input: &str, repl: &str) -> (bool, Option<String>) {
     let go = eval_go(pat, input, repl);
@@ -108,13 +27,28 @@ fn compare_one(pat: &str, input: &str, repl: &str) -> (bool, Option<String>) {
         ),
         (
             GoEval::Ok {
+                is_match,
+                first,
                 num_subexp,
-                names,
+                subexp_names,
                 matches,
                 replaced,
             },
             Ok(re),
         ) => {
+            if re.is_match(input) != is_match {
+                return (
+                    true,
+                    Some(format!("IS_MATCH_DIFF pat={pat:?} in={input:?} go={is_match}")),
+                );
+            }
+            let rust_first = re.find(input).map(|m| (m.start() as i32, m.end() as i32));
+            if rust_first != first {
+                return (
+                    true,
+                    Some(format!("FIND_DIFF pat={pat:?} in={input:?} go={first:?} lib/go-regex={rust_first:?}")),
+                );
+            }
             if re.num_subexp() != num_subexp {
                 return (
                     true,
@@ -124,11 +58,11 @@ fn compare_one(pat: &str, input: &str, repl: &str) -> (bool, Option<String>) {
                     )),
                 );
             }
-            if re.subexp_names() != names.as_slice() {
+            if re.subexp_names() != subexp_names.as_slice() {
                 return (
                     true,
                     Some(format!(
-                        "NAMES_DIFF pat={pat:?} go={names:?} lib/go-regex={:?}",
+                        "NAMES_DIFF pat={pat:?} go={subexp_names:?} lib/go-regex={:?}",
                         re.subexp_names()
                     )),
                 );
@@ -218,15 +152,14 @@ where
             let mut local_diffs = 0u64;
             for idx in start..end {
                 let (v, d) = f(idx);
-                if v {
-                    local_valid += 1;
-                }
                 if let Some(msg) = d {
                     local_diffs += 1;
                     let mut s = samples.lock().unwrap();
                     if s.len() < 15 {
                         s.push(msg);
                     }
+                } else if v {
+                    local_valid += 1;
                 }
             }
             valid.fetch_add(local_valid, Ordering::Relaxed);
@@ -381,4 +314,16 @@ fn main() {
             compare_one(&pat, hay, r)
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_oracle_wire_format() {
+        assert_eq!(compare_one("(?P<name>界)", "é界界", "<${name}>"), (true, None));
+        assert_eq!(compare_one("(?P<name>界)", "é", "<${name}>"), (true, None));
+        assert_eq!(compare_one("(?P<", "é", "<${name}>"), (false, None));
+    }
 }

@@ -23,14 +23,23 @@ impl Rng {
     }
 
     fn case(&mut self, index: u64) -> FuzzCase {
-        if index % 32 == 0 {
-            let mut bytes = [0; 2048];
-            for word in bytes.chunks_exact_mut(8) {
-                word.copy_from_slice(&self.next().to_le_bytes());
+        if index.is_multiple_of(2) {
+            loop {
+                let mut bytes = [0; 2048];
+                for word in bytes.chunks_exact_mut(8) {
+                    word.copy_from_slice(&self.next().to_le_bytes());
+                }
+                if let Ok(case) = FuzzCase::arbitrary(&mut Unstructured::new(&bytes)) {
+                    return case;
+                }
             }
-            if let Ok(case) = FuzzCase::arbitrary(&mut Unstructured::new(&bytes)) {
-                return case;
-            }
+        }
+        if index % 32 == 3 {
+            return FuzzCase {
+                pattern: "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)".into(),
+                input: "abcdefghij".into(),
+                replacement: "<$10|${10}>".into(),
+            };
         }
         let (pattern, hit, miss) = self.pick(&[
             (r"ab[xy]+", "abxy", "abz"),
@@ -46,7 +55,7 @@ impl Rng {
             (r"(?:ab|xy){2,5}?(c)?", "abxyabc", "axyy"),
         ]);
         let mut input = String::with_capacity(128);
-        if index % 4 == 0 {
+        if index % 4 == 1 {
             for _ in 0..17 + (self.next() % 8) {
                 input.push(self.pick(&['🦀', '𐌀', '😀']));
             }
