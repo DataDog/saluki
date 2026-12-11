@@ -23,6 +23,8 @@ use tracing::{error, info};
 
 pub use self::headers::HeaderRule;
 use self::headers::{compare_headers, default_header_rules};
+use super::expectations::{ExpectedLog, LogsExpectations};
+use super::join_failures;
 use super::ratchet::{DiffKind, FieldDiff, KnownDifference, Ratchet};
 use crate::steps::intake::CollectedData;
 
@@ -64,6 +66,12 @@ pub struct LogsAnalysisOptions {
     /// Both sides must always produce at least one log.
     pub min_count: Option<usize>,
 
+    /// Logs that each side must hold, one entry for each. One log of the side must meet every field of an entry.
+    ///
+    /// The step checks them before it compares the sides, and compares the sides whether they meet them or not. A
+    /// known difference never excuses an unmet expectation.
+    pub records: Vec<ExpectedLog>,
+
     /// Keys of the semantic view (see `stele::Log::semantic_view`) used to pair logs between the two sides.
     ///
     /// Defaults to `message`, `otel.timestamp`, `otel.trace_id`, and `otel.span_id`. Logs that share an identity key
@@ -97,6 +105,7 @@ impl Default for LogsAnalysisOptions {
     fn default() -> Self {
         Self {
             min_count: None,
+            records: Vec::new(),
             identity_fields: default_identity_fields(),
             headers: default_header_rules(),
             known_differences: Vec::new(),
@@ -390,9 +399,9 @@ impl<'a> LogsAnalyzer<'a> {
     ///
     /// # Errors
     ///
-    /// If either side has no logs or fewer than the minimum count, if any log can't be paired, if any pair or the
-    /// compared request headers have a difference that isn't known, or if any known difference is stale, an error is
-    /// returned alongside the mismatch details.
+    /// If either side has no logs or fewer than the minimum count, if a side holds no log that meets an entry of
+    /// `records`, if any log can't be paired, if any pair or the compared request headers have a difference that isn't
+    /// known, or if any known difference is stale, an error is returned alongside the mismatch details.
     pub fn run_analysis(self) -> Result<(), (GenericError, Vec<String>)> {
         info!(
             "Analyzing {} logs from baseline target, and {} logs from comparison target.",
@@ -414,6 +423,16 @@ impl<'a> LogsAnalyzer<'a> {
             }
         }
 
+        // An unmet expectation does not stop the comparison, so the failure reports both, with the expectations first.
+        let expectations = LogsExpectations {
+            records: self.options.records.clone(),
+        };
+        let unmet = expectations.check(&self.baseline_logs, &self.comparison_logs).err();
+        join_failures([unmet, self.compare().err()])
+    }
+
+    /// Pairs the logs of both sides, diffs each pair, and compares the request headers.
+    fn compare(&self) -> Result<(), (GenericError, Vec<String>)> {
         let comparison = compare_logs(
             &self.baseline_logs,
             &self.comparison_logs,
@@ -781,6 +800,77 @@ mod tests {
                 .expect_err(name);
             assert!(error.to_string().contains(expected), "{}: {}", name, error);
         }
+    }
+
+    fn records_options(records: &str) -> LogsAnalysisOptions {
+        serde_saphyr::from_str(&format!("{{identity_fields: [fixture_id], records: {}}}", records))
+            .expect("options should parse")
+    }
+
+    #[test]
+    fn records_need_a_check() {
+        assert!(serde_saphyr::from_str::<LogsAnalysisOptions>("records: [{}]").is_err());
+        assert!(serde_saphyr::from_str::<LogsAnalysisOptions>("records: [{select: {a: 1}, field: {}}]").is_err());
+        assert!(serde_saphyr::from_str::<LogsAnalysisOptions>("records: [{tags: [a:1]}]").is_ok());
+    }
+
+    #[test]
+    fn a_side_meets_records_with_one_selected_log() {
+        let enriched = agent_log(json!({"message": "a", "fixture_id": "f", "kind": "gke"}));
+        let tagged = log(json!({"message": "{\"message\":\"b\",\"fixture_id\":\"g\"}", "ddtags": "x:1, kind:gke"}));
+        let plain = agent_log(json!({"message": "c", "fixture_id": "f"}));
+        let options = records_options(
+            "[{select: {fixture_id: f}, fields: {kind: gke}}, {select: {fixture_id: g}, tags: [kind:gke]}, \
+             {fields: {message: c}}]",
+        );
+
+        // The second log of the fixture `f` lacks the field, but the first one meets the entry.
+        let sides = data(vec![enriched, tagged, plain]);
+        assert!(LogsAnalyzer::new(&sides, &sides, options).run_analysis().is_ok());
+    }
+
+    #[test]
+    fn unmet_records_name_the_side_and_what_the_selected_logs_hold() {
+        let baseline = data(vec![
+            agent_log(json!({"message": "a", "fixture_id": "f", "kind": "gke"})),
+            log(json!({"message": "{\"message\":\"b\",\"fixture_id\":\"g\"}", "ddtags": "kind:gke"})),
+        ]);
+        let comparison = data(vec![
+            agent_log(json!({"message": "a", "fixture_id": "f", "kind": "eks"})),
+            log(json!({"message": "{\"message\":\"b\",\"fixture_id\":\"g\"}", "ddtags": "x:1"})),
+        ]);
+        let options = records_options(
+            "[{select: {fixture_id: f}, fields: {kind: gke, other: 1}}, {select: {fixture_id: g}, tags: [kind:gke]}, \
+             {select: {fixture_id: h}}]",
+        );
+
+        let (error, details) = LogsAnalyzer::new(&baseline, &comparison, options)
+            .run_analysis()
+            .expect_err("unmet records should fail");
+        let error = error.to_string();
+        assert!(
+            error.contains("Expectations are unmet: 2 on the baseline and 3 on the comparison."),
+            "{}",
+            error
+        );
+        // The sides are still compared.
+        assert!(error.contains("2 paired logs have unexpected differences"), "{}", error);
+        assert_eq!(
+            &details[..5],
+            [
+                "The baseline holds no log that meets `records[0]` (select.fixture_id = \"f\", kind = \"gke\", \
+                 other = 1): 1 log(s) have the fields of `select`: log #0 has `other` missing.",
+                "The baseline holds no log that meets `records[2]` (select.fixture_id = \"h\"): none of its 2 logs \
+                 has the fields of `select`.",
+                "The comparison holds no log that meets `records[0]` (select.fixture_id = \"f\", kind = \"gke\", \
+                 other = 1): 1 log(s) have the fields of `select`: log #0 has `kind` = \"eks\", not \"gke\" and \
+                 `other` missing.",
+                "The comparison holds no log that meets `records[1]` (select.fixture_id = \"g\", tags=[kind:gke]): \
+                 1 log(s) have the fields of `select`: log #1 has no tags [kind:gke] among the tags [x:1].",
+                "The comparison holds no log that meets `records[2]` (select.fixture_id = \"h\"): none of its 2 logs \
+                 has the fields of `select`.",
+            ]
+        );
     }
 
     fn known(gap: &str, paths: &[&str]) -> KnownDifference {

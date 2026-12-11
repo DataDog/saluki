@@ -845,16 +845,39 @@ A comparison answers two questions:
 1. Did the fixture's output reach each intake? Two empty intakes can look equal. So can two intakes that hold only
    unrelated telemetry. Set expectations from the fixture, not from what ADP sends today. If the case samples or
    drops telemetry, choose output that should survive.
-2. Does ADP's output match the Agent's? For metrics and traces, `compare` still compares the sides when an expectation
-   fails. The failure lists unmet expectations by side first, then differences from the comparison. A
+2. Does ADP's output match the Agent's? For logs, metrics and traces, `compare` still compares the sides when an
+   expectation fails. The failure lists unmet expectations by side first, then differences from the comparison. A
    [known difference](#known-differences) cannot excuse an unmet expectation.
 
 `compare` does not see the encoding or the endpoint of a request. A side that falls back from V3 to V2 sends the same
 series and sketches, so `compare` passes it. A case about the encoding must assert the request path with `intake_from`
 and `path`, as `otlp-metrics-v3` and `dsd-plain-v3` do.
 
-For logs, `logs.min_count` sets the minimum number of records per intake. If you include a `metrics` section, set
-`min_series`, `series` or both, even if the step also declares a known difference:
+For logs, set expectations under `logs`:
+
+- `min_count`: the minimum number of records per intake.
+- `records`: a list of records that each intake must hold. One record of each side must meet every field of an
+  entry. An entry needs at least one of `select`, `fields` or `tags`:
+  - `select` and `fields` map a field to the value that it must equal. They match the semantic view of the record:
+    the envelope fields, the other top-level keys, and the properties of the content. `select` chooses the records
+    that the entry checks. Without `select`, the entry checks every record.
+  - `tags` lists tags that the `ddtags` of the record must hold. The record can hold more tags.
+
+  When no record meets an entry, the failure lists the records that `select` chooses, and the fields and tags that
+  each one holds wrong. Select a record by the values of its identity fields, such as `fixture_id`. Put what the
+  behavior under test adds in `fields` and `tags`.
+
+```yaml
+logs:
+  identity_fields: [fixture_id]
+  min_count: 36
+  records:
+    - {select: {fixture_id: enrich-no-service-tags}, fields: {provider_kind: gke-autopilot}}
+    - {select: {fixture_id: enrich-known-key}, tags: ["kube_namespace:enrich-namespace"]}
+```
+
+If you include a `metrics` section, set `min_series`, `series` or both, even if the step also declares a known
+difference:
 
 - `min_series`: the minimum number of series that each side is expected to hold after the filter that removes
   internal telemetry.
