@@ -209,6 +209,9 @@ impl<'a> DatadogTranslator<'a> {
     }
 }
 
+/// Largest `apm_config.bucket_size_seconds` whose duration fits the trace-agent's `int64` of nanoseconds.
+const MAX_STATS_BUCKET_SECS: u64 = (i64::MAX / 1_000_000_000) as u64;
+
 /// Narrows a trace-agent count or duration for which `0` and negative values mean the same thing, such as no limit.
 ///
 /// A negative value reads as `0`, with a warning, and a value above `u32::MAX` saturates.
@@ -218,6 +221,29 @@ fn non_positive_as_zero(key: &'static str, value: i64) -> u32 {
         return 0;
     }
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// Reads `apm_config.bucket_size_seconds` as the duration of an APM stats bucket.
+///
+/// The Agent doesn't validate the value and crashes on `0`, a negative value, or one above [`MAX_STATS_BUCKET_SECS`]
+/// ([`loadDeprecatedValues`]). ADP warns and uses the schema default for these values instead.
+///
+/// [`loadDeprecatedValues`]: https://github.com/DataDog/datadog-agent/blob/f5d9c9d8366523235e0bbdae240078afba9b4e5b/comp/trace/config/impl/setup.go#L824-L827
+fn stats_bucket_duration(value: i64) -> Duration {
+    match u64::try_from(value) {
+        Ok(secs @ 1..=MAX_STATS_BUCKET_SECS) => Duration::from_secs(secs),
+        _ => {
+            let default = DatadogConfiguration::default().apm_config.bucket_size_seconds;
+            warn!(
+                config_key = "apm_config.bucket_size_seconds",
+                value,
+                max = MAX_STATS_BUCKET_SECS,
+                default,
+                "APM stats bucket size is out of range. Using the default bucket size."
+            );
+            Duration::from_secs(u64::try_from(default).unwrap_or_default())
+        }
+    }
 }
 
 /// Splits a `filter_tags` rule as the trace-agent does: at the first `:`, trimming both sides, and reading an empty
@@ -571,6 +597,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.shared.endpoints.traces.connection_reset_interval = Duration::from_secs(u64::from(
             non_positive_as_zero("apm_config.connection_reset_interval", value),
         ));
+    }
+
+    fn consume_apm_config_bucket_size_seconds(&mut self, value: i64) {
+        self.config.domains.traces.stats_bucket_duration = stats_bucket_duration(value);
     }
 
     fn consume_apm_config_compute_stats_by_span_kind(&mut self, value: bool) {
@@ -2660,6 +2690,47 @@ mod tests {
         }));
         assert!(errors.is_none());
         assert_eq!(config.domains.traces.extra_sample_rate, 2.5);
+    }
+
+    #[test]
+    fn apm_config_bucket_size_seconds_sets_the_stats_bucket_duration() {
+        const MAX: i64 = super::MAX_STATS_BUCKET_SECS as i64;
+        let (explicit, default) = (StreamProvenance::Explicit, StreamProvenance::Default);
+
+        // A value that the Agent can't use, or that doesn't fit an `i64`, reads as the default of 10 seconds.
+        for (value, provenance, expected_secs) in [
+            (None, explicit, 10),
+            (Some(json!(10)), explicit, 10),
+            (Some(json!(5)), explicit, 5),
+            (Some(json!("30")), explicit, 30),
+            (Some(json!(10)), default, 10),
+            (Some(json!(0)), explicit, 10),
+            (Some(json!(-1)), explicit, 10),
+            (Some(json!(i64::MIN)), explicit, 10),
+            (Some(json!(MAX)), explicit, MAX as u64),
+            (Some(json!(MAX + 1)), explicit, 10),
+            (Some(json!(i64::MAX)), explicit, 10),
+            (Some(json!("9223372036854775808")), explicit, 10),
+            (Some(json!(9223372036854775808_u64)), explicit, 10),
+            (Some(json!(u64::MAX)), explicit, 10),
+            (Some(json!("18446744073709551615")), explicit, 10),
+            (Some(json!("-9223372036854775809")), explicit, 10),
+        ] {
+            let settings: Vec<_> = value
+                .iter()
+                .map(|value| ("apm_config.bucket_size_seconds", value.clone(), provenance))
+                .collect();
+            let (config, errors) = translate_stream(&settings);
+            assert!(
+                errors.is_none(),
+                "{value:?} should not be a translation error: {errors:?}"
+            );
+            assert_eq!(
+                config.domains.traces.stats_bucket_duration,
+                Duration::from_secs(expected_secs),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]

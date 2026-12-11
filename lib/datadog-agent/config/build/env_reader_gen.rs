@@ -65,7 +65,11 @@ pub fn generate(overlay: &SchemaOverlay, schema_map: &IndexMap<String, FieldInfo
         let info = schema_map.get(key.as_str());
 
         let env_vars = schema_gen::env_var_names(key, info);
-        let decode = decode_token(key, info);
+        let saturates = overlay
+            .inventory
+            .get(key.as_str())
+            .is_some_and(KnownEntry::saturates_integer);
+        let decode = decode_token(key, info, saturates);
 
         let env_vars_lit = env_vars
             .iter()
@@ -121,8 +125,9 @@ fn path_literal(key: &str) -> String {
 /// The `EnvDecode` token for a field: its named `env_parser` if declared, else its declared type.
 ///
 /// A key whose value the translator reads as written gets the variant that
-/// `datadog_config_gen::RAW_KEYS` names for it.
-fn decode_token(key: &str, info: Option<&FieldInfo>) -> &'static str {
+/// `datadog_config_gen::RAW_KEYS` names for it. An integer key with `saturate_integer` gets
+/// `EnvDecode::SaturatingInteger`.
+fn decode_token(key: &str, info: Option<&FieldInfo>, saturates: bool) -> &'static str {
     if let Some((_, token)) = crate::datadog_config_gen::RAW_KEYS.iter().find(|(raw, _)| *raw == key) {
         return token;
     }
@@ -141,6 +146,7 @@ fn decode_token(key: &str, info: Option<&FieldInfo>) -> &'static str {
     match info.map(|i| &i.value_type) {
         Some(FieldType::String) => "EnvDecode::RawString",
         Some(FieldType::Bool) => "EnvDecode::Bool",
+        Some(FieldType::Integer) if saturates => "EnvDecode::SaturatingInteger",
         Some(FieldType::Integer) => "EnvDecode::Integer",
         Some(FieldType::Float) => "EnvDecode::Float",
         Some(FieldType::StringList) => "EnvDecode::StringList",

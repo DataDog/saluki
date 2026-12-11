@@ -82,6 +82,7 @@ pub(crate) fn apm_stats_configuration(
 ) -> ApmStatsTransformConfiguration {
     ApmStatsTransformConfiguration {
         compute_stats_by_span_kind: traces.compute_stats_by_span_kind,
+        bucket_duration: traces.stats_bucket_duration,
         peer_tags_aggregation: traces.peer_tags_aggregation,
         peer_tags: traces.peer_tags.iter().cloned().map(MetaString::from).collect(),
         agent_env,
@@ -234,6 +235,7 @@ mod tests {
     fn distinct_traces() -> traces::Domain {
         traces::Domain {
             compute_stats_by_span_kind: true,
+            stats_bucket_duration: std::time::Duration::from_secs(7),
             peer_tags: vec!["peer.tag".to_string()],
             peer_tags_aggregation: false,
             error_sampling_enabled: false,
@@ -408,6 +410,7 @@ mod tests {
         let config = apm_stats_configuration(&distinct_traces(), agent_env(), SemanticRegistryProvider::default());
 
         assert!(config.compute_stats_by_span_kind);
+        assert_eq!(std::time::Duration::from_secs(7), config.bucket_duration);
         assert!(!config.peer_tags_aggregation);
         assert_eq!(vec![MetaString::from("peer.tag")], config.peer_tags);
         assert_eq!("prod", config.agent_env.as_str());

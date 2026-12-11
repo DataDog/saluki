@@ -58,6 +58,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_APM_CONFIG_BUCKET_SIZE_SECONDS"],
+        path: &["apm_config", "bucket_size_seconds"],
+        decode: EnvDecode::SaturatingInteger,
+    },
+    EnvKey {
         env_vars: &["DD_APM_COMPUTE_STATS_BY_SPAN_KIND"],
         path: &["apm_config", "compute_stats_by_span_kind"],
         decode: EnvDecode::Bool,
