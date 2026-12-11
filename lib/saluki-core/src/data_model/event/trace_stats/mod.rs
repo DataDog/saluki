@@ -344,6 +344,7 @@ pub struct ClientGroupedStats {
     grpc_status_code: MetaString,
     http_method: MetaString,
     http_endpoint: MetaString,
+    additional_metric_tags: Vec<MetaString>,
 
     // Aggregated values
     hits: u64,
@@ -419,6 +420,12 @@ impl ClientGroupedStats {
     /// Sets the HTTP endpoint.
     pub fn with_http_endpoint(mut self, http_endpoint: impl Into<MetaString>) -> Self {
         self.http_endpoint = http_endpoint.into();
+        self
+    }
+
+    /// Sets the additional metric tags, the extra `key:value` dimensions of the stats.
+    pub fn with_additional_metric_tags(mut self, additional_metric_tags: Vec<MetaString>) -> Self {
+        self.additional_metric_tags = additional_metric_tags;
         self
     }
 
@@ -526,6 +533,11 @@ impl ClientGroupedStats {
     /// Returns the HTTP endpoint.
     pub fn http_endpoint(&self) -> &str {
         &self.http_endpoint
+    }
+
+    /// Returns the additional metric tags.
+    pub fn additional_metric_tags(&self) -> &[MetaString] {
+        &self.additional_metric_tags
     }
 
     // Getters for aggregated values

@@ -21,6 +21,14 @@ use super::peer_tags::PeerTagKeys;
 use super::statsraw::RawBucket;
 
 const DEFAULT_BUFFER_LEN: u64 = 2;
+
+/// The longest value of an additional metric tag, in bytes. A longer value becomes
+/// [`ADDITIONAL_METRIC_TAG_BLOCKED_VALUE`], as in the trace-agent.
+const ADDITIONAL_METRIC_TAG_VALUE_MAX_LENGTH: usize = 200;
+
+/// The value that replaces an additional metric tag value that is too long. The trace-agent names its own masked values
+/// this way.
+const ADDITIONAL_METRIC_TAG_BLOCKED_VALUE: &str = "agent_blocked_value";
 const METRIC_TOP_LEVEL: &str = "_top_level";
 const METRIC_MEASURED: &str = "_dd.measured";
 pub const METRIC_PARTIAL_VERSION: &str = "_dd.partial_version";
@@ -65,6 +73,8 @@ pub(crate) struct StatSpan {
     pub(super) duration: u64,
     pub(super) is_top_level: bool,
     pub(super) matching_peer_tags: Vec<MetaString>,
+    /// The `key:value` entries of the span's additional metric tags, in sorted order.
+    pub(super) matching_additional_metric_tags: Vec<MetaString>,
     pub(super) grpc_status_code: MetaString,
     pub(super) http_method: MetaString,
     pub(super) http_endpoint: MetaString,
@@ -82,6 +92,10 @@ pub struct SpanConcentrator {
 
     /// Operator-configured peer tags, kept so the key set can be rebuilt when the registry changes
     custom_peer_tags: Vec<MetaString>,
+
+    /// Span tags whose values are extra stats dimensions, in sorted order without duplicates. Empty unless
+    /// `apm_config.span_derived_primary_tags` applies.
+    additional_metric_tag_keys: Vec<MetaString>,
 
     /// Supplies embedded or remotely updated mappings from peer concepts to attribute names.
     registry: SemanticRegistryProvider,
@@ -143,6 +157,7 @@ impl SpanConcentrator {
             peer_tags_aggregation,
             peer_tag_keys,
             custom_peer_tags: custom_peer_tags.to_vec(),
+            additional_metric_tag_keys: Vec::new(),
             registry,
             bsize: bucket_duration_ns,
             oldest_ts: align_ts(now, bucket_duration_ns),
@@ -151,6 +166,19 @@ impl SpanConcentrator {
             key_registry: AggregationRegistry::new(),
             future_clamps: 0,
         }
+    }
+
+    /// Sets the span tags whose values become extra stats dimensions, the `additional_metric_tags` of the stats.
+    ///
+    /// Like the trace-agent, the concentrator sorts the keys and drops duplicates. A span with a non-empty string value
+    /// for a key gets a `key:value` entry, and spans with different entries get separate stats. A value longer than 200
+    /// bytes becomes `agent_blocked_value`.
+    pub fn with_additional_metric_tag_keys(mut self, keys: &[MetaString]) -> Self {
+        let mut keys = keys.to_vec();
+        keys.sort_unstable();
+        keys.dedup();
+        self.additional_metric_tag_keys = keys;
+        self
     }
 
     /// Builds the stat span of `span`, of a trace ingested through `ingest_info`, if it is eligible for stats.
@@ -283,6 +311,7 @@ impl SpanConcentrator {
             .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0);
         let matching_peer_tags = self.matching_peer_tags(span, &span_kind);
+        let matching_additional_metric_tags = self.matching_additional_metric_tags(span, &span_kind);
 
         Some(StatSpan {
             service: MetaString::from(span.service()),
@@ -297,6 +326,7 @@ impl SpanConcentrator {
             duration: span.duration(),
             is_top_level,
             matching_peer_tags,
+            matching_additional_metric_tags,
             grpc_status_code,
             http_method: MetaString::default(),
             http_endpoint: MetaString::default(),
@@ -323,6 +353,45 @@ impl SpanConcentrator {
         }
 
         peer_tags
+    }
+
+    /// Returns the `key:value` entries of the additional metric tags that `span` has.
+    ///
+    /// The trace-agent sorts these entries while it hashes them, so they reach the stats in sorted order. Sorting by
+    /// the whole entry puts `a.b:1` before `a:1`, which sorting by key would not.
+    fn matching_additional_metric_tags(&self, span: &Span, span_kind: &MetaString) -> Vec<MetaString> {
+        let mut tags = Vec::new();
+        for key in &self.additional_metric_tag_keys {
+            // The v1 trace decoder stores `component`, `env`, `version` and the span kind in dedicated span fields,
+            // which the trace-agent reads as attributes. Other payloads keep them in the attributes. `span_kind`
+            // already follows the ingest path, and is `unknown` for a v1 span of unspecified kind, as in the
+            // trace-agent.
+            let promoted = match key.as_ref() {
+                "component" => Some(&span.component),
+                "env" => Some(&span.env),
+                "version" => Some(&span.version),
+                TAG_SPAN_KIND => Some(span_kind),
+                _ => None,
+            };
+            let Some(value) = promoted
+                .filter(|value| !value.is_empty())
+                .or_else(|| span.attributes.get(key.as_ref()).and_then(AttributeValue::as_string))
+            else {
+                continue;
+            };
+            if value.is_empty() {
+                continue;
+            }
+
+            let value = if value.len() > ADDITIONAL_METRIC_TAG_VALUE_MAX_LENGTH {
+                ADDITIONAL_METRIC_TAG_BLOCKED_VALUE
+            } else {
+                value.as_ref()
+            };
+            tags.push(MetaString::from(format!("{key}:{value}")));
+        }
+        tags.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
+        tags
     }
 
     fn peer_tag_keys_to_aggregate_for_span(&self, span_kind: &str, base_service: Option<&MetaString>) -> &[MetaString] {
@@ -601,6 +670,192 @@ mod tests {
         let mut attrs = FastHashMap::default();
         attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
         Span::new("svc", "op", resource, "web", 1, 0, start, 1_000_000_000, 0).with_attributes(attrs)
+    }
+
+    /// A measured span of the service `svc` that has the given string attributes.
+    fn span_with_attributes(attributes: &[(&str, &str)]) -> Span {
+        let mut attrs = FastHashMap::default();
+        attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+        for (key, value) in attributes {
+            attrs.insert(MetaString::from(*key), AttributeValue::String(MetaString::from(*value)));
+        }
+        Span::new("svc", "op", "res", "web", 1, 0, 0, 1_000_000_000, 0).with_attributes(attrs)
+    }
+
+    /// Adds `spans` to a concentrator that keys stats on `keys`, and returns the stats groups as pairs of the
+    /// `additional_metric_tags` and the hits.
+    fn additional_metric_tag_groups(keys: &[&str], spans: &[Span]) -> Vec<(Vec<String>, u64)> {
+        let now = 1_000 * BUCKET_DURATION_NS;
+        let keys: Vec<MetaString> = keys.iter().map(|key| MetaString::from(*key)).collect();
+        let mut concentrator =
+            SpanConcentrator::new(true, true, &[], Default::default(), now).with_additional_metric_tag_keys(&keys);
+        let payload_key = PayloadAggregationKey {
+            env: MetaString::from("test"),
+            ..Default::default()
+        };
+        for span in spans {
+            let stat_span = concentrator
+                .new_stat_span_from_span(span, TraceIngestInfo::Datadog)
+                .expect("a measured span should produce stats");
+            concentrator.add_span(&stat_span, 1.0, &payload_key, &InfraTags::default(), "", now);
+        }
+
+        let payloads = concentrator.flush(now + 3 * BUCKET_DURATION_NS, true);
+        assert_eq!(payloads.len(), 1, "the additional metric tags never split the payload");
+        let mut groups: Vec<(Vec<String>, u64)> = payloads[0]
+            .stats()
+            .iter()
+            .flat_map(|bucket| bucket.stats())
+            .map(|group| {
+                let tags = group.additional_metric_tags().iter().map(ToString::to_string).collect();
+                (tags, group.hits())
+            })
+            .collect();
+        groups.sort();
+        groups
+    }
+
+    #[test]
+    fn spans_that_differ_only_in_a_span_derived_primary_tag_land_in_separate_groups() {
+        let spans = [
+            span_with_attributes(&[("aas.site.name", "site-a")]),
+            span_with_attributes(&[("aas.site.name", "site-a")]),
+            span_with_attributes(&[("aas.site.name", "site-b")]),
+            span_with_attributes(&[]),
+            // Another attribute does not matter, because only the configured keys are dimensions.
+            span_with_attributes(&[("other", "x")]),
+        ];
+
+        assert_eq!(
+            additional_metric_tag_groups(&["aas.site.name"], &spans),
+            vec![
+                (vec![], 2),
+                (vec!["aas.site.name:site-a".to_string()], 2),
+                (vec!["aas.site.name:site-b".to_string()], 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn promoted_span_fields_are_dimensions_and_fall_back_to_the_attributes() {
+        // The v1 decoder stores `component`, `env` and `version` in span fields. A span with an empty field reads the
+        // attribute of that name, as other payloads store it. The field wins when both are set.
+        let promoted = |key: &str, field: &str, attribute: &str| {
+            let attributes = if attribute.is_empty() {
+                Vec::new()
+            } else {
+                vec![(key, attribute)]
+            };
+            let mut span = span_with_attributes(&attributes);
+            match key {
+                "component" => span.component = MetaString::from(field),
+                "env" => span.env = MetaString::from(field),
+                _ => span.version = MetaString::from(field),
+            }
+            span
+        };
+
+        for key in ["component", "env", "version"] {
+            let spans = [
+                promoted(key, "a", ""),
+                promoted(key, "a", "other"),
+                promoted(key, "b", ""),
+                promoted(key, "", "c"),
+                promoted(key, "", ""),
+            ];
+
+            assert_eq!(
+                additional_metric_tag_groups(&[key], &spans),
+                vec![
+                    (vec![], 1),
+                    (vec![format!("{key}:a")], 2),
+                    (vec![format!("{key}:b")], 1),
+                    (vec![format!("{key}:c")], 1),
+                ],
+                "{key}"
+            );
+        }
+
+        // The span kind is a dimension too. A v1 span reads its kind field, and `unknown` when unspecified, whatever
+        // the attribute says. An OTLP span reads the attribute.
+        let cases = [
+            (TraceIngestInfo::Datadog, 2, "", Some("span.kind:server")),
+            (TraceIngestInfo::Datadog, 2, "client", Some("span.kind:server")),
+            (TraceIngestInfo::Datadog, 0, "client", Some("span.kind:unknown")),
+            (TraceIngestInfo::Datadog, 0, "", Some("span.kind:unknown")),
+            (OTLP, 0, "client", Some("span.kind:client")),
+            (OTLP, 0, "", None),
+        ];
+        let concentrator = SpanConcentrator::new(true, true, &[], Default::default(), 0)
+            .with_additional_metric_tag_keys(&[MetaString::from(TAG_SPAN_KIND)]);
+        for (ingest_info, kind, attribute, expected) in cases {
+            let attributes = if attribute.is_empty() {
+                Vec::new()
+            } else {
+                vec![(TAG_SPAN_KIND, attribute)]
+            };
+            let span = span_with_attributes(&attributes).with_kind(kind);
+            let stat_span = concentrator.new_stat_span_from_span(&span, ingest_info).unwrap();
+
+            assert_eq!(
+                stat_span
+                    .matching_additional_metric_tags
+                    .iter()
+                    .map(|tag| tag.as_ref())
+                    .collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>(),
+                "{ingest_info:?} kind {kind} attribute {attribute:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_span_derived_primary_tags_the_attribute_values_change_nothing() {
+        let spans = [
+            span_with_attributes(&[("aas.site.name", "site-a")]),
+            span_with_attributes(&[("aas.site.name", "site-b")]),
+            span_with_attributes(&[]),
+        ];
+
+        assert_eq!(additional_metric_tag_groups(&[], &spans), vec![(vec![], 3)]);
+    }
+
+    #[test]
+    fn additional_metric_tags_sort_by_the_whole_entry_and_skip_empty_and_missing_values() {
+        // Duplicate and unsorted keys give the same result as sorted ones. The `a.b:2` entry sorts before `a:1`, which
+        // sorting by key would not do. Empty values and missing keys leave no entry, and numeric values are not read.
+        let span = {
+            let mut span = span_with_attributes(&[("a", "1"), ("a.b", "2"), ("c", ""), ("d", "4")]);
+            span.attributes
+                .insert(MetaString::from("numeric"), AttributeValue::Float(5.0));
+            span
+        };
+
+        assert_eq!(
+            additional_metric_tag_groups(&["d", "c", "a", "a.b", "a", "missing", "numeric"], &[span]),
+            vec![(vec!["a.b:2".to_string(), "a:1".to_string(), "d:4".to_string()], 1)]
+        );
+    }
+
+    #[test]
+    fn an_additional_metric_tag_value_over_200_bytes_becomes_the_blocked_value() {
+        let at_limit = "x".repeat(200);
+        let long = "y".repeat(201);
+        let longer = "z".repeat(5_000);
+        let spans = [
+            span_with_attributes(&[("k", &at_limit)]),
+            span_with_attributes(&[("k", &long)]),
+            span_with_attributes(&[("k", &longer)]),
+        ];
+
+        // The two long values share the masked entry, and so one group.
+        assert_eq!(
+            additional_metric_tag_groups(&["k"], &spans),
+            vec![
+                (vec!["k:agent_blocked_value".to_string()], 2),
+                (vec![format!("k:{at_limit}")], 1),
+            ]
+        );
     }
 
     /// The values of `now` to test the clamp at: on a bucket boundary, and inside a bucket.

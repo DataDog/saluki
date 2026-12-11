@@ -520,6 +520,28 @@ pub struct GlobalTags {
     pub expected_tags_duration: Duration,
 }
 
+impl GlobalTags {
+    /// Returns the value of `_dd.tags.function` for tracer payloads: `tags`, then `extra_tags`, joined by commas.
+    ///
+    /// Like the Agent's payload modifier, this returns a value only when `azure_app_services_extension` says that the
+    /// process runs in the Azure App Services extension, and only when at least one tag is configured. The tags are
+    /// those of the Agent's `GetConfiguredTags` without the DogStatsD tags.
+    pub fn function_tags(&self, azure_app_services_extension: bool) -> Option<String> {
+        if !azure_app_services_extension {
+            return None;
+        }
+
+        let function_tags = self
+            .tags
+            .iter()
+            .chain(&self.extra_tags)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        (!function_tags.is_empty()).then_some(function_tags)
+    }
+}
+
 /// Tagging options for basic liveness telemetry.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct BasicTelemetry {
@@ -792,7 +814,7 @@ pub struct AutoscalingFailover {
 
 #[cfg(test)]
 mod tests {
-    use super::{AltTracesIntake, Compression, Endpoints, Forwarder, Secrets, TracesIntake, V3SeriesMode};
+    use super::{AltTracesIntake, Compression, Endpoints, Forwarder, GlobalTags, Secrets, TracesIntake, V3SeriesMode};
     use crate::defaults::DEFAULT_ZSTD_COMPRESSOR_LEVEL;
     use crate::ConfigValue;
 
@@ -809,6 +831,42 @@ mod tests {
             traces,
             ..Endpoints::default()
         }
+    }
+
+    fn global_tags(tags: &[&str], extra_tags: &[&str]) -> GlobalTags {
+        GlobalTags {
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            extra_tags: extra_tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            ..GlobalTags::default()
+        }
+    }
+
+    #[test]
+    fn function_tags_join_tags_then_extra_tags_with_commas() {
+        let tags = global_tags(&["env:prod", "team:apm"], &["site:a", "owner:me"]);
+        assert_eq!(
+            tags.function_tags(true).as_deref(),
+            Some("env:prod,team:apm,site:a,owner:me")
+        );
+
+        assert_eq!(
+            global_tags(&["env:prod"], &[]).function_tags(true).as_deref(),
+            Some("env:prod")
+        );
+        assert_eq!(
+            global_tags(&[], &["site:a"]).function_tags(true).as_deref(),
+            Some("site:a")
+        );
+    }
+
+    #[test]
+    fn function_tags_exist_only_in_the_app_services_extension_and_with_configured_tags() {
+        // Outside the extension, configured tags give no function tags.
+        assert_eq!(global_tags(&["env:prod"], &["site:a"]).function_tags(false), None);
+
+        // Inside the extension, no configured tags give none either.
+        assert_eq!(GlobalTags::default().function_tags(true), None);
+        assert_eq!(GlobalTags::default().function_tags(false), None);
     }
 
     #[test]
