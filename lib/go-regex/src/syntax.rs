@@ -275,12 +275,16 @@ struct Parser<'a> {
     num_runes: usize,
     go_allocated: usize,
     go_free: usize,
-    go_free_sizes: Vec<u32>,
-    go_reused_sizes: HashMap<NodeId, u32>,
+    go_sizes: Option<GoSizes>,
     go_repeats: u32,
     go_size_gate: usize,
-    track_size: bool,
     repeat_start: Option<usize>,
+}
+
+#[derive(Default)]
+struct GoSizes {
+    free: Vec<u32>,
+    reused: HashMap<NodeId, u32>,
 }
 
 enum SizeRejection {
@@ -358,11 +362,9 @@ pub(crate) fn parse_core(pattern: &str, limits: Limits) -> Result<ParsedRegexp, 
         num_runes: 0,
         go_allocated: 0,
         go_free: 0,
-        go_free_sizes: Vec::new(),
-        go_reused_sizes: HashMap::new(),
+        go_sizes: None,
         go_repeats: 1,
         go_size_gate: MAX_SIZE as usize,
-        track_size: false,
         repeat_start: None,
     }
     .parse()
@@ -509,8 +511,8 @@ impl Parser<'_> {
 
     fn cost(&self, id: NodeId) -> Cost {
         let mut cost = self.costs[id as usize];
-        if !self.go_reused_sizes.is_empty() {
-            if let Some(&size) = self.go_reused_sizes.get(&id) {
+        if let Some(sizes) = &self.go_sizes {
+            if let Some(&size) = sizes.reused.get(&id) {
                 cost.size = size;
             }
         }
@@ -521,7 +523,7 @@ impl Parser<'_> {
     fn go_alloc(&mut self) -> u32 {
         if self.go_free != 0 {
             self.go_free -= 1;
-            self.go_free_sizes.pop().unwrap_or(0)
+            self.go_sizes.as_mut().and_then(|sizes| sizes.free.pop()).unwrap_or(0)
         } else {
             self.go_allocated += 1;
             0
@@ -530,8 +532,8 @@ impl Parser<'_> {
 
     fn go_reuse(&mut self, size: u32) {
         self.go_free += 1;
-        if self.track_size {
-            self.go_free_sizes.push(size);
+        if let Some(sizes) = &mut self.go_sizes {
+            sizes.free.push(size);
         }
     }
 
@@ -539,36 +541,52 @@ impl Parser<'_> {
     // checkSize forces a recomputation, parent estimates can read the old size.
     fn remember_reused_size(&mut self, id: NodeId, size: u32) -> NodeId {
         if size != 0 {
-            self.go_reused_sizes.insert(id, size);
+            if let Some(sizes) = &mut self.go_sizes {
+                sizes.reused.insert(id, size);
+            }
         }
         id
     }
 
+    #[inline]
     fn check_go(&mut self, cost: Cost, repeat: u16, alt_end: usize) -> Result<(), Error> {
-        if !self.track_size {
+        if self.go_sizes.is_none() {
             if repeat > 1 {
                 self.go_repeats = self.go_repeats.saturating_mul(u32::from(repeat)).min(MAX_SIZE);
                 self.go_size_gate = (MAX_SIZE / self.go_repeats) as usize;
             }
             if self.go_allocated >= self.go_size_gate {
-                self.track_size = true;
-                // Go initializes its size cache with the live parse stack.
-                for id in self
-                    .atoms
-                    .iter()
-                    .map(|a| a.id)
-                    .chain(self.alts[..alt_end].iter().copied())
-                {
-                    self.check_cost(self.cost(id))?;
-                }
+                self.start_go_sizes(alt_end)?;
+            } else if self.go_allocated < usize::from(MAX_HEIGHT) {
+                return Ok(());
             }
         }
         self.check_cost(cost)
     }
 
+    #[cold]
+    fn start_go_sizes(&mut self, alt_end: usize) -> Result<(), Error> {
+        self.go_sizes = Some(GoSizes::default());
+        // Go initializes its size cache with the live parse stack.
+        for id in self.atoms.iter().map(|a| a.id).chain(self.alts[..alt_end].iter().copied()) {
+            self.check_cost(self.cost(id))?;
+        }
+        Ok(())
+    }
+
+    #[inline]
     fn check_node(&mut self, id: NodeId, alt_end: usize) -> Result<(), Error> {
-        if !self.go_reused_sizes.is_empty() {
-            self.go_reused_sizes.remove(&id);
+        // No size or height check can fire here before the first counted repeat
+        // greater than one (checked at its creation) or the height gate.
+        if self.go_repeats == 1 && self.go_allocated < usize::from(MAX_HEIGHT) {
+            return Ok(());
+        }
+        self.check_existing_node(id, alt_end)
+    }
+
+    fn check_existing_node(&mut self, id: NodeId, alt_end: usize) -> Result<(), Error> {
+        if let Some(sizes) = &mut self.go_sizes {
+            sizes.reused.remove(&id);
         }
         let mut cost = self.costs[id as usize];
         let repeat = match self.regexp.node(id).op {
@@ -584,7 +602,7 @@ impl Parser<'_> {
     }
 
     fn check_cost(&self, cost: Cost) -> Result<(), Error> {
-        let size = if self.track_size { cost.size } else { 0 };
+        let size = if self.go_sizes.is_some() { cost.size } else { 0 };
         let height = if self.go_allocated >= usize::from(MAX_HEIGHT) {
             cost.height
         } else {
@@ -689,14 +707,14 @@ impl Parser<'_> {
             self.literal_parts.extend_from_slice(&[x, y]);
         }
         // Go keeps a cached size until this literal itself is checked again.
-        if !self.track_size {
+        if self.go_sizes.is_none() {
             self.costs[a.id as usize].size = len;
         }
         self.atoms[n - 2].height = a.height.max(b.height);
         if let Some((rune, flags, from_class)) = next {
             if !from_class {
                 self.go_reuse(self.cost(b.id).size);
-            } else if self.track_size {
+            } else if self.go_sizes.is_some() {
                 self.remember_reused_size(b.id, self.cost(b.id).size);
             }
             let s = PoolSpan::new(self.regexp.rune_pool.len(), 1);
@@ -1226,20 +1244,18 @@ impl Parser<'_> {
                 (op, size, u32::from(sub.product))
             }
         };
-        let id = self.add(
-            op,
-            flags,
-            Cost {
-                size,
-                height: sub.height + 1,
-                product: product as u16,
-            },
-        )?;
+        let cost = Cost {
+            size,
+            height: sub.height + 1,
+            product: product as u16,
+        };
+        let id = self.add(op, flags, cost)?;
         *self.atoms.last_mut().expect("a repetition has an argument") = Atom { id, height };
-        self.check_node(id, self.alts.len())?;
-        if let Some((min, max)) = range {
+        let count = range.map_or(1, |(min, max)| max.unwrap_or(min));
+        self.check_go(cost, count, self.alts.len())?;
+        if range.is_some() {
             if product > u32::from(MAX_REPEAT) {
-                let (start, end) = self.invalid_repeat_span(child.id, MAX_REPEAT / max.unwrap_or(min));
+                let (start, end) = self.invalid_repeat_span(child.id, MAX_REPEAT / count);
                 return Err(self.invalid("nested repeat product exceeds 1000", start, end));
             }
             self.repeat_spans.push((id, at, end));
@@ -2130,7 +2146,6 @@ impl Parser<'_> {
             }
         }
         self.factor_stack.push(FactorFrame::new(0, self.factor_work.len(), 0, collapse_size));
-        let mut flattened_sizes = Vec::new();
         loop {
             let frame = *self.factor_stack.last().expect("factor frame is present");
             if frame.read == frame.end {
@@ -2245,25 +2260,29 @@ impl Parser<'_> {
                     lead
                 };
                 let suffix_base = self.factor_work.len();
+                let mut deferred_end = frame.read;
                 for i in frame.read..end {
                     let id = self.factor_work[i];
                     let suffix = self.trim_leading(id, literal_prefix.map(|(span, _)| span.len), i != frame.read)?;
                     self.check_node(suffix, base)?;
                     if self.append_factor_input(suffix) {
-                        flattened_sizes.push(self.cost(suffix).size);
+                        // Keep sizes in the consumed input slots until the next allocation.
+                        self.factor_work[deferred_end] = self.cost(suffix).size;
+                        deferred_end += 1;
                     }
                 }
                 let recycled_size = self.go_alloc();
-                for size in flattened_sizes.drain(..) {
-                    self.go_reuse(size);
+                self.go_free += deferred_end - frame.read;
+                if let Some(sizes) = &mut self.go_sizes {
+                    sizes.free.extend_from_slice(&self.factor_work[frame.read..deferred_end]);
                 }
                 self.factor_stack.push(FactorFrame::new(suffix_base, self.factor_work.len(), prefix, recycled_size));
             } else {
                 let id = match frame.round {
                     3 if end > frame.read + 1 => {
                         self.go_free += end - frame.read - 1;
-                        if self.track_size {
-                            self.go_free_sizes.resize(self.go_free_sizes.len() + end - frame.read - 1, 1);
+                        if let Some(sizes) = &mut self.go_sizes {
+                            sizes.free.resize(sizes.free.len() + end - frame.read - 1, 1);
                         }
                         self.merge_chars(frame.read, end, true)?
                     }
@@ -2351,7 +2370,7 @@ impl Parser<'_> {
         if let Op::Concat(s) = self.regexp.node(id).op {
             let tail = s.skip(1);
             if let Some(first) = replacement {
-                if self.track_size {
+                if self.go_sizes.is_some() {
                     self.remember_reused_size(first, self.cost(lead).size);
                 }
                 let start = self.regexp.child_pool.len();

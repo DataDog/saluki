@@ -238,26 +238,51 @@ fn compact_classes(
     if ids.is_empty() {
         return Ok(Box::default());
     }
-    let mut offsets = HashMap::new();
-    let dedup = ids.len() > 1;
-    let mut runes = Vec::new();
-    for id in ids {
+    let ranges_for = |id| {
         let Op::CharClass(span) = regexp.node(id).op else {
             unreachable!("only character classes need relocation");
         };
-        let ranges = regexp.class(span);
-        starts[id as usize] = if let Some(&offset) = offsets.get(ranges) {
-            offset
-        } else {
-            *budget = charge(*budget, span.len as usize * size_of::<u32>())?;
-            let offset = runes.len() as u32;
+        regexp.class(span)
+    };
+    let runes = if ids.len() < 8 {
+        let mut unique = [(&[][..], 0); 7];
+        let mut count = 0;
+        let mut len = 0;
+        for id in ids {
+            let ranges = ranges_for(id);
+            starts[id as usize] = if let Some(&(_, offset)) = unique[..count].iter().find(|&&(r, _)| r == ranges) {
+                offset
+            } else {
+                let offset = len as u32;
+                unique[count] = (ranges, offset);
+                count += 1;
+                len += ranges.len() * 2;
+                offset
+            };
+        }
+        *budget = charge(*budget, len * size_of::<u32>())?;
+        let mut runes = Vec::with_capacity(len);
+        for &(ranges, _) in &unique[..count] {
             runes.extend(ranges.iter().flat_map(|&(lo, hi)| [lo, hi]));
-            if dedup {
+        }
+        runes
+    } else {
+        let mut offsets = HashMap::new();
+        let mut runes = Vec::new();
+        for id in ids {
+            let ranges = ranges_for(id);
+            starts[id as usize] = if let Some(&offset) = offsets.get(ranges) {
+                offset
+            } else {
+                *budget = charge(*budget, size_of_val(ranges))?;
+                let offset = runes.len() as u32;
+                runes.extend(ranges.iter().flat_map(|&(lo, hi)| [lo, hi]));
                 offsets.insert(ranges, offset);
-            }
-            offset
-        };
-    }
+                offset
+            };
+        }
+        runes
+    };
     for inst in insts.iter_mut().filter(|inst| inst.op() == InstOp::Rune) {
         inst.set_rune_index(starts[inst.rune_index()]);
     }
