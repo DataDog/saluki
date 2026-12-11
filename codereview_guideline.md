@@ -394,6 +394,9 @@ Also:
 - Large refactors that a pull request makes possible belong in later pull requests. Don't flag their absence.
 - Flag code that nothing in the pull request uses, such as a speculative helper or a feature that no caller connects.
   This is fine when the pull request description names the stacked pull request that uses the code.
+- Flag a performance optimization whose pull request description lacks measured benchmark or SMP results. When the
+  change widens a public API in `lib/saluki-core` (such as `Context`) or depends on another crate's internal
+  representation, ask for a split or a removal if the description lacks those measurements.
 - If the change leaves a known hazard or a known performance gap, suggest a `TODO` comment that names it, or an issue,
   in a "Not blocking:" comment. Skip this when the pull request description already names the gap and the pull request
   that closes it.
