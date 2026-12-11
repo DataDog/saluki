@@ -1,11 +1,16 @@
-use axum::{body::Bytes, extract::State, http::StatusCode, Json};
+use axum::{
+    body::Bytes,
+    extract::{Query, State},
+    http::StatusCode,
+    Json,
+};
 use datadog_protos::traces::{AgentPayload, StatsPayload};
 use protobuf::Message as _;
 use stele::{ClientStatisticsAggregator, IntakeRequest, Span};
 use tracing::{error, info};
 
 use super::TracesState;
-use crate::app::RequestHead;
+use crate::app::{requests::After, RequestHead};
 
 pub async fn handle_trace_spans_dump(State(state): State<TracesState>) -> Json<Vec<Span>> {
     info!("Got request to dump trace spans.");
@@ -17,16 +22,18 @@ pub async fn handle_trace_stats_dump(State(state): State<TracesState>) -> Json<C
     Json(state.dump_stats())
 }
 
-pub async fn handle_trace_span_requests_dump(State(state): State<TracesState>) -> Json<Vec<IntakeRequest<Vec<Span>>>> {
+pub async fn handle_trace_span_requests_dump(
+    State(state): State<TracesState>, Query(After { after }): Query<After>,
+) -> Json<Vec<IntakeRequest<Vec<Span>>>> {
     info!("Got request to dump trace span requests.");
-    Json(state.dump_span_requests())
+    Json(state.dump_span_requests_after(after))
 }
 
 pub async fn handle_trace_stats_requests_dump(
-    State(state): State<TracesState>,
+    State(state): State<TracesState>, Query(After { after }): Query<After>,
 ) -> Json<Vec<IntakeRequest<ClientStatisticsAggregator>>> {
     info!("Got request to dump trace stats requests.");
-    Json(state.dump_stats_requests())
+    Json(state.dump_stats_requests_after(after))
 }
 
 pub async fn handle_v02_traces(State(state): State<TracesState>, head: RequestHead, body: Bytes) -> StatusCode {
