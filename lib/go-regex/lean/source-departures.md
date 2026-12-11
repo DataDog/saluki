@@ -9,11 +9,31 @@ Freshness checks are not proofs that the generators preserve the meaning of thei
 enumerates nonidentity `unicode.SimpleFold` rows. Lean checks the sparse table against the generated cycles by
 kernel decision, with identity as the default. The Rust MIR refinement checks the ASCII shortcut and sparse lookup.
 
-The MIR allowlist includes the DFA's context classifier, not determinization or the prefilter.
-Charon lowered all three larger kernels, but the pinned Aeneas backend rejected `prefilter::extract_kernel`
-(nested-loop return; unexpected array type in `fold_orbit`), `dfa::determinize_step` (continue to an outer loop),
-and `dfa::is_match_state` (the same determinization error, plus “Can't copy a mutable borrow” at `&mut []`).
-These kernels and prefilter soundness are not covered by the MIR refinements.
+## Rust extraction coverage
+
+The [48-root inventory](../docs/methodology.md#layer-b-symmetric-mechanized-extraction) includes
+`dfa::determinize_step`, `dfa::is_match_state`, and `prefilter::extract_kernel`.
+Extraction coverage and refinement coverage are different:
+
+1. **Universal local theorems.** `GoRustBridge` covers rune, fold, character class, word-character, empty-width,
+   dot, and `$name` behavior with the stated input and encoding premises. The proof package also checks
+   `determinize_step_refines_pikevm` (a successful, capture-erased boundary on agreeing code),
+   `is_match_state_eq_determinize_eof`, `coalesce_concat_refines` and `coalesce_concat_sound`, `check_size_refines`,
+   `expand_bytes_kernel_refines`, `parse_input_admission_iff`, `repeat_count_admission_iff`, and
+   `counted_digits_refines`. These do not compose into a full parser, compiler, or search refinement.
+   `determinize_step_refines_encoded_pikevm` derives agreement for the supported structural encodings, and
+   `packed_literal_step_witness` applies it to a consuming boundary on instructions produced by the MIR
+   constructor and branch update. It does not establish the encoding relation for arbitrary compiler output.
+2. **Extracted kernels with partial proofs.** `compile::lower_kernel` includes compound lowering,
+   `exec::pike_kernel` includes the general Pike loop, and `prefilter::extract_kernel` includes the full prefilter
+   walk. Theorems cover atomic lowering, selected parts of these routines, and concrete witnesses, including
+   `pike_kernel_empty_accept_witness`. For the prefilter, `extract_kernel_returns_multiple` bounds the result
+   count from below by two, and `extract_kernel_entry` proves the leading epsilon path to the split. There is
+   no refinement theorem for the full `walk` or proof that the extracted literals form a sound prefilter.
+   Three-way symbolic checks compare compiled programs for the patterns checked. A 60-second CGO soak reported
+   zero differences in 13.2 million tier evaluations. These checks are evidence, not universal proofs.
+3. **Not extracted.** The full Rust parser, `syntax::parse_core`, remains blocked on pinned Aeneas `5a392f4`:
+   handling `PtrMetadata` and nested mutable borrows in `merge_chars` is not supported on that path.
 
 ## Source-correspondence trusted computing base
 
