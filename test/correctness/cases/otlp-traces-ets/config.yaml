@@ -38,12 +38,12 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up. The delivery checks wait for some spans and statistics at
-  # ADP only, and `trace_stats` takes no count. The wait gives the spans of the Agent, and the statistics of both sides,
-  # the time to arrive.
-  - {step: process_stable_for, on: load, duration: 32s}
-  # ADP sends the spans and their statistics itself, and does not proxy the traces to the Agent.
+  # Both intakes hold everything: the spans once their side has sent none for a while, and the statistics once the last
+  # bucket has had time to flush. ADP sends the spans and their statistics itself, and does not proxy the traces to the
+  # Agent.
   - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: traces, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: traces, sender: trace-agent, timeout: 2m}
       - step: intake_from
         on: intake-adp
         telemetry: spans
@@ -56,8 +56,7 @@ procedure:
         select: {service: api-gateway}
         sender: adp
         timeout: 1m
-  # `compare` reads each intake once, so it runs only after the intake of ADP holds the spans and the statistics of
-  # `api-gateway`.
+  # `compare` reads each intake once, so it runs only after both intakes hold everything.
   - step: compare
     telemetry: traces
     comparison: intake-adp
