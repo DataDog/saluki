@@ -248,7 +248,9 @@ value. A participant type already wires its own listeners through its default en
 
 `connect: {name: other.endpoint}` makes the endpoint of another participant known to this one. A participant type
 names the connections it understands, and each one sets environment for the software. `agent-adp` and `agent` take
-`intake` and `dogstatsd_forward`. `millstone` takes `comparison_target` and `baseline_target`. A participant with no
+`intake` and `dogstatsd_forward`. `agent-adp` also takes `stateful_intake`, a `grpc` endpoint: it sets
+`DD_DATA_PLANE_EXPERIMENTAL_STATEFUL_METRICS_ENDPOINT` to the plain `http://<host>:<port>` origin that ADP expects, on Linux
+and in a pod. `millstone` takes `comparison_target` and `baseline_target`. A participant with no
 type reads its connections through `{{ self.connections.<name>.url }}`. A connection that nothing uses is an error.
 
 `ready` says when an endpoint is ready: `accepts`, `exists`, `none`, `{http: <path>}` or
@@ -340,8 +342,8 @@ takes `intake`.
   stream would bring. `grpc: {methods: [<name>, ...]}` names the protocols that the intake decodes, which it knows by
   name: see [Adding a gRPC protocol to the intake](#adding-a-grpc-protocol-to-the-intake). A name the intake does not
   know stops it at startup, with the names it does, so the case fails at once. A sender may compress its messages with
-  gzip or zstd, and the intake keeps each message once decompressed. No participant type connects to the `grpc`
-  endpoint yet.
+  gzip or zstd, and the intake keeps each message once decompressed. `agent-adp` connects to the `grpc`
+  endpoint as `stateful_intake`, to send its stateful metrics.
 - *Request records.* The intake keeps a record of each HTTP request that it stores, on the routes
   `/metrics/dump_requests`, `/traces/dump_span_requests`, `/traces/dump_stats_requests`, `/logs/dump`,
   `/events/dump_requests` and `/service_checks/dump_requests`. A record has a `seq` and a `received_at`. One counter

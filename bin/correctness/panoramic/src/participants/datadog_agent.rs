@@ -205,6 +205,19 @@ pub(super) const INTAKE: Consumed = Consumed {
     ],
 };
 
+/// The connection to the intake that ADP sends stateful metrics to over gRPC.
+///
+/// ADP takes a plaintext `http://host:port` origin, and the URL of a `grpc` endpoint starts with `grpc://`, so the
+/// value is built from the host and the port.
+pub(super) const STATEFUL_INTAKE: Consumed = Consumed {
+    accepts: &[Protocol::Grpc],
+    required: false,
+    env: &[(
+        "DD_DATA_PLANE_EXPERIMENTAL_STATEFUL_METRICS_ENDPOINT",
+        "http://{{ self.connections.stateful_intake.host }}:{{ self.connections.stateful_intake.port }}",
+    )],
+};
+
 /// The connection to an intake where the Agent and ADP read one environment, as on macOS and in a Windows container.
 /// There the `ADP_` forms have no meaning, and the case may not set them.
 pub(super) const SHARED_ENV_INTAKE: Consumed = Consumed {
