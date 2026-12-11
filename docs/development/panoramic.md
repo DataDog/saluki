@@ -355,52 +355,24 @@ takes `intake`.
 - *Protocols.* `stateful_metrics` is the `StatefulStream` method of the `datadog.intake.stateful.StatefulIntake`
   service, which Agent Data Plane opens when it sends metrics with the stateful encoding. The intake acknowledges each
   batch with its id, in order, and a batch whose id does not come after the one before it ends the call with
-  `INVALID_ARGUMENT`, with a message that says why. It does not read what is in a batch: a decoder does, which the
-  protocol makes when a call opens, from the call's headers. `dd-content-encoding` says how the batches are compressed,
-  and `dd-state-request-bytes` says how much the stream may define. What a decoder returns is kept where the intake
-  keeps the metrics that arrive over HTTP, so `/metrics/dump` shows them like any others, and `/metrics/dump_requests`
-  lists each batch that held some as a request to the method path, with a `seq` and a `received_at` like the HTTP
-  requests have, so `?after=` and `/requests/latest` see them too. The protocol is registered with a decoder that reads
-  nothing, so for now the intake acknowledges a stateful stream and keeps nothing of it, and the batches show only in
-  `/grpc/dump_requests`. A decoder has to read what the Foldspace client writes, so it is written where that library
-  can be used, which is not here: the Foldspace repository is private, and CI cannot fetch it. The two messages of the
-  envelope are copied into `proto/` of the protocol's folder until it is public.
-
-**`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
-supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
-Panoramic derives the file of the baseline sender from it. The processes are `comparison` and `baseline`. In a
-container, the participant also collects the input capture of the baseline sender.
-
-**`millstone-sender`.** It runs one `millstone` that sends to one target and exits. Use it when a case checks that
-traffic reaches the product, and not that two products agree. The case supplies `millstone.yaml` with `template: true`.
-The `target` of the file must be one reference to a field of the `target` connection, and panoramic checks it.
-The case sets the payload and the `volume` in the file. The participant has one process, `main`, so `exits_with` on
-`main` checks that the sender finished. The `millstone` type does not fit such a case: it starts a comparison sender and
-a baseline sender, and needs two targets.
-
-**Where the tools run.** `datadog-intake` and `millstone` are the same executables on every OS, and a case names none of
-them. Each participant type picks them for the realization:
-
-| Realization | The tools are |
-| --- | --- |
-| Linux container, pod | `/usr/local/bin/datadog-intake` and `/usr/local/bin/millstone` in `saluki-images/correctness-tools:latest`, which `make build-correctness-tools-image` builds. |
-| macOS host process | `target/release/datadog-intake` and `target/release/millstone`, which `make build-correctness-tools-host` builds. Each runs as its own participant. `--set` replaces each path. |
-| Windows container | `C:\tools\datadog-intake.exe` and `C:\tools\millstone.exe` in `saluki-images/correctness-tools:testing-windows`, which `ci/tooling/windows-integration-tests.ps1` builds. One image holds both, and each participant runs in its own container. |
-
-### Adding a gRPC protocol to the intake
+  `INVALID_ARGUMENT`, with a message that says why. A decoder reads what is in a batch. The protocol makes one for each
+  call from the call's headers: `dd-content-encoding` says how the batches are compressed (zstd, gzip or identity), and
+  `dd-state-request-bytes` says how much the call may define, up to 5 MiB. The decoder reads what the Foldspace client
+  writes, against the definitions that the earlier batches of the call made, so a new call starts from nothing. A batch
+  that cannot be read ends the call with `INVALID_ARGUMENT`, and what the call gave before it stays. The metrics are
+  kept where the intake keeps the ones that arrive over HTTP, with the host as a `host:<name>` tag, so `/metrics/dump`
+  shows them like any others, and `/metrics/dump_requests` lists each batch that held some as a request to the method
+  path, with a `seq` and a `received_at` like the HTTP requests have, so `?after=` and `/requests/latest` see them
+  too. The other resources, the origin, the unit and the source type are not kept, so `compare` does not see them.
 
 A protocol is a folder of the intake, `bin/correctness/datadog-intake/src/grpc/<name>/`, and everything that reads its
 payloads lives in it. Nothing outside the folder needs to know what the payloads mean.
 
 1. `mod.rs` implements the `Method` trait of the `grpc` module. A method names the protobuf messages that it receives
    and answers with, and returns a call each time it is called. The call gets each request decoded, returns the
-   responses to send back, and keeps whatever it must remember of its stream. The decoder that interprets the messages,
-   its tests and its fixtures go in the same folder.
-2. The message types come from a crate that has them, or from `.proto` files in a `proto/` folder of the protocol.
-   Rust does not find `.proto` files by itself: list them in `PROTOS` of the `build.rs` of the intake, which generates
-   the Rust types, and include the generated file in a module of the protocol. A crate that CI cannot fetch cannot be a
-   dependency, because every job that builds the workspace stops when cargo cannot fetch it. In that case copy the
-   definition into `proto/`, and say in its header where it comes from.
+   responses to send back, and keeps whatever it must remember of its stream. The decoder that interprets the messages
+   and its tests go in the same folder.
+2. The message types come from a crate that has them, or are written with `prost::Message`.
 3. Declare the folder as a module of `grpc.rs`, and give it a `register` function that adds the method to the state. The
    function is given the intake's `MetricsState`, which is where the HTTP routes keep the metrics they receive, so a
    protocol that writes there is read by a case in the same way. Add `("<name>", <name>::register)` to the table in
