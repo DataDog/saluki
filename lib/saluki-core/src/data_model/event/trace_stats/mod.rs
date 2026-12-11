@@ -344,6 +344,7 @@ pub struct ClientGroupedStats {
     grpc_status_code: MetaString,
     http_method: MetaString,
     http_endpoint: MetaString,
+    service_source: MetaString,
     additional_metric_tags: Vec<MetaString>,
 
     // Aggregated values
@@ -420,6 +421,12 @@ impl ClientGroupedStats {
     /// Sets the HTTP endpoint.
     pub fn with_http_endpoint(mut self, http_endpoint: impl Into<MetaString>) -> Self {
         self.http_endpoint = http_endpoint.into();
+        self
+    }
+
+    /// Sets the service source, which says where the service name of the spans came from.
+    pub fn with_service_source(mut self, service_source: impl Into<MetaString>) -> Self {
+        self.service_source = service_source.into();
         self
     }
 
@@ -533,6 +540,11 @@ impl ClientGroupedStats {
     /// Returns the HTTP endpoint.
     pub fn http_endpoint(&self) -> &str {
         &self.http_endpoint
+    }
+
+    /// Returns the service source.
+    pub fn service_source(&self) -> &str {
+        &self.service_source
     }
 
     /// Returns the additional metric tags.

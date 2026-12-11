@@ -44,7 +44,7 @@ use self::telemetry::{DecisionWindow, WINDOW};
 use crate::common::datadog::{
     compute_top_level, get_root_span_index, get_trace_env, sample_by_rate, update_tracer_top_level,
     DECISION_MAKER_MANUAL, DECISION_MAKER_PROBABILISTIC, KEY_ANALYZED_SPANS, SAMPLING_PRIORITY_METRIC_KEY,
-    TAG_DECISION_MAKER, TAG_ORIGIN,
+    TAG_BASE_SERVICE, TAG_DECISION_MAKER, TAG_ORIGIN,
 };
 use crate::config::AgentEnv;
 
@@ -456,14 +456,32 @@ impl TraceSampler {
     ///
     /// A span asks for it with a numeric `_dd.span_sampling.mechanism`. The Agent reads the key as a metric, so a
     /// string or a bool does not ask for it.
+    ///
+    /// When it removes the root span, the root's base service, possibly empty, moves to `trace.base_service`, which the
+    /// stats read.
     fn single_span_sampling(&self, trace: &mut Trace) -> bool {
-        let retained = trace.retain_spans(|_, span| {
+        let is_sampled = |span: &Span| {
             span.attributes
                 .get(KEY_SPAN_SAMPLING_MECHANISM)
                 .and_then(AttributeValue::as_num)
                 .is_some()
-        });
+        };
+        let dropped_root_base_service = get_root_span_index(trace.spans())
+            .map(|idx| &trace.spans()[idx])
+            .filter(|root| !is_sampled(root))
+            .map(|root| {
+                root.attributes
+                    .get(TAG_BASE_SERVICE)
+                    .and_then(AttributeValue::as_string)
+                    .cloned()
+                    .unwrap_or_default()
+            });
+
+        let retained = trace.retain_spans(|_, span| is_sampled(span));
         if retained > 0 {
+            if trace.base_service.is_none() {
+                trace.base_service = dropped_root_base_service.map(Box::new);
+            }
             trace.dropped_trace = false;
             trace.priority = Some(PRIORITY_USER_KEEP);
             true
@@ -3165,6 +3183,58 @@ mod tests {
         assert!(sampler.process_trace(&mut trace));
         assert_eq!(trace.spans().len(), 1);
         assert_eq!(trace.origin.as_ref(), "synthetics-browser");
+    }
+
+    /// The stats key reads the base service from the trace, so the sampler moves the base service of a root it drops.
+    #[test]
+    fn single_span_sampling_moves_the_base_service_only_of_a_dropped_root() {
+        let sampled = |span_id, parent_id, base: &[(&str, &str)]| {
+            let mut span = create_span_with_parent_and_service(span_id, parent_id, "svc", base);
+            span.attributes.insert(
+                MetaString::from(KEY_SPAN_SAMPLING_MECHANISM),
+                AttributeValue::Float(8.0),
+            );
+            span
+        };
+        let base = [("_dd.base_service", "base")];
+        let child = [("_dd.base_service", "child")];
+
+        let cases = [
+            (
+                "root dropped",
+                vec![
+                    create_span_with_parent_and_service(1, 0, "svc", &base),
+                    sampled(2, 1, &child),
+                ],
+                Some("base"),
+            ),
+            (
+                "root dropped without one",
+                vec![
+                    create_span_with_parent_and_service(1, 0, "svc", &[]),
+                    sampled(2, 1, &child),
+                ],
+                Some(""),
+            ),
+            (
+                "root kept",
+                vec![
+                    sampled(1, 0, &base),
+                    create_span_with_parent_and_service(2, 1, "svc", &child),
+                ],
+                None,
+            ),
+        ];
+        for (name, spans, expected) in cases {
+            let mut sampler = create_test_sampler();
+            sampler.sampling_rate = 0.0;
+            sampler.probabilistic_sampler_enabled = true;
+            let mut trace = create_test_trace(spans);
+
+            assert!(sampler.process_trace(&mut trace), "{name}");
+            assert_eq!(trace.spans().len(), 1, "{name}");
+            assert_eq!(trace.base_service.as_deref().map(AsRef::as_ref), expected, "{name}");
+        }
     }
 
     #[test]

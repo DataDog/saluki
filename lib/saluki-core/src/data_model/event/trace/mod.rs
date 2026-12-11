@@ -149,6 +149,13 @@ pub struct Trace {
     pub trace_id_low: u64,
     /// Trace origin string (for example, `"lambda"`, `"rum"`).
     pub origin: MetaString,
+    /// Base service of a root span that single span sampling removed, or `None` when the root survives.
+    ///
+    /// The sampler copies the raw `_dd.base_service` attribute of the root span before it removes the root, so the
+    /// stats still key on the original root, and `Some` of an empty value means that root had none. A remote registry
+    /// remap isn't applied to a root that sampling dropped. The field is boxed and optional because it is set only in
+    /// that rare case, which keeps every event small.
+    pub base_service: Option<Box<MetaString>>,
     /// Payload-level metadata (promoted from the tracer payload or OTLP resource).
     pub payload: PayloadFields,
     /// Trace chunk-level or resource-level attributes.
@@ -176,6 +183,7 @@ impl Trace {
             trace_id_high: 0,
             trace_id_low: 0,
             origin: MetaString::empty(),
+            base_service: None,
             payload: PayloadFields::default(),
             attributes: Arc::new(FastHashMap::default()),
             priority: None,
