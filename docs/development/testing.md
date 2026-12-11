@@ -53,6 +53,13 @@ FIPS module. Those crates are the ones that have FIPS-only code, or that build T
 FIPS compliance. Building the FIPS module needs Go and CMake, so `make test-all` doesn't include this target. CI runs it
 on Linux (amd64). Run it when you change TLS configuration or FIPS-specific code.
 
+### Slow tests
+
+`make test` skips the unit tests that take minutes in a debug build, so it stays fast. `make test-slow` builds them
+with the `release` profile and runs them. `SLOW_TEST_PACKAGES` in the `Makefile` lists the crates that have them. CI
+runs `make test-slow` on Linux amd64 for pushes to `main` and release branches, for tags, and for scheduled pipelines.
+Pushes to development and merge queue branches skip it, so run it by hand when you change those crates.
+
 ### Tests that need a Docker daemon
 
 Unit tests that create containers are ignored by default, so `make test` doesn't need Docker. Run them with
