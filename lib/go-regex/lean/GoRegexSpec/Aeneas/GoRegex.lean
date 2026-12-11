@@ -1681,12 +1681,12 @@ def syntax.EmptyOp.END_LINE : Result Std.U8 := 1#u8 <<< 1#i32
 def syntax.EmptyOp.BEGIN_LINE : Result Std.U8 := 1#u8 <<< 0#i32
 
 /-- [go_regex::exec::match_empty_width::{closure#1}]
-    Source: 'lib/go-regex/src/exec.rs', lines 661:61-661:75 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 668:61-668:75 -/
 @[reducible]
 def exec.match_empty_width.closure_1 := Unit
 
 /-- [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure#1}}::call_once]:
-    Source: 'lib/go-regex/src/exec.rs', lines 661:61-661:75 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 668:61-668:75 -/
 def
   exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
   (c : exec.match_empty_width.closure_1) (tupled_args : Std.U8) :
@@ -1695,7 +1695,7 @@ def
   ok (tupled_args != 10#u8)
 
 /-- Trait implementation: [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure#1}}]
-    Source: 'lib/go-regex/src/exec.rs', lines 661:61-661:75 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 668:61-668:75 -/
 @[reducible]
 def exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
   core.ops.function.FnOnce exec.match_empty_width.closure_1 Std.U8 Bool := {
@@ -1704,12 +1704,12 @@ def exec.match_empty_width.closure_1.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
 }
 
 /-- [go_regex::exec::match_empty_width::{closure}]
-    Source: 'lib/go-regex/src/exec.rs', lines 660:63-660:77 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 667:63-667:77 -/
 @[reducible]
 def exec.match_empty_width.closure := Unit
 
 /-- [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure}}::call_once]:
-    Source: 'lib/go-regex/src/exec.rs', lines 660:63-660:77 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 667:63-667:77 -/
 def
   exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
   (c : exec.match_empty_width.closure) (tupled_args : Std.U8) :
@@ -1718,7 +1718,7 @@ def
   ok (tupled_args != 10#u8)
 
 /-- Trait implementation: [go_regex::exec::match_empty_width::{impl core::ops::function::FnOnce<(u8,), bool> for go_regex::exec::match_empty_width::{closure}}]
-    Source: 'lib/go-regex/src/exec.rs', lines 660:63-660:77 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 667:63-667:77 -/
 @[reducible]
 def exec.match_empty_width.closure.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
   core.ops.function.FnOnce exec.match_empty_width.closure Std.U8 Bool := {
@@ -1803,7 +1803,7 @@ def P.Insts.CoreOpsFunctionFnOnceTupleU8Bool : core.ops.function.FnOnce (Std.U8
 }
 
 /-- [go_regex::exec::match_empty_width]:
-    Source: 'lib/go-regex/src/exec.rs', lines 657:0-674:1 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 664:0-681:1 -/
 def exec.match_empty_width
   (prev : Option Std.U8) (next : Option Std.U8) (mask : Std.U8) :
   Result Bool
@@ -2692,8 +2692,145 @@ def exec.write_capture
   | some _ => let slots1 := get_mut_back (some pos)
               ok (o, slots1)
 
+/-- [go_regex::exec::pike_context]:
+    Source: 'lib/go-regex/src/exec.rs', lines 657:0-661:1 -/
+def exec.pike_context
+  (bytes : Slice Std.U8) (pos : Std.Usize) :
+  Result ((Option Std.U8) × (Option Std.U8))
+  := do
+  let prev ←
+    if pos = 0#usize
+    then ok none
+    else
+      do
+      let i ← pos - 1#usize
+      let i1 ← Slice.index_usize bytes i
+      ok (some i1)
+  let i := Slice.len bytes
+  if pos < i
+  then let i1 ← Slice.index_usize bytes pos
+       ok (prev, some i1)
+  else ok (prev, none)
+
+/-- [go_regex::exec::Job]
+    Source: 'lib/go-regex/src/exec.rs', lines 748:0-751:1 -/
+structure exec.Job where
+  pc : Std.U32
+  pos : Std.Usize
+
+/-- [go_regex::exec::RESTORE]
+    Source: 'lib/go-regex/src/exec.rs', lines 757:0-757:29 -/
+@[global_simps, irreducible]
+def exec.RESTORE : Result Std.U32 := 1#u32 <<< 31#i32
+
+/-- [go_regex::exec::PikeRun]
+    Source: 'lib/go-regex/src/exec.rs', lines 963:0-966:1 -/
+@[discriminant isize]
+inductive exec.PikeRun where
+| Done : Bool → exec.PikeRun
+| Idle : Std.Usize → exec.PikeRun
+
+/-- [go_regex::prog::{impl core::cmp::PartialEq<go_regex::prog::InstOp> for go_regex::prog::InstOp}::eq]:
+    Source: 'lib/go-regex/src/prog.rs', lines 8:33-8:42
+    Visibility: public -/
+def prog.InstOp.Insts.CoreCmpPartialEqInstOp.eq
+  (self : prog.InstOp) (other : prog.InstOp) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- [go_regex::exec::pike_store]:
+    Source: 'lib/go-regex/src/exec.rs', lines 1020:0-1031:1 -/
+def exec.pike_store
+  (inline : Slice Std.Usize) (spill : alloc.vec.Vec Std.Usize)
+  (index : Std.Usize) (value : Std.Usize) :
+  Result ((Slice Std.Usize) × (alloc.vec.Vec Std.Usize))
+  := do
+  let i := Slice.len inline
+  if index < i
+  then let inline1 ← Slice.update inline index value
+       ok (inline1, spill)
+  else
+    let i1 := Slice.len inline
+    let «at» ← index - i1
+    let i2 := alloc.vec.Vec.len spill
+    if «at» = i2
+    then let spill1 ← alloc.vec.Vec.push spill value
+         ok (inline, spill1)
+    else
+      let (_, index_mut_back) ←
+        alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+          Std.Usize) spill «at»
+      let spill1 := index_mut_back value
+      ok (inline, spill1)
+
+/-- [go_regex::exec::pike_load]:
+    Source: 'lib/go-regex/src/exec.rs', lines 1011:0-1017:1 -/
+def exec.pike_load
+  (inline : Slice Std.Usize) (spill : alloc.vec.Vec Std.Usize)
+  (index : Std.Usize) :
+  Result Std.Usize
+  := do
+  let i := Slice.len inline
+  if index < i
+  then Slice.index_usize inline index
+  else
+    let i1 := Slice.len inline
+    let i2 ← index - i1
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.Usize) spill
+      i2
+
+/-- [go_regex::exec::pike_enqueue]: loop body 0:
+    Source: 'lib/go-regex/src/exec.rs', lines 1177:4-1182:5 -/
+@[rust_loop_body]
+def exec.pike_enqueue_loop.body
+  (caps : Slice Std.Usize) (cap_spill : alloc.vec.Vec Std.Usize)
+  (cap_start : Std.Usize) (width : Std.Usize) (ready : Slice Std.Usize)
+  (spill : alloc.vec.Vec Std.Usize) (len : Std.Usize) (i : Std.Usize) :
+  Result (ControlFlow ((Slice Std.Usize) × (alloc.vec.Vec Std.Usize) ×
+    Std.Usize × Std.Usize) (Std.Usize × (Slice Std.Usize) × (alloc.vec.Vec
+    Std.Usize)))
+  := do
+  if i < width
+  then
+    let i1 ← cap_start + i
+    let cap ← exec.pike_load caps cap_spill i1
+    let (ready1, spill1) ← exec.pike_store ready spill len cap
+    let len1 ← len + 1#usize
+    let i2 ← i + 1#usize
+    ok (cont (ready1, spill1, len1, i2))
+  else ok (done (len, ready, spill))
+
+/-- [go_regex::exec::pike_enqueue]: loop 0:
+    Source: 'lib/go-regex/src/exec.rs', lines 1177:4-1182:5 -/
+@[rust_loop]
+def exec.pike_enqueue_loop
+  (ready : Slice Std.Usize) (spill : alloc.vec.Vec Std.Usize) (len : Std.Usize)
+  (caps : Slice Std.Usize) (cap_spill : alloc.vec.Vec Std.Usize)
+  (cap_start : Std.Usize) (width : Std.Usize) (i : Std.Usize) :
+  Result (Std.Usize × (Slice Std.Usize) × (alloc.vec.Vec Std.Usize))
+  := do
+  loop
+    (fun (ready1, spill1, len1, i1) => exec.pike_enqueue_loop.body caps
+      cap_spill cap_start width ready1 spill1 len1 i1)
+    (ready, spill, len, i)
+
+/-- [go_regex::exec::pike_enqueue]:
+    Source: 'lib/go-regex/src/exec.rs', lines 1170:0-1184:1 -/
+def exec.pike_enqueue
+  (ready : Slice Std.Usize) (spill : alloc.vec.Vec Std.Usize) (len : Std.Usize)
+  (pc : Std.U32) (caps : Slice Std.Usize) (cap_spill : alloc.vec.Vec Std.Usize)
+  (cap_start : Std.Usize) (width : Std.Usize) :
+  Result (Std.Usize × (Slice Std.Usize) × (alloc.vec.Vec Std.Usize))
+  := do
+  let i ← lift (UScalar.cast .Usize pc)
+  let (ready1, spill1) ← exec.pike_store ready spill len i
+  let len1 ← len + 1#usize
+  exec.pike_enqueue_loop ready1 spill1 len1 caps cap_spill cap_start width
+    0#usize
+
 /-- [go_regex::exec::visit_pc]:
-    Source: 'lib/go-regex/src/exec.rs', lines 1021:0-1028:1 -/
+    Source: 'lib/go-regex/src/exec.rs', lines 1159:0-1166:1 -/
 def exec.visit_pc
   (stamps : Slice Std.Usize) (pc : Std.Usize) (stamp : Std.Usize) :
   Result (Bool × (Slice Std.Usize))
@@ -2704,6 +2841,766 @@ def exec.visit_pc
        ok (false, stamps1)
   else let stamps1 := index_mut_back stamp
        ok (true, stamps1)
+
+/-- [go_regex::exec::pike_add_thread]: loop body 0:
+    Source: 'lib/go-regex/src/exec.rs', lines 1193:4-1240:5 -/
+@[rust_loop_body]
+def exec.pike_add_thread_loop.body
+  (insts : Slice prog.Inst) (stamp : Std.Usize) (prev_byte : Option Std.U8)
+  (next_byte : Option Std.U8) (pos : Std.Usize) (cap_start : Std.Usize)
+  (width : Std.Usize) (ready : Slice Std.Usize)
+  (spill : alloc.vec.Vec Std.Usize) (len : Std.Usize)
+  (stamps : Slice Std.Usize) (jobs : Slice exec.Job) (pc : Std.U32)
+  (caps : Slice Std.Usize) (cap_spill : alloc.vec.Vec Std.Usize)
+  (pending : Std.Usize) :
+  Result (ControlFlow ((Slice Std.Usize) × (alloc.vec.Vec Std.Usize) ×
+    Std.Usize × (Slice Std.Usize) × (Slice exec.Job) × Std.U32 × (Slice
+    Std.Usize) × (alloc.vec.Vec Std.Usize) × Std.Usize) (Std.Usize × (Slice
+    Std.Usize) × (alloc.vec.Vec Std.Usize) × (Slice Std.Usize) × (Slice
+    exec.Job) × (Slice Std.Usize) × (alloc.vec.Vec Std.Usize)))
+  := do
+  if pc != 0#u32
+  then
+    if pc = 0#u32
+    then
+      let pending1 ← pending - 1#usize
+      let job ← Slice.index_usize jobs pending1
+      let i ← exec.RESTORE
+      let i1 ← lift (job.pc &&& i)
+      if i1 = 0#u32
+      then
+        ok (cont (ready, spill, len, stamps, jobs, job.pc, caps, cap_spill,
+          pending1))
+      else
+        let i2 ← lift (~~~ i)
+        let i3 ← lift (job.pc &&& i2)
+        let i4 ← lift (UScalar.cast .Usize i3)
+        let i5 ← cap_start + i4
+        let (caps1, cap_spill1) ← exec.pike_store caps cap_spill i5 job.pos
+        ok (cont (ready, spill, len, stamps, jobs, pc, caps1, cap_spill1,
+          pending1))
+    else
+      let i ← lift (UScalar.cast .Usize pc)
+      let (b, stamps1) ← exec.visit_pc stamps i stamp
+      if b
+      then
+        let i1 ← lift (UScalar.cast .Usize pc)
+        let inst ← Slice.index_usize insts i1
+        let pc1 ← prog.Inst.impl.out inst
+        let io ← prog.Inst.impl.op inst
+        match io with
+        | prog.InstOp.Fail =>
+          ok (cont (ready, spill, len, stamps1, jobs, 0#u32, caps, cap_spill,
+            pending))
+        | prog.InstOp.Match =>
+          let (len1, ready1, spill1) ←
+            exec.pike_enqueue ready spill len pc caps cap_spill cap_start width
+          ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+            cap_spill, pending))
+        | prog.InstOp.Nop =>
+          ok (cont (ready, spill, len, stamps1, jobs, pc1, caps, cap_spill,
+            pending))
+        | prog.InstOp.Alt =>
+          let i2 ← prog.Inst.impl.arg inst
+          if i2 != 0#u32
+          then
+            let s ←
+              Slice.update jobs pending ({ pc := i2, pos := 0#usize } :
+                exec.Job)
+            let pending1 ← pending + 1#usize
+            ok (cont (ready, spill, len, stamps1, s, pc1, caps, cap_spill,
+              pending1))
+          else
+            ok (cont (ready, spill, len, stamps1, jobs, pc1, caps, cap_spill,
+              pending))
+        | prog.InstOp.Capture =>
+          let i2 ← prog.Inst.impl.arg inst
+          let slot ← lift (UScalar.cast .Usize i2)
+          if slot < width
+          then
+            let i3 ← cap_start + slot
+            let previous ← exec.pike_load caps cap_spill i3
+            let (caps1, cap_spill1) ← exec.pike_store caps cap_spill i3 pos
+            let i4 ← exec.RESTORE
+            let i5 ← lift (i4 ||| i2)
+            let s ←
+              Slice.update jobs pending ({ pc := i5, pos := previous } :
+                exec.Job)
+            let pending1 ← pending + 1#usize
+            ok (cont (ready, spill, len, stamps1, s, pc1, caps1, cap_spill1,
+              pending1))
+          else
+            ok (cont (ready, spill, len, stamps1, jobs, pc1, caps, cap_spill,
+              pending))
+        | prog.InstOp.EmptyWidth =>
+          let i2 ← prog.Inst.impl.arg inst
+          let i3 ← lift (UScalar.cast .U8 i2)
+          let b1 ← exec.match_empty_width prev_byte next_byte i3
+          if b1
+          then
+            ok (cont (ready, spill, len, stamps1, jobs, pc1, caps, cap_spill,
+              pending))
+          else
+            ok (cont (ready, spill, len, stamps1, jobs, 0#u32, caps, cap_spill,
+              pending))
+        | prog.InstOp.Rune =>
+          let (len1, ready1, spill1) ←
+            exec.pike_enqueue ready spill len pc caps cap_spill cap_start width
+          ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+            cap_spill, pending))
+        | prog.InstOp.Rune1 =>
+          let (len1, ready1, spill1) ←
+            exec.pike_enqueue ready spill len pc caps cap_spill cap_start width
+          ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+            cap_spill, pending))
+        | prog.InstOp.RuneFold =>
+          let (len1, ready1, spill1) ←
+            exec.pike_enqueue ready spill len pc caps cap_spill cap_start width
+          ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+            cap_spill, pending))
+        | prog.InstOp.RuneAny =>
+          let (len1, ready1, spill1) ←
+            exec.pike_enqueue ready spill len pc caps cap_spill cap_start width
+          ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+            cap_spill, pending))
+        | prog.InstOp.RuneAnyNotNL =>
+          let (len1, ready1, spill1) ←
+            exec.pike_enqueue ready spill len pc caps cap_spill cap_start width
+          ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+            cap_spill, pending))
+      else
+        ok (cont (ready, spill, len, stamps1, jobs, 0#u32, caps, cap_spill,
+          pending))
+  else
+    if pending != 0#usize
+    then
+      if pc = 0#u32
+      then
+        let pending1 ← pending - 1#usize
+        let job ← Slice.index_usize jobs pending1
+        let i ← exec.RESTORE
+        let i1 ← lift (job.pc &&& i)
+        if i1 = 0#u32
+        then
+          ok (cont (ready, spill, len, stamps, jobs, job.pc, caps, cap_spill,
+            pending1))
+        else
+          let i2 ← lift (~~~ i)
+          let i3 ← lift (job.pc &&& i2)
+          let i4 ← lift (UScalar.cast .Usize i3)
+          let i5 ← cap_start + i4
+          let (caps1, cap_spill1) ← exec.pike_store caps cap_spill i5 job.pos
+          ok (cont (ready, spill, len, stamps, jobs, pc, caps1, cap_spill1,
+            pending1))
+      else
+        let i ← lift (UScalar.cast .Usize pc)
+        let (b, stamps1) ← exec.visit_pc stamps i stamp
+        if b
+        then
+          let i1 ← lift (UScalar.cast .Usize pc)
+          let inst ← Slice.index_usize insts i1
+          let pc1 ← prog.Inst.impl.out inst
+          let io ← prog.Inst.impl.op inst
+          match io with
+          | prog.InstOp.Fail =>
+            ok (cont (ready, spill, len, stamps1, jobs, 0#u32, caps, cap_spill,
+              pending))
+          | prog.InstOp.Match =>
+            let (len1, ready1, spill1) ←
+              exec.pike_enqueue ready spill len pc caps cap_spill cap_start
+                width
+            ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+              cap_spill, pending))
+          | prog.InstOp.Nop =>
+            ok (cont (ready, spill, len, stamps1, jobs, pc1, caps, cap_spill,
+              pending))
+          | prog.InstOp.Alt =>
+            let i2 ← prog.Inst.impl.arg inst
+            if i2 != 0#u32
+            then
+              let s ←
+                Slice.update jobs pending ({ pc := i2, pos := 0#usize } :
+                  exec.Job)
+              let pending1 ← pending + 1#usize
+              ok (cont (ready, spill, len, stamps1, s, pc1, caps, cap_spill,
+                pending1))
+            else
+              ok (cont (ready, spill, len, stamps1, jobs, pc1, caps, cap_spill,
+                pending))
+          | prog.InstOp.Capture =>
+            let i2 ← prog.Inst.impl.arg inst
+            let slot ← lift (UScalar.cast .Usize i2)
+            if slot < width
+            then
+              let i3 ← cap_start + slot
+              let previous ← exec.pike_load caps cap_spill i3
+              let (caps1, cap_spill1) ← exec.pike_store caps cap_spill i3 pos
+              let i4 ← exec.RESTORE
+              let i5 ← lift (i4 ||| i2)
+              let s ←
+                Slice.update jobs pending ({ pc := i5, pos := previous } :
+                  exec.Job)
+              let pending1 ← pending + 1#usize
+              ok (cont (ready, spill, len, stamps1, s, pc1, caps1, cap_spill1,
+                pending1))
+            else
+              ok (cont (ready, spill, len, stamps1, jobs, pc1, caps, cap_spill,
+                pending))
+          | prog.InstOp.EmptyWidth =>
+            let i2 ← prog.Inst.impl.arg inst
+            let i3 ← lift (UScalar.cast .U8 i2)
+            let b1 ← exec.match_empty_width prev_byte next_byte i3
+            if b1
+            then
+              ok (cont (ready, spill, len, stamps1, jobs, pc1, caps, cap_spill,
+                pending))
+            else
+              ok (cont (ready, spill, len, stamps1, jobs, 0#u32, caps,
+                cap_spill, pending))
+          | prog.InstOp.Rune =>
+            let (len1, ready1, spill1) ←
+              exec.pike_enqueue ready spill len pc caps cap_spill cap_start
+                width
+            ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+              cap_spill, pending))
+          | prog.InstOp.Rune1 =>
+            let (len1, ready1, spill1) ←
+              exec.pike_enqueue ready spill len pc caps cap_spill cap_start
+                width
+            ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+              cap_spill, pending))
+          | prog.InstOp.RuneFold =>
+            let (len1, ready1, spill1) ←
+              exec.pike_enqueue ready spill len pc caps cap_spill cap_start
+                width
+            ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+              cap_spill, pending))
+          | prog.InstOp.RuneAny =>
+            let (len1, ready1, spill1) ←
+              exec.pike_enqueue ready spill len pc caps cap_spill cap_start
+                width
+            ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+              cap_spill, pending))
+          | prog.InstOp.RuneAnyNotNL =>
+            let (len1, ready1, spill1) ←
+              exec.pike_enqueue ready spill len pc caps cap_spill cap_start
+                width
+            ok (cont (ready1, spill1, len1, stamps1, jobs, 0#u32, caps,
+              cap_spill, pending))
+        else
+          ok (cont (ready, spill, len, stamps1, jobs, 0#u32, caps, cap_spill,
+            pending))
+    else ok (done (len, ready, spill, stamps, jobs, caps, cap_spill))
+
+/-- [go_regex::exec::pike_add_thread]: loop 0:
+    Source: 'lib/go-regex/src/exec.rs', lines 1193:4-1240:5 -/
+@[rust_loop]
+def exec.pike_add_thread_loop
+  (insts : Slice prog.Inst) (ready : Slice Std.Usize)
+  (spill : alloc.vec.Vec Std.Usize) (len : Std.Usize)
+  (stamps : Slice Std.Usize) (stamp : Std.Usize) (jobs : Slice exec.Job)
+  (pc : Std.U32) (prev_byte : Option Std.U8) (next_byte : Option Std.U8)
+  (pos : Std.Usize) (caps : Slice Std.Usize)
+  (cap_spill : alloc.vec.Vec Std.Usize) (cap_start : Std.Usize)
+  (width : Std.Usize) (pending : Std.Usize) :
+  Result (Std.Usize × (Slice Std.Usize) × (alloc.vec.Vec Std.Usize) × (Slice
+    Std.Usize) × (Slice exec.Job) × (Slice Std.Usize) × (alloc.vec.Vec
+    Std.Usize))
+  := do
+  loop
+    (fun (ready1, spill1, len1, stamps1, jobs1, pc1, caps1, cap_spill1,
+      pending1) => exec.pike_add_thread_loop.body insts stamp prev_byte
+      next_byte pos cap_start width ready1 spill1 len1 stamps1 jobs1 pc1 caps1
+      cap_spill1 pending1)
+    (ready, spill, len, stamps, jobs, pc, caps, cap_spill, pending)
+
+/-- [go_regex::exec::pike_add_thread]:
+    Source: 'lib/go-regex/src/exec.rs', lines 1187:0-1242:1 -/
+@[reducible]
+def exec.pike_add_thread
+  (insts : Slice prog.Inst) (ready : Slice Std.Usize)
+  (spill : alloc.vec.Vec Std.Usize) (len : Std.Usize)
+  (stamps : Slice Std.Usize) (stamp : Std.Usize) (jobs : Slice exec.Job)
+  (pc : Std.U32) (prev_byte : Option Std.U8) (next_byte : Option Std.U8)
+  (pos : Std.Usize) (caps : Slice Std.Usize)
+  (cap_spill : alloc.vec.Vec Std.Usize) (cap_start : Std.Usize)
+  (width : Std.Usize) :
+  Result (Std.Usize × (Slice Std.Usize) × (alloc.vec.Vec Std.Usize) × (Slice
+    Std.Usize) × (Slice exec.Job) × (Slice Std.Usize) × (alloc.vec.Vec
+    Std.Usize))
+  := do
+  exec.pike_add_thread_loop insts ready spill len stamps stamp jobs pc
+    prev_byte next_byte pos caps cap_spill cap_start width 0#usize
+
+/-- [go_regex::exec::pike_record]: loop body 0:
+    Source: 'lib/go-regex/src/exec.rs', lines 1151:8-1154:9 -/
+@[rust_loop_body]
+def exec.pike_record_loop.body
+  (current : Slice Std.Usize) (spill : alloc.vec.Vec Std.Usize)
+  (row : Std.Usize) (width : Std.Usize) (slots : Slice Std.Usize)
+  (i : Std.Usize) :
+  Result (ControlFlow ((Slice Std.Usize) × Std.Usize) (Slice Std.Usize))
+  := do
+  if i < width
+  then
+    let i1 ← row + 1#usize
+    let i2 ← i1 + i
+    let i3 ← exec.pike_load current spill i2
+    let s ← Slice.update slots i i3
+    let i4 ← i + 1#usize
+    ok (cont (s, i4))
+  else ok (done slots)
+
+/-- [go_regex::exec::pike_record]: loop 0:
+    Source: 'lib/go-regex/src/exec.rs', lines 1151:8-1154:9 -/
+@[rust_loop]
+def exec.pike_record_loop
+  (current : Slice Std.Usize) (spill : alloc.vec.Vec Std.Usize)
+  (row : Std.Usize) (width : Std.Usize) (slots : Slice Std.Usize)
+  (i : Std.Usize) :
+  Result (Slice Std.Usize)
+  := do
+  loop
+    (fun (slots1, i1) => exec.pike_record_loop.body current spill row width
+      slots1 i1)
+    (slots, i)
+
+/-- [go_regex::exec::pike_record]:
+    Source: 'lib/go-regex/src/exec.rs', lines 1146:0-1156:1 -/
+def exec.pike_record
+  (current : Slice Std.Usize) (spill : alloc.vec.Vec Std.Usize)
+  (row : Std.Usize) (width : Std.Usize) (pos : Std.Usize)
+  (slots : Slice Std.Usize) :
+  Result (Slice Std.Usize)
+  := do
+  if width != 0#usize
+  then
+    let i ← row + 1#usize
+    let start ← exec.pike_load current spill i
+    let slots1 ← exec.record_match slots start pos
+    exec.pike_record_loop current spill row width slots1 2#usize
+  else ok slots
+
+/-- [go_regex::exec::pike_prefix_allows_start]:
+    Source: 'lib/go-regex/src/exec.rs', lines 1062:0-1068:1 -/
+def exec.pike_prefix_allows_start
+  (first : Option Std.U8) (next : Option Std.U8) : Result Bool := do
+  match first with
+  | none => ok true
+  | some first1 =>
+    match next with
+    | none => ok false
+    | some next1 => ok (first1 = next1)
+
+/-- [go_regex::exec::pike_rune]:
+    Source: 'lib/go-regex/src/exec.rs', lines 1035:0-1050:1 -/
+def exec.pike_rune
+  (bytes : Slice Std.U8) (pos : Std.Usize) :
+  Result (Std.U32 × Std.Usize)
+  := do
+  let i ← Slice.index_usize bytes pos
+  let b ← lift (core.convert.num.FromU32U8.from i)
+  if b < 128#u32
+  then ok (b, 1#usize)
+  else
+    let i1 ← pos + 1#usize
+    let i2 ← Slice.index_usize bytes i1
+    let i3 ← lift (core.convert.num.FromU32U8.from i2)
+    let c ← lift (i3 &&& 63#u32)
+    if b < 224#u32
+    then
+      let i4 ← lift (b &&& 31#u32)
+      let i5 ← i4 <<< 6#i32
+      let i6 ← lift (i5 ||| c)
+      ok (i6, 2#usize)
+    else
+      let i4 ← pos + 2#usize
+      let i5 ← Slice.index_usize bytes i4
+      let i6 ← lift (core.convert.num.FromU32U8.from i5)
+      let d ← lift (i6 &&& 63#u32)
+      if b < 240#u32
+      then
+        let i7 ← lift (b &&& 15#u32)
+        let i8 ← i7 <<< 12#i32
+        let i9 ← c <<< 6#i32
+        let i10 ← lift (i8 ||| i9)
+        let i11 ← lift (i10 ||| d)
+        ok (i11, 3#usize)
+      else
+        let i7 ← pos + 3#usize
+        let i8 ← Slice.index_usize bytes i7
+        let i9 ← lift (core.convert.num.FromU32U8.from i8)
+        let e ← lift (i9 &&& 63#u32)
+        let i10 ← lift (b &&& 7#u32)
+        let i11 ← i10 <<< 18#i32
+        let i12 ← c <<< 12#i32
+        let i13 ← lift (i11 ||| i12)
+        let i14 ← d <<< 6#i32
+        let i15 ← lift (i13 ||| i14)
+        let i16 ← lift (i15 ||| e)
+        ok (i16, 4#usize)
+
+/-- [go_regex::exec::pike_input]:
+    Source: 'lib/go-regex/src/exec.rs', lines 1053:0-1059:1 -/
+def exec.pike_input
+  (bytes : Slice Std.U8) (pos : Std.Usize) («end» : Std.Usize) :
+  Result (Std.U32 × Std.Usize)
+  := do
+  if pos = «end»
+  then ok (prog.END_OF_INPUT, 0#usize)
+  else exec.pike_rune bytes pos
+
+/-- [go_regex::exec::pike_step]: loop body 0:
+    Source: 'lib/go-regex/src/exec.rs', lines 1108:4-1139:5 -/
+@[rust_loop_body]
+def exec.pike_step_loop.body
+  (insts : Slice prog.Inst) (runes : Slice Std.U32) (bytes : Slice Std.U8)
+  (pos : Std.Usize) (base : Std.Usize) (len : Std.Usize) (width : Std.Usize)
+  (stride : Std.Usize) (rune : Std.U32) (bytes_read : Std.Usize)
+  (stamps : Slice Std.Usize) (jobs : Slice exec.Job)
+  (current : Slice Std.Usize) (current_spill : alloc.vec.Vec Std.Usize)
+  (next : Slice Std.Usize) (next_spill : alloc.vec.Vec Std.Usize)
+  (matched : Bool) (slots : Slice Std.Usize) (next_len : Std.Usize)
+  (final_match : Bool) (row : Std.Usize) :
+  Result (ControlFlow ((Slice Std.Usize) × (Slice exec.Job) × (Slice
+    Std.Usize) × (alloc.vec.Vec Std.Usize) × (Slice Std.Usize) ×
+    (alloc.vec.Vec Std.Usize) × Bool × (Slice Std.Usize) × Std.Usize × Bool
+    × Std.Usize) ((Slice Std.Usize) × (Slice exec.Job) × (Slice Std.Usize)
+    × (alloc.vec.Vec Std.Usize) × (Slice Std.Usize) × (alloc.vec.Vec
+    Std.Usize) × Bool × (Slice Std.Usize) × Std.Usize × Bool))
+  := do
+  if row < len
+  then
+    if final_match
+    then
+      ok (done (stamps, jobs, current, current_spill, next, next_spill,
+        matched, slots, next_len, final_match))
+    else
+      let pc ← exec.pike_load current current_spill row
+      let inst ← Slice.index_usize insts pc
+      let op ← prog.Inst.impl.op inst
+      let b ←
+        prog.InstOp.Insts.CoreCmpPartialEqInstOp.eq op prog.InstOp.Match
+      let (stamps1, jobs1, current1, current_spill1, next1, next_spill1,
+        matched1, slots1, next_len1, final_match1) ←
+        if b
+        then
+          do
+          let slots2 ←
+            exec.pike_record current current_spill row width pos slots
+          ok (stamps, jobs, current, current_spill, next, next_spill, true,
+            slots2, next_len, true)
+        else
+          do
+          let (s, s1, s2, v, s3, v1, i) ←
+            if bytes_read != 0#usize
+            then
+              do
+              let b1 ← prog.Inst.matches inst op rune runes
+              if b1
+              then
+                let target ← pos + bytes_read
+                let (prev, next_byte) ← exec.pike_context bytes target
+                let i1 ← base + target
+                let i2 ← prog.Inst.impl.out inst
+                let i3 ← row + 1#usize
+                let (next_len2, next2, next_spill2, stamps2, jobs2, current2,
+                  current_spill2) ←
+                  exec.pike_add_thread insts next next_spill next_len stamps i1
+                    jobs i2 prev next_byte target current current_spill i3
+                    width
+                ok (stamps2, jobs2, current2, current_spill2, next2,
+                  next_spill2, next_len2)
+              else
+                ok (stamps, jobs, current, current_spill, next, next_spill,
+                  next_len)
+            else
+              ok (stamps, jobs, current, current_spill, next, next_spill,
+                next_len)
+          ok (s, s1, s2, v, s3, v1, matched, slots, i, final_match)
+      let row1 ← row + stride
+      ok (cont (stamps1, jobs1, current1, current_spill1, next1, next_spill1,
+        matched1, slots1, next_len1, final_match1, row1))
+  else
+    ok (done (stamps, jobs, current, current_spill, next, next_spill, matched,
+      slots, next_len, final_match))
+
+/-- [go_regex::exec::pike_step]: loop 0:
+    Source: 'lib/go-regex/src/exec.rs', lines 1108:4-1139:5 -/
+@[rust_loop]
+def exec.pike_step_loop
+  (insts : Slice prog.Inst) (runes : Slice Std.U32) (bytes : Slice Std.U8)
+  (pos : Std.Usize) (base : Std.Usize) (stamps : Slice Std.Usize)
+  (jobs : Slice exec.Job) (current : Slice Std.Usize)
+  (current_spill : alloc.vec.Vec Std.Usize) (next : Slice Std.Usize)
+  (next_spill : alloc.vec.Vec Std.Usize) (len : Std.Usize) (matched : Bool)
+  (slots : Slice Std.Usize) (width : Std.Usize) (stride : Std.Usize)
+  (rune : Std.U32) (bytes_read : Std.Usize) (next_len : Std.Usize)
+  (final_match : Bool) (row : Std.Usize) :
+  Result ((Slice Std.Usize) × (Slice exec.Job) × (Slice Std.Usize) ×
+    (alloc.vec.Vec Std.Usize) × (Slice Std.Usize) × (alloc.vec.Vec Std.Usize)
+    × Bool × (Slice Std.Usize) × Std.Usize × Bool)
+  := do
+  loop
+    (fun (stamps1, jobs1, current1, current_spill1, next1, next_spill1,
+      matched1, slots1, next_len1, final_match1, row1) =>
+      exec.pike_step_loop.body insts runes bytes pos base len width stride rune
+      bytes_read stamps1 jobs1 current1 current_spill1 next1 next_spill1
+      matched1 slots1 next_len1 final_match1 row1)
+    (stamps, jobs, current, current_spill, next, next_spill, matched, slots,
+      next_len, final_match, row)
+
+/-- [go_regex::exec::pike_step]:
+    Source: 'lib/go-regex/src/exec.rs', lines 1071:0-1143:1 -/
+def exec.pike_step
+  (insts : Slice prog.Inst) (runes : Slice Std.U32) (root : Std.U32)
+  (bytes : Slice Std.U8) (first_byte : Option Std.U8) (pos : Std.Usize)
+  (latest : Std.Usize) («end» : Std.Usize) (base : Std.Usize)
+  (stamps : Slice Std.Usize) (jobs : Slice exec.Job)
+  (initial : Slice Std.Usize) (current : Slice Std.Usize)
+  (current_spill : alloc.vec.Vec Std.Usize) (next : Slice Std.Usize)
+  (next_spill : alloc.vec.Vec Std.Usize) (len : Std.Usize) (matched : Bool)
+  (slots : Slice Std.Usize) :
+  Result ((Std.Usize × Bool × Bool × Std.Usize) × (Slice Std.Usize) ×
+    (Slice exec.Job) × (Slice Std.Usize) × (Slice Std.Usize) ×
+    (alloc.vec.Vec Std.Usize) × (Slice Std.Usize) × (alloc.vec.Vec Std.Usize)
+    × (Slice Std.Usize))
+  := do
+  let width := Slice.len initial
+  let stride ← width + 1#usize
+  let (prev_byte, next_byte) ← exec.pike_context bytes pos
+  let stamp ← base + pos
+  let (stamps1, jobs1, initial1, current1, current_spill1, len1) ←
+    if matched
+    then ok (stamps, jobs, initial, current, current_spill, len)
+    else
+      if pos <= latest
+      then
+        do
+        let b ← exec.pike_prefix_allows_start first_byte next_byte
+        if b
+        then
+          let initial2 ←
+            if width != 0#usize
+            then Slice.update initial 0#usize pos
+            else ok initial
+          let (len2, current2, current_spill2, stamps2, jobs2, initial3, _) ←
+            exec.pike_add_thread insts current current_spill len stamps stamp
+              jobs root prev_byte next_byte pos initial2 (alloc.vec.Vec.new
+              Std.Usize) 0#usize width
+          ok (stamps2, jobs2, initial3, current2, current_spill2, len2)
+        else ok (stamps, jobs, initial, current, current_spill, len)
+      else ok (stamps, jobs, initial, current, current_spill, len)
+  let (rune, bytes_read) ← exec.pike_input bytes pos «end»
+  let (stamps2, jobs2, current2, current_spill2, next1, next_spill1, matched1,
+    slots1, next_len, final_match) ←
+    exec.pike_step_loop insts runes bytes pos base stamps1 jobs1 current1
+      current_spill1 next next_spill len1 matched slots width stride rune
+      bytes_read 0#usize false 0#usize
+  if bytes_read = 0#usize
+  then
+    ok ((next_len, matched1, true, bytes_read), stamps2, jobs2, initial1,
+      current2, current_spill2, next1, next_spill1, slots1)
+  else
+    if final_match
+    then
+      if width = 0#usize
+      then
+        ok ((next_len, matched1, true, bytes_read), stamps2, jobs2, initial1,
+          current2, current_spill2, next1, next_spill1, slots1)
+      else
+        ok ((next_len, matched1, next_len = 0#usize, bytes_read), stamps2,
+          jobs2, initial1, current2, current_spill2, next1, next_spill1,
+          slots1)
+    else
+      ok ((next_len, matched1, false, bytes_read), stamps2, jobs2, initial1,
+        current2, current_spill2, next1, next_spill1, slots1)
+
+/-- [go_regex::exec::pike_kernel]: loop body 0:
+    Source: 'lib/go-regex/src/exec.rs', lines 980:4-1002:5 -/
+@[rust_loop_body]
+def exec.pike_kernel_loop.body
+  (insts : Slice prog.Inst) (runes : Slice Std.U32) (root : Std.U32)
+  (bytes : Slice Std.U8) (first_byte : Option Std.U8) (start : Std.Usize)
+  (latest : Std.Usize) («end» : Std.Usize) (base : Std.Usize)
+  (stamps : Slice Std.Usize) (jobs : Slice exec.Job)
+  (initial : Slice Std.Usize) (a : Slice Std.Usize)
+  (spill_a : alloc.vec.Vec Std.Usize) (b : Slice Std.Usize)
+  (spill_b : alloc.vec.Vec Std.Usize) (slots : Slice Std.Usize)
+  (pos : Std.Usize) (matched : Bool) (len : Std.Usize) (from_a : Bool)
+  (done1 : Bool) (seek : Bool) :
+  Result (ControlFlow ((Slice Std.Usize) × (Slice exec.Job) × (Slice
+    Std.Usize) × (Slice Std.Usize) × (alloc.vec.Vec Std.Usize) × (Slice
+    Std.Usize) × (alloc.vec.Vec Std.Usize) × (Slice Std.Usize) × Std.Usize
+    × Bool × Std.Usize × Bool × Bool × Bool) ((Slice Std.Usize) × (Slice
+    exec.Job) × (Slice Std.Usize) × (Slice Std.Usize) × (alloc.vec.Vec
+    Std.Usize) × (Slice Std.Usize) × (alloc.vec.Vec Std.Usize) × (Slice
+    Std.Usize) × Std.Usize × Bool × Bool))
+  := do
+  if done1
+  then
+    ok (done (stamps, jobs, initial, a, spill_a, b, spill_b, slots, pos,
+      matched, seek))
+  else
+    if len = 0#usize
+    then
+      if matched
+      then
+        if matched
+        then
+          ok (cont (stamps, jobs, initial, a, spill_a, b, spill_b, slots, pos,
+            matched, len, from_a, true, false))
+        else
+          ok (cont (stamps, jobs, initial, a, spill_a, b, spill_b, slots, pos,
+            matched, len, from_a, true, pos <= latest))
+      else
+        if pos > latest
+        then
+          if matched
+          then
+            ok (cont (stamps, jobs, initial, a, spill_a, b, spill_b, slots,
+              pos, matched, len, from_a, true, false))
+          else
+            ok (cont (stamps, jobs, initial, a, spill_a, b, spill_b, slots,
+              pos, matched, len, from_a, true, pos <= latest))
+        else
+          if pos != start
+          then
+            let b1 := core.option.Option.is_some first_byte
+            if b1
+            then
+              if matched
+              then
+                ok (cont (stamps, jobs, initial, a, spill_a, b, spill_b, slots,
+                  pos, matched, len, from_a, true, false))
+              else
+                ok (cont (stamps, jobs, initial, a, spill_a, b, spill_b, slots,
+                  pos, matched, len, from_a, true, pos <= latest))
+            else
+              let (stamps1, jobs1, initial1, a1, spill_a1, b2, spill_b1,
+                slots1, (next_len, found, stop, bytes_read)) ←
+                if from_a
+                then
+                  do
+                  let (t, stamps2, jobs2, initial2, a2, spill_a2, b3, spill_b2,
+                    slots2) ←
+                    exec.pike_step insts runes root bytes first_byte pos latest
+                      «end» base stamps jobs initial a spill_a b spill_b len
+                      matched slots
+                  ok (stamps2, jobs2, initial2, a2, spill_a2, b3, spill_b2,
+                    slots2, t)
+                else
+                  do
+                  let (t, stamps2, jobs2, initial2, b3, spill_b2, a2, spill_a2,
+                    slots2) ←
+                    exec.pike_step insts runes root bytes first_byte pos latest
+                      «end» base stamps jobs initial b spill_b a spill_a len
+                      matched slots
+                  ok (stamps2, jobs2, initial2, a2, spill_a2, b3, spill_b2,
+                    slots2, t)
+              let pos1 ← pos + bytes_read
+              ok (cont (stamps1, jobs1, initial1, a1, spill_a1, b2, spill_b1,
+                slots1, pos1, found, next_len, ¬ from_a, stop, seek))
+          else
+            let (stamps1, jobs1, initial1, a1, spill_a1, b1, spill_b1, slots1,
+              (next_len, found, stop, bytes_read)) ←
+              if from_a
+              then
+                do
+                let (t, stamps2, jobs2, initial2, a2, spill_a2, b2, spill_b2,
+                  slots2) ←
+                  exec.pike_step insts runes root bytes first_byte pos latest
+                    «end» base stamps jobs initial a spill_a b spill_b len
+                    matched slots
+                ok (stamps2, jobs2, initial2, a2, spill_a2, b2, spill_b2,
+                  slots2, t)
+              else
+                do
+                let (t, stamps2, jobs2, initial2, b2, spill_b2, a2, spill_a2,
+                  slots2) ←
+                  exec.pike_step insts runes root bytes first_byte pos latest
+                    «end» base stamps jobs initial b spill_b a spill_a len
+                    matched slots
+                ok (stamps2, jobs2, initial2, a2, spill_a2, b2, spill_b2,
+                  slots2, t)
+            let pos1 ← pos + bytes_read
+            ok (cont (stamps1, jobs1, initial1, a1, spill_a1, b1, spill_b1,
+              slots1, pos1, found, next_len, ¬ from_a, stop, seek))
+    else
+      let (stamps1, jobs1, initial1, a1, spill_a1, b1, spill_b1, slots1,
+        (next_len, found, stop, bytes_read)) ←
+        if from_a
+        then
+          do
+          let (t, stamps2, jobs2, initial2, a2, spill_a2, b2, spill_b2, slots2)
+            ←
+            exec.pike_step insts runes root bytes first_byte pos latest «end»
+              base stamps jobs initial a spill_a b spill_b len matched slots
+          ok (stamps2, jobs2, initial2, a2, spill_a2, b2, spill_b2, slots2, t)
+        else
+          do
+          let (t, stamps2, jobs2, initial2, b2, spill_b2, a2, spill_a2, slots2)
+            ←
+            exec.pike_step insts runes root bytes first_byte pos latest «end»
+              base stamps jobs initial b spill_b a spill_a len matched slots
+          ok (stamps2, jobs2, initial2, a2, spill_a2, b2, spill_b2, slots2, t)
+      let pos1 ← pos + bytes_read
+      ok (cont (stamps1, jobs1, initial1, a1, spill_a1, b1, spill_b1, slots1,
+        pos1, found, next_len, ¬ from_a, stop, seek))
+
+/-- [go_regex::exec::pike_kernel]: loop 0:
+    Source: 'lib/go-regex/src/exec.rs', lines 980:4-1002:5 -/
+@[rust_loop]
+def exec.pike_kernel_loop
+  (insts : Slice prog.Inst) (runes : Slice Std.U32) (root : Std.U32)
+  (bytes : Slice Std.U8) (first_byte : Option Std.U8) (start : Std.Usize)
+  (latest : Std.Usize) («end» : Std.Usize) (base : Std.Usize)
+  (stamps : Slice Std.Usize) (jobs : Slice exec.Job)
+  (initial : Slice Std.Usize) (a : Slice Std.Usize)
+  (spill_a : alloc.vec.Vec Std.Usize) (b : Slice Std.Usize)
+  (spill_b : alloc.vec.Vec Std.Usize) (slots : Slice Std.Usize)
+  (pos : Std.Usize) (matched : Bool) (len : Std.Usize) (from_a : Bool)
+  (done1 : Bool) (seek : Bool) :
+  Result ((Slice Std.Usize) × (Slice exec.Job) × (Slice Std.Usize) × (Slice
+    Std.Usize) × (alloc.vec.Vec Std.Usize) × (Slice Std.Usize) ×
+    (alloc.vec.Vec Std.Usize) × (Slice Std.Usize) × Std.Usize × Bool ×
+    Bool)
+  := do
+  loop
+    (fun (stamps1, jobs1, initial1, a1, spill_a1, b1, spill_b1, slots1, pos1,
+      matched1, len1, from_a1, done2, seek1) => exec.pike_kernel_loop.body
+      insts runes root bytes first_byte start latest «end» base stamps1 jobs1
+      initial1 a1 spill_a1 b1 spill_b1 slots1 pos1 matched1 len1 from_a1 done2
+      seek1)
+    (stamps, jobs, initial, a, spill_a, b, spill_b, slots, pos, matched, len,
+      from_a, done1, seek)
+
+/-- [go_regex::exec::pike_kernel]:
+    Source: 'lib/go-regex/src/exec.rs', lines 969:0-1008:1 -/
+def exec.pike_kernel
+  (insts : Slice prog.Inst) (runes : Slice Std.U32) (root : Std.U32)
+  (bytes : Slice Std.U8) (first_byte : Option Std.U8) (start : Std.Usize)
+  (latest : Std.Usize) («end» : Std.Usize) (base : Std.Usize)
+  (stamps : Slice Std.Usize) (jobs : Slice exec.Job)
+  (initial : Slice Std.Usize) (a : Slice Std.Usize)
+  (spill_a : alloc.vec.Vec Std.Usize) (b : Slice Std.Usize)
+  (spill_b : alloc.vec.Vec Std.Usize) (slots : Slice Std.Usize) :
+  Result (exec.PikeRun × (Slice Std.Usize) × (Slice exec.Job) × (Slice
+    Std.Usize) × (Slice Std.Usize) × (alloc.vec.Vec Std.Usize) × (Slice
+    Std.Usize) × (alloc.vec.Vec Std.Usize) × (Slice Std.Usize))
+  := do
+  let (stamps1, jobs1, initial1, a1, spill_a1, b1, spill_b1, slots1, pos,
+    matched, seek) ←
+    exec.pike_kernel_loop insts runes root bytes first_byte start latest
+      «end» base stamps jobs initial a spill_a b spill_b slots start false
+      0#usize true false false
+  if seek
+  then
+    ok (exec.PikeRun.Idle pos, stamps1, jobs1, initial1, a1, spill_a1, b1,
+      spill_b1, slots1)
+  else
+    ok (exec.PikeRun.Done matched, stamps1, jobs1, initial1, a1, spill_a1, b1,
+      spill_b1, slots1)
 
 /-- [go_regex::prefilter::MAX_STEPS]
     Source: 'lib/go-regex/src/prefilter.rs', lines 20:0-20:29 -/
