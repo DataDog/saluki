@@ -4,5 +4,7 @@ fixes:
     DogStatsD metrics, events and service checks that request the ``none`` tag cardinality no longer get origin tags
     when ``dogstatsd_origin_optout_enabled`` is disabled and ``origin_detection_unified`` is disabled. Previously, they
     got the origin tags of all cardinalities, including high-cardinality tags. The Datadog Agent adds no origin tags to
-    them. The ``dd.internal.card:none`` tag always requests the ``none`` cardinality. The ``card:none`` field requests it
-    only when ``dogstatsd_origin_detection_client`` is enabled.
+    them. A payload requests the ``none`` cardinality with the ``dd.internal.card:none`` tag, or, when
+    ``dogstatsd_origin_detection_client`` is enabled, with the ``card:none`` field. When
+    ``dogstatsd_origin_detection_client`` is enabled, a ``card:`` field with a valid value takes precedence over the
+    ``dd.internal.card`` tag.
