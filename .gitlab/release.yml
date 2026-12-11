@@ -35,6 +35,8 @@ check-release-agent-version:
     - unit-tests-linux-arm64
     - unit-tests-miri-linux-arm64
     - unit-tests-fips-linux-amd64
+    - job: unit-tests-slow-linux-amd64
+      optional: true
     - check-deny
     - check-licenses
     - job: test-integration-linux-amd64

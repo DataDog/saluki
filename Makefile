@@ -615,6 +615,15 @@ test-kind: ## Runs the unit tests that need a kind cluster
 	@echo "[*] Running unit tests against a kind cluster..."
 	cargo nextest run -p panoramic --run-ignored ignored-only -E 'test(/kind_tests/)'
 
+# The crates whose ignored unit tests are slow in a debug build, but need nothing else to run.
+SLOW_TEST_PACKAGES := go-regex
+
+.PHONY: test-slow
+test-slow: check-rust-build-tools cargo-install-cargo-nextest
+test-slow: ## Runs the slow ignored unit tests in a release build
+	@echo "[*] Running slow unit tests..."
+	cargo nextest run --release --no-fail-fast $(addprefix -p ,$(SLOW_TEST_PACKAGES)) --run-ignored ignored-only
+
 .PHONY: test-property
 test-property: check-rust-build-tools cargo-install-cargo-nextest
 test-property: ## Runs all property tests
@@ -654,7 +663,7 @@ test-loom: ## Runs all Loom-specific unit tests
 
 .PHONY: test-all
 test-all: ## Test everything
-test-all: test test-property test-docs test-miri test-loom
+test-all: test test-slow test-property test-docs test-miri test-loom
 
 .PHONY: test-correctness
 test-correctness: build-panoramic build-courier build-correctness-tools-image build-datadog-agent-image-release
