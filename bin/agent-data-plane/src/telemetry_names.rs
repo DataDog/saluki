@@ -76,12 +76,6 @@ mod tests {
     /// Add a name here only when ADP must send it under a name that the Datadog Agent owns.
     const ALLOWED_AGENT_NAMES: &[&str] = &[];
 
-    /// Prefixes of the `data_plane.*` configuration keys that the crate source holds.
-    ///
-    /// Configuration keys have the same form as prefixed internal metric names. The scan accepts a string literal that
-    /// starts with one of these prefixes as a configuration key. Add a prefix here only for configuration keys.
-    const CONFIG_KEY_PREFIXES: &[&str] = &["data_plane.experimental."];
-
     #[test]
     fn current_prefix_is_last_in_history() {
         assert_eq!(
@@ -130,9 +124,7 @@ mod tests {
             let source = std::fs::read_to_string(path).expect("source file must be readable");
             for (line_idx, line) in source.lines().enumerate() {
                 for literal in string_literal_starts(line) {
-                    if CONFIG_KEY_PREFIXES.iter().any(|prefix| literal.starts_with(prefix))
-                        || ALLOWED_AGENT_NAMES.contains(&literal)
-                    {
+                    if is_config_key(literal) || ALLOWED_AGENT_NAMES.contains(&literal) {
                         continue;
                     }
                     if let Some(prefix) = forbidden_prefixes
@@ -156,10 +148,19 @@ mod tests {
             violations.is_empty(),
             "Found telemetry names that are written by hand. Make them with `internal_metric_name!` or \
              `data_plane_telemetry_name!`, in tests too, and register internal metrics without a prefix. If a \
-             `datadog.agent.` name is correct, add it to `ALLOWED_AGENT_NAMES` in src/telemetry_names.rs. If a \
-             `data_plane.` literal is a configuration key, add its prefix to `CONFIG_KEY_PREFIXES`.\n{}",
+             `datadog.agent.` name is correct, add it to `ALLOWED_AGENT_NAMES` in src/telemetry_names.rs. The scan \
+             accepts configuration keys that the configuration schema holds.\n{}",
             violations.join("\n")
         );
+    }
+
+    /// Returns `true` if the string literal is a configuration key, or a section of keys, in the configuration schema.
+    ///
+    /// Configuration keys, such as `data_plane.enabled`, have the same form as prefixed internal metric names.
+    fn is_config_key(literal: &str) -> bool {
+        datadog_agent_config::LEAVES
+            .iter()
+            .any(|leaf| leaf.key == literal || leaf.key.strip_prefix(literal).is_some_and(|rest| rest.starts_with('.')))
     }
 
     /// Returns the prefixes that a string literal outside this file must not start with.
