@@ -1616,6 +1616,1198 @@ theorem extract_kernel_entry (insts : Slice prog.Inst) (start : U32) (result : p
     rcases data with ⟨entry, steps, final⟩
     exact ⟨entry, final, entry_alt_refines insts start entry steps final hFound⟩
 
+private def prefixByte (folded : Bool) (b : U8) : U8 :=
+  if folded && decide (65#u8 ≤ b ∧ b ≤ 90#u8) then b ||| 32#u8 else b
+
+@[local simp] private theorem prefixByte_false : prefixByte false = id := by
+  funext b
+  rfl
+
+private def BytePrefix (folded : Bool) (literal bytes : List U8) : Prop :=
+  ∃ suffix, bytes.map (prefixByte folded) = literal.map (prefixByte folded) ++ suffix
+
+/-- Some literal starts at this byte position, comparing only ASCII letters
+    case-insensitively when folding is enabled. -/
+def MatchesPrefixAt (lits : List (List U8)) (asciiCaseInsensitive : Bool) (bs : List U8) : Prop :=
+  ∃ literal ∈ lits, BytePrefix asciiCaseInsensitive literal bs
+
+private theorem prefix_map_mono {f g : Bool} (hf : f = true → g = true)
+    {xs ys : List U8} (h : xs.map (prefixByte f) = ys.map (prefixByte f)) :
+    xs.map (prefixByte g) = ys.map (prefixByte g) := by
+  cases f <;> cases g <;> simp_all
+
+private theorem bytePrefix_mono {f g : Bool} (hf : f = true → g = true)
+    {literal bytes : List U8} (h : BytePrefix f literal bytes) : BytePrefix g literal bytes := by
+  cases f <;> cases g <;> simp_all [BytePrefix]
+  obtain ⟨suffix, e⟩ := h
+  exact ⟨suffix.map (prefixByte true), by rw [e, List.map_append]⟩
+
+private theorem bytePrefix_append {f : Bool} {literal bytes : List U8}
+    (h : BytePrefix f literal bytes) (suffix : List U8) : BytePrefix f literal (bytes ++ suffix) := by
+  obtain ⟨rest, e⟩ := h
+  exact ⟨rest ++ suffix.map (prefixByte f), by simp [e, List.append_assoc]⟩
+
+private def utf8Lead (tag : U8) (rune : U32) (shift : Nat) : U8 :=
+  tag ||| UScalar.cast .U8 (⟨rune.bv >>> shift⟩ : U32)
+
+private def utf8Trail (rune : U32) (shift : Nat) : U8 :=
+  128#u8 ||| UScalar.cast .U8 ((⟨rune.bv >>> shift⟩ : U32) &&& 63#u32)
+
+/-- Canonical UTF-8 bytes. The trace admits only Unicode scalars; the value of
+    this encoding outside that domain is immaterial. -/
+def prefilterUtf8 (rune : U32) : List U8 :=
+  if rune ≤ 127#u32 then [UScalar.cast .U8 rune]
+  else if rune ≤ 2047#u32 then [utf8Lead 192#u8 rune 6, utf8Trail rune 0]
+  else if rune ≤ 65535#u32 then [utf8Lead 224#u8 rune 12, utf8Trail rune 6, utf8Trail rune 0]
+  else [utf8Lead 240#u8 rune 18, utf8Trail rune 12, utf8Trail rune 6, utf8Trail rune 0]
+
+def PrefilterScalar (rune : U32) : Prop :=
+  rune.val ≤ 1114111 ∧ (rune.val ≤ 55295 ∨ 57344 ≤ rune.val)
+
+/-- Finite accepting paths of the packed program. Empty-width assertions are
+    relaxed to epsilon edges, so the coverage claim also applies to paths
+    whose assertions hold in the actual surrounding input. The index is the
+    bytes consumed by the path, not including any unconsumed input. -/
+inductive PrefilterTrace (code : List prog.Inst) (pool : Slice U32) : U32 → List U8 → Prop where
+  | accept (atPc : code[pc.val]? = some inst) (op : inst.op = .Match) :
+      PrefilterTrace code pool pc []
+  | epsilon (atPc : code[pc.val]? = some inst)
+      (op : inst.op = .Nop ∨ inst.op = .Capture ∨ inst.op = .EmptyWidth)
+      (tail : PrefilterTrace code pool inst.out bytes) : PrefilterTrace code pool pc bytes
+  | alt (atPc : code[pc.val]? = some inst) (op : inst.op = .Alt)
+      (edge : next = inst.out ∨ next = inst.arg)
+      (tail : PrefilterTrace code pool next bytes) : PrefilterTrace code pool pc bytes
+  | consume (atPc : code[pc.val]? = some inst)
+      (op : inst.op = .Rune ∨ inst.op = .Rune1 ∨ inst.op = .RuneFold ∨
+        inst.op = .RuneAny ∨ inst.op = .RuneAnyNotNL)
+      (scalar : PrefilterScalar rune) (matched : inst.matches inst.op rune pool = .ok true)
+      (tail : PrefilterTrace code pool inst.out bytes) :
+      PrefilterTrace code pool pc (prefilterUtf8 rune ++ bytes)
+
+private theorem entry_trace {code pool start flag entry final bytes}
+    (h : PrefilterEntry code start flag entry final) (trace : PrefilterTrace code pool start bytes) :
+    PrefilterTrace code pool entry bytes := by
+  have peel {pc : U32} {inst : prog.Inst} (atPc : code[pc.val]? = some inst)
+      (op : inst.op = .Nop ∨ inst.op = .Capture ∨ inst.op = .EmptyWidth)
+      (tr : PrefilterTrace code pool pc bytes) : PrefilterTrace code pool inst.out bytes := by
+    cases tr <;> rcases op with op | op | op <;> simp_all
+  induction h with
+  | split => exact trace
+  | nop atPc op _ ih => exact ih (peel atPc (Or.inl op) trace)
+  | capture atPc op _ ih => exact ih (peel atPc (Or.inr (Or.inl op)) trace)
+  | assertion atPc op _ ih => exact ih (peel atPc (Or.inr (Or.inr op)) trace)
+
+private theorem vec_push_val {α : Type} {v v' : alloc.vec.Vec α} {x : α}
+    (h : v.push x = .ok v') : v'.val = v.val ++ [x] := by
+  unfold alloc.vec.Vec.push at h
+  dsimp only at h
+  split at h
+  · cases Result.ok_injective h
+    simp [List.concat_eq_append]
+  · simp at h
+
+private theorem shift_rune (rune : U32) (shift : Usize) (h : shift.val < 32) :
+    (rune >>> shift) = .ok (⟨rune.bv >>> shift.val⟩ : U32) := by
+  obtain ⟨_, e, _, bits⟩ := spec_success (U32.ShiftRight_spec rune shift h)
+  have eq : _ = (⟨rune.bv >>> shift.val⟩ : U32) := UScalar.eq_of_val_eq (congrArg BitVec.toNat bits)
+  rw [eq] at e
+  exact e
+
+private theorem append_trail_loop (rune : U32) (buf out : alloc.vec.Vec U8) (n : Usize)
+    (bound : n.val ≤ 3) (h : prefilter.append_rune_loop0 buf rune n = .ok out) :
+    out.val = buf.val ++ ((List.range n.val).reverse.map fun i => utf8Trail rune (i * 6)) := by
+  suffices all : ∀ (state : alloc.vec.Vec U8 × Usize) (out : alloc.vec.Vec U8),
+      LoopReturns (fun (buf, n) => prefilter.append_rune_loop0.body rune buf n) state out →
+      state.2.val ≤ 3 →
+      out.val = state.1.val ++ ((List.range state.2.val).reverse.map fun i => utf8Trail rune (i * 6)) by
+    exact all (buf, n) out (loop_returns _ _ _ h) bound
+  intro state out run bound
+  induction run with
+  | @done state out step =>
+    rcases state with ⟨buf, n⟩
+    change n.val ≤ 3 at bound
+    change prefilter.append_rune_loop0.body rune buf n = .ok (.done out) at step
+    unfold prefilter.append_rune_loop0.body at step
+    split at step
+    · obtain ⟨_, _, step⟩ := bind_ok_inv step
+      obtain ⟨_, _, step⟩ := bind_ok_inv step
+      obtain ⟨_, _, step⟩ := bind_ok_inv step
+      simp only [lift, bind_ok] at step
+      obtain ⟨_, _, step⟩ := bind_ok_inv step
+      exact nomatch Result.ok_injective step
+    · rename_i hn
+      cases Result.ok_injective step
+      have : n.val = 0 := by scalar_tac
+      simp [this]
+  | @more state state' out step _ ih =>
+    rcases state with ⟨buf, n⟩
+    change n.val ≤ 3 at bound
+    change prefilter.append_rune_loop0.body rune buf n = .ok (.cont state') at step
+    unfold prefilter.append_rune_loop0.body at step
+    split at step
+    · obtain ⟨n', en, hn⟩ := spec_success (Usize.sub_spec (x := n) (y := 1#usize) (by scalar_tac))
+      obtain ⟨shift, es, hs⟩ := spec_success
+        (Usize.mul_spec (x := n') (y := 6#usize) (by scalar_tac))
+      have shiftBound : shift.val < 32 := by scalar_tac
+      simp only [en, es, shift_rune _ _ shiftBound, lift, bind_ok] at step
+      obtain ⟨out', push, step⟩ := bind_ok_inv step
+      cases Result.ok_injective step
+      have hshift : shift.val = n'.val * 6 := by scalar_tac
+      have hn' : n.val = n'.val + 1 := by scalar_tac
+      rw [ih (by change n'.val ≤ 3; omega), vec_push_val push, hshift]
+      simp [hn', List.range_succ, List.reverse_append, List.append_assoc, utf8Trail]
+    · exact nomatch Result.ok_injective step
+
+private theorem append_rune_refines {buf out : alloc.vec.Vec U8} {rune : U32} {ok : Bool}
+    (h : prefilter.append_rune buf rune = .ok (ok, out)) (bound : buf.val.length ≤ 256) :
+    out.val = buf.val ++ (if ok then prefilterUtf8 rune else []) ∧ out.val.length ≤ 256 := by
+  have finish (out : alloc.vec.Vec U8) (n i : Usize)
+      (add : (buf.len + n : Result Usize) = .ok i) (cap : ¬ prefilter.MAX_LITERAL_BYTES < i)
+      (bytes : out.val = buf.val ++ prefilterUtf8 rune) (len : (prefilterUtf8 rune).length = n.val) :
+      out.val = buf.val ++ (if true then prefilterUtf8 rune else []) ∧ out.val.length ≤ 256 := by
+    have sum := UScalar.add_equiv buf.len n
+    rw [add] at sum
+    have val : i.val = buf.len.val + n.val := by simpa using sum.2.1
+    have bound' : i.val ≤ 256 := by
+      unfold prefilter.MAX_LITERAL_BYTES at cap
+      scalar_tac
+    refine ⟨bytes, ?_⟩
+    rw [bytes, List.length_append, len]
+    change buf.len.val + n.val ≤ 256
+    rwa [← val]
+  have zero : 0#u32 ≤ rune := by scalar_tac
+  have a1 : (1#usize : Usize) = 1#usize := rfl
+  have a2 : (2#usize : Usize) ≠ 1#usize := by decide
+  have a3 : (3#usize : Usize) ≠ 1#usize := by decide
+  have a4 : (4#usize : Usize) ≠ 1#usize := by decide
+  have a32 : (3#usize : Usize) ≠ 2#usize := by decide
+  have a42 : (4#usize : Usize) ≠ 2#usize := by decide
+  have a43 : (4#usize : Usize) ≠ 3#usize := by decide
+  have sub (n k : Usize) (hk : k.val = n.val - 1) (hn : 1 ≤ n.val) :
+      (n - 1#usize : Result Usize) = .ok k := by
+    obtain ⟨v, e, hv⟩ := spec_success (Usize.sub_spec (x := n) (y := 1#usize) (by scalar_tac))
+    exact e.trans (congrArg Result.ok (UScalar.eq_of_val_eq (hv.1.trans hk.symm)))
+  have mul (n k : Usize) (hk : k.val = n.val * 6) (hn : k.val ≤ Usize.max) :
+      (n * 6#usize : Result Usize) = .ok k := by
+    obtain ⟨v, e, hv⟩ := spec_success (Usize.mul_spec (x := n) (y := 6#usize) (by scalar_tac))
+    exact e.trans (congrArg Result.ok (UScalar.eq_of_val_eq (by simpa [hk] using hv)))
+  have r2 := sub 2#usize 1#usize (by decide) (by decide)
+  have r3 := sub 3#usize 2#usize (by decide) (by decide)
+  have r4 := sub 4#usize 3#usize (by decide) (by decide)
+  have s1 := mul 1#usize 6#usize (by decide) (by scalar_tac)
+  have s2 := mul 2#usize 12#usize (by decide) (by scalar_tac)
+  have s3 := mul 3#usize 18#usize (by decide) (by scalar_tac)
+  have l1 : prefilter.append_rune_loop1 = prefilter.append_rune_loop0 := rfl
+  have l2 : prefilter.append_rune_loop2 = prefilter.append_rune_loop0 := rfl
+  have l3 : prefilter.append_rune_loop3 = prefilter.append_rune_loop0 := rfl
+  have l4 : prefilter.append_rune_loop4 = prefilter.append_rune_loop0 := rfl
+  unfold prefilter.append_rune at h
+  rw [ite_eq_left zero] at h
+  by_cases h1 : rune ≤ 127#u32
+  · rw [ite_eq_left h1] at h
+    obtain ⟨i, add, h⟩ := bind_ok_inv h
+    split at h
+    · cases Result.ok_injective h
+      simpa using bound
+    · rename_i cap
+      simp only [a1, lift, bind_ok] at h
+      obtain ⟨_, push, h⟩ := bind_ok_inv h
+      cases Result.ok_injective h
+      exact finish _ 1#usize i add cap (by simpa [prefilterUtf8, h1] using vec_push_val push)
+        (by simp [prefilterUtf8, h1])
+  · rw [ite_eq_right h1, ite_eq_left (show 128#u32 ≤ rune by scalar_tac)] at h
+    by_cases h2 : rune ≤ 2047#u32
+    · rw [ite_eq_left h2] at h
+      obtain ⟨i, add, h⟩ := bind_ok_inv h
+      split at h
+      · cases Result.ok_injective h
+        simpa using bound
+      · rename_i cap
+        simp only [a2, ite_false, ite_true, bind_ok, r2, s1, shift_rune rune 6#usize (by decide), lift, l1] at h
+        obtain ⟨_, push, h⟩ := bind_ok_inv h
+        obtain ⟨_, trail, h⟩ := bind_ok_inv h
+        cases Result.ok_injective h
+        apply finish _ 2#usize i add cap
+        · rw [append_trail_loop _ _ _ _ (by decide) trail, vec_push_val push]
+          simp [prefilterUtf8, h1, h2, utf8Lead, List.append_assoc, List.range_succ]
+        · simp [prefilterUtf8, h1, h2]
+    · rw [ite_eq_right h2, ite_eq_left (show 2048#u32 ≤ rune by scalar_tac)] at h
+      by_cases h3 : rune ≤ 55295#u32
+      · rw [ite_eq_left h3] at h
+        obtain ⟨i, add, h⟩ := bind_ok_inv h
+        split at h
+        · cases Result.ok_injective h
+          simpa using bound
+        · rename_i cap
+          simp only [a3, a32, ite_false, ite_true, bind_ok, r3, s2, shift_rune rune 12#usize (by decide), lift, l2] at h
+          obtain ⟨_, push, h⟩ := bind_ok_inv h
+          obtain ⟨_, trail, h⟩ := bind_ok_inv h
+          cases Result.ok_injective h
+          apply finish _ 3#usize i add cap
+          · rw [append_trail_loop _ _ _ _ (by decide) trail, vec_push_val push]
+            simp [prefilterUtf8, h1, h2, show rune ≤ 65535#u32 by scalar_tac, utf8Lead,
+              List.append_assoc, List.range_succ]
+          · simp [prefilterUtf8, h1, h2, show rune ≤ 65535#u32 by scalar_tac]
+      · rw [ite_eq_right h3] at h
+        by_cases hs : 57344#u32 ≤ rune
+        · rw [ite_eq_left hs] at h
+          by_cases h4 : rune ≤ 65535#u32
+          · rw [ite_eq_left h4] at h
+            obtain ⟨i, add, h⟩ := bind_ok_inv h
+            split at h
+            · cases Result.ok_injective h
+              simpa using bound
+            · rename_i cap
+              simp only [a3, a32, ite_false, ite_true, bind_ok, r3, s2, shift_rune rune 12#usize (by decide), lift, l3] at h
+              obtain ⟨_, push, h⟩ := bind_ok_inv h
+              obtain ⟨_, trail, h⟩ := bind_ok_inv h
+              cases Result.ok_injective h
+              apply finish _ 3#usize i add cap
+              · rw [append_trail_loop _ _ _ _ (by decide) trail, vec_push_val push]
+                simp [prefilterUtf8, h1, h2, h4, utf8Lead, List.append_assoc, List.range_succ]
+              · simp [prefilterUtf8, h1, h2, h4]
+          · rw [ite_eq_right h4, ite_eq_left (show 65536#u32 ≤ rune by scalar_tac)] at h
+            split at h
+            · obtain ⟨i, add, h⟩ := bind_ok_inv h
+              split at h
+              · cases Result.ok_injective h
+                simpa using bound
+              · rename_i cap
+                simp only [a4, a42, a43, ite_false, bind_ok, r4, s3, shift_rune rune 18#usize (by decide), lift, l4] at h
+                obtain ⟨_, push, h⟩ := bind_ok_inv h
+                obtain ⟨_, trail, h⟩ := bind_ok_inv h
+                cases Result.ok_injective h
+                apply finish _ 4#usize i add cap
+                · rw [append_trail_loop _ _ _ _ (by decide) trail, vec_push_val push]
+                  simp [prefilterUtf8, h1, h2, h4, utf8Lead, List.append_assoc, List.range_succ]
+                · simp [prefilterUtf8, h1, h2, h4]
+            · cases Result.ok_injective h
+              simpa using bound
+        · rw [ite_eq_right hs, ite_eq_right (show ¬ 65536#u32 ≤ rune by scalar_tac)] at h
+          cases Result.ok_injective h
+          simpa using bound
+
+/-- The inline fold slots must be members of the same closed orbit as `arg`,
+    including the optional successor of the third slot. Its ASCII members
+    must have the same spelling under ASCII byte normalization. -/
+def PackedPrefilterFolds (code : List prog.Inst) : Prop :=
+  ∀ inst ∈ code, inst.op = .RuneFold → ∃ first tail,
+    unicode_tables.simple_fold inst.arg = .ok first ∧ FoldOrbitTail inst.arg first tail ∧
+    let orbit := inst.arg :: tail
+    let packed := instInlineValue inst
+    let third := packed &&& ~~~(2097152#u32 : U32)
+    inst.rune_start ∈ orbit ∧ third ∈ orbit ∧
+    ((packed &&& 2097152#u32) ≠ 0#u32 → ∀ fourth,
+      unicode_tables.simple_fold third = .ok fourth → fourth ∈ orbit) ∧
+    (∀ a ∈ orbit, ∀ b ∈ orbit, a < 128#u32 → b < 128#u32 →
+      prefixByte true (UScalar.cast .U8 a) = prefixByte true (UScalar.cast .U8 b))
+
+private theorem fold_tail_unique {root rune : U32} {a b : List U32}
+    (left : FoldOrbitTail root rune a) (right : FoldOrbitTail root rune b) : a = b := by
+  induction left generalizing b with
+  | finished => cases right <;> simp_all
+  | visit fresh edge _ ih =>
+    cases right with
+    | finished => exact (fresh rfl).elim
+    | visit _ edge' tail =>
+      cases Result.ok_injective (edge.symm.trans edge')
+      rw [ih tail]
+
+private theorem fold_members {code : List prog.Inst} (wf : PackedPrefilterFolds code)
+    {inst : prog.Inst} (mem : inst ∈ code) (op : inst.op = .RuneFold)
+    {first : U32} {tail : List U32} (edge : unicode_tables.simple_fold inst.arg = .ok first)
+    (cycle : FoldOrbitTail inst.arg first tail) :
+    (∀ rune pool, inst.matches inst.op rune pool = .ok true → rune ∈ inst.arg :: tail) ∧
+    (∀ a ∈ inst.arg :: tail, ∀ b ∈ inst.arg :: tail, a < 128#u32 → b < 128#u32 →
+      (prefilterUtf8 a).map (prefixByte true) = (prefilterUtf8 b).map (prefixByte true)) := by
+  obtain ⟨first', tail', e, orbit, second, third, fourth, ascii⟩ := wf inst mem op
+  cases Result.ok_injective (e.symm.trans edge)
+  cases fold_tail_unique orbit cycle
+  constructor
+  · intro rune pool matched
+    have flag : prog.LONG_FOLD = .ok 2097152#u32 := by unfold prog.LONG_FOLD; rfl
+    simp only [op, prog.Inst.matches, inst_inline_refines, prog.matches_fold, flag, lift, bind_ok] at matched
+    split at matched
+    · rename_i eq
+      simp [eq]
+    · split at matched
+      · rename_i eq
+        simpa [eq] using second
+      · split at matched
+        · rename_i eq
+          simpa [eq] using third
+        · split at matched
+          · rename_i long
+            split at matched
+            · change (do let x ← unicode_tables.simple_fold _; _) = _ at matched
+              obtain ⟨x, edge, matched⟩ := bind_ok_inv matched
+              have eq : x = rune := by simpa using Result.ok_injective matched
+              subst x
+              exact fourth (bne_iff_ne.mp long) _ edge
+            · simp at matched
+          · simp at matched
+  · intro a ma b mb ha hb
+    simpa [prefilterUtf8, show a ≤ 127#u32 by scalar_tac, show b ≤ 127#u32 by scalar_tac] using
+      ascii a ma b mb ha hb
+
+private theorem iter_next_remaining {α : Type} (it it' : core.slice.iter.Iter α) (head : Option α)
+    (h : core.slice.iter.IteratorSliceIter.next it = .ok (head, it')) :
+    it.slice.val.drop it.i = head.toList ++ it'.slice.val.drop it'.i ∧
+      (head = none → it.slice.val.drop it.i = []) := by
+  unfold core.slice.iter.IteratorSliceIter.next at h
+  split at h
+  · rename_i bound
+    cases Result.ok_injective h
+    have hi : it.i < it.slice.val.length := by scalar_tac
+    constructor
+    · exact List.drop_eq_getElem_cons hi
+    · simp
+  · rename_i bound
+    cases Result.ok_injective h
+    have hi : it.slice.val.length ≤ it.i := by scalar_tac
+    simp [List.drop_of_length_le hi]
+
+private theorem find_ascii_refines (it : core.slice.iter.Iter U32) (a : U32)
+    (h : prefilter.walk_loop0_loop0 it none = .ok (some a)) : a ∈ it.slice.val.drop it.i ∧ a < 128#u32 := by
+  suffices visit : ∀ (state : core.slice.iter.Iter U32 × Option U32) (res : Option U32),
+      LoopReturns (fun (iter, ascii) => prefilter.walk_loop0_loop0.body iter ascii) state res →
+      res = some a → (state.2 = some a ∨ a ∈ state.1.slice.val.drop state.1.i) ∧
+      (state.2 = some a ∨ a < 128#u32) by
+    simpa using visit (it, none) (some a) (loop_returns _ _ _ h) rfl
+  intro state result run
+  induction run with
+  | @done state result step =>
+    intro resultEq
+    rcases state with ⟨it, old⟩
+    change prefilter.walk_loop0_loop0.body it old = .ok (.done result) at step
+    unfold prefilter.walk_loop0_loop0.body at step
+    obtain ⟨⟨head, rest⟩, _, step⟩ := bind_ok_inv step
+    cases head with
+    | none =>
+      cases Result.ok_injective step
+      exact ⟨Or.inl resultEq, Or.inl resultEq⟩
+    | some r =>
+      change (if r < 128#u32 then
+        if core.option.Option.is_none old then .ok (.cont (rest, some r)) else .ok (.cont (rest, old))
+        else .ok (.cont (rest, old))) = (Result.ok (.done result) : Result (ControlFlow _ _)) at step
+      split at step
+      · split at step <;> exact nomatch Result.ok_injective step
+      · exact nomatch Result.ok_injective step
+  | @more state state' result step _ ih =>
+    intro resultEq
+    specialize ih resultEq
+    rcases state with ⟨it, old⟩
+    change prefilter.walk_loop0_loop0.body it old = .ok (.cont state') at step
+    unfold prefilter.walk_loop0_loop0.body at step
+    obtain ⟨⟨head, rest⟩, en, step⟩ := bind_ok_inv step
+    obtain ⟨remaining, _⟩ := iter_next_remaining it rest head en
+    cases head with
+    | none => exact nomatch Result.ok_injective step
+    | some r =>
+      have keep (ih : (old = some a ∨ a ∈ rest.slice.val.drop rest.i) ∧
+          (old = some a ∨ a < 128#u32)) :
+          (old = some a ∨ a ∈ it.slice.val.drop it.i) ∧ (old = some a ∨ a < 128#u32) := by
+        rw [remaining]
+        exact ⟨ih.1.imp_right (by simp +contextual), ih.2⟩
+      change (if r < 128#u32 then
+        if core.option.Option.is_none old then .ok (.cont (rest, some r)) else .ok (.cont (rest, old))
+        else .ok (.cont (rest, old))) = (Result.ok (.cont state') : Result (ControlFlow _ _)) at step
+      split at step
+      · rename_i ascii
+        split at step
+        · cases Result.ok_injective step
+          obtain ⟨mem, bound⟩ := ih
+          refine ⟨Or.inr ?_, Or.inr ?_⟩
+          · rw [remaining]
+            rcases mem with e | m
+            · cases Option.some.inj e; simp
+            · simp [m]
+          · rcases bound with e | bound
+            · cases Option.some.inj e; exact ascii
+            · exact bound
+        · cases Result.ok_injective step
+          exact keep ih
+      · cases Result.ok_injective step
+        exact keep ih
+
+private def partnerTask (incomplete : Bool) (len rune : U32) : prefilter.Task :=
+  { pc := prefilter.END_PC, len, rune, incomplete }
+
+private theorem push_partners_refines (it : core.slice.iter.Iter U32)
+    (stack out : alloc.vec.Vec prefilter.Task) (incomplete : Bool) (len : U32)
+    (h : prefilter.walk_loop0_loop2 it stack incomplete len = .ok out) :
+    out.val = stack.val ++ ((it.slice.val.drop it.i).filter fun r => decide (128#u32 ≤ r)).map
+      (partnerTask incomplete len) := by
+  suffices visit : ∀ (state : core.slice.iter.Iter U32 × alloc.vec.Vec prefilter.Task),
+      LoopReturns (fun (iter, stack) => prefilter.walk_loop0_loop2.body incomplete len iter stack) state out →
+      out.val = state.2.val ++ ((state.1.slice.val.drop state.1.i).filter fun r => decide (128#u32 ≤ r)).map
+        (partnerTask incomplete len) by
+    exact visit (it, stack) (loop_returns _ _ _ h)
+  intro state run
+  induction run with
+  | @done state result step =>
+    rcases state with ⟨it, stack⟩
+    change prefilter.walk_loop0_loop2.body incomplete len it stack = .ok (.done result) at step
+    unfold prefilter.walk_loop0_loop2.body at step
+    obtain ⟨⟨head, rest⟩, en, step⟩ := bind_ok_inv step
+    cases head with
+    | none =>
+      cases Result.ok_injective step
+      rw [(iter_next_remaining it rest none en).2 rfl]
+      simp
+    | some r =>
+      change (if 128#u32 ≤ r then do
+        let s ← stack.push (partnerTask incomplete len r)
+        .ok (.cont (rest, s))
+        else .ok (.cont (rest, stack))) = (Result.ok (.done result) : Result (ControlFlow _ _)) at step
+      split at step
+      · obtain ⟨_, _, step⟩ := bind_ok_inv step
+        exact nomatch Result.ok_injective step
+      · exact nomatch Result.ok_injective step
+  | @more state state' result step _ ih =>
+    rcases state with ⟨it, stack⟩
+    change prefilter.walk_loop0_loop2.body incomplete len it stack = .ok (.cont state') at step
+    unfold prefilter.walk_loop0_loop2.body at step
+    obtain ⟨⟨head, rest⟩, en, step⟩ := bind_ok_inv step
+    cases head with
+    | none => exact nomatch Result.ok_injective step
+    | some r =>
+      have remaining := (iter_next_remaining it rest (some r) en).1
+      change (if 128#u32 ≤ r then do
+        let s ← stack.push (partnerTask incomplete len r)
+        .ok (.cont (rest, s))
+        else .ok (.cont (rest, stack))) = (Result.ok (.cont state') : Result (ControlFlow _ _)) at step
+      split at step
+      · rename_i large
+        obtain ⟨_, push, step⟩ := bind_ok_inv step
+        cases Result.ok_injective step
+        rw [remaining, ih h, vec_push_val push]
+        simp only [Option.toList_some, List.singleton_append, List.filter_cons, decide_eq_true large,
+          ite_true, List.map_cons, List.append_assoc]
+      · rename_i small
+        cases Result.ok_injective step
+        rw [remaining, ih h]
+        simp only [Option.toList_some, List.singleton_append, List.filter_cons, decide_eq_false small,
+          Bool.false_eq_true, ite_false]
+
+private def AtPrefilterPc (code : List prog.Inst) (pool : Slice U32) (folded : Bool)
+    (front : List U8) (pc : U32) (bytes : List U8) : Prop :=
+  ∃ before remaining, bytes = before ++ remaining ∧
+    front.map (prefixByte folded) = before.map (prefixByte folded) ∧
+    PrefilterTrace code pool pc remaining
+
+private theorem at_pc_fold {code pool f g front pc bytes} (mono : f = true → g = true)
+    (h : AtPrefilterPc code pool f front pc bytes) : AtPrefilterPc code pool g front pc bytes := by
+  obtain ⟨before, rest, e, align, tail⟩ := h
+  exact ⟨before, rest, e, prefix_map_mono mono align, tail⟩
+
+private theorem aligned_prefix {folded : Bool} {front before tail bytes : List U8}
+    (eq : bytes = before ++ tail)
+    (align : front.map (prefixByte folded) = before.map (prefixByte folded)) :
+    BytePrefix folded front bytes :=
+  ⟨tail.map (prefixByte folded), by rw [eq, List.map_append, align]⟩
+
+private theorem at_pc_prefix {code pool folded front pc bytes}
+    (h : AtPrefilterPc code pool folded front pc bytes) : BytePrefix folded front bytes := by
+  obtain ⟨_, _, e, align, _⟩ := h
+  exact aligned_prefix e align
+
+private def TaskCovers (code : List prog.Inst) (pool : Slice U32) (folded : Bool)
+    (buf : List U8) (task : prefilter.Task) (bytes : List U8) : Prop :=
+  (task.rune = prefilter.NO_RUNE ∧ AtPrefilterPc code pool folded (buf.take task.len.val) task.pc bytes) ∨
+  (task.rune ≠ prefilter.NO_RUNE ∧ task.pc = prefilter.END_PC ∧
+    BytePrefix folded (buf.take task.len.val ++ prefilterUtf8 task.rune) bytes)
+
+private def PendingCovers (code : List prog.Inst) (pool : Slice U32) (folded : Bool)
+    (buf : List U8) (stack : List prefilter.Task) (bytes : List U8) : Prop :=
+  ∃ task ∈ stack, TaskCovers code pool folded buf task bytes
+
+private theorem pending_transport {code pool f g buf buf' stack stack' bytes}
+    (fold : f = true → g = true) (keep : ∀ t ∈ stack, t ∈ stack')
+    (preserve : ∀ t ∈ stack, buf'.take (prefilter.Task.len t).val = buf.take t.len.val)
+    (h : PendingCovers code pool f buf stack bytes) : PendingCovers code pool g buf' stack' bytes := by
+  obtain ⟨task, mem, h⟩ := h
+  refine ⟨task, keep task mem, ?_⟩
+  unfold TaskCovers at h ⊢
+  rw [preserve task mem]
+  rcases h with ⟨noRune, h⟩ | ⟨rune, stop, h⟩
+  · exact Or.inl ⟨noRune, at_pc_fold fold h⟩
+  · exact Or.inr ⟨rune, stop, bytePrefix_mono fold h⟩
+
+/-- Tasks are stored from oldest to newest, with nondecreasing saved prefix
+    lengths. Thus popping and truncating to the newest task's prefix cannot
+    change the bytes represented by any older task. -/
+private structure PrefilterStack (buf : List U8) (stack : List prefilter.Task) : Prop where
+  cap : buf.length ≤ 256
+  fits : ∀ t ∈ stack, (prefilter.Task.len t).val ≤ buf.length
+  sorted : stack.Pairwise (fun a b => a.len.val ≤ b.len.val)
+
+private theorem PrefilterStack.push {buf stack extra}
+    (h : PrefilterStack buf stack) (lengths : ∀ t ∈ extra, (prefilter.Task.len t).val = buf.length) :
+    PrefilterStack buf (stack ++ extra) := by
+  refine ⟨h.cap, ?_, List.pairwise_append.mpr ⟨h.sorted, ?_, ?_⟩⟩
+  · intro t ht
+    rcases List.mem_append.mp ht with ht | ht
+    · exact h.fits t ht
+    · exact (lengths t ht).le
+  · apply List.pairwise_of_forall_mem_list
+    intro a ma b mb
+    rw [lengths a ma, lengths b mb]
+  · intro a ma b mb
+    rw [lengths b mb]
+    exact h.fits a ma
+
+private theorem PrefilterStack.grow {buf rest stack} (h : PrefilterStack buf stack)
+    (cap : (buf ++ rest).length ≤ 256) : PrefilterStack (buf ++ rest) stack :=
+  ⟨cap, fun t mem => (h.fits t mem).trans (by simp), h.sorted⟩
+
+private theorem PrefilterStack.pop {buf stack top} (h : PrefilterStack buf (stack ++ [top])) :
+    PrefilterStack (buf.take top.len.val) stack := by
+  have sorted := List.pairwise_append.mp h.sorted
+  have htop := h.fits top (by simp)
+  have len : (buf.take top.len.val).length = top.len.val := by simp [Nat.min_eq_left htop]
+  refine ⟨by rw [len]; exact htop.trans h.cap, ?_, sorted.1⟩
+  intro t mem
+  rw [len]
+  exact sorted.2.2 t mem top (by simp)
+
+private def LiteralCovers (folded exact : Bool) (lit bytes : List U8) : Prop :=
+  BytePrefix folded lit bytes ∧ (exact = true → lit.length = bytes.length)
+
+private def EmittedCovers (folded exact : Bool) (lits : List (Slice U8)) (bytes : List U8) : Prop :=
+  ∃ lit ∈ lits, LiteralCovers folded exact lit.val bytes
+
+private theorem pref_len_cast (buf : alloc.vec.Vec U8) (cap : buf.val.length ≤ 256) :
+    (UScalar.cast .U32 buf.len).val = buf.val.length := by
+  rw [cast_val_of_le .U32 _ (by scalar_tac), alloc.vec.Vec.len_val]
+
+private theorem slice_index_hit {α : Type} {s : Slice α} {i : Usize} {x : α}
+    (h : Slice.index_usize s i = .ok x) : s.val[i.val]? = some x := by
+  unfold Slice.index_usize at h
+  split at h
+  · simp at h
+  · cases Result.ok_injective h
+    assumption
+
+private theorem trace_pc_epsilon {code pool pc bytes inst} (atPc : code[pc.val]? = some inst)
+    (op : inst.op = .Nop ∨ inst.op = .Capture ∨ inst.op = .EmptyWidth)
+    (tr : PrefilterTrace code pool pc bytes) : PrefilterTrace code pool inst.out bytes := by
+  cases tr <;> rcases op with op | op | op <;> simp_all
+
+private theorem trace_pc_split {code pool pc bytes inst} (atPc : code[pc.val]? = some inst)
+    (op : inst.op = .Alt) (tr : PrefilterTrace code pool pc bytes) :
+    PrefilterTrace code pool inst.out bytes ∨ PrefilterTrace code pool inst.arg bytes := by
+  cases tr with
+  | alt lookup _ edge tail =>
+    have eq := Option.some.inj (lookup.symm.trans atPc)
+    cases eq
+    rcases edge with h | h
+    · exact Or.inl (h ▸ tail)
+    · exact Or.inr (h ▸ tail)
+  | accept | epsilon | consume => simp_all
+
+private theorem trace_pc_read {code pool pc bytes inst} (atPc : code[pc.val]? = some inst)
+    (op : inst.op = .Rune1 ∨ inst.op = .RuneFold) (tr : PrefilterTrace code pool pc bytes) :
+    ∃ rune rest, bytes = prefilterUtf8 rune ++ rest ∧ PrefilterScalar rune ∧
+      inst.matches inst.op rune pool = .ok true ∧ PrefilterTrace code pool inst.out rest := by
+  cases tr <;> rcases op with op | op <;> simp_all
+  all_goals exact ⟨_, _, rfl, by assumption, by assumption, by assumption⟩
+
+private abbrev WalkState := alloc.vec.Vec prefilter.Task × alloc.vec.Vec U8 × Usize × Bool × U32 × Bool × I32
+private abbrev WalkResult := prefilter.Walk × alloc.vec.Vec prefilter.Task × alloc.vec.Vec U8 × Usize × Bool
+
+private def WalkInvariant (code : List prog.Inst) (pool : Slice U32) (bs : List U8) (initialFold : Bool)
+    (track : Prop) : WalkState → Prop
+  | (stack, buf, _, folded, pc, _, _) =>
+    PrefilterStack buf.val stack.val ∧ (initialFold = true → folded = true) ∧
+      (track → PendingCovers code pool folded buf.val stack.val bs ∨ AtPrefilterPc code pool folded buf.val pc bs)
+
+private def WalkPost (code : List prog.Inst) (pool : Slice U32) (bs : List U8) (initialFold : Bool)
+    (track : Prop) : WalkResult → Prop
+  | (mode, stack, buf, _, folded) =>
+    PrefilterStack buf.val stack.val ∧ (initialFold = true → folded = true) ∧
+      (track → PendingCovers code pool folded buf.val stack.val bs ∨
+        match mode with
+        | .Pruned => False
+        | .Emit exact => LiteralCovers folded exact buf.val bs)
+
+private def WalkFlow (code : List prog.Inst) (pool : Slice U32) (bs : List U8) (initialFold : Bool)
+    (track : Prop) : ControlFlow WalkState WalkResult → Prop
+  | .cont state => WalkInvariant code pool bs initialFold track state
+  | .done result => WalkPost code pool bs initialFold track result
+
+private theorem walk_emit {code pool bs initialFold track stack buf steps folded pc incomplete positions}
+    (inv : WalkInvariant code pool bs initialFold track (stack, buf, steps, folded, pc, incomplete, positions))
+    (steps' : Usize) : WalkPost code pool bs initialFold track (.Emit false, stack, buf, steps', folded) := by
+  refine ⟨inv.1, inv.2.1, fun ht => (inv.2.2 ht).imp_right ?_⟩
+  exact fun active => ⟨at_pc_prefix active, by simp⟩
+
+private theorem walk_epsilon {code pool bs initialFold track stack buf steps folded pc incomplete positions inst}
+    (inv : WalkInvariant code pool bs initialFold track (stack, buf, steps, folded, pc, incomplete, positions))
+    (atPc : code[pc.val]? = some inst) (op : inst.op = .Nop ∨ inst.op = .Capture ∨ inst.op = .EmptyWidth)
+    (steps' : Usize) (incomplete' : Bool) :
+    WalkInvariant code pool bs initialFold track (stack, buf, steps', folded, inst.out, incomplete', positions) := by
+  refine ⟨inv.1, inv.2.1, fun ht => (inv.2.2 ht).imp_right ?_⟩
+  rintro ⟨before, rest, e, align, tail⟩
+  exact ⟨before, rest, e, align, trace_pc_epsilon atPc op tail⟩
+
+private theorem walk_split {code pool bs initialFold track stack buf steps folded pc incomplete positions inst stack'}
+    (inv : WalkInvariant code pool bs initialFold track (stack, buf, steps, folded, pc, incomplete, positions))
+    (atPc : code[pc.val]? = some inst) (op : inst.op = .Alt)
+    (pushed : stack'.val = stack.val ++
+      [{ pc := inst.arg, len := UScalar.cast .U32 buf.len, rune := prefilter.NO_RUNE, incomplete }])
+    (steps' : Usize) :
+    WalkInvariant code pool bs initialFold track (stack', buf, steps', folded, inst.out, incomplete, positions) := by
+  have len := pref_len_cast buf inv.1.cap
+  refine ⟨?_, inv.2.1, ?_⟩
+  · rw [pushed]
+    apply inv.1.push
+    simp [len]
+  · intro ht
+    rcases inv.2.2 ht with pending | ⟨before, rest, e, align, tail⟩
+    · exact Or.inl (pending_transport id (fun t m => by rw [pushed]; exact List.mem_append_left _ m)
+        (fun _ _ => rfl) pending)
+    · rcases trace_pc_split atPc op tail with tail | tail
+      · exact Or.inr ⟨before, rest, e, align, tail⟩
+      · refine Or.inl ⟨_, by rw [pushed]; exact List.mem_append_right _ (List.mem_singleton_self _), ?_⟩
+        change TaskCovers code pool folded buf.val _ bs
+        exact Or.inl ⟨rfl, by simpa [len] using
+          (show AtPrefilterPc code pool folded buf.val inst.arg bs from ⟨before, rest, e, align, tail⟩)⟩
+
+private theorem walk_read_literal {code pool bs initialFold track stack buf steps folded pc incomplete positions inst buf'}
+    (inv : WalkInvariant code pool bs initialFold track (stack, buf, steps, folded, pc, incomplete, positions))
+    (atPc : code[pc.val]? = some inst) (op : inst.op = .Rune1)
+    (pushed : buf'.val = buf.val ++ prefilterUtf8 inst.arg) (cap : buf'.val.length ≤ 256)
+    (steps' : Usize) :
+    WalkInvariant code pool bs initialFold track (stack, buf', steps', folded, inst.out, incomplete, positions) := by
+  refine ⟨?_, inv.2.1, ?_⟩
+  · rw [pushed] at cap ⊢
+    exact inv.1.grow cap
+  intro ht
+  rcases inv.2.2 ht with pending | ⟨before, rest, e, align, tail⟩
+  · exact Or.inl (pending_transport id (fun _ h => h)
+      (fun t m => by rw [pushed, List.take_append_of_le_length (inv.1.fits t m)]) pending)
+  · obtain ⟨rune, rest', er, _, matched, tail⟩ := trace_pc_read atPc (Or.inl op) tail
+    have eq : rune = inst.arg := by simpa [op, prog.Inst.matches, prog.matches_basic] using matched
+    subst rune
+    exact Or.inr ⟨before ++ prefilterUtf8 inst.arg, rest', by simp [e, er, List.append_assoc],
+      by simp [pushed, align], tail⟩
+
+private theorem walk_read_fold {code pool bs initialFold track stack buf steps folded pc incomplete positions inst stack' buf'}
+    (inv : WalkInvariant code pool bs initialFold track (stack, buf, steps, folded, pc, incomplete, positions))
+    (atPc : code[pc.val]? = some inst) (op : inst.op = .RuneFold)
+    (members : List U32) (ascii : U32) (ma : ascii ∈ members) (ha : ascii < 128#u32)
+    (covers : ∀ rune, inst.matches inst.op rune pool = .ok true → rune ∈ members)
+    (folds : ∀ a ∈ members, ∀ b ∈ members, a < 128#u32 → b < 128#u32 →
+      (prefilterUtf8 a).map (prefixByte true) = (prefilterUtf8 b).map (prefixByte true))
+    (pushed : stack'.val = stack.val ++ (members.filter fun r => decide (128#u32 ≤ r)).map
+      (partnerTask incomplete (UScalar.cast .U32 buf.len)))
+    (steps' : Usize) (positions' : I32) (success : Bool)
+    (bytes : buf'.val = buf.val ++ (if success then prefilterUtf8 ascii else []))
+    (cap : buf'.val.length ≤ 256) :
+    WalkFlow code pool bs initialFold track (if success then
+      .cont (stack', buf', steps', true, inst.out, incomplete, positions')
+      else .done (.Emit false, stack', buf', steps', true)) := by
+  have len := pref_len_cast buf inv.1.cap
+  have shape : PrefilterStack buf.val stack'.val := by
+    rw [pushed]
+    apply inv.1.push
+    intro t mt
+    obtain ⟨r, _, rfl⟩ := List.mem_map.mp mt
+    exact len
+  have shape' : PrefilterStack buf'.val stack'.val := by
+    rw [bytes] at cap ⊢
+    exact shape.grow cap
+  have propagate : PendingCovers code pool folded buf.val stack.val bs →
+      PendingCovers code pool true buf'.val stack'.val bs :=
+    pending_transport (fun _ => rfl) (fun t m => by rw [pushed]; exact List.mem_append_left _ m) (fun t m => by
+      rw [bytes, List.take_append_of_le_length (inv.1.fits t m)])
+  cases success
+  · change WalkPost code pool bs initialFold track (.Emit false, stack', buf', steps', true)
+    refine ⟨shape', by simp, fun ht => ?_⟩
+    rcases inv.2.2 ht with pending | active
+    · exact Or.inl (propagate pending)
+    · have e : buf'.val = buf.val := by simpa using bytes
+      exact Or.inr ⟨by rw [e]; exact bytePrefix_mono (fun _ => rfl) (at_pc_prefix active), by simp⟩
+  · change WalkInvariant code pool bs initialFold track (stack', buf', steps', true, inst.out, incomplete, positions')
+    refine ⟨shape', by simp, fun ht => ?_⟩
+    rcases inv.2.2 ht with pending | ⟨before, rest, e, align, tail⟩
+    · exact Or.inl (propagate pending)
+    · obtain ⟨rune, rest', er, valid, matched, tail⟩ := trace_pc_read atPc (Or.inr op) tail
+      have mr := covers rune matched
+      have align' := prefix_map_mono (g := true) (by simp) align
+      by_cases hr : rune < 128#u32
+      · exact Or.inr ⟨before ++ prefilterUtf8 rune, rest', by simp [e, er, List.append_assoc],
+          by simp [bytes, align', folds ascii ma rune mr ha hr], tail⟩
+      · have large : 128#u32 ≤ rune := by scalar_tac
+        have present : partnerTask incomplete (UScalar.cast .U32 buf.len) rune ∈ stack'.val := by
+          rw [pushed]
+          apply List.mem_append_right
+          exact List.mem_map.mpr ⟨rune, List.mem_filter.mpr ⟨mr, decide_eq_true large⟩, rfl⟩
+        refine Or.inl ⟨_, present, Or.inr ⟨?_, rfl, ?_⟩⟩
+        · change rune ≠ prefilter.NO_RUNE
+          unfold prefilter.NO_RUNE
+          have limit := valid.1
+          intro eq
+          rw [eq] at limit
+          have max : core.num.U32.MAX.val = 4294967295 := rfl
+          omega
+        · change BytePrefix true (buf'.val.take (UScalar.cast .U32 buf.len).val ++ prefilterUtf8 rune) bs
+          simp only [len, bytes, List.take_append_length]
+          exact aligned_prefix (by rw [e, er, List.append_assoc]) (by simp [align'])
+
+private theorem walk_match {code pool bs initialFold track stack buf steps folded pc incomplete positions inst}
+    (inv : WalkInvariant code pool bs initialFold track (stack, buf, steps, folded, pc, incomplete, positions))
+    (atPc : code[pc.val]? = some inst) (op : inst.op = .Match) (steps' : Usize) :
+    WalkPost code pool bs initialFold track (.Emit (!incomplete), stack, buf, steps', folded) := by
+  refine ⟨inv.1, inv.2.1, fun ht => (inv.2.2 ht).imp_right ?_⟩
+  rintro ⟨before, rest, e, align, tr⟩
+  have empty : rest = [] := by cases tr <;> simp_all
+  subst rest
+  have size := congrArg List.length align
+  exact ⟨aligned_prefix e align, fun _ => by simpa [e] using size⟩
+
+set_option maxHeartbeats 1000000 in
+private theorem walk_body_preserves (insts : Slice prog.Inst) (pool : Slice U32)
+    (wf : PackedPrefilterFolds insts.val) (bs : List U8) (initialFold : Bool) (track : Prop) (literals : Usize)
+    (state : WalkState) (flow : ControlFlow WalkState WalkResult)
+    (inv : WalkInvariant insts.val pool bs initialFold track state)
+    (h : (fun (stack, buf, steps, folded, pc, incomplete, positions) =>
+      prefilter.walk_loop0.body insts literals stack buf steps folded pc incomplete positions) state = .ok flow) :
+    WalkFlow insts.val pool bs initialFold track flow := by
+  rcases state with ⟨stack, buf, steps, folded, pc, incomplete, positions⟩
+  change prefilter.walk_loop0.body insts literals stack buf steps folded pc incomplete positions = .ok flow at h
+  unfold prefilter.walk_loop0.body at h
+  obtain ⟨steps', _, h⟩ := bind_ok_inv h
+  have stop (h : .ok (.done (.Emit false, stack, buf, steps', folded)) =
+      (Result.ok flow : Result (ControlFlow WalkState WalkResult))) :
+      WalkFlow insts.val pool bs initialFold track flow := by
+    cases Result.ok_injective h
+    exact walk_emit inv steps'
+  split at h
+  · exact stop h
+  · simp only [lift, bind_ok] at h
+    obtain ⟨inst, index, h⟩ := bind_ok_inv h
+    have atPc := slice_index_hit index
+    rw [U32.cast_Usize_val_eq] at atPc
+    simp only [prog.Inst.impl.op, bind_ok] at h
+    cases op : inst.op <;> rw [op] at h
+    case Fail =>
+      cases Result.ok_injective h
+      refine ⟨inv.1, inv.2.1, fun ht => (inv.2.2 ht).imp_right ?_⟩
+      rintro ⟨_, _, _, _, tr⟩
+      cases tr <;> simp_all
+    case Match =>
+      cases Result.ok_injective h
+      exact walk_match inv atPc op steps'
+    case Nop =>
+      simp only [prog.Inst.impl.out, bind_ok] at h
+      cases Result.ok_injective h
+      exact walk_epsilon inv atPc (Or.inl op) steps' incomplete
+    case Capture =>
+      simp only [prog.Inst.impl.out, bind_ok] at h
+      cases Result.ok_injective h
+      exact walk_epsilon inv atPc (Or.inr (Or.inl op)) steps' true
+    case EmptyWidth =>
+      simp only [prog.Inst.impl.out, bind_ok] at h
+      cases Result.ok_injective h
+      exact walk_epsilon inv atPc (Or.inr (Or.inr op)) steps' true
+    case Alt =>
+      obtain ⟨empty, _, h⟩ := bind_ok_inv h
+      cases empty
+      · exact stop h
+      · simp only [ite_true] at h
+        obtain ⟨_, _, h⟩ := bind_ok_inv h
+        obtain ⟨_, _, h⟩ := bind_ok_inv h
+        obtain ⟨_, _, h⟩ := bind_ok_inv h
+        split at h
+        · exact stop h
+        · simp only [prog.Inst.impl.arg, prog.Inst.impl.out, lift, bind_ok] at h
+          obtain ⟨_, push, h⟩ := bind_ok_inv h
+          cases Result.ok_injective h
+          exact walk_split inv atPc op (vec_push_val push) steps'
+    case Rune1 =>
+      simp only [prog.Inst.impl.arg, bind_ok] at h
+      obtain ⟨⟨success, buf'⟩, append, h⟩ := bind_ok_inv h
+      obtain ⟨eq, cap⟩ := append_rune_refines append inv.1.cap
+      cases success
+      · have same : buf' = buf := (alloc.vec.Vec.eq_iff _ _).mpr (by simpa using eq)
+        subst buf'
+        exact stop h
+      · simp only [ite_true, prog.Inst.impl.out, bind_ok] at h
+        cases Result.ok_injective h
+        exact walk_read_literal inv atPc op eq cap steps'
+    case RuneFold =>
+      simp only [prog.Inst.impl.arg, Array.to_slice_mut, lift, bind_ok] at h
+      obtain ⟨⟨count?, orbit⟩, fold, h⟩ := bind_ok_inv h
+      cases count? with
+      | none => exact stop h
+      | some count =>
+        obtain ⟨bound, first, tail, edge, cycle, orbitEq⟩ := fold_orbit_refines _ _ _ _ fold
+        obtain ⟨covers, folds⟩ := fold_members wf (List.mem_of_getElem? atPc) op edge cycle
+        obtain ⟨orbit', sliceEq, view, _⟩ := spec_success
+          (core.slice.index.SliceIndexRangeToUsizeSlice.index.step_spec ⟨count⟩ orbit (by scalar_tac))
+        have eSlice : core.slice.index.Slice.index (core.slice.index.SliceIndexRangeToUsizeSlice U32)
+            orbit ⟨count⟩ = .ok orbit' := sliceEq
+        obtain ⟨s, getSlice, h⟩ := bind_ok_inv h
+        have same : s = orbit' := Result.ok_injective (getSlice.symm.trans eSlice)
+        subst s
+        have iterOk : SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter orbit' =
+            .ok (⟨orbit', 0⟩ : core.slice.iter.Iter U32) := rfl
+        obtain ⟨iter, getIter, h⟩ := bind_ok_inv h
+        have same : iter = ⟨orbit', 0⟩ := Result.ok_injective (getIter.symm.trans iterOk)
+        subst iter
+        have members : orbit'.val = inst.arg :: tail := by simpa [orbitEq] using view
+        obtain ⟨ascii?, find, h⟩ := bind_ok_inv h
+        cases ascii? with
+        | none => exact stop h
+        | some ascii =>
+          have found := find_ascii_refines _ _ find
+          have ma : ascii ∈ inst.arg :: tail := by simpa [members] using found.1
+          have finish (positions' : I32) (stack' : alloc.vec.Vec prefilter.Task)
+              (push : prefilter.walk_loop0_loop2 ⟨orbit', 0⟩ stack incomplete
+                (UScalar.cast .U32 buf.len) = .ok stack')
+              (h : (do
+                let (b, buf') ← prefilter.append_rune buf ascii
+                if b then
+                  let pc' ← prog.Inst.impl.out inst
+                  .ok (.cont (stack', buf', steps', true, pc', incomplete, positions'))
+                else .ok (.done (.Emit false, stack', buf', steps', true))) =
+                (Result.ok flow : Result (ControlFlow WalkState WalkResult))) :
+              WalkFlow insts.val pool bs initialFold track flow := by
+            obtain ⟨⟨success, buf'⟩, append, h⟩ := bind_ok_inv h
+            obtain ⟨eq, cap⟩ := append_rune_refines append inv.1.cap
+            have padded := push_partners_refines _ _ _ _ _ push
+            simp only [List.drop_zero, members] at padded
+            have sound := walk_read_fold inv atPc op (inst.arg :: tail) ascii ma found.2
+              (fun r matched => covers r pool matched) folds padded steps' positions' success eq cap
+            cases success <;> simp only [Bool.false_eq_true, ite_false, ite_true, prog.Inst.impl.out, bind_ok] at h <;>
+              cases Result.ok_injective h <;> exact sound
+          obtain ⟨_, _, h⟩ := bind_ok_inv h
+          obtain ⟨partners, _, h⟩ := bind_ok_inv h
+          split at h
+          · split at h
+            · exact stop h
+            · obtain ⟨_, _, h⟩ := bind_ok_inv h
+              obtain ⟨_, _, h⟩ := bind_ok_inv h
+              obtain ⟨_, _, h⟩ := bind_ok_inv h
+              obtain ⟨_, _, h⟩ := bind_ok_inv h
+              split at h
+              · exact stop h
+              · obtain ⟨pos', _, h⟩ := bind_ok_inv h
+                try simp only [lift, bind_ok] at h
+                obtain ⟨iter, getIter, h⟩ := bind_ok_inv h
+                have same : iter = ⟨orbit', 0⟩ := Result.ok_injective (getIter.symm.trans iterOk)
+                subst iter
+                obtain ⟨stack', push, h⟩ := bind_ok_inv h
+                exact finish pos' stack' push h
+          · try simp only [lift, bind_ok] at h
+            obtain ⟨iter, getIter, h⟩ := bind_ok_inv h
+            have same : iter = ⟨orbit', 0⟩ := Result.ok_injective (getIter.symm.trans iterOk)
+            subst iter
+            obtain ⟨stack', push, h⟩ := bind_ok_inv h
+            have same : prefilter.walk_loop0_loop3 = prefilter.walk_loop0_loop2 := rfl
+            rw [same] at push
+            exact finish positions stack' push h
+    case Rune => exact stop h
+    case RuneAny => exact stop h
+    case RuneAnyNotNL => exact stop h
+
+private theorem walk_loop_sound (insts : Slice prog.Inst) (pool : Slice U32)
+    (wf : PackedPrefilterFolds insts.val) (bs : List U8) (initialFold : Bool) (track : Prop) (literals : Usize)
+    (state : WalkState) (out : WalkResult)
+    (run : LoopReturns (fun (stack, buf, steps, folded, pc, incomplete, positions) =>
+      prefilter.walk_loop0.body insts literals stack buf steps folded pc incomplete positions) state out)
+    (inv : WalkInvariant insts.val pool bs initialFold track state) : WalkPost insts.val pool bs initialFold track out := by
+  induction run with
+  | done h => exact walk_body_preserves insts pool wf bs initialFold track literals _ _ inv h
+  | more h _ ih => exact ih (walk_body_preserves insts pool wf bs initialFold track literals _ _ inv h)
+
+private theorem walk_sound (insts : Slice prog.Inst) (pool : Slice U32)
+    (wf : PackedPrefilterFolds insts.val) (bs : List U8) (track : Prop)
+    (search out : prefilter.Search) (task : prefilter.Task) (literals : Usize) (mode : prefilter.Walk)
+    (shape : PrefilterStack search.buf.val search.stack.val)
+    (len : search.buf.val.length = task.len.val)
+    (cover : track → PendingCovers insts.val pool search.folded search.buf.val search.stack.val bs ∨
+      TaskCovers insts.val pool search.folded search.buf.val task bs)
+    (h : prefilter.walk insts search task literals = .ok (mode, out)) :
+    WalkPost insts.val pool bs search.folded track (mode, out.stack, out.buf, out.steps, out.folded) := by
+  unfold prefilter.walk at h
+  have peel (track' : track) := cover track'
+  have taskPrefix : search.buf.val.take task.len.val = search.buf.val := by rw [← len, List.take_length]
+  split at h
+  · rename_i rune
+    obtain ⟨⟨ok, buf⟩, append, h⟩ := bind_ok_inv h
+    obtain ⟨bytes, cap⟩ := append_rune_refines append shape.cap
+    have shape' : PrefilterStack buf.val search.stack.val := by
+      rw [bytes] at cap ⊢
+      exact shape.grow cap
+    have keep : PendingCovers insts.val pool search.folded search.buf.val search.stack.val bs →
+        PendingCovers insts.val pool search.folded buf.val search.stack.val bs :=
+      pending_transport id (fun _ ht => ht) (fun t ht => by
+        rw [bytes, List.take_append_of_le_length (shape.fits t ht)])
+    have terminal {ht : track} : PendingCovers insts.val pool search.folded buf.val search.stack.val bs ∨
+        LiteralCovers search.folded false buf.val bs := by
+      rcases peel ht with pending | ⟨noRune, _⟩ | ⟨_, _, matched⟩
+      · exact Or.inl (keep pending)
+      · exact (bne_iff_ne.mp rune noRune).elim
+      · refine Or.inr ⟨?_, by simp⟩
+        rw [taskPrefix] at matched
+        cases ok
+        · obtain ⟨suffix, e⟩ := matched
+          exact ⟨(prefilterUtf8 task.rune).map (prefixByte search.folded) ++ suffix,
+            by simp [bytes, e, List.append_assoc]⟩
+        · simpa [bytes] using matched
+    cases ok
+    · cases Result.ok_injective h
+      exact ⟨shape', id, fun ht => terminal (ht := ht)⟩
+    · split at h
+      · cases Result.ok_injective h
+        exact ⟨shape', id, fun ht => terminal (ht := ht)⟩
+      · rename_i notEnd
+        obtain ⟨⟨w, stack', buf', steps', folded'⟩, run, h⟩ := bind_ok_inv h
+        cases Result.ok_injective h
+        refine walk_loop_sound insts pool wf bs search.folded track literals _ _ (loop_returns _ _ _ run)
+          ⟨shape', id, fun ht => ?_⟩
+        rcases peel ht with pending | ⟨noRune, _⟩ | ⟨_, stop, _⟩
+        · exact Or.inl (keep pending)
+        · exact (bne_iff_ne.mp rune noRune).elim
+        · exact (notEnd stop).elim
+  · rename_i noRune
+    obtain ⟨⟨w, stack', buf', steps', folded'⟩, run, h⟩ := bind_ok_inv h
+    cases Result.ok_injective h
+    have same : prefilter.walk_loop1 = prefilter.walk_loop0 := rfl
+    rw [same] at run
+    refine walk_loop_sound insts pool wf bs search.folded track literals _ _ (loop_returns _ _ _ run)
+      ⟨shape, id, fun ht => ?_⟩
+    rcases peel ht with pending | ⟨_, active⟩ | ⟨rune, _, _⟩
+    · exact Or.inl pending
+    · exact Or.inr (by rwa [taskPrefix] at active)
+    · exact (noRune (bne_iff_ne.mpr rune)).elim
+
+private abbrev ExtractState := prefilter.Search × alloc.vec.Vec (Slice U8) × Bool
+
+/-- Every accepting trace is covered either by a literal already emitted or
+    by a task still on the stack. The stack frame identifies the shared byte
+    prefixes that survive each pop. -/
+private def ExtractInvariant (code : List prog.Inst) (pool : Slice U32) (bs : List U8) :
+    ExtractState → Prop
+  | (search, lits, exact) =>
+      PrefilterStack search.buf.val search.stack.val ∧
+        (PendingCovers code pool search.folded search.buf.val search.stack.val bs ∨
+          EmittedCovers search.folded exact lits.val bs)
+
+private theorem emitted_transport {f f' exact exact' lits lits' bytes}
+    (mono : f = true → f' = true) (keep : ∀ lit ∈ lits, lit ∈ lits') (less : exact' = true → exact = true)
+    (h : EmittedCovers f exact lits bytes) : EmittedCovers f' exact' lits' bytes := by
+  obtain ⟨lit, mem, pre, size⟩ := h
+  exact ⟨lit, keep lit mem, bytePrefix_mono mono pre, fun h => size (less h)⟩
+
+private theorem resize_is_take {α : Type} (clone : core.clone.Clone α) (v : alloc.vec.Vec α)
+    (n : Usize) (x : α) (copy : clone.clone x = .ok x) (bound : n.val ≤ v.val.length) :
+    ∃ out, alloc.vec.Vec.resize clone v n x = .ok out ∧ out.val = v.val.take n.val := by
+  obtain ⟨out, h, e⟩ := spec_success (alloc.vec.Vec.resize_spec clone v n x copy)
+  exact ⟨out, h, by simp [e, List.resize, Nat.sub_eq_zero_of_le bound]⟩
+
+private theorem literal_copy (buf out : alloc.vec.Vec U8)
+    (h : alloc.vec.Vec.extend_from_slice core.clone.CloneU8
+      (alloc.vec.Vec.with_capacity U8 buf.len) (alloc.vec.Vec.deref buf) = .ok out) :
+    out.val = buf.val := by
+  unfold alloc.vec.Vec.extend_from_slice at h
+  split at h
+  · obtain ⟨bytes, eb, value⟩ := spec_success
+      (List.clone_spec (clone := core.clone.CloneU8.clone) (l := (alloc.vec.Vec.deref buf).val)
+        (by intros; rfl))
+    obtain ⟨copied, copy, h⟩ := bind_ok_inv h
+    have eq := Result.ok_injective (copy.symm.trans eb)
+    subst copied
+    cases Result.ok_injective h
+    simpa [alloc.vec.Vec.with_capacity, alloc.vec.Vec.deref] using value.1
+  · simp at h
+
+private def ExtractFlow (code : List prog.Inst) (pool : Slice U32) (bs : List U8) :
+    ControlFlow ExtractState (Option prefilter.LiteralSet) → Prop
+  | .cont state => ExtractInvariant code pool bs state
+  | .done none => True
+  | .done (some result) => EmittedCovers result.ascii_case_insensitive result.complete result.literals.val bs
+
+set_option maxHeartbeats 1000000 in
+private theorem extract_body_preserves (insts : Slice prog.Inst) (pool : Slice U32)
+    (wf : PackedPrefilterFolds insts.val) (bs : List U8) (state : ExtractState)
+    (flow : ControlFlow ExtractState (Option prefilter.LiteralSet))
+    (inv : ExtractInvariant insts.val pool bs state)
+    (h : (fun (search, lits, exact) => prefilter.extract_kernel_loop.body insts search lits exact)
+      state = .ok flow) : ExtractFlow insts.val pool bs flow := by
+  rcases state with ⟨search, lits, exact⟩
+  change prefilter.extract_kernel_loop.body insts search lits exact = .ok flow at h
+  unfold prefilter.extract_kernel_loop.body at h
+  simp only [alloc.vec.Vec.is_empty, bind_ok, decide_eq_true_eq] at h
+  have abort (h : .ok (.done none) = (Result.ok flow : Result (ControlFlow ExtractState _))) :
+      ExtractFlow insts.val pool bs flow := by cases Result.ok_injective h; trivial
+  split at h
+  · rename_i empty
+    have empty : search.stack.val = [] := List.length_eq_zero_iff.mp empty
+    have emitted : EmittedCovers search.folded exact lits.val bs :=
+      inv.2.resolve_left (by rintro ⟨t, mem, _⟩; simp [empty] at mem)
+    split at h
+    · exact abort h
+    · cases exact <;> cases Result.ok_injective h
+      · exact emitted
+      · exact emitted_transport id (fun _ m => m) (fun _ => rfl) emitted
+  · rename_i nonempty
+    change ¬ search.stack.val.length = 0 at nonempty
+    have pos : 0 < search.stack.val.length := Nat.pos_of_ne_zero nonempty
+    obtain ⟨last, sub, loc, _⟩ := spec_success
+      (Usize.sub_spec (x := search.stack.len) (y := 1#usize) (by scalar_tac))
+    have bound : last.val < search.stack.val.length := by scalar_tac
+    have endIndex : search.stack.val.length ≤ last.val + 1 := by scalar_tac
+    obtain ⟨task, index, taskEq⟩ := spec_success (alloc.vec.Vec.index_usize_spec search.stack last bound)
+    obtain ⟨stack, resize, stackEq⟩ := resize_is_take prefilter.Task.Insts.CoreCloneClone
+      search.stack last task rfl bound.le
+    have parts : search.stack.val = stack.val ++ [task] := by
+      rw [stackEq, taskEq]
+      have drop := List.drop_eq_getElem_cons bound
+      rw [List.drop_of_length_le endIndex] at drop
+      exact (List.take_append_drop _ _).symm.trans (by rw [drop])
+    have taken := parts ▸ inv.1
+    have topBound := taken.fits task (by simp)
+    have splitShape := taken.pop
+    simp only [sub, alloc.vec.Vec.index_slice_index, index, resize, lift, bind_ok] at h
+    obtain ⟨buf, resizeBuf, h⟩ := bind_ok_inv h
+    have bufEq : buf.val = search.buf.val.take task.len.val := by
+      by_cases lt : UScalar.cast .Usize task.len < search.buf.len
+      · rw [ite_eq_left lt] at resizeBuf
+        obtain ⟨out, res, eq⟩ := resize_is_take core.clone.CloneU8 search.buf
+          (UScalar.cast .Usize task.len) 0#u8 rfl
+          (Nat.le_of_lt (show (UScalar.cast .Usize task.len).val < search.buf.len.val from lt))
+        cases Result.ok_injective (resizeBuf.symm.trans res)
+        rwa [U32.cast_Usize_val_eq] at eq
+      · rw [ite_eq_right lt] at resizeBuf
+        cases Result.ok_injective resizeBuf
+        have le : search.buf.val.length ≤ task.len.val := by
+          change ¬ (UScalar.cast .Usize task.len).val < search.buf.val.length at lt
+          rw [U32.cast_Usize_val_eq] at lt
+          exact Nat.le_of_not_gt lt
+        rw [List.take_of_length_le le]
+    have newShape : PrefilterStack buf.val stack.val := by rwa [bufEq]
+    have len : buf.val.length = task.len.val := by simp [bufEq, Nat.min_eq_left topBound]
+    have cover : ¬ EmittedCovers search.folded exact lits.val bs →
+        PendingCovers insts.val pool search.folded buf.val stack.val bs ∨
+          TaskCovers insts.val pool search.folded buf.val task bs := by
+      intro track
+      obtain ⟨t, mem, active⟩ := inv.2.resolve_right track
+      rw [parts, List.mem_append, List.mem_singleton] at mem
+      have preserve (n : Nat) (bound : n ≤ task.len.val) : buf.val.take n = search.buf.val.take n := by
+        rw [bufEq, List.take_take, Nat.min_eq_left bound]
+      rcases mem with mem | rfl
+      · have tBound := (List.pairwise_append.mp taken.sorted).2.2 t mem task (by simp)
+        exact Or.inl ⟨t, mem, by simpa only [TaskCovers, preserve _ tBound] using active⟩
+      · exact Or.inr (by simpa only [TaskCovers, preserve _ (Nat.le_refl _)] using active)
+    obtain ⟨⟨mode, next⟩, walk, h⟩ := bind_ok_inv h
+    have post := walk_sound insts pool wf bs _ _ _ task lits.len mode newShape len cover walk
+    cases mode with
+    | Pruned =>
+      cases Result.ok_injective h
+      refine ⟨post.1, ?_⟩
+      by_cases emitted : EmittedCovers search.folded exact lits.val bs
+      · exact Or.inr (emitted_transport post.2.1 (fun _ m => m) id emitted)
+      · exact Or.inl ((post.2.2 emitted).resolve_right id)
+    | Emit isExact =>
+      change (if next.buf.length = 0 then .ok (.done none) else
+        if next.steps > prefilter.MAX_STEPS then .ok (.done none) else do
+          let n ← prefilter.MAX_LITERALS
+          massert (lits.len < n)
+          let literal ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8
+            (alloc.vec.Vec.with_capacity U8 next.buf.len) (alloc.vec.Vec.deref next.buf)
+          let slice ← alloc.vec.FromBoxSliceVec.from literal
+          let lits' ← lits.push slice
+          .ok (.cont (next, lits', exact && isExact))) =
+          (Result.ok flow : Result (ControlFlow ExtractState _)) at h
+      split at h
+      · exact abort h
+      · split at h
+        · exact abort h
+        · obtain ⟨_, _, h⟩ := bind_ok_inv h
+          obtain ⟨⟨⟩, _, h⟩ := bind_ok_inv h
+          obtain ⟨literal, copy, h⟩ := bind_ok_inv h
+          obtain ⟨slice, boxed, h⟩ := bind_ok_inv h
+          obtain ⟨lits', push, h⟩ := bind_ok_inv h
+          cases Result.ok_injective h
+          have sliceBytes : slice.val = next.buf.val := by
+            unfold alloc.vec.FromBoxSliceVec.from at boxed
+            cases Result.ok_injective boxed
+            exact literal_copy _ _ copy
+          have ls := vec_push_val push
+          refine ⟨post.1, ?_⟩
+          by_cases emitted : EmittedCovers search.folded exact lits.val bs
+          · exact Or.inr (emitted_transport post.2.1 (fun x m => by rw [ls]; exact List.mem_append_left _ m)
+              (fun ok => (Bool.and_eq_true_iff.mp ok).1) emitted)
+          · exact (post.2.2 emitted).imp_right (fun ⟨pre, size⟩ =>
+              ⟨slice, by rw [ls]; simp, by rwa [sliceBytes], fun ok => by
+                rw [sliceBytes]; exact size (Bool.and_eq_true_iff.mp ok).2⟩)
+
+private theorem extract_loop_sound (insts : Slice prog.Inst) (pool : Slice U32)
+    (wf : PackedPrefilterFolds insts.val) (bs : List U8) (state : ExtractState)
+    (out : Option prefilter.LiteralSet)
+    (run : LoopReturns (fun (search, lits, exact) => prefilter.extract_kernel_loop.body insts search lits exact)
+      state out) (inv : ExtractInvariant insts.val pool bs state) :
+    ExtractFlow insts.val pool bs (.done out) := by
+  induction run with
+  | done h => exact extract_body_preserves insts pool wf bs _ _ inv h
+  | more h _ ih => exact ih (extract_body_preserves insts pool wf bs _ _ inv h)
+
+private theorem extract_consumed_sound (insts : Slice prog.Inst) (pool : Slice U32) (start : U32)
+    (result : prefilter.LiteralSet) (wf : PackedPrefilterFolds insts.val)
+    (h : prefilter.extract_kernel insts start = .ok (some result))
+    {consumed : List U8} (trace : PrefilterTrace insts.val pool start consumed) :
+    EmittedCovers result.ascii_case_insensitive result.complete result.literals.val consumed := by
+  unfold prefilter.extract_kernel at h
+  obtain ⟨entry?, entry, h⟩ := bind_ok_inv h
+  cases entry? with
+  | none => simp at h
+  | some data =>
+    rcases data with ⟨pc, steps, incomplete⟩
+    have atEntry := entry_trace (entry_alt_refines insts start pc steps incomplete entry) trace
+    obtain ⟨stack, push, h⟩ := bind_ok_inv h
+    obtain ⟨fuel, _, h⟩ := bind_ok_inv h
+    have stackEq : stack.val = [{ pc, len := 0#u32, rune := prefilter.NO_RUNE, incomplete }] :=
+      vec_push_val push
+    apply extract_loop_sound insts pool wf consumed _ _ (loop_returns _ _ _ h)
+    refine ⟨?_, Or.inl ?_⟩
+    · rw [stackEq]
+      exact ⟨by change 0 ≤ 256; omega, by simp, by simp⟩
+    · let task : prefilter.Task := { pc, len := 0#u32, rune := prefilter.NO_RUNE, incomplete }
+      refine ⟨task, ?_, Or.inl ⟨rfl, ?_⟩⟩
+      · change task ∈ stack.val
+        rw [stackEq]
+        exact List.mem_singleton_self task
+      · exact ⟨[], consumed, rfl, rfl, atEntry⟩
+
+/-- Every accepting trace on valid UTF-8 at `start` is covered by a literal
+    returned by successful extraction, even when input follows the match. -/
+theorem extract_kernel_sound (insts : Slice prog.Inst) (pool : Slice U32) (start : U32)
+    (result : prefilter.LiteralSet) (wf : PackedPrefilterFolds insts.val)
+    (h : prefilter.extract_kernel insts start = .ok (some result))
+    {bs consumed suffix : List U8} (input : bs = consumed ++ suffix)
+    (trace : PrefilterTrace insts.val pool start consumed) :
+    MatchesPrefixAt (result.literals.val.map Slice.val) result.ascii_case_insensitive bs := by
+  obtain ⟨literal, mem, pre, _⟩ := extract_consumed_sound insts pool start result wf h trace
+  exact ⟨literal.val, List.mem_map.mpr ⟨literal, mem, rfl⟩, input ▸ bytePrefix_append pre suffix⟩
+
+/-- When extraction marks the set complete, a matching literal covers the
+    entire consumed span, with no unmatched bytes inside that span. -/
+theorem extract_kernel_complete_span (insts : Slice prog.Inst) (pool : Slice U32) (start : U32)
+    (result : prefilter.LiteralSet) (wf : PackedPrefilterFolds insts.val)
+    (h : prefilter.extract_kernel insts start = .ok (some result)) (complete : result.complete = true)
+    {consumed : List U8} (trace : PrefilterTrace insts.val pool start consumed) :
+    ∃ literal ∈ result.literals.val, BytePrefix result.ascii_case_insensitive literal.val consumed ∧
+      literal.val.length = consumed.length := by
+  obtain ⟨literal, mem, pre, size⟩ := extract_consumed_sound insts pool start result wf h trace
+  exact ⟨literal, mem, pre, size complete⟩
+
+#print axioms extract_kernel_sound
+#print axioms extract_kernel_complete_span
+
 #print axioms fast_context_refines
 #print axioms is_match_state_eq_determinize_eof
 #print axioms pending_pc_refines
