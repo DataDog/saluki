@@ -1566,7 +1566,6 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tonic-prost",
- "tonic-prost-build",
  "tower",
  "tower-http 0.7.1",
  "tracing",

@@ -52,9 +52,6 @@ tracing-subscriber = { workspace = true, features = [
 ] }
 zstd = { workspace = true }
 
-[build-dependencies]
-tonic-prost-build = { workspace = true }
-
 [dev-dependencies]
 async-compression = { workspace = true, features = ["tokio"] }
 http-body-util = { workspace = true }
