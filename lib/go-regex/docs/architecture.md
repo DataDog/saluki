@@ -252,11 +252,11 @@ not over-allocate. The feedback corpus has `perf` entries for this case.
 
 | Field | Default | Bounds |
 | --- | --- | --- |
-| `input_bytes` | 1 MiB | Pattern length |
-| `emitted_bytes` | 8 MiB | Prepared and normalized pattern text |
-| `ast_nodes` | 1,000,000 | AST nodes |
-| `nesting` | 250 | Expression height (non-capturing groups add zero) |
-| `compiled_bytes` | 10 MiB | 16 bytes per instruction + rune pool + prefix; one-pass tables use the remainder |
+| `input_bytes` | No additional limit | Pattern length |
+| `emitted_bytes` | No additional limit | Prepared and normalized pattern text |
+| `ast_nodes` | No additional limit | Input nodes before merging literals and alternatives |
+| `nesting` | 1,000 | Expression height (non-capturing groups add zero) |
+| `compiled_bytes` | No additional limit | 16 bytes per instruction + rune pool + prefix; one-pass tables use the remainder |
 
 Go's fixed limits apply too. See `lean/source-departures.md` for the parser-limit boundary, where error precedence is
 not specified to match Go.

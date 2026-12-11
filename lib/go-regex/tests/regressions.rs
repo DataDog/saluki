@@ -67,6 +67,100 @@ fn default_admission_of_large_go_patterns() {
 }
 
 #[test]
+fn large_default_admission_matches_go_1_26_11() {
+    let re = Regex::new(&r"\pL".repeat(14_000)).expect("Go accepts 14,000 letter classes");
+    assert!(re.is_match(&"λ".repeat(14_000)));
+    drop(re);
+
+    let re = Regex::new(&".{0}".repeat(2_200_000)).expect("Go accepts 2,200,000 zero repeats");
+    assert_eq!(re.find("x").map(|m| m.range()), Some(0..0));
+    drop(re);
+
+    let text = "a".repeat(3_400_000);
+    let re = Regex::new(&text).expect("Go admits a merged literal beyond the instruction-size gate");
+    assert_eq!(re.find(&text).map(|m| m.range()), Some(0..text.len()));
+
+    // The suffix keeps the Repeat from being re-pushed as the root. Go does not
+    // activate size tracking, even when the final program exceeds 64 MiB.
+    for n in [3356, 4000] {
+        let pattern = format!("(?:{}){{1000}}b", "a".repeat(n));
+        let re = Regex::new(&pattern).expect("Go leaves instruction-size tracking inactive");
+        let text = "a".repeat(n * 1000) + "b";
+        assert!(re.is_match(&text));
+        assert!(!re.is_match(&text[..text.len() - 1]));
+    }
+}
+
+#[test]
+fn default_admission_beyond_old_input_limit_and_at_go_rune_limit() {
+    let pattern = "(?".to_owned() + &"i".repeat(64 << 20) + ")a";
+    assert!(Regex::new(&pattern).unwrap().is_match("A"));
+    drop(pattern);
+
+    // Go charges a bare literal on the initial pushes, the final concat,
+    // and the final alternate. The limit is on rune charges, not instructions.
+    let max_runes = (128 << 20) / 4;
+    let mut pattern = "a".repeat(max_runes / 3);
+    assert!(Regex::new(&pattern).unwrap().is_match(&pattern));
+    pattern.push('a');
+    assert_eq!(Regex::new(&pattern).unwrap_err().kind(), ErrorKind::ResourceLimit);
+}
+
+#[test]
+fn counted_repeat_size_gate_matches_go_1_26_11() {
+    for atom in ["a", "^", r"\b"] {
+        for n in [3354, 3355, 3356] {
+            let pattern = format!("(?:{}){{1000}}", atom.repeat(n));
+            let result = Regex::new(&pattern);
+            if n == 3356 {
+                assert_eq!(result.unwrap_err().kind(), ErrorKind::ResourceLimit, "{atom} × {n}");
+                if atom != "a" {
+                    let pattern = pattern + "b";
+                    assert_eq!(Regex::new(&pattern).unwrap_err().kind(), ErrorKind::ResourceLimit);
+                }
+            } else {
+                assert!(result.is_ok(), "Go accepts {atom} × {n}");
+            }
+        }
+    }
+
+    // Once tracking starts, Go's cached size of a literal can stay below its
+    // actual length if it grows through incremental merging inside a concat.
+    let pattern = format!("a{{1000}}a{{1000}}{}b+", "a".repeat(3_400_000));
+    assert!(Regex::new(&pattern).is_ok());
+}
+
+#[test]
+fn factored_prefix_retains_recycled_go_size_estimate() {
+    let prefix = "a".repeat(3_400_000);
+    let pattern = |suffix| format!("x{{1000}}x{{1000}}(?:{prefix}z+|{prefix}{suffix})");
+    assert_eq!(Regex::new(&pattern("b+")).unwrap_err().kind(), ErrorKind::ResourceLimit);
+
+    // Flattening the two concats gives Go a recycled node for the factored
+    // prefix. Its previous size stays cached until directly checked.
+    let re = Regex::new(&pattern("(?:b+c+)(?:d+e+)")).expect("Go uses the recycled prefix size");
+    assert!(re.is_match(&format!("{}{prefix}zz", "x".repeat(2000))));
+}
+
+#[test]
+fn compiled_byte_limit_counts_equal_class_ranges_once() {
+    let pattern = "[a-cx-z][x-za-c][a-cx-z]";
+    let build = |compiled_bytes| {
+        RegexBuilder::new(pattern)
+            .limits(Limits {
+                compiled_bytes,
+                ..Limits::default()
+            })
+            .build()
+    };
+    // Five 16-byte instructions and four u32 range endpoints.
+    let re = build(96).unwrap();
+    assert!(re.is_match("abz"));
+    assert!(!re.is_match("abd"));
+    assert_eq!(build(95).unwrap_err().kind(), ErrorKind::ResourceLimit);
+}
+
+#[test]
 fn adjacent_empty_branches_keep_leftmost_first_priority() {
     let re = Regex::new("a|||b").unwrap();
     assert_eq!(re.find("a").map(|m| m.as_str()), Some("a"));

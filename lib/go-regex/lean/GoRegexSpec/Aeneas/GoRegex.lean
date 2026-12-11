@@ -22,15 +22,15 @@ noncomputable section
 namespace GoRegexMIR
 
 /-- [go_regex::compile::MAX_RUNE]
-    Source: 'lib/go-regex/src/compile.rs', lines 14:0-14:32 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 15:0-15:32 -/
 @[global_simps, irreducible] def compile.MAX_RUNE : Std.U32 := 1114111#u32
 
 /-- [go_regex::compile::INST_BYTES]
-    Source: 'lib/go-regex/src/compile.rs', lines 17:0-17:29 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 19:0-19:29 -/
 @[global_simps, irreducible] def compile.INST_BYTES : Std.Usize := 16#usize
 
 /-- [go_regex::compile::ONE_PASS_INST_LIMIT]
-    Source: 'lib/go-regex/src/compile.rs', lines 18:0-18:40 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 20:0-20:40 -/
 @[global_simps, irreducible]
 def compile.ONE_PASS_INST_LIMIT : Std.Usize := 1000#usize
 
@@ -49,7 +49,7 @@ def compile.charge
   core.option.Option.ok_or o ()
 
 /-- [go_regex::compile::Frag]
-    Source: 'lib/go-regex/src/compile.rs', lines 255:0-260:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 268:0-273:1 -/
 structure compile.Frag where
   pc : Std.U32
   head : Std.U32
@@ -57,7 +57,7 @@ structure compile.Frag where
   min_bytes : Std.U32
 
 /-- [go_regex::compile::{go_regex::compile::Frag}::FAIL]
-    Source: 'lib/go-regex/src/compile.rs', lines 263:4-268:6 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 276:4-281:6 -/
 @[global_simps, irreducible]
 def compile.Frag.FAIL : compile.Frag :=
   { pc := 0#u32, head := 0#u32, tail := 0#u32, min_bytes := core.num.U32.MAX }
@@ -110,7 +110,7 @@ def prog.Inst.new
     }
 
 /-- [go_regex::compile::emit]:
-    Source: 'lib/go-regex/src/compile.rs', lines 271:0-283:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 284:0-296:1 -/
 def compile.emit
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (op : prog.InstOp)
   (arg : Std.U32) (rune_start : Std.U32) (rune_len : Std.U32)
@@ -1122,7 +1122,7 @@ noncomputable def unicode_tables.simple_fold (r : Std.U32) : Result Std.U32 := d
 def prog.LONG_FOLD : Result Std.U32 := 1#u32 <<< 21#i32
 
 /-- [go_regex::compile::fold_literal_inst]:
-    Source: 'lib/go-regex/src/compile.rs', lines 286:0-294:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 299:0-307:1 -/
 noncomputable def compile.fold_literal_inst
   (rune : Std.U32) :
   Result (Option (prog.InstOp × Std.U32 × Std.U32 × Std.U32))
@@ -1157,7 +1157,7 @@ def prog.Inst.link
        ok (self.out, back)
 
 /-- [go_regex::compile::link]:
-    Source: 'lib/go-regex/src/compile.rs', lines 296:0-298:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 309:0-311:1 -/
 def compile.link
   (insts : Slice prog.Inst) (link : Std.U32) :
   Result (Std.U32 × (Std.U32 → Slice prog.Inst))
@@ -1172,7 +1172,7 @@ def compile.link
   ok (i4, back)
 
 /-- [go_regex::compile::patch]: loop body 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 302:4-304:5 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 315:4-317:5 -/
 @[rust_loop_body]
 def compile.patch_loop.body
   (pc : Std.U32) (insts : Slice prog.Inst) (head : Std.U32) :
@@ -1187,7 +1187,7 @@ def compile.patch_loop.body
   else ok (done insts)
 
 /-- [go_regex::compile::patch]: loop 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 302:4-304:5 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 315:4-317:5 -/
 @[rust_loop]
 def compile.patch_loop
   (insts : Slice prog.Inst) (head : Std.U32) (pc : Std.U32) :
@@ -1198,7 +1198,7 @@ def compile.patch_loop
     (insts, head)
 
 /-- [go_regex::compile::patch]:
-    Source: 'lib/go-regex/src/compile.rs', lines 300:0-305:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 313:0-318:1 -/
 @[reducible]
 def compile.patch
   (insts : Slice prog.Inst) (head : Std.U32) (pc : Std.U32) :
@@ -1207,7 +1207,7 @@ def compile.patch
   compile.patch_loop insts head pc
 
 /-- [go_regex::compile::append]:
-    Source: 'lib/go-regex/src/compile.rs', lines 307:0-316:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 320:0-329:1 -/
 def compile.append
   (insts : Slice prog.Inst) (first : compile.Frag) (second : compile.Frag) :
   Result (compile.Frag × (Slice prog.Inst))
@@ -1223,7 +1223,7 @@ def compile.append
     else ok (first, insts)
 
 /-- [go_regex::compile::cat]:
-    Source: 'lib/go-regex/src/compile.rs', lines 318:0-329:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 331:0-342:1 -/
 def compile.cat
   (insts : Slice prog.Inst) (first : compile.Frag) (second : compile.Frag) :
   Result (compile.Frag × (Slice prog.Inst))
@@ -1246,7 +1246,7 @@ def prog.Inst.set_branches
   ok { self with out, arg }
 
 /-- [go_regex::compile::alt]:
-    Source: 'lib/go-regex/src/compile.rs', lines 331:0-353:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 344:0-366:1 -/
 def compile.alt
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
   (first : compile.Frag) (second : compile.Frag) :
@@ -1285,7 +1285,7 @@ def compile.alt
         ok (r1, insts1, budget1, false)
 
 /-- [go_regex::compile::dot_opcode]:
-    Source: 'lib/go-regex/src/compile.rs', lines 356:0-362:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 369:0-375:1 -/
 def compile.dot_opcode (dot_matches_newline : Bool) : Result prog.InstOp := do
   if dot_matches_newline
   then ok prog.InstOp.RuneAny
@@ -1297,14 +1297,14 @@ def compile.dot_opcode (dot_matches_newline : Bool) : Result prog.InstOp := do
 def syntax.Flags.NON_GREEDY : Result Std.U16 := 1#u16 <<< 5#i32
 
 /-- [go_regex::compile::repeat_branch_order]:
-    Source: 'lib/go-regex/src/compile.rs', lines 365:0-368:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 378:0-381:1 -/
 def compile.repeat_branch_order (flags : Std.U16) : Result (Bool × Bool) := do
   let i ← syntax.Flags.NON_GREEDY
   let i1 ← lift (flags &&& i)
   ok (i1 != 0#u16, ¬ (i1 != 0#u16))
 
 /-- [go_regex::compile::capture_slot_index]:
-    Source: 'lib/go-regex/src/compile.rs', lines 371:0-373:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 384:0-386:1 -/
 def compile.capture_slot_index
   (index : Std.U32) (closing : Bool) : Result Std.U32 := do
   let i ← 2#u32 * index
@@ -1312,7 +1312,7 @@ def compile.capture_slot_index
   i + i1
 
 /-- [go_regex::compile::coalesce_empty_width]:
-    Source: 'lib/go-regex/src/compile.rs', lines 378:0-383:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 391:0-396:1 -/
 def compile.coalesce_empty_width
   (previous : Option Std.U8) (current : Option Std.U8) : Result Bool := do
   match previous with
@@ -1322,7 +1322,7 @@ def compile.coalesce_empty_width
               | some b => ok (a = b)
 
 /-- [go_regex::compile::ClassShape]
-    Source: 'lib/go-regex/src/compile.rs', lines 396:0-403:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 409:0-416:1 -/
 @[discriminant isize]
 inductive compile.ClassShape where
 | Empty : compile.ClassShape
@@ -1338,7 +1338,7 @@ inductive compile.ClassShape where
 def syntax.Flags := Std.U16
 
 /-- [go_regex::compile::Repeat]
-    Source: 'lib/go-regex/src/compile.rs', lines 470:0-474:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 483:0-487:1 -/
 @[discriminant isize]
 inductive compile.Repeat where
 | Star : compile.Repeat
@@ -1346,7 +1346,7 @@ inductive compile.Repeat where
 | Quest : compile.Repeat
 
 /-- [go_regex::compile::LowerFrame]
-    Source: 'lib/go-regex/src/compile.rs', lines 449:0-465:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 462:0-478:1 -/
 @[discriminant isize]
 inductive compile.LowerFrame where
 | Capture : compile.Frag → Std.U32 → compile.LowerFrame
@@ -1362,14 +1362,14 @@ inductive compile.LowerFrame where
 | Alternate : compile.Frag → Std.U32 → Std.U32 → compile.LowerFrame
 
 /-- [go_regex::compile::{impl core::clone::Clone for go_regex::compile::LowerFrame}::clone]:
-    Source: 'lib/go-regex/src/compile.rs', lines 448:9-448:14
+    Source: 'lib/go-regex/src/compile.rs', lines 461:9-461:14
     Visibility: public -/
 def compile.LowerFrame.Insts.CoreCloneClone.clone
   (self : compile.LowerFrame) : Result compile.LowerFrame := do
   ok self
 
 /-- Trait implementation: [go_regex::compile::{impl core::clone::Clone for go_regex::compile::LowerFrame}]
-    Source: 'lib/go-regex/src/compile.rs', lines 448:9-448:14 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 461:9-461:14 -/
 @[reducible]
 def compile.LowerFrame.Insts.CoreCloneClone : core.clone.Clone
   compile.LowerFrame := {
@@ -1377,7 +1377,7 @@ def compile.LowerFrame.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- [go_regex::compile::LowerStep]
-    Source: 'lib/go-regex/src/compile.rs', lines 476:0-479:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 489:0-492:1 -/
 @[discriminant isize]
 inductive compile.LowerStep where
 | Enter : Std.U32 → compile.LowerStep
@@ -1425,7 +1425,7 @@ def prog.Inst.impl.op (self : prog.Inst) : Result prog.InstOp := do
   ok self.op
 
 /-- [go_regex::compile::emit_lower]:
-    Source: 'lib/go-regex/src/compile.rs', lines 688:0-696:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 701:0-709:1 -/
 def compile.emit_lower
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (go_shape : Bool)
   (op : prog.InstOp) (arg : Std.U32) (start : Std.U32) (len : Std.U32)
@@ -1443,7 +1443,7 @@ def compile.emit_lower
   else compile.emit insts budget op arg start len min_bytes
 
 /-- [go_regex::compile::emit_branch]:
-    Source: 'lib/go-regex/src/compile.rs', lines 826:0-836:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 838:0-848:1 -/
 def compile.emit_branch
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
   (go_shape : Bool) (body : compile.Frag) (flags : syntax.Flags) :
@@ -1475,7 +1475,7 @@ def compile.emit_branch
     ok (r1, insts1, budget1, false)
 
 /-- [go_regex::compile::emit_plus]:
-    Source: 'lib/go-regex/src/compile.rs', lines 838:0-848:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 850:0-860:1 -/
 def compile.emit_plus
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
   (go_shape : Bool) (body : compile.Frag) (flags : syntax.Flags) :
@@ -1499,7 +1499,7 @@ def compile.emit_plus
     ok (r1, insts1, budget1, linear1)
 
 /-- [go_regex::compile::lower_repeat]:
-    Source: 'lib/go-regex/src/compile.rs', lines 793:0-824:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 805:0-836:1 -/
 def compile.lower_repeat
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
   (go_shape : Bool) (body : compile.Frag) (kind : compile.Repeat)
@@ -1617,7 +1617,7 @@ def compile.lower_repeat
         ok (r1, insts1, budget1, linear1)
 
 /-- [go_regex::compile::emit_capture]:
-    Source: 'lib/go-regex/src/compile.rs', lines 698:0-711:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 711:0-724:1 -/
 def compile.emit_capture
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (go_shape : Bool)
   (index : Std.U32) (closing : Bool) :
@@ -1691,7 +1691,7 @@ def syntax.Op.empty_width (self : syntax.Op) : Result (Option Std.U8) := do
   | syntax.Op.Alternate _ => ok none
 
 /-- [go_regex::compile::lower_concat_next]: loop body 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 667:4-684:5 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 680:4-697:5 -/
 @[rust_loop_body]
 def compile.lower_concat_next_loop.body
   (nodes : Slice syntax.Node) (children : Slice Std.U32) («end» : Std.U32)
@@ -1915,7 +1915,7 @@ def compile.lower_concat_next_loop.body
   else ok (done (frames, step))
 
 /-- [go_regex::compile::lower_concat_next]: loop 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 667:4-684:5 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 680:4-697:5 -/
 @[rust_loop]
 def compile.lower_concat_next_loop
   (nodes : Slice syntax.Node) (children : Slice Std.U32) (next : Std.U32)
@@ -1931,7 +1931,7 @@ def compile.lower_concat_next_loop
     (next, frames, step, found)
 
 /-- [go_regex::compile::lower_concat_next]:
-    Source: 'lib/go-regex/src/compile.rs', lines 661:0-686:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 674:0-699:1 -/
 def compile.lower_concat_next
   (nodes : Slice syntax.Node) (children : Slice Std.U32) (next : Std.U32)
   («end» : Std.U32) (previous : Option Std.U8) (prior : compile.Frag)
@@ -1945,7 +1945,7 @@ def compile.lower_concat_next
   ok (core.result.Result.Ok step, frames1)
 
 /-- [go_regex::compile::lower_alternate_next]:
-    Source: 'lib/go-regex/src/compile.rs', lines 646:0-659:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 659:0-672:1 -/
 def compile.lower_alternate_next
   (children : Slice Std.U32) (next : Std.U32) («end» : Std.U32)
   (prior : compile.Frag) (frames : alloc.vec.Vec compile.LowerFrame) :
@@ -1963,7 +1963,7 @@ def compile.lower_alternate_next
     ok (core.result.Result.Ok (compile.LowerStep.Enter i2), frames1)
 
 /-- [go_regex::compile::lower_resume]:
-    Source: 'lib/go-regex/src/compile.rs', lines 610:0-644:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 623:0-657:1 -/
 def compile.lower_resume
   (nodes : Slice syntax.Node) (children : Slice Std.U32)
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
@@ -2055,7 +2055,7 @@ def compile.lower_resume
       ok (r1, insts1, budget1, linear1, frames)
 
 /-- [go_regex::compile::lower_literal]:
-    Source: 'lib/go-regex/src/compile.rs', lines 741:0-766:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 754:0-779:1 -/
 def compile.lower_literal
   (rune : Std.U32) (fold : Bool) (insts : alloc.vec.Vec prog.Inst)
   (budget : Std.Usize) (go_shape : Bool) :
@@ -2145,7 +2145,7 @@ def compile.lower_literal
           0#u32 width
 
 /-- [go_regex::compile::lower_class]:
-    Source: 'lib/go-regex/src/compile.rs', lines 768:0-791:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 781:0-803:1 -/
 def compile.lower_class
   (shape : compile.ClassShape) (id : Std.U32) (span : syntax.PoolSpan)
   (insts : alloc.vec.Vec prog.Inst) (class_ids : alloc.vec.Vec Std.U32)
@@ -2189,33 +2189,21 @@ def compile.lower_class
       let i2 ←
         alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
           class_starts1 i
-      if i2 = core.num.U32.MAX
-      then
-        let i3 ← lift (UScalar.cast .Usize span.len)
-        let i4 ← i3 * 4#usize
-        let r ← compile.charge budget i4
-        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-        match cf with
-        | core.ops.control_flow.ControlFlow.Continue val =>
+      let (class_ids1, class_starts2) ←
+        if i2 = core.num.U32.MAX
+        then
+          do
           let (_, index_mut_back) ←
             alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
               Std.U32) class_starts1 i
-          let class_ids1 ← alloc.vec.Vec.push class_ids id
-          let (r1, insts1, val1) ←
-            compile.emit_lower insts val go_shape prog.InstOp.Rune 0#u32 id
-              span.len 1#u32
-          let class_starts2 := index_mut_back 0#u32
-          ok (r1, insts1, class_ids1, class_starts2, val1)
-        | core.ops.control_flow.ControlFlow.Break residual =>
-          let r1 ←
-            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-              compile.Frag (core.convert.FromSame compile.Limit) residual
-          ok (r1, insts, class_ids, class_starts1, budget)
-      else
-        let (r, insts1, val) ←
-          compile.emit_lower insts budget go_shape prog.InstOp.Rune 0#u32 id
-            span.len 1#u32
-        ok (r, insts1, class_ids, class_starts1, val)
+          let class_ids2 ← alloc.vec.Vec.push class_ids id
+          let class_starts3 := index_mut_back 0#u32
+          ok (class_ids2, class_starts3)
+        else ok (class_ids, class_starts1)
+      let (r, insts1, budget1) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.Rune 0#u32 id
+          span.len 1#u32
+      ok (r, insts1, class_ids1, class_starts2, budget1)
     else
       ok (core.result.Result.Ok compile.Frag.FAIL, insts, class_ids,
         class_starts, budget)
@@ -2233,33 +2221,21 @@ def compile.lower_class
     let i2 ←
       alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
         class_starts1 i
-    if i2 = core.num.U32.MAX
-    then
-      let i3 ← lift (UScalar.cast .Usize span.len)
-      let i4 ← i3 * 4#usize
-      let r ← compile.charge budget i4
-      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-      match cf with
-      | core.ops.control_flow.ControlFlow.Continue val =>
+    let (class_ids1, class_starts2) ←
+      if i2 = core.num.U32.MAX
+      then
+        do
         let (_, index_mut_back) ←
           alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
             Std.U32) class_starts1 i
-        let class_ids1 ← alloc.vec.Vec.push class_ids id
-        let (r1, insts1, val1) ←
-          compile.emit_lower insts val go_shape prog.InstOp.Rune 0#u32 id
-            span.len 1#u32
-        let class_starts2 := index_mut_back 0#u32
-        ok (r1, insts1, class_ids1, class_starts2, val1)
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        let r1 ←
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            compile.Frag (core.convert.FromSame compile.Limit) residual
-        ok (r1, insts, class_ids, class_starts1, budget)
-    else
-      let (r, insts1, val) ←
-        compile.emit_lower insts budget go_shape prog.InstOp.Rune 0#u32 id
-          span.len 1#u32
-      ok (r, insts1, class_ids, class_starts1, val)
+        let class_ids2 ← alloc.vec.Vec.push class_ids id
+        let class_starts3 := index_mut_back 0#u32
+        ok (class_ids2, class_starts3)
+      else ok (class_ids, class_starts1)
+    let (r, insts1, budget1) ←
+      compile.emit_lower insts budget go_shape prog.InstOp.Rune 0#u32 id
+        span.len 1#u32
+    ok (r, insts1, class_ids1, class_starts2, budget1)
 
 /-- [go_regex::syntax::{go_regex::syntax::Flags}::FOLD_CASE]
     Source: 'lib/go-regex/src/syntax.rs', lines 45:4-45:45 -/
@@ -2267,7 +2243,7 @@ def compile.lower_class
 def syntax.Flags.FOLD_CASE : Result Std.U16 := 1#u16 <<< 0#i32
 
 /-- [go_regex::compile::lower_literal_cat]:
-    Source: 'lib/go-regex/src/compile.rs', lines 734:0-739:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 747:0-752:1 -/
 def compile.lower_literal_cat
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (go_shape : Bool)
   (prior : compile.Frag) (rune : Std.U32) (fold : Bool) :
@@ -2290,7 +2266,7 @@ def compile.lower_literal_cat
     ok (r1, insts1, budget1)
 
 /-- [go_regex::compile::lower_literal_run]: loop body 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 724:4-730:5 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 737:4-743:5 -/
 @[rust_loop_body]
 def compile.lower_literal_run_loop.body
   (runes : Slice Std.U32) (go_shape : Bool) (fold : Bool) («end» : Std.Usize)
@@ -2325,7 +2301,7 @@ def compile.lower_literal_run_loop.body
   else ok (done (frag, insts, budget))
 
 /-- [go_regex::compile::lower_literal_run]: loop 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 724:4-730:5 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 737:4-743:5 -/
 @[rust_loop]
 def compile.lower_literal_run_loop
   (runes : Slice Std.U32) (insts : alloc.vec.Vec prog.Inst)
@@ -2340,7 +2316,7 @@ def compile.lower_literal_run_loop
     (insts, budget, frag, i)
 
 /-- [go_regex::compile::lower_literal_run]:
-    Source: 'lib/go-regex/src/compile.rs', lines 713:0-732:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 726:0-745:1 -/
 def compile.lower_literal_run
   (runes : Slice Std.U32) (span : syntax.PoolSpan) (flags : syntax.Flags)
   (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (go_shape : Bool) :
@@ -2365,7 +2341,7 @@ def compile.lower_literal_run
       «end» frag i4
 
 /-- [go_regex::compile::lower_enter]:
-    Source: 'lib/go-regex/src/compile.rs', lines 545:0-608:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 558:0-621:1 -/
 def compile.lower_enter
   (nodes : Slice syntax.Node) (children : Slice Std.U32)
   (runes : Slice Std.U32) (classes : Slice compile.ClassShape) (id : Std.U32)
@@ -2656,7 +2632,7 @@ def compile.lower_enter
     ok (r, insts, class_ids, class_starts, budget, frames1)
 
 /-- [go_regex::compile::finish_lower]:
-    Source: 'lib/go-regex/src/compile.rs', lines 538:0-543:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 551:0-556:1 -/
 def compile.finish_lower
   (step : core.result.Result compile.LowerStep compile.Limit) :
   Result (core.result.Result compile.Frag compile.Limit)
@@ -2672,7 +2648,7 @@ def compile.finish_lower
       compile.Frag (core.convert.FromSame compile.Limit) residual
 
 /-- [go_regex::compile::lower_kernel]: loop body 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 501:4-536:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 514:4-549:1 -/
 @[rust_loop_body]
 def compile.lower_kernel_loop.body
   (nodes : Slice syntax.Node) (children : Slice Std.U32)
@@ -2732,7 +2708,7 @@ def compile.lower_kernel_loop.body
       ok (done (r, insts, class_ids, class_starts, budget, linear))
 
 /-- [go_regex::compile::lower_kernel]: loop 0:
-    Source: 'lib/go-regex/src/compile.rs', lines 501:4-536:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 514:4-549:1 -/
 @[rust_loop]
 def compile.lower_kernel_loop
   (nodes : Slice syntax.Node) (children : Slice Std.U32)
@@ -2752,7 +2728,7 @@ def compile.lower_kernel_loop
     (insts, class_ids, class_starts, budget, linear, frames, step)
 
 /-- [go_regex::compile::lower_kernel]:
-    Source: 'lib/go-regex/src/compile.rs', lines 483:0-536:1 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 496:0-549:1 -/
 def compile.lower_kernel
   (nodes : Slice syntax.Node) (children : Slice Std.U32)
   (runes : Slice Std.U32) (classes : Slice compile.ClassShape) (root : Std.U32)
@@ -8861,18 +8837,18 @@ def syntax.MAX_SIZE : Result Std.U32 := do
 @[global_simps, irreducible] def syntax.MAX_HEIGHT : Std.U16 := 1000#u16
 
 /-- [go_regex::syntax::MAX_REPEAT]
-    Source: 'lib/go-regex/src/syntax.rs', lines 193:0-193:29 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 192:0-192:29 -/
 @[global_simps, irreducible] def syntax.MAX_REPEAT : Std.U16 := 1000#u16
 
 /-- [go_regex::syntax::SizeRejection]
-    Source: 'lib/go-regex/src/syntax.rs', lines 278:0-281:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 286:0-289:1 -/
 @[discriminant isize]
 inductive syntax.SizeRejection where
 | Size : syntax.SizeRejection
 | Height : syntax.SizeRejection
 
 /-- [go_regex::syntax::check_size]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 283:0-291:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 291:0-299:1 -/
 def syntax.check_size
   (size : Std.U32) (height : Std.U16) :
   Result (Option syntax.SizeRejection)
@@ -8886,13 +8862,13 @@ def syntax.check_size
     else ok none
 
 /-- [go_regex::syntax::parse_input_admitted]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 293:0-295:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 301:0-303:1 -/
 def syntax.parse_input_admitted
   (len : Std.Usize) (limit : Std.Usize) : Result Bool := do
   ok (len <= limit)
 
 /-- [go_regex::syntax::repeat_count_admitted]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 297:0-303:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 305:0-311:1 -/
 def syntax.repeat_count_admitted
   (min : Std.U16) (max : Option Std.U16) : Result Bool := do
   if min <= syntax.MAX_REPEAT
@@ -8906,14 +8882,14 @@ def syntax.repeat_count_admitted
   else ok false
 
 /-- [go_regex::syntax::repeat_digit]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 1143:0-1145:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 1288:0-1290:1 -/
 def syntax.repeat_digit (b : Std.U8) : Result Bool := do
   if 48#u8 <= b
   then ok (b <= 57#u8)
   else ok false
 
 /-- [go_regex::syntax::counted_digits]: loop body 0:
-    Source: 'lib/go-regex/src/syntax.rs', lines 1162:4-1165:5 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 1307:4-1310:5 -/
 @[rust_loop_body]
 def syntax.counted_digits_loop.body
   (bytes : Slice Std.U8) (pos : Std.Usize) (n : Std.U16) :
@@ -8938,7 +8914,7 @@ def syntax.counted_digits_loop.body
   else ok (done (pos, n))
 
 /-- [go_regex::syntax::counted_digits]: loop 0:
-    Source: 'lib/go-regex/src/syntax.rs', lines 1162:4-1165:5 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 1307:4-1310:5 -/
 @[rust_loop]
 def syntax.counted_digits_loop
   (bytes : Slice Std.U8) (pos : Std.Usize) (n : Std.U16) :
@@ -8949,7 +8925,7 @@ def syntax.counted_digits_loop
     (pos, n)
 
 /-- [go_regex::syntax::counted_digits]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 1160:0-1167:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 1305:0-1312:1 -/
 @[reducible]
 def syntax.counted_digits
   (bytes : Slice Std.U8) (pos : Std.Usize) :
@@ -8958,7 +8934,7 @@ def syntax.counted_digits
   syntax.counted_digits_loop bytes pos 0#u16
 
 /-- [go_regex::syntax::counted_number]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 1147:0-1158:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 1292:0-1303:1 -/
 def syntax.counted_number
   (bytes : Slice Std.U8) (pos : Std.Usize) :
   Result (Option (Std.Usize × Std.U16))
@@ -8990,7 +8966,7 @@ def syntax.counted_number
     else ok none
 
 /-- [go_regex::syntax::counted]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 1169:0-1192:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 1314:0-1337:1 -/
 def syntax.counted
   (bytes : Slice Std.U8) («at» : Std.Usize) :
   Result (Option (Std.Usize × Std.U16 × (Option Std.U16)))
@@ -9073,7 +9049,7 @@ def syntax.counted
       else ok none
 
 /-- [go_regex::syntax::coalesce_concat]: loop body 1:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2399:16-2403:17 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2599:16-2603:17 -/
 @[rust_loop_body]
 def syntax.coalesce_concat_loop0_loop0.body
   (i : Std.Usize) (children : alloc.vec.Vec Std.U32) (j : Std.Usize) :
@@ -9091,7 +9067,7 @@ def syntax.coalesce_concat_loop0_loop0.body
   else ok (done children)
 
 /-- [go_regex::syntax::coalesce_concat]: loop 1:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2399:16-2403:17 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2599:16-2603:17 -/
 @[rust_loop]
 def syntax.coalesce_concat_loop0_loop0
   (children : alloc.vec.Vec Std.U32) (i : Std.Usize) (j : Std.Usize) :
@@ -9103,7 +9079,7 @@ def syntax.coalesce_concat_loop0_loop0
     (children, j)
 
 /-- [go_regex::syntax::coalesce_concat]: loop body 0:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2393:4-2411:5 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2593:4-2611:5 -/
 @[rust_loop_body]
 def syntax.coalesce_concat_loop0.body
   (nodes : Slice syntax.Node) (source : Std.Usize) («end» : Std.Usize)
@@ -9140,7 +9116,7 @@ def syntax.coalesce_concat_loop0.body
   else ok (done (children, copied))
 
 /-- [go_regex::syntax::coalesce_concat]: loop 0:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2393:4-2411:5 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2593:4-2611:5 -/
 @[rust_loop]
 def syntax.coalesce_concat_loop0
   (nodes : Slice syntax.Node) (children : alloc.vec.Vec Std.U32)
@@ -9155,7 +9131,7 @@ def syntax.coalesce_concat_loop0
     (children, i, previous, copied)
 
 /-- [go_regex::syntax::coalesce_concat]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2386:0-2421:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2586:0-2621:1 -/
 def syntax.coalesce_concat
   (nodes : Slice syntax.Node) (children : alloc.vec.Vec Std.U32)
   (span : syntax.PoolSpan) :
