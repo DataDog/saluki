@@ -64,6 +64,7 @@ pub(crate) struct StatSpan {
     pub(super) start: u64,
     pub(super) duration: u64,
     pub(super) is_top_level: bool,
+    /// Peer tags as `key:value` strings, sorted. The aggregation hash and the exported group rely on that order.
     pub(super) matching_peer_tags: Vec<MetaString>,
     pub(super) grpc_status_code: MetaString,
     pub(super) http_method: MetaString,

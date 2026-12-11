@@ -14,7 +14,7 @@ use stringtheory::MetaString;
 use tracing::error;
 
 use super::aggregation::{
-    tags_fnv_hash, Aggregation, AggregationKeyHash, AggregationRegistry, BucketsAggregationKey, GrpcStatusCode,
+    sorted_tags_fnv_hash, Aggregation, AggregationKeyHash, AggregationRegistry, BucketsAggregationKey, GrpcStatusCode,
     HttpMethod, PayloadAggregationKey, SpanKind, TAG_SYNTHETICS,
 };
 use super::span_concentrator::StatSpan;
@@ -241,7 +241,7 @@ pub(super) fn new_aggregation_from_span(
             synthetics,
             is_trace_root,
             grpc_status_code: GrpcStatusCode::from_str(span.grpc_status_code.as_ref()),
-            peer_tags_hash: tags_fnv_hash(&span.matching_peer_tags),
+            peer_tags_hash: sorted_tags_fnv_hash(&span.matching_peer_tags),
             http_method: HttpMethod::from_str(span.http_method.as_ref()),
             http_endpoint: span.http_endpoint.clone(),
         },
@@ -439,8 +439,8 @@ mod tests {
                 duration: 0,
                 is_top_level: false,
                 matching_peer_tags: vec![
-                    MetaString::from("peer.service:aws-s3"),
                     MetaString::from("aws.s3.bucket:bucket-a"),
+                    MetaString::from("peer.service:aws-s3"),
                 ],
                 grpc_status_code: MetaString::default(),
                 http_method: MetaString::default(),
@@ -476,9 +476,9 @@ mod tests {
                 duration: 0,
                 is_top_level: false,
                 matching_peer_tags: vec![
-                    MetaString::from("peer.service:aws-dynamodb"),
                     MetaString::from("db.instance:dynamo.test.us1"),
                     MetaString::from("db.system:dynamodb"),
+                    MetaString::from("peer.service:aws-dynamodb"),
                 ],
                 grpc_status_code: MetaString::default(),
                 http_method: MetaString::default(),
