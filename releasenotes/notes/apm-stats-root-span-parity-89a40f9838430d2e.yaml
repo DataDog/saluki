@@ -1,0 +1,7 @@
+fixes:
+  - |
+    When APM stats take the env, version, container ID, git commit SHA, image tag, language, or process tags of a
+    trace from its root span, they now use the same root span as the Trace Agent. When a trace has more than one span
+    without a parent, the root is the last such span. When no span is without a parent, the root is the span whose
+    parent is not in the trace. Previously APM stats used the first span without a parent, or else the first span of
+    the trace.
