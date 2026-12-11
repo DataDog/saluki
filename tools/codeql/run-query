@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Evaluate one query against the local database and print its results as CSV.
+#
+#   tools/codeql/run-query tools/codeql/perf/Foo.ql [output.csv]
+#
+# The whole run holds the database lock, so concurrent callers wait their turn
+# and never read each other's partial results. The evaluation cache is capped
+# so repeated evaluations cannot fill the disk.
+set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+  echo "Usage: tools/codeql/run-query QUERY.ql [OUTPUT.csv]" >&2
+  exit 2
+fi
+if [[ -z "${SALUKI_CODEQL_DB_LOCKED:-}" ]]; then
+  SALUKI_CODEQL_DB_LOCKED=1 exec "$root/tools/codeql/with-db-lock" "$0" "$@"
+fi
+
+require_codeql
+query=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+name=$(basename "$query" .ql)
+mkdir -p "$work/query-results"
+bqrs="$work/query-results/$name.bqrs"
+csv=${2:-$work/query-results/$name.csv}
+
+"$codeql" query run --threads="$threads" --ram="$ram" --max-disk-cache=6000 \
+  -d "$work/db/saluki-rust" --output="$bqrs" "$query" >&2
+"$codeql" bqrs decode --format=csv --entities=string,url "$bqrs" >"$csv"
+echo "results: $csv ($(($(wc -l <"$csv") - 1)) rows)" >&2
+cat "$csv"

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Run the Saluki performance queries against the database tools/codeql/create-db built.
+#
+# Writes SARIF (with paths and snippets) and CSV to target/codeql/perf-results/.
+# The whole run holds the database lock; the evaluation cache is capped so
+# repeated runs cannot fill the disk.
+set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+if [[ $# -ne 0 ]]; then
+  echo "Usage: tools/codeql/run-perf" >&2
+  exit 2
+fi
+if [[ -z "${SALUKI_CODEQL_DB_LOCKED:-}" ]]; then
+  SALUKI_CODEQL_DB_LOCKED=1 exec "$root/tools/codeql/with-db-lock" "$0" "$@"
+fi
+
+require_codeql
+out="$work/perf-results"
+suite="$root/tools/codeql/perf/perf.qls"
+
+mkdir -p "$out"
+"$codeql" database analyze "$work/db/saluki-rust" "$suite" \
+  --threads="$threads" --ram="$ram" --rerun --max-disk-cache=6000 \
+  --format=sarif-latest --sarif-add-snippets --output="$out/perf.sarif"
+"$codeql" database interpret-results "$work/db/saluki-rust" "$suite" \
+  --threads="$threads" \
+  --format=csv --output="$out/perf.csv"
+echo "Results: $out/perf.sarif and $out/perf.csv"
