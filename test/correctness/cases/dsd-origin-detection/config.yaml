@@ -46,4 +46,13 @@ procedure:
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP resolve the senders while they flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # Two sides that both fail to resolve the load's container send the same metrics without its tags, and agree. So a
+  # series of any name on each side must hold a tag of the load's container. The Agent gets the container from the
+  # Docker socket, and adds the short name of its image at low cardinality.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      series:
+        - {tags: [short_image:correctness-tools]}
