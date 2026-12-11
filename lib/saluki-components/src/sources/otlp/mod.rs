@@ -397,6 +397,16 @@ impl Source for Otlp {
     }
 }
 
+/// Returns `true` if the request carries at least one data point.
+fn has_data_points(request: &ExportMetricsServiceRequest) -> bool {
+    request
+        .resource_metrics
+        .iter()
+        .flat_map(|resource_metrics| &resource_metrics.scope_metrics)
+        .flat_map(|scope_metrics| &scope_metrics.metrics)
+        .any(|metric| debug_output::count_data_points(metric) > 0)
+}
+
 enum OtlpSignal {
     Metrics(ExportMetricsServiceRequest),
     Logs(OtlpResourceLogs),
@@ -445,6 +455,12 @@ impl OtlpHandler for SourceHandler {
     async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError> {
         let request = self.decode_request::<ExportMetricsServiceRequest>(body)?;
         self.debug_output.log_metrics(&request);
+
+        // Like the Datadog Agent's OTLP receiver, drop a request that has no data points, so that it emits no usage
+        // beacon.
+        if !has_data_points(&request) {
+            return Ok(());
+        }
 
         // Send the entire request as a single channel message so the converter processes it
         // atomically. This preserves the request boundary for usage beacon emission without
@@ -636,8 +652,12 @@ mod tests {
     use datadog_agent_apm::semantics::test_util::TestRegistryPublisher;
     use datadog_agent_apm::semantics::SemanticRegistryProvider;
     use otlp_protos::opentelemetry::proto::collector::logs::v1::logs_service_client::LogsServiceClient;
+    use otlp_protos::opentelemetry::proto::collector::metrics::v1::metrics_service_client::MetricsServiceClient;
     use otlp_protos::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest;
     use otlp_protos::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+    use otlp_protos::opentelemetry::proto::metrics::v1::{
+        metric::Data as MetricData, Gauge, Metric as OtlpMetric, NumberDataPoint, ResourceMetrics, ScopeMetrics,
+    };
     use otlp_protos::opentelemetry::proto::trace::v1::{
         span::Link, ResourceSpans, ScopeSpans as TraceScopeSpans, Span,
     };
@@ -655,8 +675,8 @@ mod tests {
 
     use super::{
         apply_static_metric_tags, parse_configured_metric_tags, CumulativeMonotonicMode, ExportLogsServiceRequest,
-        HistogramMode, InitialCumulativeMonotonicValue, OtlpConfiguration, OtlpContextSettings, OtlpDebugVerbosity,
-        OtlpMetricsSettings, SummaryMode,
+        ExportMetricsServiceRequest, HistogramMode, InitialCumulativeMonotonicValue, OtlpConfiguration,
+        OtlpContextSettings, OtlpDebugVerbosity, OtlpMetricsSettings, SummaryMode,
     };
     use crate::common::datadog::test_util::init_crypto_provider;
     use crate::common::otlp::bad_request::BadRequestError;
@@ -1082,9 +1102,8 @@ mod tests {
         drop(rx);
         let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
 
-        // A valid (empty) request that decodes fine but can't be sent because the channel is closed.
-        let request = otlp_protos::opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest::default();
-        let body = bytes::Bytes::from(request.encode_to_vec());
+        // A valid request that decodes fine but can't be sent because the channel is closed.
+        let body = bytes::Bytes::from(metrics_request_with_data_points(1).encode_to_vec());
         let result = handler.handle_metrics(body).await;
         assert!(result.is_err());
 
@@ -1282,6 +1301,25 @@ mod tests {
         assert_eq!(bad_request_counter(&recorder), Some(0));
     }
 
+    /// Builds a metrics request with one resource carrying one gauge with the given number of data points.
+    fn metrics_request_with_data_points(points: usize) -> ExportMetricsServiceRequest {
+        ExportMetricsServiceRequest {
+            resource_metrics: vec![ResourceMetrics {
+                scope_metrics: vec![ScopeMetrics {
+                    metrics: vec![OtlpMetric {
+                        name: "test.gauge".to_string(),
+                        data: Some(MetricData::Gauge(Gauge {
+                            data_points: vec![NumberDataPoint::default(); points],
+                        })),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }
+    }
+
     #[tokio::test]
     async fn an_empty_endpoint_leaves_its_server_unbound() {
         let mut config = source_configuration();
@@ -1447,6 +1485,60 @@ mod tests {
             assert_eq!(log.message(), r#"{"message":"","status":""}"#);
             assert!(log.additional_properties().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn metrics_requests_without_data_points_emit_no_usage_beacon() {
+        // The Datadog Agent's OTLP receiver drops a metrics request that has no data points before it reaches the
+        // exporter, so it sends no usage beacon for it.
+        let mut config = source_configuration();
+        config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
+        config.receiver.grpc.max_recv_msg_size_mib = 4;
+        // The configuration translator resolves a zero keepalive to these defaults.
+        config.receiver.grpc.keepalive.time = Duration::from_secs(2 * 60 * 60);
+        config.receiver.grpc.keepalive.timeout = Duration::from_secs(20);
+        config.receiver.http.endpoint = "127.0.0.1:0".to_string();
+
+        let (mut control, mut outputs) = TestComponentDriver::source(config).await.expect("source should build");
+        let mut metrics = outputs.take_named_output("metrics");
+
+        let mut bound = control
+            .supervisor()
+            .dataspace()
+            .subscribe::<BoundListenAddress>(IdentifierFilter::exact("http-server-otlp-grpc"));
+        let address = match bound.recv().await {
+            Some(DataspaceUpdate::Asserted(_, BoundListenAddress::Tcp(address))) => address,
+            update => panic!("expected the gRPC server to bind, got {update:?}"),
+        };
+        let channel = tonic::transport::Endpoint::from_shared(format!("http://{address}"))
+            .expect("endpoint should parse")
+            .connect()
+            .await
+            .expect("should connect to the gRPC server");
+        let mut client = MetricsServiceClient::new(channel);
+        for request in [
+            ExportMetricsServiceRequest::default(),
+            metrics_request_with_data_points(0),
+            metrics_request_with_data_points(1),
+        ] {
+            client.export(request).await.expect("export should succeed");
+        }
+
+        control.signal_shutdown();
+        let (result, events) = tokio::join!(control.wait(), metrics.collect_events());
+        result.expect("source should stop cleanly");
+        let beacons = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Metric(metric) => Some(metric.context().name()),
+                _ => None,
+            })
+            .filter(|name| *name == "datadog.agent.otlp.metrics")
+            .count();
+        assert_eq!(
+            beacons, 1,
+            "only the request with data points should emit a usage beacon"
+        );
     }
 
     #[tokio::test]
