@@ -47,4 +47,14 @@ procedure:
   # The sides resolved the origin of the load's senders while they flushed, so the load must not have exited before
   # now. An exit at any time since the load started fails this.
   - {step: process_stable_for, on: load, duration: 1s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      # The exceptions of the filter keep these names.
+      series:
+        - {name: mfp.block.keep.exact, metric_type: sketch}
+        - {name: mfp.block.keep.branch.metric, metric_type: sketch}
+        - {name: mfp.blocked.near.prefix, metric_type: sketch}
+        - {name: mfp.control.unfiltered, metric_type: sketch}
