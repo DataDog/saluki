@@ -338,18 +338,27 @@ fn image_tags_probe() -> ResourceMetrics {
     )
 }
 
-/// The probe `map.device_sketch`, which the default profile holds: a delta histogram whose data point has the
-/// attribute `device` of `eth0`. Both receivers send its sketch with the tag `device:eth0`. A receiver that moves a
-/// `device` tag to a resource does so for series only.
-fn device_sketch_probe() -> ResourceMetrics {
-    resource_metrics(
-        None,
-        None,
-        vec![attributed_histogram(
-            &name("map", "device_sketch"),
+/// The probes `map.device_series` and `map.device_sketch`, which the default profile holds: a gauge and a delta
+/// histogram whose data point has the attribute `device` of `eth0`. Both receivers move the tag `device:eth0` of the
+/// gauge to a `device` resource of its series. The comparison does not read that resource, so the series has no
+/// `device` tag. Both receivers send the sketch with the tag `device:eth0`, because they move a `device` tag for series
+/// only.
+fn device_probes() -> Vec<ResourceMetrics> {
+    vec![
+        probe(
+            &name("map", "device_series"),
+            vec![],
             vec![kv("device", string("eth0"))],
-        )],
-    )
+        ),
+        resource_metrics(
+            None,
+            None,
+            vec![attributed_histogram(
+                &name("map", "device_sketch"),
+                vec![kv("device", string("eth0"))],
+            )],
+        ),
+    ]
 }
 
 /// The probes of the area `gap` in the default profile, a `resource_attributes_as_tags` of `false`. Each output below
@@ -357,9 +366,6 @@ fn device_sketch_probe() -> ResourceMetrics {
 ///
 /// - `eks`, with `aws.eks.cluster.arn` of `arn:aws:eks:us-east-1:123456789012:cluster/prod`. The Agent adds
 ///   `eks_cluster_arn:arn:aws:eks:us-east-1:123456789012:cluster/prod`. ADP has no mapping for the attribute.
-/// - `device`, whose data point has the attribute `device` of `eth0`. The Agent moves the tag of a series to a `device`
-///   resource of the series, which the comparison does not read, so it has no `device` tag. ADP keeps `device:eth0`
-///   as a tag of the series, and moves it to a resource only in the V3 encoding.
 /// - `dd_empty`, with `env` of the empty string and `kube_namespace` of the integer 5, which are the names of Datadog
 ///   tags. The Agent adds `env:` and `kube_namespace:`, a tag with no value, because it does not check the value. ADP
 ///   adds a tag only for a string that is not empty.
@@ -378,7 +384,6 @@ fn default_gap_probes() -> Vec<ResourceMetrics> {
             )],
             vec![],
         ),
-        gap("device", vec![], vec![kv("device", string("eth0"))]),
         gap(
             "dd_empty",
             vec![kv("env", string("")), kv("kube_namespace", int(5))],
@@ -388,12 +393,12 @@ fn default_gap_probes() -> Vec<ResourceMetrics> {
     ]
 }
 
-/// One request for `core_resource_attributes_fixture`: the mapping probes, `image_tags`, `device_sketch` and the
+/// One request for `core_resource_attributes_fixture`: the mapping probes, `image_tags`, the device probes and the
 /// default gaps.
 pub fn core_resource_attributes_fixture() -> Vec<u8> {
     let mut resources = mapping_probes();
     resources.push(image_tags_probe());
-    resources.push(device_sketch_probe());
+    resources.extend(device_probes());
     resources.extend(default_gap_probes());
     request(resources)
 }

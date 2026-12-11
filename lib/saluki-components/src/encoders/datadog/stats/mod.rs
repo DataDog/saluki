@@ -408,6 +408,7 @@ fn convert_client_grouped_stats(grouped: &ClientGroupedStats) -> ProtoClientGrou
     proto_grouped.set_HTTP_method(grouped.http_method().to_string());
     proto_grouped.set_HTTP_endpoint(grouped.http_endpoint().to_string());
     proto_grouped.set_service_source(grouped.service_source().to_string());
+    proto_grouped.set_additional_metric_tags(grouped.additional_metric_tags().iter().map(|s| s.to_string()).collect());
     proto_grouped
 }
 
@@ -513,9 +514,11 @@ mod tests {
     }
 
     #[test]
-    fn grouped_stats_carry_the_service_source_under_the_agents_msgpack_key() {
-        // The Agent's `ClientGroupedStats` names the key `srv_src`, not `ServiceSource`.
-        let grouped = ClientGroupedStats::new("svc", "op", "res").with_service_source("m");
+    fn grouped_stats_carry_the_service_source_and_additional_metric_tags_under_the_agents_msgpack_keys() {
+        // The Agent's `ClientGroupedStats` names the service source key `srv_src`, not `ServiceSource`.
+        let grouped = ClientGroupedStats::new("svc", "op", "res")
+            .with_service_source("m")
+            .with_additional_metric_tags(vec![MetaString::from("aas.site.name:a"), MetaString::from("k:v")]);
         let bucket = ClientStatsBucket::new(1000, 10_000_000_000, vec![grouped]);
         let stats = TraceStats::new(vec![
             ClientStatsPayload::new("host", "env", "1.0.0").with_stats(vec![bucket])
@@ -533,9 +536,12 @@ mod tests {
             !contains(b"ServiceSource"),
             "the payload does not name the key `ServiceSource`"
         );
+        assert!(contains(b"AdditionalMetricTags"), "the payload names the Agent's key");
 
         let payload: ProtoStatsPayload = rmp_serde::from_slice(&buf).expect("StatsPayload should decode");
-        assert_eq!(payload.stats()[0].stats()[0].stats()[0].service_source(), "m");
+        let decoded = &payload.stats()[0].stats()[0].stats()[0];
+        assert_eq!(decoded.service_source(), "m");
+        assert_eq!(decoded.additional_metric_tags(), ["aas.site.name:a", "k:v"]);
     }
 
     fn make_client_payload(entries_per_bucket: &[usize]) -> ClientStatsPayload {

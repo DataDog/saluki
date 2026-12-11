@@ -338,6 +338,9 @@ pub struct BucketsAggregationKey {
     pub status_code: u32,
     pub synthetics: bool,
     pub peer_tags_hash: u64,
+    /// Hash of the span's additional metric tags, which come from `apm_config.span_derived_primary_tags`. Zero when
+    /// the span has none.
+    pub additional_metric_tags_hash: u64,
     pub is_trace_root: Option<bool>,
     pub grpc_status_code: GrpcStatusCode,
     pub http_method: HttpMethod,

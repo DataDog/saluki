@@ -249,14 +249,15 @@ inventory:
 
   apm_config.disable_rare_sampler:
     support: none
-    severity: low
+    severity: medium
     planned: false
     presence_matters: true
     pipelines: [traces]
     description: "Disable the APM rare-span sampler"
     documentation: |-
       ADP ignores `apm_config.disable_rare_sampler`, because the rare sampler is off by default. To turn the
-      rare sampler on, set `apm_config.enable_rare_sampler`.
+      rare sampler on, set `apm_config.enable_rare_sampler`. When the key is set, ADP logs a deprecation
+      warning at startup that names `apm_config.enable_rare_sampler`, as the trace-agent does.
     issue: "#2425"
 
   apm_config.enable_container_tags_buffer:
@@ -631,6 +632,26 @@ inventory:
     support: full
     pipelines: [traces]
     description: "Regex-based trace tag replacement rules"
+
+  apm_config.span_derived_primary_tags:
+    support: partial
+    pipelines: [traces]
+    description: "Span tags that become extra APM stats dimensions"
+    documentation: |-
+      As in the trace-agent, ADP honors `apm_config.span_derived_primary_tags` only when it runs in the
+      Datadog Azure App Services extension, which sets `DD_AZURE_APP_SERVICES=1`, or when `serverless.enabled`
+      is set. In any other context, ADP ignores the setting.
+
+      For each listed tag that a span has with a non-empty value, ADP adds a `key:value` entry to the
+      `additional_metric_tags` of the stats of the span, and spans with different values get separate stats.
+      A value longer than 200 bytes becomes `agent_blocked_value`.
+
+      ADP differs from the trace-agent in these ways:
+
+      - ADP reads only the string attributes of a span, so a numeric attribute never becomes a dimension.
+      - ADP doesn't count the values that it replaces with `agent_blocked_value`.
+      - The trace-agent sets `serverless.enabled` in code when it runs in serverless-init. ADP reads
+        `serverless.enabled` only from its configuration.
 
   apm_config.sql_obfuscation_mode:
     support: partial
@@ -4403,6 +4424,17 @@ inventory:
       when that is unset, ADP applies this value if you set it explicitly, and otherwise uses its own
       default of 3. Setting this key to the Agent's default of 1 therefore compresses at level 1.
 
+  serverless.enabled:
+    support: partial
+    pipelines: [traces]
+    description: "Run in a serverless context"
+    documentation: |-
+      ADP doesn't support serverless environments. It reads `serverless.enabled` only to decide whether
+      `apm_config.span_derived_primary_tags` applies. The setting has no other effect.
+
+      Like the Agent, ADP doesn't read `serverless.enabled` from the environment: `DD_SERVERLESS_ENABLED` has no
+      effect.
+
   site:
     support: full
     pipelines: [cross_cutting]
@@ -4969,7 +5001,6 @@ excluded:
   apm_config.send_all_internal_stats: "ignored in initial audit 2026-04-23"
   apm_config.socket_activation.enabled: "ignored in initial audit 2026-04-23"
   apm_config.socket_activation.handle_tcp_probe: "ignored in initial audit 2026-04-23"
-  apm_config.span_derived_primary_tags: "ignored in initial audit 2026-04-23"
   apm_config.symdb_additional_endpoints: "ignored in initial audit 2026-04-23"
   apm_config.symdb_api_key: "ignored in initial audit 2026-04-23"
   apm_config.symdb_dd_url: "ignored in initial audit 2026-04-23"
@@ -6443,7 +6474,6 @@ excluded:
   security_agent.log_level: "2026-11-05: ADP does not currently support per-Agent log level overrides; ADP logs at the global `log_level`."
   server_timeout: "ignored in initial audit 2026-04-23"
   serverless.aas_extension_metadata_enabled: "2026-11-13: ADP does not currently support serverless environments."
-  serverless.enabled: "ignored in initial audit 2026-04-23"
   serverless.logs_enabled: "ignored in initial audit 2026-04-23"
   serverless.metadata_enabled: "2026-11-05: ADP does not currently support serverless environments."
   serverless.metadata_runtime: "2026-11-05: ADP does not currently support serverless environments."

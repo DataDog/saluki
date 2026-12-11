@@ -261,7 +261,8 @@ effect in ADP.
 ### `apm_config.disable_rare_sampler`
 
 ADP ignores `apm_config.disable_rare_sampler`, because the rare sampler is off by default. To turn the
-rare sampler on, set `apm_config.enable_rare_sampler`.
+rare sampler on, set `apm_config.enable_rare_sampler`. When the key is set, ADP logs a deprecation
+warning at startup that names `apm_config.enable_rare_sampler`, as the trace-agent does.
 
 ### `apm_config.max_sender_retries`
 
@@ -607,56 +608,58 @@ translate, such as a port above 65535.
 The following settings are recognized by both ADP and the core agent, but with different behavior or
 default values.
 
-| Config Key                                                      | Description                                     |
-| --------------------------------------------------------------- | ----------------------------------------------- |
-| `additional_endpoints`                                          | Dual-ship to extra endpoints                    |
-| `aggregator_stop_timeout`                                       | Timeout (s) for aggregator flush on stop        |
-| `apm_config.connection_limit`                                   | APM receiver connection limit                   |
-| `apm_config.connection_reset_interval`                          | Traces and stats connection reset period (secs) |
-| `apm_config.decoder_timeout`                                    | Trace decoder wait timeout, in milliseconds     |
-| `apm_config.decoders`                                           | Number of concurrent trace decoders             |
-| `apm_config.enable_container_tags_buffer`                       | Hold traces and stats for container tags        |
-| `apm_config.features`                                           | Beta APM feature flags                          |
-| `apm_config.filter_tags.reject`                                 | Tags that drop a trace                          |
-| `apm_config.filter_tags.require`                                | Tags a trace must have to be kept               |
-| `apm_config.filter_tags_regex.reject`                           | Tag patterns that drop a trace                  |
-| `apm_config.filter_tags_regex.require`                          | Tag patterns a trace must match to be kept      |
-| `apm_config.ignore_resources`                                   | Resource patterns whose traces are dropped      |
-| `apm_config.max_cpu_percent`                                    | trace-agent CPU target, in percent              |
-| `apm_config.max_memory`                                         | trace-agent memory target, in bytes             |
-| `apm_config.max_payload_size`                                   | Maximum trace payload size, in bytes            |
-| `apm_config.obfuscation.sql_exec_plan.enabled`                  | Obfuscate SQL execution plans                   |
-| `apm_config.obfuscation.sql_exec_plan_normalize.enabled`        | Normalize SQL execution plans                   |
-| `apm_config.receiver_timeout`                                   | APM receiver request timeout, in seconds        |
-| `apm_config.sql_obfuscation_mode`                               | SQL obfuscator mode                             |
-| `apm_config.telemetry.enabled`                                  | Enable the tracer telemetry proxy               |
-| `cri_socket_path`                                               | containerd/CRI socket path                      |
-| `dd_url`                                                        | Override intake endpoint URL                    |
-| `dogstatsd_mapper_cache_size`                                   | Mapper result LRU cache size                    |
-| `dogstatsd_queue_size`                                          | Packet channel buffer size                      |
-| `dogstatsd_workers_count`                                       | Number of DSD processing workers                |
-| `env`                                                           | Agent environment name                          |
-| `experimental.metrics_endpoint_routing.metric_allowlist`        | Per-endpoint metric allow lists                 |
-| `experimental.metrics_endpoint_routing.metric_prefix_allowlist` | Per-endpoint metric-prefix allow lists          |
-| `forwarder_apikey_validation_interval`                          | API key check interval (minutes)                |
-| `forwarder_high_prio_buffer_size`                               | High-priority request queue size                |
-| `forwarder_num_workers`                                         | Concurrent forwarder workers                    |
-| `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop         |
-| `log_enabled`                                                   | Deprecated name for `logs_enabled`              |
-| `log_level`                                                     | Log verbosity directives                        |
-| `logs_config.processing_rules`                                  | Global logs processing rules                    |
-| `logs_config.tag_filters`                                       | Include/exclude filters on log tags             |
-| `logs_enabled`                                                  | Enable the logs agent                           |
-| `min_tls_version`                                               | Minimum TLS version for HTTPS connections       |
-| `multi_region_failover.enabled`                                 | Enable multi-region failover mode               |
-| `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                 |
-| `otlp_config.logs.enabled`                                      | Enable OTLP logs ingestion                      |
-| `secret_backend_command`                                        | Path to the Agent secret-fetch executable       |
-| `secret_refresh_on_api_key_failure_interval`                    | Minutes between secret refreshes after a 403    |
-| `serializer_zstd_compressor_level`                              | Zstd compression level (Agent)                  |
-| `skip_ssl_validation`                                           | Skip TLS cert validation                        |
-| `statsd_forward_host`                                           | UDP packet forwarding destination host          |
-| `telemetry.dogstatsd_origin`                                    | Per-origin processed metrics and context counts |
+| Config Key                                                      | Description                                      |
+| --------------------------------------------------------------- | ------------------------------------------------ |
+| `additional_endpoints`                                          | Dual-ship to extra endpoints                     |
+| `aggregator_stop_timeout`                                       | Timeout (s) for aggregator flush on stop         |
+| `apm_config.connection_limit`                                   | APM receiver connection limit                    |
+| `apm_config.connection_reset_interval`                          | Traces and stats connection reset period (secs)  |
+| `apm_config.decoder_timeout`                                    | Trace decoder wait timeout, in milliseconds      |
+| `apm_config.decoders`                                           | Number of concurrent trace decoders              |
+| `apm_config.enable_container_tags_buffer`                       | Hold traces and stats for container tags         |
+| `apm_config.features`                                           | Beta APM feature flags                           |
+| `apm_config.filter_tags.reject`                                 | Tags that drop a trace                           |
+| `apm_config.filter_tags.require`                                | Tags a trace must have to be kept                |
+| `apm_config.filter_tags_regex.reject`                           | Tag patterns that drop a trace                   |
+| `apm_config.filter_tags_regex.require`                          | Tag patterns a trace must match to be kept       |
+| `apm_config.ignore_resources`                                   | Resource patterns whose traces are dropped       |
+| `apm_config.max_cpu_percent`                                    | trace-agent CPU target, in percent               |
+| `apm_config.max_memory`                                         | trace-agent memory target, in bytes              |
+| `apm_config.max_payload_size`                                   | Maximum trace payload size, in bytes             |
+| `apm_config.obfuscation.sql_exec_plan.enabled`                  | Obfuscate SQL execution plans                    |
+| `apm_config.obfuscation.sql_exec_plan_normalize.enabled`        | Normalize SQL execution plans                    |
+| `apm_config.receiver_timeout`                                   | APM receiver request timeout, in seconds         |
+| `apm_config.span_derived_primary_tags`                          | Span tags that become extra APM stats dimensions |
+| `apm_config.sql_obfuscation_mode`                               | SQL obfuscator mode                              |
+| `apm_config.telemetry.enabled`                                  | Enable the tracer telemetry proxy                |
+| `cri_socket_path`                                               | containerd/CRI socket path                       |
+| `dd_url`                                                        | Override intake endpoint URL                     |
+| `dogstatsd_mapper_cache_size`                                   | Mapper result LRU cache size                     |
+| `dogstatsd_queue_size`                                          | Packet channel buffer size                       |
+| `dogstatsd_workers_count`                                       | Number of DSD processing workers                 |
+| `env`                                                           | Agent environment name                           |
+| `experimental.metrics_endpoint_routing.metric_allowlist`        | Per-endpoint metric allow lists                  |
+| `experimental.metrics_endpoint_routing.metric_prefix_allowlist` | Per-endpoint metric-prefix allow lists           |
+| `forwarder_apikey_validation_interval`                          | API key check interval (minutes)                 |
+| `forwarder_high_prio_buffer_size`                               | High-priority request queue size                 |
+| `forwarder_num_workers`                                         | Concurrent forwarder workers                     |
+| `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop          |
+| `log_enabled`                                                   | Deprecated name for `logs_enabled`               |
+| `log_level`                                                     | Log verbosity directives                         |
+| `logs_config.processing_rules`                                  | Global logs processing rules                     |
+| `logs_config.tag_filters`                                       | Include/exclude filters on log tags              |
+| `logs_enabled`                                                  | Enable the logs agent                            |
+| `min_tls_version`                                               | Minimum TLS version for HTTPS connections        |
+| `multi_region_failover.enabled`                                 | Enable multi-region failover mode                |
+| `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                  |
+| `otlp_config.logs.enabled`                                      | Enable OTLP logs ingestion                       |
+| `secret_backend_command`                                        | Path to the Agent secret-fetch executable        |
+| `secret_refresh_on_api_key_failure_interval`                    | Minutes between secret refreshes after a 403     |
+| `serializer_zstd_compressor_level`                              | Zstd compression level (Agent)                   |
+| `serverless.enabled`                                            | Run in a serverless context                      |
+| `skip_ssl_validation`                                           | Skip TLS cert validation                         |
+| `statsd_forward_host`                                           | UDP packet forwarding destination host           |
+| `telemetry.dogstatsd_origin`                                    | Per-origin processed metrics and context counts  |
 
 ### `additional_endpoints`
 
@@ -851,6 +854,23 @@ endpoints it serves, `/v1.0/traces`, as the trace-agent does: a request still wa
 decoder is answered with `429 Too Many Requests`, and a body not read in time with
 `408 Request Timeout`. The trace-agent behind the relay applies it to the requests ADP
 forwards to it.
+
+### `apm_config.span_derived_primary_tags`
+
+As in the trace-agent, ADP honors `apm_config.span_derived_primary_tags` only when it runs in the
+Datadog Azure App Services extension, which sets `DD_AZURE_APP_SERVICES=1`, or when `serverless.enabled`
+is set. In any other context, ADP ignores the setting.
+
+For each listed tag that a span has with a non-empty value, ADP adds a `key:value` entry to the
+`additional_metric_tags` of the stats of the span, and spans with different values get separate stats.
+A value longer than 200 bytes becomes `agent_blocked_value`.
+
+ADP differs from the trace-agent in these ways:
+
+- ADP reads only the string attributes of a span, so a numeric attribute never becomes a dimension.
+- ADP doesn't count the values that it replaces with `agent_blocked_value`.
+- The trace-agent sets `serverless.enabled` in code when it runs in serverless-init. ADP reads
+  `serverless.enabled` only from its configuration.
 
 ### `apm_config.sql_obfuscation_mode`
 
@@ -1263,6 +1283,14 @@ clamped to `0` with a warning, matching the Agent's own tolerance of the value.
 ### `serializer_zstd_compressor_level`
 
 The Core Agent's zstd compression level. ADP prefers `data_plane.serializer_zstd_compressor_level`; when that is unset, ADP applies this value if you set it explicitly, and otherwise uses its own default of 3. Setting this key to the Agent's default of 1 therefore compresses at level 1.
+
+### `serverless.enabled`
+
+ADP doesn't support serverless environments. It reads `serverless.enabled` only to decide whether
+`apm_config.span_derived_primary_tags` applies. The setting has no other effect.
+
+Like the Agent, ADP doesn't read `serverless.enabled` from the environment: `DD_SERVERLESS_ENABLED` has no
+effect.
 
 ### `skip_ssl_validation`
 

@@ -3,6 +3,7 @@
 //! Aggregates traces into time-bucketed statistics, producing `TraceStats` events.
 
 use std::{
+    mem::size_of,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -93,6 +94,12 @@ pub struct ApmStatsTransformConfiguration {
     /// Custom span tags promoted to peer tags, in addition to those from the semantic registry.
     pub peer_tags: Vec<MetaString>,
 
+    /// Span tags whose values become extra stats dimensions, from `apm_config.span_derived_primary_tags`.
+    ///
+    /// The list is empty unless the setting applies: the trace-agent honors it only in the Azure App Services
+    /// extension or with `serverless.enabled`. The stats carry the values of these tags as `additional_metric_tags`.
+    pub span_derived_primary_tags: Vec<MetaString>,
+
     /// Environment used for traces whose spans and payload carry none.
     pub agent_env: AgentEnv,
 
@@ -169,7 +176,8 @@ impl TransformBuilder for ApmStatsTransformConfiguration {
             self.semantic_registry.clone(),
             bucket_duration_ns,
             now_nanos(),
-        );
+        )
+        .with_additional_metric_tag_keys(&self.span_derived_primary_tags);
 
         let tag_resolver = container_tags::resolver(
             self.workload_provider.clone(),
@@ -741,8 +749,21 @@ async fn dispatch_stats(context: &TransformContext, events: Vec<TraceStats>) -> 
 }
 
 /// Estimates the bytes that a stats payload holds while it waits for the tags of its container.
+///
+/// Each grouped entry counts for the trace-agent's flat estimate, and the additional metric tags of the entry count on
+/// top of it, since a tag value is up to 200 bytes.
 fn estimated_size(payload: &ClientStatsPayload) -> usize {
-    (count_grouped_entries(payload) * BYTES_PER_STATS_ENTRY).max(BYTES_PER_STATS_ENTRY)
+    let additional_metric_tags_size: usize = payload
+        .stats()
+        .iter()
+        .flat_map(|bucket| bucket.stats())
+        .flat_map(|group| group.additional_metric_tags())
+        .map(|tag| size_of::<MetaString>().saturating_add(tag.len()))
+        .sum();
+    count_grouped_entries(payload)
+        .saturating_mul(BYTES_PER_STATS_ENTRY)
+        .saturating_add(additional_metric_tags_size)
+        .max(BYTES_PER_STATS_ENTRY)
 }
 
 /// Returns the current time as nanoseconds since Unix epoch.
@@ -815,6 +836,7 @@ mod tests {
             bucket_duration: DEFAULT_FLUSH_INTERVAL,
             peer_tags_aggregation: false,
             peer_tags: Vec::new(),
+            span_derived_primary_tags: Vec::new(),
             agent_env,
             default_hostname: None,
             workload_provider: None,
@@ -822,6 +844,40 @@ mod tests {
             semantic_registry: SemanticRegistryProvider::default(),
             disable_cid_stats: false,
             disable_process_stats: false,
+        }
+    }
+
+    #[test]
+    fn the_estimated_size_of_pending_stats_grows_with_the_additional_metric_tag_bytes() {
+        let group = |tags: &[&str]| {
+            ClientGroupedStats::new("svc", "op", "res")
+                .with_additional_metric_tags(tags.iter().map(|tag| MetaString::from(*tag)).collect())
+        };
+        let payload = |groups: Vec<ClientGroupedStats>| {
+            ClientStatsPayload::new("host", "env", "1.0").with_stats(vec![ClientStatsBucket::new(0, 1, groups)])
+        };
+        let long_tag = "k".repeat(205);
+        let tag_size = |len: usize| size_of::<MetaString>() + len;
+
+        for (name, payload, expected) in [
+            ("no stats", payload(vec![]), BYTES_PER_STATS_ENTRY),
+            (
+                "no tags",
+                payload(vec![group(&[]), group(&[])]),
+                2 * BYTES_PER_STATS_ENTRY,
+            ),
+            (
+                "tags of one group",
+                payload(vec![group(&["a:1", "b:22"])]),
+                BYTES_PER_STATS_ENTRY + tag_size(3) + tag_size(4),
+            ),
+            (
+                "four long tags",
+                payload(vec![group(&[&long_tag, &long_tag, &long_tag, &long_tag]), group(&[])]),
+                2 * BYTES_PER_STATS_ENTRY + 4 * tag_size(205),
+            ),
+        ] {
+            assert_eq!(estimated_size(&payload), expected, "{name}");
         }
     }
 
@@ -943,6 +999,87 @@ mod tests {
             }
         }
         assert_eq!(peer_tags, ["custom.remote.service:billing"]);
+    }
+
+    /// Runs one trace per value through a transform built from `config`, and returns the additional metric tags of
+    /// the stats groups that come out, in sorted order.
+    async fn additional_metric_tags_of_stats(
+        config: ApmStatsTransformConfiguration, values: &[Option<&str>],
+    ) -> Vec<Vec<String>> {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        let (control, mut outputs) = TestComponentDriver::transform(config)
+            .await
+            .expect("the transform should start");
+        for (index, value) in values.iter().enumerate() {
+            let mut meta = FastHashMap::default();
+            if let Some(value) = value {
+                meta.insert(MetaString::from("aas.site.name"), MetaString::from(*value));
+            }
+            let span = make_top_level_span(
+                align_ts(now_nanos(), BUCKET_DURATION_NS),
+                index as u64 + 1,
+                100,
+                0,
+                "svc",
+                "resource",
+                0,
+                Some(meta),
+            );
+            control
+                .send_event(Event::Trace(Trace::new(vec![span], TraceIngestInfo::Datadog)))
+                .await;
+        }
+        control.shutdown().await.expect("run should succeed");
+
+        let mut tags = Vec::new();
+        for event in outputs.default_output().collect_events().await {
+            let Event::TraceStats(stats) = event else { continue };
+            for grouped in stats
+                .stats()
+                .iter()
+                .flat_map(|payload| payload.stats())
+                .flat_map(|bucket| bucket.stats())
+            {
+                tags.push(
+                    grouped
+                        .additional_metric_tags()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                );
+            }
+        }
+        tags.sort();
+        tags
+    }
+
+    #[tokio::test]
+    async fn span_derived_primary_tags_become_stats_dimensions_through_the_configuration() {
+        let config = ApmStatsTransformConfiguration {
+            span_derived_primary_tags: vec![MetaString::from("aas.site.name")],
+            ..stats_configuration(AgentEnv::resolve(None, Some("prod"), &[], &[]))
+        };
+
+        let tags = additional_metric_tags_of_stats(config, &[Some("site-a"), Some("site-b"), None]).await;
+
+        assert_eq!(
+            tags,
+            vec![
+                Vec::<String>::new(),
+                vec!["aas.site.name:site-a".to_string()],
+                vec!["aas.site.name:site-b".to_string()],
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_span_derived_primary_tags_the_stats_have_no_extra_dimensions() {
+        let config = stats_configuration(AgentEnv::resolve(None, Some("prod"), &[], &[]));
+
+        let tags = additional_metric_tags_of_stats(config, &[Some("site-a"), Some("site-b"), None]).await;
+
+        assert_eq!(tags, vec![Vec::<String>::new()], "the three spans share one group");
     }
 
     #[tokio::test]
@@ -2961,6 +3098,13 @@ mod tests {
         );
     }
 
+    /// A measured span that ends at `end`, after lasting 100 milliseconds.
+    fn measured_span_ending_at(end: u64) -> Span {
+        let mut attrs = FastHashMap::default();
+        attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+        Span::new("svc", "op", "res", "web", 1, 0, end - 100_000_000, 100_000_000, 0).with_attributes(attrs)
+    }
+
     /// The `(start, duration)` of every bucket in the stats events.
     fn bucket_bounds(events: Vec<Event>) -> Vec<(u64, u64)> {
         let mut bounds = Vec::new();
@@ -2988,10 +3132,7 @@ mod tests {
         let (control, mut outputs) = TestComponentDriver::transform(config)
             .await
             .expect("the transform should start");
-        let trace = Trace::new(
-            vec![measured_span_at(now_nanos() - 100_000_000, 1, 0, &[])],
-            TraceIngestInfo::Datadog,
-        );
+        let trace = Trace::new(vec![measured_span_ending_at(now_nanos())], TraceIngestInfo::Datadog);
         control.send_event(Event::Trace(trace)).await;
         control.shutdown().await.expect("the transform should stop cleanly");
 
@@ -3016,10 +3157,7 @@ mod tests {
             .transform(config)
             .await
             .expect("the transform should start");
-        let trace = Trace::new(
-            vec![measured_span_at(now_nanos() - 100_000_000, 1, 0, &[])],
-            TraceIngestInfo::Datadog,
-        );
+        let trace = Trace::new(vec![measured_span_ending_at(now_nanos())], TraceIngestInfo::Datadog);
         control.send_event(Event::Trace(trace)).await;
 
         outputs

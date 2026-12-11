@@ -182,11 +182,11 @@ impl Source for Liveness {
                     let (metric, service_check) = self.signals_at(get_unix_timestamp());
 
                     if let Err(error) = context.dispatcher().dispatch_one_named("metrics", metric).await {
-                        warn!(error = %error, "Failed to dispatch liveness metric.");
+                        warn!(%error, "Failed to dispatch liveness metric.");
                     }
 
                     if let Err(error) = context.dispatcher().dispatch_one_named("service_checks", service_check).await {
-                        warn!(error = %error, "Failed to dispatch liveness service check.");
+                        warn!(%error, "Failed to dispatch liveness service check.");
                     }
                 },
             }

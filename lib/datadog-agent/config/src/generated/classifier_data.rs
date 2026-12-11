@@ -41,7 +41,7 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
     },
     ClassifierEntry {
         yaml_path: "apm_config.disable_rare_sampler",
-        support_level: SupportLevel::Incompatible(Severity::Low),
+        support_level: SupportLevel::Incompatible(Severity::Medium),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
         default: DefaultValue::Json("false"),
         presence_matters: true,

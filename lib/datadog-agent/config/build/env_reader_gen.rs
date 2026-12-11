@@ -13,7 +13,8 @@
 //! - [`EnvBinding::Standard`] and [`EnvBinding::None`] derive `DD_` + `UPPER(dotted_path)` with `.`
 //!   replaced by `_`. `None` (`no-env`) still derives a name because a `no-env` field can be reached
 //!   through the standard form via the Agent's bespoke handling (for example `proxy.http` through
-//!   `DD_PROXY_HTTP`); a field with genuinely no variable only yields a dead entry that never fires.
+//!   `DD_PROXY_HTTP`); a field with genuinely no variable only yields a dead entry that never fires. The exception
+//!   is [`NO_ENV_KEYS`], whose entries have no variable, since a variable would be read as the key's value.
 //! - A [`EnvBinding::Standard`] key with former names (`renamed_from`) derives a name from each
 //!   former name too, ahead of its own, as `BindEnvAndSetDefaultWithDeprecation` does. A modeled
 //!   [`EnvBinding::Overridden`] key with former names fails the build.
@@ -31,6 +32,13 @@ use std::path::Path;
 use datadog_agent_config_overlay_model::schema_gen::{self, EnvParser, FieldInfo, FieldType, FormerName};
 use datadog_agent_config_overlay_model::{KnownEntry, SchemaOverlay};
 use indexmap::IndexMap;
+
+/// The `no-env` keys that the Agent reads from its configuration only, and that must not read an environment variable.
+///
+/// The Agent declares `serverless.enabled` with `SetDefault`, and serverless-init sets it in code, so
+/// `DD_SERVERLESS_ENABLED` has no effect on the Agent. A derived variable would also make a value such as `yes` abort
+/// the load.
+const NO_ENV_KEYS: &[&str] = &["serverless.enabled"];
 
 pub fn generate(overlay: &SchemaOverlay, schema_map: &IndexMap<String, FieldInfo>, manifest_dir: &Path) {
     let mut keys: Vec<&String> = overlay
@@ -64,7 +72,11 @@ pub fn generate(overlay: &SchemaOverlay, schema_map: &IndexMap<String, FieldInfo
     for key in keys {
         let info = schema_map.get(key.as_str());
 
-        let env_vars = schema_gen::env_var_names(key, info);
+        let env_vars = if NO_ENV_KEYS.contains(&key.as_str()) {
+            Vec::new()
+        } else {
+            schema_gen::env_var_names(key, info)
+        };
         let saturates = overlay
             .inventory
             .get(key.as_str())

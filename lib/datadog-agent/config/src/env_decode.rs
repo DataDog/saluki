@@ -74,6 +74,13 @@ pub enum EnvDecode {
     /// It stores any other value, such as invalid JSON or a JSON object, as the string it is, and the
     /// consumer rejects that string only when the feature that uses the key runs.
     JsonArrayOrRawString,
+    /// A JSON array, else an empty array.
+    ///
+    /// For a key with a list default and `env_parser: json` whose consumer decodes the value itself. The Agent decodes
+    /// the value of such a key into a string list (`ParseEnvJSON`, `pkg/config/nodetreemodel/config.go`). When the
+    /// value isn't a JSON array, it logs an error and reads the value as an empty list, which still replaces a value
+    /// from the configuration file.
+    JsonArrayOrEmpty,
     /// A JSON object, else an empty object.
     ///
     /// For a key with a map default and `env_parser: json` whose consumer decodes the value itself. The Agent decodes
@@ -110,6 +117,10 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
         EnvDecode::JsonArrayOrRawString => Ok(match parse_json(raw) {
             Ok(array @ Value::Array(_)) => array,
             _ => Value::String(raw.to_string()),
+        }),
+        EnvDecode::JsonArrayOrEmpty => Ok(match parse_json(raw) {
+            Ok(array @ Value::Array(_)) => array,
+            _ => Value::Array(Vec::new()),
         }),
         EnvDecode::JsonObjectOrEmpty => Ok(json_object_or_empty(raw).unwrap_or_else(|_| Value::Object(Map::new()))),
         EnvDecode::CommaSeparated => Ok(comma_separated(raw)),
@@ -363,6 +374,17 @@ mod tests {
                 Value::String(raw.into()),
                 "{raw}"
             );
+        }
+    }
+
+    #[test]
+    fn json_array_or_empty_reads_anything_but_a_json_array_as_an_empty_array() {
+        assert_eq!(
+            decode(r#"["a","b"]"#, EnvDecode::JsonArrayOrEmpty).unwrap(),
+            arr(&["a", "b"])
+        );
+        for raw in ["null", "not json", "a b", r#"{"a":"b"}"#, r#""a""#, "5"] {
+            assert_eq!(decode(raw, EnvDecode::JsonArrayOrEmpty).unwrap(), arr(&[]), "{raw}");
         }
     }
 

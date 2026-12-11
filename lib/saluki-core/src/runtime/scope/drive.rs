@@ -532,9 +532,9 @@ impl ScopeRuntime {
             let aborted = reported_abort_count(&result);
             self.aborted += aborted;
             if abnormal && aborted == 0 {
-                warn!(scope = self.scope.name(), child_name = %child_name, ?result, "Scope child exited with an error while its owner was stopping.");
+                warn!(scope = self.scope.name(), %child_name, ?result, "Scope child exited with an error while its owner was stopping.");
             } else {
-                debug!(scope = self.scope.name(), child_name = %child_name, "Scope child exited while its owner was stopping.");
+                debug!(scope = self.scope.name(), %child_name, "Scope child exited while its owner was stopping.");
             }
             return None;
         }
@@ -542,7 +542,7 @@ impl ScopeRuntime {
         if config.restart().should_restart(abnormal) {
             match self.restart_state.evaluate_restart() {
                 RestartAction::Restart(_) => {
-                    warn!(scope = self.scope.name(), child_name = %child_name, ?result, "Scope child terminated, restarting.");
+                    warn!(scope = self.scope.name(), %child_name, ?result, "Scope child terminated, restarting.");
                     let spec = self.roster.get(child_id).expect("present for restart").spec.clone();
                     match self.worker_state.add_worker(child_id, &spec, &config) {
                         Ok(started) => {
@@ -554,7 +554,7 @@ impl ScopeRuntime {
                         // owner in the same way.
                         Err(e) => {
                             self.roster.remove(child_id);
-                            error!(scope = self.scope.name(), child_name = %child_name, error = %e, "Failed to restart scope child.");
+                            error!(scope = self.scope.name(), %child_name, error = %e, "Failed to restart scope child.");
                             return Some(child_terminated(child_name, e.to_string()));
                         }
                     }
@@ -563,7 +563,7 @@ impl ScopeRuntime {
                 // that the next level of the supervision tree can try again.
                 RestartAction::Shutdown => {
                     self.roster.remove(child_id);
-                    error!(scope = self.scope.name(), child_name = %child_name, ?result, "Scope child exceeded its scope's restart limit; failing the scope's owner.");
+                    error!(scope = self.scope.name(), %child_name, ?result, "Scope child exceeded its scope's restart limit; failing the scope's owner.");
                     return Some(WorkerError::Runtime(
                         ScopeError::ChildRestartLimit { child_name }.into(),
                     ));
@@ -575,9 +575,9 @@ impl ScopeRuntime {
         // because a hosted child has no other path back to its owner.
         self.roster.remove(child_id);
         if abnormal {
-            warn!(scope = self.scope.name(), child_name = %child_name, ?result, "Scope child exited with an error and is not eligible for restart.");
+            warn!(scope = self.scope.name(), %child_name, ?result, "Scope child exited with an error and is not eligible for restart.");
         } else {
-            debug!(scope = self.scope.name(), child_name = %child_name, "Scope child exited and is not eligible for restart.");
+            debug!(scope = self.scope.name(), %child_name, "Scope child exited and is not eligible for restart.");
         }
 
         (needed || (abnormal && forwards_failures)).then(|| child_terminated(child_name, describe_exit(&result)))
@@ -603,11 +603,11 @@ impl ScopeRuntime {
         }
 
         if requested {
-            warn!(scope = self.scope.name(), child_name = %child_name, ?result, "Scope child exited with an error while its owner was stopping.");
+            warn!(scope = self.scope.name(), %child_name, ?result, "Scope child exited with an error while its owner was stopping.");
             return None;
         }
 
-        warn!(scope = self.scope.name(), child_name = %child_name, ?result, "Scope child exited with an error as its scope closed.");
+        warn!(scope = self.scope.name(), %child_name, ?result, "Scope child exited with an error as its scope closed.");
         if config.edge() != Edge::Needed && !config.forwards_failures() {
             return None;
         }

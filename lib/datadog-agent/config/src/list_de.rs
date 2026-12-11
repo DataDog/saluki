@@ -47,7 +47,7 @@ where
             while let Some(item) = seq.next_element::<serde_json::Value>()? {
                 let value = cast_to_string(&item).unwrap_or_else(|_| {
                     warn!(
-                        item = %item,
+                        %item,
                         "Reading a list item that is not a string, a number, or a boolean as an empty string. \
                          Write the item as a string, such as `\"key:value\"`."
                     );

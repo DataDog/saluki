@@ -345,6 +345,7 @@ pub struct ClientGroupedStats {
     http_method: MetaString,
     http_endpoint: MetaString,
     service_source: MetaString,
+    additional_metric_tags: Vec<MetaString>,
 
     // Aggregated values
     hits: u64,
@@ -426,6 +427,12 @@ impl ClientGroupedStats {
     /// Sets the service source, which says where the service name of the spans came from.
     pub fn with_service_source(mut self, service_source: impl Into<MetaString>) -> Self {
         self.service_source = service_source.into();
+        self
+    }
+
+    /// Sets the additional metric tags, the extra `key:value` dimensions of the stats.
+    pub fn with_additional_metric_tags(mut self, additional_metric_tags: Vec<MetaString>) -> Self {
+        self.additional_metric_tags = additional_metric_tags;
         self
     }
 
@@ -538,6 +545,11 @@ impl ClientGroupedStats {
     /// Returns the service source.
     pub fn service_source(&self) -> &str {
         &self.service_source
+    }
+
+    /// Returns the additional metric tags.
+    pub fn additional_metric_tags(&self) -> &[MetaString] {
+        &self.additional_metric_tags
     }
 
     // Getters for aggregated values
