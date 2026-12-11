@@ -16,5 +16,5 @@ Paths and type names can move. If the page is out of date, tell the user and upd
 change.
 
 Known configuration issues that either need to be fixed, or are being tolerated as is, are listed in
-`docs/development/configuration-system.md`. That is the place to record bugs and issue for
+`docs/development/configuration-issues.md`. That is the place to record bugs and issue for
 follow-up.
