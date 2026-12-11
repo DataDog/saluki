@@ -28,6 +28,7 @@ pub trait DatadogConfigWitness {
     fn consume_apm_config_connection_reset_interval(&mut self, value: i64);
     fn consume_apm_config_decoder_timeout(&mut self, value: i64);
     fn consume_apm_config_decoders(&mut self, value: i64);
+    fn consume_apm_config_enable_container_tags_buffer(&mut self, value: bool);
     fn consume_apm_config_enable_rare_sampler(&mut self, value: bool);
     fn consume_apm_config_env(&mut self, value: String);
     fn consume_apm_config_error_tracking_standalone_enabled(&mut self, value: bool);
@@ -203,6 +204,7 @@ pub trait DatadogConfigWitness {
     fn consume_log_to_console(&mut self, value: bool);
     fn consume_log_to_syslog(&mut self, value: bool);
     fn consume_logs_config_processing_rules(&mut self, value: ::serde_json::Value);
+    fn consume_logs_config_tag_filters(&mut self, value: ::serde_json::Value);
     fn consume_logs_enabled(&mut self, value: bool);
     fn consume_metric_filterlist(&mut self, value: Vec<String>);
     fn consume_metric_filterlist_match_prefix(&mut self, value: bool);
@@ -347,6 +349,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_apm_config_connection_reset_interval(config.apm_config.connection_reset_interval.clone());
     consumer.consume_apm_config_decoder_timeout(config.apm_config.decoder_timeout.clone());
     consumer.consume_apm_config_decoders(config.apm_config.decoders.clone());
+    consumer.consume_apm_config_enable_container_tags_buffer(config.apm_config.enable_container_tags_buffer.clone());
     consumer.consume_apm_config_enable_rare_sampler(config.apm_config.enable_rare_sampler.clone());
     consumer.consume_apm_config_env(config.apm_config.env.clone());
     consumer.consume_apm_config_error_tracking_standalone_enabled(
@@ -592,6 +595,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_log_to_console(config.log_to_console.clone());
     consumer.consume_log_to_syslog(config.log_to_syslog.clone());
     consumer.consume_logs_config_processing_rules(config.logs_config.processing_rules.clone());
+    consumer.consume_logs_config_tag_filters(config.logs_config.tag_filters.clone());
     consumer.consume_logs_enabled(config.logs_enabled.clone());
     consumer.consume_metric_filterlist(config.metric_filterlist.clone());
     consumer.consume_metric_filterlist_match_prefix(config.metric_filterlist_match_prefix.clone());

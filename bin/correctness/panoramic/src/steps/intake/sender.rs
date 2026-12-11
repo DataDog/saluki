@@ -1285,7 +1285,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::core::backend::{Exec, Realized};
+    use crate::core::backends::{Exec, Realized};
     use crate::core::case::CASE_FILE;
     use crate::core::observe::{Kept, Observation};
     use crate::core::participant::Os;

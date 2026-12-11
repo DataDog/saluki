@@ -842,6 +842,10 @@ pub struct ApmConfig {
     #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
     pub decoders: i64,
 
+    #[serde(default = "defaults::default_bool::<true>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub enable_container_tags_buffer: bool,
+
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub enable_rare_sampler: bool,
@@ -964,6 +968,7 @@ impl Default for ApmConfig {
             connection_reset_interval: Default::default(),
             decoder_timeout: defaults::default_u64::<i64, 1000>(),
             decoders: Default::default(),
+            enable_container_tags_buffer: defaults::default_bool::<true>(),
             enable_rare_sampler: Default::default(),
             env: Default::default(),
             error_tracking_standalone: Default::default(),
@@ -1653,12 +1658,16 @@ impl Default for ExperimentalMetricsEndpointRouting {
 pub struct LogsConfig {
     #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
     pub processing_rules: ::serde_json::Value,
+
+    #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
+    pub tag_filters: ::serde_json::Value,
 }
 
 impl Default for LogsConfig {
     fn default() -> Self {
         Self {
             processing_rules: Default::default(),
+            tag_filters: Default::default(),
         }
     }
 }

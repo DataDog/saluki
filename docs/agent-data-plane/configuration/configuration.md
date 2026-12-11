@@ -75,7 +75,6 @@ tracking.
 | `logs_config.sender_recovery_interval`                          | Backoff error decrease per success                | [#2974] |
 | `logs_config.sender_recovery_reset`                             | Reset backoff errors on success                   | [#2974] |
 | `logs_config.socks5_proxy_address`                              | SOCKS5 proxy address for TCP logs                 | [#2976] |
-| `logs_config.tag_filters`                                       | Include/exclude filters on log tags               | [#3228] |
 | `logs_config.use_compression`                                   | Enable payload compression                        | [#2973] |
 | `logs_config.use_http`                                          | Force the HTTP transport                          | [#2976] |
 | `logs_config.use_port_443`                                      | Send TCP logs to the 443 intake                   | [#2976] |
@@ -622,6 +621,7 @@ default values.
 | `apm_config.connection_reset_interval`                          | Traces and stats connection reset period (secs) |
 | `apm_config.decoder_timeout`                                    | Trace decoder wait timeout, in milliseconds     |
 | `apm_config.decoders`                                           | Number of concurrent trace decoders             |
+| `apm_config.enable_container_tags_buffer`                       | Hold traces and stats for container tags        |
 | `apm_config.features`                                           | Beta APM feature flags                          |
 | `apm_config.filter_tags.reject`                                 | Tags that drop a trace                          |
 | `apm_config.filter_tags.require`                                | Tags a trace must have to be kept               |
@@ -651,6 +651,7 @@ default values.
 | `log_enabled`                                                   | Deprecated name for `logs_enabled`              |
 | `log_level`                                                     | Log verbosity directives                        |
 | `logs_config.processing_rules`                                  | Global logs processing rules                    |
+| `logs_config.tag_filters`                                       | Include/exclude filters on log tags             |
 | `logs_enabled`                                                  | Enable the logs agent                           |
 | `min_tls_version`                                               | Minimum TLS version for HTTPS connections       |
 | `multi_region_failover.enabled`                                 | Enable multi-region failover mode               |
@@ -722,6 +723,26 @@ at once on the trace endpoints it serves, `/v1.0/traces`. The trace-agent behind
 relay applies the limit to the trace endpoints ADP forwards to it. As in the trace-agent, `0`
 means half the available parallelism, and at least one. ADP reads a negative value as `0`,
 with a warning, where the trace-agent fails to start.
+
+### `apm_config.enable_container_tags_buffer`
+
+The buffer is active only in Kubernetes, including EKS Fargate. ADP detects Kubernetes from the
+`KUBERNETES_SERVICE_PORT` or `KUBERNETES` environment variable. The buffer looks up high
+cardinality container tags, and a container with a `kube_` tag is complete. It retries each
+second, and releases pending items on the first tick after their 12-second wait. A timed-out
+container stays denied for two minutes after the last lookup. Pending items use at most 10% of
+`apm_config.max_memory`, or 7 MB when that limit is `0`. When the buffer is on, the tags of the
+container replace the container tags of a trace. The buffer flushes pending traces and stats
+when their components stop.
+
+ADP differs from the trace-agent in these ways:
+
+- ADP has one 12-second limit. The trace-agent has a 12-second limit and a hard limit one second
+  later.
+- ADP decides that a container is complete from its `kube_` tags only. It doesn't use the
+  completeness flag of the tagger.
+- ADP doesn't set the container debug fields of a payload.
+- ADP names the buffer metrics by its own conventions.
 
 ### `apm_config.features`
 
@@ -1119,6 +1140,22 @@ these ways:
 - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
   `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
   is, so a pattern that relies on those escapes doesn't match in ADP.
+
+### `logs_config.tag_filters`
+
+The core Agent removes the tags that these filters match from the `ddtags` of every log it
+sends. ADP does the same for check logs and for OTLP logs it handles natively. The message,
+source, service, and hostname of a log are never filtered.
+
+Like the Agent, ADP only reads the filters when `logs_enabled` (or its deprecated spelling
+`log_enabled`) is `true`, and never fails to start on them. A pattern that isn't valid is
+logged and skipped. A value that doesn't decode, such as one with an unknown field, is logged
+and no tags are filtered.
+
+ADP decodes a string that holds a JSON object as the Agent decodes one from its configuration
+file: like a map, with weakly typed patterns, and with an error for an unknown field. The Agent
+decodes a string that a secret resolves to more strictly, with `encoding/json`: it ignores an
+unknown field, and rejects a pattern that isn't a JSON string.
 
 ### `logs_enabled`
 
@@ -2255,4 +2292,3 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#3090]: https://github.com/DataDog/saluki/issues/3090
 [#3091]: https://github.com/DataDog/saluki/issues/3091
 [#3092]: https://github.com/DataDog/saluki/issues/3092
-[#3228]: https://github.com/DataDog/saluki/issues/3228

@@ -96,7 +96,7 @@ mod scripted {
     use tokio::io::{AsyncWrite, AsyncWriteExt as _};
     use tokio::time::Instant;
 
-    use crate::core::backend::{Exec, Realized};
+    use crate::core::backends::{Exec, Realized};
     use crate::core::case::{self, CASE_FILE};
     use crate::core::handle::{Handle, HandleError};
     use crate::core::observe::{Kept, Observation};

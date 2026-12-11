@@ -326,9 +326,32 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   Panoramic replaces the base image's entrypoint with one that starts the Agent and then ADP, writes their logs and
   exit records, and restarts nothing. It keeps the container up after both exit, so panoramic can read what they left.
 
-**`datadog-intake`.** It takes no `with`. It has the endpoints `api` (HTTP) and `dogstatsd_forward` (UDP), and the
-operation `dump`. Connect an `agent-adp` or `agent` participant to its `api` endpoint as `intake`. On macOS and Windows,
-only `agent-adp` takes `intake`.
+**`datadog-intake`.** It has the endpoints `api` (HTTP) and `dogstatsd_forward` (UDP), and the operation `dump`.
+Connect an `agent-adp` or `agent` participant to its `api` endpoint as `intake`. On macOS and Windows, only `agent-adp`
+takes `intake`.
+
+- *`with`.* `grpc: true` makes the intake also accept gRPC, on a `grpc` endpoint. Without it the intake has no such
+  endpoint, and plans as it always has. The listener knows no service: it accepts a call to any method path, and only
+  a protocol that the case names reads the messages of a call. For each call the intake records the method path, the
+  headers, with the values of credentials replaced, and, for a method that a protocol handles, the messages, as base64.
+  The record is at `/grpc/dump_requests` on the `api` endpoint, and the `dump` operation does not include it. A call to
+  a method that no protocol handles is answered at once with `UNIMPLEMENTED`, which says how to name a protocol, and
+  the intake logs a warning. Its messages are not read, so it is not left waiting for an answer that only the end of the
+  stream would bring. `grpc: {methods: [<name>, ...]}` names the protocols that the intake decodes, which it knows by
+  name: see [Adding a gRPC protocol to the intake](#adding-a-grpc-protocol-to-the-intake). A name the intake does not
+  know stops it at startup, with the names it does, so the case fails at once. A sender may compress its messages with
+  gzip or zstd, and the intake keeps each message once decompressed. No participant type connects to the `grpc`
+  endpoint yet.
+- *Request records.* The intake keeps a record of each HTTP request that it stores, on the routes
+  `/metrics/dump_requests`, `/traces/dump_span_requests`, `/traces/dump_stats_requests`, `/logs/dump`,
+  `/events/dump_requests` and `/service_checks/dump_requests`. A record has a `seq` and a `received_at`. One counter
+  gives the `seq`, starting at 1, so it is the order of the requests: the records of a route are in `seq` order, and the
+  numbers on a route have gaps. A request that the intake does not store gets no number. A trace stats request that the intake rejects with `400`
+  gets a number, because the intake stores it before it merges it. `received_at` is the
+  intake's own clock, in RFC 3339 UTC with milliseconds. It is for a person who reads a dump: do not compare it with any
+  other clock. `?after=<seq>` on each of these routes answers only the records with a greater `seq`. `/requests/latest`
+  answers one row for each route and `User-Agent`, with the number of records and the `seq` and `received_at` of the
+  latest, without any items. Use it to find out whether the intake got something new.
 
 **`millstone`.** It runs two senders in one container with the same seed, so each sends the same payloads. The case
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
@@ -350,6 +373,24 @@ them. Each participant type picks them for the realization:
 | Linux container, pod | `/usr/local/bin/datadog-intake` and `/usr/local/bin/millstone` in `saluki-images/correctness-tools:latest`, which `make build-correctness-tools-image` builds. |
 | macOS host process | `target/release/datadog-intake` and `target/release/millstone`, which `make build-correctness-tools-host` builds. Each runs as its own participant. `--set` replaces each path. |
 | Windows container | `C:\tools\datadog-intake.exe` and `C:\tools\millstone.exe` in `saluki-images/correctness-tools:testing-windows`, which `ci/tooling/windows-integration-tests.ps1` builds. One image holds both, and each participant runs in its own container. |
+
+### Adding a gRPC protocol to the intake
+
+A protocol is a folder of the intake, `bin/correctness/datadog-intake/src/grpc/<name>/`, and everything that reads its
+payloads lives in it. Nothing outside the folder needs to know what the payloads mean.
+
+1. `mod.rs` implements the `Method` trait of the `grpc` module. A method names the protobuf messages that it receives
+   and answers with, and returns a call each time it is called. The call gets each request decoded, returns the
+   responses to send back, and keeps whatever it must remember of its stream. The decoder that interprets the messages,
+   its tests and its fixtures go in the same folder.
+2. The message types come from a crate that has them, or from `.proto` files in a `proto/` folder of the protocol.
+   Rust does not find `.proto` files by itself: list them in the `build.rs` of the intake.
+3. Declare the folder in `grpc/protocols.rs`, and add `("<name>", register)` to its table.
+4. Name the protocol in a case: `with: {grpc: {methods: [<name>]}}` on the `datadog-intake` participant. Panoramic
+   gives the names to the intake in `INTAKE_GRPC_METHODS`.
+
+The intake starts a new call of the method for each gRPC call it gets, so a call keeps its own state. Its tests start a
+real gRPC client against the listener: follow the ones in `grpc.rs`.
 
 ## Steps
 
@@ -544,6 +585,14 @@ flushes, merges sketches and takes the latest gauge value. Ask for the total: a 
 With the default `tags_match: subset`, the series can have more tags than the case names. Use `exact` to compare the
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an
 exact match does not rule out other series. A mismatch message shows the series with that name, or other names it found.
+
+::: v-pre
+
+A tag can hold a [reference](#references), such as `container_id:{{ sender.container_id }}`. The step fills it in when
+it runs, so a tag can hold a value that exists only then, such as a container ID. Panoramic checks the reference when
+it plans the case. A reference in another field of the step is an error. The report shows the tags with the values in.
+
+:::
 
 ### Checking metrics with a value that is not a number
 
@@ -775,11 +824,15 @@ A comparison case runs the Agent and ADP on the same load and compares what each
   Agent. Both senders send the same payloads.
 - Wait for the load to finish first. `log_contains` on `load`, with `process: comparison` and then `process: baseline`,
   waits for `Millstone finished sending`.
-- Wait for both sides to flush. A sender stays alive once it has sent everything, so the Agent and ADP can still
-  resolve its identity. A `process_stable_for` on `load` for a little longer than an aggregation bucket gives them
-  the time to flush.
-- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. A case
-  that pins a non-finite value that only the Agent sends has no `compare` step. See
+- When `compare` reads items that no `intake_from` waits for with an exact `count`, wait for both sides to flush. A
+  `process_stable_for` on `load` for a little longer than an aggregation bucket gives them the time to flush. A
+  sender stays alive once it has sent everything, so the Agent and ADP can still resolve its identity. Random load,
+  statistics of traces, and series with points in more than one flush need this wait.
+- When the fixture has items with known names, wait for each side to deliver them with `intake_from`. Give each step
+  an exact `count` when the fixture fixes the number of items.
+- End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. `compare`
+  reads each intake once and does not retry, so run it after the delivery steps, not in the same `parallel` block. A
+  case that pins a non-finite value that only the Agent sends has no `compare` step. See
   [Checking metrics with a value that is not a number](#checking-metrics-with-a-value-that-is-not-a-number).
 
 The correctness cases have 8 or 12 minutes to run. A case with pods runs on kind: panoramic creates a missing
@@ -807,7 +860,9 @@ For logs, `logs.min_count` sets the minimum number of records per intake. If you
   internal telemetry.
 - `series`: a list of criteria. One series of each side must meet each criterion. A criterion has a `name`, and
   optionally `tags`, `tags_match`, `metric_type` and `value`. See
-  [Checking a metric at the intake](#checking-a-metric-at-the-intake).
+  [Checking a metric at the intake](#checking-a-metric-at-the-intake). A criterion without a `name` needs `tags`, and
+  a series of any name can meet it. See
+  [Check a tag when the names are random](#check-a-tag-when-the-names-are-random).
 
 For traces, set expectations under `traces`:
 
@@ -850,6 +905,34 @@ This minimum counts the groups each intake holds. In spans-only mode (`otlp_dire
 For example, `test/correctness/cases/otlp-traces-stats/config.yaml` requires at least 37 stats groups in each intake.
 Its `spans` entries also check that the named probe spans arrived. Neither check proves that a span counted toward
 the right group. The [group comparison](#why-one-span-can-produce-two-group-differences) tests that separately.
+
+#### Check a tag when the names are random
+
+Random load has no metric name that a case can write. If both sides leave out a tag, such as a tag that origin
+detection adds, they still agree. A `series` criterion without a `name` checks such a tag: a series of any name that
+holds every tag of `tags` meets it, after the filter that removes internal telemetry. The `kubernetes.` and
+`containerd.` series of the Agent's kubelet and containerd checks do not meet it: they tag the load's container too, and
+only this criterion ignores them. The criterion needs at least one tag. If no series of a side meets it, the failure
+lists, for each expected tag, the tags with the same key that the other series of the side hold, so that a wrong value
+shows.
+
+::: v-pre
+
+A tag of a `series` criterion can hold a [reference](#references), such as `container_id:{{ load.container_id }}`.
+`compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in another field of
+the step is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks the tags of the load's container:
+
+```yaml
+- step: compare
+  telemetry: metrics
+  comparison: intake-adp
+  baseline: intake-agent
+  metrics:
+    series:
+      - {tags: [kube_container_name:load, "container_id:{{ load.container_id }}"]}
+```
+
+:::
 
 #### Check span tags at each intake
 

@@ -48,14 +48,20 @@ impl std::error::Error for DecodeError {}
 /// would need the order of the keys in the document, which a parsed `Value` doesn't keep, and only a configuration
 /// that sets a field twice can tell the difference.
 pub fn field<'a>(entry: &'a Map<String, Value>, name: &str) -> &'a Value {
-    entry
-        .get(name)
-        .or_else(|| {
-            entry
-                .iter()
-                .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value))
-        })
+    field_key(entry, name)
+        .and_then(|key| entry.get(key))
         .unwrap_or(&Value::Null)
+}
+
+/// Returns the key that sets the field `name`, as [`field`] chooses it, or `None` if no key sets it.
+///
+/// With `ErrorUnused`, `mapstructure` rejects every key that sets no field, including another key that is equal to
+/// the chosen one ignoring case.
+pub(crate) fn field_key<'a>(entry: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
+    entry
+        .get_key_value(name)
+        .or_else(|| entry.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)))
+        .map(|(key, _)| key.as_str())
 }
 
 /// Decodes a struct: the value must be a map.

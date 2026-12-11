@@ -42,8 +42,9 @@ an author or a reviewer reads it.
 
 To change the review guidance:
 
-1. Edit the text between the markers. To add a region, mark it on the page that owns the topic, and add it to the
-   manifest. To add a scoped guideline file, add an entry with its path and a title.
+1. Edit the text between the markers. Follow [Write a good guideline](#write-a-good-guideline). To add a region, mark it
+   on the page that owns the topic, and add it to the manifest. To add a scoped guideline file, add an entry with its
+   path and a title.
 2. Run `make generate-review-guidelines`.
 3. Commit the docs, the manifest, and the generated files together.
 
@@ -53,6 +54,67 @@ so write the text so that it makes sense without the link.
 `make check-review-guidelines` fails when a generated file is out of date, when no guideline file uses a region, or
 when a guideline names a repository path that doesn't exist. It also warns about Rust names that it can't find under
 `lib/` or `bin/`, because a renamed item leaves a stale rule behind.
+
+## Write a good guideline
+
+A review guideline is useful when it helps surface a problem in a change that would otherwise go unnoticed. Human
+reviewers apply general knowledge when reviewing changes: feedback that is specific to the change is often derived from
+more general principles. In order to effectively catch problems in automated review, guidelines must emulate the general
+principles that human reviewers rely on and avoid landing as overly specific or niche recommendations. This is further
+compounded by the problem of "context bloat": too much context provided to an agent can lead to subpar outcomes.
+
+To prevent this, write each guideline for the class of defect, not for the case that showed it. These rules apply to
+human and AI authors, and reviewers check them when a pull request changes the guidelines:
+
+<!-- review:guideline-writing -->
+Apply these rules when a pull request changes the review guidelines themselves: the text between `<!-- review:NAME -->`
+and `<!-- /review -->` markers in `docs/development`. Each rule costs reviewer attention, so it must help find problems
+in changes that nobody has written yet. Flag a guideline change that breaks these rules:
+
+- **A class, not an incident.** A rule names a property that many changes can break, not the one case that showed the
+  problem. Test: the rule applies to a change with other files and names, but the same flaw. Flag a rule that matches
+  only the code of the pull request that prompted it.
+- **Specific enough to check.** A rule says what in a diff triggers it, and whether the reviewer flags it or asks about
+  it. Flag a rule that a reviewer can't tie to a line of a diff, such as "check that defaults are correct." Flag a
+  lesson that no diff can show, such as a merge without a rebase.
+- **One reason.** A rule gives its reason in one clause, such as "because tagged releases wrap on overflow." The reason
+  lets a reviewer apply the rule to cases that it doesn't list.
+- **Durable names.** A rule can name a shared mechanism that reviewers steer toward, such as `BufferedDispatcher` or
+  `ExponentialBackoff`. Flag a rule that depends on a function, metric, setting, or value from one pull request. Such a
+  name can appear in one example after the general statement, with the number of the pull request that fixed it. The
+  rule must make sense without the example.
+- **Amend before you add.** Flag a new rule that overlaps an existing rule. Generalize or merge the existing rule
+  instead. When a pull request adds rules, ask whether another rule can become shorter or go away.
+- **The narrowest file that always loads.** A defect class that can occur in several crates goes in the root guideline
+  file. An invariant of one crate goes in the scoped file of that crate. Flag a scoped rule that the root file already
+  states.
+- **Evidence.** A new rule comes from a lesson that recurs across pull requests. One case is enough only for a blocking
+  defect, such as data loss, a security weakness, or a crash, when its class is broad. Flag a rule that records a
+  preference or a one-time decision from one pull request: that belongs in the pull request thread. Ask for the pull
+  requests that show the lesson when the description doesn't name them.
+- **Tools first.** Flag a rule that a lint, a `make check-*` target, or a CI job can enforce. Add the check instead.
+- **Noise is a gap too.** When AI reviewers often raise a finding that maintainers dismiss, tighten the rule that causes
+  it, or add an item to "What not to flag."
+- **Self-contained and current.** The generated file turns links into plain text, so the text makes sense without them.
+  Rules use short sentences, the active voice, and the present tense, and they name items that exist. Flag text that
+  tells the history of a change, such as "previously" or "now uses."
+<!-- /review -->
+
+### Example: from a comment to a rule
+
+A reviewer writes on a pull request: "This report is rate-limited on an interval setting that defaults to `0`, so with
+the default configuration we never send it." To turn this into a rule, go up one step at a time:
+
+1. **The defect:** the default value of a setting turns off a feature.
+2. **The invariant that it breaks:** with its default configuration, ADP does what the Datadog Agent does, and `0` is a
+   valid value.
+3. **Other places where it can break:** a limit, interval, expiry, or feature gate that depends on a setting.
+4. **The rule:** "Flag a feature, a report, or a limit that a setting turns off with its default or with a valid `0`,
+   when the Agent doesn't."
+
+Stop at the highest step where a reviewer can still point at a line of a diff. "Flag the rate limit on the invalid API
+key report" is too specific: it applies to one line of code. "Check that defaults are correct" is too general: no line
+of a diff breaks it. The rule at step 4 is in the checklist under "Numbers and identity."
 
 ## General guidelines
 

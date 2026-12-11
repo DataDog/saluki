@@ -1612,6 +1612,139 @@ mod tests {
             .expect("supervisor should shut down cleanly");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn http_metrics_export_reaches_the_handler_over_unix_socket() {
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        use otlp_protos::opentelemetry::proto::metrics::v1::{
+            metric::Data, number_data_point::Value, Gauge, Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics,
+        };
+        use saluki_core::runtime::state::DataspaceUpdate;
+        use tokio::net::UnixStream;
+
+        /// Records the name of each metric that the receiver hands to the handler.
+        #[derive(Clone, Default)]
+        struct MetricNameHandler {
+            names: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait]
+        impl OtlpHandler for MetricNameHandler {
+            async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError> {
+                let request = ExportMetricsServiceRequest::decode(body)?;
+                let names = request
+                    .resource_metrics
+                    .into_iter()
+                    .flat_map(|resource| resource.scope_metrics)
+                    .flat_map(|scope| scope.metrics)
+                    .map(|metric| metric.name);
+                self.names.lock().expect("lock should not be poisoned").extend(names);
+                Ok(())
+            }
+
+            async fn handle_logs(&self, _body: Bytes) -> Result<(), GenericError> {
+                Err(generic_error!("Unexpected logs request."))
+            }
+
+            async fn handle_traces(&self, _body: Bytes) -> Result<(), GenericError> {
+                Err(generic_error!("Unexpected traces request."))
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir should be created");
+        let http_socket = dir.path().join("http.sock");
+        let http_server_id = "http-metrics-export-over-unix-socket";
+        let handler = MetricNameHandler::default();
+
+        let supervisor = TestSupervisor::start("otlp-test").await;
+
+        // Only the HTTP receiver runs, so a response can only come from it.
+        supervisor
+            .scope(
+                OtlpServerConfiguration::new(Some(ListenAddress::Unix(http_socket.clone())), None, 4 * 1024 * 1024)
+                    .with_server_ids(http_server_id, "grpc-metrics-export-over-unix-socket")
+                    .build(
+                        handler.clone(),
+                        MemoryLimiter::noop(),
+                        Metrics::for_tests(),
+                        &tokio::runtime::Handle::current(),
+                    ),
+            )
+            .await
+            .expect("build should succeed");
+
+        // The receiver asserts its address once the listener is bound, so the connection below doesn't race the bind.
+        let mut bound = supervisor
+            .dataspace()
+            .subscribe::<BoundListenAddress>(IdentifierFilter::exact(format!("http-server-{http_server_id}")));
+        match tokio::time::timeout(Duration::from_secs(5), bound.recv()).await {
+            Ok(Some(DataspaceUpdate::Asserted(_, BoundListenAddress::Unix(path)))) => assert_eq!(path, http_socket),
+            update => panic!("expected the HTTP receiver to bind the Unix socket, got {update:?}"),
+        }
+
+        let metric_name = "otlp.http.unix.requests";
+        let request = ExportMetricsServiceRequest {
+            resource_metrics: vec![ResourceMetrics {
+                scope_metrics: vec![ScopeMetrics {
+                    metrics: vec![Metric {
+                        name: metric_name.to_string(),
+                        data: Some(Data::Gauge(Gauge {
+                            data_points: vec![NumberDataPoint {
+                                value: Some(Value::AsDouble(1.0)),
+                                ..Default::default()
+                            }],
+                        })),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let body = request.encode_to_vec();
+
+        // POST the export as protobuf, the way an OTLP HTTP exporter does.
+        let mut stream = UnixStream::connect(&http_socket)
+            .await
+            .expect("should connect to the HTTP receiver over the Unix socket");
+        let head = format!(
+            "POST /v1/metrics HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream
+            .write_all(head.as_bytes())
+            .await
+            .expect("request head should be written");
+        stream.write_all(&body).await.expect("request body should be written");
+        stream.flush().await.expect("request should be flushed");
+
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+            .await
+            .expect("response should arrive in time")
+            .expect("response should be read");
+        let response_str = String::from_utf8_lossy(&response);
+        assert!(
+            response_str.starts_with("HTTP/1.1 200"),
+            "expected 200 OK, got: {}",
+            response_str.lines().next().unwrap_or("<empty>")
+        );
+
+        // The receiver answers after the handler returns, so the handler has already seen the metric. A bound socket
+        // or a 200 alone doesn't show that the export got through.
+        assert_eq!(
+            *handler.names.lock().expect("lock should not be poisoned"),
+            [metric_name]
+        );
+
+        supervisor
+            .shutdown()
+            .await
+            .expect("supervisor should shut down cleanly");
+    }
+
     /// Builds a `rustls::ClientConfig` that trusts the self-signed certificate.
     fn self_signed_client_config(cert: &SelfSignedCert) -> rustls::ClientConfig {
         let mut root_store = rustls::RootCertStore::empty();

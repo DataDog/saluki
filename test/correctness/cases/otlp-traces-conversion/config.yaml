@@ -36,181 +36,157 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up.
+  # Both sides flush what they received while the load stays up. The delivery checks wait for some spans at ADP only. The
+  # wait gives the other spans, and the spans of the Agent, the time to arrive.
   - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the spans itself, and does not proxy the traces to the Agent.
-  - parallel:
-      - step: compare
-        telemetry: traces
-        comparison: intake-adp
-        baseline: intake-agent
-        otlp_direct_analysis_mode: true
-        traces:
-          # The fixture holds 92 spans. Both sides drop four of them, so 88 spans in 81 traces reach each side. A trace
-          # is a distinct low half of the trace ID, so the spans of `probe-conv-high` that share a low half count once.
-          min_traces: 81
-          min_spans: 88
-          # The spans that both sides send with the same service, name and resource. A span whose service, name or
-          # resource differs between the sides is in `known_differences`.
-          spans:
-            - {service: otlpresourcenoservicename, name: Internal, resource: otlpprobe.conv.resource.no_service_name}
-            - {service: probe-conv, name: Consumer, resource: otlpprobe.conv.naming.kind_consumer}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.analytics_bool}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.analytics_string}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.long_key}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.long_value}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.peer_service}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.sample_rate}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.sample_rate_and_tracestate}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.tracestate}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.datadog.error}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.attributes}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.exception_event}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status_string}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status_text}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.message}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.no_message}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.ok_with_message}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.partial_attributes}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.unset_with_message}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.event.attributes}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.kind.root}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.link.attributes}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.naming.kind_internal}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.naming.kind_unspecified}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.arrays}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.bools}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.bytes}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.empty}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.kvlist}
-            - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.numbers}
-            - {service: probe-conv, name: Internal, resource: process}
-            - {service: probe-conv, name: Consumer, resource: otlpprobe.conv.kind.consumer_child}
-            - {service: probe-conv, name: Producer, resource: otlpprobe.conv.kind.producer_child}
-            - {service: probe-conv, name: Producer, resource: otlpprobe.conv.naming.kind_producer}
-            - {service: probe-conv, name: amqp.client.request, resource: otlpprobe.conv.naming.protocol_client}
-            - {service: probe-conv, name: amqp.server.request, resource: otlpprobe.conv.naming.protocol_server}
-            - {service: probe-conv, name: aws.conv_function.invoke, resource: otlpprobe.conv.naming.faas_client}
-            - {service: probe-conv, name: aws.s3.request, resource: GetObject S3}
-            - {service: probe-conv, name: client.request, resource: otlpprobe.conv.kind.client_child}
-            - {service: probe-conv, name: client.request, resource: otlpprobe.conv.naming.kind_client}
-            - {service: probe-conv, name: conv.http.operation, resource: GET /conv/override-http}
-            - {service: probe-conv, name: conv.operation, resource: conv resource}
-            - {service: probe-conv, name: graphql.server.request, resource: query GetConv}
-            - {service: probe-conv, name: grpc.client.request, resource: Ping}
-            - {service: probe-conv, name: grpc.server.request, resource: GetUser conv.Users}
-            - {service: probe-conv, name: http.client.request, resource: GET}
-            - {service: probe-conv, name: http.client.request, resource: "POST /conv/{id}/client"}
-            - {service: probe-conv, name: http.server.request, resource: GET /conv/datadog-status}
-            - {service: probe-conv, name: http.server.request, resource: GET /conv/http-server}
-            - {service: probe-conv, name: http.server.request, resource: GET /conv/status/both_keys}
-            - {service: probe-conv, name: http.server.request, resource: GET /conv/status/int}
-            - {service: probe-conv, name: http.server.request, resource: GET /conv/status/invalid_string}
-            - {service: probe-conv, name: http.server.request, resource: GET /conv/status/legacy_int}
-            - {service: probe-conv, name: http.server.request, resource: GET /conv/status/legacy_string}
-            - {service: probe-conv, name: http.server.request, resource: GET /conv/status/negative}
-            - {service: probe-conv, name: http.server.request, resource: GET /conv/status/out_of_range}
-            - {service: probe-conv, name: http.server.request, resource: GET /conv/status/string}
-            - {service: probe-conv, name: http.server.request, resource: HTTP /conv/other-method}
-            - {service: probe-conv, name: http.server.request, resource: PUT /conv/legacy-method}
-            - {service: probe-conv, name: kafka.publish, resource: publish conv-topic}
-            - {service: probe-conv, name: kafka.receive, resource: receive}
-            - {service: probe-conv, name: mysql.query, resource: SELECT id FROM conv_namespace}
-            - {service: probe-conv, name: postgresql.query, resource: SELECT id FROM conv_legacy}
-            - {service: probe-conv, name: postgresql.query, resource: SELECT id FROM conv_modern}
-            - {service: probe-conv, name: postgresql.query, resource: SELECT id FROM conv_statement}
-            - {service: probe-conv, name: pubsub.invoke, resource: otlpprobe.conv.naming.faas_server}
-            - {service: probe-conv, name: server.request, resource: otlpprobe.conv.kind.server_child}
-            - {service: probe-conv, name: server.request, resource: otlpprobe.conv.naming.kind_server}
-            - {service: probe-conv, name: unnamed_operation, resource: otlpprobe.conv.naming.kind_unknown}
-            - {service: probe-conv-dd-env, name: Internal, resource: otlpprobe.conv.resource.datadog_env_version}
-            - {service: probe-conv-dd-host, name: Internal, resource: otlpprobe.conv.resource.datadog_host_name}
-            - {service: probe-conv-fargate, name: Internal, resource: otlpprobe.conv.resource.fargate}
-            - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.mixed_a}
-            - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.mixed_b}
-            - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.same_a}
-            - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.same_b}
-            - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.zero_half_a}
-            - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.zero_half_b}
-            - {service: probe-conv-host, name: Internal, resource: otlpprobe.conv.resource.host_name}
-            - {service: probe-conv-meta, name: Internal, resource: otlpprobe.conv.resource.from_resource}
-            - {service: probe-conv-meta-span, name: Internal, resource: otlpprobe.conv.resource.from_span}
-            - {service: probe-conv-span-env, name: Internal, resource: otlpprobe.conv.resource.span_only}
-            - {service: probe-conv-span-service, name: Internal, resource: otlpprobe.conv.naming.service_attribute}
-            - {service: probe-conv-zero, name: Internal, resource: otlpprobe.conv.zero.control}
-          # Both sides drop the spans with a zero trace ID, a zero low half of the trace ID or a zero span ID, and
-          # the root span of the trace with the zero span ID. The control span of the same service reaches both.
-          absent:
-            - {service: probe-conv-zero, resource: otlpprobe.conv.zero.trace_id}
-            - {service: probe-conv-zero, resource: otlpprobe.conv.zero.low_half}
-            - {service: probe-conv-zero, resource: otlpprobe.conv.zero.span_id_root}
-            - {service: probe-conv-zero, resource: otlpprobe.conv.zero.span_id_child}
-          # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference of a span, so
-          # that each side's part of a difference goes stale on its own.
-          known_differences:
-            # HTTP status codes and errors.
-            - gap: gap/otlp-http-status-code-string
-              issue: 3433
-              paths: [span.meta.http.status_code]
-              kinds: [missing]
-              when: {service: [probe-conv], resource: [GET /conv/status/string, GET /conv/status/legacy_string, otlpprobe.conv.error.http_status_string, otlpprobe.conv.error.http_status_text]}
-              reason: The Agent sends a string HTTP status code in `meta` next to the number. ADP sends the number only.
-            - gap: gap/otlp-status-tags
-              issue: 3444
-              paths: [span.meta.error.msg]
-              kinds: [extra]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.error.http_status]}
-              reason: ADP derives the error message of an error with no message from a numeric HTTP status code too. This is intentional. The baseline reads the code from `meta` only, and a number goes to `metrics`.
-            # Sampling tags of the root span.
-            - gap: gap/otlp-sampling-span-tags
-              issue: 3419
-              paths: [span.metrics._dd1.sr.rcusr]
-              kinds: [missing]
-              when: {service: [probe-conv], resource: [otlpprobe.conv.attribute.tracestate, otlpprobe.conv.attribute.sample_rate, otlpprobe.conv.attribute.sample_rate_and_tracestate]}
-              reason: The Agent writes the client sample rate of the root span. ADP does not.
-            # The SQL query tag.
-            - gap: gap/otlp-sql-query-tag
-              issue: 3388
-              paths: [span.meta.sql.query]
-              kinds: [extra]
-              when: {service: [probe-conv], resource: [SELECT id FROM conv_legacy, SELECT id FROM conv_modern, SELECT id FROM conv_statement, SELECT id FROM conv_namespace]}
-              reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
-            # The metadata of the payload.
-            - gap: gap/otlp-payload-metadata
-              issue: 3446
-              paths: [span.tracer_metadata.language_name, span.tracer_metadata.tracer_version]
-              kinds: [value]
-              when: {service: [probe-conv-meta, probe-conv-meta-span], resource: [otlpprobe.conv.resource.from_resource, otlpprobe.conv.resource.from_span]}
-              reason: The Agent normalizes the SDK language and version of the resource. ADP sends them as they are.
-            - gap: gap/otlp-payload-metadata
-              issue: 3446
-              paths: [span.tracer_metadata.app_version]
-              kinds: [value]
-              when: {service: [probe-conv-meta-span, probe-conv-span-env, probe-conv-dd-env], resource: [otlpprobe.conv.resource.from_span, otlpprobe.conv.resource.span_only, otlpprobe.conv.resource.datadog_env_version]}
-              reason: The Agent takes the version of the payload from its first span. ADP takes it from the resource, and leaves it empty when the resource has none.
-            - gap: gap/otlp-payload-metadata
-              issue: 3446
-              paths: [span.tracer_metadata.env]
-              kinds: [value]
-              when: {service: [probe-conv-span-env, probe-conv-dd-env], resource: [otlpprobe.conv.resource.span_only, otlpprobe.conv.resource.datadog_env_version]}
-              reason: The Agent takes the environment of the payload from its first span when the resource has none. ADP leaves it empty.
-            - gap: gap/otlp-payload-metadata
-              issue: 3446
-              paths: [span.tracer_metadata.tags._dd.tags.container]
-              kinds: [value]
-              when: {service: [probe-conv-fargate], resource: [otlpprobe.conv.resource.fargate]}
-              reason: ADP writes the `task_arn` container tag of a Fargate task twice. The Agent writes it once.
-            # Spans that ADP splits into traces of their own.
-            - gap: gap/otlp-split-high-trace-ids
-              issue: 3445
-              paths: [span.meta._dd.p.dm]
-              kinds: [extra]
-              when: {service: [probe-conv-high], resource: [otlpprobe.conv.high.mixed_b]}
-              reason: ADP puts spans whose trace IDs share a low half but have two different non-zero high halves in separate traces. This is intentional. The second trace has a root span of its own, which carries the decision maker. The Agent keeps both spans in one chunk with a single root.
-      - step: intake_from
-        on: intake-adp
-        telemetry: spans
-        select: {service: probe-conv}
-        sender: adp
-        timeout: 1m
+  - step: intake_from
+    on: intake-adp
+    telemetry: spans
+    select: {service: probe-conv}
+    sender: adp
+    timeout: 1m
+  # `compare` reads each intake once, so it runs only after the intake of ADP holds spans of `probe-conv`.
+  - step: compare
+    telemetry: traces
+    comparison: intake-adp
+    baseline: intake-agent
+    otlp_direct_analysis_mode: true
+    traces:
+      # The fixture holds 92 spans. Both sides drop four of them, so 88 spans in 81 traces reach each side. A trace
+      # is a distinct low half of the trace ID, so the spans of `probe-conv-high` that share a low half count once.
+      min_traces: 81
+      min_spans: 88
+      # The spans that both sides send with the same service, name and resource. A span whose service, name or
+      # resource differs between the sides is in `known_differences`.
+      spans:
+        - {service: otlpresourcenoservicename, name: Internal, resource: otlpprobe.conv.resource.no_service_name}
+        - {service: probe-conv, name: Consumer, resource: otlpprobe.conv.naming.kind_consumer}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.analytics_bool}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.analytics_string}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.long_key}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.long_value}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.peer_service}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.sample_rate}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.sample_rate_and_tracestate}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.attribute.tracestate}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.datadog.error}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.attributes}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.exception_event}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status_string}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.http_status_text}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.message}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.no_message}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.ok_with_message}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.partial_attributes}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.error.unset_with_message}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.event.attributes}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.kind.root}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.link.attributes}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.naming.kind_internal}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.naming.kind_unspecified}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.arrays}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.bools}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.bytes}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.empty}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.kvlist}
+        - {service: probe-conv, name: Internal, resource: otlpprobe.conv.typed.numbers}
+        - {service: probe-conv, name: Internal, resource: process}
+        - {service: probe-conv, name: Consumer, resource: otlpprobe.conv.kind.consumer_child}
+        - {service: probe-conv, name: Producer, resource: otlpprobe.conv.kind.producer_child}
+        - {service: probe-conv, name: Producer, resource: otlpprobe.conv.naming.kind_producer}
+        - {service: probe-conv, name: amqp.client.request, resource: otlpprobe.conv.naming.protocol_client}
+        - {service: probe-conv, name: amqp.server.request, resource: otlpprobe.conv.naming.protocol_server}
+        - {service: probe-conv, name: aws.conv_function.invoke, resource: otlpprobe.conv.naming.faas_client}
+        - {service: probe-conv, name: aws.s3.request, resource: GetObject S3}
+        - {service: probe-conv, name: client.request, resource: otlpprobe.conv.kind.client_child}
+        - {service: probe-conv, name: client.request, resource: otlpprobe.conv.naming.kind_client}
+        - {service: probe-conv, name: conv.http.operation, resource: GET /conv/override-http}
+        - {service: probe-conv, name: conv.operation, resource: conv resource}
+        - {service: probe-conv, name: graphql.server.request, resource: query GetConv}
+        - {service: probe-conv, name: grpc.client.request, resource: Ping}
+        - {service: probe-conv, name: grpc.server.request, resource: GetUser conv.Users}
+        - {service: probe-conv, name: http.client.request, resource: GET}
+        - {service: probe-conv, name: http.client.request, resource: "POST /conv/{id}/client"}
+        - {service: probe-conv, name: http.server.request, resource: GET /conv/datadog-status}
+        - {service: probe-conv, name: http.server.request, resource: GET /conv/http-server}
+        - {service: probe-conv, name: http.server.request, resource: GET /conv/status/both_keys}
+        - {service: probe-conv, name: http.server.request, resource: GET /conv/status/int}
+        - {service: probe-conv, name: http.server.request, resource: GET /conv/status/invalid_string}
+        - {service: probe-conv, name: http.server.request, resource: GET /conv/status/legacy_int}
+        - {service: probe-conv, name: http.server.request, resource: GET /conv/status/legacy_string}
+        - {service: probe-conv, name: http.server.request, resource: GET /conv/status/negative}
+        - {service: probe-conv, name: http.server.request, resource: GET /conv/status/out_of_range}
+        - {service: probe-conv, name: http.server.request, resource: GET /conv/status/string}
+        - {service: probe-conv, name: http.server.request, resource: HTTP /conv/other-method}
+        - {service: probe-conv, name: http.server.request, resource: PUT /conv/legacy-method}
+        - {service: probe-conv, name: kafka.publish, resource: publish conv-topic}
+        - {service: probe-conv, name: kafka.receive, resource: receive}
+        - {service: probe-conv, name: mysql.query, resource: SELECT id FROM conv_namespace}
+        - {service: probe-conv, name: postgresql.query, resource: SELECT id FROM conv_legacy}
+        - {service: probe-conv, name: postgresql.query, resource: SELECT id FROM conv_modern}
+        - {service: probe-conv, name: postgresql.query, resource: SELECT id FROM conv_statement}
+        - {service: probe-conv, name: pubsub.invoke, resource: otlpprobe.conv.naming.faas_server}
+        - {service: probe-conv, name: server.request, resource: otlpprobe.conv.kind.server_child}
+        - {service: probe-conv, name: server.request, resource: otlpprobe.conv.naming.kind_server}
+        - {service: probe-conv, name: unnamed_operation, resource: otlpprobe.conv.naming.kind_unknown}
+        - {service: probe-conv-dd-env, name: Internal, resource: otlpprobe.conv.resource.datadog_env_version}
+        - {service: probe-conv-dd-host, name: Internal, resource: otlpprobe.conv.resource.datadog_host_name}
+        - {service: probe-conv-fargate, name: Internal, resource: otlpprobe.conv.resource.fargate}
+        - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.mixed_a}
+        - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.mixed_b}
+        - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.same_a}
+        - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.same_b}
+        - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.zero_half_a}
+        - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.zero_half_b}
+        - {service: probe-conv-host, name: Internal, resource: otlpprobe.conv.resource.host_name}
+        - {service: probe-conv-meta, name: Internal, resource: otlpprobe.conv.resource.from_resource}
+        - {service: probe-conv-meta-span, name: Internal, resource: otlpprobe.conv.resource.from_span}
+        - {service: probe-conv-span-env, name: Internal, resource: otlpprobe.conv.resource.span_only}
+        - {service: probe-conv-span-service, name: Internal, resource: otlpprobe.conv.naming.service_attribute}
+        - {service: probe-conv-zero, name: Internal, resource: otlpprobe.conv.zero.control}
+      # Both sides drop the spans with a zero trace ID, a zero low half of the trace ID or a zero span ID, and
+      # the root span of the trace with the zero span ID. The control span of the same service reaches both.
+      absent:
+        - {service: probe-conv-zero, resource: otlpprobe.conv.zero.trace_id}
+        - {service: probe-conv-zero, resource: otlpprobe.conv.zero.low_half}
+        - {service: probe-conv-zero, resource: otlpprobe.conv.zero.span_id_root}
+        - {service: probe-conv-zero, resource: otlpprobe.conv.zero.span_id_child}
+      # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference of a span, so
+      # that each side's part of a difference goes stale on its own.
+      known_differences:
+        # HTTP status codes and errors.
+        - gap: gap/otlp-http-status-code-string
+          issue: 3433
+          paths: [span.meta.http.status_code]
+          kinds: [missing]
+          when: {service: [probe-conv], resource: [GET /conv/status/string, GET /conv/status/legacy_string, otlpprobe.conv.error.http_status_string, otlpprobe.conv.error.http_status_text]}
+          reason: The Agent sends a string HTTP status code in `meta` next to the number. ADP sends the number only.
+        - gap: gap/otlp-status-tags
+          issue: 3444
+          paths: [span.meta.error.msg]
+          kinds: [extra]
+          when: {service: [probe-conv], resource: [otlpprobe.conv.error.http_status]}
+          reason: ADP derives the error message of an error with no message from a numeric HTTP status code too. This is intentional. The baseline reads the code from `meta` only, and a number goes to `metrics`.
+        # Sampling tags of the root span.
+        - gap: gap/otlp-sampling-span-tags
+          issue: 3419
+          paths: [span.metrics._dd1.sr.rcusr]
+          kinds: [missing]
+          when: {service: [probe-conv], resource: [otlpprobe.conv.attribute.tracestate, otlpprobe.conv.attribute.sample_rate, otlpprobe.conv.attribute.sample_rate_and_tracestate]}
+          reason: The Agent writes the client sample rate of the root span. ADP does not.
+        # The SQL query tag.
+        - gap: gap/otlp-sql-query-tag
+          issue: 3388
+          paths: [span.meta.sql.query]
+          kinds: [extra]
+          when: {service: [probe-conv], resource: [SELECT id FROM conv_legacy, SELECT id FROM conv_modern, SELECT id FROM conv_statement, SELECT id FROM conv_namespace]}
+          reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
+        # Spans that ADP splits into traces of their own.
+        - gap: gap/otlp-split-high-trace-ids
+          issue: 3445
+          paths: [span.meta._dd.p.dm]
+          kinds: [extra]
+          when: {service: [probe-conv-high], resource: [otlpprobe.conv.high.mixed_b]}
+          reason: ADP puts spans whose trace IDs share a low half but have two different non-zero high halves in separate traces. This is intentional. The second trace has a root span of its own, which carries the decision maker. The Agent keeps both spans in one chunk with a single root.

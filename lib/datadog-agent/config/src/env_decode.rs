@@ -71,6 +71,13 @@ pub enum EnvDecode {
     /// It stores any other value, such as invalid JSON or a JSON object, as the string it is, and the
     /// consumer rejects that string only when the feature that uses the key runs.
     JsonArrayOrRawString,
+    /// A JSON object, else an empty object.
+    ///
+    /// For a key with a map default and `env_parser: json` whose consumer decodes the value itself. The Agent decodes
+    /// the value of such a key into a map (`ParseEnvJSON`, `pkg/config/nodetreemodel/config.go`). When the value isn't
+    /// a JSON object, it logs an error and reads the value as an empty map, which still replaces a value from the
+    /// configuration file.
+    JsonObjectOrEmpty,
     /// Saluki-only: a signed decimal integer, optionally followed by an all-zero fraction. A leading
     /// `0` is decimal.
     DecimalInteger,
@@ -78,6 +85,13 @@ pub enum EnvDecode {
     DecimalFloat,
     /// Saluki-only: a string list split on whitespace, with no JSON form.
     WhitespaceList,
+    /// Saluki-only: a string list that is either a JSON array of strings or one string.
+    ///
+    /// A value that is a JSON array of strings is that list. Any other value is one item, trimmed,
+    /// with its inner spaces kept, so an OTTL condition with spaces works as written. This includes a
+    /// value that starts with `[` but is not a JSON array of strings, such as an OTTL condition that
+    /// starts with a list literal. A blank value is an empty list.
+    JsonArrayOrSingleString,
 }
 
 /// Decodes `raw` into the JSON value `how` prescribes.
@@ -94,6 +108,7 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
             Ok(array @ Value::Array(_)) => array,
             _ => Value::String(raw.to_string()),
         }),
+        EnvDecode::JsonObjectOrEmpty => Ok(json_object_or_empty(raw).unwrap_or_else(|_| Value::Object(Map::new()))),
         EnvDecode::CommaSeparated => Ok(comma_separated(raw)),
         EnvDecode::CommaAndSpaceSeparated => Ok(comma_and_space_separated(raw)),
         EnvDecode::CommaThenSpaceSeparated => Ok(comma_then_space_separated(raw)),
@@ -109,6 +124,7 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
         EnvDecode::DecimalInteger => cast_de::parse_decimal_i64(raw).map(|n| Value::Number(n.into())),
         EnvDecode::DecimalFloat => cast_de::parse_decimal_f64(raw).map(finite_number),
         EnvDecode::WhitespaceList => Ok(string_array(raw.split_whitespace())),
+        EnvDecode::JsonArrayOrSingleString => json_array_or_single_string(raw),
     }
 }
 
@@ -119,6 +135,39 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
 /// value).
 fn parse_json(raw: &str) -> Result<Value, String> {
     serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))
+}
+
+/// Decodes a JSON array of strings, or reads any other value as one item.
+///
+/// A value that is a JSON array of strings is that list. Any other value is one item, trimmed of
+/// leading and trailing whitespace. This includes a value that starts with `[` but is not a JSON
+/// array of strings, such as the OTTL condition `["a"] == attributes["x"]`. A blank value is an
+/// empty list. The decode never fails.
+fn json_array_or_single_string(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('[') {
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(trimmed) {
+            return Ok(string_array(list));
+        }
+    }
+    Ok(string_array(Some(trimmed).filter(|item| !item.is_empty())))
+}
+
+/// [`EnvDecode::JsonObjectOrEmpty`]: the JSON object in `raw`.
+///
+/// Like the Agent's `json.Unmarshal` into a map, `null` is an empty map with no error.
+///
+/// # Errors
+///
+/// Returns a message when `raw` isn't valid JSON, or holds a value other than an object or `null`. The caller reads the
+/// value as an empty map, and logs the message with the name of the environment variable.
+pub(crate) fn json_object_or_empty(raw: &str) -> Result<Value, String> {
+    match serde_json::from_str(raw) {
+        Ok(object @ Value::Object(_)) => Ok(object),
+        Ok(Value::Null) => Ok(Value::Object(Map::new())),
+        Ok(_) => Err("not a JSON object".to_string()),
+        Err(error) => Err(format!("invalid JSON: {error}")),
+    }
 }
 
 /// `env_parser: comma_separated` (`ParseEnvSplitComma`, `config.go:704`).
@@ -314,6 +363,17 @@ mod tests {
     }
 
     #[test]
+    fn json_object_or_empty_reads_anything_but_a_json_object_as_an_empty_object() {
+        assert_eq!(
+            decode(r#"{"exclude":["a:b"]}"#, EnvDecode::JsonObjectOrEmpty).unwrap(),
+            json!({"exclude": ["a:b"]})
+        );
+        for raw in ["null", "not json", r#"["a:b"]"#, r#""a:b""#, "5", "true"] {
+            assert_eq!(decode(raw, EnvDecode::JsonObjectOrEmpty).unwrap(), json!({}), "{raw}");
+        }
+    }
+
+    #[test]
     fn comma_separated_does_not_trim() {
         assert_eq!(decode("a, b", EnvDecode::CommaSeparated).unwrap(), arr(&["a", " b"]));
         assert_eq!(decode("", EnvDecode::CommaSeparated).unwrap(), Value::Array(vec![]));
@@ -495,6 +555,88 @@ mod tests {
             arr(&[r#"["a","b"]"#])
         );
         assert_eq!(decode("   ", EnvDecode::WhitespaceList).unwrap(), Value::Array(vec![]));
+    }
+
+    #[test]
+    fn json_array_or_single_string_reads_a_json_array_with_spaces_in_its_items() {
+        let condition = r#"attributes["http.route"] == "GET /x""#;
+        let statement = r#"set(attributes["env"], "production") where resource.attributes["env"] == "staging""#;
+        let raw = serde_json::to_string(&[condition, statement]).unwrap();
+        assert_eq!(
+            decode(&raw, EnvDecode::JsonArrayOrSingleString).unwrap(),
+            arr(&[condition, statement])
+        );
+        // Whitespace around the array does not matter.
+        assert_eq!(
+            decode(" \n [\"a b\"] \n", EnvDecode::JsonArrayOrSingleString).unwrap(),
+            arr(&["a b"])
+        );
+        assert_eq!(decode("[]", EnvDecode::JsonArrayOrSingleString).unwrap(), arr(&[]));
+    }
+
+    #[test]
+    fn json_array_or_single_string_reads_any_other_value_as_one_item() {
+        let condition = r#"attributes["http.route"] == "GET /x""#;
+        let statement = r#"set(attributes["env"], "production") where resource.attributes["env"] == "staging""#;
+        for item in [
+            condition,
+            statement,
+            "env:prod  team:core",
+            r#"attributes["probe"]=="drop""#,
+        ] {
+            assert_eq!(
+                decode(item, EnvDecode::JsonArrayOrSingleString).unwrap(),
+                arr(&[item]),
+                "{item:?}"
+            );
+        }
+        // A bracket that is not the first character is not JSON.
+        assert_eq!(
+            decode(r#"a ["b"]"#, EnvDecode::JsonArrayOrSingleString).unwrap(),
+            arr(&[r#"a ["b"]"#])
+        );
+    }
+
+    #[test]
+    fn json_array_or_single_string_trims_the_item_and_reads_a_blank_value_as_empty() {
+        assert_eq!(
+            decode("  \n a == 1 \t\n", EnvDecode::JsonArrayOrSingleString).unwrap(),
+            arr(&["a == 1"])
+        );
+        for blank in ["", "   ", "\n\t"] {
+            assert_eq!(
+                decode(blank, EnvDecode::JsonArrayOrSingleString).unwrap(),
+                arr(&[]),
+                "{blank:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_array_or_single_string_reads_a_bracket_prefixed_non_array_value_as_one_item() {
+        for raw in [
+            r#"["a","b"] c"#,
+            r#"["unterminated"#,
+            "[a, b]",
+            "[1, 2]",
+            r#"[["nested"]]"#,
+            r#"["a",]"#,
+            "[",
+            r#"["prod"]==[attributes["env"]]"#,
+            r#"["a"] != attributes["x"]"#,
+            r#"[1,2] == attributes["y"]"#,
+        ] {
+            assert_eq!(
+                decode(raw, EnvDecode::JsonArrayOrSingleString).unwrap(),
+                arr(&[raw]),
+                "{raw:?}"
+            );
+        }
+        // The item is trimmed.
+        assert_eq!(
+            decode("  [a, b]\n", EnvDecode::JsonArrayOrSingleString).unwrap(),
+            arr(&["[a, b]"])
+        );
     }
 
     #[test]

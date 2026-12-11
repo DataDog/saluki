@@ -6,8 +6,13 @@
 //! This crate is still interoperable with `anyhow`, but is meant to be used as part of the comprehensive set of
 //! Saluki-specific crates so that engineers don't need to necessarily know or care deeply about which specific
 //! third-party crate to use for error handling.
+//!
+//! It also provides [`ErrorChain`], which formats an error and its source chain on one line, as `outer: inner: root`.
 #![deny(warnings)]
 #![deny(missing_docs)]
+
+mod chain;
+pub use self::chain::{ErrorChain, ErrorChainExt};
 
 /// A wrapper around a dynamic error type.
 ///

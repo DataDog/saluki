@@ -8,7 +8,7 @@
 //! [OpenTelemetry Transform processor]: https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/release/v0.144.x/processor/transformprocessor
 
 use async_trait::async_trait;
-use ottl::{CallbackMap, EnumMap, OttlParser};
+use ottl::{CallbackMap, EnumMap, ExpressionKind, OttlParser};
 use saluki_common::collections::FastHashMap;
 use saluki_core::accounting::{MemoryBounds, MemoryBoundsBuilder};
 use saluki_core::{
@@ -52,7 +52,8 @@ impl SynchronousTransformBuilder for OttlTransformConfiguration {
     ///
     /// # Errors
     ///
-    /// If the OTTL statement fails to parse, an error is returned.
+    /// Returns an error if an OTTL statement fails to parse, or parses as something other than an editor call, such as
+    /// a list literal.
     async fn build(&self, _context: BuildContext) -> Result<Box<dyn SynchronousTransform + Send>, GenericError> {
         let path_resolvers = span_context::span_transform_path_resolvers();
 
@@ -73,6 +74,12 @@ impl SynchronousTransformBuilder for OttlTransformConfiguration {
             parser
                 .is_error()
                 .map_err(|e| generic_error!("OTTL transform statement parse error: {}: {}", statement, e))?;
+            if parser.expression_kind() != Some(ExpressionKind::EditorStatement) {
+                return Err(generic_error!(
+                    "OTTL transform statement is not an editor call: {}",
+                    statement
+                ));
+            }
             span_parsers.push(parser);
         }
 
@@ -144,6 +151,7 @@ impl SynchronousTransform for OttlTransform {
 mod tests {
     use std::collections::HashMap;
 
+    use datadog_agent_config::env_decode::{decode, EnvDecode};
     use saluki_core::{
         components::{transforms::*, BuildContext},
         data_model::event::{
@@ -232,6 +240,65 @@ mod tests {
         let ctx = test_component_context();
         let result = ottl_config.build(ctx).await;
         assert!(result.is_err(), "invalid OTTL syntax must make build fail");
+    }
+
+    /// A statement that is not an editor call makes `build` fail and names the statement. Such a value is a typo, for
+    /// example a JSON array with a trailing comma. If it built, the statement would run without any edit.
+    #[tokio::test]
+    async fn build_rejects_a_statement_that_is_not_an_editor_call() {
+        for statement in [
+            r#"["true", ]"#,
+            r#"["a","b"]"#,
+            "[]",
+            r#""probe""#,
+            "5",
+            "true",
+            r#"attributes["a"]"#,
+            r#"attributes["a"] == "x""#,
+            r#"attributes["a"] + 1"#,
+        ] {
+            let ottl_config = OttlTransformConfiguration::new(ErrorMode::Propagate, vec![statement.to_owned()]);
+            let error = match ottl_config.build(test_component_context()).await {
+                Ok(_) => panic!("`{statement}` must make build fail"),
+                Err(error) => format!("{error:#}"),
+            };
+            let expected = format!("is not an editor call: {statement}");
+            assert!(
+                error.contains(&expected),
+                "`{statement}` must fail with `{expected}`, got: {error}"
+            );
+        }
+    }
+
+    /// A malformed list that does not parse at all makes `build` fail too.
+    #[tokio::test]
+    async fn build_rejects_a_malformed_list() {
+        let ottl_config = OttlTransformConfiguration::new(ErrorMode::Propagate, vec![r#"["a" "b"]"#.to_owned()]);
+        assert!(ottl_config.build(test_component_context()).await.is_err());
+    }
+
+    /// The environment examples of the README build. The JSON array has two statements, and the bare value has one with
+    /// spaces and a `where` clause.
+    #[tokio::test]
+    async fn the_environment_examples_of_the_readme_build() {
+        let json_array = r#"["set(attributes[\"a\"], \"1\")", "set(attributes[\"b\"], \"2\")"]"#;
+        let bare = r#"set(attributes["env"], "production") where resource.attributes["env"] == "staging""#;
+        for (raw, expected) in [
+            (
+                json_array,
+                vec![r#"set(attributes["a"], "1")"#, r#"set(attributes["b"], "2")"#],
+            ),
+            (bare, vec![bare]),
+        ] {
+            let decoded = decode(raw, EnvDecode::JsonArrayOrSingleString).unwrap();
+            let statements: Vec<String> = serde_json::from_value(decoded).unwrap();
+            assert_eq!(statements, expected);
+
+            let result = OttlTransformConfiguration::new(ErrorMode::Propagate, statements)
+                .build(test_component_context())
+                .await;
+            assert!(result.is_ok(), "`{raw}` must build: {:?}", result.err());
+        }
     }
 
     #[tokio::test]

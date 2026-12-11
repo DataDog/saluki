@@ -1,3 +1,5 @@
+use std::mem;
+
 use async_trait::async_trait;
 use http::{uri::PathAndQuery, HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use saluki_common::iter::ReusableDeduplicator;
@@ -26,6 +28,9 @@ use crate::common::datadog::{
     telemetry::ComponentTelemetry,
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
 };
+
+mod tag_filter;
+pub use self::tag_filter::{LogsTagFilters, RejectedTagFilterPattern, TagFiltersReport};
 
 const MAX_LOGS_PER_PAYLOAD: usize = 1000;
 
@@ -73,6 +78,9 @@ pub struct DatadogLogsConfiguration {
 
     /// Source of the current time, for the envelope `timestamp`.
     clock: Clock,
+
+    /// Filters on the envelope tags.
+    tag_filters: LogsTagFilters,
 }
 
 impl DatadogLogsConfiguration {
@@ -88,6 +96,7 @@ impl DatadogLogsConfiguration {
             origin: formatted_app_name(app_details),
             origin_version: app_details.version().raw().to_string(),
             clock: Timestamp::now,
+            tag_filters: LogsTagFilters::default(),
         }
     }
 
@@ -104,6 +113,15 @@ impl DatadogLogsConfiguration {
     /// Only the envelope uses it: a log's rendered content is left as it is. Defaults to an empty hostname.
     pub fn with_default_hostname(mut self, default_hostname: impl Into<MetaString>) -> Self {
         self.default_hostname = default_hostname.into();
+        self
+    }
+
+    /// Sets the filters on the envelope tags.
+    ///
+    /// The envelope `ddtags` leave out the tags that the filters remove. A log's rendered content is left as it is.
+    /// Defaults to filters that remove no tags.
+    pub fn with_tag_filters(mut self, tag_filters: LogsTagFilters) -> Self {
+        self.tag_filters = tag_filters;
         self
     }
 
@@ -143,7 +161,12 @@ impl IncrementalEncoderBuilder for DatadogLogsConfiguration {
         ];
 
         let mut request_builder = RequestBuilder::new(
-            LogsEndpointEncoder::new(self.default_hostname.clone(), headers, self.clock),
+            LogsEndpointEncoder::new(
+                self.default_hostname.clone(),
+                headers,
+                self.clock,
+                self.tag_filters.clone(),
+            ),
             compression_scheme,
             RB_BUFFER_CHUNK_SIZE,
         )
@@ -240,16 +263,22 @@ struct LogsEndpointEncoder {
     default_hostname: MetaString,
     headers: Vec<(HeaderName, HeaderValue)>,
     clock: Clock,
+    /// Filters on the envelope tags, or `None` when they remove no tags.
+    tag_filters: Option<LogsTagFilters>,
 }
 
 impl LogsEndpointEncoder {
-    fn new(default_hostname: MetaString, headers: Vec<(HeaderName, HeaderValue)>, clock: Clock) -> Self {
+    fn new(
+        default_hostname: MetaString, headers: Vec<(HeaderName, HeaderValue)>, clock: Clock,
+        tag_filters: LogsTagFilters,
+    ) -> Self {
         Self {
             tags_deduplicator: ReusableDeduplicator::new(),
             tags_buffer: String::new(),
             default_hostname,
             headers,
             clock,
+            tag_filters: (!tag_filters.is_empty()).then_some(tag_filters),
         }
     }
 
@@ -291,14 +320,26 @@ impl LogsEndpointEncoder {
         buffer.extend_from_slice(b",\"ddsource\":");
         serde_json::to_writer(&mut *buffer, source)?;
 
-        // ddtags: comma-separated, deduplicated
+        // ddtags: comma-separated, deduplicated, without the tags that the filters remove
         buffer.extend_from_slice(b",\"ddtags\":");
         self.tags_buffer.clear();
-        for (index, tag) in self.tags_deduplicator.deduplicated(log.tags().into_iter()).enumerate() {
-            if index > 0 {
-                self.tags_buffer.push(',');
+        let tags = self.tags_deduplicator.deduplicated(log.tags().into_iter());
+        let mut first = true;
+        match &self.tag_filters {
+            None => {
+                for tag in tags {
+                    push_tag(&mut self.tags_buffer, &mut first, tag.as_str());
+                }
             }
-            self.tags_buffer.push_str(tag.as_str());
+            // The Agent joins the tags of a log and splits them on commas before it filters them, so it filters each
+            // part of a tag that holds a comma on its own. The intake also reads the parts as separate tags.
+            Some(filters) => {
+                for part in tags.flat_map(|tag| tag.as_str().split(',')) {
+                    if filters.retains(part) {
+                        push_tag(&mut self.tags_buffer, &mut first, part);
+                    }
+                }
+            }
         }
         let written = serde_json::to_writer(&mut *buffer, &self.tags_buffer);
         if self.tags_buffer.capacity() > TAGS_BUFFER_RETENTION_LIMIT_BYTES {
@@ -309,6 +350,14 @@ impl LogsEndpointEncoder {
         buffer.push(b'}');
         Ok(())
     }
+}
+
+/// Appends a tag to the comma-separated tags in `buffer`. `first` is `true` until the first tag is appended.
+fn push_tag(buffer: &mut String, first: &mut bool, tag: &str) {
+    if !mem::take(first) {
+        buffer.push(',');
+    }
+    buffer.push_str(tag);
 }
 
 impl EndpointEncoder for LogsEndpointEncoder {
@@ -385,7 +434,7 @@ mod tests {
     use serde_json::json;
     use stringtheory::MetaString;
 
-    use super::{LogsEndpointEncoder, TAGS_BUFFER_RETENTION_LIMIT_BYTES};
+    use super::{LogsEndpointEncoder, LogsTagFilters, TAGS_BUFFER_RETENTION_LIMIT_BYTES};
 
     /// The encoder's clock in these tests, and the envelope `timestamp` it gives.
     const NOW: &str = "2026-01-02T03:04:05.678Z";
@@ -396,7 +445,8 @@ mod tests {
     }
 
     fn envelope(log: &Log) -> String {
-        let mut encoder = LogsEndpointEncoder::new(MetaString::empty(), Vec::new(), fixed_clock);
+        let mut encoder =
+            LogsEndpointEncoder::new(MetaString::empty(), Vec::new(), fixed_clock, LogsTagFilters::default());
         let mut buffer = Vec::new();
         encoder
             .write_envelope(log, &mut buffer)
@@ -410,7 +460,8 @@ mod tests {
 
     #[test]
     fn releases_the_excess_of_an_oversized_tags_buffer() {
-        let mut encoder = LogsEndpointEncoder::new(MetaString::empty(), Vec::new(), fixed_clock);
+        let mut encoder =
+            LogsEndpointEncoder::new(MetaString::empty(), Vec::new(), fixed_clock, LogsTagFilters::default());
         let mut buffer = Vec::new();
 
         let ordinary = Log::new("m").with_tags(tag_set(["env:prod"]));
@@ -446,7 +497,12 @@ mod tests {
                 .as_millis()
         };
 
-        let mut encoder = LogsEndpointEncoder::new(MetaString::empty(), Vec::new(), Timestamp::now);
+        let mut encoder = LogsEndpointEncoder::new(
+            MetaString::empty(),
+            Vec::new(),
+            Timestamp::now,
+            LogsTagFilters::default(),
+        );
         let mut buffer = Vec::new();
         let before = since_epoch_ms();
         encoder
@@ -485,6 +541,42 @@ mod tests {
     }
 
     #[test]
+    fn leaves_out_the_tags_that_the_filters_remove() {
+        let (filters, report) = LogsTagFilters::compile(["env:prod"], ["env:*", "Team:*", "source:*", "service:*"]);
+        assert!(report.rejected.is_empty());
+        let mut encoder = LogsEndpointEncoder::new(MetaString::empty(), Vec::new(), fixed_clock, filters);
+        // The message holds the tags as the log's producer rendered them, so it keeps them.
+        let log = Log::new("env:dev team:core")
+            .with_source(MetaString::from_static("nginx"))
+            .with_hostname(MetaString::from_static("host-a"))
+            .with_service(MetaString::from_static("web"))
+            .with_tags(tag_set([
+                "env:prod",
+                "env:dev",
+                "team:core",
+                "TEAM:infra",
+                "source:nginx",
+                "service:web",
+                "standalone",
+                "version:1",
+                // The parts of a tag that holds a comma are filtered on their own, as the Agent does.
+                "env:qa,kept:1",
+            ]));
+
+        let mut buffer = Vec::new();
+        encoder
+            .write_envelope(&log, &mut buffer)
+            .expect("envelope should serialize");
+        assert_eq!(
+            String::from_utf8(buffer).expect("envelope should be UTF-8"),
+            format!(
+                r#"{{"message":"env:dev team:core","status":"info","timestamp":{},"hostname":"host-a","service":"web","ddsource":"nginx","ddtags":"env:prod,standalone,version:1,kept:1"}}"#,
+                NOW_MS
+            )
+        );
+    }
+
+    #[test]
     fn writes_empty_fields_and_the_default_status() {
         assert_eq!(
             envelope(&Log::new("bare")),
@@ -501,7 +593,8 @@ mod tests {
             Err(generic_error!("System clock is outside of the supported range."))
         }
 
-        let mut encoder = LogsEndpointEncoder::new(MetaString::empty(), Vec::new(), broken_clock);
+        let mut encoder =
+            LogsEndpointEncoder::new(MetaString::empty(), Vec::new(), broken_clock, LogsTagFilters::default());
         let mut buffer = Vec::new();
         encoder
             .write_envelope(&Log::new("bare"), &mut buffer)
@@ -514,7 +607,12 @@ mod tests {
 
     #[test]
     fn uses_the_default_hostname_only_when_the_log_has_none() {
-        let mut encoder = LogsEndpointEncoder::new(MetaString::from_static("default-host"), Vec::new(), fixed_clock);
+        let mut encoder = LogsEndpointEncoder::new(
+            MetaString::from_static("default-host"),
+            Vec::new(),
+            fixed_clock,
+            LogsTagFilters::default(),
+        );
         let content = r#"{"message":"hi","status":""}"#;
         let mut write = |log: &Log| {
             let mut buffer = Vec::new();
