@@ -71,7 +71,7 @@ use crate::{
         otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_receiver,
         otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist,
         trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
-        traces_forwarder_configuration,
+        traces_forwarder_configuration, EcsEnvironment,
     },
     components::{
         apm_onboarding::ApmOnboardingConfiguration, dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
@@ -762,7 +762,7 @@ fn dogstatsd_source_configuration(
     additional_tags.extend(resolve_static_tags(
         &config.shared.static_tags,
         &config.shared.tags,
-        features::is_ecs_fargate(),
+        EcsEnvironment::detect(),
     ));
 
     DogStatsDConfiguration {
@@ -1137,7 +1137,7 @@ async fn add_otlp_pipeline_to_blueprint(
     let static_tags = resolve_static_tags(
         &config.shared.static_tags,
         &config.shared.tags,
-        features::is_ecs_fargate(),
+        EcsEnvironment::detect(),
     );
     let otlp_config = OtlpConfiguration {
         default_hostname: default_hostname.into(),

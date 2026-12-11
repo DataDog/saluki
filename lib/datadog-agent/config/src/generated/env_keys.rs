@@ -725,6 +725,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Integer,
     },
     EnvKey {
+        env_vars: &["DD_ECS_DEPLOYMENT_MODE"],
+        path: &["ecs_deployment_mode"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
         env_vars: &["DD_EKS_FARGATE"],
         path: &["eks_fargate"],
         decode: EnvDecode::Bool,

@@ -266,6 +266,10 @@ pub struct DatadogConfiguration {
     #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
     pub dogstatsd_workers_count: i64,
 
+    #[serde(default = "defaults::datadog_configuration_ecs_deployment_mode")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub ecs_deployment_mode: String,
+
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub eks_fargate: bool,
@@ -681,6 +685,7 @@ impl Default for DatadogConfiguration {
             dogstatsd_tags: Default::default(),
             dogstatsd_windows_pipe_security_descriptor: defaults::datadog_configuration_dogstatsd_windows_pipe_security_descriptor(),
             dogstatsd_workers_count: Default::default(),
+            ecs_deployment_mode: defaults::datadog_configuration_ecs_deployment_mode(),
             eks_fargate: Default::default(),
             enable_payloads: Default::default(),
             env: Default::default(),
@@ -2655,6 +2660,9 @@ pub mod defaults {
     }
     pub(super) fn datadog_configuration_dogstatsd_windows_pipe_security_descriptor() -> String {
         "D:AI(A;;GA;;;WD)".to_string()
+    }
+    pub(super) fn datadog_configuration_ecs_deployment_mode() -> String {
+        "auto".to_string()
     }
     pub(super) fn datadog_configuration_forwarder_backoff_base() -> f64 {
         2_f64
