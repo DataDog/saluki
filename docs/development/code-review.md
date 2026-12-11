@@ -127,14 +127,16 @@ with `ci/tooling/review_gaps.py`. Run it about once a month, or after a batch of
 
 To mark a review comment as a lesson for the guidelines, start it with `Review improvement note:`. Use it when you
 catch a problem that the AI reviewers missed, or when you dismiss an AI finding as a matter of policy. The tooling
-flags these comments, and the skill reads them first.
+flags these comments, and the skill reads them first. It ignores the prefix in text from AI reviewers.
 
 ### The loop
 
 1. **Fetch.** `python3 ci/tooling/review_gaps.py fetch --since YYYY-MM-DD` writes one file for each merged pull request
    under `target/review-gaps/prs/`. Each file holds the reviews and threads, with each author labeled as a human or a
    named AI reviewer. Each `/dd-review` review holds the guideline files that applied to the commit that it reviewed.
-   The script skips pull requests from bots, and backports.
+   The script skips backports, and pull requests from bots, from forks, and from authors who aren't members or
+   collaborators of the repository. It drops the comments of other people, because their text can hold instructions
+   for the model that reads the records. Only a bot account counts as an AI reviewer.
 2. **Pair.** Match each human finding to the AI findings on the same concern, not only on the same line. Label it
    caught, a gap, or noise. Keep a human finding only when the author acted on it: the code changed under the thread,
    or the reply agrees. Count an AI finding as noise only when a maintainer dismissed it, not when no one answered.
@@ -168,6 +170,8 @@ counts the comments of each run, and checks that each comment is on a line of th
   memory, skills, MCP servers, hooks, the git status of your checkout, and user, project, and local settings. Managed
   settings still apply, because they can provide your login. The reviewer can read only the inputs of the replay. The
   results of earlier runs are outside the directories that it can read.
+- `prepare` refuses a pull request from a fork, or from an author who isn't a member or collaborator. It skips the
+  links in the checkout that point outside it, so that the reviewer can't read other files through them.
 - `run` checks each review as the action does. A review that the action would reject or withhold counts as a failed
   run.
 
