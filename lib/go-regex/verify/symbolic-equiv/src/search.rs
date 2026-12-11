@@ -228,18 +228,29 @@ impl PikeState {
         }
     }
 
-    fn canonicalize(&mut self) {
-        // A single first-appearance numbering across all three machines preserves
-        // exactly the equalities that can affect the final span comparison.
-        let mut classes = HashMap::from([(self.current, 0)]);
-        self.current = 0;
-        for side in &mut self.sides {
-            let slots = side.best.iter_mut().chain(side.threads.iter_mut().map(|t| &mut t.slots));
-            for tag in slots.flatten().filter(|tag| **tag != -1) {
-                let fresh = classes.len() as i32;
-                *tag = *classes.entry(*tag).or_insert(fresh);
-            }
+    fn tags_mut(&mut self) -> impl Iterator<Item = &mut i32> {
+        self.sides.iter_mut().flat_map(|side| {
+            side.best.iter_mut().chain(side.threads.iter_mut().map(|t| &mut t.slots)).flatten()
+        }).filter(|tag| **tag >= 0)
+    }
+
+    fn canonicalize(&mut self, ranks: &mut Vec<i32>) {
+        // Every step's boundary is newer than every saved tag. Compact the live
+        // tags together across all engines, preserving both equality and order.
+        let current = self.current as usize;
+        ranks.clear();
+        ranks.resize(current + 1, -1);
+        for tag in self.tags_mut() {
+            ranks[*tag as usize] = 0;
         }
+        ranks[current] = 0;
+        for (rank, tag) in ranks.iter_mut().filter(|tag| **tag == 0).enumerate() {
+            *tag = rank as i32;
+        }
+        for tag in self.tags_mut() {
+            *tag = ranks[*tag as usize];
+        }
+        self.current = ranks[current];
     }
 
     fn finish(&self, walkers: &mut ByEngine<Walker<'_>>) -> ByEngine<Option<Slots>> {
@@ -261,7 +272,6 @@ pub struct PikeSearch {
 }
 
 pub const PIKE_STATE_LIMIT: usize = 250_000;
-const FRESH_BOUNDARY: i32 = -2;
 
 struct PikeNode {
     state: Rc<PikeState>,
@@ -294,6 +304,7 @@ pub fn capture_equivalence<E>(
     let mut nodes = vec![PikeNode { state: start, parent: None }];
     let mut stats = PikeSearch::default();
     let mut representative = None;
+    let mut ranks = Vec::new();
     let mut id = 0;
     // Each side has finitely many ordered PCs, capture slots and one saved match.
     // Reusing a canonical state is therefore valid regardless of the prefix length.
@@ -313,8 +324,8 @@ pub fn capture_equivalence<E>(
             continue;
         }
         for (letter, symbol) in alphabet.iter().copied().enumerate() {
-            let mut next = state.advance(&mut walkers, letter, symbol, FRESH_BOUNDARY);
-            next.canonicalize();
+            let mut next = state.advance(&mut walkers, letter, symbol, state.current + 1);
+            next.canonicalize(&mut ranks);
             if seen.contains(&next) {
                 stats.pruned += 1;
                 continue;

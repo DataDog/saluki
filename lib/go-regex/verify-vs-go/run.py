@@ -797,14 +797,17 @@ def main():
         for cp in candidates
     ]
     g_res = run_probe(g_req_cases)
-    g_diffs = [(c, g, r) for c, g, r in g_res if g["ok"] and r["ok"] and g["replace_all"] != r.get("go_replacement_new")]
+    g_compile_diffs = [(c, g, r) for c, g, r in g_res if g["ok"] != r["ok"]]
+    g_replace_diffs = [(c, g, r) for c, g, r in g_res if g["ok"] and r["ok"] and g["replace_all"] != r.get("go_replacement_new")]
+    g_diffs = g_compile_diffs + g_replace_diffs
+    g_note = f"{len(g_compile_diffs)} compile + {len(g_replace_diffs)} replacement diffs"
     g_checked = len(g_res)
     sec_g = [
         f"[LANE G] Regex::replace_all_with(GoReplacement::new) Public API — DIFFS: {len(g_diffs):,} ({g_checked:,} checks)",
         "  Comparing: Go regexp.Regexp.ReplaceAllString(input, template)",
         "         vs. lib/go-regex re.replace_all_with(input, GoReplacement::new(template))",
         f"  Sameness:   {g_checked - len(g_diffs):,}/{g_checked:,} checks agree",
-        f"  Difference: {len(g_diffs):,} replacement diffs",
+        f"  Difference: {g_note}",
         f"  {'Category':<40} {'Checked':>8} {'Diffs':>8}",
         "  " + "-" * 58,
     ]
@@ -815,15 +818,17 @@ def main():
         ("u17_scalar", f"Unicode {uinfo['unicode_version']} isNameChar candidates on (\\d)"),
     ]:
         sub = [(c, g, r) for c, g, r in g_res if c["group"] == grp_key]
-        ds = sum(1 for _, g, r in sub if g["ok"] and r["ok"] and g["replace_all"] != r.get("go_replacement_new"))
+        ds = sum(c["group"] == grp_key for c, _, _ in g_diffs)
         sec_g.append(f"  {grp_lbl:<40} {len(sub):>8,} {ds:>8,}")
     sec_g.append("  " + "-" * 58)
+    for c, g, r in g_compile_diffs:
+        sec_g.append(f"    compile split group={c['group']} pat={c['pattern']!r} Go ok={g['ok']} lib/go-regex ok={r['ok']}")
     sec_g.append("  Pure-ASCII replace_all_with diffs:")
-    for c, g, r in g_diffs:
+    for c, g, r in g_replace_diffs:
         if c["group"] in ("duplicate", "digit_name"):
             sec_g.append(f"    pat={c['pattern']:<36} tpl={c['replacement']:<16} Go={g['replace_all']!r:<16} GoReplacement::new={r['go_replacement_new']!r}")
     sections.append("\n".join(sec_g))
-    summary_rows.append(("G", "replace_all_with(GoReplacement::new)", g_checked, g_checked - len(g_diffs), len(g_diffs), f"{len(g_diffs)} replacement diffs"))
+    summary_rows.append(("G", "replace_all_with(GoReplacement::new)", g_checked, g_checked - len(g_diffs), len(g_diffs), g_note))
 
     # ==================================================================
     # PRINT EXECUTIVE SUMMARY (SAMENESS VS. DIFFERENCE) FIRST, THEN DETAILS
