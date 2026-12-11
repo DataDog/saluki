@@ -162,6 +162,10 @@ impl Regexp {
         &self.class_pool[span.start as usize]
     }
 
+    pub(super) fn lowering_pools(&self) -> (&[Node], &[NodeId], &[u32], &[Cow<'static, [RuneRange]>]) {
+        (&self.nodes, &self.child_pool, &self.rune_pool, &self.class_pool)
+    }
+
     fn add_node(&mut self, op: Op, flags: Flags) -> NodeId {
         let id = NodeId::try_from(self.nodes.len()).expect("regexp arena exceeds u32");
         self.nodes.push(Node { op, flags });

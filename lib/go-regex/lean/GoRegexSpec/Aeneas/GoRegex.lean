@@ -21,12 +21,21 @@ set_option maxRecDepth 2048
 noncomputable section
 namespace GoRegexMIR
 
+/-- [go_regex::compile::MAX_RUNE]
+    Source: 'lib/go-regex/src/compile.rs', lines 14:0-14:32 -/
+@[global_simps, irreducible] def compile.MAX_RUNE : Std.U32 := 1114111#u32
+
 /-- [go_regex::compile::INST_BYTES]
     Source: 'lib/go-regex/src/compile.rs', lines 17:0-17:29 -/
 @[global_simps, irreducible] def compile.INST_BYTES : Std.Usize := 16#usize
 
+/-- [go_regex::compile::ONE_PASS_INST_LIMIT]
+    Source: 'lib/go-regex/src/compile.rs', lines 18:0-18:40 -/
+@[global_simps, irreducible]
+def compile.ONE_PASS_INST_LIMIT : Std.Usize := 1000#usize
+
 /-- [go_regex::compile::Limit]
-    Source: 'lib/go-regex/src/compile.rs', lines 119:0-119:13 -/
+    Source: 'lib/go-regex/src/compile.rs', lines 119:0-119:24 -/
 @[reducible]
 def compile.Limit := Unit
 
@@ -1312,6 +1321,1453 @@ def compile.coalesce_empty_width
               | none => ok false
               | some b => ok (a = b)
 
+/-- [go_regex::compile::ClassShape]
+    Source: 'lib/go-regex/src/compile.rs', lines 396:0-403:1 -/
+@[discriminant isize]
+inductive compile.ClassShape where
+| Empty : compile.ClassShape
+| Single : Std.U32 → compile.ClassShape
+| Any : compile.ClassShape
+| AnyNotNL : compile.ClassShape
+| Surrogates : compile.ClassShape
+| Ranges : compile.ClassShape
+
+/-- [go_regex::syntax::Flags]
+    Source: 'lib/go-regex/src/syntax.rs', lines 42:0-42:33 -/
+@[reducible]
+def syntax.Flags := Std.U16
+
+/-- [go_regex::compile::Repeat]
+    Source: 'lib/go-regex/src/compile.rs', lines 457:0-461:1 -/
+@[discriminant isize]
+inductive compile.Repeat where
+| Star : compile.Repeat
+| Plus : compile.Repeat
+| Quest : compile.Repeat
+
+/-- [go_regex::compile::LowerFrame]
+    Source: 'lib/go-regex/src/compile.rs', lines 439:0-454:1 -/
+@[discriminant isize]
+inductive compile.LowerFrame where
+| Capture : compile.Frag → Std.U32 → compile.LowerFrame
+| Repeat : compile.Repeat → syntax.Flags → compile.LowerFrame
+| Concat :
+  Option compile.Frag →
+  Option Std.U8 →
+  Bool →
+  Std.Usize →
+  Std.Usize →
+  compile.LowerFrame
+| Alternate : compile.Frag → Std.Usize → Std.Usize → compile.LowerFrame
+
+/-- [go_regex::compile::{impl core::clone::Clone for go_regex::compile::LowerFrame}::clone]:
+    Source: 'lib/go-regex/src/compile.rs', lines 438:9-438:14
+    Visibility: public -/
+def compile.LowerFrame.Insts.CoreCloneClone.clone
+  (self : compile.LowerFrame) : Result compile.LowerFrame := do
+  ok self
+
+/-- Trait implementation: [go_regex::compile::{impl core::clone::Clone for go_regex::compile::LowerFrame}]
+    Source: 'lib/go-regex/src/compile.rs', lines 438:9-438:14 -/
+@[reducible]
+def compile.LowerFrame.Insts.CoreCloneClone : core.clone.Clone
+  compile.LowerFrame := {
+  clone := compile.LowerFrame.Insts.CoreCloneClone.clone
+}
+
+/-- [go_regex::compile::LowerStep]
+    Source: 'lib/go-regex/src/compile.rs', lines 463:0-466:1 -/
+@[discriminant isize]
+inductive compile.LowerStep where
+| Enter : Std.U32 → compile.LowerStep
+| Resume : compile.Frag → compile.LowerStep
+
+/-- [go_regex::syntax::PoolSpan]
+    Source: 'lib/go-regex/src/syntax.rs', lines 13:0-16:1 -/
+structure syntax.PoolSpan where
+  start : Std.U32
+  len : Std.U32
+
+/-- [go_regex::syntax::Op]
+    Source: 'lib/go-regex/src/syntax.rs', lines 84:0-104:1 -/
+@[discriminant isize]
+inductive syntax.Op where
+| NoMatch : syntax.Op
+| EmptyMatch : syntax.Op
+| Literal : syntax.PoolSpan → syntax.Op
+| CharClass : syntax.PoolSpan → syntax.Op
+| AnyCharNotNL : syntax.Op
+| AnyChar : syntax.Op
+| BeginLine : syntax.Op
+| EndLine : syntax.Op
+| BeginText : syntax.Op
+| EndText : syntax.Op
+| WordBoundary : syntax.Op
+| NoWordBoundary : syntax.Op
+| Capture : Std.U32 → Std.U32 → syntax.Op
+| Star : Std.U32 → syntax.Op
+| Plus : Std.U32 → syntax.Op
+| Quest : Std.U32 → syntax.Op
+| Repeat : Std.U32 → Std.U16 → Option Std.U16 → syntax.Op
+| Concat : syntax.PoolSpan → syntax.Op
+| Alternate : syntax.PoolSpan → syntax.Op
+
+/-- [go_regex::syntax::Node]
+    Source: 'lib/go-regex/src/syntax.rs', lines 78:0-81:1 -/
+structure syntax.Node where
+  op : syntax.Op
+  flags : syntax.Flags
+
+/-- [go_regex::prog::{go_regex::prog::Inst}::op]:
+    Source: 'lib/go-regex/src/prog.rs', lines 54:4-56:5 -/
+def prog.Inst.impl.op (self : prog.Inst) : Result prog.InstOp := do
+  ok self.op
+
+/-- [go_regex::compile::emit_lower]:
+    Source: 'lib/go-regex/src/compile.rs', lines 677:0-685:1 -/
+def compile.emit_lower
+  (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (go_shape : Bool)
+  (op : prog.InstOp) (arg : Std.U32) (start : Std.U32) (len : Std.U32)
+  (min_bytes : Std.U32) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × Std.Usize)
+  := do
+  if go_shape
+  then
+    let i := alloc.vec.Vec.len insts
+    let i1 ← i + 2#usize
+    if i1 >= compile.ONE_PASS_INST_LIMIT
+    then ok (core.result.Result.Err (), insts, budget)
+    else compile.emit insts budget op arg start len min_bytes
+  else compile.emit insts budget op arg start len min_bytes
+
+/-- [go_regex::compile::emit_branch]:
+    Source: 'lib/go-regex/src/compile.rs', lines 815:0-825:1 -/
+def compile.emit_branch
+  (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
+  (go_shape : Bool) (body : compile.Frag) (flags : syntax.Flags) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × Std.Usize × Bool)
+  := do
+  let (r, insts1, budget1) ←
+    compile.emit_lower insts budget go_shape prog.InstOp.Alt 0#u32 0#u32 0#u32
+      0#u32
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let (body_in_arg, exit_in_arg) ← compile.repeat_branch_order flags
+    let i ← lift (UScalar.cast .Usize val.pc)
+    let (i1, index_mut_back) ←
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice prog.Inst)
+        insts1 i
+    let (_, link_back) ← prog.Inst.link i1 body_in_arg
+    let i2 ← lift (core.convert.num.FromU32Bool.from exit_in_arg)
+    let i3 ← lift (val.head ||| i2)
+    let i4 := link_back body.pc
+    let insts2 := index_mut_back i4
+    ok (core.result.Result.Ok { val with head := i3, tail := i3 }, insts2,
+      budget1, false)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        compile.Frag (core.convert.FromSame compile.Limit) residual
+    ok (r1, insts1, budget1, false)
+
+/-- [go_regex::compile::emit_plus]:
+    Source: 'lib/go-regex/src/compile.rs', lines 827:0-837:1 -/
+def compile.emit_plus
+  (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
+  (go_shape : Bool) (body : compile.Frag) (flags : syntax.Flags) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × Std.Usize × Bool)
+  := do
+  let (r, insts1, budget1, linear1) ←
+    compile.emit_branch insts budget linear go_shape body flags
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut insts1)
+    let s1 ← compile.patch s body.head val.pc
+    let insts2 := deref_mut_back s1
+    ok (core.result.Result.Ok { body with head := val.head, tail := val.tail },
+      insts2, budget1, linear1)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        compile.Frag (core.convert.FromSame compile.Limit) residual
+    ok (r1, insts1, budget1, linear1)
+
+/-- [go_regex::compile::lower_repeat]:
+    Source: 'lib/go-regex/src/compile.rs', lines 782:0-813:1 -/
+def compile.lower_repeat
+  (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
+  (go_shape : Bool) (body : compile.Frag) (kind : compile.Repeat)
+  (flags : syntax.Flags) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × Std.Usize × Bool)
+  := do
+  let (body1, stationary) ←
+    if go_shape
+    then ok (body, false)
+    else
+      do
+      let b ←
+        if body.pc = 0#u32
+        then ok true
+        else
+          do
+          let i ← body.pc <<< 1#i32
+          if body.head = i
+          then
+            let i1 ← lift (UScalar.cast .Usize body.pc)
+            let i2 ←
+              alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+                prog.Inst) insts i1
+            let io ← prog.Inst.impl.op i2
+            match io with
+            | prog.InstOp.Fail => ok false
+            | prog.InstOp.Match => ok false
+            | prog.InstOp.Nop => ok true
+            | prog.InstOp.Alt => ok false
+            | prog.InstOp.Capture => ok false
+            | prog.InstOp.EmptyWidth => ok true
+            | prog.InstOp.Rune => ok false
+            | prog.InstOp.Rune1 => ok false
+            | prog.InstOp.RuneFold => ok false
+            | prog.InstOp.RuneAny => ok false
+            | prog.InstOp.RuneAnyNotNL => ok false
+          else ok false
+      ok (body, b)
+  if stationary
+  then
+    match kind with
+    | compile.Repeat.Star =>
+      let (r, insts1, budget1) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.Nop 0#u32 0#u32
+          0#u32 0#u32
+      ok (r, insts1, budget1, linear)
+    | compile.Repeat.Plus =>
+      ok (core.result.Result.Ok body1, insts, budget, linear)
+    | compile.Repeat.Quest =>
+      let (r, insts1, budget1) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.Nop 0#u32 0#u32
+          0#u32 0#u32
+      ok (r, insts1, budget1, linear)
+  else
+    match kind with
+    | compile.Repeat.Star =>
+      if body1.min_bytes = 0#u32
+      then
+        let (r, insts1, budget1, linear1) ←
+          compile.emit_plus insts budget linear go_shape body1 flags
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let (r1, insts2, budget2, linear2) ←
+            compile.emit_branch insts1 budget1 linear1 go_shape val flags
+          let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+          match cf1 with
+          | core.ops.control_flow.ControlFlow.Continue val1 =>
+            let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut insts2)
+            let (f, s1) ← compile.append s val1 val
+            let insts3 := deref_mut_back s1
+            ok (core.result.Result.Ok f, insts3, budget2, linear2)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r2 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                compile.Frag (core.convert.FromSame compile.Limit) residual
+            ok (r2, insts2, budget2, linear2)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r1 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              compile.Frag (core.convert.FromSame compile.Limit) residual
+          ok (r1, insts1, budget1, linear1)
+      else
+        let (r, insts1, budget1, linear1) ←
+          compile.emit_branch insts budget linear go_shape body1 flags
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut insts1)
+          let s1 ← compile.patch s body1.head val.pc
+          let insts2 := deref_mut_back s1
+          ok (core.result.Result.Ok val, insts2, budget1, linear1)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r1 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              compile.Frag (core.convert.FromSame compile.Limit) residual
+          ok (r1, insts1, budget1, linear1)
+    | compile.Repeat.Plus =>
+      compile.emit_plus insts budget linear go_shape body1 flags
+    | compile.Repeat.Quest =>
+      let (r, insts1, budget1, linear1) ←
+        compile.emit_branch insts budget linear go_shape body1 flags
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut insts1)
+        let (f, s1) ← compile.append s val body1
+        let insts2 := deref_mut_back s1
+        ok (core.result.Result.Ok f, insts2, budget1, linear1)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            compile.Frag (core.convert.FromSame compile.Limit) residual
+        ok (r1, insts1, budget1, linear1)
+
+/-- [go_regex::compile::emit_capture]:
+    Source: 'lib/go-regex/src/compile.rs', lines 687:0-700:1 -/
+def compile.emit_capture
+  (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (go_shape : Bool)
+  (index : Std.U32) (closing : Bool) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × Std.Usize)
+  := do
+  let i ← compile.capture_slot_index index closing
+  compile.emit_lower insts budget go_shape prog.InstOp.Capture i 0#u32 0#u32
+    0#u32
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::NO_WORD_BOUNDARY]
+    Source: 'lib/go-regex/src/syntax.rs', lines 74:4-74:51 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.NO_WORD_BOUNDARY : Result Std.U8 := 1#u8 <<< 5#i32
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::WORD_BOUNDARY]
+    Source: 'lib/go-regex/src/syntax.rs', lines 73:4-73:48 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.WORD_BOUNDARY : Result Std.U8 := 1#u8 <<< 4#i32
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::END_TEXT]
+    Source: 'lib/go-regex/src/syntax.rs', lines 72:4-72:43 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.END_TEXT : Result Std.U8 := 1#u8 <<< 3#i32
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::BEGIN_TEXT]
+    Source: 'lib/go-regex/src/syntax.rs', lines 71:4-71:45 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.BEGIN_TEXT : Result Std.U8 := 1#u8 <<< 2#i32
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::END_LINE]
+    Source: 'lib/go-regex/src/syntax.rs', lines 70:4-70:43 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.END_LINE : Result Std.U8 := 1#u8 <<< 1#i32
+
+/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::BEGIN_LINE]
+    Source: 'lib/go-regex/src/syntax.rs', lines 69:4-69:45 -/
+@[global_simps, irreducible]
+def syntax.EmptyOp.BEGIN_LINE : Result Std.U8 := 1#u8 <<< 0#i32
+
+/-- [go_regex::syntax::{go_regex::syntax::Op}::empty_width]:
+    Source: 'lib/go-regex/src/syntax.rs', lines 107:4-117:5 -/
+def syntax.Op.empty_width (self : syntax.Op) : Result (Option Std.U8) := do
+  match self with
+  | syntax.Op.NoMatch => ok none
+  | syntax.Op.EmptyMatch => ok none
+  | syntax.Op.Literal _ => ok none
+  | syntax.Op.CharClass _ => ok none
+  | syntax.Op.AnyCharNotNL => ok none
+  | syntax.Op.AnyChar => ok none
+  | syntax.Op.BeginLine => let i ← syntax.EmptyOp.BEGIN_LINE
+                           ok (some i)
+  | syntax.Op.EndLine => let i ← syntax.EmptyOp.END_LINE
+                         ok (some i)
+  | syntax.Op.BeginText => let i ← syntax.EmptyOp.BEGIN_TEXT
+                           ok (some i)
+  | syntax.Op.EndText => let i ← syntax.EmptyOp.END_TEXT
+                         ok (some i)
+  | syntax.Op.WordBoundary =>
+    let i ← syntax.EmptyOp.WORD_BOUNDARY
+    ok (some i)
+  | syntax.Op.NoWordBoundary =>
+    let i ← syntax.EmptyOp.NO_WORD_BOUNDARY
+    ok (some i)
+  | syntax.Op.Capture _ _ => ok none
+  | syntax.Op.Star _ => ok none
+  | syntax.Op.Plus _ => ok none
+  | syntax.Op.Quest _ => ok none
+  | syntax.Op.Repeat _ _ _ => ok none
+  | syntax.Op.Concat _ => ok none
+  | syntax.Op.Alternate _ => ok none
+
+/-- [go_regex::compile::lower_concat_next]: loop body 0:
+    Source: 'lib/go-regex/src/compile.rs', lines 657:4-673:5 -/
+@[rust_loop_body]
+def compile.lower_concat_next_loop.body
+  (nodes : Slice syntax.Node) (children : Slice Std.U32) («end» : Std.Usize)
+  (previous : Option Std.U8) (prior : compile.Frag) (go_shape : Bool)
+  (next : Std.Usize) (frames : alloc.vec.Vec compile.LowerFrame)
+  (step : compile.LowerStep) (found : Bool) :
+  Result (ControlFlow (Std.Usize × (alloc.vec.Vec compile.LowerFrame) ×
+    compile.LowerStep × Bool) ((alloc.vec.Vec compile.LowerFrame) ×
+    compile.LowerStep))
+  := do
+  if next < «end»
+  then
+    if found
+    then ok (done (frames, step))
+    else
+      let child ← Slice.index_usize children next
+      let i ← lift (UScalar.cast .Usize child)
+      let n ← Slice.index_usize nodes i
+      let current ← syntax.Op.empty_width n.op
+      let next1 ← next + 1#usize
+      if go_shape
+      then
+        match n.op with
+        | syntax.Op.NoMatch =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.EmptyMatch =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.Literal _ =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.CharClass _ =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.AnyCharNotNL =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.AnyChar =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.BeginLine =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.EndLine =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.BeginText =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current true next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.EndText =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.WordBoundary =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.NoWordBoundary =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.Capture _ _ =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.Star _ =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.Plus _ =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.Quest _ =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.Repeat _ _ _ =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.Concat _ =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+        | syntax.Op.Alternate _ =>
+          let frames1 ←
+            alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+              current false next1 «end»)
+          ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+      else
+        let b ← compile.coalesce_empty_width previous current
+        if b
+        then ok (cont (next1, frames, step, found))
+        else
+          match n.op with
+          | syntax.Op.NoMatch =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.EmptyMatch =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.Literal _ =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.CharClass _ =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.AnyCharNotNL =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.AnyChar =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.BeginLine =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.EndLine =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.BeginText =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current true next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.EndText =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.WordBoundary =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.NoWordBoundary =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.Capture _ _ =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.Star _ =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.Plus _ =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.Quest _ =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.Repeat _ _ _ =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.Concat _ =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+          | syntax.Op.Alternate _ =>
+            let frames1 ←
+              alloc.vec.Vec.push frames (compile.LowerFrame.Concat (some prior)
+                current false next1 «end»)
+            ok (cont (next1, frames1, compile.LowerStep.Enter child, true))
+  else ok (done (frames, step))
+
+/-- [go_regex::compile::lower_concat_next]: loop 0:
+    Source: 'lib/go-regex/src/compile.rs', lines 657:4-673:5 -/
+@[rust_loop]
+def compile.lower_concat_next_loop
+  (nodes : Slice syntax.Node) (children : Slice Std.U32) (next : Std.Usize)
+  («end» : Std.Usize) (previous : Option Std.U8) (prior : compile.Frag)
+  (frames : alloc.vec.Vec compile.LowerFrame) (go_shape : Bool)
+  (step : compile.LowerStep) (found : Bool) :
+  Result ((alloc.vec.Vec compile.LowerFrame) × compile.LowerStep)
+  := do
+  loop
+    (fun (next1, frames1, step1, found1) => compile.lower_concat_next_loop.body
+      nodes children «end» previous prior go_shape next1 frames1 step1
+      found1)
+    (next, frames, step, found)
+
+/-- [go_regex::compile::lower_concat_next]:
+    Source: 'lib/go-regex/src/compile.rs', lines 651:0-675:1 -/
+def compile.lower_concat_next
+  (nodes : Slice syntax.Node) (children : Slice Std.U32) (next : Std.Usize)
+  («end» : Std.Usize) (previous : Option Std.U8) (prior : compile.Frag)
+  (frames : alloc.vec.Vec compile.LowerFrame) (go_shape : Bool) :
+  Result ((core.result.Result compile.LowerStep compile.Limit) ×
+    (alloc.vec.Vec compile.LowerFrame))
+  := do
+  let (frames1, step) ←
+    compile.lower_concat_next_loop nodes children next «end» previous prior
+      frames go_shape (compile.LowerStep.Resume prior) false
+  ok (core.result.Result.Ok step, frames1)
+
+/-- [go_regex::compile::lower_alternate_next]:
+    Source: 'lib/go-regex/src/compile.rs', lines 636:0-649:1 -/
+def compile.lower_alternate_next
+  (children : Slice Std.U32) (next : Std.Usize) («end» : Std.Usize)
+  (prior : compile.Frag) (frames : alloc.vec.Vec compile.LowerFrame) :
+  Result ((core.result.Result compile.LowerStep compile.Limit) ×
+    (alloc.vec.Vec compile.LowerFrame))
+  := do
+  if next = «end»
+  then ok (core.result.Result.Ok (compile.LowerStep.Resume prior), frames)
+  else
+    let i ← next + 1#usize
+    let frames1 ←
+      alloc.vec.Vec.push frames (compile.LowerFrame.Alternate prior i «end»)
+    let i1 ← Slice.index_usize children next
+    ok (core.result.Result.Ok (compile.LowerStep.Enter i1), frames1)
+
+/-- [go_regex::compile::lower_resume]:
+    Source: 'lib/go-regex/src/compile.rs', lines 603:0-634:1 -/
+def compile.lower_resume
+  (nodes : Slice syntax.Node) (children : Slice Std.U32)
+  (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (linear : Bool)
+  (frames : alloc.vec.Vec compile.LowerFrame) (frame : compile.LowerFrame)
+  (body : compile.Frag) (go_shape : Bool) :
+  Result ((core.result.Result compile.LowerStep compile.Limit) ×
+    (alloc.vec.Vec prog.Inst) × Std.Usize × Bool × (alloc.vec.Vec
+    compile.LowerFrame))
+  := do
+  match frame with
+  | compile.LowerFrame.Capture «open» index =>
+    let (r, insts1, budget1) ←
+      compile.emit_capture insts budget go_shape index true
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut insts1)
+      let (open1, s1) ← compile.cat s «open» body
+      let insts2 := deref_mut_back s1
+      let (s2, deref_mut_back1) ← lift (alloc.vec.Vec.deref_mut insts2)
+      let (frag, s3) ← compile.cat s2 open1 val
+      let insts3 := deref_mut_back1 s3
+      ok (core.result.Result.Ok (compile.LowerStep.Resume frag), insts3,
+        budget1, linear, frames)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          compile.LowerStep (core.convert.FromSame compile.Limit) residual
+      ok (r1, insts1, budget1, linear, frames)
+  | compile.LowerFrame.Repeat kind flags =>
+    let (r, insts1, budget1, linear1) ←
+      compile.lower_repeat insts budget linear go_shape body kind flags
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+        budget1, linear1, frames)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          compile.LowerStep (core.convert.FromSame compile.Limit) residual
+      ok (r1, insts1, budget1, linear1, frames)
+  | compile.LowerFrame.Concat prior current begins_text next «end» =>
+    let (insts1, frag) ←
+      match prior with
+      | none => ok (insts, body)
+      | some prior1 =>
+        if go_shape
+        then
+          do
+          let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut insts)
+          let (frag1, s1) ← compile.cat s prior1 body
+          let insts2 := deref_mut_back s1
+          ok (insts2, frag1)
+        else
+          if prior1.min_bytes != 0#u32
+          then
+            if begins_text
+            then ok (insts, compile.Frag.FAIL)
+            else
+              do
+              let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut insts)
+              let (frag1, s1) ← compile.cat s prior1 body
+              let insts2 := deref_mut_back s1
+              ok (insts2, frag1)
+          else
+            do
+            let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut insts)
+            let (frag1, s1) ← compile.cat s prior1 body
+            let insts2 := deref_mut_back s1
+            ok (insts2, frag1)
+    let (r, frames1) ←
+      compile.lower_concat_next nodes children next «end» current frag frames
+        go_shape
+    ok (r, insts1, budget, linear, frames1)
+  | compile.LowerFrame.Alternate prior next «end» =>
+    let (r, insts1, budget1, linear1) ←
+      compile.alt insts budget linear prior body
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let (r1, frames1) ←
+        compile.lower_alternate_next children next «end» val frames
+      ok (r1, insts1, budget1, linear1, frames1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          compile.LowerStep (core.convert.FromSame compile.Limit) residual
+      ok (r1, insts1, budget1, linear1, frames)
+
+/-- [go_regex::compile::lower_literal]:
+    Source: 'lib/go-regex/src/compile.rs', lines 730:0-755:1 -/
+def compile.lower_literal
+  (rune : Std.U32) (fold : Bool) (insts : alloc.vec.Vec prog.Inst)
+  (budget : Std.Usize) (go_shape : Bool) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × Std.Usize)
+  := do
+  if rune > compile.MAX_RUNE
+  then
+    if go_shape
+    then
+      compile.emit_lower insts budget go_shape prog.InstOp.Rune1 rune 0#u32
+        0#u32 3#u32
+    else ok (core.result.Result.Ok compile.Frag.FAIL, insts, budget)
+  else
+    if rune >= 55296#u32
+    then
+      if rune <= 57343#u32
+      then
+        if go_shape
+        then
+          compile.emit_lower insts budget go_shape prog.InstOp.Rune1 rune 0#u32
+            0#u32 3#u32
+        else ok (core.result.Result.Ok compile.Frag.FAIL, insts, budget)
+      else
+        if fold
+        then
+          let o ← compile.fold_literal_inst rune
+          match o with
+          | none =>
+            let width ←
+              if rune < 128#u32
+              then ok 1#u32
+              else
+                if rune < 2048#u32
+                then ok 2#u32
+                else if rune < 65536#u32
+                     then ok 3#u32
+                     else ok 4#u32
+            compile.emit_lower insts budget go_shape prog.InstOp.Rune1 rune
+              0#u32 0#u32 width
+          | some t =>
+            let (op, arg, start, packed) := t
+            compile.emit_lower insts budget go_shape op arg start packed 1#u32
+        else
+          let width ←
+            if rune < 128#u32
+            then ok 1#u32
+            else
+              if rune < 2048#u32
+              then ok 2#u32
+              else if rune < 65536#u32
+                   then ok 3#u32
+                   else ok 4#u32
+          compile.emit_lower insts budget go_shape prog.InstOp.Rune1 rune 0#u32
+            0#u32 width
+    else
+      if fold
+      then
+        let o ← compile.fold_literal_inst rune
+        match o with
+        | none =>
+          let width ←
+            if rune < 128#u32
+            then ok 1#u32
+            else
+              if rune < 2048#u32
+              then ok 2#u32
+              else if rune < 65536#u32
+                   then ok 3#u32
+                   else ok 4#u32
+          compile.emit_lower insts budget go_shape prog.InstOp.Rune1 rune 0#u32
+            0#u32 width
+        | some t =>
+          let (op, arg, start, packed) := t
+          compile.emit_lower insts budget go_shape op arg start packed 1#u32
+      else
+        let width ←
+          if rune < 128#u32
+          then ok 1#u32
+          else
+            if rune < 2048#u32
+            then ok 2#u32
+            else if rune < 65536#u32
+                 then ok 3#u32
+                 else ok 4#u32
+        compile.emit_lower insts budget go_shape prog.InstOp.Rune1 rune 0#u32
+          0#u32 width
+
+/-- [go_regex::compile::lower_class]:
+    Source: 'lib/go-regex/src/compile.rs', lines 757:0-780:1 -/
+def compile.lower_class
+  (shape : compile.ClassShape) (id : Std.U32) (span : syntax.PoolSpan)
+  (insts : alloc.vec.Vec prog.Inst) (class_ids : alloc.vec.Vec Std.U32)
+  (class_starts : alloc.vec.Vec Std.U32) (budget : Std.Usize) (go_shape : Bool)
+  :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × (alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.U32) ×
+    Std.Usize)
+  := do
+  match shape with
+  | compile.ClassShape.Empty =>
+    ok (core.result.Result.Ok compile.Frag.FAIL, insts, class_ids,
+      class_starts, budget)
+  | compile.ClassShape.Single rune =>
+    let (r, insts1, budget1) ←
+      compile.lower_literal rune false insts budget go_shape
+    ok (r, insts1, class_ids, class_starts, budget1)
+  | compile.ClassShape.Any =>
+    let (r, insts1, budget1) ←
+      compile.emit_lower insts budget go_shape prog.InstOp.RuneAny 0#u32 0#u32
+        0#u32 1#u32
+    ok (r, insts1, class_ids, class_starts, budget1)
+  | compile.ClassShape.AnyNotNL =>
+    let (r, insts1, budget1) ←
+      compile.emit_lower insts budget go_shape prog.InstOp.RuneAnyNotNL 0#u32
+        0#u32 0#u32 1#u32
+    ok (r, insts1, class_ids, class_starts, budget1)
+  | compile.ClassShape.Surrogates =>
+    if go_shape
+    then
+      let i ← lift (UScalar.cast .Usize id)
+      let i1 := alloc.vec.Vec.len class_starts
+      let class_starts1 ←
+        if i >= i1
+        then
+          do
+          let i2 ← i + 1#usize
+          alloc.vec.Vec.resize core.clone.CloneU32 class_starts i2
+            core.num.U32.MAX
+        else ok class_starts
+      let i2 ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+          class_starts1 i
+      if i2 = core.num.U32.MAX
+      then
+        let i3 ← lift (UScalar.cast .Usize span.len)
+        let i4 ← i3 * 4#usize
+        let r ← compile.charge budget i4
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let (_, index_mut_back) ←
+            alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+              Std.U32) class_starts1 i
+          let class_ids1 ← alloc.vec.Vec.push class_ids id
+          let (r1, insts1, val1) ←
+            compile.emit_lower insts val go_shape prog.InstOp.Rune 0#u32 id
+              span.len 1#u32
+          let class_starts2 := index_mut_back 0#u32
+          ok (r1, insts1, class_ids1, class_starts2, val1)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r1 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              compile.Frag (core.convert.FromSame compile.Limit) residual
+          ok (r1, insts, class_ids, class_starts1, budget)
+      else
+        let (r, insts1, val) ←
+          compile.emit_lower insts budget go_shape prog.InstOp.Rune 0#u32 id
+            span.len 1#u32
+        ok (r, insts1, class_ids, class_starts1, val)
+    else
+      ok (core.result.Result.Ok compile.Frag.FAIL, insts, class_ids,
+        class_starts, budget)
+  | compile.ClassShape.Ranges =>
+    let i ← lift (UScalar.cast .Usize id)
+    let i1 := alloc.vec.Vec.len class_starts
+    let class_starts1 ←
+      if i >= i1
+      then
+        do
+        let i2 ← i + 1#usize
+        alloc.vec.Vec.resize core.clone.CloneU32 class_starts i2
+          core.num.U32.MAX
+      else ok class_starts
+    let i2 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+        class_starts1 i
+    if i2 = core.num.U32.MAX
+    then
+      let i3 ← lift (UScalar.cast .Usize span.len)
+      let i4 ← i3 * 4#usize
+      let r ← compile.charge budget i4
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        let (_, index_mut_back) ←
+          alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+            Std.U32) class_starts1 i
+        let class_ids1 ← alloc.vec.Vec.push class_ids id
+        let (r1, insts1, val1) ←
+          compile.emit_lower insts val go_shape prog.InstOp.Rune 0#u32 id
+            span.len 1#u32
+        let class_starts2 := index_mut_back 0#u32
+        ok (r1, insts1, class_ids1, class_starts2, val1)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            compile.Frag (core.convert.FromSame compile.Limit) residual
+        ok (r1, insts, class_ids, class_starts1, budget)
+    else
+      let (r, insts1, val) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.Rune 0#u32 id
+          span.len 1#u32
+      ok (r, insts1, class_ids, class_starts1, val)
+
+/-- [go_regex::syntax::{go_regex::syntax::Flags}::FOLD_CASE]
+    Source: 'lib/go-regex/src/syntax.rs', lines 45:4-45:45 -/
+@[global_simps, irreducible]
+def syntax.Flags.FOLD_CASE : Result Std.U16 := 1#u16 <<< 0#i32
+
+/-- [go_regex::compile::lower_literal_cat]:
+    Source: 'lib/go-regex/src/compile.rs', lines 723:0-728:1 -/
+def compile.lower_literal_cat
+  (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (go_shape : Bool)
+  (prior : compile.Frag) (rune : Std.U32) (fold : Bool) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × Std.Usize)
+  := do
+  let (r, insts1, budget1) ←
+    compile.lower_literal rune fold insts budget go_shape
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut insts1)
+    let (f, s1) ← compile.cat s prior val
+    let insts2 := deref_mut_back s1
+    ok (core.result.Result.Ok f, insts2, budget1)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        compile.Frag (core.convert.FromSame compile.Limit) residual
+    ok (r1, insts1, budget1)
+
+/-- [go_regex::compile::lower_literal_run]: loop body 0:
+    Source: 'lib/go-regex/src/compile.rs', lines 713:4-719:5 -/
+@[rust_loop_body]
+def compile.lower_literal_run_loop.body
+  (runes : Slice Std.U32) (go_shape : Bool) (fold : Bool) («end» : Std.Usize)
+  (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize)
+  (frag : core.result.Result compile.Frag compile.Limit) (i : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec prog.Inst) × Std.Usize ×
+    (core.result.Result compile.Frag compile.Limit) × Std.Usize)
+    ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × Std.Usize))
+  := do
+  if i < «end»
+  then
+    let b ←
+      match frag with
+      | core.result.Result.Ok _ => ok true
+      | core.result.Result.Err _ => ok false
+    if b
+    then
+      let (insts1, budget1, frag1) ←
+        match frag with
+        | core.result.Result.Ok prior =>
+          do
+          let i1 ← Slice.index_usize runes i
+          let (frag2, insts2, budget2) ←
+            compile.lower_literal_cat insts budget go_shape prior i1 fold
+          ok (insts2, budget2, frag2)
+        | core.result.Result.Err _ =>
+          ok (insts, budget, core.result.Result.Err ())
+      let i1 ← i + 1#usize
+      ok (cont (insts1, budget1, frag1, i1))
+    else ok (done (frag, insts, budget))
+  else ok (done (frag, insts, budget))
+
+/-- [go_regex::compile::lower_literal_run]: loop 0:
+    Source: 'lib/go-regex/src/compile.rs', lines 713:4-719:5 -/
+@[rust_loop]
+def compile.lower_literal_run_loop
+  (runes : Slice Std.U32) (insts : alloc.vec.Vec prog.Inst)
+  (budget : Std.Usize) (go_shape : Bool) (fold : Bool) («end» : Std.Usize)
+  (frag : core.result.Result compile.Frag compile.Limit) (i : Std.Usize) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × Std.Usize)
+  := do
+  loop
+    (fun (insts1, budget1, frag1, i1) => compile.lower_literal_run_loop.body
+      runes go_shape fold «end» insts1 budget1 frag1 i1)
+    (insts, budget, frag, i)
+
+/-- [go_regex::compile::lower_literal_run]:
+    Source: 'lib/go-regex/src/compile.rs', lines 702:0-721:1 -/
+def compile.lower_literal_run
+  (runes : Slice Std.U32) (span : syntax.PoolSpan) (flags : syntax.Flags)
+  (insts : alloc.vec.Vec prog.Inst) (budget : Std.Usize) (go_shape : Bool) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × Std.Usize)
+  := do
+  if span.len = 0#u32
+  then
+    compile.emit_lower insts budget go_shape prog.InstOp.Nop 0#u32 0#u32 0#u32
+      0#u32
+  else
+    let i ← syntax.Flags.FOLD_CASE
+    let i1 ← lift (flags &&& i)
+    let start ← lift (UScalar.cast .Usize span.start)
+    let i2 ← span.start + span.len
+    let «end» ← lift (UScalar.cast .Usize i2)
+    let i3 ← Slice.index_usize runes start
+    let (frag, insts1, budget1) ←
+      compile.lower_literal i3 (i1 != 0#u16) insts budget go_shape
+    let i4 ← start + 1#usize
+    compile.lower_literal_run_loop runes insts1 budget1 go_shape (i1 != 0#u16)
+      «end» frag i4
+
+/-- [go_regex::compile::lower_enter]:
+    Source: 'lib/go-regex/src/compile.rs', lines 532:0-601:1 -/
+def compile.lower_enter
+  (nodes : Slice syntax.Node) (children : Slice Std.U32)
+  (runes : Slice Std.U32) (classes : Slice compile.ClassShape) (id : Std.U32)
+  (insts : alloc.vec.Vec prog.Inst) (class_ids : alloc.vec.Vec Std.U32)
+  (class_starts : alloc.vec.Vec Std.U32) (budget : Std.Usize)
+  (frames : alloc.vec.Vec compile.LowerFrame) (go_shape : Bool) :
+  Result ((core.result.Result compile.LowerStep compile.Limit) ×
+    (alloc.vec.Vec prog.Inst) × (alloc.vec.Vec Std.U32) × (alloc.vec.Vec
+    Std.U32) × Std.Usize × (alloc.vec.Vec compile.LowerFrame))
+  := do
+  let i ← lift (UScalar.cast .Usize id)
+  let node ← Slice.index_usize nodes i
+  match node.op with
+  | syntax.Op.NoMatch =>
+    ok (core.result.Result.Ok (compile.LowerStep.Resume compile.Frag.FAIL),
+      insts, class_ids, class_starts, budget, frames)
+  | syntax.Op.EmptyMatch =>
+    let (r, insts1, budget1) ←
+      compile.emit_lower insts budget go_shape prog.InstOp.Nop 0#u32 0#u32
+        0#u32 0#u32
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+        class_ids, class_starts, budget1, frames)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          compile.LowerStep (core.convert.FromSame compile.Limit) residual
+      ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.Literal span =>
+    let (r, insts1, budget1) ←
+      compile.lower_literal_run runes span node.flags insts budget go_shape
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+        class_ids, class_starts, budget1, frames)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          compile.LowerStep (core.convert.FromSame compile.Limit) residual
+      ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.CharClass span =>
+    let i1 ← lift (UScalar.cast .Usize span.start)
+    let cs ← Slice.index_usize classes i1
+    let (r, insts1, class_ids1, class_starts1, budget1) ←
+      compile.lower_class cs id span insts class_ids class_starts budget
+        go_shape
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+        class_ids1, class_starts1, budget1, frames)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          compile.LowerStep (core.convert.FromSame compile.Limit) residual
+      ok (r1, insts1, class_ids1, class_starts1, budget1, frames)
+  | syntax.Op.AnyCharNotNL =>
+    let op ← compile.dot_opcode false
+    let (r, insts1, budget1) ←
+      compile.emit_lower insts budget go_shape op 0#u32 0#u32 0#u32 1#u32
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+        class_ids, class_starts, budget1, frames)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          compile.LowerStep (core.convert.FromSame compile.Limit) residual
+      ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.AnyChar =>
+    let op ← compile.dot_opcode true
+    let (r, insts1, budget1) ←
+      compile.emit_lower insts budget go_shape op 0#u32 0#u32 0#u32 1#u32
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+        class_ids, class_starts, budget1, frames)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          compile.LowerStep (core.convert.FromSame compile.Limit) residual
+      ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.BeginLine =>
+    let o ← syntax.Op.empty_width syntax.Op.BeginLine
+    match o with
+    | none => fail panic
+    | some mask =>
+      let i1 ← lift (core.convert.num.FromU32U8.from mask)
+      let (r, insts1, budget1) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.EmptyWidth i1
+          0#u32 0#u32 0#u32
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+          class_ids, class_starts, budget1, frames)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            compile.LowerStep (core.convert.FromSame compile.Limit) residual
+        ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.EndLine =>
+    let o ← syntax.Op.empty_width syntax.Op.EndLine
+    match o with
+    | none => fail panic
+    | some mask =>
+      let i1 ← lift (core.convert.num.FromU32U8.from mask)
+      let (r, insts1, budget1) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.EmptyWidth i1
+          0#u32 0#u32 0#u32
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+          class_ids, class_starts, budget1, frames)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            compile.LowerStep (core.convert.FromSame compile.Limit) residual
+        ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.BeginText =>
+    let o ← syntax.Op.empty_width syntax.Op.BeginText
+    match o with
+    | none => fail panic
+    | some mask =>
+      let i1 ← lift (core.convert.num.FromU32U8.from mask)
+      let (r, insts1, budget1) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.EmptyWidth i1
+          0#u32 0#u32 0#u32
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+          class_ids, class_starts, budget1, frames)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            compile.LowerStep (core.convert.FromSame compile.Limit) residual
+        ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.EndText =>
+    let o ← syntax.Op.empty_width syntax.Op.EndText
+    match o with
+    | none => fail panic
+    | some mask =>
+      let i1 ← lift (core.convert.num.FromU32U8.from mask)
+      let (r, insts1, budget1) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.EmptyWidth i1
+          0#u32 0#u32 0#u32
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+          class_ids, class_starts, budget1, frames)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            compile.LowerStep (core.convert.FromSame compile.Limit) residual
+        ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.WordBoundary =>
+    let o ← syntax.Op.empty_width syntax.Op.WordBoundary
+    match o with
+    | none => fail panic
+    | some mask =>
+      let i1 ← lift (core.convert.num.FromU32U8.from mask)
+      let (r, insts1, budget1) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.EmptyWidth i1
+          0#u32 0#u32 0#u32
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+          class_ids, class_starts, budget1, frames)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            compile.LowerStep (core.convert.FromSame compile.Limit) residual
+        ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.NoWordBoundary =>
+    let o ← syntax.Op.empty_width syntax.Op.NoWordBoundary
+    match o with
+    | none => fail panic
+    | some mask =>
+      let i1 ← lift (core.convert.num.FromU32U8.from mask)
+      let (r, insts1, budget1) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.EmptyWidth i1
+          0#u32 0#u32 0#u32
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+          class_ids, class_starts, budget1, frames)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            compile.LowerStep (core.convert.FromSame compile.Limit) residual
+        ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.Capture index child =>
+    let (r, insts1, budget1) ←
+      compile.emit_capture insts budget go_shape index false
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let frames1 ←
+        alloc.vec.Vec.push frames (compile.LowerFrame.Capture val index)
+      ok (core.result.Result.Ok (compile.LowerStep.Enter child), insts1,
+        class_ids, class_starts, budget1, frames1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          compile.LowerStep (core.convert.FromSame compile.Limit) residual
+      ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.Star child =>
+    let frames1 ←
+      alloc.vec.Vec.push frames (compile.LowerFrame.Repeat compile.Repeat.Star
+        node.flags)
+    ok (core.result.Result.Ok (compile.LowerStep.Enter child), insts,
+      class_ids, class_starts, budget, frames1)
+  | syntax.Op.Plus child =>
+    let frames1 ←
+      alloc.vec.Vec.push frames (compile.LowerFrame.Repeat compile.Repeat.Plus
+        node.flags)
+    ok (core.result.Result.Ok (compile.LowerStep.Enter child), insts,
+      class_ids, class_starts, budget, frames1)
+  | syntax.Op.Quest child =>
+    let frames1 ←
+      alloc.vec.Vec.push frames (compile.LowerFrame.Repeat compile.Repeat.Quest
+        node.flags)
+    ok (core.result.Result.Ok (compile.LowerStep.Enter child), insts,
+      class_ids, class_starts, budget, frames1)
+  | syntax.Op.Repeat _ _ _ =>
+    let o ← syntax.Op.empty_width node.op
+    match o with
+    | none => fail panic
+    | some mask =>
+      let i1 ← lift (core.convert.num.FromU32U8.from mask)
+      let (r, insts1, budget1) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.EmptyWidth i1
+          0#u32 0#u32 0#u32
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+          class_ids, class_starts, budget1, frames)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            compile.LowerStep (core.convert.FromSame compile.Limit) residual
+        ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.Concat span =>
+    if span.len != 0#u32
+    then
+      let first ← lift (UScalar.cast .Usize span.start)
+      let child ← Slice.index_usize children first
+      let i1 ← lift (UScalar.cast .Usize child)
+      let n ← Slice.index_usize nodes i1
+      let current ← syntax.Op.empty_width n.op
+      let i2 ← first + 1#usize
+      let i3 ← span.start + span.len
+      let i4 ← lift (UScalar.cast .Usize i3)
+      let frames1 ←
+        alloc.vec.Vec.push frames (compile.LowerFrame.Concat none current false
+          i2 i4)
+      ok (core.result.Result.Ok (compile.LowerStep.Enter child), insts,
+        class_ids, class_starts, budget, frames1)
+    else
+      let (r, insts1, budget1) ←
+        compile.emit_lower insts budget go_shape prog.InstOp.Nop 0#u32 0#u32
+          0#u32 0#u32
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        ok (core.result.Result.Ok (compile.LowerStep.Resume val), insts1,
+          class_ids, class_starts, budget1, frames)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            compile.LowerStep (core.convert.FromSame compile.Limit) residual
+        ok (r1, insts1, class_ids, class_starts, budget1, frames)
+  | syntax.Op.Alternate span =>
+    let i1 ← lift (UScalar.cast .Usize span.start)
+    let i2 ← span.start + span.len
+    let i3 ← lift (UScalar.cast .Usize i2)
+    let (r, frames1) ←
+      compile.lower_alternate_next children i1 i3 compile.Frag.FAIL frames
+    ok (r, insts, class_ids, class_starts, budget, frames1)
+
+/-- [go_regex::compile::finish_lower]:
+    Source: 'lib/go-regex/src/compile.rs', lines 525:0-530:1 -/
+def compile.finish_lower
+  (step : core.result.Result compile.LowerStep compile.Limit) :
+  Result (core.result.Result compile.Frag compile.Limit)
+  := do
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch step
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    match val with
+    | compile.LowerStep.Enter _ => fail panic
+    | compile.LowerStep.Resume frag => ok (core.result.Result.Ok frag)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      compile.Frag (core.convert.FromSame compile.Limit) residual
+
+/-- [go_regex::compile::lower_kernel]: loop body 0:
+    Source: 'lib/go-regex/src/compile.rs', lines 488:4-523:1 -/
+@[rust_loop_body]
+def compile.lower_kernel_loop.body
+  (nodes : Slice syntax.Node) (children : Slice Std.U32)
+  (runes : Slice Std.U32) (classes : Slice compile.ClassShape)
+  (go_shape : Bool) (insts : alloc.vec.Vec prog.Inst)
+  (class_ids : alloc.vec.Vec Std.U32) (class_starts : alloc.vec.Vec Std.U32)
+  (budget : Std.Usize) (linear : Bool)
+  (frames : alloc.vec.Vec compile.LowerFrame)
+  (step : core.result.Result compile.LowerStep compile.Limit) :
+  Result (ControlFlow ((alloc.vec.Vec prog.Inst) × (alloc.vec.Vec Std.U32) ×
+    (alloc.vec.Vec Std.U32) × Std.Usize × Bool × (alloc.vec.Vec
+    compile.LowerFrame) × (core.result.Result compile.LowerStep
+    compile.Limit)) ((core.result.Result compile.Frag compile.Limit) ×
+    (alloc.vec.Vec prog.Inst) × (alloc.vec.Vec Std.U32) × (alloc.vec.Vec
+    Std.U32) × Std.Usize × Bool))
+  := do
+  let b ← alloc.vec.Vec.is_empty frames
+  if b
+  then
+    let r ← compile.finish_lower step
+    ok (done (r, insts, class_ids, class_starts, budget, linear))
+  else
+    let b1 ←
+      match step with
+      | core.result.Result.Ok _ => ok true
+      | core.result.Result.Err _ => ok false
+    if b1
+    then
+      match step with
+      | core.result.Result.Ok ls =>
+        match ls with
+        | compile.LowerStep.Enter id =>
+          let (step1, insts1, class_ids1, class_starts1, budget1, frames1) ←
+            compile.lower_enter nodes children runes classes id insts class_ids
+              class_starts budget frames go_shape
+          ok (cont (insts1, class_ids1, class_starts1, budget1, linear,
+            frames1, step1))
+        | compile.LowerStep.Resume body =>
+          let i := alloc.vec.Vec.len frames
+          let top ← i - 1#usize
+          let frame ←
+            alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+              compile.LowerFrame) frames top
+          let frames1 ←
+            alloc.vec.Vec.resize compile.LowerFrame.Insts.CoreCloneClone frames
+              top frame
+          let (step1, insts1, budget1, linear1, frames2) ←
+            compile.lower_resume nodes children insts budget linear frames1
+              frame body go_shape
+          ok (cont (insts1, class_ids, class_starts, budget1, linear1, frames2,
+            step1))
+      | core.result.Result.Err _ =>
+        ok (cont (insts, class_ids, class_starts, budget, linear, frames,
+          core.result.Result.Err ()))
+    else
+      let r ← compile.finish_lower step
+      ok (done (r, insts, class_ids, class_starts, budget, linear))
+
+/-- [go_regex::compile::lower_kernel]: loop 0:
+    Source: 'lib/go-regex/src/compile.rs', lines 488:4-523:1 -/
+@[rust_loop]
+def compile.lower_kernel_loop
+  (nodes : Slice syntax.Node) (children : Slice Std.U32)
+  (runes : Slice Std.U32) (classes : Slice compile.ClassShape)
+  (insts : alloc.vec.Vec prog.Inst) (class_ids : alloc.vec.Vec Std.U32)
+  (class_starts : alloc.vec.Vec Std.U32) (budget : Std.Usize) (linear : Bool)
+  (go_shape : Bool) (frames : alloc.vec.Vec compile.LowerFrame)
+  (step : core.result.Result compile.LowerStep compile.Limit) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × (alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.U32) ×
+    Std.Usize × Bool)
+  := do
+  loop
+    (fun (insts1, class_ids1, class_starts1, budget1, linear1, frames1, step1)
+      => compile.lower_kernel_loop.body nodes children runes classes go_shape
+      insts1 class_ids1 class_starts1 budget1 linear1 frames1 step1)
+    (insts, class_ids, class_starts, budget, linear, frames, step)
+
+/-- [go_regex::compile::lower_kernel]:
+    Source: 'lib/go-regex/src/compile.rs', lines 470:0-523:1 -/
+def compile.lower_kernel
+  (nodes : Slice syntax.Node) (children : Slice Std.U32)
+  (runes : Slice Std.U32) (classes : Slice compile.ClassShape) (root : Std.U32)
+  (insts : alloc.vec.Vec prog.Inst) (class_ids : alloc.vec.Vec Std.U32)
+  (class_starts : alloc.vec.Vec Std.U32) (budget : Std.Usize) (linear : Bool)
+  (go_shape : Bool) :
+  Result ((core.result.Result compile.Frag compile.Limit) × (alloc.vec.Vec
+    prog.Inst) × (alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.U32) ×
+    Std.Usize × Bool)
+  := do
+  let (step, insts1, class_ids1, class_starts1, budget1, frames) ←
+    compile.lower_enter nodes children runes classes root insts class_ids
+      class_starts budget (alloc.vec.Vec.new compile.LowerFrame) go_shape
+  compile.lower_kernel_loop nodes children runes classes insts1 class_ids1
+    class_starts1 budget1 linear go_shape frames step
+
 /-- [go_regex::dfa::context]:
     Source: 'lib/go-regex/src/dfa.rs', lines 342:0-349:1 -/
 def dfa.context (rune : Std.U32) : Result (Option Std.U8) := do
@@ -1644,41 +3100,6 @@ def prog.Inst.impl.arg (self : prog.Inst) : Result Std.U32 := do
     Source: 'lib/go-regex/src/prog.rs', lines 59:4-61:5 -/
 def prog.Inst.impl.out (self : prog.Inst) : Result Std.U32 := do
   ok self.out
-
-/-- [go_regex::prog::{go_regex::prog::Inst}::op]:
-    Source: 'lib/go-regex/src/prog.rs', lines 54:4-56:5 -/
-def prog.Inst.impl.op (self : prog.Inst) : Result prog.InstOp := do
-  ok self.op
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::NO_WORD_BOUNDARY]
-    Source: 'lib/go-regex/src/syntax.rs', lines 74:4-74:51 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.NO_WORD_BOUNDARY : Result Std.U8 := 1#u8 <<< 5#i32
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::WORD_BOUNDARY]
-    Source: 'lib/go-regex/src/syntax.rs', lines 73:4-73:48 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.WORD_BOUNDARY : Result Std.U8 := 1#u8 <<< 4#i32
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::END_TEXT]
-    Source: 'lib/go-regex/src/syntax.rs', lines 72:4-72:43 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.END_TEXT : Result Std.U8 := 1#u8 <<< 3#i32
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::BEGIN_TEXT]
-    Source: 'lib/go-regex/src/syntax.rs', lines 71:4-71:45 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.BEGIN_TEXT : Result Std.U8 := 1#u8 <<< 2#i32
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::END_LINE]
-    Source: 'lib/go-regex/src/syntax.rs', lines 70:4-70:43 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.END_LINE : Result Std.U8 := 1#u8 <<< 1#i32
-
-/-- [go_regex::syntax::{go_regex::syntax::EmptyOp}::BEGIN_LINE]
-    Source: 'lib/go-regex/src/syntax.rs', lines 69:4-69:45 -/
-@[global_simps, irreducible]
-def syntax.EmptyOp.BEGIN_LINE : Result Std.U8 := 1#u8 <<< 0#i32
 
 /-- [go_regex::exec::match_empty_width::{closure#1}]
     Source: 'lib/go-regex/src/exec.rs', lines 668:61-668:75 -/
@@ -7415,79 +8836,6 @@ def replace.should_expand_template
   | none => ok false
   | some _ => ok true
 
-/-- [go_regex::syntax::PoolSpan]
-    Source: 'lib/go-regex/src/syntax.rs', lines 13:0-16:1 -/
-structure syntax.PoolSpan where
-  start : Std.U32
-  len : Std.U32
-
-/-- [go_regex::syntax::Flags]
-    Source: 'lib/go-regex/src/syntax.rs', lines 42:0-42:33 -/
-@[reducible]
-def syntax.Flags := Std.U16
-
-/-- [go_regex::syntax::Op]
-    Source: 'lib/go-regex/src/syntax.rs', lines 84:0-104:1 -/
-@[discriminant isize]
-inductive syntax.Op where
-| NoMatch : syntax.Op
-| EmptyMatch : syntax.Op
-| Literal : syntax.PoolSpan → syntax.Op
-| CharClass : syntax.PoolSpan → syntax.Op
-| AnyCharNotNL : syntax.Op
-| AnyChar : syntax.Op
-| BeginLine : syntax.Op
-| EndLine : syntax.Op
-| BeginText : syntax.Op
-| EndText : syntax.Op
-| WordBoundary : syntax.Op
-| NoWordBoundary : syntax.Op
-| Capture : Std.U32 → Std.U32 → syntax.Op
-| Star : Std.U32 → syntax.Op
-| Plus : Std.U32 → syntax.Op
-| Quest : Std.U32 → syntax.Op
-| Repeat : Std.U32 → Std.U16 → Option Std.U16 → syntax.Op
-| Concat : syntax.PoolSpan → syntax.Op
-| Alternate : syntax.PoolSpan → syntax.Op
-
-/-- [go_regex::syntax::Node]
-    Source: 'lib/go-regex/src/syntax.rs', lines 78:0-81:1 -/
-structure syntax.Node where
-  op : syntax.Op
-  flags : syntax.Flags
-
-/-- [go_regex::syntax::{go_regex::syntax::Op}::empty_width]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 107:4-117:5 -/
-def syntax.Op.empty_width (self : syntax.Op) : Result (Option Std.U8) := do
-  match self with
-  | syntax.Op.NoMatch => ok none
-  | syntax.Op.EmptyMatch => ok none
-  | syntax.Op.Literal _ => ok none
-  | syntax.Op.CharClass _ => ok none
-  | syntax.Op.AnyCharNotNL => ok none
-  | syntax.Op.AnyChar => ok none
-  | syntax.Op.BeginLine => let i ← syntax.EmptyOp.BEGIN_LINE
-                           ok (some i)
-  | syntax.Op.EndLine => let i ← syntax.EmptyOp.END_LINE
-                         ok (some i)
-  | syntax.Op.BeginText => let i ← syntax.EmptyOp.BEGIN_TEXT
-                           ok (some i)
-  | syntax.Op.EndText => let i ← syntax.EmptyOp.END_TEXT
-                         ok (some i)
-  | syntax.Op.WordBoundary =>
-    let i ← syntax.EmptyOp.WORD_BOUNDARY
-    ok (some i)
-  | syntax.Op.NoWordBoundary =>
-    let i ← syntax.EmptyOp.NO_WORD_BOUNDARY
-    ok (some i)
-  | syntax.Op.Capture _ _ => ok none
-  | syntax.Op.Star _ => ok none
-  | syntax.Op.Plus _ => ok none
-  | syntax.Op.Quest _ => ok none
-  | syntax.Op.Repeat _ _ _ => ok none
-  | syntax.Op.Concat _ => ok none
-  | syntax.Op.Alternate _ => ok none
-
 /-- [go_regex::syntax::escape_simple]:
     Source: 'lib/go-regex/src/syntax.rs', lines 121:0-131:1 -/
 def syntax.escape_simple (c : Std.U32) : Result (Option Std.U32) := do
@@ -7501,25 +8849,25 @@ def syntax.escape_simple (c : Std.U32) : Result (Option Std.U32) := do
   | _ => ok none
 
 /-- [go_regex::syntax::MAX_SIZE]
-    Source: 'lib/go-regex/src/syntax.rs', lines 186:0-186:39 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 190:0-190:39 -/
 @[global_simps, irreducible]
 def syntax.MAX_SIZE : Result Std.U32 := do
   let i ← 128#u32 <<< 20#i32
   i / 40#u32
 
 /-- [go_regex::syntax::MAX_HEIGHT]
-    Source: 'lib/go-regex/src/syntax.rs', lines 187:0-187:40 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 191:0-191:40 -/
 @[global_simps, irreducible] def syntax.MAX_HEIGHT : Std.U16 := 1000#u16
 
 /-- [go_regex::syntax::SizeRejection]
-    Source: 'lib/go-regex/src/syntax.rs', lines 274:0-277:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 278:0-281:1 -/
 @[discriminant isize]
 inductive syntax.SizeRejection where
 | Size : syntax.SizeRejection
 | Height : syntax.SizeRejection
 
 /-- [go_regex::syntax::check_size]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 279:0-287:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 283:0-291:1 -/
 def syntax.check_size
   (size : Std.U32) (height : Std.U16) :
   Result (Option syntax.SizeRejection)
@@ -7533,7 +8881,7 @@ def syntax.check_size
     else ok none
 
 /-- [go_regex::syntax::coalesce_concat]: loop body 1:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2360:16-2364:17 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2364:16-2368:17 -/
 @[rust_loop_body]
 def syntax.coalesce_concat_loop0_loop0.body
   (i : Std.Usize) (children : alloc.vec.Vec Std.U32) (j : Std.Usize) :
@@ -7551,7 +8899,7 @@ def syntax.coalesce_concat_loop0_loop0.body
   else ok (done children)
 
 /-- [go_regex::syntax::coalesce_concat]: loop 1:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2360:16-2364:17 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2364:16-2368:17 -/
 @[rust_loop]
 def syntax.coalesce_concat_loop0_loop0
   (children : alloc.vec.Vec Std.U32) (i : Std.Usize) (j : Std.Usize) :
@@ -7563,7 +8911,7 @@ def syntax.coalesce_concat_loop0_loop0
     (children, j)
 
 /-- [go_regex::syntax::coalesce_concat]: loop body 0:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2354:4-2372:5 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2358:4-2376:5 -/
 @[rust_loop_body]
 def syntax.coalesce_concat_loop0.body
   (nodes : Slice syntax.Node) (source : Std.Usize) («end» : Std.Usize)
@@ -7600,7 +8948,7 @@ def syntax.coalesce_concat_loop0.body
   else ok (done (children, copied))
 
 /-- [go_regex::syntax::coalesce_concat]: loop 0:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2354:4-2372:5 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2358:4-2376:5 -/
 @[rust_loop]
 def syntax.coalesce_concat_loop0
   (nodes : Slice syntax.Node) (children : alloc.vec.Vec Std.U32)
@@ -7615,7 +8963,7 @@ def syntax.coalesce_concat_loop0
     (children, i, previous, copied)
 
 /-- [go_regex::syntax::coalesce_concat]:
-    Source: 'lib/go-regex/src/syntax.rs', lines 2347:0-2382:1 -/
+    Source: 'lib/go-regex/src/syntax.rs', lines 2351:0-2386:1 -/
 def syntax.coalesce_concat
   (nodes : Slice syntax.Node) (children : alloc.vec.Vec Std.U32)
   (span : syntax.PoolSpan) :

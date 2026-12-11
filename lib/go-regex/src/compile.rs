@@ -7,11 +7,11 @@ use crate::{
     Error, ErrorKind, Limits, error,
     prefilter::Prefilter,
     prog::{Dispatch, Inst, InstOp, LONG_FOLD, OnePassProg, Prefix, Prog, Transition},
-    syntax::{EmptyOp, Flags, Literal, NodeId, Op, ParsedRegexp, Regexp, simplify},
+    syntax::{EmptyOp, Flags, Literal, Node, NodeId, Op, ParsedRegexp, PoolSpan, Regexp, simplify},
     unicode_tables::simple_fold,
 };
 
-const MAX_RUNE: u32 = char::MAX as u32;
+const MAX_RUNE: u32 = 0x10_FFFF;
 const ANY: &[u32] = &[0, MAX_RUNE];
 const ANY_NOT_NL: &[u32] = &[0, b'\n' as u32 - 1, b'\n' as u32 + 1, MAX_RUNE];
 const INST_BYTES: usize = 16;
@@ -116,7 +116,7 @@ fn compiled_limit(pattern_len: usize) -> Error {
     )
 }
 
-struct Limit;
+pub(crate) struct Limit;
 
 #[inline]
 fn charge(budget: usize, bytes: usize) -> Result<usize, Limit> {
@@ -252,7 +252,7 @@ fn compact_classes(regexp: &Regexp, insts: &mut [Inst], ids: Vec<NodeId>, mut st
 }
 
 #[derive(Clone, Copy)]
-struct Frag {
+pub(crate) struct Frag {
     pc: u32,
     head: u32,
     tail: u32,
@@ -392,202 +392,448 @@ struct Compiler<'a> {
     go_shape: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ClassShape {
+    Empty,
+    Single(u32),
+    Any,
+    AnyNotNL,
+    Surrogates,
+    Ranges,
+}
+
+// Class storage can be borrowed static Unicode data or owned parser output. Only
+// the shape used for lowering crosses the kernel boundary, not the ranges.
+fn class_shape(ranges: &[(u32, u32)]) -> ClassShape {
+    match ranges {
+        [] => ClassShape::Empty,
+        [(lo, hi)] if lo == hi => ClassShape::Single(*lo),
+        [(0, MAX_RUNE)] => ClassShape::Any,
+        [(0, 9), (11, MAX_RUNE)] => ClassShape::AnyNotNL,
+        _ if ranges[0].0 >= 0xD800 && ranges[ranges.len() - 1].1 <= 0xDFFF => ClassShape::Surrogates,
+        _ => ClassShape::Ranges,
+    }
+}
+
 impl Compiler<'_> {
     fn lower(&mut self, id: NodeId) -> Result<Frag, Limit> {
-        let node = self.regexp.node(id);
-        match node.op {
-            Op::NoMatch => Ok(Frag::FAIL),
-            Op::EmptyMatch => self.emit(InstOp::Nop, 0, 0, 0, 0),
-            Op::Literal(span) => self.literal_run(self.regexp.runes(span), node.flags),
-            Op::CharClass(span) => self.class(id, self.regexp.class(span)),
-            Op::AnyCharNotNL | Op::AnyChar => self.emit(dot_opcode(matches!(node.op, Op::AnyChar)), 0, 0, 0, 1),
-            Op::BeginLine | Op::EndLine | Op::BeginText | Op::EndText | Op::WordBoundary | Op::NoWordBoundary => {
-                self.empty(node.op.empty_width().expect("assertion opcode"))
-            }
-            Op::Capture { index, child } => self.capture(index, child),
-            Op::Star(child) => self.star(child, node.flags),
-            Op::Plus(child) => self.lower_plus(child, node.flags),
-            Op::Quest(child) => self.lower_quest(child, node.flags),
-            Op::Repeat { .. } => unreachable!("counted repetitions must be simplified"),
-            Op::Concat(span) => self.concat(self.regexp.children(span)),
-            Op::Alternate(span) => self.alternate(self.regexp.children(span)),
-        }
-    }
-
-    fn literal_run(&mut self, runes: &[u32], flags: Flags) -> Result<Frag, Limit> {
-        let Some((&first, rest)) = runes.split_first() else {
-            return self.emit(InstOp::Nop, 0, 0, 0, 0);
-        };
-        let fold = flags.0 & Flags::FOLD_CASE != 0;
-        let mut frag = self.literal(first, fold)?;
-        for &rune in rest {
-            let next = self.literal(rune, fold)?;
-            frag = cat(&mut self.insts, frag, next);
-        }
-        Ok(frag)
-    }
-
-    fn capture(&mut self, index: u32, child: NodeId) -> Result<Frag, Limit> {
-        let open = self.emit(InstOp::Capture, capture_slot_index(index, false), 0, 0, 0)?;
-        let body = self.lower(child)?;
-        let close = self.emit(InstOp::Capture, capture_slot_index(index, true), 0, 0, 0)?;
-        let open = cat(&mut self.insts, open, body);
-        Ok(cat(&mut self.insts, open, close))
-    }
-
-    fn star(&mut self, child: NodeId, flags: Flags) -> Result<Frag, Limit> {
-        let body = self.lower(child)?;
-        if !self.go_shape && self.is_stationary(body) {
-            return self.emit(InstOp::Nop, 0, 0, 0, 0);
-        }
-        if body.min_bytes == 0 {
-            // A nullable x* needs (x+)? to retain the first empty iteration's captures.
-            let plus = self.plus(body, flags)?;
-            self.quest(plus, flags)
-        } else {
-            let alt = self.branch(body, flags)?;
-            patch(&mut self.insts, body.head, alt.pc);
-            Ok(alt)
-        }
-    }
-
-    fn lower_plus(&mut self, child: NodeId, flags: Flags) -> Result<Frag, Limit> {
-        let body = self.lower(child)?;
-        if !self.go_shape && self.is_stationary(body) {
-            return Ok(body);
-        }
-        self.plus(body, flags)
-    }
-
-    fn lower_quest(&mut self, child: NodeId, flags: Flags) -> Result<Frag, Limit> {
-        let body = self.lower(child)?;
-        if !self.go_shape && self.is_stationary(body) {
-            return self.emit(InstOp::Nop, 0, 0, 0, 0);
-        }
-        self.quest(body, flags)
-    }
-
-    fn alternate(&mut self, children: &[NodeId]) -> Result<Frag, Limit> {
-        let mut frag = Frag::FAIL;
-        for &child in children {
-            let next = self.lower(child)?;
-            frag = alt(&mut self.insts, &mut self.budget, &mut self.linear, frag, next)?;
-        }
-        Ok(frag)
-    }
-
-    fn concat(&mut self, children: &[NodeId]) -> Result<Frag, Limit> {
-        let Some((&first, rest)) = children.split_first() else {
-            return self.emit(InstOp::Nop, 0, 0, 0, 0);
-        };
-        let mut frag = self.lower(first)?;
-        let mut previous = self.regexp.node(first).op.empty_width();
-        for &child in rest {
-            let op = self.regexp.node(child).op;
-            let current = op.empty_width();
-            if !self.go_shape && coalesce_empty_width(previous, current) {
-                continue;
-            }
-            previous = current;
-            let next = self.lower(child)?;
-            if !self.go_shape && frag.min_bytes != 0 && matches!(op, Op::BeginText) {
-                frag = Frag::FAIL;
-                continue;
-            }
-            frag = cat(&mut self.insts, frag, next);
-        }
-        Ok(frag)
-    }
-
-    fn emit(&mut self, op: InstOp, arg: u32, rune_start: u32, rune_len: u32, min_bytes: u32) -> Result<Frag, Limit> {
-        if self.go_shape && self.insts.len() + 2 >= ONE_PASS_INST_LIMIT {
-            return Err(Limit);
-        }
-        emit(
+        let (nodes, children, runes, classes) = self.regexp.lowering_pools();
+        let classes: Vec<_> = classes.iter().map(|ranges| class_shape(ranges)).collect();
+        lower_kernel(
+            nodes,
+            children,
+            runes,
+            &classes,
+            id,
             &mut self.insts,
+            &mut self.class_ids,
+            &mut self.class_starts,
             &mut self.budget,
-            op,
-            arg,
-            rune_start,
-            rune_len,
-            min_bytes,
+            &mut self.linear,
+            self.go_shape,
         )
     }
+}
 
-    fn empty(&mut self, mask: u8) -> Result<Frag, Limit> {
-        self.emit(InstOp::EmptyWidth, u32::from(mask), 0, 0, 0)
-    }
+#[derive(Clone, Copy)]
+enum LowerFrame {
+    Capture(Frag, u32),
+    Repeat(Repeat, Flags),
+    Concat {
+        prior: Option<Frag>,
+        current: Option<u8>,
+        begins_text: bool,
+        next: usize,
+        end: usize,
+    },
+    Alternate {
+        prior: Frag,
+        next: usize,
+        end: usize,
+    },
+}
 
-    fn literal(&mut self, rune: u32, fold: bool) -> Result<Frag, Limit> {
-        let Some(ch) = char::from_u32(rune) else {
-            return if self.go_shape {
-                self.emit(InstOp::Rune1, rune, 0, 0, 3)
-            } else {
-                Ok(Frag::FAIL)
-            };
-        };
-        if fold {
-            if let Some((op, arg, start, packed)) = fold_literal_inst(rune) {
-                return self.emit(op, arg, start, packed, 1);
+#[derive(Clone, Copy)]
+enum Repeat {
+    Star,
+    Plus,
+    Quest,
+}
+
+enum LowerStep {
+    Enter(NodeId),
+    Resume(Frag),
+}
+
+/// Lower a simplified arena in Thompson instruction order. A frame suspends
+/// one parent, so scratch grows with nesting rather than the width of a node.
+pub(crate) fn lower_kernel(
+    nodes: &[Node], children: &[NodeId], runes: &[u32], classes: &[ClassShape], root: NodeId, insts: &mut Vec<Inst>,
+    class_ids: &mut Vec<NodeId>, class_starts: &mut Vec<u32>, budget: &mut usize, linear: &mut bool, go_shape: bool,
+) -> Result<Frag, Limit> {
+    let mut frames = Vec::new();
+    let mut step = lower_enter(
+        nodes,
+        children,
+        runes,
+        classes,
+        root,
+        insts,
+        class_ids,
+        class_starts,
+        budget,
+        &mut frames,
+        go_shape,
+    );
+    while !frames.is_empty() && matches!(step, Ok(_)) {
+        step = match step {
+            Ok(LowerStep::Enter(id)) => lower_enter(
+                nodes,
+                children,
+                runes,
+                classes,
+                id,
+                insts,
+                class_ids,
+                class_starts,
+                budget,
+                &mut frames,
+                go_shape,
+            ),
+            Ok(LowerStep::Resume(body)) => {
+                let top = frames.len() - 1;
+                let frame = frames[top];
+                frames.resize(top, frame);
+                lower_resume(
+                    nodes,
+                    children,
+                    insts,
+                    budget,
+                    linear,
+                    &mut frames,
+                    frame,
+                    body,
+                    go_shape,
+                )
             }
+            Err(Limit) => Err(Limit),
+        };
+    }
+    finish_lower(step)
+}
+
+fn finish_lower(step: Result<LowerStep, Limit>) -> Result<Frag, Limit> {
+    match step? {
+        LowerStep::Resume(frag) => Ok(frag),
+        LowerStep::Enter(_) => unreachable!(),
+    }
+}
+
+fn lower_enter(
+    nodes: &[Node], children: &[NodeId], runes: &[u32], classes: &[ClassShape], id: NodeId, insts: &mut Vec<Inst>,
+    class_ids: &mut Vec<NodeId>, class_starts: &mut Vec<u32>, budget: &mut usize, frames: &mut Vec<LowerFrame>,
+    go_shape: bool,
+) -> Result<LowerStep, Limit> {
+    let node = nodes[id as usize];
+    let frag = match node.op {
+        Op::NoMatch => Frag::FAIL,
+        Op::EmptyMatch => emit_lower(insts, budget, go_shape, InstOp::Nop, 0, 0, 0, 0)?,
+        Op::Literal(span) => lower_literal_run(runes, span, node.flags, insts, budget, go_shape)?,
+        Op::CharClass(span) => lower_class(
+            classes[span.start as usize],
+            id,
+            span,
+            insts,
+            class_ids,
+            class_starts,
+            budget,
+            go_shape,
+        )?,
+        Op::AnyCharNotNL | Op::AnyChar => {
+            let op = dot_opcode(matches!(node.op, Op::AnyChar));
+            emit_lower(insts, budget, go_shape, op, 0, 0, 0, 1)?
         }
-        self.emit(InstOp::Rune1, rune, 0, 0, ch.len_utf8() as u32)
-    }
+        Op::Capture { index, child } => {
+            let open = emit_capture(insts, budget, go_shape, index, false)?;
+            frames.push(LowerFrame::Capture(open, index));
+            return Ok(LowerStep::Enter(child));
+        }
+        Op::Star(child) | Op::Plus(child) | Op::Quest(child) => {
+            let kind = match node.op {
+                Op::Star(_) => Repeat::Star,
+                Op::Plus(_) => Repeat::Plus,
+                _ => Repeat::Quest,
+            };
+            frames.push(LowerFrame::Repeat(kind, node.flags));
+            return Ok(LowerStep::Enter(child));
+        }
+        Op::Concat(span) => {
+            if span.len != 0 {
+                let first = span.start as usize;
+                let child = children[first];
+                let current = nodes[child as usize].op.empty_width();
+                frames.push(LowerFrame::Concat {
+                    prior: None,
+                    current,
+                    begins_text: false,
+                    next: first + 1,
+                    end: (span.start + span.len) as usize,
+                });
+                return Ok(LowerStep::Enter(child));
+            }
+            emit_lower(insts, budget, go_shape, InstOp::Nop, 0, 0, 0, 0)?
+        }
+        Op::Alternate(span) => {
+            return lower_alternate_next(
+                children,
+                span.start as usize,
+                (span.start + span.len) as usize,
+                Frag::FAIL,
+                frames,
+            );
+        }
+        _ => match node.op.empty_width() {
+            Some(mask) => emit_lower(insts, budget, go_shape, InstOp::EmptyWidth, u32::from(mask), 0, 0, 0)?,
+            None => unreachable!(), // Counted repetitions must be simplified first.
+        },
+    };
+    Ok(LowerStep::Resume(frag))
+}
 
-    fn class(&mut self, id: NodeId, runes: &[(u32, u32)]) -> Result<Frag, Limit> {
-        match runes {
-            [] => Ok(Frag::FAIL),
-            _ if !self.go_shape && runes[0].0 >= 0xD800 && runes.last().unwrap().1 <= 0xDFFF => Ok(Frag::FAIL),
-            [(lo, hi)] if lo == hi => self.literal(*lo, false),
-            [(0, MAX_RUNE)] => self.emit(InstOp::RuneAny, 0, 0, 0, 1),
-            [(0, 9), (11, MAX_RUNE)] => self.emit(InstOp::RuneAnyNotNL, 0, 0, 0, 1),
-            _ => self.emit_class(id, runes.len()),
+fn lower_resume(
+    nodes: &[Node], children: &[NodeId], insts: &mut Vec<Inst>, budget: &mut usize, linear: &mut bool,
+    frames: &mut Vec<LowerFrame>, frame: LowerFrame, body: Frag, go_shape: bool,
+) -> Result<LowerStep, Limit> {
+    let frag = match frame {
+        LowerFrame::Capture(open, index) => {
+            let close = emit_capture(insts, budget, go_shape, index, true)?;
+            let open = cat(insts, open, body);
+            cat(insts, open, close)
+        }
+        LowerFrame::Repeat(kind, flags) => lower_repeat(insts, budget, linear, go_shape, body, kind, flags)?,
+        LowerFrame::Concat {
+            prior,
+            current,
+            begins_text,
+            next,
+            end,
+        } => {
+            let frag = match prior {
+                None => body,
+                Some(prior) if !go_shape && prior.min_bytes != 0 && begins_text => Frag::FAIL,
+                Some(prior) => cat(insts, prior, body),
+            };
+            return lower_concat_next(nodes, children, next, end, current, frag, frames, go_shape);
+        }
+        LowerFrame::Alternate { prior, next, end } => {
+            let frag = alt(insts, budget, linear, prior, body)?;
+            return lower_alternate_next(children, next, end, frag, frames);
+        }
+    };
+    Ok(LowerStep::Resume(frag))
+}
+
+fn lower_alternate_next(
+    children: &[NodeId], next: usize, end: usize, prior: Frag, frames: &mut Vec<LowerFrame>,
+) -> Result<LowerStep, Limit> {
+    if next == end {
+        Ok(LowerStep::Resume(prior))
+    } else {
+        frames.push(LowerFrame::Alternate {
+            prior,
+            next: next + 1,
+            end,
+        });
+        Ok(LowerStep::Enter(children[next]))
+    }
+}
+
+fn lower_concat_next(
+    nodes: &[Node], children: &[NodeId], mut next: usize, end: usize, previous: Option<u8>, prior: Frag,
+    frames: &mut Vec<LowerFrame>, go_shape: bool,
+) -> Result<LowerStep, Limit> {
+    let mut step = LowerStep::Resume(prior);
+    let mut found = false;
+    while next < end && !found {
+        let child = children[next];
+        let op = nodes[child as usize].op;
+        let current = op.empty_width();
+        next += 1;
+        if go_shape || !coalesce_empty_width(previous, current) {
+            frames.push(LowerFrame::Concat {
+                prior: Some(prior),
+                current,
+                begins_text: matches!(op, Op::BeginText),
+                next,
+                end,
+            });
+            step = LowerStep::Enter(child);
+            found = true;
         }
     }
+    Ok(step)
+}
 
-    fn emit_class(&mut self, id: NodeId, ranges: usize) -> Result<Frag, Limit> {
-        let i = id as usize;
-        if i >= self.class_starts.len() {
-            self.class_starts.resize(i + 1, u32::MAX);
+fn emit_lower(
+    insts: &mut Vec<Inst>, budget: &mut usize, go_shape: bool, op: InstOp, arg: u32, start: u32, len: u32,
+    min_bytes: u32,
+) -> Result<Frag, Limit> {
+    if go_shape && insts.len() + 2 >= ONE_PASS_INST_LIMIT {
+        return Err(Limit);
+    }
+    emit(insts, budget, op, arg, start, len, min_bytes)
+}
+
+fn emit_capture(
+    insts: &mut Vec<Inst>, budget: &mut usize, go_shape: bool, index: u32, closing: bool,
+) -> Result<Frag, Limit> {
+    emit_lower(
+        insts,
+        budget,
+        go_shape,
+        InstOp::Capture,
+        capture_slot_index(index, closing),
+        0,
+        0,
+        0,
+    )
+}
+
+fn lower_literal_run(
+    runes: &[u32], span: PoolSpan, flags: Flags, insts: &mut Vec<Inst>, budget: &mut usize, go_shape: bool,
+) -> Result<Frag, Limit> {
+    if span.len == 0 {
+        return emit_lower(insts, budget, go_shape, InstOp::Nop, 0, 0, 0, 0);
+    }
+    let fold = flags.0 & Flags::FOLD_CASE != 0;
+    let start = span.start as usize;
+    let end = (span.start + span.len) as usize;
+    let mut frag = lower_literal(runes[start], fold, insts, budget, go_shape);
+    let mut i = start + 1;
+    while i < end && matches!(frag, Ok(_)) {
+        frag = match frag {
+            Ok(prior) => lower_literal_cat(insts, budget, go_shape, prior, runes[i], fold),
+            Err(Limit) => Err(Limit),
+        };
+        i += 1;
+    }
+    frag
+}
+
+fn lower_literal_cat(
+    insts: &mut Vec<Inst>, budget: &mut usize, go_shape: bool, prior: Frag, rune: u32, fold: bool,
+) -> Result<Frag, Limit> {
+    let next = lower_literal(rune, fold, insts, budget, go_shape)?;
+    Ok(cat(insts, prior, next))
+}
+
+fn lower_literal(
+    rune: u32, fold: bool, insts: &mut Vec<Inst>, budget: &mut usize, go_shape: bool,
+) -> Result<Frag, Limit> {
+    if rune > MAX_RUNE || (rune >= 0xD800 && rune <= 0xDFFF) {
+        return if go_shape {
+            emit_lower(insts, budget, go_shape, InstOp::Rune1, rune, 0, 0, 3)
+        } else {
+            Ok(Frag::FAIL)
+        };
+    }
+    if fold {
+        if let Some((op, arg, start, packed)) = fold_literal_inst(rune) {
+            return emit_lower(insts, budget, go_shape, op, arg, start, packed, 1);
         }
-        if self.class_starts[i] == u32::MAX {
-            self.budget = charge(self.budget, ranges * size_of::<(u32, u32)>())?;
-            self.class_starts[i] = 0;
-            self.class_ids.push(id);
+    }
+    let width = if rune < 0x80 {
+        1
+    } else if rune < 0x800 {
+        2
+    } else if rune < 0x10000 {
+        3
+    } else {
+        4
+    };
+    emit_lower(insts, budget, go_shape, InstOp::Rune1, rune, 0, 0, width)
+}
+
+fn lower_class(
+    shape: ClassShape, id: NodeId, span: PoolSpan, insts: &mut Vec<Inst>, class_ids: &mut Vec<NodeId>,
+    class_starts: &mut Vec<u32>, budget: &mut usize, go_shape: bool,
+) -> Result<Frag, Limit> {
+    match shape {
+        ClassShape::Empty => Ok(Frag::FAIL),
+        ClassShape::Single(rune) => lower_literal(rune, false, insts, budget, go_shape),
+        ClassShape::Any => emit_lower(insts, budget, go_shape, InstOp::RuneAny, 0, 0, 0, 1),
+        ClassShape::AnyNotNL => emit_lower(insts, budget, go_shape, InstOp::RuneAnyNotNL, 0, 0, 0, 1),
+        ClassShape::Surrogates if !go_shape => Ok(Frag::FAIL),
+        ClassShape::Ranges | ClassShape::Surrogates => {
+            let i = id as usize;
+            if i >= class_starts.len() {
+                class_starts.resize(i + 1, u32::MAX);
+            }
+            if class_starts[i] == u32::MAX {
+                *budget = charge(*budget, span.len as usize * 4)?;
+                class_starts[i] = 0;
+                class_ids.push(id);
+            }
+            emit_lower(insts, budget, go_shape, InstOp::Rune, 0, id, span.len, 1)
         }
-        self.emit(InstOp::Rune, 0, id, (ranges * 2) as u32, 1)
     }
+}
 
-    fn is_stationary(&self, body: Frag) -> bool {
-        body.pc == 0
-            || body.head == body.pc << 1
-                && matches!(self.insts[body.pc as usize].op(), InstOp::EmptyWidth | InstOp::Nop)
+fn lower_repeat(
+    insts: &mut Vec<Inst>, budget: &mut usize, linear: &mut bool, go_shape: bool, body: Frag, kind: Repeat,
+    flags: Flags,
+) -> Result<Frag, Limit> {
+    let stationary = !go_shape
+        && (body.pc == 0
+            || body.head == body.pc << 1 && matches!(insts[body.pc as usize].op(), InstOp::EmptyWidth | InstOp::Nop));
+    if stationary {
+        return match kind {
+            Repeat::Plus => Ok(body),
+            Repeat::Star | Repeat::Quest => emit_lower(insts, budget, go_shape, InstOp::Nop, 0, 0, 0, 0),
+        };
     }
+    match kind {
+        Repeat::Star if body.min_bytes == 0 => {
+            // A nullable x* needs (x+)? to retain the first empty iteration's captures.
+            let plus = emit_plus(insts, budget, linear, go_shape, body, flags)?;
+            let branch = emit_branch(insts, budget, linear, go_shape, plus, flags)?;
+            Ok(append(insts, branch, plus))
+        }
+        Repeat::Star => {
+            let branch = emit_branch(insts, budget, linear, go_shape, body, flags)?;
+            patch(insts, body.head, branch.pc);
+            Ok(branch)
+        }
+        Repeat::Plus => emit_plus(insts, budget, linear, go_shape, body, flags),
+        Repeat::Quest => {
+            let branch = emit_branch(insts, budget, linear, go_shape, body, flags)?;
+            Ok(append(insts, branch, body))
+        }
+    }
+}
 
-    fn branch(&mut self, body: Frag, flags: Flags) -> Result<Frag, Limit> {
-        self.linear = false;
-        let mut alt = self.emit(InstOp::Alt, 0, 0, 0, 0)?;
-        let (body_in_arg, exit_in_arg) = repeat_branch_order(flags.0);
-        *self.insts[alt.pc as usize].link(body_in_arg) = body.pc;
-        alt.head |= u32::from(exit_in_arg);
-        alt.tail = alt.head;
-        Ok(alt)
-    }
+fn emit_branch(
+    insts: &mut Vec<Inst>, budget: &mut usize, linear: &mut bool, go_shape: bool, body: Frag, flags: Flags,
+) -> Result<Frag, Limit> {
+    *linear = false;
+    let mut branch = emit_lower(insts, budget, go_shape, InstOp::Alt, 0, 0, 0, 0)?;
+    let (body_in_arg, exit_in_arg) = repeat_branch_order(flags.0);
+    *insts[branch.pc as usize].link(body_in_arg) = body.pc;
+    branch.head |= u32::from(exit_in_arg);
+    branch.tail = branch.head;
+    Ok(branch)
+}
 
-    fn plus(&mut self, body: Frag, flags: Flags) -> Result<Frag, Limit> {
-        let alt = self.branch(body, flags)?;
-        patch(&mut self.insts, body.head, alt.pc);
-        Ok(Frag {
-            pc: body.pc,
-            min_bytes: body.min_bytes,
-            ..alt
-        })
-    }
-
-    fn quest(&mut self, body: Frag, flags: Flags) -> Result<Frag, Limit> {
-        let alt = self.branch(body, flags)?;
-        Ok(append(&mut self.insts, alt, body))
-    }
+fn emit_plus(
+    insts: &mut Vec<Inst>, budget: &mut usize, linear: &mut bool, go_shape: bool, body: Frag, flags: Flags,
+) -> Result<Frag, Limit> {
+    let branch = emit_branch(insts, budget, linear, go_shape, body, flags)?;
+    patch(insts, body.head, branch.pc);
+    Ok(Frag {
+        pc: body.pc,
+        min_bytes: body.min_bytes,
+        ..branch
+    })
 }
 
 /// Go's onePassPrefix skips Nops after the initial BeginText, but never

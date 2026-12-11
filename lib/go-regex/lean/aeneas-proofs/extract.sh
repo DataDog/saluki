@@ -20,6 +20,7 @@ charon cargo --preset aeneas --error-on-warnings \
     --start-from crate::compile::repeat_branch_order \
     --start-from crate::compile::capture_slot_index \
     --start-from crate::compile::coalesce_empty_width \
+    --start-from crate::compile::lower_kernel \
     --start-from crate::syntax::coalesce_concat \
     --start-from crate::syntax::escape_simple \
     --start-from crate::syntax::check_size \

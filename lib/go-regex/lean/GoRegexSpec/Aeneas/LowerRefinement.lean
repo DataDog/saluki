@@ -1,8 +1,10 @@
+import GoRegexSpec.Aeneas.CompileRefinement
 import GoRegexSpec.Aeneas.DecisionRefinement
 import GoRegexSpec.Aeneas.InstRefinement
 import GoRegexSpec.PikeVM
 
 open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP GoRegexMIR
+open GoRegexSpec.Aeneas.Compiler
 open private success from GoRegexSpec.Aeneas.InstRefinement
 open Lean Elab Command in
 local elab "open_pike_internals" : command => do
@@ -43,6 +45,139 @@ private theorem empty_width_refines (op : syntax.Op) :
     | rw [mask_shift 3#i32 8#u8 (by decide) (by decide) (by simp [U8.size, U8.numBits, I32.toNat]), bind_ok]
     | rw [mask_shift 4#i32 16#u8 (by decide) (by decide) (by simp [U8.size, U8.numBits, I32.toNat]), bind_ok]
     | rw [mask_shift 5#i32 32#u8 (by decide) (by decide) (by simp [U8.size, U8.numBits, I32.toNat]), bind_ok]
+
+/-- Expected Thompson instruction for atomic AST operators, excluding the
+constant-failure operator (which emits nothing) and arena-dependent operators. -/
+def atomicInstruction : syntax.Op → Option (prog.InstOp × U32 × U32)
+  | .EmptyMatch => some (.Nop, 0#u32, 0#u32)
+  | .AnyCharNotNL => some (.RuneAnyNotNL, 0#u32, 1#u32)
+  | .AnyChar => some (.RuneAny, 0#u32, 1#u32)
+  | .BeginLine => some (.EmptyWidth, 1#u32, 0#u32)
+  | .EndLine => some (.EmptyWidth, 2#u32, 0#u32)
+  | .BeginText => some (.EmptyWidth, 4#u32, 0#u32)
+  | .EndText => some (.EmptyWidth, 8#u32, 0#u32)
+  | .WordBoundary => some (.EmptyWidth, 16#u32, 0#u32)
+  | .NoWordBoundary => some (.EmptyWidth, 32#u32, 0#u32)
+  | _ => none
+
+/-- The executable lowering entry emits exactly the specified instruction for an
+atomic operator. Its only unpatched target is the new instruction's Out slot. -/
+theorem lower_kernel_atomic_refines (nodes : Slice syntax.Node) (children runes : Slice U32)
+    (classes : Slice compile.ClassShape) (root : U32) (node : syntax.Node)
+    (code : alloc.vec.Vec prog.Inst) (classIds classStarts : alloc.vec.Vec U32)
+    (budget : Usize) (linear goShape : Bool) (op : prog.InstOp) (arg minBytes : U32)
+    (other : List U32) (lookup : nodes.val[root.val]? = some node)
+    (atomic : atomicInstruction node.op = some (op, arg, minBytes))
+    (room : 16 ≤ budget.val) (nonempty : 0 < code.val.length) (cap : code.val.length < 2 ^ 31)
+    (goCap : goShape = true → code.val.length + 2 < 1000) (bounds : BoundedJumps code.val other) :
+    ∃ frag output remaining inst,
+      compile.lower_kernel nodes children runes classes root code classIds classStarts budget linear goShape =
+        .ok (.Ok frag, output, classIds, classStarts, remaining, linear) ∧
+      output.val = code.val ++ [inst] ∧ inst.op = op ∧ inst.arg = arg ∧ inst.out = 0#u32 ∧
+      inst.rune_start = 0#u32 ∧ remaining.val = budget.val - 16 ∧ frag.pc.val = code.val.length ∧
+      frag.head.val = 2 * frag.pc.val ∧ frag.min_bytes = minBytes ∧
+      FragmentTargets output.val frag [frag.head] ∧ BoundedJumps output.val (frag.head :: other) := by
+  have opcode : op = .Nop ∨ op = .RuneAnyNotNL ∨ op = .RuneAny ∨ op = .EmptyWidth := by
+    cases h : node.op <;> simp_all [atomicInstruction]
+  obtain ⟨frag, output, remaining, inst, hem, hout, hiop, hiarg, hiout, histart, hremaining, hpc, hbound,
+    hhead, hmin, hopen, hb⟩ :=
+    emit_refines code budget op arg 0#u32 0#u32 minBytes other room nonempty cap (by decide)
+      (by rcases opcode with h | h | h | h <;> subst op <;> exact rfl)
+      (by rcases opcode with h | h | h | h <;> subst op <;> intro h <;> contradiction) bounds
+  refine ⟨frag, output, remaining, inst, ?_, hout, hiop, hiarg, hiout, histart, hremaining,
+    hpc, hhead, hmin, ⟨hbound, hopen⟩, hb⟩
+  have hcast : root.val ≤ UScalar.max .Usize := by scalar_tac
+  obtain ⟨ix, hix, hixv⟩ := success (UScalar.cast_inBounds_spec .Usize root hcast)
+  have hidx : Slice.index_usize nodes ix = .ok node := by
+    simp [Slice.index_usize, hixv, lookup]
+  have hem' : compile.emit_lower code budget goShape op arg 0#u32 0#u32 minBytes =
+      .ok (.Ok frag, output, remaining) := by
+    cases goShape
+    · simpa [compile.emit_lower] using hem
+    · obtain ⟨n, hn, hnv⟩ := success (Usize.add_spec (x := code.len) (y := 2#usize) (by scalar_tac))
+      have hlt : ¬ 1000 ≤ n.val := by
+        have h := goCap rfl
+        simp at hnv
+        omega
+      simpa [compile.emit_lower, compile.ONE_PASS_INST_LIMIT, hn, hlt, UScalar.le_equiv] using hem
+  have hix' : UScalar.cast .Usize root = ix := by simpa only [lift, Result.ok.injEq] using hix
+  have henter : compile.lower_enter nodes children runes classes root code classIds classStarts budget
+      (alloc.vec.Vec.new compile.LowerFrame) goShape =
+      .ok (.Ok (.Resume frag), output, classIds, classStarts, remaining, alloc.vec.Vec.new compile.LowerFrame) := by
+    cases hop : node.op <;> simp only [hop, atomicInstruction, reduceCtorEq, Option.some.injEq,
+      Prod.mk.injEq] at atomic
+    all_goals
+      rcases atomic with ⟨rfl, rfl, rfl⟩
+      simp [compile.lower_enter, hix', hidx, hop, lift, empty_width_refines, emptyMask,
+        dot_opcode_refines, core.result.Result.Insts.CoreOpsTry.branch, hem',
+        show core.convert.num.FromU32U8.from 1#u8 = 1#u32 by rfl,
+        show core.convert.num.FromU32U8.from 2#u8 = 2#u32 by rfl,
+        show core.convert.num.FromU32U8.from 4#u8 = 4#u32 by rfl,
+        show core.convert.num.FromU32U8.from 8#u8 = 8#u32 by rfl,
+        show core.convert.num.FromU32U8.from 16#u8 = 16#u32 by rfl,
+        show core.convert.num.FromU32U8.from 32#u8 = 32#u32 by rfl]
+  simp only [compile.lower_kernel, henter, bind_ok]
+  change compile.lower_kernel_loop nodes children runes classes output classIds classStarts remaining
+    linear goShape (alloc.vec.Vec.new compile.LowerFrame) (.Ok (.Resume frag)) = _
+  rw [compile.lower_kernel_loop, loop.eq_def]
+  simp [compile.lower_kernel_loop.body, alloc.vec.Vec.is_empty, compile.finish_lower,
+    core.result.Result.Insts.CoreOpsTry.branch]
+
+/-- Constant failure preserves the code, class state, and budget, returning the
+reserved Fail instruction with no open patch slots. -/
+theorem lower_kernel_no_match_refines (nodes : Slice syntax.Node) (children runes : Slice U32)
+    (classes : Slice compile.ClassShape) (root : U32) (node : syntax.Node)
+    (code : alloc.vec.Vec prog.Inst) (classIds classStarts : alloc.vec.Vec U32)
+    (budget : Usize) (linear goShape : Bool)
+    (lookup : nodes.val[root.val]? = some node) (hop : node.op = .NoMatch)
+    (nonempty : 0 < code.val.length) :
+    compile.lower_kernel nodes children runes classes root code classIds classStarts budget linear goShape =
+      .ok (.Ok compile.Frag.FAIL, code, classIds, classStarts, budget, linear) ∧
+    FragmentTargets code.val compile.Frag.FAIL [] := by
+  have hcast : root.val ≤ UScalar.max .Usize := by scalar_tac
+  obtain ⟨ix, hix, hixv⟩ := success (UScalar.cast_inBounds_spec .Usize root hcast)
+  have hidx : Slice.index_usize nodes ix = .ok node := by simp [Slice.index_usize, hixv, lookup]
+  have hix' : UScalar.cast .Usize root = ix := by simpa only [lift, Result.ok.injEq] using hix
+  constructor
+  · rw [compile.lower_kernel]
+    have henter : compile.lower_enter nodes children runes classes root code classIds classStarts budget
+        (alloc.vec.Vec.new compile.LowerFrame) goShape =
+        .ok (.Ok (.Resume compile.Frag.FAIL), code, classIds, classStarts, budget,
+          alloc.vec.Vec.new compile.LowerFrame) := by
+      simp [compile.lower_enter, hix', hidx, hop, lift]
+    simp only [henter, bind_ok]
+    change compile.lower_kernel_loop nodes children runes classes code classIds classStarts budget
+      linear goShape (alloc.vec.Vec.new compile.LowerFrame) (.Ok (.Resume compile.Frag.FAIL)) = _
+    rw [compile.lower_kernel_loop, loop.eq_def]
+    simp [compile.lower_kernel_loop.body, alloc.vec.Vec.is_empty, compile.finish_lower,
+      core.result.Result.Insts.CoreOpsTry.branch]
+  · simpa [compile.Frag.FAIL, FragmentTargets, OpenList, Follows] using nonempty
+
+/-- Once the new Out slot is patched to an existing instruction, the atomic root
+has a valid entry and every jump in the resulting program is in bounds. -/
+theorem lower_kernel_atomic_valid_targets (nodes : Slice syntax.Node) (children runes : Slice U32)
+    (classes : Slice compile.ClassShape) (root : U32) (node : syntax.Node)
+    (code : alloc.vec.Vec prog.Inst) (classIds classStarts : alloc.vec.Vec U32)
+    (budget : Usize) (linear goShape : Bool) (op : prog.InstOp) (arg minBytes target : U32)
+    (lookup : nodes.val[root.val]? = some node) (atomic : atomicInstruction node.op = some (op, arg, minBytes))
+    (room : 16 ≤ budget.val) (targetInCode : target.val < code.val.length) (cap : code.val.length < 2 ^ 31)
+    (goCap : goShape = true → code.val.length + 2 < 1000) (bounds : BoundedJumps code.val []) :
+    ∃ frag lowered remaining after,
+      compile.lower_kernel nodes children runes classes root code classIds classStarts budget linear goShape =
+        .ok (.Ok frag, lowered, classIds, classStarts, remaining, linear) ∧
+      compile.patch lowered.slice frag.head target = .ok after ∧
+      frag.pc.val < after.val.length ∧ BoundedJumps after.val [] := by
+  obtain ⟨frag, lowered, remaining, inst, hrun, hcode, _, _, _, _, _, _, _, _, hfrag, hb⟩ :=
+    lower_kernel_atomic_refines nodes children runes classes root node code classIds classStarts budget linear
+      goShape op arg minBytes [] lookup atomic room (by omega) cap goCap bounds
+  have htarget : target.val < lowered.slice.val.length := by
+    change target.val < lowered.val.length
+    simp [hcode]
+    omega
+  obtain ⟨after, hpatch, frame, _, hb'⟩ :=
+    patch_refines lowered.slice frag.head frag.tail target [frag.head] [] hfrag.2 htarget hb
+  have hentry : frag.pc.val < lowered.slice.val.length := hfrag.1
+  exact ⟨frag, lowered, remaining, after, hrun, hpatch, by simpa only [frame.1] using hentry, hb'⟩
 
 private def nodeMask (nodes : Slice syntax.Node) (id : U32) : Option U8 :=
   nodes.val[id.val]?.bind (fun n => emptyMask n.op)
@@ -480,6 +615,9 @@ theorem coalesce_concat_sound (p : Program) (a b c : Nat) (w : EmptyWidth)
           exact ih _ _ _ _ _ nlength navoids
   exact search_eq _ _ _ _ [] none 0 0 (by simp) (by simp [Avoids])
 
+#print axioms lower_kernel_atomic_refines
+#print axioms lower_kernel_no_match_refines
+#print axioms lower_kernel_atomic_valid_targets
 #print axioms coalesce_concat_refines
 #print axioms coalesce_concat_sound
 
