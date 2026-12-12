@@ -2232,11 +2232,6 @@ inventory:
       runs when either key is `true`, and the Agent logs a deprecation warning when `log_enabled` is
       `true`. ADP reads it the same way, but doesn't log the warning.
 
-      Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. ADP doesn't yet
-      apply the Agent's check that starts no OTLP receiver at all when `otlp_config.logs.enabled` is
-      `true` but the logs agent isn't enabled: ADP still serves OTLP metrics and traces then.
-    issue: "#2969"
-
   log_file_max_rolls:
     support: full
     pipelines: [cross_cutting]
@@ -3027,10 +3022,9 @@ inventory:
       `otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
       and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
 
-      Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. It doesn't yet
-      apply the check that starts no OTLP receiver at all: ADP still serves OTLP metrics and traces
-      then.
-    issue: "#2969"
+      ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+      receiver, while its other pipelines keep running. Support is partial because ADP exits when
+      OTLP is its only pipeline, since it then has nothing to run. The Agent runs on without OTLP.
 
   metric_filterlist:
     support: full
@@ -3489,13 +3483,12 @@ inventory:
     documentation: |-
       The core Agent serves OTLP logs only when `otlp_config.logs.enabled` is `true`. Otherwise its
       OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented` or HTTP 404.
-      When it's `true` but `logs_enabled` isn't, the Agent logs an error and starts no OTLP
-      receiver at all.
+      When it's `true` but the logs agent isn't enabled (neither `logs_enabled` nor its deprecated
+      spelling `log_enabled` is `true`), the Agent logs an error and starts no OTLP receiver at all.
 
-      Like the core Agent, ADP serves OTLP logs only when `otlp_config.logs.enabled` and `logs_enabled`
-      are both `true`. ADP doesn't yet apply the Agent's check that starts no OTLP receiver at all when
-      `logs_enabled` isn't `true`: ADP still serves OTLP metrics and traces then.
-    issue: "#2969"
+      ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+      receiver, while its other pipelines keep running. Support is partial because ADP exits when
+      OTLP is its only pipeline, since it then has nothing to run. The Agent runs on without OTLP.
 
   otlp_config.logs.infra_attributes.tags_as_ddtags:
     support: full

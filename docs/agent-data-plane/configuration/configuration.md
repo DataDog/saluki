@@ -1098,10 +1098,6 @@ The core Agent treats `log_enabled` as a deprecated spelling of `logs_enabled`: 
 runs when either key is `true`, and the Agent logs a deprecation warning when `log_enabled` is
 `true`. ADP reads it the same way, but doesn't log the warning.
 
-Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. ADP doesn't yet
-apply the Agent's check that starts no OTLP receiver at all when `otlp_config.logs.enabled` is
-`true` but the logs agent isn't enabled: ADP still serves OTLP metrics and traces then.
-
 ### `log_level`
 
 ADP accepts `log_level` as the startup logging control. A plain level applies to
@@ -1174,9 +1170,9 @@ The core Agent runs its logs agent when `logs_enabled` (or its deprecated spelli
 `otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
 and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
 
-Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. It doesn't yet
-apply the check that starts no OTLP receiver at all: ADP still serves OTLP metrics and traces
-then.
+ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+receiver, while its other pipelines keep running. Support is partial because ADP exits when
+OTLP is its only pipeline, since it then has nothing to run. The Agent runs on without OTLP.
 
 ### `min_tls_version`
 
@@ -1240,12 +1236,12 @@ signal. Issue #3281 tracks this.
 
 The core Agent serves OTLP logs only when `otlp_config.logs.enabled` is `true`. Otherwise its
 OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented` or HTTP 404.
-When it's `true` but `logs_enabled` isn't, the Agent logs an error and starts no OTLP
-receiver at all.
+When it's `true` but the logs agent isn't enabled (neither `logs_enabled` nor its deprecated
+spelling `log_enabled` is `true`), the Agent logs an error and starts no OTLP receiver at all.
 
-Like the core Agent, ADP serves OTLP logs only when `otlp_config.logs.enabled` and `logs_enabled`
-are both `true`. ADP doesn't yet apply the Agent's check that starts no OTLP receiver at all when
-`logs_enabled` isn't `true`: ADP still serves OTLP metrics and traces then.
+ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+receiver, while its other pipelines keep running. Support is partial because ADP exits when
+OTLP is its only pipeline, since it then has nothing to run. The Agent runs on without OTLP.
 
 ### `secret_backend_command`
 
@@ -2310,7 +2306,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
 [#2559]: https://github.com/DataDog/saluki/issues/2559
-[#2969]: https://github.com/DataDog/saluki/issues/2969
 [#2973]: https://github.com/DataDog/saluki/issues/2973
 [#2974]: https://github.com/DataDog/saluki/issues/2974
 [#2975]: https://github.com/DataDog/saluki/issues/2975
