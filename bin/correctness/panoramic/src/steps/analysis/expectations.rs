@@ -13,7 +13,8 @@ use serde::{
     de::{self, value::MapAccessDeserializer},
     Deserialize, Deserializer,
 };
-use stele::Span;
+use serde_json::Value;
+use stele::{Log, Span};
 use tracing::error;
 
 use crate::steps::intake::metrics::NormalizedMetrics;
@@ -25,8 +26,8 @@ pub(super) const BASELINE: &str = "baseline";
 /// What an unmet expectation calls the side that holds the comparison's data.
 pub(super) const COMPARISON: &str = "comparison";
 
-/// The maximum number of series with the expected name, tags with the key of an expected tag, or span names of the
-/// expected service, that an unmet expectation lists.
+/// The maximum number of series with the expected name, tags with the key of an expected tag, span names of the
+/// expected service, or selected logs, that an unmet expectation lists.
 const MAX_LISTED: usize = 3;
 
 /// The maximum number of characters of a tag value that an unmet expectation shows.
@@ -776,6 +777,183 @@ impl MetricExpectation {
             Self::Equals(equals) => format!("= {}", equals),
             Self::Absent => "missing".to_string(),
         }
+    }
+}
+
+/// What each side must hold of logs. The `records` field of the `logs` section of a `compare` step sets it.
+#[derive(Clone, Debug, Default)]
+pub struct LogsExpectations {
+    /// Logs that each side must hold, one entry for each. One log of the side must meet every field of an entry.
+    pub records: Vec<ExpectedLog>,
+}
+
+impl LogsExpectations {
+    /// Checks both sides.
+    ///
+    /// # Errors
+    ///
+    /// If a side leaves an expectation unmet, an error is returned with one line of details for each unmet
+    /// expectation. Each line names the side.
+    pub fn check(&self, baseline: &[&Log], comparison: &[&Log]) -> Result<(), (GenericError, Vec<String>)> {
+        require_met(self.unmet(BASELINE, baseline), self.unmet(COMPARISON, comparison))
+    }
+
+    /// Returns a line for each expectation that the logs of `side` leave unmet.
+    fn unmet(&self, side: &str, logs: &[&Log]) -> Vec<String> {
+        if self.records.is_empty() {
+            return Vec::new();
+        }
+
+        let views = logs.iter().map(|log| log.semantic_view()).collect::<Vec<_>>();
+        self.records
+            .iter()
+            .enumerate()
+            .filter(|(_, expected)| !expected.is_met_by_side(logs, &views))
+            .map(|(idx, expected)| {
+                format!(
+                    "The {} holds no log that meets `records[{}]` ({}): {}.",
+                    side,
+                    idx,
+                    expected.describe(),
+                    expected.describe_held(logs, &views)
+                )
+            })
+            .collect()
+    }
+}
+
+/// A log that a side must hold, by the fields that select it, and the fields and the tags that it must have.
+///
+/// `select` and `fields` match the fields of the semantic view of the log (see `stele::Log::semantic_view`): the
+/// envelope fields, the other top-level keys, and the content properties. A value must equal the value of the field.
+/// `tags` must all be in the `ddtags` of the log, which may hold more. A side meets the entry when one log that `select`
+/// selects has every field of `fields` and every tag of `tags`. Without `select`, every log is selected.
+///
+/// `select` and `fields` differ only in the failure message: it lists the selected logs and the fields and tags that
+/// each one holds wrong.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "ExpectedLogFields")]
+pub struct ExpectedLog {
+    select: BTreeMap<String, Value>,
+    fields: BTreeMap<String, Value>,
+    tags: Vec<String>,
+}
+
+/// The fields of [`ExpectedLog`], as a case writes them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedLogFields {
+    #[serde(default)]
+    select: BTreeMap<String, Value>,
+    #[serde(default)]
+    fields: BTreeMap<String, Value>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+impl TryFrom<ExpectedLogFields> for ExpectedLog {
+    type Error = String;
+
+    fn try_from(fields: ExpectedLogFields) -> Result<Self, Self::Error> {
+        if fields.select.is_empty() && fields.fields.is_empty() && fields.tags.is_empty() {
+            return Err("a log of `records` needs `select`, `fields` or `tags`: any log would meet it".to_string());
+        }
+
+        Ok(Self {
+            select: fields.select,
+            fields: fields.fields,
+            tags: fields.tags,
+        })
+    }
+}
+
+impl ExpectedLog {
+    /// Returns whether the semantic view of a log has every field of `select`.
+    fn selects(&self, view: &BTreeMap<String, Value>) -> bool {
+        self.select.iter().all(|(key, value)| view.get(key) == Some(value))
+    }
+
+    /// Returns a line for each field of `fields`, and one for the tags of `tags`, that the log leaves unmet.
+    fn mismatches(&self, log: &Log, view: &BTreeMap<String, Value>) -> Vec<String> {
+        let mut mismatches = self
+            .fields
+            .iter()
+            .filter_map(|(key, expected)| match view.get(key) {
+                None => Some(format!("`{}` missing", key)),
+                Some(actual) if actual != expected => Some(format!(
+                    "`{}` = {}, not {}",
+                    key,
+                    abbreviate(&actual.to_string()),
+                    abbreviate(&expected.to_string())
+                )),
+                Some(_) => None,
+            })
+            .collect::<Vec<_>>();
+
+        let missing = self
+            .tags
+            .iter()
+            .filter(|tag| !log.ddtags().contains(*tag))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            let held = log.ddtags().iter().map(String::as_str).collect::<Vec<_>>();
+            mismatches.push(format!(
+                "no tags [{}] among the tags [{}]",
+                missing.join(", "),
+                abbreviate(&held.join(", "))
+            ));
+        }
+        mismatches
+    }
+
+    /// Returns whether one log of a side is selected and meets `fields` and `tags`. `views` holds the semantic view of
+    /// each log of `logs`, in the same order.
+    fn is_met_by_side(&self, logs: &[&Log], views: &[BTreeMap<String, Value>]) -> bool {
+        logs.iter()
+            .zip(views)
+            .any(|(log, view)| self.selects(view) && self.mismatches(log, view).is_empty())
+    }
+
+    /// Writes the entry as `select.<key> = .., <key> = .., tags=[..]`, leaving out what it doesn't set.
+    fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        for (key, value) in &self.select {
+            parts.push(format!("select.{} = {}", key, abbreviate(&value.to_string())));
+        }
+        for (key, value) in &self.fields {
+            parts.push(format!("{} = {}", key, abbreviate(&value.to_string())));
+        }
+        if !self.tags.is_empty() {
+            parts.push(format!("tags=[{}]", self.tags.join(", ")));
+        }
+        parts.join(", ")
+    }
+
+    /// Says what the logs that the entry selects hold, to show how close a side came.
+    fn describe_held(&self, logs: &[&Log], views: &[BTreeMap<String, Value>]) -> String {
+        let failing = logs
+            .iter()
+            .zip(views)
+            .enumerate()
+            .filter(|(_, (_, view))| self.selects(view))
+            .map(|(idx, (log, view))| (idx, self.mismatches(log, view)))
+            .collect::<Vec<_>>();
+        if failing.is_empty() {
+            return format!("none of its {} logs has the fields of `select`", logs.len());
+        }
+
+        let listed = failing
+            .iter()
+            .take(MAX_LISTED)
+            .map(|(idx, mismatches)| format!("log #{} has {}", idx, mismatches.join(" and ")))
+            .collect::<Vec<_>>();
+        format!(
+            "{} log(s) have the fields of `select`: {}{}",
+            failing.len(),
+            listed.join("; "),
+            if failing.len() > MAX_LISTED { "; and more" } else { "" }
+        )
     }
 }
 

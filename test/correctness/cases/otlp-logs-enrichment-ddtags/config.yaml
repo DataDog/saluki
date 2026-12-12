@@ -54,3 +54,18 @@ procedure:
       # Every record carries a unique `fixture_id`, so records pair even when a gap changes their message or timestamp.
       identity_fields: ["fixture_id"]
       min_count: 36
+      # With `tags_as_ddtags`, the infra attributes processor adds the global tag `provider_kind` to the `ddtags` of
+      # each record. A record with a later `ddtags` attribute loses the tag, because the logs translator uses the later
+      # attribute, so no entry selects such a record.
+      records:
+        - {select: {fixture_id: enrich-no-service-tags}, tags: ["provider_kind:gke-autopilot"]}
+        - {select: {fixture_id: enrich-record-ddtags}, tags: ["record:tag", "provider_kind:gke-autopilot"]}
+        # The resource attribute keeps its value, since the global tag goes to `ddtags` instead.
+        - select: {fixture_id: enrich-provider-kind-collision}
+          fields: {provider_kind: resource-value}
+          tags: ["provider_kind:gke-autopilot"]
+        # A known key, such as `kube_namespace`, stays a resource attribute. The logs translator keeps it as a property
+        # and makes it a tag.
+        - select: {fixture_id: enrich-known-key}
+          fields: {kube_namespace: enrich-namespace}
+          tags: ["kube_namespace:enrich-namespace", "provider_kind:gke-autopilot"]
