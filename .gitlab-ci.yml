@@ -232,9 +232,9 @@ default:
   interruptible: true
 
 # Skips a job on pushes to development branches, which include merge queue branches. Use it for a job whose
-# coverage another job mostly repeats, such as the amd64 variant of a test job that also runs on arm64. Pushes to
-# `main` and release branches, tags, schedules, and pipelines from the web UI or the API still run the job. A
-# `needs` entry that names the job must be `optional`.
+# coverage another job mostly repeats, such as the amd64 variant of a test job that also runs on arm64, or that is too
+# slow to run on every push. Pushes to `main` and release branches, tags, schedules, and pipelines from the web UI or
+# the API still run the job. A `needs` entry that names the job must be `optional`.
 .skip-on-development-push:
   rules:
     # A job without `rules` never runs in a merge request pipeline. Keep that behavior.
