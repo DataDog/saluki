@@ -5920,6 +5920,7 @@ dependencies = [
  "fnv",
  "foldhash 0.2.0",
  "futures",
+ "go-regex",
  "hashbrown 0.17.2",
  "headers",
  "http",

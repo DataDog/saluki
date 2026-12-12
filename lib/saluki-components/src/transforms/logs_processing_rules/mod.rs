@@ -12,15 +12,15 @@
 //!
 //! The first rule that drops a log stops the processing of that log.
 //!
-//! Patterns and placeholders use the syntax of the `regex` crate, where `$1` and `${name}` refer to capture groups.
-//! The rules are expected to have been validated already: building the transform only fails when a pattern doesn't
-//! compile.
+//! Patterns and placeholders use Go's regular expression syntax (`go_regex`), where `$1` and `${name}` refer to
+//! capture groups. The rules are expected to have been validated already. Creating the configuration compiles the
+//! patterns once, and fails when one doesn't compile.
 
 use std::borrow::Cow;
 
 use async_trait::async_trait;
+use go_regex::Regex;
 use metrics::Counter;
-use regex::Regex;
 use saluki_core::accounting::{MemoryBounds, MemoryBoundsBuilder};
 use saluki_core::{
     components::{transforms::*, BuildContext},
@@ -63,13 +63,19 @@ pub enum LogsProcessingRule {
 
 /// Logs processing rules transform configuration.
 pub struct LogsProcessingRulesConfiguration {
-    rules: Vec<LogsProcessingRule>,
+    rules: Vec<CompiledRule>,
 }
 
 impl LogsProcessingRulesConfiguration {
     /// Creates a new `LogsProcessingRulesConfiguration` that applies the given rules, in order.
-    pub fn new(rules: Vec<LogsProcessingRule>) -> Self {
-        Self { rules }
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the rule if a pattern doesn't compile.
+    pub fn new(rules: Vec<LogsProcessingRule>) -> Result<Self, GenericError> {
+        Ok(Self {
+            rules: compile_rules(&rules)?,
+        })
     }
 }
 
@@ -78,7 +84,7 @@ impl SynchronousTransformBuilder for LogsProcessingRulesConfiguration {
     async fn build(&self, context: BuildContext) -> Result<Box<dyn SynchronousTransform + Send>, GenericError> {
         let builder = MetricsBuilder::from_component_context(context.component_context());
         Ok(Box::new(LogsProcessingRules {
-            rules: compile_rules(&self.rules)?,
+            rules: self.rules.clone(),
             events_dropped: builder.register_counter_with_tags(
                 "component_events_dropped_total",
                 ["intentional:true", "drop_reason:processing_rule"],
@@ -94,9 +100,7 @@ impl MemoryBounds for LogsProcessingRulesConfiguration {
             .rules
             .iter()
             .map(|rule| match rule {
-                LogsProcessingRule::MaskSequences {
-                    replace_placeholder, ..
-                } => replace_placeholder.len(),
+                CompiledRule::Mask { placeholder, .. } => placeholder.len(),
                 _ => 0,
             })
             .sum();
@@ -109,7 +113,7 @@ impl MemoryBounds for LogsProcessingRulesConfiguration {
 }
 
 /// A rule with its pattern compiled.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum CompiledRule {
     Exclude(Regex),
     Include(Regex),
