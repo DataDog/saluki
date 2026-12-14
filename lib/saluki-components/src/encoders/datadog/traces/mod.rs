@@ -1198,13 +1198,14 @@ impl EndpointEncoder for TraceEndpointEncoder {
 
     /// Adds the languages of the traces in the request, sorted and joined with `|`, an empty language included.
     ///
-    /// The header is present when the value is empty. A language name longer than [`MAX_REPORTED_LANGUAGE_BYTES`] is
-    /// skipped, and a value longer than [`MAX_REPORTED_LANGUAGES_BYTES`] is omitted.
+    /// The header is present when the value is empty. A language name longer than [`MAX_REPORTED_LANGUAGE_BYTES`], or
+    /// with a space or tab at either end, is skipped. A value longer than [`MAX_REPORTED_LANGUAGES_BYTES`] is omitted.
     fn add_input_headers(&self, inputs: &[Self::Input], headers: &mut HeaderMap) {
         let languages = inputs
             .iter()
             .map(|trace| trace.payload.language_name.as_ref())
             .filter(|language| language.len() <= MAX_REPORTED_LANGUAGE_BYTES)
+            .filter(|language| *language == language.trim_matches([' ', '\t']))
             .collect::<BTreeSet<_>>();
         let languages = languages.into_iter().collect::<Vec<_>>().join("|");
         if languages.len() > MAX_REPORTED_LANGUAGES_BYTES {
@@ -1819,13 +1820,16 @@ mod tests {
             .map(|i| format!("l{i:03}"))
             .collect::<Vec<_>>();
         let many_languages = many_languages.iter().map(String::as_str).collect::<Vec<_>>();
-        let cases: [(&[&str], Option<&str>); 8] = [
+        let cases: [(&[&str], Option<&str>); 11] = [
             (&[], Some("")),
             (&["python"], Some("python")),
             (&["python", "go", "python"], Some("go|python")),
             (&["python", "", "go"], Some("|go|python")),
             (&["python", &long_language, "go"], Some("go|python")),
             (&[&long_language], Some("")),
+            (&["python", " go", "ruby"], Some("python|ruby")),
+            (&["go", "python", "ruby\t"], Some("go|python")),
+            (&["python", "objective c"], Some("objective c|python")),
             (&[&max_language], Some(&max_language)),
             (&many_languages, None),
         ];
