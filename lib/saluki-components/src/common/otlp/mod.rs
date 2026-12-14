@@ -2285,12 +2285,13 @@ mod tests {
         (status, String::from_utf8_lossy(&body).into_owned())
     }
 
-    fn gzip(data: &[u8]) -> Vec<u8> {
-        use std::io::Write as _;
+    async fn gzip(data: &[u8]) -> Vec<u8> {
+        use tokio::io::AsyncWriteExt as _;
 
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        encoder.write_all(data).expect("gzip should encode");
-        encoder.finish().expect("gzip should encode")
+        let mut encoder = async_compression::tokio::write::GzipEncoder::new(Vec::new());
+        encoder.write_all(data).await.expect("gzip should encode");
+        encoder.shutdown().await.expect("gzip should encode");
+        encoder.into_inner()
     }
 
     #[tokio::test]
@@ -2309,7 +2310,8 @@ mod tests {
 
         let payload = b"an OTLP export request".repeat(8);
         for signal in Signal::ALL {
-            let (status, body) = post_through(&router, signal, &[("content-encoding", "gzip")], gzip(&payload)).await;
+            let (status, body) =
+                post_through(&router, signal, &[("content-encoding", "gzip")], gzip(&payload).await).await;
             assert_eq!(status, StatusCode::OK, "{signal:?}: {body}");
             assert_eq!(handler.bodies(signal), [payload.as_slice()], "{signal:?}");
         }
@@ -2335,7 +2337,7 @@ mod tests {
             (vec![], vec![0; 65], BODY_TOO_LARGE.to_string()),
             (
                 vec![("content-encoding", "gzip")],
-                gzip(&[0; 65]),
+                gzip(&[0; 65]).await,
                 BODY_TOO_LARGE.to_string(),
             ),
             (

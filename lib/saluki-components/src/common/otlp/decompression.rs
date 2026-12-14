@@ -4,7 +4,7 @@
 //! its default set of compression algorithms:
 //! <https://github.com/open-telemetry/opentelemetry-collector/blob/config/confighttp/v1.72.0/config/confighttp/compression.go>
 
-use std::io::{self, Read};
+use std::io;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -13,9 +13,9 @@ use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
-use flate2::read::{MultiGzDecoder, ZlibDecoder};
 use http_body_util::{BodyExt as _, LengthLimitError, Limited};
 use saluki_core::accounting::MemoryLimiter;
+use saluki_io::compression::{decompress, DecompressError, DecompressionScheme};
 use snafu::{ResultExt as _, Snafu};
 use tracing::debug;
 
@@ -47,20 +47,14 @@ pub(super) enum DecodeError {
     #[snafu(display("{BODY_TOO_LARGE}"))]
     BodyTooLarge,
 
-    #[snafu(display("snappy: decoded size exceeds max request body size"))]
-    SnappyBodyTooLarge,
+    #[snafu(display("{encoding}: decoded size exceeds max request body size"))]
+    DeclaredTooLarge { encoding: &'static str },
 
     #[snafu(display("failed to read the request body: {source}"))]
     ReadBody { source: axum::Error },
 
     #[snafu(display("{encoding}: {source}"))]
     Decode { encoding: &'static str, source: io::Error },
-
-    #[snafu(display("snappy: {source}"))]
-    SnappyBlock { source: snap::Error },
-
-    #[snafu(display("{encoding}: the decoder failed"))]
-    DecoderFailed { encoding: &'static str },
 }
 
 /// A content encoding that the server decodes.
@@ -116,88 +110,37 @@ impl Encoding {
         }
     }
 
-    /// Decodes `compressed`, and fails if the result is larger than `limit` bytes.
-    fn decode(self, compressed: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
+    /// Returns the scheme that decodes `body`, for a body limit of `limit`.
+    fn scheme(self, body: &[u8], limit: usize) -> DecompressionScheme {
         match self {
-            Self::Gzip => self.read_limited(MultiGzDecoder::new(compressed), limit),
-            Self::Zlib => self.read_limited(ZlibDecoder::new(compressed), limit),
-            Self::Zstd => {
-                let mut decoder = zstd::stream::read::Decoder::with_buffer(compressed).context(Decode {
-                    encoding: self.as_str(),
-                })?;
-                decoder.window_log_max(zstd_window_log_max(limit)).context(Decode {
-                    encoding: self.as_str(),
-                })?;
-                self.read_limited(decoder, limit)
-            }
+            Self::Gzip => DecompressionScheme::Gzip,
+            Self::Zlib => DecompressionScheme::Zlib,
+            Self::Zstd => DecompressionScheme::Zstd {
+                window_log_max: zstd_window_log_max(limit),
+            },
             // The Collector accepts both snappy formats under the `snappy` name, and tells them apart by the stream
             // identifier of the framing format.
-            Self::Snappy if compressed.starts_with(SNAPPY_FRAMING_HEADER) => {
-                self.read_limited(snap::read::FrameDecoder::new(compressed), limit)
-            }
-            Self::Snappy => {
-                // A block states its decoded length up front, so check it before the decoder allocates the output.
-                let length = snap::raw::decompress_len(compressed).context(SnappyBlock)?;
-                if length > limit {
-                    return SnappyBodyTooLarge.fail();
-                }
-                snap::raw::Decoder::new()
-                    .decompress_vec(compressed)
-                    .context(SnappyBlock)
-            }
-            Self::SnappyFramed => self.read_limited(snap::read::FrameDecoder::new(compressed), limit),
-            Self::Lz4 => {
-                // The decoder treats the end of the body inside a frame as the end of the frame, so check that the
-                // frame is complete. Like the Collector, the decoder stops at the end of the first frame.
-                let mut body = EndTracker::new(compressed);
-                let decoded = self.read_limited(lz4_flex::frame::FrameDecoder::new(&mut body), limit)?;
-                if body.read_past_end && !compressed.is_empty() {
-                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected EOF")).context(Decode {
-                        encoding: self.as_str(),
-                    });
-                }
-                Ok(decoded)
-            }
+            Self::Snappy if body.starts_with(SNAPPY_FRAMING_HEADER) => DecompressionScheme::SnappyFramed,
+            Self::Snappy => DecompressionScheme::SnappyBlock,
+            Self::SnappyFramed => DecompressionScheme::SnappyFramed,
+            Self::Lz4 => DecompressionScheme::Lz4,
         }
     }
 
-    /// Reads all of `decoder`, and fails as soon as it produces more than `limit` bytes.
-    fn read_limited(self, decoder: impl Read, limit: usize) -> Result<Vec<u8>, DecodeError> {
-        let mut decoded = Vec::new();
-        decoder
-            .take((limit as u64).saturating_add(1))
-            .read_to_end(&mut decoded)
-            .context(Decode {
-                encoding: self.as_str(),
-            })?;
-        if decoded.len() > limit {
-            return BodyTooLarge.fail();
-        }
-        Ok(decoded)
-    }
-}
-
-/// A reader over a body that records whether a decoder tried to read past the end of the body.
-struct EndTracker<'a> {
-    remaining: &'a [u8],
-    read_past_end: bool,
-}
-
-impl<'a> EndTracker<'a> {
-    fn new(body: &'a [u8]) -> Self {
-        Self {
-            remaining: body,
-            read_past_end: false,
-        }
-    }
-}
-
-impl Read for EndTracker<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.remaining.is_empty() && !buf.is_empty() {
-            self.read_past_end = true;
-        }
-        self.remaining.read(buf)
+    /// Decodes `body`, and fails if the result is larger than `limit` bytes.
+    async fn decode(self, body: &[u8], limit: usize) -> Result<Bytes, DecodeError> {
+        decompress(self.scheme(body, limit), body, limit)
+            .await
+            .map_err(|error| match error {
+                DecompressError::TooLarge { .. } => DecodeError::BodyTooLarge,
+                DecompressError::DeclaredTooLarge { .. } => DecodeError::DeclaredTooLarge {
+                    encoding: self.as_str(),
+                },
+                DecompressError::Invalid { source } => DecodeError::Decode {
+                    encoding: self.as_str(),
+                    source,
+                },
+            })
     }
 }
 
@@ -262,22 +205,13 @@ impl Decompression {
             return Ok(Request::from_parts(parts, Body::from(body)));
         };
 
-        // The decoders are synchronous, and the decoding cost depends on the decoded size, which a small body can make
-        // large. So the decoding always runs on a blocking thread. A panic in a decoder is a decode failure, as it is
-        // for the Collector.
-        let limit = self.limit;
-        let decoded = tokio::task::spawn_blocking(move || encoding.decode(&body, limit))
-            .await
-            .unwrap_or_else(|_| {
-                DecoderFailed {
-                    encoding: encoding.as_str(),
-                }
-                .fail()
-            })?;
+        // The decoding runs on the current task, like the protobuf decoding in the handler. The body limit and the zstd
+        // window bound limit its cost.
+        let decoded = encoding.decode(&body, self.limit).await?;
 
         parts.headers.remove(CONTENT_ENCODING);
         parts.headers.remove(CONTENT_LENGTH);
-        Ok(Request::from_parts(parts, Body::from(Bytes::from(decoded))))
+        Ok(Request::from_parts(parts, Body::from(decoded)))
     }
 }
 
@@ -285,17 +219,16 @@ impl Decompression {
 mod tests {
     use std::io::Write as _;
 
+    use async_compression::tokio::write::{GzipEncoder, Lz4Encoder, ZlibEncoder, ZstdEncoder};
+    use async_compression::zstd::CParameter;
+    use async_compression::Level;
     use axum::middleware::from_fn_with_state;
     use axum::routing::post;
     use axum::Router;
-    use flate2::write::{GzEncoder, ZlibEncoder};
-    use flate2::Compression;
+    use tokio::io::{AsyncWrite, AsyncWriteExt as _};
     use tower::ServiceExt as _;
 
     use super::*;
-
-    /// Compresses a body.
-    type Encode = fn(&[u8]) -> Vec<u8>;
 
     const PAYLOAD: &[u8] = b"an OTLP export request body, repeated: an OTLP export request body";
 
@@ -363,29 +296,37 @@ mod tests {
         assert_eq!(seen, None, "{content_encoding}");
     }
 
-    fn gzip(data: &[u8]) -> Vec<u8> {
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(data).unwrap();
-        encoder.finish().unwrap()
+    async fn encode<W: AsyncWrite + Unpin>(mut encoder: W, data: &[u8]) -> W {
+        encoder.write_all(data).await.unwrap();
+        encoder.shutdown().await.unwrap();
+        encoder
     }
 
-    fn zlib(data: &[u8]) -> Vec<u8> {
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(data).unwrap();
-        encoder.finish().unwrap()
+    async fn gzip(data: &[u8]) -> Vec<u8> {
+        encode(GzipEncoder::new(Vec::new()), data).await.into_inner()
     }
 
-    fn zstd(data: &[u8]) -> Vec<u8> {
-        zstd::encode_all(data, 3).unwrap()
+    async fn zlib(data: &[u8]) -> Vec<u8> {
+        encode(ZlibEncoder::new(Vec::new()), data).await.into_inner()
+    }
+
+    async fn zstd(data: &[u8]) -> Vec<u8> {
+        encode(ZstdEncoder::new(Vec::new()), data).await.into_inner()
     }
 
     /// Returns `data` in a zstd frame that declares a window of 2^`window_log` bytes.
-    fn zstd_with_window(data: &[u8], window_log: u32) -> Vec<u8> {
-        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
-        encoder.include_contentsize(false).unwrap();
-        encoder.window_log(window_log).unwrap();
-        encoder.write_all(data).unwrap();
-        encoder.finish().unwrap()
+    async fn zstd_with_window(data: &[u8], window_log: u32) -> Vec<u8> {
+        let params = [CParameter::window_log(window_log), CParameter::content_size_flag(false)];
+        encode(
+            ZstdEncoder::with_quality_and_params(Vec::new(), Level::Default, &params),
+            data,
+        )
+        .await
+        .into_inner()
+    }
+
+    async fn lz4(data: &[u8]) -> Vec<u8> {
+        encode(Lz4Encoder::new(Vec::new()), data).await.into_inner()
     }
 
     fn snappy_block(data: &[u8]) -> Vec<u8> {
@@ -396,12 +337,6 @@ mod tests {
         let mut encoder = snap::write::FrameEncoder::new(Vec::new());
         encoder.write_all(data).unwrap();
         encoder.into_inner().unwrap()
-    }
-
-    fn lz4(data: &[u8]) -> Vec<u8> {
-        let mut encoder = lz4_flex::frame::FrameEncoder::new(Vec::new());
-        encoder.write_all(data).unwrap();
-        encoder.finish().unwrap()
     }
 
     /// Returns `length` bytes that don't compress well, so that a compressed body is about as large as its payload.
@@ -419,19 +354,19 @@ mod tests {
 
     #[tokio::test]
     async fn decodes_each_supported_encoding() {
-        let mut two_members = gzip(&PAYLOAD[..10]);
-        two_members.extend(gzip(&PAYLOAD[10..]));
+        let mut two_members = gzip(&PAYLOAD[..10]).await;
+        two_members.extend(gzip(&PAYLOAD[10..]).await);
 
         let cases = [
-            ("gzip", gzip(PAYLOAD)),
+            ("gzip", gzip(PAYLOAD).await),
             ("gzip", two_members),
-            ("deflate", zlib(PAYLOAD)),
-            ("zlib", zlib(PAYLOAD)),
-            ("zstd", zstd(PAYLOAD)),
+            ("deflate", zlib(PAYLOAD).await),
+            ("zlib", zlib(PAYLOAD).await),
+            ("zstd", zstd(PAYLOAD).await),
             ("snappy", snappy_block(PAYLOAD)),
             ("snappy", snappy_framed(PAYLOAD)),
             ("x-snappy-framed", snappy_framed(PAYLOAD)),
-            ("lz4", lz4(PAYLOAD)),
+            ("lz4", lz4(PAYLOAD).await),
         ];
         for (content_encoding, body) in cases {
             assert_decodes(content_encoding, body, PAYLOAD).await;
@@ -460,7 +395,7 @@ mod tests {
             assert_rejected(
                 1024,
                 content_encoding,
-                gzip(PAYLOAD),
+                gzip(PAYLOAD).await,
                 &format!("unsupported Content-Encoding: {content_encoding}"),
             )
             .await;
@@ -470,24 +405,43 @@ mod tests {
     #[tokio::test]
     async fn limits_the_decoded_body() {
         const LIMIT: usize = 4096;
-        let encoders: [(&str, Encode); 4] = [("gzip", gzip), ("zstd", zstd), ("snappy", snappy_block), ("lz4", lz4)];
 
-        for (content_encoding, encode) in encoders {
-            assert_decodes(content_encoding, encode(&[7; LIMIT]), &[7; LIMIT]).await;
-
-            let message = if content_encoding == "snappy" {
-                "snappy: decoded size exceeds max request body size"
-            } else {
-                BODY_TOO_LARGE
-            };
-            assert_rejected(LIMIT, content_encoding, encode(&[7; LIMIT + 1]), message).await;
+        let cases = [
+            (
+                "gzip",
+                gzip(&[7; LIMIT]).await,
+                gzip(&[7; LIMIT + 1]).await,
+                BODY_TOO_LARGE,
+            ),
+            (
+                "zstd",
+                zstd(&[7; LIMIT]).await,
+                zstd(&[7; LIMIT + 1]).await,
+                BODY_TOO_LARGE,
+            ),
+            (
+                "snappy",
+                snappy_block(&[7; LIMIT]),
+                snappy_block(&[7; LIMIT + 1]),
+                "snappy: decoded size exceeds max request body size",
+            ),
+            (
+                "lz4",
+                lz4(&[7; LIMIT]).await,
+                lz4(&[7; LIMIT + 1]).await,
+                BODY_TOO_LARGE,
+            ),
+        ];
+        for (content_encoding, at_limit, over_limit, message) in cases {
+            assert_decodes(content_encoding, at_limit, &[7; LIMIT]).await;
+            assert_rejected(LIMIT, content_encoding, over_limit, message).await;
         }
     }
 
     #[tokio::test]
     async fn limits_the_compressed_body() {
         const LIMIT: usize = 4096;
-        let body = gzip(&incompressible(2 * LIMIT));
+        let body = gzip(&incompressible(2 * LIMIT)).await;
         assert!(body.len() > LIMIT);
 
         assert_rejected(LIMIT, "gzip", body, BODY_TOO_LARGE).await;
@@ -511,7 +465,7 @@ mod tests {
     async fn bounds_the_zstd_window() {
         // With a small body limit, the bound is 8 MiB, so a frame that declares a 64 MiB window fails before the
         // decoder allocates it. A body limit of 64 MiB raises the bound to accept the same frame.
-        let body = zstd_with_window(PAYLOAD, 26);
+        let body = zstd_with_window(PAYLOAD, 26).await;
 
         let (status, response, seen) = send(1024, Some("zstd"), body.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
@@ -533,15 +487,15 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_a_body_that_does_not_decode() {
-        let mut corrupt_gzip = gzip(PAYLOAD);
+        let mut corrupt_gzip = gzip(PAYLOAD).await;
         corrupt_gzip[12] ^= 0xff;
-        let mut truncated_zstd = zstd(PAYLOAD);
+        let mut truncated_zstd = zstd(PAYLOAD).await;
         truncated_zstd.truncate(truncated_zstd.len() / 2);
         let bad_snappy_block = vec![0xff; 16];
         // A frame without its end mark, and a frame with only its magic number.
-        let mut lz4_without_end_mark = lz4(PAYLOAD);
+        let mut lz4_without_end_mark = lz4(PAYLOAD).await;
         lz4_without_end_mark.truncate(lz4_without_end_mark.len() - 4);
-        let lz4_magic_number = lz4(PAYLOAD)[..4].to_vec();
+        let lz4_magic_number = lz4(PAYLOAD).await[..4].to_vec();
 
         for (content_encoding, body) in [
             ("gzip", corrupt_gzip),

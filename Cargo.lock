@@ -4233,15 +4233,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lz4_flex"
-version = "0.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
-dependencies = [
- "twox-hash",
-]
-
-[[package]]
 name = "mach2"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4662,7 +4653,7 @@ name = "otlp-fixtures"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "lz4_flex",
+ "lz4",
  "otlp-protos",
  "prost",
  "saluki-error",
@@ -5903,7 +5894,6 @@ dependencies = [
  "ddsketch",
  "dhat",
  "faster-hex 1.0.0",
- "flate2",
  "float-cmp",
  "fnv",
  "foldhash 0.2.0",
@@ -5920,7 +5910,6 @@ dependencies = [
  "libdd-trace-normalization",
  "libdd-trace-obfuscation",
  "lru-slab",
- "lz4_flex",
  "memchr",
  "metrics",
  "opentelemetry-semantic-conventions",

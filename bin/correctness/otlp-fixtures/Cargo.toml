@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 base64 = { workspace = true }
-lz4_flex = { workspace = true, features = ["frame", "safe-encode"] }
+lz4 = { workspace = true }
 otlp-protos = { workspace = true }
 prost = { workspace = true }
 saluki-error = { workspace = true }

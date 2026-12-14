@@ -108,9 +108,13 @@ fn snappy(data: &[u8]) -> Vec<u8> {
 
 /// Compresses `data` in the LZ4 frame format.
 fn lz4(data: &[u8]) -> Vec<u8> {
-    let mut encoder = lz4_flex::frame::FrameEncoder::new(Vec::new());
+    let mut encoder = lz4::EncoderBuilder::new()
+        .build(Vec::new())
+        .expect("should not fail to create an LZ4 encoder");
     encoder.write_all(data).expect("should not fail to compress with LZ4");
-    encoder.finish().expect("should not fail to finish an LZ4 frame")
+    let (compressed, result) = encoder.finish();
+    result.expect("should not fail to finish an LZ4 frame");
+    compressed
 }
 
 fn traces_request() -> ExportTraceServiceRequest {
@@ -514,6 +518,11 @@ mod tests {
 
     #[test]
     fn each_compressed_body_decodes_to_the_request_of_its_probe() {
+        let mut lz4_decoded = Vec::new();
+        lz4::Decoder::new(body("metrics_lz4.pb.lz4").as_slice())
+            .unwrap()
+            .read_to_end(&mut lz4_decoded)
+            .unwrap();
         let decoded = [
             (
                 "metrics_zstd",
@@ -525,13 +534,7 @@ mod tests {
                     .decompress_vec(&body("metrics_snappy.pb.sz"))
                     .unwrap(),
             ),
-            (
-                "metrics_lz4",
-                lz4_flex::frame::FrameDecoder::new(body("metrics_lz4.pb.lz4").as_slice())
-                    .bytes()
-                    .collect::<Result<_, _>>()
-                    .unwrap(),
-            ),
+            ("metrics_lz4", lz4_decoded),
         ];
         for (probe, bytes) in decoded {
             let request = ExportMetricsServiceRequest::decode(bytes.as_slice()).unwrap();

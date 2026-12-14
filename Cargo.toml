@@ -140,8 +140,7 @@ async-compression = { version = "0.4.42", default-features = false, features = [
   "zstd",
 ] }
 zstd = { version = "0.14.3", default-features = false }
-flate2 = { version = "1.1", default-features = false }
-lz4_flex = { version = "0.14", default-features = false }
+lz4 = { version = "1.28", default-features = false }
 snap = { version = "1.1", default-features = false }
 bitmask-enum = { version = "2.2", default-features = false }
 figment = { version = "0.10", default-features = false }
