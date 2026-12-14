@@ -1559,6 +1559,44 @@ mod tests {
         );
     }
 
+    /// A point whose attribute repeats a tagger tag keeps cumulative state apart from a point without the attribute, as
+    /// in the Agent, though both points have the same tags.
+    #[test]
+    fn attribute_repeating_a_tagger_tag_has_independent_deltas() {
+        let mut translator =
+            translator_with_provider(TestWorkloadProvider::with_entity(EntityId::Global, &["env:prod"]));
+        let metrics = Metrics::for_tests();
+        let mut translate = |seconds, tagged_value, untagged_value| {
+            let point = |attributes, value| OtlpNumberDataPoint {
+                attributes,
+                value: Some(OtlpNumberDataPointValue::AsInt(value)),
+                time_unix_nano: nanos_from_seconds(seconds),
+                ..Default::default()
+            };
+            let resource_metrics = resource_metrics_with_metric(OtlpMetric {
+                name: "tagged.sum".to_string(),
+                data: Some(OtlpMetricData::Sum(Sum {
+                    aggregation_temporality: AggregationTemporality::Cumulative as i32,
+                    is_monotonic: true,
+                    data_points: vec![
+                        point(vec![string_attribute("env", "prod")], tagged_value),
+                        point(vec![], untagged_value),
+                    ],
+                })),
+                ..Default::default()
+            });
+            let (events, _) = translator
+                .translate_metrics(resource_metrics, &metrics)
+                .expect("translation should succeed");
+            events
+                .map(|event| scalar_value(event.try_as_metric().expect("metric event")))
+                .collect::<Vec<_>>()
+        };
+
+        assert!(translate(10, 10, 100).is_empty());
+        assert_eq!(translate(20, 15, 107), [5.0, 7.0]);
+    }
+
     /// A container that the workload provider finds between two points starts a new series, with a new baseline.
     #[test]
     fn container_detection_between_points_starts_a_new_baseline() {
