@@ -145,7 +145,18 @@ impl Encoding {
                     .context(SnappyBlock)
             }
             Self::SnappyFramed => self.read_limited(snap::read::FrameDecoder::new(compressed), limit),
-            Self::Lz4 => self.read_limited(lz4_flex::frame::FrameDecoder::new(compressed), limit),
+            Self::Lz4 => {
+                // The decoder treats the end of the body inside a frame as the end of the frame, so check that the
+                // frame is complete. Like the Collector, the decoder stops at the end of the first frame.
+                let mut body = EndTracker::new(compressed);
+                let decoded = self.read_limited(lz4_flex::frame::FrameDecoder::new(&mut body), limit)?;
+                if body.read_past_end && !compressed.is_empty() {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected EOF")).context(Decode {
+                        encoding: self.as_str(),
+                    });
+                }
+                Ok(decoded)
+            }
         }
     }
 
@@ -162,6 +173,30 @@ impl Encoding {
             return BodyTooLarge.fail();
         }
         Ok(decoded)
+    }
+}
+
+/// A reader over a body that records whether a decoder tried to read past the end of the body.
+struct EndTracker<'a> {
+    remaining: &'a [u8],
+    read_past_end: bool,
+}
+
+impl<'a> EndTracker<'a> {
+    fn new(body: &'a [u8]) -> Self {
+        Self {
+            remaining: body,
+            read_past_end: false,
+        }
+    }
+}
+
+impl Read for EndTracker<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.remaining.is_empty() && !buf.is_empty() {
+            self.read_past_end = true;
+        }
+        self.remaining.read(buf)
     }
 }
 
@@ -478,12 +513,18 @@ mod tests {
         let mut truncated_zstd = zstd(PAYLOAD);
         truncated_zstd.truncate(truncated_zstd.len() / 2);
         let bad_snappy_block = vec![0xff; 16];
+        // A frame without its end mark, and a frame with only its magic number.
+        let mut lz4_without_end_mark = lz4(PAYLOAD);
+        lz4_without_end_mark.truncate(lz4_without_end_mark.len() - 4);
+        let lz4_magic_number = lz4(PAYLOAD)[..4].to_vec();
 
         for (content_encoding, body) in [
             ("gzip", corrupt_gzip),
             ("gzip", Vec::new()),
             ("zstd", truncated_zstd),
             ("snappy", bad_snappy_block),
+            ("lz4", lz4_without_end_mark),
+            ("lz4", lz4_magic_number),
         ] {
             let (status, response, seen) = send(1024, Some(content_encoding), body).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{content_encoding}: {response}");
