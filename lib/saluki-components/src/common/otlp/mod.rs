@@ -7,6 +7,7 @@ pub mod bad_request;
 pub mod client_spans;
 pub mod container_id;
 mod decompression;
+mod http_response;
 pub mod infra_attributes;
 pub mod origin;
 pub mod proxy;
@@ -14,6 +15,7 @@ pub mod receiver;
 pub mod semantics;
 pub mod source;
 pub mod traces;
+pub mod unavailable;
 pub mod util;
 pub mod value;
 
@@ -30,6 +32,7 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderName, Method, StatusCode};
 use axum::middleware::from_fn_with_state;
+use axum::response;
 use axum::routing::post;
 use axum::Router;
 use otlp_protos::opentelemetry::proto::collector::logs::v1::logs_service_server::{
@@ -59,14 +62,16 @@ use saluki_metrics::MetricsBuilder;
 use saluki_tls::ServerTLSConfigBuilder;
 use stringtheory::MetaString;
 use tokio::runtime::Handle;
-use tonic::{Request as TonicRequest, Response, Status};
+use tonic::{Code, Request as TonicRequest, Response, Status};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tracing::{error, warn};
 
 use self::bad_request::BadRequestError;
 use self::client_spans::ClientSpanCounters;
 use self::decompression::Decompression;
+use self::http_response::ResponseEncoding;
 use self::proxy::OtlpProxy;
+use self::unavailable::UnavailableError;
 
 const IMPLICIT_HEADERS: [HeaderName; 4] = [
     HeaderName::from_static("accept"),
@@ -809,57 +814,69 @@ fn origin_matches(pattern: &str, origin: &str) -> bool {
 /// HTTP handler for OTLP metrics requests.
 async fn http_metrics_handler<H: OtlpHandler>(
     State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
-) -> (StatusCode, &'static str) {
+) -> response::Response {
+    let encoding = ResponseEncoding::Protobuf;
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_metrics(body).await {
-        Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => http_failure("metrics", &e),
+        Ok(()) => encoding.export_response(Signal::Metrics),
+        Err(e) => http_failure(Signal::Metrics, encoding, &e),
     }
 }
 
 /// HTTP handler for OTLP logs requests.
 async fn http_logs_handler<H: OtlpHandler>(
     State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
-) -> (StatusCode, &'static str) {
+) -> response::Response {
+    let encoding = ResponseEncoding::Protobuf;
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_logs(body).await {
-        Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => http_failure("logs", &e),
+        Ok(()) => encoding.export_response(Signal::Logs),
+        Err(e) => http_failure(Signal::Logs, encoding, &e),
     }
 }
 
 /// HTTP handler for OTLP traces requests.
 async fn http_traces_handler<H: OtlpHandler>(
     State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
-) -> (StatusCode, &'static str) {
+) -> response::Response {
+    let encoding = ResponseEncoding::Protobuf;
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_traces(body).await {
-        Ok(()) => (StatusCode::OK, "OK"),
-        Err(e) => http_traces_failure(&e),
+        Ok(()) => encoding.export_response(Signal::Traces),
+        Err(e) => http_failure(Signal::Traces, encoding, &e),
     }
 }
 
-/// Returns the HTTP answer for a traces request that failed.
+/// Returns the HTTP answer for a request of `signal` that failed.
 ///
-/// A request that is at fault gets `400`. Every other failure gets `500`.
-fn http_traces_failure(error: &GenericError) -> (StatusCode, &'static str) {
-    http_failure("traces", error)
-}
+/// The body is a `google.rpc.Status` in `encoding`, as the OpenTelemetry Collector's OTLP receiver writes it. The
+/// error sets the codes:
+///
+/// - A request that is at fault gets `400` and `InvalidArgument`, with the reason.
+/// - A request that the pipeline can't take gets `503` and `Unavailable`, with the reason. The client can retry it.
+/// - Every other failure gets `500` and `Internal`. The message doesn't show the internal error.
+fn http_failure(signal: Signal, encoding: ResponseEncoding, error: &GenericError) -> response::Response {
+    let signal_name = signal.as_str();
+    if let Some(bad_request) = error.downcast_ref::<BadRequestError>() {
+        warn!(%error, "Rejected invalid OTLP {signal_name} request.");
+        return encoding.status(StatusCode::BAD_REQUEST, Code::InvalidArgument, bad_request.to_string());
+    }
 
-/// Returns the HTTP answer for a request of the given signal that failed.
-///
-/// A request that is at fault gets `400`, as the OpenTelemetry Collector's OTLP receiver answers it. Every other
-/// failure gets `500`.
-fn http_failure(signal: &str, error: &GenericError) -> (StatusCode, &'static str) {
-    if error.downcast_ref::<BadRequestError>().is_some() {
-        warn!(%error, "Rejected invalid OTLP {signal} request.");
-        (StatusCode::BAD_REQUEST, "Invalid request")
-    } else {
-        error!(%error, "Failed to handle OTLP {signal}.");
-        (StatusCode::INTERNAL_SERVER_ERROR, "Internal processing error")
+    error!(%error, "Failed to handle OTLP {signal_name}.");
+    match error.downcast_ref::<UnavailableError>() {
+        Some(unavailable) => encoding.status(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Code::Unavailable,
+            unavailable.to_string(),
+        ),
+        None => encoding.status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Code::Internal,
+            "Internal processing error".to_string(),
+        ),
     }
 }
 
@@ -993,7 +1010,8 @@ mod tests {
     use super::decompression::BODY_TOO_LARGE;
     use super::proxy::OtlpProxyDestinations;
     use super::test_util::{
-        bound_port, grpc_ok, http_ok, proxy_to, wait_for_port, FakeUpstream, RecordingHandler, TestClient, TestServers,
+        bound_port, grpc_ok, http_ok, proxy_to, wait_for_port, FakeUpstream, Received, RecordingHandler, TestClient,
+        TestServers,
     };
     use super::*;
     use crate::common::datadog::test_util::init_crypto_provider;
@@ -1015,22 +1033,30 @@ mod tests {
         }
     }
 
+    /// A kind of error that a handler can fail with.
+    #[derive(Clone, Copy, Debug)]
+    enum Failure {
+        BadRequest,
+        Unavailable,
+        Internal,
+    }
+
     /// A handler that fails every request with the same kind of error.
     struct FailingHandler {
-        bad_request: bool,
+        failure: Failure,
     }
 
     impl FailingHandler {
         fn error(&self) -> GenericError {
-            if self.bad_request {
-                bad_request::BadRequestError::InvalidId {
+            match self.failure {
+                Failure::BadRequest => BadRequestError::InvalidId {
                     field: "trace ID",
                     length: 8,
                     expected: 16,
                 }
-                .into()
-            } else {
-                generic_error!("The channel is closed.")
+                .into(),
+                Failure::Unavailable => UnavailableError::ConverterClosed { signal: "test" }.into(),
+                Failure::Internal => generic_error!("The internal state is broken."),
             }
         }
     }
@@ -1050,9 +1076,9 @@ mod tests {
         }
     }
 
-    fn failing_service(bad_request: bool) -> GrpcServiceImpl<FailingHandler> {
+    fn failing_service(failure: Failure) -> GrpcServiceImpl<FailingHandler> {
         GrpcServiceImpl::new(
-            Arc::new(FailingHandler { bad_request }),
+            Arc::new(FailingHandler { failure }),
             MemoryLimiter::noop(),
             Arc::new(Metrics::for_tests()),
         )
@@ -1060,29 +1086,35 @@ mod tests {
 
     #[tokio::test]
     async fn grpc_traces_export_rejects_a_bad_request_with_invalid_argument() {
-        let status = TraceService::export(&failing_service(true), TonicRequest::new(Default::default()))
-            .await
-            .unwrap_err();
+        let status = TraceService::export(
+            &failing_service(Failure::BadRequest),
+            TonicRequest::new(Default::default()),
+        )
+        .await
+        .unwrap_err();
 
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
         assert_eq!(
             status.message(),
-            "The trace ID has 8 bytes. It must be empty or have 16 bytes."
+            "invalid TraceID length: the trace ID has 8 bytes. It must be empty or have 16 bytes."
         );
     }
 
     #[tokio::test]
     async fn grpc_traces_export_fails_other_errors_with_internal() {
-        let status = TraceService::export(&failing_service(false), TonicRequest::new(Default::default()))
-            .await
-            .unwrap_err();
+        let status = TraceService::export(
+            &failing_service(Failure::Internal),
+            TonicRequest::new(Default::default()),
+        )
+        .await
+        .unwrap_err();
 
         assert_eq!(status.code(), tonic::Code::Internal);
     }
 
     #[tokio::test]
     async fn grpc_metrics_and_logs_export_fail_a_bad_request_with_internal() {
-        let service = failing_service(true);
+        let service = failing_service(Failure::BadRequest);
 
         let metrics = MetricsService::export(&service, TonicRequest::new(Default::default()))
             .await
@@ -1095,52 +1127,88 @@ mod tests {
         assert_eq!(logs.code(), tonic::Code::Internal);
     }
 
+    /// Checks that an HTTP export of `signal` fails as `failure` asks.
+    async fn assert_http_failure(port: u16, signal: Signal, failure: Failure) {
+        let (expected_status, expected_code, expected_message) = match failure {
+            Failure::BadRequest => (
+                StatusCode::BAD_REQUEST,
+                tonic::Code::InvalidArgument,
+                "invalid TraceID length: the trace ID has 8 bytes. It must be empty or have 16 bytes.",
+            ),
+            Failure::Unavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                tonic::Code::Unavailable,
+                "The test converter is closed.",
+            ),
+            Failure::Internal => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                tonic::Code::Internal,
+                "Internal processing error",
+            ),
+        };
+
+        let response = http_export(port, signal, Vec::new()).await;
+        assert_eq!(response.status, expected_status, "{signal:?}, {failure:?}");
+        assert_eq!(
+            response.headers[header::CONTENT_TYPE],
+            "application/x-protobuf",
+            "{signal:?}, {failure:?}"
+        );
+        let status = otlp_protos::google::rpc::Status::decode(response.body).expect("body should be a status");
+        assert_eq!(status.code, i32::from(expected_code), "{signal:?}, {failure:?}");
+        assert_eq!(status.message, expected_message, "{signal:?}, {failure:?}");
+        assert!(status.details.is_empty(), "{signal:?}, {failure:?}");
+    }
+
     #[tokio::test]
-    async fn http_traces_request_status_follows_the_error() {
-        for (bad_request, expected) in [
-            (true, StatusCode::BAD_REQUEST),
-            (false, StatusCode::INTERNAL_SERVER_ERROR),
-        ] {
+    async fn http_request_status_follows_the_error() {
+        for failure in [Failure::BadRequest, Failure::Unavailable, Failure::Internal] {
             let servers = TestServers::start(
-                &format!("traces-failure-{bad_request}"),
+                &format!("http-failure-{failure:?}"),
                 TestServers::configuration(),
-                FailingHandler { bad_request },
+                FailingHandler { failure },
             )
             .await;
 
-            assert_eq!(
-                http_export_status(servers.http_port, Signal::Traces, Vec::new()).await,
-                expected,
-                "bad request: {bad_request}"
-            );
+            for signal in Signal::ALL {
+                assert_http_failure(servers.http_port, signal, failure).await;
+            }
 
             servers.shutdown().await;
         }
     }
 
     #[tokio::test]
-    async fn http_metrics_and_logs_request_status_follows_the_error() {
-        for (bad_request, expected) in [
-            (true, StatusCode::BAD_REQUEST),
-            (false, StatusCode::INTERNAL_SERVER_ERROR),
-        ] {
-            let servers = TestServers::start(
-                &format!("metrics-logs-failure-{bad_request}"),
-                TestServers::configuration(),
-                FailingHandler { bad_request },
-            )
-            .await;
+    async fn http_request_success_returns_an_export_response() {
+        let servers = TestServers::start("http-success", TestServers::configuration(), NoopHandler).await;
 
-            for signal in [Signal::Metrics, Signal::Logs] {
-                assert_eq!(
-                    http_export_status(servers.http_port, signal, Vec::new()).await,
-                    expected,
-                    "{signal:?}, bad request: {bad_request}"
-                );
-            }
-
-            servers.shutdown().await;
+        for signal in Signal::ALL {
+            let response = http_export(servers.http_port, signal, Vec::new()).await;
+            assert_eq!(response.status, StatusCode::OK, "{signal:?}");
+            assert_eq!(
+                response.headers[header::CONTENT_TYPE],
+                "application/x-protobuf",
+                "{signal:?}"
+            );
+            assert_eq!(response.body.as_ref(), [0x0a, 0x00], "{signal:?}");
+            let has_partial_success = match signal {
+                Signal::Metrics => ExportMetricsServiceResponse::decode(response.body)
+                    .expect("body should be a metrics export response")
+                    .partial_success
+                    .is_some(),
+                Signal::Logs => ExportLogsServiceResponse::decode(response.body)
+                    .expect("body should be a logs export response")
+                    .partial_success
+                    .is_some(),
+                Signal::Traces => ExportTraceServiceResponse::decode(response.body)
+                    .expect("body should be a traces export response")
+                    .partial_success
+                    .is_some(),
+            };
+            assert!(has_partial_success, "{signal:?}");
         }
+
+        servers.shutdown().await;
     }
 
     fn assert_bytes_received(recorder: &TestRecorder, expected_size: u64) {
@@ -1961,8 +2029,8 @@ mod tests {
         }
     }
 
-    /// Sends an export request for `signal` over HTTP and returns the response status.
-    async fn http_export_status(port: u16, signal: Signal, body: Vec<u8>) -> StatusCode {
+    /// Sends an export request for `signal` over HTTP and returns the whole response.
+    async fn http_export(port: u16, signal: Signal, body: Vec<u8>) -> Received {
         TestClient::new(HttpProtocol::Http1)
             .send(
                 "POST",
@@ -1972,7 +2040,6 @@ mod tests {
             )
             .await
             .expect("HTTP server should answer")
-            .status
     }
 
     #[tokio::test]
@@ -2017,7 +2084,7 @@ mod tests {
                     "gRPC {signal:?} on {route:?}"
                 );
                 assert_eq!(
-                    http_export_status(servers.http_port, signal, Vec::new()).await,
+                    http_export(servers.http_port, signal, Vec::new()).await.status,
                     expected_status,
                     "HTTP {signal:?} on {route:?}"
                 );
@@ -2106,11 +2173,13 @@ mod tests {
 
         let body = vec![7u8; 1024];
         assert_eq!(
-            http_export_status(servers.http_port, Signal::Metrics, body.clone()).await,
+            http_export(servers.http_port, Signal::Metrics, body.clone())
+                .await
+                .status,
             StatusCode::OK
         );
         assert_eq!(
-            http_export_status(servers.http_port, Signal::Logs, body.clone()).await,
+            http_export(servers.http_port, Signal::Logs, body.clone()).await.status,
             StatusCode::BAD_REQUEST
         );
         let requests = upstream.requests();
