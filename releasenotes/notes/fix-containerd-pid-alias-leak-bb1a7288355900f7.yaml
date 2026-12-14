@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fix a memory leak on hosts that use containerd. ADP added a container ID alias for every process of a container, but
+    removed only the alias of the task's main process when the task ended, so aliases built up over time. ADP now adds an
+    alias only for the main process of each task, as the Datadog Agent does.
