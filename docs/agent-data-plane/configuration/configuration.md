@@ -584,8 +584,7 @@ The Datadog Agent uses `compression_algorithms` to choose which `Content-Encodin
 OTLP HTTP receiver decodes. When it is unset, the Agent decodes all of them: `gzip`, `zstd`,
 `zlib`, `deflate`, `snappy`, `x-snappy-framed`, and `lz4`.
 
-ADP always decodes this default set and ignores the setting. Proxied signals are not decoded:
-the upstream receiver applies its own setting.
+ADP always decodes this default set and ignores the setting.
 
 ### `otlp_config.receiver.protocols.http.include_metadata`
 
