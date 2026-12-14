@@ -121,12 +121,12 @@ impl Serialize for ApmFeature {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ApmMode {
-    /// `edge`, the only mode the core agent supports.
+    /// The `edge` mode, the only supported value.
     Edge,
 }
 
 impl ApmMode {
-    /// Parses a configured mode as the core agent does: case-insensitively, keeping only `edge`.
+    /// Parses a configured mode, case-insensitively. Only `edge` is accepted.
     pub fn parse(value: &str) -> Option<Self> {
         value.eq_ignore_ascii_case("edge").then_some(Self::Edge)
     }
