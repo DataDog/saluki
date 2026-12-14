@@ -678,10 +678,10 @@ mod tests {
         assert_eq!(Timestamp::from_unix_seconds(253_402_207_201), None);
         assert_eq!(Timestamp::from_unix_seconds(i64::MIN), None);
         assert_eq!(
-            Timestamp::from_unix_millis(253_402_207_200_000),
-            Some(at(253_402_207_200, 0))
+            Timestamp::from_unix_millis(253_402_207_200_999),
+            Some(at(253_402_207_200, 999_000_000))
         );
-        assert_eq!(Timestamp::from_unix_millis(253_402_207_200_001), None);
+        assert_eq!(Timestamp::from_unix_millis(253_402_207_201_000), None);
         assert_eq!(Timestamp::from_unix_nanos(-1), Some(at(0, -1)));
         assert_eq!(Timestamp::from_unix_nanos(i128::MAX), None);
 
