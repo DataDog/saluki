@@ -47,9 +47,13 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
-  # lets the Agent and ADP resolve the senders while they flush.
-  - {step: process_stable_for, on: load, duration: 32s}
+  # Each intake holds the flush that follows its side's last aggregation bucket.
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
+  # The sides resolved the origin of the load's senders while they flushed, so the load must not have exited before
+  # now. An exit at any time since the load started fails this.
+  - {step: process_stable_for, on: load, duration: 1s}
   # Two sides that both fail to resolve the load's container from its socket credentials send the same metrics without
   # its tags, and agree. So a series of any name on each side must hold the tag of the load's container.
   - step: compare

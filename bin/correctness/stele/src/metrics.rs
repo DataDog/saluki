@@ -83,6 +83,20 @@ pub struct Metric {
 }
 
 impl Metric {
+    /// Creates a metric from the parts that a decoder has read from a payload.
+    ///
+    /// The tags are as the payload gave them, and the host, if there is one, is among them as a `host:<value>` tag, as
+    /// the parsers of the wire formats here put it.
+    pub fn new(name: impl Into<String>, tags: Vec<String>, values: Vec<(u64, MetricValue)>) -> Self {
+        Self {
+            context: MetricContext {
+                name: name.into(),
+                tags,
+            },
+            values,
+        }
+    }
+
     /// Returns the context of the metric.
     pub fn context(&self) -> &MetricContext {
         &self.context

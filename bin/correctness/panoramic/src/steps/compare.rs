@@ -8,7 +8,8 @@
 //! as `intake_from`, and not in the same `parallel` block as them.
 //!
 //! Two intakes that hold nothing, or the same unrelated records, are equal. A case sets the `metrics` or `traces`
-//! section to say what each intake must hold, and the step checks each side against it before it compares the sides.
+//! section, or the `records` of the `logs` section, to say what each intake must hold, and the step checks each side
+//! against it before it compares the sides.
 //!
 //! A criterion of `metrics.series` can leave out `name`, so that a series of any name meets it, as with random load.
 //! It must then set `tags`, such as a tag that origin detection adds, which two sides that both leave it out agree on.

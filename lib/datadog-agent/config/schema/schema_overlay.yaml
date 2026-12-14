@@ -1667,6 +1667,16 @@ inventory:
       workers. Connection-oriented listeners continue to use one decoder per connection.
     issue: "#2079"
 
+  ecs_deployment_mode:
+    support: partial
+    pipelines: [dogstatsd, otlp, traces]
+    description: "ECS Managed Instances sidecar mode"
+    documentation: |-
+      In an ECS Managed Instances sidecar, ADP adds the configured `tags` and `extra_tags` to
+      DogStatsD data and OTLP metrics, as the core Agent does. ADP doesn't set the
+      `ecs_managed_instances` origin on traces, which the trace-agent does.
+    issue: "#2398"
+
   eks_fargate:
     support: full
     pipelines: [dogstatsd, otlp]
@@ -2224,18 +2234,12 @@ inventory:
     description: "Kubernetes node name for EKS Fargate static tags"
 
   log_enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Deprecated name for `logs_enabled`"
     documentation: |-
       The core Agent treats `log_enabled` as a deprecated spelling of `logs_enabled`: the logs agent
-      runs when either key is `true`, and the Agent logs a deprecation warning when `log_enabled` is
-      `true`. ADP reads it the same way, but doesn't log the warning.
-
-      Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. ADP doesn't yet
-      apply the Agent's check that starts no OTLP receiver at all when `otlp_config.logs.enabled` is
-      `true` but the logs agent isn't enabled: ADP still serves OTLP metrics and traces then.
-    issue: "#2969"
+      runs when either key is `true`. ADP reads it the same way.
 
   log_file_max_rolls:
     support: full
@@ -3018,7 +3022,7 @@ inventory:
       logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Enable the logs agent"
     documentation: |-
@@ -3027,10 +3031,8 @@ inventory:
       `otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
       and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
 
-      Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. It doesn't yet
-      apply the check that starts no OTLP receiver at all: ADP still serves OTLP metrics and traces
-      then.
-    issue: "#2969"
+      ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+      receiver, while its other pipelines keep running.
 
   metric_filterlist:
     support: full
@@ -3488,19 +3490,17 @@ inventory:
       logs is revisited with OTLP signal gating (#2969).
 
   otlp_config.logs.enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Enable OTLP logs ingestion"
     documentation: |-
       The core Agent serves OTLP logs only when `otlp_config.logs.enabled` is `true`. Otherwise its
       OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented` or HTTP 404.
-      When it's `true` but `logs_enabled` isn't, the Agent logs an error and starts no OTLP
-      receiver at all.
+      When it's `true` but the logs agent isn't enabled (neither `logs_enabled` nor its deprecated
+      spelling `log_enabled` is `true`), the Agent logs an error and starts no OTLP receiver at all.
 
-      Like the core Agent, ADP serves OTLP logs only when `otlp_config.logs.enabled` and `logs_enabled`
-      are both `true`. ADP doesn't yet apply the Agent's check that starts no OTLP receiver at all when
-      `logs_enabled` isn't `true`: ADP still serves OTLP metrics and traces then.
-    issue: "#2969"
+      ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+      receiver, while its other pipelines keep running.
 
   otlp_config.logs.infra_attributes.tags_as_ddtags:
     support: full
@@ -5460,7 +5460,6 @@ excluded:
   ecs_agent_container_name: "ignored in initial audit 2026-04-23"
   ecs_agent_url: "ignored in initial audit 2026-04-23"
   ecs_collect_resource_tags_ec2: "ignored in initial audit 2026-04-23"
-  ecs_deployment_mode: "ignored in initial audit 2026-04-23"
   ecs_metadata_retry_initial_interval: "ignored in initial audit 2026-04-23"
   ecs_metadata_retry_max_elapsed_time: "ignored in initial audit 2026-04-23"
   ecs_metadata_retry_timeout_factor: "ignored in initial audit 2026-04-23"
