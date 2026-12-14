@@ -1162,6 +1162,7 @@ These are test inputs, not an open ADP gap. The entry records the type differenc
 
 ```yaml
 metrics:
+  min_series: 1
   known_differences:
     - gap: gap/as-gauge
       issue: 1
