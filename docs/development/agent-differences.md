@@ -11,7 +11,7 @@ Other differences have a different home, so that nothing is recorded twice:
 - A difference that we intend to fix is a gap. A panoramic case records it with a `known` or `known_differences` entry
   that names the gap and its issue. See [Known differences](./panoramic.md#known-differences).
 
-Each entry says what the Agent does, what ADP does, why ADP differs, where we decided it, and which test pins it. A case
+Each difference has its own heading below. Its entry says what the Agent does, what ADP does, why ADP differs, where we decided it, and which test pins it. A case
 that pins a difference links to its entry.
 
 ## OTLP histogram with mismatched bucket arrays
