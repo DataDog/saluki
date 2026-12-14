@@ -396,11 +396,10 @@ async fn run(rules: Vec<LogsProcessingRule>, events: Vec<Event>) -> (Vec<String>
     let recorder = TestRecorder::default();
     let _local = metrics::set_default_local_recorder(&recorder);
 
-    let (control, mut output) = TestComponentDriver::synchronous_transform(
-        LogsProcessingRulesConfiguration::new(rules).expect("rules should compile"),
-    )
-    .await
-    .expect("transform should build");
+    let (control, mut output) =
+        TestComponentDriver::synchronous_transform(LogsProcessingRulesConfiguration::new(rules))
+            .await
+            .expect("transform should build");
     control.send_events(events).await;
     control.shutdown().await.expect("transform should stop cleanly");
 
@@ -455,16 +454,16 @@ async fn no_rules_keep_every_log() {
     assert_eq!(dropped.unwrap_or_default(), 0);
 }
 
-#[test]
-fn an_invalid_pattern_fails_the_configuration_naming_the_rule() {
+#[tokio::test]
+async fn an_invalid_pattern_fails_the_build_naming_the_rule() {
     let rules = vec![LogsProcessingRule::MaskSequences {
         name: "bad_mask".to_string(),
         pattern: "(".to_string(),
         replace_placeholder: "x".to_string(),
     }];
 
-    let error = match LogsProcessingRulesConfiguration::new(rules) {
-        Ok(_) => panic!("an invalid pattern should fail the configuration"),
+    let error = match TestComponentDriver::synchronous_transform(LogsProcessingRulesConfiguration::new(rules)).await {
+        Ok(_) => panic!("an invalid pattern should fail the build"),
         Err(error) => format!("{error:#}"),
     };
 

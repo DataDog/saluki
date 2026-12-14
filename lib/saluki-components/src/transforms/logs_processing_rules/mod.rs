@@ -13,8 +13,8 @@
 //! The first rule that drops a log stops the processing of that log.
 //!
 //! Patterns and placeholders use Go's regular expression syntax (`go_regex`), where `$1` and `${name}` refer to
-//! capture groups. The rules are expected to have been validated already. Creating the configuration compiles the
-//! patterns once, and fails when one doesn't compile.
+//! capture groups. The rules are expected to have been validated already: building the transform only fails when a
+//! pattern doesn't compile.
 
 use std::borrow::Cow;
 
@@ -63,19 +63,13 @@ pub enum LogsProcessingRule {
 
 /// Logs processing rules transform configuration.
 pub struct LogsProcessingRulesConfiguration {
-    rules: Vec<CompiledRule>,
+    rules: Vec<LogsProcessingRule>,
 }
 
 impl LogsProcessingRulesConfiguration {
     /// Creates a new `LogsProcessingRulesConfiguration` that applies the given rules, in order.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error naming the rule if a pattern doesn't compile.
-    pub fn new(rules: Vec<LogsProcessingRule>) -> Result<Self, GenericError> {
-        Ok(Self {
-            rules: compile_rules(&rules)?,
-        })
+    pub fn new(rules: Vec<LogsProcessingRule>) -> Self {
+        Self { rules }
     }
 }
 
@@ -84,7 +78,7 @@ impl SynchronousTransformBuilder for LogsProcessingRulesConfiguration {
     async fn build(&self, context: BuildContext) -> Result<Box<dyn SynchronousTransform + Send>, GenericError> {
         let builder = MetricsBuilder::from_component_context(context.component_context());
         Ok(Box::new(LogsProcessingRules {
-            rules: self.rules.clone(),
+            rules: compile_rules(&self.rules)?,
             events_dropped: builder.register_counter_with_tags(
                 "component_events_dropped_total",
                 ["intentional:true", "drop_reason:processing_rule"],
@@ -100,7 +94,9 @@ impl MemoryBounds for LogsProcessingRulesConfiguration {
             .rules
             .iter()
             .map(|rule| match rule {
-                CompiledRule::Mask { placeholder, .. } => placeholder.len(),
+                LogsProcessingRule::MaskSequences {
+                    replace_placeholder, ..
+                } => replace_placeholder.len(),
                 _ => 0,
             })
             .sum();

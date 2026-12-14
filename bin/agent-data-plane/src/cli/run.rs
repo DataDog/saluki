@@ -535,18 +535,16 @@ async fn add_baseline_logs_pipeline_to_blueprint(
     env_provider: &RemoteAgentEnvironmentProvider,
 ) -> Result<&'static str, GenericError> {
     // Like the Agent's logs agent, fail to start on invalid processing rules. Only the logs pipeline uses them, so the
-    // other pipelines don't depend on them being valid. ADP doesn't check `multi_line` patterns, since it doesn't
-    // apply them: the Agent applies them, and fails to start on an invalid one itself.
+    // other pipelines don't depend on them being valid. Building the `logs_process` transform compiles the patterns,
+    // and the topology fails to start on a pattern that doesn't compile. ADP doesn't check `multi_line` patterns,
+    // since it doesn't apply them: the Agent applies them, and fails to start on an invalid one itself.
     let processing_rules = logs_processing_rules(
         &logs
             .validate_processing_rules()
             .error_context("Invalid processing rules.")?,
     );
-    let processing_rules = if processing_rules.is_empty() {
-        None
-    } else {
-        Some(LogsProcessingRulesConfiguration::new(processing_rules).error_context("Invalid processing rules.")?)
-    };
+    let processing_rules =
+        (!processing_rules.is_empty()).then(|| LogsProcessingRulesConfiguration::new(processing_rules));
 
     // Create the back half of the logs processing pipeline.
     //
