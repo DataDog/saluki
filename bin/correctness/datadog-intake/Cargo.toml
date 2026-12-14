@@ -49,7 +49,11 @@ tracing-subscriber = { workspace = true, features = [
   "tracing-log",
 ] }
 
+[build-dependencies]
+tonic-prost-build = { workspace = true }
+
 [dev-dependencies]
 async-compression = { workspace = true, features = ["tokio"] }
 http-body-util = { workspace = true }
+tonic-prost = { workspace = true }
 tower = { workspace = true, features = ["util"] }
