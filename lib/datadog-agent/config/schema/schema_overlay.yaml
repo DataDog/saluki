@@ -2198,13 +2198,12 @@ inventory:
     description: "Kubernetes node name for EKS Fargate static tags"
 
   log_enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Deprecated name for `logs_enabled`"
     documentation: |-
       The core Agent treats `log_enabled` as a deprecated spelling of `logs_enabled`: the logs agent
-      runs when either key is `true`, and the Agent logs a deprecation warning when `log_enabled` is
-      `true`. ADP reads it the same way, but doesn't log the warning.
+      runs when either key is `true`. ADP reads it the same way.
 
   log_file_max_rolls:
     support: full
@@ -2987,7 +2986,7 @@ inventory:
       logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Enable the logs agent"
     documentation: |-
@@ -2997,8 +2996,7 @@ inventory:
       and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
 
       ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
-      receiver, while its other pipelines keep running. Support is partial because ADP exits when
-      OTLP is its only pipeline, since it then has nothing to run. The Agent runs on without OTLP.
+      receiver, while its other pipelines keep running.
 
   metric_filterlist:
     support: full
@@ -3451,7 +3449,7 @@ inventory:
       logs is revisited with OTLP signal gating (#2969).
 
   otlp_config.logs.enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Enable OTLP logs ingestion"
     documentation: |-
@@ -3461,8 +3459,7 @@ inventory:
       spelling `log_enabled` is `true`), the Agent logs an error and starts no OTLP receiver at all.
 
       ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
-      receiver, while its other pipelines keep running. Support is partial because ADP exits when
-      OTLP is its only pipeline, since it then has nothing to run. The Agent runs on without OTLP.
+      receiver, while its other pipelines keep running.
 
   otlp_config.logs.infra_attributes.tags_as_ddtags:
     support: full
