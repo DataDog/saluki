@@ -890,14 +890,26 @@ fn http_failure(signal: Signal, encoding: Encoding, error: &GenericError) -> res
 /// while its gRPC codec decodes the request, and grpc-go answers any decode failure with `Internal`. Over HTTP the
 /// Collector answers `400`, as ADP does.
 ///
-/// Every other failure gets `Internal`.
+/// Every other failure gets the status of [`grpc_failure`].
 fn grpc_traces_failure(error: &GenericError) -> Status {
     if let Some(bad_request) = error.downcast_ref::<BadRequestError>() {
         warn!(%error, "Rejected invalid OTLP traces request.");
         Status::invalid_argument(bad_request.to_string())
     } else {
-        error!(%error, "Failed to handle OTLP traces.");
-        Status::internal("Internal processing error")
+        grpc_failure(Signal::Traces, error)
+    }
+}
+
+/// Returns the gRPC status for a request of `signal` that failed.
+///
+/// A request that the pipeline can't take gets `Unavailable`, with the reason, as the Agent answers a pipeline error
+/// that isn't permanent. The client can retry it. Every other failure gets `Internal`. The message doesn't show the
+/// internal error.
+fn grpc_failure(signal: Signal, error: &GenericError) -> Status {
+    error!(%error, "Failed to handle OTLP {}.", signal.as_str());
+    match error.downcast_ref::<UnavailableError>() {
+        Some(unavailable) => Status::unavailable(unavailable.to_string()),
+        None => Status::internal("Internal processing error"),
     }
 }
 
@@ -940,10 +952,7 @@ impl<H: OtlpHandler> MetricsService for GrpcServiceImpl<H> {
 
         match self.handler.handle_metrics(Bytes::from(raw_bytes)).await {
             Ok(()) => Ok(Response::new(ExportMetricsServiceResponse { partial_success: None })),
-            Err(e) => {
-                error!(error = %e, "Failed to handle OTLP metrics.");
-                Err(Status::internal("Internal processing error"))
-            }
+            Err(e) => Err(grpc_failure(Signal::Metrics, &e)),
         }
     }
 }
@@ -960,10 +969,7 @@ impl<H: OtlpHandler> LogsService for GrpcServiceImpl<H> {
 
         match self.handler.handle_logs(Bytes::from(raw_bytes)).await {
             Ok(()) => Ok(Response::new(ExportLogsServiceResponse { partial_success: None })),
-            Err(e) => {
-                error!(error = %e, "Failed to handle OTLP logs.");
-                Err(Status::internal("Internal processing error"))
-            }
+            Err(e) => Err(grpc_failure(Signal::Logs, &e)),
         }
     }
 }
@@ -1110,6 +1116,28 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(status.code(), tonic::Code::Internal);
+    }
+
+    #[tokio::test]
+    async fn grpc_export_fails_an_unavailable_pipeline_with_unavailable() {
+        let service = failing_service(Failure::Unavailable);
+
+        let statuses = [
+            MetricsService::export(&service, TonicRequest::new(Default::default()))
+                .await
+                .unwrap_err(),
+            LogsService::export(&service, TonicRequest::new(Default::default()))
+                .await
+                .unwrap_err(),
+            TraceService::export(&service, TonicRequest::new(Default::default()))
+                .await
+                .unwrap_err(),
+        ];
+
+        for status in statuses {
+            assert_eq!(status.code(), tonic::Code::Unavailable);
+            assert_eq!(status.message(), "The test converter is closed.");
+        }
     }
 
     #[tokio::test]
