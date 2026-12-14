@@ -1269,7 +1269,7 @@ fn build_v3_batch(
             continue;
         }
 
-        let metric_points = metric.values().len();
+        let metric_points = emittable_point_count(metric);
         if !context.payload_limits.point_count_fits(metric_points) {
             // This metric exceeds the point limit on its own, so it cannot fit in any payload.
             context.serializer_telemetry.record_item_too_big();
@@ -1419,7 +1419,8 @@ async fn split_and_encode_oversized_v3_range(
     let accepted_metrics = metrics[range]
         .iter()
         .filter(|metric| {
-            metric_has_emittable_values(metric) && context.payload_limits.point_count_fits(metric.values().len())
+            metric_has_emittable_values(metric)
+                && context.payload_limits.point_count_fits(emittable_point_count(metric))
         })
         .collect::<Vec<_>>();
 
@@ -1434,7 +1435,10 @@ async fn split_and_encode_oversized_v3_range(
 
         let metrics_in_range = &accepted_metrics[range.clone()];
         let event_count = metrics_in_range.len();
-        let data_point_count = metrics_in_range.iter().map(|metric| metric.values().len()).sum();
+        let data_point_count = metrics_in_range
+            .iter()
+            .map(|metric| emittable_point_count(metric))
+            .sum();
 
         for metric in metrics_in_range {
             write_metric_to_v3(
@@ -1722,19 +1726,70 @@ pub(super) fn metric_has_emittable_values(metric: &Metric) -> bool {
             .any(|(_, sketch)| sketch_has_emittable_values(sketch)),
         MetricValues::Histogram(points) => points
             .into_iter()
-            .any(|(_, histogram)| sketch_has_emittable_values(&histogram_to_sketch(histogram))),
+            .any(|(_, histogram)| histogram_has_emittable_values(histogram)),
+    }
+}
+
+/// Returns the number of points of `metric` that the encoders write.
+pub(super) fn emittable_point_count(metric: &Metric) -> usize {
+    match metric.values() {
+        MetricValues::Counter(points) | MetricValues::Rate(points, _) | MetricValues::Gauge(points) => points
+            .into_iter()
+            .filter(|(_, value)| emittable_scalar_point(*value))
+            .count(),
+        MetricValues::Set(points) => points
+            .into_iter()
+            .filter(|(_, value)| emittable_scalar_point(*value))
+            .count(),
+        MetricValues::Distribution(sketches) => sketches
+            .into_iter()
+            .filter(|(_, sketch)| sketch_has_emittable_values(sketch))
+            .count(),
+        MetricValues::Histogram(points) => points
+            .into_iter()
+            .filter(|(_, histogram)| histogram_has_emittable_values(histogram))
+            .count(),
     }
 }
 
 /// Converts `histogram` to the sketch that the encoders write for it.
 ///
 /// Its samples are finite, but their sum can still overflow, so the sketch may not be emittable.
-fn histogram_to_sketch(histogram: &Histogram) -> DDSketch {
+pub(super) fn histogram_to_sketch(histogram: &Histogram) -> DDSketch {
     let mut sketch = DDSketch::default();
     for sample in histogram.samples() {
         sketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
     }
     sketch
+}
+
+/// Returns `sketch_has_emittable_values(&histogram_to_sketch(histogram))` without building the sketch.
+///
+/// This computes the sketch summary as `DDSketch::adjust_basic_stats` does, in the same order, so it gives the same
+/// non-finite results. The running average can overflow even when the sum does not: samples of `-1e308` and then
+/// `1e308` sum to zero, but the average steps by `(1e308 - -1e308) / 2`, which is infinite. Every sample adds at least
+/// one bin, so the sketch has values if the histogram has samples.
+fn histogram_has_emittable_values(histogram: &Histogram) -> bool {
+    let samples = histogram.samples();
+    let mut count = 0u64;
+    let mut min = f64::MAX;
+    let mut max = f64::MIN;
+    let mut sum = 0.0;
+    let mut avg = 0.0;
+    for sample in samples {
+        let v = sample.value.into_inner();
+        let n = sample.weight.0 as u64;
+        min = min.min(v);
+        max = max.max(v);
+        count += n;
+        sum += v * n as f64;
+        if n == 1 {
+            avg += (v - avg) / count as f64;
+        } else {
+            avg += (v - avg) * n as f64 / count as f64;
+        }
+    }
+    !samples.is_empty() && [min, max, sum, avg].into_iter().all(f64::is_finite)
 }
 
 /// Writes a single metric to the V3 writer.
@@ -2755,6 +2810,48 @@ mod tests {
         }
     }
 
+    // The admission check of a histogram computes the summary of the sketch that the histogram converts to, without
+    // building the sketch, so it has to give the same answer as the sketch.
+    #[test]
+    fn a_histogram_is_emittable_exactly_when_its_sketch_is() {
+        let cases = [
+            ("empty", &[][..], false),
+            ("all finite", &[(-5.0, 1.0), (2.0, 1.0), (5.0, 1.0)][..], true),
+            ("all finite with weights", &[(1.0, 3.0), (2.0, 5.0)][..], true),
+            ("overflowing sum", &[(f64::MAX, 1.0), (f64::MAX, 1.0)][..], false),
+            ("overflowing weighted sum", &[(f64::MAX, 2.0)][..], false),
+            ("overflowing running average", &[(-1e308, 1.0), (1e308, 1.0)][..], false),
+            ("large finite samples", &[(1e308, 1.0), (-1e307, 1.0)][..], true),
+            ("weight under one", &[(1.0, 0.5)][..], false),
+        ];
+
+        for (name, samples, emittable) in cases {
+            let histogram = Histogram::from_weighted_samples(samples.iter().copied(), 1.0, true);
+            let sketch = histogram_to_sketch(&histogram);
+            assert_eq!(sketch_has_emittable_values(&sketch), emittable, "{name}");
+            assert_eq!(histogram_has_emittable_values(&histogram), emittable, "{name}");
+        }
+
+        // The running average overflows even though the sum does not.
+        let histogram = Histogram::from_weighted_samples([(-1e308, 1.0), (1e308, 1.0)], 1.0, false);
+        let sketch = histogram_to_sketch(&histogram);
+        assert_eq!(sketch.stored_sum(), 0.0);
+        assert_eq!(sketch.stored_avg(), f64::INFINITY);
+    }
+
+    #[test]
+    fn the_point_count_of_a_metric_leaves_out_skipped_points() {
+        let context = Context::from_static_parts("point.count", &[]);
+        let (_, non_finite) = non_finite_summary_sketches().remove(0);
+        let mixed_distribution = distribution(&context, vec![finite_sketch(), non_finite]);
+        let mixed_histogram = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(1.0)]);
+        let mixed_gauge = Metric::gauge(context.clone(), [(1u64, 1.0), (2u64, f64::NAN), (3u64, 2.0)]);
+
+        assert_eq!(emittable_point_count(&mixed_distribution), 1);
+        assert_eq!(emittable_point_count(&mixed_histogram), 1);
+        assert_eq!(emittable_point_count(&mixed_gauge), 2);
+    }
+
     #[test]
     fn v3_encodes_zero_interval_rate_without_scaling() {
         const NUM_POINTS_FIELD_NUMBER: u32 = 15;
@@ -2927,6 +3024,31 @@ mod tests {
         assert!(requests
             .iter()
             .all(|request| request.request.body().len() <= limits.max_compressed_size));
+    }
+
+    // A distribution whose skipped point would take it over the point limit still fits, and the payload counts only the
+    // point that it writes.
+    #[tokio::test]
+    async fn v3_payload_requests_count_only_emittable_sketch_points() {
+        let context = Context::from_static_parts("v3.sketch.count", &[]);
+        let (_, non_finite) = non_finite_summary_sketches().remove(0);
+        let metrics = vec![distribution(&context, vec![finite_sketch(), non_finite])];
+
+        let limits = V3PayloadLimits::new(usize::MAX, usize::MAX, 10_000, 1);
+        let ep_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, usize::MAX, None);
+        let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
+        let serializer_telemetry = V3SerializerTelemetry::from_builder(&MetricsBuilder::default());
+
+        let context = test_v3_flush_context(&ep_config, limits, &serializer_telemetry, &telemetry);
+        let requests = collect_v3_payload_requests(&metrics, context).await;
+
+        assert_eq!(
+            vec![(1, 1)],
+            requests
+                .iter()
+                .map(|request| (request.event_count, request.data_point_count))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]
@@ -3964,6 +4086,28 @@ mod tests {
         for metrics in [vec![non_finite.clone(), finite.clone()], vec![finite, non_finite]] {
             assert_eq!(encode_v2_sketches(metrics).await, (vec![1], 1));
         }
+    }
+
+    // The payload counts only the sketch points that it writes.
+    #[tokio::test]
+    async fn v2_sketch_payload_counts_only_emittable_points() {
+        let context = Context::from_static_parts("v2.sketch.count", &[]);
+        let (_, non_finite) = non_finite_summary_sketches().remove(0);
+        let metric = distribution(&context, vec![finite_sketch(), non_finite]);
+
+        let v2_endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, 10_000, None);
+        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
+            .await
+            .expect("V2 request builder should be created");
+        assert!(builder.encode(metric).await.expect("encode should not error").is_none());
+
+        let points = builder
+            .flush()
+            .await
+            .into_iter()
+            .map(|request| request.expect("request should build").1)
+            .collect::<Vec<_>>();
+        assert_eq!(points, vec![1]);
     }
 
     // A histogram whose every point overflows its sum is invalid input, and a histogram with one finite point is
