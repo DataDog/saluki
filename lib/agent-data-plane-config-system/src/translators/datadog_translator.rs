@@ -348,6 +348,25 @@ fn parse_byte_size(key: &str, value: &str) -> Result<u64> {
 }
 
 /// Returns `None` for an empty `s`; otherwise returns `Some(s)`.
+/// Casts a raw value to a boolean: a boolean as is, a nonzero number as `true`, a null or empty string as `false`, and
+/// the strings `1`, `t`, `T`, `TRUE`, `true` and `True` as `true` and `0`, `f`, `F`, `FALSE`, `false` and `False` as
+/// `false`.
+///
+/// Returns `None` for any other string, and for a list or a map.
+fn cast_to_bool(value: &serde_json::Value) -> Option<bool> {
+    match value {
+        serde_json::Value::Null => Some(false),
+        serde_json::Value::Bool(value) => Some(*value),
+        serde_json::Value::Number(number) => number.as_f64().map(|number| number != 0.0),
+        serde_json::Value::String(value) => match value.as_str() {
+            "" | "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
+            "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
+            _ => None,
+        },
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => None,
+    }
+}
+
 fn non_empty(s: String) -> Option<String> {
     if s.is_empty() {
         None
@@ -1772,8 +1791,18 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.dogstatsd.origin.unified = value;
     }
 
-    fn consume_otelcollector_gateway_mode(&mut self, value: bool) {
-        self.config.domains.traces.otel_gateway_mode = value;
+    fn consume_otelcollector_gateway_mode(&mut self, value: serde_json::Value) {
+        // A value that isn't a boolean must not stop ADP at startup, so the key is read as written and cast here: a
+        // value that can't be cast to a boolean reads as `false`. The warning leaves out the value: it can be any
+        // structure, and a misplaced section could hold secrets.
+        let mode = cast_to_bool(&value).unwrap_or_else(|| {
+            warn!(
+                config_key = "otelcollector.gateway.mode",
+                "Invalid value for `otelcollector.gateway.mode`. Expected a boolean; using `false`."
+            );
+            false
+        });
+        self.config.domains.traces.otel_gateway_mode = mode;
     }
 
     fn consume_otlp_config_debug_verbosity(&mut self, value: String) {
@@ -2545,6 +2574,29 @@ mod tests {
             let (config, errors) = translate_explicit(json!({ "otelcollector": { "gateway": { "mode": mode } } }));
             assert!(errors.is_none(), "translation should succeed: {errors:?}");
             assert_eq!(config.domains.traces.otel_gateway_mode, mode);
+        }
+    }
+
+    #[test]
+    fn otelcollector_gateway_mode_reads_a_value_that_is_not_a_boolean_as_false() {
+        let cases = [
+            (json!(true), true),
+            (json!("true"), true),
+            (json!(1), true),
+            (json!("1"), true),
+            (json!(false), false),
+            (json!("false"), false),
+            (json!(0), false),
+            (json!(null), false),
+            (json!(""), false),
+            (json!("disabled"), false),
+            (json!([true]), false),
+            (json!({ "a": true }), false),
+        ];
+        for (mode, expected) in cases {
+            let (config, errors) = translate_explicit(json!({ "otelcollector": { "gateway": { "mode": mode } } }));
+            assert!(errors.is_none(), "translation should succeed for {mode}: {errors:?}");
+            assert_eq!(config.domains.traces.otel_gateway_mode, expected, "for {mode}");
         }
     }
 

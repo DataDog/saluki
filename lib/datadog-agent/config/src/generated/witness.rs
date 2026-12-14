@@ -228,7 +228,7 @@ pub trait DatadogConfigWitness {
     fn consume_observability_pipelines_worker_traces_enabled(&mut self, value: bool);
     fn consume_observability_pipelines_worker_traces_url(&mut self, value: String);
     fn consume_origin_detection_unified(&mut self, value: bool);
-    fn consume_otelcollector_gateway_mode(&mut self, value: bool);
+    fn consume_otelcollector_gateway_mode(&mut self, value: ::serde_json::Value);
     fn consume_otlp_config_debug_verbosity(&mut self, value: String);
     fn consume_otlp_config_logs_enabled(&mut self, value: bool);
     fn consume_otlp_config_logs_infra_attributes_tags_as_ddtags(&mut self, value: bool);

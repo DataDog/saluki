@@ -205,8 +205,9 @@ mod scalar_shape_tests {
             let pointer = format!("/{}", key.path.join("/"));
             let current = defaults.pointer(&pointer);
 
-            // `apm_config.mode` is a raw key: it keeps the value as written, so it has no coercion.
-            if key.path == ["apm_config", "mode"] {
+            // `apm_config.mode` and `otelcollector.gateway.mode` are raw keys: they keep the value as written, so they
+            // have no coercion.
+            if key.path == ["apm_config", "mode"] || key.path == ["otelcollector", "gateway", "mode"] {
                 continue;
             }
 

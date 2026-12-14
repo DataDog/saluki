@@ -1829,9 +1829,8 @@ impl Default for Otelcollector {
 
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct OtelcollectorGateway {
-    #[serde(default)]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
-    pub mode: bool,
+    #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
+    pub mode: ::serde_json::Value,
 }
 
 impl Default for OtelcollectorGateway {
