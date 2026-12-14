@@ -203,6 +203,22 @@ fn main() -> ExitCode {
             metrics::first_value::ttl_resend_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-cumulative-key/millstone-first-adp.yaml",
+            metrics::cumulative_key::first_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-cumulative-key/millstone-first-agent.yaml",
+            metrics::cumulative_key::first_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-cumulative-key/millstone-second-adp.yaml",
+            metrics::cumulative_key::second_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-cumulative-key/millstone-second-agent.yaml",
+            metrics::cumulative_key::second_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-first-value-drop/millstone.yaml",
             metrics::first_value::drop_fixture,
         ),
