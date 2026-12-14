@@ -205,8 +205,9 @@ Use `dhat` testing mode to check heap allocations. Run the code under test befor
 does not count allocations in the assertion condition. Check the counts with `dhat` assertions while the profiler
 is active. These assertions save the allocation stacks on failure and write no profile on success.
 
-Give each test a distinct `dhat-heap-<name>.json` filename in the crate directory. Tests that run at the same time
-cannot overwrite each other's reports. GitLab collects these files as artifacts from failed test jobs.
+Give each test a distinct `dhat-heap-<name>.json` filename in the crate directory to prevent overwrites. For a test at
+the root of its own binary, use `concat!("dhat-heap-", module_path!(), ".json")`. GitLab collects these reports from
+failed test jobs.
 
 ## Flaky tests
 
