@@ -343,7 +343,9 @@ takes `intake`.
   name: see [Adding a gRPC protocol to the intake](#adding-a-grpc-protocol-to-the-intake). A name the intake does not
   know stops it at startup, with the names it does, so the case fails at once. A sender may compress its messages with
   gzip or zstd, and the intake keeps each message once decompressed. `agent-adp` connects to the `grpc`
-  endpoint as `stateful_intake`, to send its stateful metrics.
+  endpoint as `stateful_intake`, to send its stateful metrics. `test/correctness/cases/dsd-stateful` is an example: it
+  sends one DogStatsD load through ADP with the V3 encoding and through ADP with the stateful encoding, and compares
+  what the two intakes hold.
 - *Request records.* The intake keeps a record of each HTTP request that it stores, on the routes
   `/metrics/dump_requests`, `/traces/dump_span_requests`, `/traces/dump_stats_requests`, `/logs/dump`,
   `/events/dump_requests` and `/service_checks/dump_requests`. A record has a `seq` and a `received_at`. One counter
