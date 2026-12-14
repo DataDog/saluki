@@ -1142,6 +1142,9 @@ difference between their outputs that we intend to fix. Instead of disabling the
 Only `logs`, `metrics` and `traces` accept `known_differences`. Metric entries cover the type or the value of a series,
 or a series on one side only. Trace entries cover span fields, whole spans or APM stats.
 
+A difference that ADP makes on purpose isn't a gap, and doesn't go in a `known` or `known_differences` entry. Record
+it in [Agent differences](./agent-differences.md), and name its entry in the description of the case that pins it.
+
 ### Read a known difference
 
 The log comparison tests in `bin/correctness/panoramic/src/steps/analysis/logs/mod.rs` use two logs with the same

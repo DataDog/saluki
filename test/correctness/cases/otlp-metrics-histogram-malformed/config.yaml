@@ -4,7 +4,8 @@ description: >-
   is skipped. Both sides agree on these. A point whose bucket counts and bounds have mismatched lengths differs on
   purpose. The Agent fails the export of the whole batch that holds it, and retries it. ADP drops the sketch of the
   point and keeps its aggregations and every other point. Each side is asserted against the numbers of the fixture, on
-  its own intake. The case has no `compare` step, because the two sides differ on purpose.
+  its own intake. The case has no `compare` step, because the two sides differ on purpose. See
+  docs/development/agent-differences.md#otlp-histogram-with-mismatched-bucket-arrays.
 timeout: 8m
 subject_os: [linux]
 
