@@ -231,7 +231,7 @@ jobs:
             const prLabel = 'ci/update-agent-tagger-prefixes';
             const prBody = `## Summary
 
-            The set of entity ID prefixes or `internal` entity IDs declared by the Datadog Agent's tagger has changed,
+            The set of entity ID prefixes or \`internal\` entity IDs declared by the Datadog Agent's tagger has changed,
             so this PR updates the fixtures that record them.
 
             **A failing \`agent_entity_id_prefixes_are_all_classified\` test on this PR is the expected outcome, not a
