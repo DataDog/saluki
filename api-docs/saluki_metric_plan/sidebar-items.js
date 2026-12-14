@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["effects","explain","interpreter","ir","telemetry_check","validate"]};
+window.SIDEBAR_ITEMS = {"mod":["effects","engine","explain","interpreter","ir","optimize","telemetry_check","validate"]};
