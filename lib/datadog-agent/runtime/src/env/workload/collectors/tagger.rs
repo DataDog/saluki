@@ -65,6 +65,25 @@ const IGNORED_ENTITY_ID_PREFIXES: &[&str] = &[
     "kubelet",
 ];
 
+/// Entity IDs under the `internal` prefix that we convert into an [`EntityId`].
+///
+/// The `internal` prefix holds a fixed set of singleton entities rather than one entity per workload, so subscribing to
+/// the prefix gets us all of them. Adding an ID here requires a matching arm in [`remote_entity_id_to_entity_id`].
+const HANDLED_INTERNAL_ENTITY_IDS: &[&str] = &["global-entity-id"];
+
+/// Entity IDs under the `internal` prefix that the Agent's tagger publishes but that we have reviewed and deliberately
+/// don't consume.
+///
+/// We receive these because we subscribe to the `internal` prefix. Recording them here is what lets us tell an ID we've
+/// decided against apart from one the Agent has newly added, which is the difference the
+/// `agent_internal_entity_ids_are_all_classified` test checks for.
+///
+/// - `infra-tags-entity-id`: holds the `infra_mode` tag of the Agent's infrastructure mode. The Agent attaches it only
+///   to resource payloads, such as orchestrator resources and containers, and keeps it off metrics on purpose: the
+///   metrics intake moves series tagged `infra_mode:cloud_cost_only` into the `dd.cloud_cost` namespace. We use tagger
+///   entities only to enrich telemetry such as metrics, so we must not consume it.
+const IGNORED_INTERNAL_ENTITY_IDS: &[&str] = &["infra-tags-entity-id"];
+
 #[static_metrics(prefix = remote_tagger_metadata_collector)]
 #[derive(Clone)]
 struct Telemetry {
@@ -280,6 +299,8 @@ fn remote_entity_id_to_entity_id(remote_entity_id: RemoteEntityId) -> Option<Ent
         "process" => Some(EntityId::Process(remote_entity_id.uid.into())),
         "internal" => match remote_entity_id.uid.as_str() {
             "global-entity-id" => Some(EntityId::Global),
+            // Entities we've reviewed and don't consume. See `IGNORED_INTERNAL_ENTITY_IDS` for why each one is here.
+            uid if IGNORED_INTERNAL_ENTITY_IDS.contains(&uid) => None,
             uid => {
                 warn!("Unhandled internal entity ID: internal://{}", uid);
                 None
@@ -346,12 +367,26 @@ mod tests {
         "/tests/fixtures/agent_tagger_entity_id_prefixes.txt"
     ));
 
-    fn agent_entity_id_prefixes() -> Vec<&'static str> {
-        AGENT_ENTITY_ID_PREFIXES
+    /// The entity IDs that the Agent declares under the `internal` prefix, regenerated nightly by the same workflow.
+    const AGENT_INTERNAL_ENTITY_IDS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/agent_tagger_internal_entity_ids.txt"
+    ));
+
+    fn fixture_lines(fixture: &'static str) -> Vec<&'static str> {
+        fixture
             .lines()
             .map(|line| line.trim())
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .collect()
+    }
+
+    fn agent_entity_id_prefixes() -> Vec<&'static str> {
+        fixture_lines(AGENT_ENTITY_ID_PREFIXES)
+    }
+
+    fn agent_internal_entity_ids() -> Vec<&'static str> {
+        fixture_lines(AGENT_INTERNAL_ENTITY_IDS)
     }
 
     #[test]
@@ -422,6 +457,60 @@ mod tests {
                 }),
                 None,
                 "`{prefix}` is listed as ignored but is converted by `remote_entity_id_to_entity_id`"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_internal_entity_id_fixture_is_intact() {
+        // An empty fixture would make `agent_internal_entity_ids_are_all_classified` pass without checking anything.
+        assert!(
+            agent_internal_entity_ids().contains(&"global-entity-id"),
+            "fixture is missing the long-standing `global-entity-id` ID, so it is likely truncated or malformed"
+        );
+    }
+
+    #[test]
+    fn agent_internal_entity_ids_are_all_classified() {
+        // As with prefixes, we don't assert the other direction, since older Agents may still publish an ID that the
+        // Agent has since removed.
+        for uid in agent_internal_entity_ids() {
+            assert!(
+                HANDLED_INTERNAL_ENTITY_IDS.contains(&uid) || IGNORED_INTERNAL_ENTITY_IDS.contains(&uid),
+                "the Agent's tagger publishes the `internal://{uid}` entity but the runtime neither handles nor ignores \
+                 it. Either add `{uid}` to `HANDLED_INTERNAL_ENTITY_IDS` along with an arm in \
+                 `remote_entity_id_to_entity_id` that converts it, or add it to `IGNORED_INTERNAL_ENTITY_IDS` with a \
+                 comment explaining why we don't need it."
+            );
+        }
+    }
+
+    #[test]
+    fn internal_entity_id_lists_agree_with_conversion() {
+        for uid in HANDLED_INTERNAL_ENTITY_IDS {
+            assert!(
+                remote_entity_id_to_entity_id(RemoteEntityId {
+                    prefix: "internal".to_owned(),
+                    uid: (*uid).to_owned(),
+                })
+                .is_some(),
+                "`internal://{uid}` is listed as handled but isn't converted by `remote_entity_id_to_entity_id`"
+            );
+
+            assert!(
+                !IGNORED_INTERNAL_ENTITY_IDS.contains(uid),
+                "`internal://{uid}` is listed as both handled and ignored"
+            );
+        }
+
+        for uid in IGNORED_INTERNAL_ENTITY_IDS {
+            assert_eq!(
+                remote_entity_id_to_entity_id(RemoteEntityId {
+                    prefix: "internal".to_owned(),
+                    uid: (*uid).to_owned(),
+                }),
+                None,
+                "`internal://{uid}` is listed as ignored but is converted by `remote_entity_id_to_entity_id`"
             );
         }
     }
