@@ -85,7 +85,7 @@ pub fn collision_fixture() -> Vec<u8> {
 
 /// The request with the histograms `bad_lengths` and `unsorted`, and the gauge `malformed_sibling`, in one resource.
 ///
-/// - `bad_lengths` has three bucket counts and one bound, so ADP drops its point.
+/// - `bad_lengths` has three bucket counts and one bound, so ADP drops its sketch. It reports `.count` 3 and `.sum` 4.
 /// - `unsorted` has the bounds 2 and 1 in this order, with three bucket counts. ADP reports `.count` 3, `.sum` 4 and one
 ///   sketch.
 /// - `malformed_sibling` is a gauge with the value 1.
