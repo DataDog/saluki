@@ -1667,6 +1667,16 @@ inventory:
       workers. Connection-oriented listeners continue to use one decoder per connection.
     issue: "#2079"
 
+  ecs_deployment_mode:
+    support: partial
+    pipelines: [dogstatsd, otlp, traces]
+    description: "ECS Managed Instances sidecar mode"
+    documentation: |-
+      In an ECS Managed Instances sidecar, ADP adds the configured `tags` and `extra_tags` to
+      DogStatsD data and OTLP metrics, as the core Agent does. ADP doesn't set the
+      `ecs_managed_instances` origin on traces, which the trace-agent does.
+    issue: "#2398"
+
   eks_fargate:
     support: full
     pipelines: [dogstatsd, otlp]
@@ -5455,7 +5465,6 @@ excluded:
   ecs_agent_container_name: "ignored in initial audit 2026-04-23"
   ecs_agent_url: "ignored in initial audit 2026-04-23"
   ecs_collect_resource_tags_ec2: "ignored in initial audit 2026-04-23"
-  ecs_deployment_mode: "ignored in initial audit 2026-04-23"
   ecs_metadata_retry_initial_interval: "ignored in initial audit 2026-04-23"
   ecs_metadata_retry_max_elapsed_time: "ignored in initial audit 2026-04-23"
   ecs_metadata_retry_timeout_factor: "ignored in initial audit 2026-04-23"

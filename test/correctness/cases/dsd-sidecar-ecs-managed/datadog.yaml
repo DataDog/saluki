@@ -1,0 +1,21 @@
+# No `hostname`: an ECS Managed Instances sidecar has none, and the Agent exits without one anywhere else.
+api_key: dummy-api-key-correctness-testing
+health_port: 5555
+# On ECS Managed Instances, only this mode makes the deployment a sidecar.
+ecs_deployment_mode: sidecar
+# In a sidecar the process checks of the Agent look up a hostname in the ECS task metadata, and this case has none.
+# They then ask the Agent's own gRPC server, which is not up yet, and wait the whole timeout, 60 seconds by default,
+# before the Agent opens its receivers. That is longer than the harness waits for a receiver.
+process_config:
+  grpc_connection_timeout_secs: 5
+
+# Turn off UDP and listen on a UDS socket instead.
+dogstatsd_port: 0
+dogstatsd_socket: "{{ self.endpoints.dogstatsd_uds.path }}"
+dogstatsd_origin_detection: false
+
+# A sidecar has no host tags, so each side adds these to every DogStatsD metric.
+tags:
+  - dsdaws_team:ecs
+extra_tags:
+  - dsdaws_stage:managed
