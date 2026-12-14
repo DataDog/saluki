@@ -26,10 +26,15 @@ fn main() {
         // This invariant should hold on platforms that run this allocation profiler test.
         let mut querier = Querier::default();
 
-        let _profiler = Profiler::builder().testing().build();
-        let _rss = querier.resident_set_size().unwrap();
-        let _rss = querier.resident_set_size().unwrap();
-        let _rss = querier.resident_set_size().unwrap();
+        let _profiler = Profiler::builder()
+            .testing()
+            .file_name(concat!("dhat-heap-", module_path!(), ".json"))
+            .trim_backtraces(Some(usize::MAX))
+            .build();
+        for _ in 0..3 {
+            let rss = querier.resident_set_size();
+            dhat::assert!(rss.is_some(), "resident set size should be available");
+        }
         let stats = HeapStats::get();
 
         dhat::assert_eq!(stats.total_blocks, 0);

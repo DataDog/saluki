@@ -106,7 +106,7 @@ pub(crate) async fn initialize_logging(
     config: LoggingConfiguration,
 ) -> Result<(LoggingGuard, Supervisor), GenericError> {
     // Build the initial output stack from the supplied configuration. This is later swappable via
-    // `BootstrapGuard::reload_logging` once the Datadog Agent provides authoritative configuration.
+    // `LoggingGuard::reload` once the Datadog Agent provides authoritative configuration.
     let (output_stack, worker_guards) = build_output_stack(&config)?;
     let (output_layer, stack_handle) = reload::Layer::new(output_stack);
 

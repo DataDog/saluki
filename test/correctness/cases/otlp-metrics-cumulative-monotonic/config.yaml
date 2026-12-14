@@ -39,26 +39,12 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. The delivery checks take no count, and do not wait for the series of the Kafka
-  # and JVM names. Waiting slightly longer than an aggregation bucket, with the load running, lets the Agent and ADP flush
-  # every point that `compare` reads.
-  - {step: process_stable_for, on: load, duration: 32s}
-  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
+  # Each intake holds everything once its side has sent no metrics for a few seconds. The delivery checks take no count,
+  # and do not wait for the series of the Kafka and JVM names. ADP sends the fixture's metrics itself, and does not
+  # proxy them to the Agent.
   - parallel:
-      # The known difference takes the gauge sum out of the comparison, so each side's value is checked here. The
-      # Agent counts the difference of the two points, and ADP reports its rate over the ten seconds between them.
-      - step: intake_has_metric
-        on: intake-agent
-        name: raymond.test.cumulative.as.gauge
-        metric_type: count
-        value: 30
-        timeout: 1m
-      - step: intake_has_metric
-        on: intake-adp
-        name: raymond.test.cumulative.as.gauge
-        metric_type: gauge
-        value: 3
-        timeout: 1m
+      - {step: intake_settled, on: intake-adp, telemetry: otlp_metrics, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: otlp_metrics, sender: agent, timeout: 2m}
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -78,6 +64,22 @@ procedure:
         telemetry: metrics
         select: {name_prefix: "otlpprobe.msum."}
         sender: agent
+        timeout: 1m
+  # The known difference takes the gauge sum out of the comparison, so each side's value is checked here. The Agent
+  # counts the difference of the two points, and ADP reports its rate over the ten seconds between them. The steps run
+  # after both intakes settle, because a later delivery changes the value.
+  - parallel:
+      - step: intake_has_metric
+        on: intake-agent
+        name: raymond.test.cumulative.as.gauge
+        metric_type: count
+        value: 30
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-adp
+        name: raymond.test.cumulative.as.gauge
+        metric_type: gauge
+        value: 3
         timeout: 1m
   # `compare` reads each intake once, so it runs only after both intakes hold the probes.
   - step: compare
