@@ -26,3 +26,20 @@ covers a point with any other number of bucket counts, in the `counters` and `di
 - **Why:** one malformed point shouldn't lose unrelated data.
 - **Decided in:** [#3561](https://github.com/DataDog/saluki/issues/3561).
 - **Pinned by:** the `otlp-metrics-histogram-malformed` correctness case.
+
+## Non-finite sketch summaries
+
+The summary of a sketch point is its minimum, maximum, sum and average. This entry covers a sketch point with a summary
+field that is NaN or infinite. In the `distributions` histogram mode, the OTLP translator sets the minimum and maximum
+of a delta histogram point without a check, and a cumulative histogram whose sum difference overflows gives an infinite
+sum and average. The sum of a DogStatsD distribution can also overflow.
+
+- **Agent:** writes the summary as it is, on V2 and on V3. It sends the sketch with the NaN or infinite field.
+- **ADP:** the translator builds the same sketch as the Agent. The V2 and V3 encoders then skip the sketch point, and
+  send every other point. A metric with no point left is dropped, and the encoder counts the drop.
+- **Why:** the wire formats have no way to leave out one summary field, and a zero in its place is a false value. ADP
+  skips a non-finite scalar point in the same way.
+- **Decided in:** [#1923](https://github.com/DataDog/saluki/pull/1923) and
+  [#1970](https://github.com/DataDog/saluki/pull/1970) for scalar points, and
+  [#3537](https://github.com/DataDog/saluki/issues/3537) for sketch summaries.
+- **Pinned by:** the `otlp-metrics-nonfinite-sketch` correctness case.

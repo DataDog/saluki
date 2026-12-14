@@ -5,8 +5,8 @@ description: >-
   translator checks the summary of a sketch. The Agent sends these sketches, and ADP drops them at egress and keeps
   every sketch with a finite summary, including the finite sketch of a histogram that also overflows. Each side is
   asserted against the numbers of the fixture, on its own intake. The case has no `compare` step, because the two
-  sides differ on purpose. Every step that reads sketches sets `points`. A control gauge goes to each side after the
-  other requests.
+  sides differ on purpose. See docs/development/agent-differences.md#non-finite-sketch-summaries. Every step that
+  reads sketches sets `points`. A control gauge goes to each side after the other requests.
 timeout: 8m
 subject_os: [linux]
 
