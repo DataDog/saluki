@@ -5,7 +5,6 @@
 //! <https://github.com/open-telemetry/opentelemetry-collector/blob/config/confighttp/v1.72.0/config/confighttp/compression.go>
 
 use std::io::{self, Read};
-use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -25,11 +24,6 @@ use super::Metrics;
 ///
 /// It is the message of Go's `http.MaxBytesReader`, which the Collector uses to limit the body.
 pub(super) const BODY_TOO_LARGE: &str = "http: request body too large";
-
-/// The size above which a compressed body is decoded on a blocking thread.
-///
-/// The decoders are synchronous, so a large body must not stall the runtime.
-const BLOCKING_DECODE_THRESHOLD: usize = 64 * 1024;
 
 /// The stream identifier that starts a body in the snappy framing format.
 const SNAPPY_FRAMING_HEADER: &[u8] = b"\xff\x06\x00\x00sNaPpY";
@@ -122,18 +116,7 @@ impl Encoding {
     }
 
     /// Decodes `compressed`, and fails if the result is larger than `limit` bytes.
-    ///
-    /// A panic in a decoder is a decode failure, as it is for the Collector.
     fn decode(self, compressed: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
-        panic::catch_unwind(AssertUnwindSafe(|| self.decode_unchecked(compressed, limit))).unwrap_or_else(|_| {
-            DecoderFailed {
-                encoding: self.as_str(),
-            }
-            .fail()
-        })
-    }
-
-    fn decode_unchecked(self, compressed: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
         match self {
             Self::Gzip => self.read_limited(MultiGzDecoder::new(compressed), limit),
             Self::Zlib => self.read_limited(ZlibDecoder::new(compressed), limit),
@@ -170,7 +153,7 @@ impl Encoding {
     fn read_limited(self, decoder: impl Read, limit: usize) -> Result<Vec<u8>, DecodeError> {
         let mut decoded = Vec::new();
         decoder
-            .take(limit as u64 + 1)
+            .take((limit as u64).saturating_add(1))
             .read_to_end(&mut decoded)
             .context(Decode {
                 encoding: self.as_str(),
@@ -227,25 +210,24 @@ impl Decompression {
         };
 
         let (mut parts, body) = request.into_parts();
-        let compressed = match Limited::new(body, self.limit).collect().await {
+        let body = match Limited::new(body, self.limit).collect().await {
             Ok(collected) => collected.to_bytes(),
             Err(error) if error.is::<LengthLimitError>() => return BodyTooLarge.fail(),
             Err(error) => return Err(axum::Error::new(error)).context(ReadBody),
         };
 
+        // The decoders are synchronous, and the decoding cost depends on the decoded size, which a small body can make
+        // large. So the decoding always runs on a blocking thread. A panic in a decoder is a decode failure, as it is
+        // for the Collector.
         let limit = self.limit;
-        let decoded = if compressed.len() > BLOCKING_DECODE_THRESHOLD {
-            tokio::task::spawn_blocking(move || encoding.decode(&compressed, limit))
-                .await
-                .unwrap_or_else(|_| {
-                    DecoderFailed {
-                        encoding: encoding.as_str(),
-                    }
-                    .fail()
-                })?
-        } else {
-            encoding.decode(&compressed, limit)?
-        };
+        let decoded = tokio::task::spawn_blocking(move || encoding.decode(&body, limit))
+            .await
+            .unwrap_or_else(|_| {
+                DecoderFailed {
+                    encoding: encoding.as_str(),
+                }
+                .fail()
+            })?;
 
         parts.headers.remove(CONTENT_ENCODING);
         parts.headers.remove(CONTENT_LENGTH);
@@ -424,12 +406,6 @@ mod tests {
                 "{content_encoding:?}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn decodes_a_large_body_on_a_blocking_thread() {
-        let payload = incompressible(2 * BLOCKING_DECODE_THRESHOLD);
-        assert_decodes("gzip", gzip(&payload), &payload).await;
     }
 
     #[tokio::test]
