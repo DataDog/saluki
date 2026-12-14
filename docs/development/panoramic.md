@@ -1155,18 +1155,20 @@ A metric entry names its series and its difference in fields of its own. See
 
 ### When a metric has a different type
 
-In `test/correctness/cases/otlp-metrics-cumulative-monotonic/config.yaml`, the Agent sends
-`raymond.test.cumulative.as.gauge` as a count of 30.
-ADP sends its rate over ten seconds as a gauge of 3. Comparing 30 to 3 would not test either value. The case
-records the type difference under `metrics`:
+In `test/correctness/cases/otlp-metrics-resource-attributes/config.yaml`, the Agent sends
+`otlpprobe.mlabel.gap.astype_resource` as a rate of 5. ADP sends it as a count of 5. Comparing a rate to a count would
+not test either value. The case records the type difference under `metrics`:
 
 ```yaml
 known_differences:
-  - gap: gap/otlp-rate-as-gauge-test-name
-    issue: 3406
-    names: [raymond.test.cumulative.as.gauge]
+  - gap: gap/otlp-resource-as-type
+    issue: 3577
+    names: [otlpprobe.mlabel.gap.astype_resource]
     difference: type
-    reason: ADP reports this sum as a gauge of its rate, and the Agent reports it as a count
+    reason: >-
+      The Agent copies the attributes of a resource to its data points, so an attribute
+      `datadog.metric.as_type` of the resource makes a delta sum a rate. ADP reads the attribute of the data
+      point only, so it sends a count.
 ```
 
 A metric entry has its own fields: `gap`, `issue`, `names`, `difference` and `reason`. It takes no `paths`, `kinds`
@@ -1181,8 +1183,8 @@ known one. An entry also goes stale for each name that it no longer matches.
 With `difference: type`, each intake must hold the same name and tags with exactly one type. If those types differ,
 `compare` leaves that pair out of the value comparison. A missing series or an extra type is not a type difference.
 
-The fixture sends another sum, `otlp.cumulative.monotonic`. Its count must still match. To check the values of the
-pair that `compare` left out, the case uses `intake_has_metric` on each intake: count 30 on one, gauge 3 on the other.
+To check the value of the pair that `compare` left out, the case uses `intake_has_metric` on each intake: a rate of 5
+on one, a count of 5 on the other.
 
 ### When a metric has a different value
 
