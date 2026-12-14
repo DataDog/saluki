@@ -77,7 +77,11 @@ fn main() {
 
         let mut seen_span_ids = FastHashSet::default();
         seen_span_ids.reserve(16);
-        let profiler = dhat::Profiler::builder().testing().build();
+        let _profiler = dhat::Profiler::builder()
+            .testing()
+            .file_name(concat!("dhat-heap-", module_path!(), ".json"))
+            .trim_backtraces(Some(usize::MAX))
+            .build();
 
         // Normalizes `trace` and returns the number of repairs and the number of heap blocks allocated. The stats are
         // cumulative, so each case reads them before and after.
@@ -92,7 +96,7 @@ fn main() {
             let result = normalize_chunk_with(trace, &opts, &mut counter);
             count_duplicate_span_ids(trace, &mut seen_span_ids, &mut counter);
             let blocks = dhat::HeapStats::get().total_blocks - before;
-            assert_eq!(result, Ok(()));
+            dhat::assert!(result.is_ok(), "normalization failed: {result:?}");
             (counter.0, blocks)
         };
 
@@ -100,7 +104,7 @@ fn main() {
         let mut trace = normalized_trace();
         let expected = trace.clone();
         let normalized = normalize(&mut trace, false);
-        assert_eq!(trace, expected);
+        dhat::assert_eq!(trace, expected);
 
         // An empty resource gets a copy of the name: one allocation for each of the 3 spans.
         let mut trace = normalized_trace();
@@ -108,16 +112,15 @@ fn main() {
             *span = span.clone().with_resource(MetaString::empty());
         }
         let empty_resource = normalize(&mut trace, false);
-        assert!(trace.spans().iter().all(|span| span.resource() == "django.controller"));
+        dhat::assert!(trace.spans().iter().all(|span| span.resource() == "django.controller"));
 
         // With `component2name`, a copy of the component replaces the name: one allocation for each of the 3 spans.
         let mut trace = normalized_trace();
         let component2name = normalize(&mut trace, true);
-        assert!(trace.spans().iter().all(|span| span.name() == "django"));
+        dhat::assert!(trace.spans().iter().all(|span| span.name() == "django"));
 
-        drop(profiler);
-        assert_eq!(normalized, (1, 0), "already normalized: (repairs, heap blocks)");
-        assert_eq!(empty_resource, (4, 3), "empty resource: (repairs, heap blocks)");
-        assert_eq!(component2name, (1, 3), "component2name: (repairs, heap blocks)");
+        dhat::assert_eq!(normalized, (1, 0), "already normalized: (repairs, heap blocks)");
+        dhat::assert_eq!(empty_resource, (4, 3), "empty resource: (repairs, heap blocks)");
+        dhat::assert_eq!(component2name, (1, 3), "component2name: (repairs, heap blocks)");
     }
 }

@@ -704,7 +704,8 @@ impl TraceSampler {
     /// Origin comes from the root span's `_dd.origin` tag, and the decision maker is the first
     /// span in chunk order carrying `_dd.p.dm` - both only when not already set. This runs here,
     /// downstream of span filtering, so the metadata anchors to the final span population rather
-    /// than the one that arrived at decode time.
+    /// than the one that arrived at decode time. Top-level marks are not part of it: they must exist before the
+    /// samplers run, so `mark_top_level_spans` sets them.
     fn backfill_trace_metadata(&self, trace: &mut Trace, root_span_idx: usize) {
         if trace.origin.is_empty() {
             if let Some(origin) = trace.spans()[root_span_idx]
@@ -726,10 +727,17 @@ impl TraceSampler {
                 trace.decision_maker = Some(dm.clone());
             }
         }
+    }
 
-        // A client that computed top-level spans keeps its marks, with its `_dd.top_level` flags promoted to
-        // `_top_level`; otherwise they are computed here. The OTLP translator sets the flag
-        // from `enable_otlp_compute_top_level_by_span_kind`.
+    /// Marks the top-level spans of the trace.
+    ///
+    /// A client that computed top-level spans keeps its marks, with its `_dd.top_level` flags promoted to
+    /// `_top_level`; otherwise the marks come from the span relationships. The OTLP translator sets the flag from
+    /// `enable_otlp_compute_top_level_by_span_kind`.
+    ///
+    /// This runs before the samplers, like `ComputeTopLevel` in the Agent, because the rare sampler only considers
+    /// spans that carry a mark.
+    fn mark_top_level_spans(&self, trace: &mut Trace) {
         if trace.payload.receiver().client_computed_top_level {
             let ingest_info = trace.ingest_info();
             update_tracer_top_level(trace.spans_mut(), ingest_info);
@@ -792,6 +800,9 @@ impl TraceSampler {
     }
 
     fn process_trace(&mut self, trace: &mut Trace) -> bool {
+        // The rare sampler reads the top-level marks.
+        self.mark_top_level_spans(trace);
+
         // keep is a boolean that indicates if the trace should be kept or dropped
         // priority is the sampling priority
         // decision_maker is the tag that indicates the decision maker (probabilistic, error, etc.)
@@ -1144,7 +1155,7 @@ mod tests {
     }
 
     #[test]
-    fn backfill_marks_top_level_fallback_when_span_kind_computation_disabled() {
+    fn marks_top_level_fallback_when_span_kind_computation_disabled() {
         let sampler = create_test_sampler();
         // Roots, orphans, and service boundaries get marked; interior same-service spans don't.
         let root = create_span_with_parent_and_service(1, 0, "svc-a", &[]);
@@ -1154,8 +1165,7 @@ mod tests {
         let local_entry = create_span_with_parent_and_service(6, 5, "svc-a", &[]);
         let mut trace = create_test_trace(vec![root, child, orphan, other_service, local_entry]);
 
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
-        sampler.backfill_trace_metadata(&mut trace, root_idx);
+        sampler.mark_top_level_spans(&mut trace);
 
         let spans = trace.spans();
         let top_level = |sid: u64| {
@@ -1210,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn backfill_keeps_client_top_level_marks_for_otlp_traces() {
+    fn keeps_client_top_level_marks_for_otlp_traces() {
         // The OTLP translator sets `client_computed_top_level` when it marks top-level spans by span kind.
         let sampler = create_test_sampler();
         let root = create_span_with_parent_and_service(1, 0, "svc", &[]);
@@ -1221,8 +1231,7 @@ mod tests {
             client_computed_top_level(),
         );
 
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
-        sampler.backfill_trace_metadata(&mut trace, root_idx);
+        sampler.mark_top_level_spans(&mut trace);
 
         for span in trace.spans() {
             assert!(
@@ -1233,7 +1242,7 @@ mod tests {
     }
 
     #[test]
-    fn backfill_promotes_tracer_top_level_marks_when_client_computed_top_level() {
+    fn promotes_tracer_top_level_marks_when_client_computed_top_level() {
         let sampler = create_test_sampler();
         let root = create_span_with_parent_and_service(1, 0, "svc", &[]);
         let mut child = create_span_with_parent_and_service(2, 1, "svc", &[]);
@@ -1248,8 +1257,7 @@ mod tests {
         );
         let mut trace = with_receiver(create_test_trace(vec![root, child, other]), client_computed_top_level());
 
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
-        sampler.backfill_trace_metadata(&mut trace, root_idx);
+        sampler.mark_top_level_spans(&mut trace);
 
         assert_eq!(top_level_mark(&trace, 1), None, "the root is not computed as top-level");
         assert_eq!(
@@ -1265,7 +1273,7 @@ mod tests {
     }
 
     #[test]
-    fn backfill_reads_tracer_top_level_like_go_for_each_ingest_protocol() {
+    fn reads_tracer_top_level_like_go_for_each_ingest_protocol() {
         let sampler = create_test_sampler();
         let flagged = |span_id: u64, value: AttributeValue| {
             let mut span = create_span_with_parent_and_service(span_id, 1, "svc", &[]);
@@ -1287,8 +1295,7 @@ mod tests {
 
         // Datadog traces read the flag from numbers, numeric strings, and bools.
         let mut trace = with_receiver(create_test_trace(spans()), client_computed_top_level());
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
-        sampler.backfill_trace_metadata(&mut trace, root_idx);
+        sampler.mark_top_level_spans(&mut trace);
         assert_eq!(top_level_mark(&trace, 2), Some(1.0));
         assert_eq!(top_level_mark(&trace, 3), Some(1.0));
         assert_eq!(top_level_mark(&trace, 4), Some(1.0));
@@ -1296,8 +1303,7 @@ mod tests {
 
         // OTLP traces read it as a number only, as the trace-agent reads span metrics.
         let mut trace = with_receiver(create_otlp_test_trace(spans(), 1.0, 1), client_computed_top_level());
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
-        sampler.backfill_trace_metadata(&mut trace, root_idx);
+        sampler.mark_top_level_spans(&mut trace);
         assert_eq!(top_level_mark(&trace, 2), Some(1.0));
         assert_eq!(top_level_mark(&trace, 3), None);
         assert_eq!(top_level_mark(&trace, 4), None);
@@ -1305,7 +1311,7 @@ mod tests {
     }
 
     #[test]
-    fn backfill_computes_top_level_without_client_computed_top_level() {
+    fn computes_top_level_without_client_computed_top_level() {
         let sampler = create_test_sampler();
         for mut trace in [
             create_test_trace(vec![
@@ -1321,12 +1327,104 @@ mod tests {
                 1,
             ),
         ] {
-            let root_idx = sampler.get_root_span_index(&trace).unwrap();
-            sampler.backfill_trace_metadata(&mut trace, root_idx);
+            sampler.mark_top_level_spans(&mut trace);
 
             assert_eq!(top_level_mark(&trace, 1), Some(1.0), "the root span is marked");
             assert_eq!(top_level_mark(&trace, 2), None, "the same-service child is not marked");
         }
+    }
+
+    /// Builds an OTLP trace of unmarked spans for the rare sampler: a root and a child that enters another service.
+    ///
+    /// The receiver rate is 0, so the OTLP pre-sampling drops the trace unless the rare sampler keeps it.
+    fn unmarked_otlp_trace(first_span_id: u64) -> Trace {
+        let root = create_span_with_parent_and_service(first_span_id, 0, "svc-a", &[]);
+        let child = create_span_with_parent_and_service(first_span_id + 1, first_span_id, "svc-b", &[]);
+        create_otlp_test_trace(vec![root, child], 0.0, 1)
+    }
+
+    fn has_rare_mark(trace: &Trace) -> bool {
+        trace
+            .spans()
+            .iter()
+            .any(|span| span.attributes.contains_key(rare_sampler::RARE_KEY))
+    }
+
+    #[test]
+    fn rare_sampler_sees_top_level_fallback_marks_on_unmarked_otlp_traces() {
+        // The translator does not mark spans by span kind here, so `client_computed_top_level` stays false and the
+        // sampler computes the marks. The rare sampler must see them.
+        let mut sampler = create_sampler_with_rare_enabled();
+        sampler.probabilistic_sampler_enabled = false;
+
+        let mut first = unmarked_otlp_trace(1);
+        assert!(
+            sampler.process_trace(&mut first),
+            "the first trace holds new signatures, so the rare sampler keeps it"
+        );
+        assert!(has_rare_mark(&first), "the rare sampler writes `_dd.rare`");
+        assert_eq!(top_level_mark(&first, 1), Some(1.0), "the root is marked");
+        assert_eq!(
+            top_level_mark(&first, 2),
+            Some(1.0),
+            "the span that enters another service is marked"
+        );
+        assert_eq!(first.priority, Some(PRIORITY_AUTO_DROP));
+
+        let mut second = unmarked_otlp_trace(11);
+        assert!(
+            !sampler.process_trace(&mut second),
+            "the same signatures within the cooldown are not rare, and the receiver rate drops the trace"
+        );
+        assert!(
+            !has_rare_mark(&second),
+            "the rare sampler does not write `_dd.rare` again"
+        );
+        assert_eq!(
+            top_level_mark(&second, 11),
+            Some(1.0),
+            "the marks are set on a dropped trace"
+        );
+    }
+
+    #[test]
+    fn rare_sampler_ignores_unmarked_otlp_traces_when_it_is_disabled() {
+        let mut sampler = create_test_sampler();
+        sampler.probabilistic_sampler_enabled = false;
+
+        let mut trace = unmarked_otlp_trace(1);
+        assert!(!sampler.process_trace(&mut trace));
+        assert!(!has_rare_mark(&trace));
+        assert_eq!(top_level_mark(&trace, 1), Some(1.0));
+    }
+
+    #[test]
+    fn priority_sampled_trace_is_unchanged_by_marking_before_the_samplers() {
+        let mut sampler = create_test_sampler();
+        sampler.probabilistic_sampler_enabled = false;
+
+        let mut root = create_span_with_parent_and_service(1, 0, "svc-a", &[]);
+        root.attributes.insert(
+            MetaString::from(SAMPLING_PRIORITY_METRIC_KEY),
+            AttributeValue::Float(PRIORITY_USER_KEEP as f64),
+        );
+        let child = create_span_with_parent_and_service(2, 1, "svc-b", &[]);
+        let mut trace = create_test_trace(vec![root, child]);
+
+        assert!(sampler.process_trace(&mut trace));
+        assert!(!trace.dropped_trace);
+        assert_eq!(trace.priority, Some(PRIORITY_USER_KEEP));
+        assert!(!has_rare_mark(&trace));
+        assert_eq!(top_level_mark(&trace, 1), Some(1.0));
+        assert_eq!(top_level_mark(&trace, 2), Some(1.0));
+
+        let mut root = create_span_with_parent_and_service(3, 0, "svc-a", &[]);
+        root.attributes.insert(
+            MetaString::from(SAMPLING_PRIORITY_METRIC_KEY),
+            AttributeValue::Float(PRIORITY_AUTO_DROP as f64),
+        );
+        let mut dropped = create_test_trace(vec![root]);
+        assert!(!sampler.process_trace(&mut dropped), "a client drop stays dropped");
     }
 
     #[test]
