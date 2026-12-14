@@ -497,6 +497,9 @@ pub struct DatadogConfiguration {
     pub origin_detection_unified: bool,
 
     #[serde(default)]
+    pub otelcollector: Otelcollector,
+
+    #[serde(default)]
     pub otlp_config: OtlpConfig,
 
     #[serde(default)]
@@ -748,6 +751,7 @@ impl Default for DatadogConfiguration {
             no_proxy_nonexact_match: Default::default(),
             observability_pipelines_worker: Default::default(),
             origin_detection_unified: Default::default(),
+            otelcollector: Default::default(),
             otlp_config: Default::default(),
             provider_kind: Default::default(),
             proxy: Default::default(),
@@ -1806,6 +1810,33 @@ impl Default for ObservabilityPipelinesWorkerTraces {
 }
 
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Otelcollector {
+    #[serde(default)]
+    pub gateway: OtelcollectorGateway,
+}
+
+impl Default for Otelcollector {
+    fn default() -> Self {
+        Self {
+            gateway: Default::default(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OtelcollectorGateway {
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub mode: bool,
+}
+
+impl Default for OtelcollectorGateway {
+    fn default() -> Self {
+        Self { mode: Default::default() }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct OtlpConfig {
     #[serde(default)]
     pub debug: OtlpConfigDebug,
@@ -1897,6 +1928,9 @@ pub struct OtlpConfigMetrics {
     #[serde(default)]
     pub histograms: OtlpConfigMetricsHistograms,
 
+    #[serde(default)]
+    pub infra_attributes: OtlpConfigMetricsInfraAttributes,
+
     #[serde(default = "defaults::default_bool::<true>")]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub instrumentation_scope_metadata_as_tags: bool,
@@ -1928,6 +1962,7 @@ impl Default for OtlpConfigMetrics {
             delta_ttl: defaults::default_u64::<i64, 3600>(),
             enabled: defaults::default_bool::<true>(),
             histograms: Default::default(),
+            infra_attributes: Default::default(),
             instrumentation_scope_metadata_as_tags: defaults::default_bool::<true>(),
             resource_attributes_as_tags: Default::default(),
             summaries: Default::default(),
@@ -1956,6 +1991,21 @@ impl Default for OtlpConfigMetricsHistograms {
         Self {
             mode: defaults::datadog_configuration_otlp_config_metrics_histograms_mode(),
             send_aggregation_metrics: Default::default(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OtlpConfigMetricsInfraAttributes {
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub as_tags: bool,
+}
+
+impl Default for OtlpConfigMetricsInfraAttributes {
+    fn default() -> Self {
+        Self {
+            as_tags: Default::default(),
         }
     }
 }

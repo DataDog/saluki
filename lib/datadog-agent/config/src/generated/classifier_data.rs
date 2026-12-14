@@ -901,13 +901,6 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
-        yaml_path: "otlp_config.metrics.infra_attributes.as_tags",
-        support_level: SupportLevel::Incompatible(Severity::Low),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Otlp]),
-        default: DefaultValue::Json("false"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
         yaml_path: "otlp_config.receiver.protocols.grpc.include_metadata",
         support_level: SupportLevel::Incompatible(Severity::Medium),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Otlp]),

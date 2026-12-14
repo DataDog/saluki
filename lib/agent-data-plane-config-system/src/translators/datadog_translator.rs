@@ -82,11 +82,14 @@ impl<'a> DatadogTranslator<'a> {
     pub(crate) fn translate(mut self) -> (SalukiConfiguration, Option<TranslateErrors>) {
         let datadog = self.datadog;
         let errors = drive(datadog, &mut self).err();
+
+        // Apply values that need to be calculated from two or more inputs.
         self.apply_deprecated_max_tps_alias();
         self.detect_receiver_tls();
         self.resolve_v3_sketch_payload_limits();
         self.drop_regex_tag_filters_shadowed_by_exact_ones();
         self.warn_on_alternate_traces_intake_without_url();
+        self.resolve_otlp_metrics_infra_attributes_as_tags();
         (self.config, errors)
     }
 
@@ -173,6 +176,22 @@ impl<'a> DatadogTranslator<'a> {
                 "`{prefix}.traces.enabled` is set but `{prefix}.traces.url` is empty: sending traces to the endpoint \
                  that applies without it."
             );
+        }
+    }
+
+    /// Turns `otlp_config.metrics.infra_attributes.as_tags` off when `resource_attributes_as_tags` is on, with a warning.
+    ///
+    /// The Agent does the same in `comp/otelcol/otlp/config.go`: every resource attribute already becomes a tag, so a
+    /// `datadog.container.tag.` copy of each custom tag would also arrive as a raw tag.
+    fn resolve_otlp_metrics_infra_attributes_as_tags(&mut self) {
+        let metrics = &mut self.config.domains.otlp.metrics;
+        if metrics.infra_attributes_as_tags && metrics.resource_attributes_as_tags {
+            warn!(
+                "Both `otlp_config.metrics.infra_attributes.as_tags` and \
+                 `otlp_config.metrics.resource_attributes_as_tags` are `true`. Ignoring \
+                 `otlp_config.metrics.infra_attributes.as_tags`."
+            );
+            metrics.infra_attributes_as_tags = false;
         }
     }
 
@@ -1736,6 +1755,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.dogstatsd.origin.unified = value;
     }
 
+    fn consume_otelcollector_gateway_mode(&mut self, value: bool) {
+        self.config.domains.traces.otel_gateway_mode = value;
+    }
+
     fn consume_otlp_config_debug_verbosity(&mut self, value: String) {
         // The schema default is `basic`, which would turn the output on for every user, so only a configured value
         // counts. A section declared without a `verbosity` is indistinguishable from an unset one, and stays off.
@@ -1786,6 +1809,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_otlp_config_metrics_histograms_send_aggregation_metrics(&mut self, value: bool) {
         self.config.domains.otlp.metrics.send_histogram_aggregations = value;
+    }
+
+    fn consume_otlp_config_metrics_infra_attributes_as_tags(&mut self, value: bool) {
+        self.config.domains.otlp.metrics.infra_attributes_as_tags = value;
     }
 
     fn consume_otlp_config_metrics_resource_attributes_as_tags(&mut self, value: bool) {
@@ -2287,6 +2314,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{DatadogTranslator, DEFAULT_SKETCH_SHADOW_SAMPLE_RATE};
+    use crate::compatibility::log_capture;
     use crate::saluki_only::SalukiOnly;
     use crate::source::SourceTree;
 
@@ -2488,6 +2516,19 @@ mod tests {
             translate_explicit(json!({ "apm_config": { "obfuscation": { "remove_stack_traces": true } } }));
         assert!(errors.is_none(), "translation should succeed: {errors:?}");
         assert!(config.domains.traces.obfuscation.remove_stack_traces);
+    }
+
+    #[test]
+    fn otelcollector_gateway_mode_translates() {
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none(), "translation should succeed: {errors:?}");
+        assert!(!config.domains.traces.otel_gateway_mode);
+
+        for mode in [true, false] {
+            let (config, errors) = translate_explicit(json!({ "otelcollector": { "gateway": { "mode": mode } } }));
+            assert!(errors.is_none(), "translation should succeed: {errors:?}");
+            assert_eq!(config.domains.traces.otel_gateway_mode, mode);
+        }
     }
 
     #[test]
@@ -5017,6 +5058,52 @@ mod tests {
 
             assert!(errors.is_none());
             assert_eq!(config.domains.otlp.receiver.grpc.max_recv_msg_size_mib, expected);
+        }
+    }
+
+    #[test]
+    fn otlp_metrics_infra_attributes_as_tags_defaults_to_false() {
+        let (config, errors) = translate_explicit(json!({}));
+
+        assert!(errors.is_none());
+        assert!(!config.domains.otlp.metrics.infra_attributes_as_tags);
+    }
+
+    /// `resource_attributes_as_tags` turns `infra_attributes.as_tags` off with a warning, as in the Agent's
+    /// `comp/otelcol/otlp/config.go`.
+    #[test]
+    fn otlp_metrics_infra_attributes_as_tags_yields_to_resource_attributes_as_tags() {
+        for (as_tags, resource_attributes_as_tags, expected) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, false),
+            (true, true, false),
+        ] {
+            let ((config, errors), events) = log_capture::capture(|| {
+                translate_explicit(json!({
+                    "otlp_config": { "metrics": {
+                        "infra_attributes": { "as_tags": as_tags },
+                        "resource_attributes_as_tags": resource_attributes_as_tags,
+                    } }
+                }))
+            });
+            let case = format!("as_tags: {as_tags}, resource_attributes_as_tags: {resource_attributes_as_tags}");
+
+            assert!(errors.is_none(), "{case}: {errors:?}");
+            let metrics = &config.domains.otlp.metrics;
+            assert_eq!(metrics.infra_attributes_as_tags, expected, "{case}");
+            assert_eq!(
+                metrics.resource_attributes_as_tags, resource_attributes_as_tags,
+                "{case}"
+            );
+            let warnings = events
+                .iter()
+                .filter(|event| {
+                    event.level == tracing::Level::WARN
+                        && event.fields["message"].contains("otlp_config.metrics.infra_attributes.as_tags")
+                })
+                .count();
+            assert_eq!(warnings, usize::from(as_tags && resource_attributes_as_tags), "{case}");
         }
     }
 

@@ -101,7 +101,6 @@ tracking.
 | `otlp_config.logs.batch.flush_timeout`                          | OTLP logs exporter batch flush timeout            | [#2973] |
 | `otlp_config.logs.batch.max_size`                               | OTLP logs exporter batch max size                 | [#2973] |
 | `otlp_config.logs.batch.min_size`                               | OTLP logs exporter batch min size                 | [#2973] |
-| `otlp_config.metrics.infra_attributes.as_tags`                  | Promote infrastructure attributes to tags         | [#2559] |
 | `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091] |
 | `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091] |
 | `vector.logs.dual_ship`                                         | Also send logs to OPW, keep Datadog primary       | [#2973] |
@@ -645,15 +644,12 @@ default values.
 | `forwarder_high_prio_buffer_size`                               | High-priority request queue size                 |
 | `forwarder_num_workers`                                         | Concurrent forwarder workers                     |
 | `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop          |
-| `log_enabled`                                                   | Deprecated name for `logs_enabled`               |
 | `log_level`                                                     | Log verbosity directives                         |
 | `logs_config.processing_rules`                                  | Global logs processing rules                     |
 | `logs_config.tag_filters`                                       | Include/exclude filters on log tags              |
-| `logs_enabled`                                                  | Enable the logs agent                            |
 | `min_tls_version`                                               | Minimum TLS version for HTTPS connections        |
 | `multi_region_failover.enabled`                                 | Enable multi-region failover mode                |
 | `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                  |
-| `otlp_config.logs.enabled`                                      | Enable OTLP logs ingestion                       |
 | `secret_backend_command`                                        | Path to the Agent secret-fetch executable        |
 | `secret_refresh_on_api_key_failure_interval`                    | Minutes between secret refreshes after a 403     |
 | `serializer_zstd_compressor_level`                              | Zstd compression level (Agent)                   |
@@ -1103,16 +1099,6 @@ topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
 Support is partial because ADP does not apply this timeout only to a forwarder component. It
 bounds graceful shutdown for the full Saluki topology.
 
-### `log_enabled`
-
-The core Agent treats `log_enabled` as a deprecated spelling of `logs_enabled`: the logs agent
-runs when either key is `true`, and the Agent logs a deprecation warning when `log_enabled` is
-`true`. ADP reads it the same way, but doesn't log the warning.
-
-Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. ADP doesn't yet
-apply the Agent's check that starts no OTLP receiver at all when `otlp_config.logs.enabled` is
-`true` but the logs agent isn't enabled: ADP still serves OTLP metrics and traces then.
-
 ### `log_level`
 
 ADP accepts `log_level` as the startup logging control. A plain level applies to
@@ -1178,17 +1164,6 @@ file: like a map, with weakly typed patterns, and with an error for an unknown f
 decodes a string that a secret resolves to more strictly, with `encoding/json`: it ignores an
 unknown field, and rejects a pattern that isn't a JSON string.
 
-### `logs_enabled`
-
-The core Agent runs its logs agent when `logs_enabled` (or its deprecated spelling
-`log_enabled`) is `true`. Its OTLP receiver needs the logs agent for OTLP logs: when
-`otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
-and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
-
-Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. It doesn't yet
-apply the check that starts no OTLP receiver at all: ADP still serves OTLP metrics and traces
-then.
-
 ### `min_tls_version`
 
 ADP supports `min_tls_version` for Datadog intake forwarding through the shared Datadog
@@ -1246,17 +1221,6 @@ The format of the lines is ADP's own. `detailed` prints trace and span IDs as li
 partial because of this format, and because ADP doesn't read the section's other settings, such as log sampling.
 ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
 signal. Issue #3281 tracks this.
-
-### `otlp_config.logs.enabled`
-
-The core Agent serves OTLP logs only when `otlp_config.logs.enabled` is `true`. Otherwise its
-OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented` or HTTP 404.
-When it's `true` but `logs_enabled` isn't, the Agent logs an error and starts no OTLP
-receiver at all.
-
-Like the core Agent, ADP serves OTLP logs only when `otlp_config.logs.enabled` and `logs_enabled`
-are both `true`. ADP doesn't yet apply the Agent's check that starts no OTLP receiver at all when
-`logs_enabled` isn't `true`: ADP still serves OTLP metrics and traces then.
 
 ### `secret_backend_command`
 
@@ -1659,6 +1623,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `ipc_address`                                                                              | Deprecated `cmd_host`; takes precedence when set   |
 | `ipc_cert_file_path`                                                                       | Agent IPC certificate file path                    |
 | `kubernetes_kubelet_nodename`                                                              | Kubernetes node name for EKS Fargate static tags   |
+| `log_enabled`                                                                              | Deprecated name for `logs_enabled`                 |
 | `log_file_max_rolls`                                                                       | Max rolled log files to retain                     |
 | `log_file_max_size`                                                                        | Max log file size before rolling                   |
 | `log_format_json`                                                                          | Emit logs as JSON                                  |
@@ -1666,6 +1631,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `log_payloads`                                                                             | Debug-log decoded payload contents before encoding |
 | `log_to_console`                                                                           | Write logs to the console                          |
 | `log_to_syslog`                                                                            | Write logs to syslog                               |
+| `logs_enabled`                                                                             | Enable the logs agent                              |
 | `metric_filterlist`                                                                        | Metric name blocklist                              |
 | `metric_filterlist_match_prefix`                                                           | Blocklist uses prefix matching                     |
 | `metric_filterlist_prefix`                                                                 | Per-entry metric prefix blocklist rules            |
@@ -1682,11 +1648,14 @@ The following settings work in ADP with the same behavior as the core agent.
 | `observability_pipelines_worker.traces.enabled`                                            | Route traces and stats to OPW                      |
 | `observability_pipelines_worker.traces.url`                                                | OPW traces intake URL                              |
 | `origin_detection_unified`                                                                 | Unified origin detection mode                      |
+| `otelcollector.gateway.mode`                                                               | Tag trace payloads as sent by an OTel gateway      |
+| `otlp_config.logs.enabled`                                                                 | Enable OTLP logs ingestion                         |
 | `otlp_config.logs.infra_attributes.tags_as_ddtags`                                         | Write infra tags as `ddtags` on OTLP logs          |
 | `otlp_config.metrics.delta_ttl`                                                            | TTL (seconds) for cached delta-conversion points   |
 | `otlp_config.metrics.enabled`                                                              | Accept OTLP metrics                                |
 | `otlp_config.metrics.histograms.mode`                                                      | OTLP histogram bucket reporting mode               |
 | `otlp_config.metrics.histograms.send_aggregation_metrics`                                  | Emit OTLP histogram aggregation metrics.           |
+| `otlp_config.metrics.infra_attributes.as_tags`                                             | Promote infrastructure attributes to tags          |
 | `otlp_config.metrics.instrumentation_scope_metadata_as_tags`                               | Add instrumentation scope metadata as metric tags. |
 | `otlp_config.metrics.resource_attributes_as_tags`                                          | Add scalar resource attributes as raw tags.        |
 | `otlp_config.metrics.summaries.mode`                                                       | OTLP summary quantile reporting mode.              |
@@ -2026,6 +1995,11 @@ ADP uses this only in standalone mode, where the fixed host provider reports it 
 it's unset or empty, ADP sends data without a host, as the Agent does in sidecar deployments
 such as ECS Fargate. In connected mode the hostname comes from the Datadog Agent.
 
+### `log_enabled`
+
+The core Agent treats `log_enabled` as a deprecated spelling of `logs_enabled`: the logs agent
+runs when either key is `true`. ADP reads it the same way.
+
 ### Payload debug logging (`log_payloads`)
 
 ADP supports `log_payloads` for debugging metric, event, and service check payload contents
@@ -2047,6 +2021,16 @@ To enable syslog logging, set `log_to_syslog: true`. Console logging remains con
 empty while syslog logging is enabled, ADP uses the platform default local syslog socket:
 `unixgram:///dev/log` on Linux and `unixgram:///var/run/syslog` on macOS. Set
 `syslog_rfc: true` when the receiving syslog daemon expects the Agent's RFC-style header.
+
+### `logs_enabled`
+
+The core Agent runs its logs agent when `logs_enabled` (or its deprecated spelling
+`log_enabled`) is `true`. Its OTLP receiver needs the logs agent for OTLP logs: when
+`otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
+and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
+
+ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+receiver, while its other pipelines keep running.
 
 ### DogStatsD metric blocklists
 
@@ -2103,6 +2087,16 @@ and no longer matches `env`. Tags that are kept are sent unchanged. See
 `SPEC.md` in the `datadog-agent-tag-normalization` crate (`lib/datadog-agent/tag-normalization/`)
 for the rules.
 
+### `otlp_config.logs.enabled`
+
+The core Agent serves OTLP logs only when `otlp_config.logs.enabled` is `true`. Otherwise its
+OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented` or HTTP 404.
+When it's `true` but the logs agent isn't enabled (neither `logs_enabled` nor its deprecated
+spelling `log_enabled` is `true`), the Agent logs an error and starts no OTLP receiver at all.
+
+ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+receiver, while its other pipelines keep running.
+
 ### `otlp_config.logs.infra_attributes.tags_as_ddtags`
 
 Controls whether custom infrastructure tags on OTLP logs become the `ddtags` of each log record instead of
@@ -2123,6 +2117,19 @@ Raise this for high-cardinality or low-frequency series that report infrequently
 trip spurious "initial value" resets; lower it to bound memory use when many short-lived
 series are seen.
 
+### `otlp_config.metrics.infra_attributes.as_tags`
+
+Controls whether custom infrastructure tags become tags on OTLP metrics. ADP writes the entity and global tags
+of each resource into its resource attributes. The default `false` keeps a custom tag, such as a Kubernetes
+label that the tagger adds, as a resource attribute only, so it isn't a metric tag. When `true`, custom tags
+also become metric tags. Unified service tags, Kubernetes Datadog tag keys, and keys with the
+`datadog.container.tag.` prefix become metric tags in both cases.
+
+When `otlp_config.metrics.resource_attributes_as_tags` is `true`, ADP logs a warning and turns this setting
+off. Every resource attribute, including each custom tag, then becomes a metric tag.
+
+ADP resolves these tags at the cardinality that `otlp_config.metrics.tag_cardinality` sets.
+
 ### `otlp_config.metrics.summaries.mode`
 
 Controls how summary quantiles are reported. The default `gauges` emits one gauge metric per quantile. Set this
@@ -2141,9 +2148,10 @@ or `keep` to always report it.
 
 ### `otlp_config.metrics.tag_cardinality`
 
-Controls the cardinality of entity and global tags added to OTLP metrics. The default `low` adds
-low-cardinality workload tags. Set this to `orchestrator` or `high` only when the resulting additional metric
-series are acceptable. Set it to `none` to disable entity and global tag enrichment.
+Controls the cardinality of the entity and global tags that ADP adds to OTLP metrics. The default `low` adds
+low-cardinality workload tags. Set this to `orchestrator` or `high` only when the additional metric series are
+acceptable. The value `none` adds no entity or global tags. A metric from a detected container still gets the
+`container_id` tag, so each container still has its own series.
 
 ### `otlp_config.receiver.protocols.grpc.endpoint`
 
@@ -2321,8 +2329,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#2425]: https://github.com/DataDog/saluki/issues/2425
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
-[#2559]: https://github.com/DataDog/saluki/issues/2559
-[#2969]: https://github.com/DataDog/saluki/issues/2969
 [#2973]: https://github.com/DataDog/saluki/issues/2973
 [#2974]: https://github.com/DataDog/saluki/issues/2974
 [#2975]: https://github.com/DataDog/saluki/issues/2975

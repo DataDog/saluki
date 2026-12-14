@@ -2238,18 +2238,12 @@ inventory:
     description: "Kubernetes node name for EKS Fargate static tags"
 
   log_enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Deprecated name for `logs_enabled`"
     documentation: |-
       The core Agent treats `log_enabled` as a deprecated spelling of `logs_enabled`: the logs agent
-      runs when either key is `true`, and the Agent logs a deprecation warning when `log_enabled` is
-      `true`. ADP reads it the same way, but doesn't log the warning.
-
-      Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. ADP doesn't yet
-      apply the Agent's check that starts no OTLP receiver at all when `otlp_config.logs.enabled` is
-      `true` but the logs agent isn't enabled: ADP still serves OTLP metrics and traces then.
-    issue: "#2969"
+      runs when either key is `true`. ADP reads it the same way.
 
   log_file_max_rolls:
     support: full
@@ -3032,7 +3026,7 @@ inventory:
       logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Enable the logs agent"
     documentation: |-
@@ -3041,10 +3035,8 @@ inventory:
       `otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
       and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
 
-      Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. It doesn't yet
-      apply the check that starts no OTLP receiver at all: ADP still serves OTLP metrics and traces
-      then.
-    issue: "#2969"
+      ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+      receiver, while its other pipelines keep running.
 
   metric_filterlist:
     support: full
@@ -3419,6 +3411,11 @@ inventory:
     pipelines: [dogstatsd]
     description: "Unified origin detection mode"
 
+  otelcollector.gateway.mode:
+    support: full
+    pipelines: [traces]
+    description: "Tag trace payloads as sent by an OTel gateway"
+
   otlp_config.debug.verbosity:
     support: partial
     pipelines: [otlp]
@@ -3497,19 +3494,17 @@ inventory:
       logs is revisited with OTLP signal gating (#2969).
 
   otlp_config.logs.enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Enable OTLP logs ingestion"
     documentation: |-
       The core Agent serves OTLP logs only when `otlp_config.logs.enabled` is `true`. Otherwise its
       OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented` or HTTP 404.
-      When it's `true` but `logs_enabled` isn't, the Agent logs an error and starts no OTLP
-      receiver at all.
+      When it's `true` but the logs agent isn't enabled (neither `logs_enabled` nor its deprecated
+      spelling `log_enabled` is `true`), the Agent logs an error and starts no OTLP receiver at all.
 
-      Like the core Agent, ADP serves OTLP logs only when `otlp_config.logs.enabled` and `logs_enabled`
-      are both `true`. ADP doesn't yet apply the Agent's check that starts no OTLP receiver at all when
-      `logs_enabled` isn't `true`: ADP still serves OTLP metrics and traces then.
-    issue: "#2969"
+      ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+      receiver, while its other pipelines keep running.
 
   otlp_config.logs.infra_attributes.tags_as_ddtags:
     support: full
@@ -3583,15 +3578,20 @@ inventory:
     description: "Emit OTLP histogram aggregation metrics."
 
   otlp_config.metrics.infra_attributes.as_tags:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2559"
+    support: full
     pipelines: [otlp]
     description: "Promote infrastructure attributes to tags"
     documentation: |-
-      ADP always adds resolved workload and global tags to native OTLP metrics. It does not currently honor this
-      setting's control over custom tag promotion. In proxy mode, the downstream core Agent owns this processing.
+      Controls whether custom infrastructure tags become tags on OTLP metrics. ADP writes the entity and global tags
+      of each resource into its resource attributes. The default `false` keeps a custom tag, such as a Kubernetes
+      label that the tagger adds, as a resource attribute only, so it isn't a metric tag. When `true`, custom tags
+      also become metric tags. Unified service tags, Kubernetes Datadog tag keys, and keys with the
+      `datadog.container.tag.` prefix become metric tags in both cases.
+
+      When `otlp_config.metrics.resource_attributes_as_tags` is `true`, ADP logs a warning and turns this setting
+      off. Every resource attribute, including each custom tag, then becomes a metric tag.
+
+      ADP resolves these tags at the cardinality that `otlp_config.metrics.tag_cardinality` sets.
 
   otlp_config.metrics.instrumentation_scope_metadata_as_tags:
     support: full
@@ -3633,9 +3633,10 @@ inventory:
     pipelines: [otlp]
     description: "Tag cardinality for OTLP metric entity enrichment."
     documentation: |-
-      Controls the cardinality of entity and global tags added to OTLP metrics. The default `low` adds
-      low-cardinality workload tags. Set this to `orchestrator` or `high` only when the resulting additional metric
-      series are acceptable. Set it to `none` to disable entity and global tag enrichment.
+      Controls the cardinality of the entity and global tags that ADP adds to OTLP metrics. The default `low` adds
+      low-cardinality workload tags. Set this to `orchestrator` or `high` only when the additional metric series are
+      acceptable. The value `none` adds no entity or global tags. A metric from a detected container still gets the
+      `container_id` tag, so each container still has its own series.
 
   otlp_config.metrics.tags:
     support: full
@@ -6184,7 +6185,6 @@ excluded:
   otelcollector.extension_url: "ignored in initial audit 2026-04-23"
   otelcollector.flare.timeout: "ignored in initial audit 2026-04-23"
   otelcollector.gateway.daemonset: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
-  otelcollector.gateway.mode: "ignored in initial audit 2026-04-23"
   otelcollector.installation_method: "ignored in initial audit 2026-04-23"
   otelcollector.opamp.endpoint: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
   otelcollector.opamp.reports_raw_config: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
