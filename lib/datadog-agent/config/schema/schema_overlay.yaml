@@ -3974,8 +3974,18 @@ inventory:
       Setting `write_buffer_size` has no effect in ADP.
 
   otlp_config.receiver.protocols.http.compression_algorithms:
-    support: unknown
+    support: none
+    severity: low
+    planned: false
+    pipelines: [otlp]
     description: "HTTP compression algorithms"
+    documentation: |-
+      The Datadog Agent uses `compression_algorithms` to choose which `Content-Encoding` values the
+      OTLP HTTP receiver decodes. When it is unset, the Agent decodes all of them: `gzip`, `zstd`,
+      `zlib`, `deflate`, `snappy`, `x-snappy-framed`, and `lz4`.
+
+      ADP always decodes this default set and ignores the setting. Proxied signals are not decoded:
+      the upstream receiver applies its own setting.
 
   otlp_config.receiver.protocols.http.cors.allowed_headers:
     support: full

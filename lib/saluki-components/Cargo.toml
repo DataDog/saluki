@@ -27,6 +27,7 @@ datadog-agent-metrics-v3 = { workspace = true }
 datadog-protos = { workspace = true }
 ddsketch = { workspace = true }
 faster-hex = { workspace = true }
+flate2 = { workspace = true, features = ["rust_backend"] }
 float-cmp = { workspace = true, features = ["ratio"] }
 fnv = { workspace = true }
 foldhash = { workspace = true }
@@ -43,6 +44,7 @@ itoa = { workspace = true }
 libdd-trace-normalization = { workspace = true }
 libdd-trace-obfuscation = { workspace = true }
 lru-slab = { workspace = true }
+lz4_flex = { workspace = true, features = ["checked-decode", "frame", "safe-decode", "safe-encode"] }
 memchr = { workspace = true }
 metrics = { workspace = true }
 opentelemetry-semantic-conventions = { workspace = true, features = [
@@ -81,6 +83,7 @@ sha2 = { workspace = true }
 simdutf8 = { workspace = true }
 smallvec = { workspace = true }
 snafu = { workspace = true }
+snap = { workspace = true }
 stringtheory = { workspace = true }
 thingbuf = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = [

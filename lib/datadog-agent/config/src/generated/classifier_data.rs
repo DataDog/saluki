@@ -1048,6 +1048,13 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
+        yaml_path: "otlp_config.receiver.protocols.http.compression_algorithms",
+        support_level: SupportLevel::Incompatible(Severity::Low),
+        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Otlp]),
+        default: DefaultValue::Missing,
+        presence_matters: false,
+    },
+    ClassifierEntry {
         yaml_path: "otlp_config.receiver.protocols.http.include_metadata",
         support_level: SupportLevel::Incompatible(Severity::Medium),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Otlp]),

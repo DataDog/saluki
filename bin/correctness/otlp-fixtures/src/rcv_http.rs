@@ -7,10 +7,15 @@
 //!
 //! A JSON body is the OTLP JSON form of the request that the protobuf body of the same signal holds.
 //!
+//! A compressed body is a protobuf metrics request, compressed with the encoding that its probe names. The case sends it
+//! with the matching `Content-Encoding`.
+//!
 //! An ID body is a protobuf traces request with an identifier of the wrong length, which OTLP does not allow. Its
 //! spans are from the service `otlp-rcv-http`, like the spans of the `traces` bodies. A receiver that refuses the body
 //! delivers none of its spans, so the exact count of spans of that service at an intake shows that no span of an ID
 //! body arrived.
+
+use std::io::Write as _;
 
 use otlp_protos::opentelemetry::proto::{
     collector::{metrics::v1::ExportMetricsServiceRequest, trace::v1::ExportTraceServiceRequest},
@@ -70,6 +75,17 @@ const PROTOBUF_PROBES: [&str; 8] = [
 /// The probes whose body is a JSON metrics request.
 const JSON_PROBES: [&str; 1] = ["metrics_json"];
 
+/// Compresses a body.
+type Compress = fn(&[u8]) -> Vec<u8>;
+
+/// The probes whose body is a compressed protobuf metrics request, each with the extension of its file and the function
+/// that compresses it.
+const COMPRESSED_PROBES: [(&str, &str, Compress); 3] = [
+    ("metrics_zstd", "zst", zstd),
+    ("metrics_snappy", "sz", snappy),
+    ("metrics_lz4", "lz4", lz4),
+];
+
 /// The name of the metric that the body of `probe` holds.
 fn metric_name(probe: &str) -> String {
     format!("otlp.rcv.http.{}.probe", probe)
@@ -77,6 +93,24 @@ fn metric_name(probe: &str) -> String {
 
 fn metrics_request(probe: &str) -> ExportMetricsServiceRequest {
     metrics::unit_gauge_request(SERVICE, &metric_name(probe))
+}
+
+fn zstd(data: &[u8]) -> Vec<u8> {
+    zstd::encode_all(data, 3).expect("should not fail to compress with zstd")
+}
+
+/// Compresses `data` in the snappy block format, which the Collector's `otlphttp` exporter sends as `snappy`.
+fn snappy(data: &[u8]) -> Vec<u8> {
+    snap::raw::Encoder::new()
+        .compress_vec(data)
+        .expect("should not fail to compress with snappy")
+}
+
+/// Compresses `data` in the LZ4 frame format.
+fn lz4(data: &[u8]) -> Vec<u8> {
+    let mut encoder = lz4_flex::frame::FrameEncoder::new(Vec::new());
+    encoder.write_all(data).expect("should not fail to compress with LZ4");
+    encoder.finish().expect("should not fail to finish an LZ4 frame")
 }
 
 fn traces_request() -> ExportTraceServiceRequest {
@@ -141,6 +175,12 @@ pub fn bodies() -> Vec<(String, Vec<u8>)> {
     let mut bodies = Vec::new();
     for probe in PROTOBUF_PROBES {
         bodies.push((format!("{}.pb", probe), metrics_request(probe).encode_to_vec()));
+    }
+    for (probe, extension, compress) in COMPRESSED_PROBES {
+        bodies.push((
+            format!("{}.pb.{}", probe, extension),
+            compress(&metrics_request(probe).encode_to_vec()),
+        ));
     }
     for probe in JSON_PROBES {
         bodies.push((
@@ -261,6 +301,8 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read as _;
+
     use super::*;
 
     fn body(name: &str) -> Vec<u8> {
@@ -287,7 +329,12 @@ mod tests {
 
     #[test]
     fn each_metrics_body_holds_one_metric_that_no_other_probe_selects() {
-        let probes: Vec<&str> = PROTOBUF_PROBES.iter().chain(&JSON_PROBES).copied().collect();
+        let probes: Vec<&str> = PROTOBUF_PROBES
+            .iter()
+            .chain(&JSON_PROBES)
+            .copied()
+            .chain(COMPRESSED_PROBES.iter().map(|(probe, _, _)| *probe))
+            .collect();
         for probe in &probes {
             let request = metrics_request(probe);
             let names = metric_names(&request);
@@ -338,10 +385,13 @@ mod tests {
                 "metrics_br.pb",
                 "metrics_gzip.pb",
                 "metrics_json.json",
+                "metrics_lz4.pb.lz4",
                 "metrics_no_content_type.pb",
                 "metrics_protobuf.pb",
                 "metrics_protobuf_charset.pb",
+                "metrics_snappy.pb.sz",
                 "metrics_text_plain.pb",
+                "metrics_zstd.pb.zst",
                 "traces.json",
                 "traces.pb",
                 "traces_short_parent_id.pb",
@@ -460,6 +510,33 @@ mod tests {
 
         assert_eq!(request, metrics_request("metrics_br"));
         assert_eq!(metric_names(&request), ["otlp.rcv.http.metrics_br.probe"]);
+    }
+
+    #[test]
+    fn each_compressed_body_decodes_to_the_request_of_its_probe() {
+        let decoded = [
+            (
+                "metrics_zstd",
+                zstd::decode_all(body("metrics_zstd.pb.zst").as_slice()).unwrap(),
+            ),
+            (
+                "metrics_snappy",
+                snap::raw::Decoder::new()
+                    .decompress_vec(&body("metrics_snappy.pb.sz"))
+                    .unwrap(),
+            ),
+            (
+                "metrics_lz4",
+                lz4_flex::frame::FrameDecoder::new(body("metrics_lz4.pb.lz4").as_slice())
+                    .bytes()
+                    .collect::<Result<_, _>>()
+                    .unwrap(),
+            ),
+        ];
+        for (probe, bytes) in decoded {
+            let request = ExportMetricsServiceRequest::decode(bytes.as_slice()).unwrap();
+            assert_eq!(request, metrics_request(probe), "{}", probe);
+        }
     }
 
     #[test]
