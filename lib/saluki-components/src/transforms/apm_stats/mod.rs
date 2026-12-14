@@ -512,11 +512,11 @@ impl ApmStats {
                 .unwrap_or_default()
         };
 
-        // The base service comes from the local root span alone, which is the root that single span sampling removed
-        // when there is one, through the registry that peer tags use, so a remapped attribute counts. A trace without
-        // one has an empty base service.
+        // The base service comes from the local root span alone, which is the root from before the sampler pruned
+        // the trace when there is one, through the registry that peer tags use, so a remapped attribute counts. A trace
+        // without one has an empty base service.
         let base_service = trace
-            .dropped_root
+            .original_root
             .as_deref()
             .or_else(|| get_root_span_index(trace.spans()).and_then(|idx| trace.spans().get(idx)))
             .and_then(|root| {
@@ -2759,7 +2759,7 @@ mod tests {
             ),
         ];
 
-        for (name, remapped, dropped_root, spans, expected) in cases {
+        for (name, remapped, original_root, spans, expected) in cases {
             let transform = if remapped {
                 &remapped_transform
             } else {
@@ -2772,7 +2772,7 @@ mod tests {
                 },
             ] {
                 let mut trace = Trace::new(spans.clone(), ingest_info);
-                trace.dropped_root = dropped_root.map(|attributes| Box::new(span(1, 0, attributes)));
+                trace.original_root = original_root.map(|attributes| Box::new(span(1, 0, attributes)));
                 let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
                 assert_eq!(key.base_service, expected, "{name}");
             }
