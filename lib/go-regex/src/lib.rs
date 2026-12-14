@@ -59,7 +59,7 @@
 //! - **Default nesting limit**: [`Limits::nesting`] uses Go's expression-height metric, where non-capturing groups
 //!   add zero height. It defaults to `250` rather than Go's `1000` because `regex-automata`'s Thompson NFA compiler
 //!   recurses on the call stack, which can overflow a 2 MiB thread stack at deeper nesting. Callers with larger
-//!   stacks can raise it via [`RegexBuilder::limits`]. Non-capturing groups also count against the parser's limit of
+//!   stacks can raise it via [`RegexBuilder::limits`]. Non-capturing groups also count against the parser limit of
 //!   `2 * nesting + 16` levels of syntactic nesting.
 //! - **Capture name lookup**: Use [`Regex::subexp_index`] instead of [`regex::Captures::name`]. Go allows duplicate
 //!   and digit-leading capture names that Rust's `regex` rejects, so the emitted pattern leaves those groups unnamed.
@@ -111,7 +111,7 @@ pub struct Limits {
     pub compiled_bytes: usize,
     /// Maximum number of runes across all character classes, counting 2 for each range as Go does.
     ///
-    /// Defaults to 33,554,432, Go's `maxRunes`. Go rejects a pattern past it as "expression too large".
+    /// Defaults to 33,554,432, Go's `maxRunes`. Go rejects a pattern past it as `expression too large`.
     pub class_runes: usize,
 }
 

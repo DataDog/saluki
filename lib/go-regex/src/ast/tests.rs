@@ -193,7 +193,7 @@ fn class_runes_count_two_for_each_range_under_the_active_case_flag() {
 
 #[test]
 fn many_large_classes_fail_fast_at_the_default_rune_limit() {
-    // Go rejects 300,000 `\pL` as "expression too large". Translating every class first would use gigabytes.
+    // Go rejects 300,000 `\pL` as `expression too large`. Translating every class first would use gigabytes.
     let err = Regex::new(&r"\pL".repeat(300_000)).expect_err("300,000 `\\pL` exceed Go's rune limit");
     assert_eq!(err.kind(), ErrorKind::ResourceLimit);
     assert_eq!(err.message(), "character classes exceed rune limit");

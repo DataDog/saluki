@@ -1,6 +1,6 @@
 //! Iterative AST validation and rewriting for Go regular expression semantics.
 //!
-//! Validates resource bounds and Go repetition limits without recursing on the call stack. Rewrites Perl classes
+//! Validates resource bounds and Go repetition limits without recursion on the call stack. Rewrites Perl classes
 //! (`\d`, `\w`, `\s`, and their negations), word boundaries (`\b`, `\B`), and zero-count repetitions while preserving
 //! Unicode case folding under `(?i)`.
 
@@ -125,7 +125,7 @@ pub(crate) struct ClassRunesExceeded;
 /// Counts the runes of the character classes in `ast` as Go's parser does, and fails past `limit`.
 ///
 /// Go's parser adds 2 runes for each range of each character class, and rejects a pattern past `maxRunes` as
-/// "expression too large". `regex` translates every class before it checks the compiled size, so a long run of large
+/// `expression too large`. `regex` translates every class before it checks the compiled size, so a long run of large
 /// classes such as `\pL` uses gigabytes of memory first. This check translates one class at a time, reuses the count
 /// of an identical class, and stops at the first class past the limit.
 ///
