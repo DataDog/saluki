@@ -23,19 +23,29 @@ pub(super) enum MetricTypeOverrideWarningKind {
 
 const METRIC_TYPE_ATTRIBUTE_KEY: &str = "datadog.metric.as_type";
 
+/// Returns the resource's `datadog.metric.as_type` attribute, if any. The last of duplicate attributes wins.
+///
+/// Resolve this once per metric rather than once per data point.
+pub(super) fn resource_metric_type_attribute(resource_attributes: &[OtlpKeyValue]) -> Option<&OtlpKeyValue> {
+    resource_attributes
+        .iter()
+        .rev()
+        .find(|attribute| attribute.key == METRIC_TYPE_ATTRIBUTE_KEY)
+}
+
 /// Returns the metric-type override that the `datadog.metric.as_type` attribute requests, if the attribute exists.
 ///
-/// When `resource_attributes` is `Some`, a resource attribute with the key takes precedence over the data point
-/// attribute, and the last of duplicate resource attributes wins. This matches the Datadog Agent, which copies the
-/// resource attributes onto each data point when `resource_attributes_as_tags` is enabled. A missing or non-string
-/// value is `Unsupported("")`.
+/// A resource attribute (see [`resource_metric_type_attribute`]) takes precedence over the data point attribute. This
+/// matches the Datadog Agent, which copies the resource attributes onto each data point when
+/// `resource_attributes_as_tags` is enabled. A missing or non-string value is `Unsupported("")`.
 pub(super) fn metric_type_override<'a>(
-    attributes: &'a [OtlpKeyValue], resource_attributes: Option<&'a [OtlpKeyValue]>,
+    attributes: &'a [OtlpKeyValue], resource_attribute: Option<&'a OtlpKeyValue>,
 ) -> Option<MetricTypeOverride<'a>> {
-    let is_metric_type = |attribute: &&OtlpKeyValue| attribute.key == METRIC_TYPE_ATTRIBUTE_KEY;
-    let attribute = resource_attributes
-        .and_then(|resource_attributes| resource_attributes.iter().rev().find(is_metric_type))
-        .or_else(|| attributes.iter().find(is_metric_type))?;
+    let attribute = resource_attribute.or_else(|| {
+        attributes
+            .iter()
+            .find(|attribute| attribute.key == METRIC_TYPE_ATTRIBUTE_KEY)
+    })?;
     let value = attribute
         .value
         .as_ref()
