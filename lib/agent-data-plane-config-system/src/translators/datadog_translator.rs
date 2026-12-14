@@ -31,7 +31,7 @@ use agent_data_plane_config::domains::otlp::{
     InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_GRPC_KEEPALIVE_TIME, DEFAULT_GRPC_KEEPALIVE_TIMEOUT,
     DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
 };
-use agent_data_plane_config::domains::traces::{ApmFeature, ReplaceRule, SqlObfuscationMode, TagFilter};
+use agent_data_plane_config::domains::traces::{ApmFeature, ApmMode, ReplaceRule, SqlObfuscationMode, TagFilter};
 use agent_data_plane_config::shared::{EcsDeploymentMode, ForwarderHttpProtocol, V3SeriesMode};
 use agent_data_plane_config::{ConfigValue, Provenance, SalukiConfiguration};
 use bytesize::ByteSize;
@@ -348,6 +348,25 @@ fn parse_byte_size(key: &str, value: &str) -> Result<u64> {
 }
 
 /// Returns `None` for an empty `s`; otherwise returns `Some(s)`.
+/// Casts a raw value to a boolean: a boolean as is, a nonzero number as `true`, a null or empty string as `false`, and
+/// the strings `1`, `t`, `T`, `TRUE`, `true` and `True` as `true` and `0`, `f`, `F`, `FALSE`, `false` and `False` as
+/// `false`.
+///
+/// Returns `None` for any other string, and for a list or a map.
+fn cast_to_bool(value: &serde_json::Value) -> Option<bool> {
+    match value {
+        serde_json::Value::Null => Some(false),
+        serde_json::Value::Bool(value) => Some(*value),
+        serde_json::Value::Number(number) => number.as_f64().map(|number| number != 0.0),
+        serde_json::Value::String(value) => match value.as_str() {
+            "" | "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
+            "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
+            _ => None,
+        },
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => None,
+    }
+}
+
 fn non_empty(s: String) -> Option<String> {
     if s.is_empty() {
         None
@@ -741,6 +760,23 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         // Applied to the target rate after the drive completes; see
         // `apply_deprecated_max_tps_alias`.
         self.max_traces_per_second = value;
+    }
+
+    fn consume_apm_config_mode(&mut self, value: serde_json::Value) {
+        // An empty value is the schema default, which an unset key can't be told from. A value that isn't a string must
+        // not fail the load, so the key is read as written and dropped here with the other unsupported values.
+        let mode = match &value {
+            serde_json::Value::String(mode) => ApmMode::parse(mode),
+            _ => None,
+        };
+        // The warning leaves out the value: it can be any structure, and a misplaced section could hold secrets.
+        if mode.is_none() && !matches!(value.as_str(), Some("")) && !value.is_null() {
+            warn!(
+                config_key = "apm_config.mode",
+                "Invalid value for `apm_config.mode`. Expected `edge`; dropping the value."
+            );
+        }
+        self.config.domains.traces.mode = mode;
     }
 
     fn consume_apm_config_obfuscation_credit_cards_enabled(&mut self, value: bool) {
@@ -1755,8 +1791,18 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.dogstatsd.origin.unified = value;
     }
 
-    fn consume_otelcollector_gateway_mode(&mut self, value: bool) {
-        self.config.domains.traces.otel_gateway_mode = value;
+    fn consume_otelcollector_gateway_mode(&mut self, value: serde_json::Value) {
+        // A value that isn't a boolean must not stop ADP at startup, so the key is read as written and cast here: a
+        // value that can't be cast to a boolean reads as `false`. The warning leaves out the value: it can be any
+        // structure, and a misplaced section could hold secrets.
+        let mode = cast_to_bool(&value).unwrap_or_else(|| {
+            warn!(
+                config_key = "otelcollector.gateway.mode",
+                "Invalid value for `otelcollector.gateway.mode`. Expected a boolean; using `false`."
+            );
+            false
+        });
+        self.config.domains.traces.otel_gateway_mode = mode;
     }
 
     fn consume_otlp_config_debug_verbosity(&mut self, value: String) {
@@ -2305,7 +2351,7 @@ mod tests {
             CumulativeMonotonicMode, DebugVerbosity, InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_DELTA_TTL,
             DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
         },
-        traces::{ApmFeature, SqlObfuscationMode, TagFilter},
+        traces::{ApmFeature, ApmMode, SqlObfuscationMode, TagFilter},
     };
     use agent_data_plane_config::shared::{EcsDeploymentMode, V3SeriesMode};
     use agent_data_plane_config::{ConfigValue, SalukiConfiguration};
@@ -2528,6 +2574,49 @@ mod tests {
             let (config, errors) = translate_explicit(json!({ "otelcollector": { "gateway": { "mode": mode } } }));
             assert!(errors.is_none(), "translation should succeed: {errors:?}");
             assert_eq!(config.domains.traces.otel_gateway_mode, mode);
+        }
+    }
+
+    #[test]
+    fn otelcollector_gateway_mode_reads_a_value_that_is_not_a_boolean_as_false() {
+        let cases = [
+            (json!(true), true),
+            (json!("true"), true),
+            (json!(1), true),
+            (json!("1"), true),
+            (json!(false), false),
+            (json!("false"), false),
+            (json!(0), false),
+            (json!(null), false),
+            (json!(""), false),
+            (json!("disabled"), false),
+            (json!([true]), false),
+            (json!({ "a": true }), false),
+        ];
+        for (mode, expected) in cases {
+            let (config, errors) = translate_explicit(json!({ "otelcollector": { "gateway": { "mode": mode } } }));
+            assert!(errors.is_none(), "translation should succeed for {mode}: {errors:?}");
+            assert_eq!(config.domains.traces.otel_gateway_mode, expected, "for {mode}");
+        }
+    }
+
+    #[test]
+    fn apm_config_mode_keeps_only_edge_in_any_case() {
+        let cases = [
+            (json!({}), None),
+            (json!({ "apm_config": { "mode": "" } }), None),
+            (json!({ "apm_config": { "mode": "edge" } }), Some(ApmMode::Edge)),
+            (json!({ "apm_config": { "mode": "EdGe" } }), Some(ApmMode::Edge)),
+            (json!({ "apm_config": { "mode": "core" } }), None),
+            (json!({ "apm_config": { "mode": ["edge"] } }), None),
+            (json!({ "apm_config": { "mode": { "a": "b" } } }), None),
+            (json!({ "apm_config": { "mode": 1 } }), None),
+            (json!({ "apm_config": { "mode": true } }), None),
+        ];
+        for (sources, expected) in cases {
+            let (config, errors) = translate_explicit(sources.clone());
+            assert!(errors.is_none(), "translation should succeed for {sources}: {errors:?}");
+            assert_eq!(config.domains.traces.mode, expected, "for {sources}");
         }
     }
 

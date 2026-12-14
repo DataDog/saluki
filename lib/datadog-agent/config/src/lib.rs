@@ -205,6 +205,12 @@ mod scalar_shape_tests {
             let pointer = format!("/{}", key.path.join("/"));
             let current = defaults.pointer(&pointer);
 
+            // `apm_config.mode` and `otelcollector.gateway.mode` are raw keys: they keep the value as written, so they
+            // have no coercion.
+            if key.path == ["apm_config", "mode"] || key.path == ["otelcollector", "gateway", "mode"] {
+                continue;
+            }
+
             // A boolean, integer, or float leaf must accept its string spelling (how it arrives from an
             // environment variable, and how an operator may write it in YAML); a string leaf must accept
             // a boolean. An integer leaf must also accept the base-prefixed spelling the Agent's integer
