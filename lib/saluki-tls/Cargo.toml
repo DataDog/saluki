@@ -32,5 +32,5 @@ rcgen = { workspace = true, features = ["ring"], optional = true }
 rustls-cng-crypto = { workspace = true }
 
 [dev-dependencies]
-saluki-tls = { workspace = true, features = ["test-util"] }
+saluki-tls = { path = ".", features = ["test-util"] }
 tempfile = { workspace = true }
